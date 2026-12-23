@@ -46,6 +46,10 @@ class OwnerAuthError(RuntimeError):
     pass
 
 
+class MissingAccessSnapshot(OwnerAuthError):
+    """Only the absence of the initial snapshot permits checking for an offline profile."""
+
+
 def _base64url_no_pad(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
@@ -241,6 +245,8 @@ def read_web_token(state_dir: Path | None = None) -> str:
         token = path.read_text(encoding="ascii")
     except OSError as exc:
         raise OwnerAuthError("no active Web token") from exc
+    except UnicodeError as exc:
+        raise OwnerAuthError("active Web token is invalid") from exc
     if _decode_token(token) is None:
         raise OwnerAuthError("active Web token is invalid")
     return token
@@ -255,6 +261,8 @@ def read_active_web_access(state_dir: Path | None = None) -> ActiveWebAccess:
     path = Path(state_dir) / "web" / "access.json"
     try:
         payload = json.loads(path.read_text(encoding="ascii"))
+    except FileNotFoundError as exc:
+        raise MissingAccessSnapshot("no active Web access snapshot") from exc
     except (OSError, ValueError) as exc:
         raise OwnerAuthError("no active Web access snapshot") from exc
     if not isinstance(payload, dict) or set(payload) != {
@@ -279,6 +287,7 @@ def read_active_web_access(state_dir: Path | None = None) -> ActiveWebAccess:
             for origin in origins
         )
         or not isinstance(payload.get("token_fingerprint"), str)
+        or not payload["token_fingerprint"].isascii()
     ):
         raise OwnerAuthError("active Web access snapshot is invalid")
     token = read_web_token(state_dir)
@@ -444,7 +453,7 @@ def backend_accepts_owner_challenge(
     except Exception:
         return False
     proof = payload.get("proof") if isinstance(payload, dict) else None
-    return isinstance(proof, str) and hmac.compare_digest(proof, expected_proof)
+    return isinstance(proof, str) and proof.isascii() and hmac.compare_digest(proof, expected_proof)
 
 
 def resolve_backend_endpoint(state_dir: Path | None = None) -> BackendEndpoint:
@@ -462,7 +471,11 @@ def resolve_backend_endpoint(state_dir: Path | None = None) -> BackendEndpoint:
     # reads would pair an old policy with a new credential. Re-read the
     # snapshot and require it to be the same state we just challenged, so
     # a rotation during this window fails instead of half-applying.
-    if read_active_web_access(state_dir) != active_access:
+    try:
+        latest = read_active_web_access(state_dir)
+    except MissingAccessSnapshot as exc:
+        raise OwnerAuthError("active Web state changed while resolving") from exc
+    if latest != active_access:
         raise OwnerAuthError("active Web state changed while resolving")
     return BackendEndpoint(origin=origin, token=token)
 
@@ -470,6 +483,7 @@ def resolve_backend_endpoint(state_dir: Path | None = None) -> BackendEndpoint:
 __all__ = [
     "ActiveWebAccess",
     "BackendEndpoint",
+    "MissingAccessSnapshot",
     "OwnerAuthError",
     "build_owner_auth_url",
     "canonicalize_bind_host",

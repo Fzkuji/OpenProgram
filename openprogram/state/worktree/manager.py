@@ -72,6 +72,8 @@ def _broadcast_worktree_status(wt: Worktree) -> None:
 # Subprocess timeout cap. Git operations on user repos should be fast;
 # 60s is a generous ceiling that still avoids deadlock if a hook hangs.
 _GIT_TIMEOUT_SECS = 60.0
+#: ``_run_git``'s return code for a command it ended at that cap.
+_TIMED_OUT = -1
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +107,7 @@ def _run_git(*args: str, cwd: str) -> tuple[int, str, str]:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",  # a file's name need not be UTF-8 on Linux
             creationflags=no_window_creation_flags(),
             timeout=_GIT_TIMEOUT_SECS,
         )
@@ -112,7 +115,7 @@ def _run_git(*args: str, cwd: str) -> tuple[int, str, str]:
     except FileNotFoundError as e:
         raise WorktreeError(f"git binary not found: {e}") from e
     except subprocess.TimeoutExpired:
-        return -1, "", f"git {' '.join(args)} timed out after {_GIT_TIMEOUT_SECS}s"
+        return _TIMED_OUT, "", f"git {' '.join(args)} timed out after {_GIT_TIMEOUT_SECS}s"
 
 
 def _is_git_repo(path: str) -> bool:
@@ -408,14 +411,17 @@ class WorktreeManager:
         rc_c, out_c, _ = _run_git("rev-list", "--count", f"{base}..HEAD", cwd=path)
         commits = int(out_c.strip()) if rc_c == 0 and out_c.strip().isdigit() else 0
         files: list[str] = []
-        rc_d, out_d, _ = _run_git("diff", "--name-only", base, cwd=path)
+        # An agent may be running git here: a read must not take the index lock.
+        rc_d, out_d, _ = _run_git("--no-optional-locks", "diff", "--name-only", "-z", base, cwd=path)
         if rc_d == 0:
-            files.extend(ln.strip() for ln in out_d.splitlines() if ln.strip())
-        rc_u, out_u, _ = _run_git("ls-files", "--others", "--exclude-standard", cwd=path)
-        if rc_u == 0:
-            files.extend(ln.strip() for ln in out_u.splitlines() if ln.strip())
-        rc_s, out_s, _ = _run_git("status", "--porcelain", cwd=path)
-        dirty = rc_s == 0 and bool(out_s.strip())
+            files.extend(name for name in out_d.split("\0") if name)
+        rc_s, out_s, _ = _run_git(
+            "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", cwd=path)
+        entries = out_s.split("\0") if rc_s == 0 else []
+        files.extend(entry[3:] for entry in entries if entry.startswith("?? "))
+        # A status that timed out may have missed work: ``discard_if_unchanged``
+        # must not take the worktree for an unchanged one.
+        dirty = any(entries) or rc_s == _TIMED_OUT
         return {
             "commits": commits,
             "files": sorted(set(files)),

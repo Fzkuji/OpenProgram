@@ -176,50 +176,55 @@ class PTCToolBroker:
             )
         if self._req is None and not self._allow_unscoped:
             return _failure("PTC_UNSCOPED_DENIED", f"missing permission context for {name}")
-        async with self._semaphore:
-            if self._parent is not None and self._parent.stopped:
-                return _failure("PTC_HOOK_STOPPED", self._parent.stop_reason or "a hook ended this run")
-            call_id = f"ptc_{uuid.uuid4().hex[:12]}"
-            offered = tuple(self._tools.values())
-            # The model writes here what it writes on its own calls; its task moves with those only.
-            bare = hooks.without_call_arguments(offered, tool, dict(arguments or {}))
-            call = GuardedToolCall(
-                tool, ToolCall(id=call_id, name=name, arguments=bare),
-                occurrence_id=call_id, tools=offered, parent=self._parent, origin="tool",
-            )
-            self._at_work.append(call)
-            try:
-                failure, answer = await self._run(call)
-            except Cancelled:
-                return _failure("PTC_STOPPED", "the run was stopped")
-            except asyncio.CancelledError:
-                # The observers hear of no end when the run was stopped, as for the model's own calls.
-                signal = self._parent.cancel_event if self._parent is not None else None
-                if not stop_was_asked_for(signal, call.raise_if_stopped):
-                    call.report(call.finish(_said("stopped with the code that made this call")))
-                raise
-            finally:
-                self._at_work.remove(call)
-            session_id = getattr(self._req, "session_id", None)
-            result = call.finish(screen(call.tool_call, answer, session_id=str(session_id) if session_id else None))
-            call.report(result)
+        if self._parent is not None and self._parent.stopped:
+            return _failure("PTC_HOOK_STOPPED", self._parent.stop_reason or "a hook ended this run")
+        call_id = f"ptc_{uuid.uuid4().hex[:12]}"
+        offered = tuple(self._tools.values())
+        # The model writes here what it writes on its own calls; its task moves with those only.
+        bare = hooks.without_call_arguments(offered, tool, dict(arguments or {}))
+        call = GuardedToolCall(
+            tool, ToolCall(id=call_id, name=name, arguments=bare),
+            occurrence_id=call_id, tools=offered, parent=self._parent, origin="tool",
+        )
+        self._at_work.append(call)
+        try:
+            failure, answer = await self._run(call)
+        except Cancelled:
+            return _failure("PTC_STOPPED", "the run was stopped")
+        except asyncio.CancelledError:
+            # The observers hear of no end when the run was stopped, as for the model's own calls.
+            signal = self._parent.cancel_event if self._parent is not None else None
+            if not stop_was_asked_for(signal, call.raise_if_stopped):
+                call.report(call.finish(_said("stopped with the code that made this call")))
+            raise
+        finally:
+            self._at_work.remove(call)
+        session_id = getattr(self._req, "session_id", None)
+        result = call.finish(screen(call.tool_call, answer, session_id=str(session_id) if session_id else None))
+        call.report(result)
         return _payload(result, answer) if failure is None else _failure(failure, _bounded(text_of(result)))
 
     async def _run(self, call: GuardedToolCall) -> tuple[str | None, AgentToolResult]:
         """``(None, result)`` of the tool, or what kept it from giving one: a code for it, and what to say."""
         name = call.tool_call.name
         try:
-            call.raise_if_stopped()
-            await call.ask()
-            if self._req is not None and not call.denied and call.problem is None and not call.stopped:
-                refused = refused_unasked(call.tool, self._req, call.tool_call.id, call.checked)
-                if refused is not None:
-                    return self._refused(name, refused)
-            ended = await call.admit()
-            if ended is not None:
-                return "PTC_HOOK_STOPPED", ended
-            return None, await call.execute(
-                self._parent.cancel_event if self._parent is not None else None, off_loop=True)
+            async with self._semaphore:
+                call.raise_if_stopped()
+                await call.ask()
+                if self._req is not None and not call.denied and call.problem is None and not call.stopped:
+                    refused = refused_unasked(call.tool, self._req, call.tool_call.id, call.checked)
+                    if refused is not None:
+                        return self._refused(name, refused)
+                ended = await call.admit()
+                if ended is not None:
+                    return "PTC_HOOK_STOPPED", ended
+            # Waiting on an overlapping file consumes no execution slot.
+            # The broker has already refused anything requiring user input.
+            signal = self._parent.cancel_event if self._parent is not None else None
+            async with call.reserve(signal), self._semaphore:
+                if self._parent is not None and self._parent.stopped:
+                    return "PTC_HOOK_STOPPED", _said(self._parent.stop_reason or "a hook ended this run")
+                return None, await call.execute(signal, off_loop=True)
         except refusal.Refused as refused:
             if refused.refusal.layer == "hook":
                 return "PTC_GATE_DENIED", refused.result(mode=getattr(self._req, "permission_mode", None))

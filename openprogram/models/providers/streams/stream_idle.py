@@ -17,9 +17,9 @@ both 300 s) and stays above the longest silence a healthy reply shows (see
 ``docs/reference/design/providers/reliability/error-and-timeout-mechanism.html``).
 
 The pending read is never cancelled to poll: cancelling and restarting an
-SDK's stream read breaks its iterator. It is cancelled only once, when the
-bound fires, so the stalled provider stream is torn down before the error
-is raised. A caller's cancellation reaches the wait at once.
+SDK's stream read breaks its iterator. An explicit stop releases the reader
+immediately but allows the provider to finish closing its socket. Deadlines
+and other cancellations interrupt the pending read at once.
 """
 
 from __future__ import annotations
@@ -27,11 +27,27 @@ from __future__ import annotations
 import asyncio
 import math
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
-# How long a stalled provider read is given to unwind after the bound fires.
+from ..failures.errors import ExecInterrupt
+from ..failures.recovery import current_recovery
+from ..http_transport.deadline import expired, remaining
+from .cancelable_stream import CANCEL_POLL_S
+from .event_stream import close_stream, leave_unwinding
+from .stream_retry import check_dispatch
+from .waiting import Read
+
+# How long events that are already there are handed on before the other tasks
+# of the loop get a turn.
+_BURST_S = 0.01
+# Maximum wait after an idle timeout.
 _UNWIND_S = 1.0
+# What a read gets to end by itself on Stop. An adapter looks for one every
+# CANCEL_POLL_S; a read still waiting after that does not look for it (a
+# reply's headers have not come) and is cancelled, so that the server sees the
+# Stop within a quarter of a second in every state of a request.
+_STOP_GRACE_S = CANCEL_POLL_S + 0.05
 
 
 class StreamIdleTimeout(Exception):
@@ -64,34 +80,112 @@ async def idle_bounded(
     idle_s: float | None,
     *,
     label: str = "model stream",
-) -> AsyncIterator[Any]:
-    """Yield ``events`` until they end; raise :class:`StreamIdleTimeout` after ``idle_s`` of silence."""
+    signal: Any = None,
+    close_on_exit: bool = False,
+    acknowledge_stop: Callable[[Any], Any | None] | None = None,
+) -> AsyncGenerator[Any, None]:
+    """Bound silence, total duration and cancellation with a single read in flight.
+
+    The outer provider attempt can recognize an acknowledgment already
+    read at Stop and transfers ownership with `close_on_exit`.
+    Inner chunk readers leave closure to their transport's context manager.
+    """
     iterator = events.__aiter__()
-    if not idle_s or not math.isfinite(idle_s) or idle_s <= 0:
-        async for event in iterator:
-            yield event
-        return
-    pending: asyncio.Future | None = None
+    idle = idle_s if idle_s and math.isfinite(idle_s) and idle_s > 0 else None
+    poll = signal is not None or current_recovery.get() is not None
+    pending: Read | None = None
+    acknowledgment = None
+    signalled = getattr(signal, "is_set", None)
+    stalled = False
+    loop = asyncio.get_running_loop()
+    waited = loop.time()
     try:
+        if idle is None and not poll and remaining() is None:
+            async for event in iterator:
+                yield event
+            return
         while True:
-            pending = asyncio.ensure_future(iterator.__anext__())
-            done, _ = await asyncio.wait({pending}, timeout=idle_s)
-            if not done:
-                stalled, pending = pending, None
-                _discard(stalled)
-                await asyncio.wait({stalled}, timeout=_UNWIND_S)
-                raise StreamIdleTimeout(f"no {label} event for {idle_s:g}s")
+            check_dispatch(signal)
+            now = loop.time()
+            if now - waited > _BURST_S:
+                await asyncio.sleep(0)
+                waited = now
+            until = now + idle if idle is not None else math.inf
+            pending = Read(iterator.__anext__())
+            while not pending.task.done():
+                budget = remaining()
+                timeout = min(until - loop.time(), budget if budget is not None else math.inf)
+                ended = await pending.wait(min(0.05, timeout) if poll else timeout)
+                waited = loop.time()
+                if ended:
+                    break
+                check_dispatch(signal)
+                if loop.time() >= until:
+                    stalled = True
+                    raise StreamIdleTimeout(f"no {label} event for {idle_s:g}s")
             try:
-                event = pending.result()
+                check_dispatch(signal)
+            except ExecInterrupt:
+                # Do not wait for an acknowledgment. Only the provider owner
+                # can recognize one in the read that just completed.
+                if (
+                    acknowledge_stop is None or not callable(signalled) or not signalled()
+                    or expired() or pending.task.cancelled() or pending.task.exception() is not None
+                ):
+                    raise
+                acknowledgment = acknowledge_stop(pending.task.result())
+                if acknowledgment is None:
+                    raise
+                pending = None
+                break
+            try:
+                event = pending.task.result()
             except StopAsyncIteration:
                 return
             finally:
                 pending = None
             yield event
     finally:
-        # A caller's cancel or close: the read in flight stops, unawaited.
+        left = remaining()
+        stopped = not stalled and callable(signalled) and signalled()
+        bound = _UNWIND_S if left is None else min(_UNWIND_S, max(0.0, left))
+        wait = bound if stalled else min(0.5, bound)
         if pending is not None:
-            _discard(pending)
+            # Never close a generator while its __anext__ is still running.
+            # A signalled adapter may already be inside its own __aexit__.
+            cleanup = _retire_read(pending.task, events if close_on_exit else None,
+                                   min(_STOP_GRACE_S, bound) if stopped else 0.0)
+            if not stopped and (stalled or close_on_exit) and wait > 0:
+                await asyncio.wait({cleanup}, timeout=wait)
+        elif close_on_exit:
+            await close_stream(events, timeout=0.0 if stopped else wait)
+
+    # A terminal event can be the last thing the caller reads. Hand the
+    # connection back first so a loop shutdown never closes it twice.
+    if acknowledgment is not None:
+        check_dispatch()  # Independent cancellation and the deadline still win.
+        yield acknowledgment
+
+
+def _retire_read(read: asyncio.Future, stream: Any, grace: float) -> asyncio.Future:
+    """The loop owns the final read and the following close, including late failures."""
+    if grace > 0:
+        cut = read.get_loop().call_later(grace, read.cancel)
+        read.add_done_callback(lambda _: cut.cancel())
+    else:
+        read.cancel()
+    leave_unwinding(read)
+    if stream is None:
+        return read
+
+    async def after_read():
+        # A cancellation of this waiter must not cancel the read a second time.
+        await asyncio.wait({read})
+        await close_stream(stream)
+
+    cleanup = asyncio.create_task(after_read())
+    leave_unwinding(cleanup)
+    return cleanup
 
 
 async def idle_bounded_open(
@@ -116,12 +210,6 @@ async def idle_bounded_open(
         if not timeout.expired():
             raise
         raise StreamIdleTimeout(f"no {label} response for {idle_s:g}s") from None
-
-
-def _discard(task: asyncio.Future) -> None:
-    """Cancel ``task``; whatever it ends with is not reported."""
-    task.cancel()
-    task.add_done_callback(lambda done: done.cancelled() or done.exception())
 
 
 __all__ = [

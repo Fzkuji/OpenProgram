@@ -191,7 +191,7 @@ def _previous_turn_model(session_id: str, head: str | None) -> str | None:
         return None
     from openprogram.runtime.context.session_database import default_db
     try:
-        chain = default_db().get_branch(session_id, head) or []
+        chain = default_db().get_branch_outline(session_id, head)
     except Exception:
         return None
     for message in reversed(chain):

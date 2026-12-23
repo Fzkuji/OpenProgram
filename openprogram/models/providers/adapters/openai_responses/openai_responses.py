@@ -16,13 +16,14 @@ from openprogram.models.providers.shared.github_copilot_headers import build_cop
 from openprogram.models.providers.shared.openai_responses import (
     convert_responses_messages,
     convert_responses_tools,
-    process_responses_stream,
+    read_responses_reply,
+    with_reported_status,
 )
 from openprogram.models.providers.shared.responses_ws import (
-    compact_responses,
     responses_ws_enabled,
     try_open_responses_ws_turn,
 )
+from openprogram.models.providers.shared.request_body import prebuilt
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.shared.simple_options import apply_on_payload, build_base_options
 from openprogram.models.providers.streams.event_stream import EventStream
@@ -117,14 +118,14 @@ def stream_openai_responses(
                     ),
                 )
                 try:
-                    openai_stream = await client.responses.create(**params)
+                    openai_stream = await client.responses.create(**prebuilt(params))
                 except Exception as create_exc:
                     if "previous_response_id" not in params or not _is_stale_prev_response_err(create_exc):
                         raise
                     retry_params = dict(params)
                     retry_params.pop("previous_response_id", None)
                     retry_params["input"] = convert_responses_messages(model, context)
-                    openai_stream = await client.responses.create(**retry_params)
+                    openai_stream = await client.responses.create(**prebuilt(retry_params))
                 # Per-minute headroom (``x-ratelimit-*``) the reply carries.
                 observe_headers(
                     model.provider, api_key,
@@ -212,10 +213,9 @@ def stream_openai_responses(
                         if r_txt:
                             output.content.append(ThinkingContent(type="thinking", thinking=r_txt))
                 if not output.content:
-                    norm_bg = normalize_responses_compaction_result(raw_dict)
-                    summary_txt = str(norm_bg.get("summary_text") or "").strip()
-                    if summary_txt:
-                        output.content.append(TextContent(type="text", text=summary_txt))
+                    plain_text = _untyped_output_text(raw_dict)
+                    if plain_text:
+                        output.content.append(TextContent(type="text", text=plain_text))
                 usage_raw = raw_dict.get("usage")
                 if isinstance(usage_raw, dict):
                     details = usage_raw.get("input_tokens_details") or {}
@@ -243,20 +243,15 @@ def stream_openai_responses(
                 ev_stream.end(output)
                 return
 
-            try:
-                await process_responses_stream(
-                    openai_stream,
-                    output,
-                    ev_stream,
-                    model,
-                    service_tier=opts.get("service_tier"),
-                    apply_service_tier_pricing=_apply_service_tier_pricing,
-                    signal=opts.get("signal"),
-                )
-            finally:
-                aclose = getattr(openai_stream, "aclose", None)
-                if callable(aclose):
-                    await aclose()
+            await read_responses_reply(
+                openai_stream,
+                output,
+                ev_stream,
+                model,
+                service_tier=opts.get("service_tier"),
+                apply_service_tier_pricing=_apply_service_tier_pricing,
+                signal=opts.get("signal"),
+            )
 
             if output.stop_reason in ("aborted", "error"):
                 raise RuntimeError("stream ended with error stop_reason")
@@ -277,6 +272,7 @@ def stream_openai_responses(
                 ev_stream.push({"type": "error", "reason": "aborted", "error": output})
                 ev_stream.end(output)
                 return
+            exc = with_reported_status(exc, model.provider)
             output.stop_reason = "error"
             output.error_message = str(exc)
             # Use ev_stream.fail() so the consumer's `async for`
@@ -393,9 +389,8 @@ def _create_client(
     # failure once.
     sdk_max_retries = 0
 
-    # Shared hardened httpx client: unified proxy semantics + keepalive,
-    # one connection pool per event loop (the SDK never closes
-    # externally-supplied clients).
+    # The shared managed client, on the process's connections. The SDK never
+    # closes a client it was given.
     from ...http_transport.http_client import get_shared_async_client
 
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
@@ -578,65 +573,20 @@ def _apply_service_tier_pricing(usage: dict[str, Any], service_tier: str | None)
     pass
 
 
-async def compact_openai_responses(
-    model: "Model",
-    context: "Context",
-    options: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Compress conversation history via OpenAI ``POST /responses/compact``."""
-    opts = options or {}
-    _conn = opts.get("credential")
-    api_key = opts.get("api_key") or ""
-    conn_base_url = _conn.base_url if _conn and _conn.base_url else None
-    conn_headers = _conn.headers if _conn else {}
-    resolved_base_url, resolved_headers = _resolve_transport_config(
-        model,
-        context,
-        api_key,
-        opts.get("headers"),
-        conn_base_url=conn_base_url,
-        conn_headers=conn_headers,
-        session_id=opts.get("session_id"),
-    )
-    items = convert_responses_messages(model, context)
-    return await compact_responses(
-        base_url=resolved_base_url,
-        api_key=api_key,
-        model_id=model.id,
-        input_items=items,
-        instructions=getattr(context, "system_prompt", None),
-        headers=resolved_headers,
-    )
-
-
-def normalize_responses_compaction_result(raw: dict[str, Any] | None) -> dict[str, Any]:
-    """Extract portable ``summary_text``, ``output_items``, and ``usage`` from ``/responses/compact`` output."""
-    if not isinstance(raw, dict):
-        return {"summary_text": "", "output_items": [], "encrypted_items": [], "usage": {}}
-    output_items = raw.get("output") if isinstance(raw.get("output"), list) else []
-    clean_items = [dict(item) for item in output_items if isinstance(item, dict)]
-    usage = dict(raw.get("usage")) if isinstance(raw.get("usage"), dict) else {}
+def _untyped_output_text(raw: dict[str, Any]) -> str:
+    """The reply text of output items without typed content parts: a message
+    whose content is a string or untyped blocks, or an item with its own ``text``."""
     parts: list[str] = []
-    encrypted_items: list[dict[str, Any]] = []
-    for item in clean_items:
-        itype = str(item.get("type") or "")
-        if itype == "compaction" and isinstance(item.get("encrypted_content"), str) and item["encrypted_content"]:
-            # Never fabricate placeholder prose as summary_text (would replace history on fallback).
-            encrypted_items.append(item)
-        elif isinstance(item.get("text"), str) and item["text"].strip():
+    for item in raw.get("output") or ():
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get("text"), str):
             parts.append(item["text"].strip())
-        elif itype == "message":
+        elif item.get("type") == "message" and item.get("role") != "user":
             content = item.get("content")
-            if isinstance(content, str) and content.strip():
+            if isinstance(content, str):
                 parts.append(content.strip())
             elif isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and isinstance(block.get("text"), str) and block["text"].strip():
-                        parts.append(block["text"].strip())
-    summary_text = str(raw.get("summary_text") or "").strip() or "\n\n".join(parts)
-    return {
-        "summary_text": summary_text,
-        "output_items": clean_items,
-        "encrypted_items": encrypted_items,
-        "usage": usage,
-    }
+                parts.extend(block["text"].strip() for block in content
+                             if isinstance(block, dict) and isinstance(block.get("text"), str))
+    return "\n\n".join(part for part in parts if part)

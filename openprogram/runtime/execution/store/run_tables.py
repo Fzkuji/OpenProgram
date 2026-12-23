@@ -785,6 +785,18 @@ class RunTables:
                 values = wanted if _is_many(wanted) else (wanted,)
                 if all(value is not None for value in values):
                     groups.append({umap[(value,)] for value in values if (value,) in umap})
+        # A send is keyed by (session_id, client_request_id). Reuse the
+        # composite uniqueness index instead of scanning every past input
+        # on each admission. Partial indexes require the same predicate.
+        for columns, index in unique_maps.items():
+            if len(columns) < 2 or not all(column in equals for column in columns):
+                continue
+            condition = (TABLES[table].only_when or {}).get(columns)
+            if condition is not None and equals.get(condition[0]) != condition[1]:
+                continue
+            values = tuple(equals[column] for column in columns)
+            if all(value is not None and not _is_many(value) for value in values):
+                groups.append({index[values]} if values in index else _NO_KEYS)
         candidates: Iterable[dict] = [rows[key] for key in min(groups, key=len)] if groups else rows.values()
         tests = [(column, set(wanted) if _is_many(wanted) else None, wanted) for column, wanted in equals.items()]
         for row in candidates:

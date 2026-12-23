@@ -34,12 +34,13 @@
 <h2>Delivery</h2>
 <ol>
 <li><code translate="no">_run_loop</code> opens a view (<code translate="no">guides.begin_loop</code>). Outside a loop guides do nothing: direct Python calls and tests see plain results.</li>
-<li>Before each model request, <code translate="no">_stream_assistant_response</code> records the text being sent (<code translate="no">guides.observe_request</code>).</li>
+<li>Before each model request, <code translate="no">_prepare_llm_messages</code> records the text being sent, with what goes beside the turn's message (<code translate="no">guides.observe_request</code>).</li>
 <li>Before a call is decided, <code translate="no">prechecks.call_problem</code> returns <code translate="no">GUIDE_REQUIRED</code> if a <code translate="no">required_for</code> guide is unknown: an ordinary tool error, no approval card. The model reads the attached guide and calls again.</li>
 <li>When a call ends, <code translate="no">_rewrite_tool_result</code> (<code translate="no">guides.attach</code>) puts due guides, each wrapped in <code translate="no">&lt;guide name="…"&gt;</code>, onto <code translate="no">details["attachment"]</code> rather than the tool's own text; they follow the result batch (<a href="../context/overview.html#cross-turn-tool-context">Tool output</a>).</li>
 <li>If a delivered guide (including via <code translate="no">help</code>) sets <code translate="no">autoload=True</code>, <code translate="no">guides.attach</code> writes its in-scope deferred tools to <code translate="no">details["loads"]</code> on the next non-error result, and <code translate="no">_note_tool_loaded</code> emits <code translate="no">expect_break(..., "tool_loaded")</code> even under native deferred mode.</li>
 </ol>
 <p>A guide is <strong>known</strong> while its marker is in the last request's text, or it was delivered since. No ledger: compaction, microcompaction, a worker restart or a fresh agent removes the marker, and the next call that needs the guide receives it. An agent whose prompt already holds a marked guide is not sent it again.</p>
+<p>A turn a surface starts for one call brings the guide that call requires, so the first call runs: Undo and Go back in Settings, Versions pass <code translate="no">self_update.undo</code> as <code translate="no">TurnRequest.guide_note</code>, stored beside the message (<code translate="no">tool_guide</code>, <a href="../context/composition.html">Composition</a>).</p>
 
 <h2><code translate="no">help</code></h2>
 <p><code translate="no">help(name)</code> is a resident tool that returns a guide, or a tool's opening guide for a tool name, marked like any delivered guide. No approval; <code translate="no">runtime.control</code> authority. An unknown name lists the guides. Inside <code translate="no">computer_use</code> code, Python's <code translate="no">help</code> and <code translate="no">dir</code> work on the <code translate="no">cu</code> object, the call's target: each docstring is its action's line from the family guide.</p>
@@ -68,7 +69,7 @@
 <ul>
 <li><code translate="no">openprogram/programs/_authoring/guides.py</code>, <code translate="no">prechecks.py</code></li>
 <li><code translate="no">openprogram/programs/tools/runtime/help.py</code></li>
-<li><code translate="no">openprogram/runtime/agent/loop/</code>: <code translate="no">_run_loop</code>, <code translate="no">_stream_assistant_response</code>, <code translate="no">_rewrite_tool_result</code></li>
+<li><code translate="no">openprogram/runtime/agent/loop/</code>: <code translate="no">_run_loop</code>, <code translate="no">_prepare_llm_messages</code>, <code translate="no">_rewrite_tool_result</code></li>
 <li><code translate="no">openprogram/runtime/permissions/policy.py</code>: <code translate="no">permission_decision</code></li>
 <li><code translate="no">openprogram/programs/tools/system/self_update/__init__.py</code></li>
 <li><code translate="no">openprogram/programs/tools/computer_use/computer_use/type_guides.py</code>, <code translate="no">code_mode/calls.py</code></li>

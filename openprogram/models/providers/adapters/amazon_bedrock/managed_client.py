@@ -19,8 +19,11 @@ connections.
 """
 from __future__ import annotations
 
+import base64
 from collections import OrderedDict
 import contextlib
+from contextvars import ContextVar
+import json
 import os
 import socket
 import threading
@@ -72,6 +75,9 @@ def _config_fingerprint(config: Any) -> tuple[Any, ...] | None:
         getattr(config, "max_pool_connections", None),
         getattr(config, "user_agent_extra", None),
         getattr(config, "signature_version", None),
+        getattr(config, "ignore_configured_endpoint_urls", None),
+        getattr(config, "use_dualstack_endpoint", None),
+        getattr(config, "use_fips_endpoint", None),
     )
     try:
         hash(fp)
@@ -201,7 +207,12 @@ class _Body:
             self._response.close()
 
     def abort(self) -> None:
-        """Shut the connection, so a read blocked on it ends now."""
+        """Shut the connection, so a read blocked on it ends now.
+
+        Not of a reply that has ended: its connection is another request's by then.
+        """
+        if self._response.is_closed:
+            return
         stream = self._response.extensions.get("network_stream")
         sock = None
         with contextlib.suppress(Exception):
@@ -209,6 +220,38 @@ class _Body:
         if sock is not None:
             with contextlib.suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
+
+
+#: The messages of the call this thread is making, for :func:`_put_messages`.
+_messages: ContextVar[list | None] = ContextVar("bedrock_prebuilt_messages", default=None)
+
+
+def converse_stream(client: Any, request: dict[str, Any]) -> Any:
+    """``client.converse_stream(**request)`` with its messages sent as they are.
+
+    botocore validates and serializes its parameters one by one in pure
+    Python, so its cost grows with the conversation. It is handed no messages
+    and serializes the rest; the finished ones go into that body before it is
+    signed (the rule of ``shared.request_body``).
+    """
+    if "messages" not in request:
+        return client.converse_stream(**request)
+    token = _messages.set(request["messages"])
+    try:
+        return client.converse_stream(**{**request, "messages": []})
+    finally:
+        _messages.reset(token)
+
+
+def _put_messages(params: dict[str, Any], **_: Any) -> None:
+    """Put the call's messages into the body botocore wrote (``before-call``).
+
+    Encoded as botocore encodes it, images and documents in Base64.
+    """
+    messages = _messages.get()
+    if messages is not None:
+        body = {**json.loads(params["body"]), "messages": messages}
+        params["body"] = json.dumps(body, default=lambda data: base64.b64encode(data).decode("ascii")).encode()
 
 
 def route(client: Any, key: str = "") -> None:
@@ -265,6 +308,8 @@ def route(client: Any, key: str = "") -> None:
         return AWSResponse(request.url, reply.status_code, dict(reply.headers), _Body(reply, request.url))
 
     client.meta.events.register("before-send", send, unique_id="openprogram-managed-send")
+    client.meta.events.register("before-call.bedrock-runtime.ConverseStream", _put_messages,
+                                unique_id="openprogram-prebuilt-messages")
 
 
 __all__ = [
@@ -273,6 +318,7 @@ __all__ = [
     "access_key",
     "bedrock_client",
     "clear_bedrock_client_cache",
+    "converse_stream",
     "region",
     "route",
 ]

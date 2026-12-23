@@ -46,7 +46,11 @@ function NameList({ label, rows, testId }: {
     <div className={styles.nameList}>
       {shown.map(row => <div key={row.name} className={styles.nameRow}>
         <code>{row.name}{row.required === false ? <small>{text("optional", "可选")}</small> : null}</code>
-        <span>{row.description}</span>
+        {row.description ? (
+          <HoverTip label={row.description}>
+            <span>{row.description}</span>
+          </HoverTip>
+        ) : <span />}
       </div>)}
       {rows.length > LIST_PREVIEW && !all
         ? <button type="button" className={styles.showAll} onClick={() => setAll(true)}>{text(`Show all ${rows.length}`, `显示全部 ${rows.length} 个`)}</button>
@@ -112,7 +116,7 @@ export function ProgramDetail({
       {programWindow ? <Button disabled={busy || !isEnabled} onClick={programWindow.open}>{text("Open", "打开")}</Button> : null}
       {invocationName ? <Button variant={programWindow ? "elevated" : "default"} onClick={onUse}>{text("Use in chat", "在对话中使用")}</Button> : null}
       {canPin ? <Button
-        variant="elevated"
+        variant="ghost"
         size="icon"
         className="aria-pressed:ring-0"
         aria-label={isPinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")}
@@ -128,8 +132,8 @@ export function ProgramDetail({
       </label> : null}
     </div>
     {application
-      ? <NameList label={text("Agent can call", "Agent 可调用")} rows={entries} testId="programs-agent-entries" />
-      : <NameList label={text("Parameters", "参数")} rows={entry.parameters ?? []} testId="programs-parameters" />}
+      ? <NameList key={`${path}:entries`} label={text("Agent can call", "Agent 可调用")} rows={entries} testId="programs-agent-entries" />
+      : <NameList key={`${path}:params`} label={text("Parameters", "参数")} rows={entry.parameters ?? []} testId="programs-parameters" />}
     {details.length ? <section className="mt-[26px]">
       <h3 className={styles.detailHeading}>{text("Details", "详情")}</h3>
       <dl className={styles.detailList}>

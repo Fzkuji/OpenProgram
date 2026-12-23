@@ -21,14 +21,30 @@ import styles from "./debugger-panel.module.css";
 
 type CommandSubmit = (command: ExecutionCommand) => Promise<CommandResult | void> | CommandResult | void;
 
-const ACTION_LABELS: Record<ExecutionCommandAction, string> = {
-  pause: "Pause",
-  continue: "Continue",
-  step: "Step",
-  steer: "Steer",
-  fork: "Fork",
-  retry: "Retry",
-  cancel: "Cancel",
+const ACTION_LABELS: Record<ExecutionCommandAction, [string, string]> = {
+  pause: ["Pause", "暂停"],
+  continue: ["Continue", "继续"],
+  step: ["Step", "单步"],
+  steer: ["Steer", "补充指令"],
+  fork: ["Fork", "创建分支"],
+  retry: ["Retry", "重试"],
+  cancel: ["Cancel", "取消"],
+};
+
+const DRAFT_STATUS_LABELS: Record<RevisionDraft["status"], [string, string]> = {
+  draft: ["Draft", "草稿"],
+  validated: ["Validated", "已验证"],
+  approved: ["Approved", "已批准"],
+  published: ["Ready to create branch", "可创建分支"],
+  discarded: ["Discarded", "已放弃"],
+  rejected: ["Needs changes", "需要修改"],
+};
+
+const DRAFT_ACTION_LABELS: Record<"validate" | "approve" | "publish" | "fork", [string, string]> = {
+  validate: ["Check compatibility", "检查兼容性"],
+  approve: ["Approve revision", "批准修订"],
+  publish: ["Publish revision", "发布修订"],
+  fork: ["Create branch", "创建分支"],
 };
 
 export function ExecutionActionButton({
@@ -37,6 +53,7 @@ export function ExecutionActionButton({
   pending,
   payload = {},
   ready = true,
+  variant = "ghost",
   onCommand,
 }: {
   action: ExecutionCommandAction;
@@ -44,8 +61,10 @@ export function ExecutionActionButton({
   pending: boolean;
   payload?: Record<string, unknown>;
   ready?: boolean;
+  variant?: "default" | "elevated" | "destructive" | "ghost";
   onCommand?: CommandSubmit;
 }) {
+  const { text } = useTranslation();
   const available = availableExecutionActions(snapshot).includes(action);
   const disabled = !available || !ready || !onCommand || pending;
   async function submit() {
@@ -54,13 +73,14 @@ export function ExecutionActionButton({
     await onCommand?.(command);
   }
   return (
-    <Button variant="ghost"
+    <Button
+      variant={variant}
       type="button"
       className={action === "cancel" ? styles.cancelButton : undefined}
       onClick={() => void submit()}
       disabled={disabled}
     >
-      {pending ? "Submitting…" : ACTION_LABELS[action]}
+      {pending ? text("Submitting…", "正在提交…") : text(...ACTION_LABELS[action])}
     </Button>
   );
 }
@@ -108,17 +128,29 @@ export function ExecutionSteerDialog({ open, onOpenChange, snapshot, pending, re
         <DialogDescription>{text("Applied at the next safe execution boundary. Work already completed is retained.", "在下一个安全执行边界应用，已经完成的操作保持不变。")}</DialogDescription></DialogHeader>
       <label className={styles.editorLabel}>{text("Instruction", "指令")}<Textarea maxLength={4096} value={value} onChange={event => { revision.current += 1; setValue(event.target.value); }} placeholder={text("Describe the change", "描述需要调整的内容")} /></label>
       <ExecutionCommandNotice result={result} />
-      <DialogFooter><ExecutionActionButton action="steer" snapshot={snapshot} pending={pending} payload={instruction ? { message: instruction } : undefined} ready={Boolean(instruction)}
-        onCommand={onCommand ? async command => {
-          const submittedSession = session.current;
-          const submittedRevision = revision.current;
-          const answer = await onCommand(command);
-          if (answer && answer.status !== "rejected" && revision.current === submittedRevision) {
-            setValue("");
-            if (session.current === submittedSession) onOpenChange(false);
-          }
-          return answer;
-        } : undefined} /></DialogFooter>
+      <DialogFooter>
+        <Button type="button" variant="elevated" onClick={() => onOpenChange(false)}>
+          {text("Cancel", "取消")}
+        </Button>
+        <ExecutionActionButton
+          variant="default"
+          action="steer"
+          snapshot={snapshot}
+          pending={pending}
+          payload={instruction ? { message: instruction } : undefined}
+          ready={Boolean(instruction)}
+          onCommand={onCommand ? async command => {
+            const submittedSession = session.current;
+            const submittedRevision = revision.current;
+            const answer = await onCommand(command);
+            if (answer && answer.status !== "rejected" && revision.current === submittedRevision) {
+              setValue("");
+              if (session.current === submittedSession) onOpenChange(false);
+            }
+            return answer;
+          } : undefined}
+        />
+      </DialogFooter>
     </DialogContent>
   </Dialog>;
 }
@@ -145,32 +177,35 @@ export function ExecutionBranchDialog({ open, onOpenChange, snapshot, draft, onC
       {text("Instructions for the new branch", "新分支的指令")}
       <Textarea maxLength={4096} value={draftText ?? draft?.editor?.instructions ?? ""} onChange={(event) => setDraftText(event.target.value)} disabled={draftPending} readOnly={Boolean(draft && ["published", "discarded"].includes(draft.status))} />
     </label> : <p className={styles.muted}>{text("This revision was prepared by another client.", "此修订由其他客户端准备。")}</p>}
-    {draft && <p className={styles.muted}>{({ draft: "Draft", validated: "Validated", approved: "Approved", published: "Ready to create branch", discarded: "Discarded", rejected: "Needs changes" })[draft.status]}</p>}
+    {draft && <p className={styles.muted}>{text(...DRAFT_STATUS_LABELS[draft.status])}</p>}
+    {draftError && <div className={styles.formError} role="alert">{draftError}</div>}
     <DialogFooter>
-      {draft?.editor && ["published", "discarded"].includes(draft.status) && snapshot.checkpoint_head_id && <Button variant="ghost" disabled={draftPending || !onCreateDraft} onClick={async () => {
+      <Button type="button" variant="elevated" onClick={() => onOpenChange(false)}>
+        {text("Cancel", "取消")}
+      </Button>
+      {draft?.editor && ["published", "discarded"].includes(draft.status) && snapshot.checkpoint_head_id && <Button type="button" variant="elevated" disabled={draftPending || !onCreateDraft} onClick={async () => {
         setDraftError(null); setDraftPending(true);
         try { await onCreateDraft?.({ execution_id: snapshot.execution_id, source_checkpoint_id: snapshot.checkpoint_head_id!, preparation: { instructions: draft.editor!.instructions } }); }
-        catch (error) { setDraftError(error instanceof Error ? error.message : "Could not prepare new instructions."); }
+        catch (error) { setDraftError(error instanceof Error ? error.message : text("Could not prepare new instructions.", "无法准备新指令。")); }
         finally { setDraftPending(false); }
       }}>{text("Edit as new draft", "编辑为新草稿")}</Button>}
-      {(!draft || (!["published", "discarded"].includes(draft.status) && draft.editor)) && <Button variant={draft ? "ghost" : "default"} disabled={draftPending || (draft ? !onUpdateDraft : !onCreateDraft) || !(draftText ?? draft?.editor?.instructions ?? "").trim() || Boolean(draft && (draftText === null || draftText === draft.editor?.instructions))} onClick={async () => {
+      {(!draft || (!["published", "discarded"].includes(draft.status) && draft.editor)) && <Button type="button" variant={draft ? "elevated" : "default"} disabled={draftPending || (draft ? !onUpdateDraft : !onCreateDraft) || !(draftText ?? draft?.editor?.instructions ?? "").trim() || Boolean(draft && (draftText === null || draftText === draft.editor?.instructions))} onClick={async () => {
         setDraftError(null); setDraftPending(true);
         try {
           const preparation = { instructions: (draftText ?? draft?.editor?.instructions ?? "").trim() };
           if (draft) await onUpdateDraft?.(draft, preparation);
           else await onCreateDraft?.({ execution_id: snapshot.execution_id, source_checkpoint_id: snapshot.checkpoint_head_id!, preparation });
           setDraftText(null);
-        } catch (error) { setDraftError(error instanceof Error ? error.message : "Could not save instructions."); }
+        } catch (error) { setDraftError(error instanceof Error ? error.message : text("Could not save instructions.", "无法保存指令。")); }
         finally { setDraftPending(false); }
       }}>{draft ? text("Save instructions", "保存指令") : text("Prepare branch", "准备分支")}</Button>}
-      {draft && (["validate", "approve", "publish", "fork"] as const).filter((action) => ({ validate: "draft", approve: "validated", publish: "approved", fork: "published" })[action] === draft.status).map((action) => <Button variant="default" key={action} disabled={draftPending || !onDraftAction || (draftText !== null && draftText !== draft.editor?.instructions)} onClick={async () => {
+      {draft && (["validate", "approve", "publish", "fork"] as const).filter((action) => ({ validate: "draft", approve: "validated", publish: "approved", fork: "published" })[action] === draft.status).map((action) => <Button type="button" variant="default" key={action} disabled={draftPending || !onDraftAction || (draftText !== null && draftText !== draft.editor?.instructions)} onClick={async () => {
         setDraftError(null); setDraftPending(true);
         try { await onDraftAction?.(draft, action); }
-        catch (error) { setDraftError(error instanceof Error ? error.message : "Could not apply revision action."); }
+        catch (error) { setDraftError(error instanceof Error ? error.message : text("Could not apply revision action.", "无法应用修订操作。")); }
         finally { setDraftPending(false); }
-      }}>{({ validate: "Check compatibility", approve: "Approve revision", publish: "Publish revision", fork: "Create branch" })[action]}</Button>)}
+      }}>{text(...DRAFT_ACTION_LABELS[action])}</Button>)}
     </DialogFooter>
-    {draftError && <div className={styles.formError} role="alert">{draftError}</div>}
     </DialogContent>
   </Dialog>;
 }

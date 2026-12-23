@@ -23,22 +23,26 @@ it writes it (each step whole: its thinking and reply, a call, a result),
 shown here as the chat's frames and cards with OpenProgram's own tool names.
 A conversation started here on Antigravity starts one in the app
 (``client.create``, then the message as any other). Attached pictures go with the
-message as the app keeps its own. Stop stops the app's turn. What the agent may
-do without asking is the app's own setting, which a message here cannot change.
+message as the app keeps its own. A message sent while the turn runs goes into
+the conversation at once, and the turn ends with the reply to the last one the
+app took. Stop stops the app's turn. What the agent may do without asking is the
+app's own setting, which a message here cannot change.
 
 agy: each turn is one ``agy -p`` in the conversation's folder, the first
 starting a conversation and later ones resuming it (``-r <id>``); the steps
 it writes show as it runs, as the app's do (a first turn's conversation is
 found as its folder appears), and the envelope it prints at the end settles
 the reply, the usage and the actions agy's permissions denied (shown in the
-reply as agy reports them). What it may do is agy's own ``settings.json``;
-Plan mode runs it with ``--mode plan``. Stop ends the process. Pictures are not
-passed on, and the message says so.
+reply as agy reports them). A headless run reads nothing once it is started, so
+a message sent meanwhile goes to another run of the same turn (``-r <id>``) when
+it ends. What it may do is agy's own ``settings.json``; Plan mode runs it with
+``--mode plan``. Stop ends the process. Pictures are not passed on, and the
+message says so.
 
 The Antigravity conversation is kept per branch in the conversation's
 ``harness_threads``, like a Codex thread (a helper's under ``agent:<its first
 message>``, apart from its caller's branch), with the ids of the turns it ran
-(``own_turns``: the step of the person's message) so the app sync does not
+(``own_turns``: the steps of the person's messages) so the app sync does not
 write them twice; turns said here and not in Antigravity reach it as a
 handoff transcript before the message. Antigravity has no fork, so a new
 branch starts a conversation with one.
@@ -49,10 +53,11 @@ import json
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref
+from openprogram.runtime.harnesses import handoff, split_ref, steering
 from openprogram.runtime.harnesses.antigravity import agy, client
 
 _log = logging.getLogger(__name__)
@@ -70,6 +75,8 @@ TURN_SECONDS = 6 * 60 * 60
 #: How long a headless run may go without starting its conversation before a sign-in
 #: screen it printed is believed.
 FIRST_STEP_SECONDS = 30.0
+#: How much of a message is compared with what the transcript says was sent.
+_COMPARED = 200
 APP, AGY = "app", "agy"
 
 
@@ -87,7 +94,7 @@ class AntigravityEngine:
         return AntigravityTurn(
             req=req, history=history or [], on_event=on_event, cancel_event=cancel_event,
             assistant_msg_id=assistant_msg_id or f"{req.user_msg_id}_reply",
-            ordered_blocks_out=ordered_blocks_out,
+            ordered_blocks_out=ordered_blocks_out, execution_context=execution_context,
         ).run()
 
 
@@ -96,20 +103,68 @@ def _failure(message: str):
     return LLMError(message=f"{LABEL}: {message}", reason=ErrorReason.PROVIDER_INTERNAL, provider=PROVIDER)
 
 
+@dataclass(eq=False)
+class _Sent:
+    """A message sent into the app's conversation while its turn ran."""
+
+    message_id: str
+    text: str
+    pictures: list[tuple[str, bytes]]
+
+
+def _words(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _unfinished(step: dict) -> bool:
+    """Whether a step is still being written (one that went on in the background is done)."""
+    from openprogram.state.store.session.external_import import antigravity
+    return (step.get("status") not in (None, "DONE", "ERROR", "CANCELED", "CANCELLED")
+            and not antigravity.is_background_handoff(step))
+
+
+def _without_pictures(text: str, count: int) -> str:
+    """``text`` for agy, which takes no pictures. They are never dropped unsaid: the agent
+    can tell the person it did not see them."""
+    if not count:
+        return text
+    return f"{text}\n\n[{count} attached image{'s' if count > 1 else ''} could not be passed on to {LABEL}.]"
+
+
 class AntigravityTurn:
-    def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id, ordered_blocks_out) -> None:
+    def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id, ordered_blocks_out,
+                 execution_context: Optional[dict] = None) -> None:
         self.req = req
         self.history = history
         self.on_event = on_event
         self.cancel_event = cancel_event or threading.Event()
         self.assistant_msg_id = assistant_msg_id
         self.blocks: list[dict] = ordered_blocks_out if ordered_blocks_out is not None else []
+        self.execution_context = execution_context or {}
         self.tool_calls: list[dict] = []
         self.usage: dict = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
                             "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0}
         _, self.model_id = split_ref(getattr(req, "model_override", None))
         self.cid: Optional[str] = None
-        self.own: Optional[str] = None
+        #: The steps of the person's messages this turn sent.
+        self.own: list[str] = []
+        #: Whether the message the turn (or its present agy run) sent is in the transcript.
+        self.taken = False
+        #: Messages sent mid-turn that the transcript does not show yet.
+        self.waiting: list[_Sent] = []
+        #: Every message of the turn, oldest first, and those the conversation did not get.
+        self.messages: list[str] = [str(getattr(req, "user_msg_id", None) or "")]
+        self.untold: list[str] = []
+        #: The turn's first message as the app was sent it.
+        self.first = ""
+        #: A message came while calls had no result yet.
+        self.interrupted = False
+        #: The person wrote in the app itself: the steps up to the next message in
+        #: ``waiting`` answer that and are not this turn's.
+        self.theirs = False
+        #: Whether the turn has its reply and only waits for a message in ``waiting``.
+        self.idle = False
+        self.last_sign = time.monotonic()
         self.open_cards: dict[str, dict] = {}
         self.pending: list[str] = []
         self.via = APP
@@ -171,6 +226,10 @@ class AntigravityTurn:
                                 "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
         self._emit(event)
 
+    def _close_cards(self) -> None:
+        for call_id in list(self.open_cards):
+            self._end_card(call_id, "Stopped", True, "cancelled")
+
     # -- the conversation -------------------------------------------------
 
     def _imported_home(self) -> Optional[Path]:
@@ -213,24 +272,22 @@ class AntigravityTurn:
         )
         text = handoff.with_outside_notes(self.req, render_outside_input(self.req, raw_text))
         if self.via == AGY:
-            images = [a for a in getattr(self.req, "attachments", None) or []
-                      if isinstance(a, dict) and a.get("type") == "image"]
-            if images:
-                # Never dropped unsaid: the agent can tell the person it did not see them.
-                text += (f"\n\n[{len(images)} attached image{'s' if len(images) > 1 else ''} could not be passed on "
-                         f"to {LABEL}.]")
+            text = _without_pictures(text, len(self._images()))
             return f"{note}\n\n{text}" if note else text
         parts = [p for p in (plan_mode_prefix(self.req), note, text) if p]
         return "\n\n".join(parts)
 
-    def _pictures(self) -> list[tuple[str, bytes]]:
-        """The person's attached images: (media type, bytes)."""
+    def _images(self) -> list[dict]:
+        """The person's attached images."""
+        return [a for a in getattr(self.req, "attachments", None) or []
+                if isinstance(a, dict) and a.get("type") == "image"]
+
+    def _pictures(self, images: list[dict]) -> list[tuple[str, bytes]]:
+        """``images`` as they are sent: (media type, bytes)."""
         import base64
         import mimetypes
         found: list[tuple[str, bytes]] = []
-        for attachment in getattr(self.req, "attachments", None) or []:
-            if not (isinstance(attachment, dict) and attachment.get("type") == "image"):
-                continue
+        for attachment in images:
             # Chat attachments carry their data; a saved one may name only its file.
             media = str(attachment.get("media_type") or attachment.get("mimeType") or "")
             try:
@@ -287,25 +344,20 @@ class AntigravityTurn:
     def _open(self, db, records: dict, plan: "handoff.ThreadPlan") -> tuple[str, int]:
         """Send the message into the branch's Antigravity conversation in the app (a new one
         when it has none); the conversation and the last step written before it."""
-        pictures = self._pictures()
+        pictures = self._pictures(self._images())
         if plan.action == "resume" and plan.thread_id:
             cid = str(plan.thread_id)
             before = _last_step(self._transcript(cid))
-            client.send(
-                cid,
-                self._text(handoff.handoff_text(plan.missed) if plan.missed else None, has_pictures=bool(pictures)),
-                pictures,
-            )
+            self.first = self._text(handoff.handoff_text(plan.missed) if plan.missed else None,
+                                    has_pictures=bool(pictures))
+            client.send(cid, self.first, pictures)
             created = False
         else:
             missed = list(self.history) if plan.action == "fork" else plan.missed
             row = db.get_session(self.req.session_id) or {}
             cid = client.create(title=str(row.get("title") or "") or None, model=_starting_model(self.model_id))
-            client.send(
-                cid,
-                self._text(handoff.handoff_text(missed) if missed else None, has_pictures=bool(pictures)),
-                pictures,
-            )
+            self.first = self._text(handoff.handoff_text(missed) if missed else None, has_pictures=bool(pictures))
+            client.send(cid, self.first, pictures)
             before, created = -1, True
         self._bind(db, records, cid, created=created, plan=plan)
         return cid, before
@@ -336,8 +388,7 @@ class AntigravityTurn:
         finally:
             if self.run_ is not None:
                 self.run_.stop()
-            for call_id in list(self.open_cards):
-                self._end_card(call_id, "Stopped", True, "cancelled")
+            self._close_cards()
             if self.cid:
                 self._remember(db, seen=finished)
             for mark in marked:
@@ -346,22 +397,30 @@ class AntigravityTurn:
         return reply_text(self.blocks).strip(), self.usage, self.tool_calls
 
     def _follow(self, cid: str, before: int) -> None:
-        """Show the turn's steps as the app writes them, until its reply with no call."""
+        """Show the turn's steps as the app writes them, and pass on what the person sends
+        meanwhile, until the reply with no call that leaves no message waiting."""
         path = self._transcript(cid)
         shown: set[int] = set()
-        sent_at = time.monotonic()
+        started = self.last_sign = time.monotonic()
         while True:
             if self.cancel_event.is_set():
                 try:
                     client.cancel(cid)
                 except client.AntigravityError:
                     _log.info("Antigravity turn in %s not stopped", cid, exc_info=True)
+                self._keep_own(path, before, shown)
                 return
-            if time.monotonic() - sent_at > TURN_SECONDS:
+            if time.monotonic() - started > TURN_SECONDS:
                 raise _failure("the turn ran too long")
+            self._steer(cid)
             if self._show(path, before, shown):
-                return
-            if self.own is None and time.monotonic() - sent_at > SENT_SECONDS:
+                self._steer(cid)  # sent while the reply was read: still this turn's
+                if not self.waiting:
+                    return
+                self.idle = True
+            if self.idle:
+                self._send_again(cid)
+            if (self.idle or not self.taken) and time.monotonic() - self.last_sign > SENT_SECONDS:
                 raise _failure("the message did not reach the conversation")
             time.sleep(POLL_SECONDS)
 
@@ -374,16 +433,100 @@ class AntigravityTurn:
         except OSError:
             return False
         for index in order:
+            # A step under way, this turn's or the one the conversation was at when the
+            # message was sent, can hold back a message for as long as it runs.
+            if (index > before or index == order[-1]) and _unfinished(steps[index]):
+                self.last_sign = time.monotonic()
+        for index in order:
             if index <= before or index in shown:
                 continue
             step = steps[index]
-            if not whole and step.get("status") not in (None, "DONE", "ERROR", "CANCELED", "CANCELLED"):
-                if not antigravity.is_background_handoff(step):
-                    break  # being written: read whole once done, and the ones after it then
+            if not whole and _unfinished(step):
+                break  # being written: read whole once done, and the ones after it then
             shown.add(index)
+            self.last_sign = time.monotonic()
             if self._step(index, step):
                 return True
         return False
+
+    # -- the person's messages ---------------------------------------------
+
+    def _steered(self) -> "list[steering.Steer]":
+        steered = list(steering.taken(self.req, self.execution_context, assistant_msg_id=self.assistant_msg_id,
+                                      blocks=self.blocks, on_event=self.on_event))
+        self.messages += [steer.message_id for steer in steered]
+        self.untold += [steer.message_id for steer in steered]
+        return steered
+
+    def _steer(self, cid: str) -> None:
+        """Send what the person said since the last look into the running conversation."""
+        from openprogram.state.messages.attachment_markers import format_for_outside
+        for steer in self._steered():
+            pictures = self._pictures(steer.images)
+            sent = _Sent(steer.message_id, format_for_outside(steer.text, strip_images=bool(pictures)), pictures)
+            self.waiting.append(sent)
+            try:
+                self._send(cid, sent)
+            except client.AntigravityError:
+                # The turn goes on without it, and it is sent once more after the reply.
+                _log.warning("message not sent into the Antigravity conversation %s", cid, exc_info=True)
+
+    def _send(self, cid: str, sent: "_Sent") -> None:
+        client.send(cid, sent.text, sent.pictures)
+        self.untold.remove(sent.message_id)
+        self.last_sign = time.monotonic()
+
+    def _send_again(self, cid: str) -> None:
+        for sent in self.waiting:
+            if sent.message_id in self.untold:
+                try:
+                    self._send(cid, sent)
+                except client.AntigravityError as exc:
+                    raise _failure(str(exc)) from exc
+
+    def _is_ours(self, index: int, step: dict) -> bool:
+        """Whether the person's message at ``index`` is one this turn sent, kept as its own then."""
+        from openprogram.state.store.session.external_import import antigravity
+        said = _words(antigravity.request_text(step.get("content")))
+        if not self.taken:
+            # The turn's own message; what follows it is one sent before the app took it.
+            first = _words(self.first)
+            said = f"{said} ".partition(f"{first} ")[2].strip() if first else said
+        found = [s for s in self.waiting if _words(s.text) == said][:1]
+        # The app may put messages that waited together in one.
+        found = found or [s for s in self.waiting
+                          if s.text.strip() and f" {_words(s.text)} "[:_COMPARED] in f" {said} "]
+        if self.taken:
+            # A message of pictures alone has no words to know it by.
+            found = found or [s for s in self.waiting if not s.text.strip()][:1]
+            if not found:
+                return False
+        self.waiting = [s for s in self.waiting if s not in found]
+        got = {s.message_id for s in found}
+        self.untold = [] if self.via == AGY else [m for m in self.untold if m not in got]
+        self.taken, self.idle = True, False
+        turn = antigravity.turn_id(index)
+        if turn not in self.own:
+            self.own.append(turn)
+        return True
+
+    def _opens_turn(self, step: dict) -> bool:
+        """Whether ``step`` is a message of the person's (agy names another source for the
+        one it was started with)."""
+        return step.get("type") == "USER_INPUT" and (
+            step.get("source") == "USER_EXPLICIT" or (self.via == AGY and not self.taken))
+
+    def _keep_own(self, path: Path, before: int, shown: set[int]) -> None:
+        """Keep the messages a stopped turn sent that the transcript has and it did not show,
+        so the app sync does not write them twice."""
+        from openprogram.state.store.session.external_import import antigravity
+        try:
+            order, steps = antigravity._read_steps(path)
+        except OSError:
+            return
+        for index in order:
+            if index > before and index not in shown and self._opens_turn(steps[index]):
+                self._is_ours(index, steps[index])
 
     # -- agy ----------------------------------------------------------------
 
@@ -399,8 +542,10 @@ class AntigravityTurn:
         return os.path.expanduser("~")
 
     def _run_agy(self, db, records: dict, plan: "handoff.ThreadPlan", marked: list) -> bool:
-        """Answer the turn with one ``agy -p``; True once it ended or was stopped."""
+        """Answer the turn with an ``agy -p``, and what the person sends while one runs with
+        another after it; True once the last ended or was stopped."""
         import os
+        from openprogram.state.messages.attachment_markers import format_for_outside
         binary = agy.binary_path()
         if binary is None:
             raise _failure("agy is not installed on this computer")
@@ -417,17 +562,36 @@ class AntigravityTurn:
         else:
             missed = list(self.history) if plan.action == "fork" else plan.missed
         text = self._text(handoff.handoff_text(missed) if missed else None)
-        brain = agy.home() / "brain"
-        before, there = -1, _folders(brain)
         if resume:
             self.cid = str(plan.thread_id)
-            before = _last_step(self._transcript(self.cid))
             self._bind(db, records, self.cid, created=False, plan=plan)
             marked.append((PROVIDER, self.cid))
             handoff.enter_running(marked[-1])
         plan_mode = str(getattr(self.req, "permission_mode", None) or "") == "plan"
-        argv = agy.turn_args(binary, text, conversation_id=self.cid, plan=plan_mode,
-                             model=agy.model_arg(self.model_id, agy.models(binary)))
+        model = agy.model_arg(self.model_id, agy.models(binary))
+        while True:
+            self._agy_round(agy.turn_args(binary, text, conversation_id=self.cid, plan=plan_mode, model=model),
+                            text, db, records, plan, marked)
+            if self.cancel_event.is_set():
+                return True
+            self.untold = []
+            if self.cid is None:
+                return True
+            steered = self._steered()
+            if not steered:
+                return True
+            self._close_cards()
+            text = "\n\n".join(_without_pictures(format_for_outside(s.text), len(s.images)) for s in steered)
+            self.taken = False
+
+    def _agy_round(self, argv: list[str], text: str, db, records: dict, plan: "handoff.ThreadPlan",
+                   marked: list) -> None:
+        """One ``agy -p``, shown until it ended or was stopped."""
+        brain = agy.home() / "brain"
+        resumed = self.cid is not None
+        before = _last_step(self._transcript(self.cid)) if resumed else -1
+        there = _folders(brain)
+        first_block, base = len(self.blocks), dict(self.usage)
         try:
             run = self.run_ = agy.Run(argv, cwd=self.cwd)
         except agy.AgyError as exc:
@@ -437,7 +601,9 @@ class AntigravityTurn:
         while True:
             if self.cancel_event.is_set():
                 run.stop()
-                return True
+                if self.cid is not None:
+                    self._keep_own(self._transcript(self.cid), before, shown)
+                return
             if time.monotonic() - started > TURN_SECONDS:
                 raise _failure("the turn ran too long")
             if self.cid is None:
@@ -451,30 +617,31 @@ class AntigravityTurn:
                 self._show(self._transcript(self.cid), before, shown)
             if run.poll() is not None:
                 break
-            if self.own is None and time.monotonic() - started > FIRST_STEP_SECONDS and agy.signs_in(run.tail()):
+            if not self.taken and time.monotonic() - started > FIRST_STEP_SECONDS and agy.signs_in(run.tail()):
                 run.stop()
                 raise _signed_out(self.model_id)
             time.sleep(POLL_SECONDS)
         code = run.wait()
         if self.cancel_event.is_set():
-            return True
+            return
         envelope = run.envelope()
         cid = str((envelope or {}).get("conversation_id") or "") or None
         if cid and cid != self.cid:
             if self.cid is None:
                 self.cid = cid
-                self._bind(db, records, cid, created=not resume, plan=plan)
+                self._bind(db, records, cid, created=not resumed, plan=plan)
                 marked.append((PROVIDER, cid))
                 handoff.enter_running(marked[-1])
             else:
                 _log.warning("agy answered in %s, not %s", cid, self.cid)
         if self.cid is not None:
             self._show(self._transcript(self.cid), before, shown, whole=True)
-        self._settle(envelope, code, run.tail())
-        return True
+        self._settle(envelope, code, run.tail(), base=base, first_block=first_block)
 
-    def _settle(self, envelope: Optional[dict], code: Optional[int], said: str) -> None:
-        """The envelope's reply, usage and denied actions; a failed run fails the turn."""
+    def _settle(self, envelope: Optional[dict], code: Optional[int], said: str, *, base: dict,
+                first_block: int) -> None:
+        """The envelope's reply, usage and denied actions, added to the runs before it (their
+        usage ``base``, its own blocks from ``first_block``); a failed run fails the turn."""
         if envelope is None:
             if code == agy.TIMEOUT_EXIT:
                 raise _failure("agy stopped the turn at its time limit (--print-timeout)")
@@ -482,27 +649,11 @@ class AntigravityTurn:
                 raise _signed_out(self.model_id)
             last = said.strip().splitlines()[-1] if said.strip() else f"agy ended (exit {code}) without an answer"
             raise _failure(last)
-        usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
+        from openprogram.runtime.harnesses.usage import antigravity_result
 
-        def number(*keys: str) -> int:
-            for key in keys:
-                try:
-                    if usage.get(key) is not None:
-                        return int(usage[key])
-                except (TypeError, ValueError):
-                    pass
-            return 0
-        if usage:
-            self.usage["input_tokens"] = number("input_tokens", "prompt_tokens")
-            self.usage["output_tokens"] = (number("output_tokens", "completion_tokens", "candidates_tokens")
-                                           + number("thinking_tokens"))
-            self.usage["cache_read_tokens"] = number("cache_read_tokens", "cached_tokens")
-        try:
-            turns = int(envelope.get("num_turns") or 0)
-        except (TypeError, ValueError):
-            turns = 0
-        self.usage["agent_iteration_count"] = max(self.usage["agent_iteration_count"], turns)
-        self.usage["provider_request_count"] = max(self.usage["provider_request_count"], turns)
+        turns = antigravity_result(self.usage, envelope, base=base)
+        for count in ("agent_iteration_count", "provider_request_count"):
+            self.usage[count] = max(self.usage[count], base[count] + turns)
         response = str(envelope.get("response") or "").strip()
         denied = agy.denied_lines(envelope.get("denied_actions"))
         status = str(envelope.get("status") or "").upper()
@@ -516,7 +667,7 @@ class AntigravityTurn:
                 raise _signed_out(self.model_id)
             raise _failure(message.strip().splitlines()[0] if not denied else message.strip())
         from openprogram.state.messages.reply_text import reply_text
-        if response and response not in reply_text(self.blocks):
+        if response and response not in reply_text(self.blocks[first_block:]):
             self._add_text("text", response)
         if denied:
             self._add_text("text", _denied_note(denied))
@@ -525,26 +676,25 @@ class AntigravityTurn:
         """Show one step; whether the turn ended with it."""
         from openprogram.state.store.session.external_import import antigravity
         kind, source = step.get("type"), step.get("source")
-        if kind == "USER_INPUT" and (source == "USER_EXPLICIT" or (self.via == AGY and self.own is None)):
-            if self.own is None:
-                self.own = antigravity.turn_id(index)
-                return False
-            return True  # the person wrote again in the app: this turn is over
-        if self.own is None:
+        if self._opens_turn(step):
+            ours = self._is_ours(index, step)
+            self.theirs = self.via == APP and not ours
+            self.interrupted = bool(self.pending)
+            return not ours  # the person wrote again in the app: this turn is over
+        answers = source == "MODEL" and kind == "PLANNER_RESPONSE"
+        if self.interrupted and answers:
+            # The model went on without the results still missing.
+            self._close_cards()
+            self.interrupted = False
+        # A call made before a message typed in the app still gets its result.
+        if not self.taken or (self.theirs and not (self.interrupted and source == "MODEL")):
             return False
-        if source == "MODEL" and kind == "PLANNER_RESPONSE":
+        if answers:
             self.usage["agent_iteration_count"] += 1
             self.usage["provider_request_count"] += 1
-            for ours, theirs in (("input_tokens", "input_tokens"), ("output_tokens", "output_tokens"),
-                                 ("cache_read_tokens", "cache_read_tokens")):
-                try:
-                    self.usage[ours] += int(step.get(theirs) or 0)
-                except (TypeError, ValueError):
-                    pass
-            try:
-                self.usage["context_tokens"] = int(step.get("input_tokens") or 0) + int(step.get("cache_read_tokens") or 0)
-            except (TypeError, ValueError):
-                pass
+            from openprogram.runtime.harnesses.usage import antigravity_step
+
+            antigravity_step(self.usage, step)
             if step.get("thinking"):
                 self._add_text("thinking", str(step["thinking"]))
             if step.get("content"):
@@ -568,19 +718,19 @@ class AntigravityTurn:
         return False
 
     def _remember(self, db, *, seen: bool) -> None:
+        # A message the conversation did not get is told with the next turn, like any it missed.
+        held = self.messages[self.messages.index(self.untold[0]) - 1] if self.untold else self.messages[-1]
         try:
             record = handoff.read_records(db, self.req.session_id, PROVIDER).get(self.key) or {}
             own = list(record.get("own_turns") or []) if record.get("thread_id") == self.cid else []
-            if self.own and self.own not in own:
-                own = (own + [self.own])[-_OWN_TURNS_KEPT:]
+            own = (own + [t for t in self.own if t not in own])[-_OWN_TURNS_KEPT:]
             update: dict = {"thread_id": self.cid, "own_turns": own, "via": self.via}
             if self.cwd:
                 update["cwd"] = self.cwd
             if seen:
-                update.update(seen=self.assistant_msg_id, at=time.time())
+                update.update(seen=held if self.untold else self.assistant_msg_id, at=time.time())
             elif self.own:
-                update.update(handoff.held_record(self.history, getattr(self.req, "user_msg_id", None),
-                                                  getattr(self.req, "user_text", None)))
+                update.update(handoff.held_record(self.history, held, getattr(self.req, "user_text", None)))
             handoff.write_record(db, self.req.session_id, PROVIDER, self.key, update)
         except Exception:  # noqa: BLE001 - the next turn hands off what it cannot tell
             _log.warning("Antigravity conversation record not kept for %s", self.req.session_id, exc_info=True)
@@ -604,7 +754,7 @@ def _new_conversation(brain: Path, there: set[str], text: str) -> Optional[str]:
     """The conversation a first headless run started: a folder new since it started whose
     first message is the one sent."""
     from openprogram.state.store.session.external_import import antigravity
-    want = " ".join(text.split())[:200]
+    want = _words(text)[:_COMPARED]
     for cid in sorted(_folders(brain) - there):
         try:
             order, steps = antigravity._read_steps(brain / cid / antigravity.TRANSCRIPT)
@@ -613,8 +763,8 @@ def _new_conversation(brain: Path, there: set[str], text: str) -> Optional[str]:
         first = next((steps[i] for i in order if steps[i].get("type") == "USER_INPUT"), None)
         if first is None:
             continue
-        said = " ".join(antigravity.request_text(first.get("content")).split())
-        if want and (want in said or (said and said[:200] in " ".join(text.split()))):
+        said = _words(antigravity.request_text(first.get("content")))
+        if want and (want in said or (said and said[:_COMPARED] in _words(text))):
             return cid
     return None
 

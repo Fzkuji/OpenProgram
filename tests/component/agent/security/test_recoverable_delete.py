@@ -735,6 +735,7 @@ def test_wheel_contains_both_runtime_shims(tmp_path):
         "openprogram/models/part_ports.py",
         "openprogram/state/__init__.py",
         "openprogram/state/facts/host.py",
+        "openprogram/state/facts/memory.py",
         "openprogram/state/facts/model.py",
         "openprogram/state/facts/setting_rules.py",
         "openprogram/state/sandbox/settings.py",

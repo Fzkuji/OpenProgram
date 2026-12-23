@@ -1,0 +1,47 @@
+<title>Counted work</title>
+<meta name="description" content="What a change adds to the main paths of the Worker and of the page is counted before it enters dev: the paths, the counts, the budgets and how one is changed.">
+<meta name="covers" content="scripts/testing/perf/work_check.py scripts/testing/perf/work_paths.py scripts/testing/perf/work_counter.py scripts/testing/perf/work_world.py scripts/testing/perf/page_work.py apps/web/tests/perf/perf-budgets.json">
+<h1 id="counted-work">Counted work</h1>
+<p>What a change adds to the main paths is counted before it enters <code translate="no">dev</code>, without a build. This page belongs to the <a href="performance-architecture.html#gates">performance gates</a>; the <a href="../testing/test-system.html#gate">merge gate</a> runs it: <code translate="no">python -m scripts.testing.perf worker</code> for a change to the package, <code translate="no">python -m scripts.testing.perf page</code> for a change to the Web sources. The first takes about a minute on a busy machine, the second ten seconds.</p>
+<h2 id="paths">Paths and counts</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Check</th><th scope="col">Paths</th><th scope="col">Counted</th></tr></thead>
+<tbody>
+<tr><th scope="row">Worker</th><td>Start until the port is open, first page, a conversation of 4 and of 1,000 turns opened cold and warm, the graph of the long one, the conversation list, the code loaded by itself after the first page, search, a first and a later message, one tool step, a reply in 40 pieces, a message in the long conversation, two idle seconds, and everything together</td><td>Files opened, bytes read and written, waits for the disk, log records folded, SQL statements, Git and other processes, modules imported and those imported on the event loop, connections to other computers, frames and bytes sent, Python calls</td></tr>
+<tr><th scope="row">Page</th><td>Code at the start, of the shell and on demand; opening at N and 10N, a reply in 40 pieces, a tool step, typing, a conversation that moves up, a switch and the switch back, an idle minute</td><td>Script and style bytes by module, commits, components rendered, requests, socket messages, storage bytes, DOM nodes</td></tr>
+</tbody>
+</table>
+<ul>
+<li>The Worker is the real process on a temporary home with a synthetic user (<code translate="no">work_world.py</code>) and a local model. <code translate="no">work_counter.py</code> counts inside it and gives each count to the request that caused it, also in the threads, pools and tasks the request starts, so background work and load do not move the counts.</li>
+<li>A thread of the Worker's own can do a request's work, or make the request wait: a listener that reads a conversation again after a write, for one. No path is charged for it, so <code translate="no">in_all</code> holds the total of the run, and names each contributor with what it worked for.</li>
+<li>The page is the whole app shell in Node, compiled as the build does it, with a virtual clock and the answers of the <a href="performance-architecture.html#scenarios">replay</a>. It has no layout: scrolling, forced layouts and painting stay with the scenarios.</li>
+<li>Not counted: work inside the <a href="../runtime/operations/worker-processes.html#utility-host">Utility host</a> and other processes (their starts are), and what a request puts off by more than a second.</li>
+<li>Real time is in neither. A change that does the same work more slowly shows in the <a href="performance-architecture.html#watch">performance log</a>.</li>
+</ul>
+<h2 id="budgets">Budgets</h2>
+<p>Section <code translate="no">work</code> of <code translate="no">perf-budgets.json</code> holds for each path and count the most it may be, the reason, and its largest contributors.</p>
+<p>A budget is the largest count of about a hundred runs under load, plus the tolerance of its kind, which has a reason too.</p>
+<p>A single run can still be over once in a while, when two readers build the same thing at the same moment: the gate counts again and refuses only what is over both times.</p>
+<p>Where the parent commit is over as well, what the change adds on top is refused. A count without a budget is held at 0. A failure reads:</p>
+<pre translate="no"><code>send: files_opened is over its budget
+    budget 155 (up to 170 passes), now 450; grew most: …/session_log.py read_appended: 156, was 15</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">To</th><th scope="col">Do</th></tr></thead>
+<tbody>
+<tr><th scope="row">See every count</th><td>Add <code translate="no">--all</code>; <code translate="no">--runs 5</code> also shows what moves between runs</td></tr>
+<tr><th scope="row">Keep a gain</th><td><code translate="no">--update-budgets</code> after the change is merged. A lowered budget keeps its reason; correct the reason when it no longer says why. Counts that move between runs keep their budget until they are below the least seen</td></tr>
+<tr><th scope="row">Allow more</th><td><code translate="no">--update-budgets --reason '…'</code>. A budget or tolerance raised under the reason it had is refused, so the reason is read in the review</td></tr>
+</tbody>
+</table>
+<h2 id="costs">The largest costs today</h2>
+<p>What the budgets record, and what lowers each:</p>
+<table class="stack">
+<thead><tr><th scope="col">Path</th><th scope="col">Count</th><th scope="col">Falls when</th></tr></thead>
+<tbody>
+<tr><th scope="row">Long conversation, cold</th><td>2,349 records folded, 1.9 MB read</td><td>only its newest turns are read</td></tr>
+<tr><th scope="row">Message in the long one</th><td>4 million Python calls</td><td>the request takes the history it converted before</td></tr>
+<tr><th scope="row">Graph of the long one</th><td>1.7 MB sent, to every page whenever a branch is named</td><td>it is sent only where the History panel is open, and only what changed</td></tr>
+<tr><th scope="row">First page</th><td>5 MB read, 22 requests of the page</td><td>the project list is read once, and the page asks for each thing once</td></tr>
+<tr><th scope="row">Shell code</th><td>3.9 MB script before compression</td><td>the editor, the file tree and formulas load when they are first used</td></tr>
+</tbody>
+</table>

@@ -179,6 +179,46 @@ def test_next_turn_finishes_while_previous_memory_write_waits(tmp_db, monkeypatc
     assert seen[-1] == ("slow", "second")
 
 
+def test_no_turn_waits_for_the_side_work_of_the_turns_before_it(tmp_db, monkeypatch):
+    """Title, branch label, topics and memory all wait on their model. Turns
+    go on, and the waiting work does not grow with them."""
+    from collections import Counter
+    from threading import Event, Lock
+
+    from openprogram.models.providers.streaming import background_llm
+    from openprogram.runtime.conversation import topics
+    from openprogram.runtime.conversation.turn_runtime import titles
+
+    release, lock, waiting, given_up = Event(), Lock(), Counter(), []
+
+    def held(kind, answer=None):
+        def wait(*_args, **_kwargs):
+            with lock:
+                waiting[kind] += 1
+            if not release.wait(30):
+                given_up.append(kind)
+            return answer
+        return wait
+
+    monkeypatch.setattr(titles, "generate_title_for_messages", held("title"))
+    monkeypatch.setattr(background_llm, "build_background_llm", lambda **_kw: held("branch label"))
+    monkeypatch.setattr(topics, "sort_asks", held("topics", True))
+    monkeypatch.setattr(D, "_memory_write", held("memory"))
+    turns = 20
+    try:
+        for i in range(turns):
+            _run_turn(f"step {i}", session_id="side")
+        assert len(_texts(tmp_db.get_branch("side"), "assistant")) == turns
+        assert not given_up, "a turn ended only after this gave up waiting"
+        # Titles and labels are asked for at turns 1, 6 and 16 only, topics and
+        # memory have one worker per conversation.
+        assert waiting == {"title": 3, "branch label": 3, "topics": 1, "memory": 1}
+    finally:
+        release.set()
+    D._memory_jobs.join()
+    assert waiting["memory"] == turns, "every turn is still offered to memory, in order"
+
+
 def test_blocked_writer_does_not_stall_another_session(tmp_db, monkeypatch):
     from threading import Event
 

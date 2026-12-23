@@ -22,6 +22,9 @@ from openprogram.models.providers.types import (
     AssistantMessage,
     Context,
     EventDone,
+    EventError,
+    EventServerToolStart,
+    EventStructuredOutputEnd,
     EventStart,
     EventTextDelta,
     EventTextStart,
@@ -31,6 +34,7 @@ from openprogram.models.providers.types import (
     EventToolCallStart,
     Model,
     ModelCost,
+    ServerToolUse,
     SimpleStreamOptions,
     TextContent,
     ThinkingContent,
@@ -95,7 +99,9 @@ class Scripted:
             for step in script:
                 if isinstance(step, BaseException):
                     raise step
-                if step == "stall":
+                if not isinstance(step, str):
+                    yield step
+                elif step == "stall":
                     await asyncio.Event().wait()
                 elif step == "start":
                     yield EventStart(partial=_message(model))
@@ -245,6 +251,9 @@ def test_a_governed_request_is_one_attempt(monkeypatch):
     class Reservation:
         def clamp(self, options, model=None):
             return options
+
+        def check_startable(self):
+            pass
 
         def start(self):
             pass
@@ -475,3 +484,445 @@ def test_a_stopped_google_stream_still_ends_as_aborted(monkeypatch):
     events = asyncio.run(consume())
     assert _types(events) == ["start", "error"]
     assert events[-1].reason == "aborted"
+
+
+def _search():
+    tool = ServerToolUse(id="hosted", name="web_search")
+    return EventServerToolStart(content_index=0, partial=_message(_model(), [tool]))
+
+
+@pytest.mark.parametrize("progress", [
+    _search(),
+    EventStructuredOutputEnd(mode="native", attempt=1, value={"ok": True}),
+    {"type": "servertool_end"},
+    {"type": "start", "partial": _search().partial.model_dump()},
+    {"type": "text_delta", "partial": _search().partial.model_dump(), "delta": "a"},
+])
+def test_replay_boundary_resend_never_repeats_remote_progress(progress):
+    provider = Scripted([progress, ConnectionResetError("connection lost")], ["start", "done"])
+    events, error = asyncio.run(_read(provider, state=RecoveryState()))
+
+    assert provider.calls == 1
+    assert events == [progress]
+    assert isinstance(error, ProviderStreamError)
+    assert error.transport_exhausted and not error.retryable
+
+
+@pytest.mark.parametrize("serialized", [False, True])
+def test_replay_boundary_terminal_error_after_hosted_tool_is_final(serialized):
+    final = _message(_model())
+    final.stop_reason = "error"
+    final.error_retryable = True
+    final.error_message = "ReadError: connection lost"
+    event = EventError(reason="error", error=final)
+    provider = Scripted(["start", _search(), event.model_dump() if serialized else event])
+    events, error = asyncio.run(_read(provider, state=RecoveryState()))
+    assert error is None
+    message = EventError.model_validate(events[-1]).error
+    assert message.error_transport_exhausted and message.error_retryable is False
+
+
+def test_replay_boundary_first_terminal_is_authoritative(ledger_model):
+    model_id, row = ledger_model
+    provider = Scripted(["start", "done", "done", ConnectionResetError("late disconnect")])
+    events, error = asyncio.run(_read(provider, state=RecoveryState(), model_id=model_id))
+    assert error is None
+    assert _types(events) == ["start", "done"]
+    assert (provider.calls, provider.closed, row().events) == (1, 1, 1)
+
+
+def test_replay_boundary_serialized_partial_usage_survives_a_disconnect(ledger_model):
+    model_id, row = ledger_model
+    partial = _message(_model(model_id), usage=Usage(input=62, output=1))
+    provider = Scripted([{"type": "start", "partial": partial.model_dump()}, ConnectionResetError("lost")])
+    _, error = asyncio.run(_read(provider, state=RecoveryState(limit=0), model_id=model_id))
+    assert isinstance(error, ConnectionResetError)
+    usage = row()
+    assert usage is not None
+    assert (usage.events, usage.input_tokens, usage.output_tokens) == (1, 62, 1)
+
+
+@pytest.mark.parametrize("usage,expected", [(Usage(), 40), (Usage(input=0, output=0), 0)])
+def test_replay_boundary_partial_usage_fills_only_missing_final_counters(ledger_model, usage, expected):
+    model_id, row = ledger_model
+    provider = Scripted(["usage", EventDone(reason="stop", message=_message(_model(model_id), usage=usage))])
+    events, error = asyncio.run(_read(provider, state=RecoveryState(), model_id=model_id))
+    assert error is None
+    assert events[-1].message.usage.input == expected
+    if expected:
+        assert (row().events, row().input_tokens) == (1, expected)
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_replay_boundary_stop_or_deadline_prevents_start(expired):
+    from openprogram.models.providers.http_transport.deadline import reset_deadline, set_deadline
+
+    provider = Scripted(["start", "done"])
+    signal = asyncio.Event()
+    if not expired:
+        signal.set()
+    token = set_deadline(0 if expired else None)
+    try:
+        events, error = asyncio.run(_read(provider, SimpleStreamOptions(api_key="k", signal=signal)))
+    finally:
+        reset_deadline(token)
+    assert events == [] and provider.calls == 0
+    assert isinstance(error, ProviderStreamError if expired else ExecInterrupt)
+
+
+@pytest.mark.parametrize("deadline", [False, True])
+def test_replay_boundary_interrupts_a_silent_provider_even_without_idle_limit(deadline, ledger_model):
+    import time
+
+    from openprogram.models.providers.http_transport.deadline import reset_deadline, set_deadline
+
+    model_id, row = ledger_model
+    provider = Scripted(["usage", "stall"], bounds_own_stream_idle=True)
+    signal = asyncio.Event()
+
+    async def consume():
+        token = set_deadline(time.monotonic() + 0.15 if deadline else None)
+        try:
+            options = SimpleStreamOptions(api_key="k", signal=signal)
+            stream = stream_simple_with_provider(provider, _model(model_id), _context(), options)
+            assert (await anext(stream)).type == "start"
+            task = asyncio.create_task(anext(stream))
+            if not deadline:
+                asyncio.get_running_loop().call_soon(signal.set)
+            with pytest.raises(ProviderStreamError if deadline else ExecInterrupt):
+                await asyncio.wait_for(task, timeout=1)
+        finally:
+            reset_deadline(token)
+
+    asyncio.run(consume())
+    assert (provider.calls, provider.closed) == (1, 1)
+    assert (row().events, row().input_tokens) == (1, 40)
+
+
+@pytest.mark.parametrize("hosted", [True, False])
+def test_replay_boundary_request_repair_checks_hosted_result_and_cancellation(monkeypatch, hosted):
+    from openprogram.models.providers.failures import request_repair
+
+    signal = asyncio.Event()
+    msg = _search().partial if hosted else _message(_model())
+    msg.stop_reason = "error"
+    msg.error_message = "Bad request"
+    failure = EventError(reason="error", error=msg)
+    provider = Scripted(["start", failure], ["start", "done"])
+
+    def repair(_model, ctx, _failure):
+        if not hosted:
+            signal.set()
+        return ctx
+
+    monkeypatch.setattr(request_repair, "mended", repair)
+    events, error = asyncio.run(_read(provider, SimpleStreamOptions(api_key="k", signal=signal)))
+    assert provider.calls == 1
+    if hosted:
+        assert _types(events) == ["start", "error"]
+        assert events[-1].error.error_retryable is False
+    else:
+        assert isinstance(error, ExecInterrupt)
+
+
+@pytest.mark.parametrize("failure", [None, ConnectionResetError("broken producer")])
+def test_replay_boundary_unfinished_producer_wakes_consumer_and_result(failure):
+    from openprogram.models.providers.streams.event_stream import AssistantMessageEventStream
+
+    async def consume():
+        stream = AssistantMessageEventStream()
+
+        async def producer():
+            stream.push(EventStart(partial=_message(_model())))
+            if failure:
+                raise failure
+
+        stream.attach_producer(asyncio.create_task(producer()))
+        assert (await anext(stream)).type == "start"
+        with pytest.raises(ConnectionResetError if failure else RuntimeError) as events:
+            await asyncio.wait_for(anext(stream), timeout=0.5)
+        with pytest.raises(type(events.value)) as result:
+            await asyncio.wait_for(stream.result(), timeout=0.5)
+        assert result.value is events.value
+
+    asyncio.run(consume())
+
+
+def test_replay_boundary_unfinished_iterator_keeps_observed_usage(ledger_model):
+    model_id, row = ledger_model
+    provider = Scripted(["usage"])
+    events, error = asyncio.run(_read(provider, state=RecoveryState(limit=0), model_id=model_id))
+    assert _types(events) == ["start"]
+    assert error is not None and "final" in str(error)
+    assert (row().events, row().input_tokens) == (1, 40)
+
+
+def test_replay_boundary_mutable_partial_usage_survives_a_counter_reset(ledger_model):
+    model_id, row = ledger_model
+
+    class Mutable(Scripted):
+        async def stream_simple(self, model, context, options=None):
+            partial = _message(model, usage=Usage(input=31, output=4))
+            yield EventStart(partial=partial)
+            partial.usage = Usage()
+            raise ConnectionResetError("connection lost")
+
+    _, error = asyncio.run(_read(Mutable(), state=RecoveryState(limit=0), model_id=model_id))
+    assert isinstance(error, ConnectionResetError)
+    usage = row()
+    assert usage is not None
+    assert (usage.events, usage.input_tokens, usage.output_tokens) == (1, 31, 4)
+
+
+@pytest.mark.parametrize("shape", ["replace", "prepend", "shared", "late_write"])
+@pytest.mark.parametrize("serialized", [False, True])
+def test_replay_boundary_hosted_work_in_rewritten_snapshots(shape, serialized):
+    tool = _search().partial.content[0]
+
+    def report():
+        yield "start"
+        partial = _message(_model(), [ThinkingContent(thinking=""), TextContent(text="")])
+        announcement = EventTextStart(content_index=1, partial=partial)
+        if serialized:
+            announcement = announcement.model_dump()
+        yield announcement
+        if shape in ("replace", "prepend"):
+            blocks = [tool, TextContent(text="a")]
+            if shape == "prepend":
+                blocks.insert(1, ThinkingContent(thinking=""))
+            delta = EventTextDelta(content_index=len(blocks) - 1, delta="a", partial=_message(_model(), blocks))
+            yield delta.model_dump() if serialized else delta
+        else:
+            # Adapters may share the same object between events. A final
+            # update may happen immediately before their next read raises.
+            snapshot = announcement["partial"] if serialized else announcement.partial
+            blocks = snapshot["content"] if serialized else snapshot.content
+            blocks[0] = tool.model_dump() if serialized else tool
+            if shape == "shared":
+                if serialized:
+                    yield {"type": "text_delta", "content_index": 1, "delta": "a", "partial": snapshot}
+                else:
+                    yield EventTextDelta(content_index=1, delta="a", partial=snapshot)
+                # Removing the tool later cannot undo its execution.
+                blocks.pop(0)
+        yield ConnectionResetError("lost")
+
+    provider = Scripted(report(), ["start", "done"])
+    events, error = asyncio.run(_read(provider, state=RecoveryState()))
+    assert provider.calls == 1
+    assert all((event.get("type") if isinstance(event, dict) else event.type) != "retry" for event in events)
+    assert isinstance(error, ProviderStreamError)
+    assert error.replay_blocked and error.transport_exhausted and not error.retryable
+
+
+@pytest.mark.parametrize("evidence", ["empty", "hosted_start", "hosted_event"])
+@pytest.mark.parametrize("ending", ["disconnect", "stop", "cancel"])
+def test_replay_boundary_hosted_start_is_metered_after_interruption(ledger_model, evidence, ending):
+    model_id, row = ledger_model
+    partial = _message(_model(model_id), [] if evidence == "empty" else _search().partial.content)
+    first = (EventServerToolStart(content_index=0, partial=partial) if evidence == "hosted_event"
+             else EventStart(partial=partial))
+    failure = {"disconnect": ConnectionResetError("lost"), "stop": ExecInterrupt("stopped"),
+               "cancel": asyncio.CancelledError()}[ending]
+    provider = Scripted([first, failure])
+    read = _read(provider, state=RecoveryState(limit=0), model_id=model_id)
+    if ending == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(read)
+    else:
+        _, error = asyncio.run(read)
+        if ending == "stop" or evidence == "empty":
+            assert error is failure
+        else:
+            assert isinstance(error, ProviderStreamError) and error.replay_blocked
+    assert provider.calls == 1
+    usage = row()
+    if evidence == "empty":
+        assert usage is None
+    else:
+        assert usage is not None
+        assert (usage.events, usage.unknown_cost_events) == (1, 1)
+
+
+@pytest.mark.parametrize("evidence", ["unreported", "partial", "terminal"])
+def test_provider_acknowledging_stop_counts_the_delivered_request_once(ledger_model, evidence):
+    model_id, row = ledger_model
+    signal = asyncio.Event()
+    calls = []
+
+    class Provider:
+        async def stream_simple(self, model, context, options):
+            calls.append(model.id)
+            part = _message(model, usage=Usage(input=7) if evidence == "partial" else None)
+            yield EventStart(partial=part)
+            yield EventTextDelta(content_index=0, delta="before stop", partial=part)
+            signal.set()
+            last = _message(model, usage=Usage(input=8, output=3) if evidence == "terminal" else None)
+            last.stop_reason = "aborted"
+            yield EventError(reason="aborted", error=last)
+
+    options = SimpleStreamOptions(api_key="fixture", signal=signal)
+    events, error = asyncio.run(_read(Provider(), options, model_id=model_id))
+    assert error is None and calls == [model_id]
+    assert _types(events) == ["start", "text_delta", "error"]
+    assert events[-1].reason == "aborted"
+    usage = row()
+    assert usage is not None and usage.events == 1
+    assert usage.unknown_cost_events == int(evidence == "unreported")
+    assert (usage.input_tokens, usage.output_tokens) == {
+        "unreported": (0, 0), "partial": (7, 0), "terminal": (8, 3),
+    }[evidence]
+
+
+@pytest.mark.parametrize("ending", ["ack", "provider_abort", "interrupted", "done"])
+@pytest.mark.parametrize(
+    "report, count, known, cost, source",
+    [
+        pytest.param(Usage(input=0, output=0), 0, True, 0, "configured", id="explicit-zero"),
+        pytest.param(Usage(total_tokens=11), 11, True, 0, "unknown", id="total"),
+        pytest.param(Usage(total_tokens=11, provider_cost_usd=0.03), 11, True, 0.03,
+                     "provider_reported", id="priced-total"),
+        pytest.param(Usage(provider_cost_usd=0.03), 0, False, 0.03, "provider_reported", id="cost-only"),
+        pytest.param(Usage(provider_cost_usd=0.0), 0, False, 0.0, "provider_reported", id="free"),
+        pytest.param(Usage(), 0, False, 0, "unknown", id="missing"),
+    ],
+)
+def test_stream_preserves_independent_token_and_price_reports(ledger_model, ending, report, count, known, cost, source):
+    from openprogram.models.usage.ledger import default_ledger
+
+    model_id, row = ledger_model
+    signal = asyncio.Event()
+
+    class Provider:
+        async def stream_simple(self, model, context, options):
+            partial = _message(model, usage=report if ending == "interrupted" else None)
+            yield EventStart(partial=partial)
+            yield EventTextDelta(content_index=0, delta="shown", partial=partial)
+            if ending == "interrupted":
+                raise ExecInterrupt("interrupted without a receipt")
+            last = _message(model, usage=report)
+            if ending == "done":
+                yield EventDone(reason="stop", message=last)
+                return
+            if ending == "ack":
+                signal.set()
+            last.stop_reason = "aborted"
+            yield EventError(reason="aborted", error=last)
+
+    options = SimpleStreamOptions(api_key="fixture", signal=signal)
+    events, error = asyncio.run(_read(Provider(), options, model_id=model_id))
+    if ending == "interrupted":
+        assert isinstance(error, ExecInterrupt)
+        assert _types(events) == ["start", "text_delta"]
+    else:
+        assert error is None
+        assert _types(events) == ["start", "text_delta", "done" if ending == "done" else "error"]
+    if ending == "done" and source == "unknown" and not known:
+        # No report on a normal, ungoverned completion retains its existing policy.
+        assert row() is None
+        return
+    summary = row()
+    assert summary is not None and summary.events == 1
+    assert (summary.total_tokens, summary.input_tokens, summary.output_tokens) == (count, 0, 0)
+    assert summary.unknown_cost_events == int(source == "unknown")
+    assert summary.cost_total == pytest.approx(cost)
+    [event] = [ev for ev in default_ledger.query_events() if ev["model_id"] == model_id]
+    assert bool(event["tokens_known"]) is known
+    assert event["cost_source"] == source
+    assert event["request_id"] is None
+
+
+def test_stop_receipt_explicit_zero_wins_over_a_larger_partial(ledger_model):
+    model_id, row = ledger_model
+    last = _message(_model(model_id), usage=Usage(input=0, output=0))
+    last.stop_reason = "aborted"
+    provider = Scripted(["usage", "text", EventError(reason="aborted", error=last)])
+    events, error = asyncio.run(_read(provider, model_id=model_id))
+    assert error is None and events[-1].error.usage.input == 0
+    assert (row().events, row().total_tokens, row().unknown_cost_events) == (1, 0, 0)
+
+
+@pytest.mark.parametrize("ending", ["interrupted", "aborted"])
+@pytest.mark.parametrize("placeholder", [Usage(), Usage(input=0, output=0)])
+def test_empty_start_alone_cannot_confirm_a_request(ledger_model, ending, placeholder):
+    model_id, row = ledger_model
+    model = _model(model_id)
+    start = EventStart(partial=_message(model, usage=placeholder))
+    last = _message(model)
+    last.stop_reason = "aborted"
+    end = ExecInterrupt("before dispatch") if ending == "interrupted" else EventError(reason="aborted", error=last)
+    events, error = asyncio.run(_read(Scripted([start, end]), model_id=model_id))
+    if ending == "interrupted":
+        assert isinstance(error, ExecInterrupt)
+    else:
+        assert error is None and events[-1].reason == "aborted"
+    assert row() is None
+
+
+@pytest.mark.parametrize("reported,expected", [(None, 0.03), (0.0, 0.0), (0.01, 0.01)])
+def test_cumulative_price_survives_out_of_order_partials_until_terminal_report(ledger_model, reported, expected):
+    model_id, row = ledger_model
+    model = _model(model_id)
+    latest = _message(model, usage=Usage(total_tokens=11, provider_cost_usd=0.03))
+    stale = _message(model, usage=Usage(total_tokens=5, provider_cost_usd=0.02))
+    last = _message(model, usage=Usage(provider_cost_usd=reported))
+    last.stop_reason = "aborted"
+    provider = Scripted([
+        EventStart(partial=latest),
+        EventTextDelta(content_index=0, delta="shown", partial=stale),
+        EventError(reason="aborted", error=last),
+    ])
+    events, error = asyncio.run(_read(provider, model_id=model_id))
+    assert error is None and events[-1].error.usage.total_tokens == 11
+    summary = row()
+    assert (summary.events, summary.total_tokens, summary.unknown_cost_events) == (1, 11, 0)
+    assert summary.cost_total == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("ending", ["ack", "provider_abort", "done"])
+@pytest.mark.parametrize("wire", [False, True])
+@pytest.mark.parametrize(
+    "observed,terminal,count,price",
+    [
+        pytest.param(Usage(provider_cost_usd=0.03), Usage(total_tokens=11), 11, 0.03, id="price-first"),
+        pytest.param(Usage(total_tokens=11), Usage(provider_cost_usd=0.03), 11, 0.03, id="tokens-first"),
+        pytest.param(Usage(provider_cost_usd=0.03), Usage(input=0, output=0), 0, 0.03, id="zero-tokens"),
+        pytest.param(Usage(provider_cost_usd=0.03), Usage(total_tokens=11, provider_cost_usd=0.0),
+                     11, 0.0, id="zero-price"),
+    ],
+)
+def test_terminal_report_fills_only_the_missing_usage_dimension(ledger_model, ending, wire, observed, terminal,
+                                                              count, price):
+    from openprogram.models.usage.ledger import default_ledger
+
+    model_id, row = ledger_model
+    signal = asyncio.Event()
+
+    class Provider:
+        async def stream_simple(self, model, context, options):
+            part = _message(model, usage=observed.model_copy())
+            yield EventStart(partial=_message(model))
+            delta = EventTextDelta(content_index=0, delta="shown", partial=part)
+            yield delta.model_dump() if wire else delta
+            last = _message(model, usage=terminal.model_copy())
+            if ending == "done":
+                event = EventDone(reason="stop", message=last)
+            else:
+                if ending == "ack":
+                    signal.set()
+                last.stop_reason = "aborted"
+                event = EventError(reason="aborted", error=last)
+            yield event.model_dump() if wire else event
+
+    options = SimpleStreamOptions(api_key="fixture", signal=signal)
+    events, error = asyncio.run(_read(Provider(), options, model_id=model_id))
+    assert error is None and len(events) == 3
+    summary = row()
+    assert (summary.events, summary.total_tokens, summary.unknown_cost_events) == (1, count, 0)
+    assert summary.cost_total == pytest.approx(price)
+    [event] = [ev for ev in default_ledger.query_events() if ev["model_id"] == model_id]
+    assert event["tokens_known"] and event["cost_source"] == "provider_reported"
+    result = (EventDone.model_validate(events[-1]).message if ending == "done"
+              else EventError.model_validate(events[-1]).error)
+    assert result.usage.total_tokens == count
+    assert result.usage.provider_cost_usd == pytest.approx(price)

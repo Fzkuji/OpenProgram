@@ -13,7 +13,7 @@
   <text class="t-soft" x="0" y="82">错误、提问、权限</text>
   <line class="ln" x1="170" y1="28" x2="210" y2="28" marker-end="url(#wr-a)"/>
   <text class="t-big" x="222" y="34">连接队列</text>
-  <text class="t-soft" x="222" y="62">256 帧或 4 MiB</text>
+  <text class="t-soft" x="222" y="62">256 帧等待 · 4 MiB</text>
   <text class="t-soft" x="222" y="82">保留 64 帧、1 MiB</text>
   <line class="ln" x1="392" y1="28" x2="432" y2="28" marker-end="url(#wr-a)"/>
   <text class="t-big" x="444" y="34">单一发送者</text>
@@ -29,7 +29,7 @@
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>先持久化</strong><small>聊天结果、Job 终态、错误、提问、权限</small></li>
-  <li><strong>连接队列</strong><small>256 帧或 4 MiB；保留 64 帧、1 MiB</small><p class="refused">关键帧无空间：关闭连接，state_recovery_required</p></li>
+  <li><strong>连接队列</strong><small>常规等待上限为 256 帧，其中预留 64 帧。4 MiB 字节上限包含预留的 1 MiB 和突发帧。</small><p class="refused">关键帧无空间：关闭连接，state_recovery_required</p></li>
   <li><strong>单一发送者</strong><small>唯一调用 ws.send_text</small></li>
   <li class="flow-end"><strong>浏览器</strong><small>重连后从清单、UserErrorStore、待答提问、Job 存储和请求结果恢复</small></li>
 </ol>
@@ -95,7 +95,7 @@
 <tr><th scope="row">游标</th><td>捕获的分支头加稳定的游标，分支上任何消息 id 都能找到它所在的轮次。游标不可用时返回明确的可重试错误，不进入重连循环。</td></tr>
 <tr><th scope="row">副作用</th><td>无：分页不修改历史或模型上下文，也不改变焦点、实时头、执行状态或提问重放</td></tr>
 <tr><th scope="row">分片</th><td>超过帧预算的历史和图响应按序分片、等待发送，由每个 socket 唯一的解码器重组。最后一片到达后，响应立即交给等待它的请求，排在它之后的实时通知在它之后应用。每连接：64 Mi UTF-16 码元、8 个未完成传输、1,024 个逻辑响应（<code translate="no">history-fragments.ts</code>）。缓冲随连接释放。</td></tr>
-<tr><th scope="row">线上大小</th><td>从 <code translate="no">extra</code> 去掉重复的提升字段。工具预览保留已授权的完整输出展开。</td></tr>
+<tr><th scope="row">线上大小</th><td>行把 part 和事实作为自己的字段发送，从不发送存储的 <code translate="no">extra</code>。工具预览保留已授权的完整输出展开。</td></tr>
 <tr><th scope="row">客户端</th><td>按标识在前面插入旧行，不替换较新内容。请求捕获加载代次，重新加载、切换分支或更换 socket 后被忽略。滚动位置保持锚定。</td></tr>
 <tr><th scope="row">重连</th><td>加载最新一页；继续现有执行恢复</td></tr>
 <tr><th scope="row" id="long-session-layout">长会话</th><td>图深度：带记忆的父链分类，然后迭代前序遍历；不用 Python 递归。父路径进入环的节点保持为独立根。分叉、重试、派生分支和调用子节点保持顺序和偏移。追问规范化只索引一次回复；泳道放置维护每泳道宽度和最大列，不再重扫。</td></tr>
@@ -147,6 +147,22 @@
 <li>先捕获现有帧顺序，再逐层替换；绝不把整个异步处理器放进 <code translate="no">to_thread</code>。</li>
 </ul>
 
+<h2 id="answering">应答一个请求</h2>
+<p>所有窗口由同一个事件循环应答，每个请求在循环上的开销会累加到所有窗口。Worker 自己的监听、同一 Wi-Fi 的监听和 WSL 的监听共用这些规则（<code translate="no">interfaces/server/ws_protocol.py</code>、<code translate="no">event_loop.py</code>、<code translate="no">route_table.py</code>、<code translate="no">frontend.py</code>）。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">步骤</th><th scope="col">规则</th><th scope="col">由什么保证</th></tr></thead>
+<tbody>
+<tr><th scope="row">页面文件</th><td><code translate="no">/_next/static/</code> 在所有者检查之后直接应答，不经过路由、限流和到其他电脑的转发。旧构建的文件仍得到让页面重新加载的应答。</td><td>一个文件最多 1,500 次 Python 调用；拒绝外来的 <code translate="no">Host</code> 或 <code translate="no">Origin</code>。这些文件不含所有者的内容，不需要会话</td></tr>
+<tr><th scope="row">API 路径</th><td>不带参数的路径从表里查出可能匹配的路由，保持原有顺序。其他路径、错误的方法和末尾斜杠都交给原来的路由器。之后增加或移除路由，表随之更新。</td><td><code translate="no">test_route_table.py</code>：每条路由有表和无表时应答相同；<code translate="no">/healthz</code> 最多 1,500 次调用</td></tr>
+<tr><th scope="row">自己的页面或 API</th><td>第一次 <code translate="no">/healthz</code> 和第一个页面不等待 HTTP 客户端库，也不等待网关 Agent。开发服务器是否应答，最多每秒询问一次。</td><td><code translate="no">test_first_requests_find_the_loop_free.py</code></td></tr>
+<tr><th scope="row">循环的步骤</th><td>有工作就绪时，循环最多每毫秒向系统查询一次新输入，因为查询会让出解释器。原来每一步都要等待繁忙的线程。Windows 完成端口的版本尚未测量。</td><td>旁边有繁忙线程时，40 步最多用普通循环一半的时间；5 毫秒内看到输入</td></tr>
+<tr><th scope="row">压缩</th><td>直接在本机建立的连接不压缩：对端和 <code translate="no">Host</code> 都是回环地址，且没有转发头（<code translate="no">owner_auth.direct_from_here</code>）。不能确定时按远程处理，使用级别 3 的 permessage-deflate 和 gzip。已配对电脑的 Worker 会表明身份，因此它的 SSH 隧道不会被当成本机窗口。</td><td><code translate="no">test_connection_compression.py</code>：发送 900 KB 时，本机窗口占用循环的时间最多为压缩连接的五分之一</td></tr>
+<tr><th scope="row">空闲时</th><td>监听只为请求、到期的定时器或结束的要求醒来，自己没有定时查看（<code translate="no">ws_protocol.listener</code>）</td><td><code translate="no">test_connection_compression.py</code></td></tr>
+<tr><th scope="row">文件和数据库</th><td>在线程中读取，协程不直接读取（<a href="../operations/worker-processes.html#enforcement">检查方式</a>）。</td><td>静态检查和服务器的测试</td></tr>
+</tbody>
+</table>
+<p>不使用 uvicorn 较新的 WebSocket 协议（<code translate="no">websockets-sansio</code>）：它把整个帧交给传输层而不等待客户端，发送超时因此发现不了停止读取的客户端。</p>
+
 <h2 id="websocket">WebSocket 投递</h2>
 <p><code translate="no">openprogram/interfaces/server/ws_delivery.py</code>。浏览器 WebSocket 没有自动背压（<a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSocket">MDN</a>），客户端 <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/bufferedAmount"><code translate="no">bufferedAmount</code></a> 不能替代服务端队列。生产线程只入队，通过事件循环安全调度（<a href="https://docs.python.org/3/library/asyncio-queue.html">asyncio.Queue</a>）。</p>
 <table class="stack">
@@ -159,14 +175,20 @@
 </tbody>
 </table>
 <dl class="pairs">
-<dt>容量</dt><dd>排队加在途。关键帧入队前先移除可合并增量。</dd>
+<dt>控制帧顺序</dt><dd>心跳应答可以先发。带会话和有效 <code translate="no">run_seq</code> 的运行状态探测应答可以越过尚未发送的进度、上下文统计和历史分片。运行中的探测应答还需指明任务标识。发送任务先完成正在发送的帧。</dd>
+<dt>接收顺序</dt><dd>客户端允许上述探测应答越过未完成的历史传输。存在待处理的消息确认、执行更新、终态或其他有序通知时，探测应答也按序等待。无有效序号的状态遵循原始顺序。</dd>
+<dt>传输边界</dt><dd>大响应按每批最多 131,072 个字符交给发送队列，生产者每批等待一次。发送端逐片编码，含 JSON 封装、转义和 UTF-8 字符在内，每片最多 16 KiB。两片之间可以优先发送控制帧。连续文本增量合并到 32 KiB 为止。</dd>
+<dt>读取期间的行更新</dt><dd>各会话暂存的行更新共享连接级字节预算。协议 3 的文本、思考和记录更新在暂存或发送队列溢出时按会话恢复，受影响的会话收到一次 <code translate="no">transcript_gap</code> 后重新读取。</dd>
+<dt>容量</dt><dd>常规上限为 256 帧，包含已排队和正在传输的帧。发送端开始写入前，突发到达的关键帧最多可额外排入 4,096 帧。所有帧都计入 4 MiB 字节上限。拒绝关键帧前，发送端先移除可替换的增量。</dd>
+<dt>单个大帧</dt><dd>这些上限用来发现不读取的客户端，而一个大的应答并不说明这一点。超过上限、不超过 32 MiB 的帧在没有帧等待时放行；处理器等待发送完成的应答排在它之前的帧之后，第二个大的应答排在第一个之后。同时只允许一个，其后的帧计数时不含它。发送超时仍会关闭不读取的客户端。因大小被拒绝的帧，其类型和大小写入日志。</dd>
 <dt>断开</dt><dd>取消发送者、释放队列、注销焦点；其他线程不持有 WebSocket Future</dd>
 <dt>聊天 ack</dt><dd>在用户消息持久存储之后；其他 ack 可按 <code translate="no">request_id</code> 幂等查询或重放</dd>
-<dt>客户端关闭</dt><dd>从 close 或超时推导传输状态，不依赖服务器帧</dd>
+<dt>客户端关闭</dt><dd>客户端通过连接关闭或超时发现断连。每个窗口由 <code translate="no">useWS</code> 持有一个连接，切换页面时保留。断连、交接或卸载时取消未完成的读取、回放和首次连接的变更查询。未确认发送的草稿和附件只归还一次。迟到的帧和回调不能确认或拒绝新的发送。只有仍挂载的实例能重连并读取断连期间的变更。</dd>
 <dt>无响应的连接</dt><dd>页面回到前台或网络恢复时，已打开的 socket 必须应答一次 ping：手机或远程地址限 2 秒；回环地址限 25 秒，因为对端失效时操作系统会报告连接关闭，没有应答只说明 Worker 正忙。未应答的 socket 会被替换。</dd>
 <dt>已关闭 socket 上的请求</dt><dd>随即结束，包括分片只到了一部分的响应</dd>
-<dt>指标</dt><dd><code translate="no">queue_frames</code>、<code translate="no">queue_bytes</code>、<code translate="no">oldest_age</code>、<code translate="no">coalesced</code>、<code translate="no">send_failures</code>、<code translate="no">disconnect_reason</code>、<code translate="no">recovery_mode</code>；不含帧内容</dd>
+<dt>指标</dt><dd><code translate="no">queue_frames</code>、<code translate="no">queue_bytes</code>、<code translate="no">oldest_age</code>、<code translate="no">priority_deliveries</code>、<code translate="no">max_queue_wait_s</code>、<code translate="no">max_send_s</code>、<code translate="no">coalesced</code>、<code translate="no">send_failures</code>、<code translate="no">disconnect_reason</code>、<code translate="no">recovery_mode</code>；不含帧内容</dd>
 <dt>目标重连</dt><dd>带抖动的退避；页面可见或显式重试可提前；先恢复协议状态再恢复会话投影</dd>
+<dt>终端客户端</dt><dd>下次连接前的等待逐次加倍，最多 5 秒。会话加载完成后，或没有加载的连接保持 2 秒后，等待重新从最短开始。仅仅连接成功不算，因此在加载时断开的连接不会立即重连。</dd>
 </dl>
 
 <h2 id="event-bus">EventBus</h2>
@@ -199,7 +221,7 @@
 <tr><th scope="row">长列表</th><td><code translate="no">MessageRow</code> memo、行回收、稳定 ID 数组。目标：Graph 面板不再把完整 Graph 正文塞进聊天存储。</td><td>1,000+ 节点时 DOM 和提交不线性增长</td></tr>
 <tr><th scope="row">错误界面</th><td>现有 Toast 和未读状态。目标：错误存储、持久卡片、后台标记、去重。</td><td>当前会话、后台会话、刷新后</td></tr>
 <tr><th scope="row">marked、KaTeX</th><td>本地打包；无 CDN 加载器和 WS 等待（<a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src"><code translate="no">script-src 'self'</code></a>，不用 <code translate="no">unsafe-inline</code> 或 <code translate="no">unsafe-eval</code>）</td><td>CSP 违规为零；可离线</td></tr>
-<tr><th scope="row">静态响应</th><td>同源导出、缓存头、<a href="https://starlette.dev/middleware/">Starlette gzip</a>，按 MIME 排除，大小写不敏感的 q 权重，显式 gzip 优先于 <code translate="no">*</code>。不重复压缩；不压缩 SSE；小响应不压缩。</td><td>协商、MIME 和已有编码回归</td></tr>
+<tr><th scope="row">静态响应</th><td>同源导出、缓存头、<a href="https://starlette.dev/middleware/">Starlette gzip</a>，按 MIME 排除，大小写不敏感的 q 权重，显式 gzip 优先于 <code translate="no">*</code>。不重复压缩；不压缩 SSE；小响应和<a href="#answering">本机的连接</a>不压缩。</td><td>协商、MIME 和已有编码回归</td></tr>
 <tr><th scope="row">代码拆分</th><td>非初始的中央标签面按需导入并显示等待状态</td><td><code translate="no">apps/web/scripts/runtime/check-static-resource-budget.mjs</code>：传输 2 MiB、初始脚本 650 KiB、每块 350 KiB，预构建按需库有各自上限</td></tr>
 <tr><th scope="row">浏览器主页</th><td>本地文字图标；不自动请求 favicon</td><td><code translate="no">check-local-runtime-assets.mjs</code></td></tr>
 </tbody>

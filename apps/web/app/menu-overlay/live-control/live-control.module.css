@@ -5,7 +5,16 @@
   user-select: none;
 }
 
-.hud :is(button, input, select, [data-slot="toggle-group"], [data-slot="toggle-group-item"]) {
+.hud :is(
+  button,
+  input,
+  select,
+  label,
+  [role="checkbox"],
+  [role="combobox"],
+  [data-slot="toggle-group"],
+  [data-slot="toggle-group-item"]
+) {
   -webkit-app-region: no-drag;
 }
 
@@ -30,6 +39,16 @@
 .dot[data-state="confirming"],
 .dot[data-state="error"] {
   background: var(--pill-danger);
+}
+
+.neutralCard {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+}
+
+.warnCard {
+  background: color-mix(in srgb, var(--pill-warn) 12%, var(--bg-secondary));
+  border: 1px solid color-mix(in srgb, var(--pill-warn) 45%, transparent);
 }
 
 .confirmCard {

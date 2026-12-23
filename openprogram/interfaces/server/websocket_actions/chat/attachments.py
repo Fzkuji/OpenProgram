@@ -6,6 +6,8 @@ import asyncio
 import json
 from openprogram.host._platform.filesystem import replace_file
 
+from .message_input import MessageRefused
+
 _log = logging.getLogger(__name__)
 
 
@@ -303,13 +305,13 @@ def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
         data = d.get("original_data", d.get("data")) if d.get("type") == "image" else d.get("data")
         name = _attachment_name(d, idx)
         if not isinstance(data, str) or len(data) > 4 * ((MAX_ATTACH_BYTES + 2) // 3):
-            raise ValueError(f"Cannot read attachment: {name}")
+            raise MessageRefused("attachment_refused", f"Cannot read attachment: {name}")
         try:
             raw = base64.b64decode(data, validate=True)
         except (ValueError, TypeError) as exc:
-            raise ValueError(f"Cannot read attachment: {name}") from exc
+            raise MessageRefused("attachment_refused", f"Cannot read attachment: {name}") from exc
         if len(raw) > MAX_ATTACH_BYTES or (turn_bytes + len(raw)) > MAX_TURN_ATTACH_BYTES:
-            raise ValueError(f"Attachment size limit exceeded: {name}")
+            raise MessageRefused("attachment_refused", f"Attachment size limit exceeded: {name}")
         turn_bytes += len(raw)
 
         sha = hashlib.sha256(raw).hexdigest()
@@ -343,7 +345,7 @@ def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
                 if not dest.exists():
                     dest.write_bytes(raw)
             except OSError as exc:
-                raise ValueError(f"Cannot save attachment: {name}") from exc
+                raise MessageRefused("attachment_refused", f"Cannot save attachment: {name}") from exc
             dedup[sha] = dest.name
             index_dirty = True
 
@@ -426,7 +428,7 @@ def _save_steer_images(session_id: str, images: list) -> list[dict]:
         try:
             raw = base64.b64decode(image.get("data") or "", validate=True)
         except (ValueError, TypeError) as exc:
-            raise ValueError(f"Cannot read attachment: {_attachment_name(image, index)}") from exc
+            raise MessageRefused("attachment_refused", f"Cannot read attachment: {_attachment_name(image, index)}") from exc
         extension = mimetypes.guess_extension(media_type.partition(";")[0].strip()) or ".img"
         path = folder / f"{hashlib.sha256(raw).hexdigest()}{extension}"
         try:
@@ -435,7 +437,7 @@ def _save_steer_images(session_id: str, images: list) -> list[dict]:
                 path.write_bytes(raw)
                 restrict_to_user(path)
         except OSError as exc:
-            raise ValueError(f"Cannot save attachment: {_attachment_name(image, index)}") from exc
+            raise MessageRefused("attachment_refused", f"Cannot save attachment: {_attachment_name(image, index)}") from exc
         saved.append({"path": str(path), "media_type": media_type})
     return saved
 

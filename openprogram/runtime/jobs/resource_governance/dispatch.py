@@ -9,7 +9,7 @@ from openprogram.runtime.jobs.resource_governance.contracts import (
     DispatchClaim,
 )
 from openprogram.runtime.jobs.resource_governance.tables import RunTables, load_job_sessions
-from openprogram.runtime.jobs.resource_governance.usage import _job_scope_chain
+from openprogram.runtime.jobs.resource_governance.usage import _job_scope_chain, _smallest
 from openprogram.runtime.execution.store.ownership import owns_store_schema
 
 
@@ -307,12 +307,12 @@ class DispatchOperations:
         chain = _job_scope_chain(self.ledger, self._read(), job_id)
         if not chain:
             return {}
+        jobs = [item for item in chain if item["scope_kind"] == "job"]
         return {
-            name: next((scope[name] for scope in chain if scope[name] is not None), None)
-            for name in (
-                "max_total_tokens", "max_cost_microusd",
-                "max_runtime_seconds", "idle_timeout_seconds",
-            )
+            "max_total_tokens": _smallest(chain, "max_total_tokens"),
+            "max_cost_microusd": _smallest(chain, "max_cost_microusd"),
+            "max_runtime_seconds": _smallest(jobs, "max_runtime_seconds"),
+            "idle_timeout_seconds": _smallest(jobs, "idle_timeout_seconds"),
         }
 
 

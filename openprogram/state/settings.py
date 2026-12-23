@@ -392,6 +392,17 @@ SETTINGS: list[SettingSpec] = [
         help_zh="通过 OpenProgram 内置的 Tailscale，把这个 OpenProgram 发布到公开的 https://<name>.ts.net 地址，其他设备在任何网络下都能访问，不用装 App。每台设备仍要用一次性验证码配对。在 设置 → 设备 里切换立即生效；在这里设置，下次启动时生效。",
     ),
     SettingSpec(
+        key="mesh.discoverable", path=("mesh", "discoverable"), group="Ports",
+        label="Always findable on the local network", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="When on, other computers running OpenProgram on the same network always find this one to pair "
+             "with. Off by default: this computer announces itself only while a computer is paired with it, "
+             "or for a few minutes after you look for computers or begin pairing on it.",
+        label_zh="在局域网内始终可被发现",
+        help_zh="打开后，同一网络中运行 OpenProgram 的其他电脑始终能找到这台电脑并与它配对。默认关闭："
+                "只有已配对电脑时，或在这台电脑上查找电脑、开始配对后的几分钟内，它才会在网络上声明自己。",
+    ),
+    SettingSpec(
         key="projects.auto_generate_logo",
         path=("projects", "auto_generate_logo"),
         group="Projects",

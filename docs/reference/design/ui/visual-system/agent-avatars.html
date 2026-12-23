@@ -51,13 +51,25 @@
 <tr><th scope="row">Live</th><td>a canvas that blinks, sways and looks around</td><td><code translate="no">live</code>; <code translate="no">AgentAvatar</code>'s default</td></tr>
 </tbody>
 </table>
-<p class="note">Renderer: <code translate="no">open-bot-avatar</code>, loaded on first use by <code translate="no">bot/runtime.ts</code>. <code translate="no">BotAvatar</code> mounts into a host element of the asked size. Live characters share one animation loop, pause off screen and when the page is hidden, and are the still picture under reduced motion.</p>
+<p class="note">Renderer: <code translate="no">open-bot-avatar</code>, loaded on first use by <code translate="no">bot/runtime.ts</code>. <code translate="no">BotAvatar</code> mounts into a host element of the asked size. Live characters share one frame loop, pause off screen and when the page is hidden, and are the still picture under reduced motion.</p>
+<p class="note">The frame loop is <code translate="no">bot/frame-clock.ts</code>. A character under 128px is drawn 30 times a second; the package's own loop asked for every display frame and skipped the rest, so the composer's chip kept an idle page at 120 frames a second. Ours sleeps on a timer until the next drawing is due.</p>
+<p class="note">The package takes no other loop, so <code translate="no">apps/web/scripts/runtime/bot-frame-clock.cjs</code> puts it in the package's place in every build and in the development server. A test fails when a new package version changes that file.</p>
 <p class="note">The silhouette is the picture: no circle clip, no tile. Uploaded and generated Agent pictures keep a rounded-square frame. <code translate="no">app/styles/design/icons.css</code> keeps a character's drawing at its body box's size inside controls that size svgs as icons.</p>
 
 <details>
 <summary>Warm-up: no frame spent preparing shapes</summary>
 <p>The renderer infers a shape's volume from its outline on first draw, 25 to 90 ms a shape, kept for the page's life. Seventeen Agents at once cost over half a second in one frame, and a still picture needs the same work.</p>
-<p><code translate="no">bot/warm.ts</code> prepares one shape per task: a waiting one in the next task, the rest in idle time after the renderer loads. Until ready, and in server markup, a character is its flat glyph in the box the renderer will use; the renderer replaces it in the same commit.</p>
+<p><code translate="no">bot/warm.ts</code> prepares one shape per task, and only shapes somebody is about to see. One shape cannot be split and takes longer than any idle period, so preparing the whole catalogue at every page load dropped frames.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Shapes</th><th scope="col">Prepared</th></tr></thead>
+<tbody>
+<tr><th scope="row">Of a character on the page</th><td>In the next task</td></tr>
+<tr><th scope="row">Of the Agents in the composer's Agent menu</th><td>In idle time, once the pointer or the focus reaches the chip</td></tr>
+<tr><th scope="row">Of the picker's tiles</th><td>In idle time, once the picker is open</td></tr>
+<tr><th scope="row">All others</th><td>Never</td></tr>
+</tbody>
+</table>
+<p>Until ready, and in server markup, a character is its flat glyph in the box the renderer will use; the renderer replaces it in the same commit.</p>
 </details>
 
 <details>
@@ -129,6 +141,7 @@
 <tr><th scope="row">The same project's repository gallery</th><td>15 more shapes, copied unchanged into <code translate="no">components/avatar/bot/gallery.ts</code> with the licence notice</td><td>MIT, Copyright Dominik Scholz</td></tr>
 </tbody>
 </table>
+<p class="note"><code translate="no">bot/frame-clock.ts</code> is adapted from the package's loop and carries the licence notice.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Alternative</th><th scope="col">Why not</th></tr></thead>
 <tbody>

@@ -10,8 +10,8 @@
 <tr><th scope="row">Auth, invalid request, context overflow, policy</th><td>Not retried</td></tr>
 <tr><th scope="row">Refused for its shape</th><td><a href="request-repair.html">Mended and resent</a></td></tr>
 <tr><th scope="row">Long silence on a stream</th><td>Fails after 10 min with no bytes or 15 min with no real data; no total limit</td></tr>
-<tr><th scope="row">Dead connection</th><td>30 s connect, TCP keepalive notices in about 60 s</td></tr>
-<tr><th scope="row">Break after content</th><td>Codex keeps the partial reply as <code translate="no">stop_reason="length"</code>. Other providers re-send the whole request on a transport failure and void the partial, see <a href="error-and-timeout-mechanism.html#resend">Re-sending a failed reply</a>.</td></tr>
+<tr><th scope="row">Dead connection</th><td>30 s connect; without traffic TCP keepalive notices in about 60 s, sent data that is not acknowledged in 20 s; a kept connection is <a href="../requests/request-build.html#provider-loop">checked before it carries a request</a></td></tr>
+<tr><th scope="row">Break after content</th><td>Reconcile hosted tools and delivered structured results first. Retractable drafts can restart. For the Codex partial response rules, see <a href="error-and-timeout-mechanism.html#resend">Re-sending a failed reply</a>.</td></tr>
 <tr><th scope="row">Network unreachable</th><td><a href="error-and-timeout-mechanism.html#network-wait">Waits for it</a></td></tr>
 <tr><th scope="row">Another model</th><td>Off by default; before the first token only</td></tr>
 <tr><th scope="row">Still failing</th><td><a href="error-taxonomy-propagation.html">Structured error in the UI</a></td></tr>
@@ -34,7 +34,8 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">http_transport/timeouts.py</code></th><td>The one timeout source, with context-scaling helpers</td></tr>
-<tr><th scope="row"><code translate="no">http_transport/http_client.py</code></th><td>Keepalive, per OS. Force-IPv4 binds an IPv4 source, since httpx has no Happy Eyeballs. <code translate="no">get_shared_async_client</code> is loop-keyed, so Codex reuses TLS across turns. Proxy through httpx <code translate="no">proxy=</code>.</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/http_client.py</code></th><td>The managed clients: timeouts, trace header, Bedrock signature. Force-IPv4 binds an IPv4 source, since httpx has no Happy Eyeballs. The connections are the process's (<code translate="no">connections.py</code>, <code translate="no">sockets.py</code>), so every adapter reuses TLS across turns.</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/link.py</code></th><td>Keepalive and the limit on unacknowledged data, per OS. Whether the computer slept or the network changed since a connection was opened.</td></tr>
 <tr><th scope="row"><code translate="no">http_transport/rate_limit.py</code></th><td>Parses <code translate="no">x-ratelimit-*</code>, <code translate="no">anthropic-ratelimit-*</code>; Codex warns when a bucket is low</td></tr>
 <tr><th scope="row"><code translate="no">retry_after_beyond_cap</code></th><td>One rule for the stream retry and <code translate="no">Runtime.exec</code></td></tr>
 <tr><th scope="row">Partial recovery, <code translate="no">openai_codex.py</code></th><td>A transient break after content finalizes the turn; permanent failures still fail</td></tr>
@@ -99,7 +100,7 @@
 <tr><th scope="row">HTTP version</th><td>forced 1.1</td><td>default</td><td>auto (h2)</td><td>n/a</td><td>httpx default (1.1)</td></tr>
 <tr><th scope="row">IPv6</th><td>autoSelectFamily</td><td>no</td><td>no</td><td>n/a</td><td>force-IPv4 switch</td></tr>
 <tr><th scope="row">TCP keepalive</th><td>undici default</td><td>no</td><td>30/10/3</td><td>n/a</td><td>30/10/3</td></tr>
-<tr><th scope="row">Connection reuse</th><td>keep-alive</td><td>WS pool, 55 min recycle</td><td>shared, rebuilt when stale</td><td>n/a</td><td>shared, loop-keyed</td></tr>
+<tr><th scope="row">Connection reuse</th><td>keep-alive</td><td>WS pool, 55 min recycle</td><td>shared, rebuilt when stale</td><td>n/a</td><td>one owner per process, 300 s idle; WS 10 min idle, 55 min recycle</td></tr>
 <tr><th scope="row">Key rotation</th><td>yes</td><td>no</td><td>pool, cooldowns</td><td>n/a</td><td>pool, cooldowns</td></tr>
 <tr><th scope="row">Model failover</th><td>yes</td><td>WS to HTTP only</td><td>chain</td><td>n/a</td><td>chain, off by default</td></tr>
 <tr><th scope="row">Break after first token</th><td>error</td><td>error</td><td>partial, continue</td><td>error</td><td>partial, continue (Codex); re-send (others)</td></tr>

@@ -29,7 +29,7 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: "0.11.16"
+          version: "0.13.17"
 
       # The package itself is needed because the generated reference pages come
       # from reading the real argparse tree and config schema.
@@ -75,6 +75,15 @@ jobs:
           grep -Fx 'google-site-verification: google01b0015fda12129e.html' \
             _publish/google01b0015fda12129e.html
           ls -la _publish
+
+      # When this fails the links still work: they go through latest.html.
+      - name: Point download links at the newest release's files
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+          python -m scripts.docs_site.resolve_downloads release.json _publish
 
       - name: Upload the site
         uses: actions/upload-pages-artifact@v5

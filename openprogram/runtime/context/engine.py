@@ -55,7 +55,10 @@ from openprogram.runtime.context.model import Context
 from openprogram.runtime.context.token_accounting.budget import BudgetAllocator, default_allocator
 from openprogram.runtime.context.compaction.persistence import Persister, covered_chain_ids, default_persister
 from openprogram.runtime.context.compaction.summarize import Summarizer, default_summarizer
+from openprogram.models.providers.shared.message_history import known_messages
+from openprogram.runtime.context.request_history import history_tokens
 from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens, real_context_window
+from openprogram.runtime.events.turn_performance import timed_compaction
 from openprogram.runtime.context.types import (
     CompactResult,
     TurnPrep,
@@ -313,6 +316,7 @@ class DefaultContextEngine(ContextEngine):
             audience=audience,
             exclude_live_prompt=exclude_live_prompt,
         )
+        agent_messages = known_messages(agent_messages)
         decision.append("input:dag render")
 
         # dag/overview.md §7: the caller (dispatcher) assembled the wire
@@ -355,6 +359,7 @@ class DefaultContextEngine(ContextEngine):
             system_prompt=system_prompt,
             history=agent_messages,
             tools=provider_tools,
+            history_tokens=history_tokens(agent_messages),
         )
 
         # 5. The size by the one rule (``token_accounting.measure``): the
@@ -403,11 +408,13 @@ class DefaultContextEngine(ContextEngine):
         extra: str | None = None,
         *,
         held: bool = False,
+        nothing_to_cut: bool = False,
     ) -> CompactResult:
         return CompactResult(
             ok=True,
             no_op=True,
             held=held,
+            nothing_to_cut=nothing_to_cut,
             tokens_before=tokens_before,
             tokens_after=tokens_before,
             duration_ms=int((time.time() - started) * 1000),
@@ -607,6 +614,9 @@ class DefaultContextEngine(ContextEngine):
             default_hold.clear_for(session_id, model)
         from openprogram.runtime.context.token_accounting import measure
         measure.forget(session_id, branch_id=branch)
+        # The chain's last request holds what the summary now stands in for.
+        from openprogram.runtime.context.compaction import fork
+        fork.forget(session_id, anchor_ids=[row.get("id") for row in history])
         from openprogram.models.usage.prefix_fingerprint import expect_break
         expect_break(session_id, "compaction")
 
@@ -649,6 +659,7 @@ class DefaultContextEngine(ContextEngine):
                   {"session": session_id})
         return result
 
+    @timed_compaction
     async def compact(self, *,
                       agent: Any,
                       session_id: str,
@@ -671,6 +682,23 @@ class DefaultContextEngine(ContextEngine):
         ``reactive``) on the node; it defaults from ``user_initiated``.
         """
         started = time.time()
+        reason = "auto" if not user_initiated else "manual"
+        trigger = trigger or reason
+        # Asked before the chain is read: a turn over the threshold asks after
+        # each of its steps, and rendering a long chain is most of the work.
+        from openprogram.runtime.context.compaction.hold import default_hold, hold_key
+        branch = _turn_branch(session_id)
+        held_as = hold_key(session_id, model, branch)
+        held = None if (user_initiated or trigger == "reactive") else default_hold.held(held_as)
+        if held is not None:
+            result = self._compact_no_op(0, started, reason, held, held=True)
+            if trigger == "mid_turn":
+                return result  # nothing started, and the next step asks again
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=user_initiated,
+                result=result, trigger=trigger,
+            )
+
         db = session_database.turn_store(session_id)
         # §4 step 1: compaction consumes the RENDERED view — active
         # summary first, then the kept turns — so a re-compaction eats
@@ -680,14 +708,14 @@ class DefaultContextEngine(ContextEngine):
         view = load_compaction_view(db, session_id, head_id, audience=_compaction_audience())
         history = view.history
         tokens_before = self._occupancy_tokens(session_id, history, head_id=view.head_id, model=model)
-        reason = "auto" if not user_initiated else "manual"
-        trigger = trigger or reason
         _ = previous_summary  # Active branch summary is already embedded in rendered history.
 
-        if len(history) < 4 or (cancel_event is not None and cancel_event.is_set()):
+        cancelled = cancel_event is not None and cancel_event.is_set()
+        if len(history) < 4 or cancelled:
             return self._finish_compaction(
                 on_event, session_id=session_id, user_initiated=user_initiated,
-                result=self._compact_no_op(tokens_before, started, reason), trigger=trigger,
+                result=self._compact_no_op(tokens_before, started, reason, nothing_to_cut=not cancelled),
+                trigger=trigger,
             )
 
         window = real_context_window(model) or 0
@@ -697,17 +725,7 @@ class DefaultContextEngine(ContextEngine):
         if cut <= self.summarizer.protect_first_n:
             return self._finish_compaction(
                 on_event, session_id=session_id, user_initiated=user_initiated,
-                result=self._compact_no_op(tokens_before, started, reason), trigger=trigger,
-            )
-
-        from openprogram.runtime.context.compaction.hold import default_hold, hold_key
-        branch = _turn_branch(session_id)
-        held_as = hold_key(session_id, model, branch)
-        held = None if (user_initiated or trigger == "reactive") else default_hold.held(held_as)
-        if held is not None:
-            return self._finish_compaction(
-                on_event, session_id=session_id, user_initiated=user_initiated,
-                result=self._compact_no_op(tokens_before, started, reason, held, held=True),
+                result=self._compact_no_op(tokens_before, started, reason, nothing_to_cut=True),
                 trigger=trigger,
             )
 
@@ -801,8 +819,8 @@ class DefaultContextEngine(ContextEngine):
         """Resolve which node id to render history from, excluding the live turn."""
         if not exclude_live_prompt:
             return head_id
-        branch = (db.get_branch(session_id, head_id) if head_id else db.get_branch(session_id)) or history or []
-        branch_ids = [b.get("id") for b in branch if b.get("id")]
+        branch_ids = db.get_branch_ids(session_id, head_id or None) or [
+            b.get("id") for b in history or [] if b.get("id")]
         all_code_callers = {
             (node.caller or "")
             for node in graph.nodes.values()
@@ -890,10 +908,11 @@ class DefaultContextEngine(ContextEngine):
             render_dag_messages,
             resolve_session_directory,
         )
-        from openprogram.state.store.session.session_node_writer import SessionNodeWriter
+        from openprogram.state.store.session.session_node_writer import SessionNodeWriter, load_unfrozen
 
         db = session_database.turn_store(session_id)
-        graph = SessionNodeWriter(db, session_id).load()
+        # Read once, here: a copy of every node costs as much as the render.
+        graph = load_unfrozen(SessionNodeWriter(db, session_id))
         head_id = self._resolve_dag_head(
             db, graph, session_id=session_id, history=history,
             head_id=head_id, exclude_live_prompt=exclude_live_prompt,

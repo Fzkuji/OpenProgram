@@ -18,21 +18,26 @@
  * Every position here is in the overlay's CSS px (the display's points);
  * the picture and the marks are in its pixels, `scale` per CSS px.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Check, Copy, X } from "lucide-react";
 
 import { ActionButton, AnnotateToolbar, TOOL_KEYS } from "@/components/annotate/annotate-toolbar";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import {
   commit, drawMarks, emptyHistory, isEmpty, nextNumber, normalized, redo, undo,
   WIDTHS, COLORS, type History, type Mark, type Point, type Tool,
 } from "@/lib/annotate/marks";
+import { copyText } from "@/lib/clipboard";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import type { ScreenshotFrame, ScreenshotWindow, ScreenshotAction } from "@/lib/desktop/bridge/bridge-api";
 import { useTranslation } from "@/lib/i18n";
+import { errorDetailText } from "@/lib/net/error-text";
 import {
   clampRect, handleAt, moveRect, placeBeside, placeToolbar, resizeRect, type Handle, type Rect,
 } from "@/lib/screenshot/geometry";
+import { clampSizePill } from "./screenshot-overlay-helpers";
 import styles from "./screenshot-overlay.module.css";
 
 type Drag =
@@ -43,10 +48,19 @@ type Drag =
 
 type OcrLine = { text: string; box: [number, number, number, number] };
 
+type OcrState =
+  | { status: "loading"; rect: Rect }
+  | { status: "ready"; lines: OcrLine[]; rect: Rect }
+  | { status: "error"; message: string; rect: Rect };
+
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 const MAGNIFIER_PIXELS = 15;
 const MAGNIFIER_SIZE = 120;
 const DRAG_THRESHOLD = 3;
+const DEFAULT_SIZE_PILL = { width: 112, height: 22 };
+const subscribeNoop = () => () => {};
+const getClientMounted = () => true;
+const getServerMounted = () => false;
 
 function toHex(r: number, g: number, b: number) {
   return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
@@ -85,11 +99,18 @@ async function canvasPng(canvas: HTMLCanvasElement): Promise<Uint8Array | null> 
 
 export function ScreenshotOverlay() {
   const { text } = useTranslation();
-  const bridge = desktopBridge()?.screenshot;
+  // Defer Electron preload bridge detection until after hydration via
+  // useSyncExternalStore server/client snapshots so SSR and initial client
+  // hydration both render `null` identically — preventing React #418 from
+  // wiping `<html data-theme data-theme-mode>` in Light mode.
+  const mounted = useSyncExternalStore(subscribeNoop, getClientMounted, getServerMounted);
+  const bridge = mounted ? desktopBridge()?.screenshot : undefined;
+
   const baseRef = useRef<HTMLCanvasElement>(null);
   const marksRef = useRef<HTMLCanvasElement>(null);
   const magnifierRef = useRef<HTMLCanvasElement>(null);
   const ocrRef = useRef<HTMLDivElement>(null);
+  const ocrReqSeqRef = useRef(0);
 
   const [frame, setFrame] = useState<ScreenshotFrame | null>(null);
   const [view, setView] = useState({ width: 0, height: 0 });
@@ -104,17 +125,34 @@ export function ScreenshotOverlay() {
   const [history, setHistory] = useState<History>(emptyHistory);
   const [draft, setDraft] = useState<Mark | null>(null);
   const [typing, setTyping] = useState<{ at: Point; css: Point; value: string } | null>(null);
-  const [ocr, setOcr] = useState<{ lines: OcrLine[]; rect: Rect } | null>(null);
+  const [ocr, setOcr] = useState<OcrState | null>(null);
+  const [ocrCopied, setOcrCopied] = useState(false);
   const [toolbarSize, setToolbarSize] = useState({ width: 0, height: 0 });
-  const [ocrSize, setOcrSize] = useState({ width: 0, height: 0 });
+  const [ocrSize, setOcrSize] = useState({ width: 300, height: 120 });
+  const [sizePillSize, setSizePillSize] = useState(DEFAULT_SIZE_PILL);
+  const [sizePillNode, setSizePillNode] = useState<HTMLSpanElement | null>(null);
+  const [ocrNode, setOcrNode] = useState<HTMLDivElement | null>(null);
   const [finishing, setFinishing] = useState(false);
 
   const scale = frame?.scale ?? 1;
   const mac = frame?.platform === "darwin";
   const screenRect = useMemo<Rect>(() => ({ x: 0, y: 0, width: view.width, height: view.height }), [view]);
 
+  const dismissOcr = useCallback(() => {
+    ocrReqSeqRef.current += 1;
+    setOcr(null);
+    setOcrCopied(false);
+  }, []);
+
+  useEffect(() => {
+    if (!ocrCopied) return;
+    const timer = window.setTimeout(() => setOcrCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [ocrCopied]);
+
   // -- the frame
   const reset = useCallback(() => {
+    ocrReqSeqRef.current += 1;
     setSelection(null);
     setDrag(null);
     setReleased(false);
@@ -123,6 +161,7 @@ export function ScreenshotOverlay() {
     setDraft(null);
     setTyping(null);
     setOcr(null);
+    setOcrCopied(false);
     setFinishing(false);
     setWindows([]);
   }, []);
@@ -143,17 +182,26 @@ export function ScreenshotOverlay() {
     const offs = [
       bridge.onBegin(() => { void load(); }),
       bridge.onEnd(() => { reset(); setFrame(null); }),
-      bridge.onRelease(() => { setSelection(null); setDrag(null); setReleased(true); setOcr(null); setTyping(null); }),
+      bridge.onRelease(() => {
+        ocrReqSeqRef.current += 1;
+        setSelection(null);
+        setDrag(null);
+        setReleased(true);
+        setOcr(null);
+        setOcrCopied(false);
+        setTyping(null);
+      }),
     ];
     return () => offs.forEach((off) => off());
   }, [bridge, load, reset]);
 
   useLayoutEffect(() => {
+    if (!mounted) return;
     const measure = () => setView({ width: window.innerWidth, height: window.innerHeight });
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, []);
+  }, [mounted]);
 
   // Draw the picture, then tell the main process the overlay can be shown.
   useEffect(() => {
@@ -225,11 +273,33 @@ export function ScreenshotOverlay() {
     return () => observer.disconnect();
   }, [toolbarNode]);
 
-  useLayoutEffect(() => {
-    const node = ocrRef.current;
-    if (!node) return;
-    setOcrSize({ width: node.offsetWidth, height: node.offsetHeight });
-  }, [ocr]);
+  useEffect(() => {
+    if (!sizePillNode) return;
+    const measure = () => {
+      if (sizePillNode.offsetWidth > 0 && sizePillNode.offsetHeight > 0) {
+        setSizePillSize({ width: sizePillNode.offsetWidth, height: sizePillNode.offsetHeight });
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(sizePillNode);
+    return () => observer.disconnect();
+  }, [sizePillNode]);
+
+  useEffect(() => {
+    if (!ocrNode) return;
+    const measure = () => {
+      if (ocrNode.offsetWidth > 0 && ocrNode.offsetHeight > 0) {
+        setOcrSize({ width: ocrNode.offsetWidth, height: ocrNode.offsetHeight });
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(ocrNode);
+    return () => observer.disconnect();
+  }, [ocrNode, ocr]);
 
   // -- finishing
   const crop = useCallback((withMarks: boolean) => {
@@ -268,24 +338,58 @@ export function ScreenshotOverlay() {
     await bridge.finish({ action, png, rect: selection });
   }, [bridge, finishing, selection, crop]);
 
-  const recognize = useCallback(async () => {
-    if (ocr) { setOcr(null); return; }
+  const recognize = useCallback(async (forceRetry = false) => {
+    if (ocr?.status === "loading") return;
+    if (ocr && !forceRetry) {
+      dismissOcr();
+      return;
+    }
     const canvas = crop(false);
     if (!canvas || !selection) return;
+    const targetRect = selection;
+    const reqSeq = ++ocrReqSeqRef.current;
+    setOcrCopied(false);
+    setOcr({ status: "loading", rect: targetRect });
     const png = await canvasPng(canvas);
-    if (!png) return;
+    if (reqSeq !== ocrReqSeqRef.current) return;
+    if (!png) {
+      setOcr({
+        status: "error",
+        message: text("Could not capture the selected region.", "无法截取所选区域。"),
+        rect: targetRect,
+      });
+      return;
+    }
     try {
       const response = await fetch("/api/screenshot/ocr", {
         method: "POST", headers: { "Content-Type": "image/png" }, body: png as BodyInit,
       });
-      const body = response.ok ? await response.json() as { lines?: OcrLine[] } : { lines: [] };
-      setOcr({ lines: body.lines ?? [], rect: selection });
+      if (reqSeq !== ocrReqSeqRef.current) return;
+      const body = await response.json().catch(() => ({})) as { lines?: OcrLine[]; error?: unknown };
+      if (!response.ok) {
+        setOcr({
+          status: "error",
+          message: errorDetailText(
+            body.error,
+            text("Text recognition failed. Try again.", "文字识别失败，请重试。"),
+          ),
+          rect: targetRect,
+        });
+        return;
+      }
+      setOcr({ status: "ready", lines: Array.isArray(body.lines) ? body.lines : [], rect: targetRect });
     } catch {
-      setOcr({ lines: [], rect: selection });
+      if (reqSeq !== ocrReqSeqRef.current) return;
+      setOcr({
+        status: "error",
+        message: text("Could not reach the OCR service.", "无法连接文字识别服务。"),
+        rect: targetRect,
+      });
     }
-  }, [ocr, crop, selection]);
+  }, [ocr, dismissOcr, crop, selection, text]);
 
-  const ocrText = useMemo(() => (ocr?.lines ?? []).map((line) => line.text).join("\n"), [ocr]);
+  const ocrLines = useMemo(() => (ocr?.status === "ready" ? ocr.lines : []), [ocr]);
+  const ocrText = useMemo(() => ocrLines.map((line) => line.text).join("\n"), [ocrLines]);
 
   // -- text marks
   const commitText = useCallback(() => {
@@ -334,7 +438,7 @@ export function ScreenshotOverlay() {
     }
     bridge?.selecting();
     setReleased(false);
-    setOcr(null);
+    dismissOcr();
     setDrag({ kind: "create", from: p });
   }
 
@@ -352,10 +456,10 @@ export function ScreenshotOverlay() {
       setSelection(clampRect(normalized(drag.from, to), screenRect));
     } else if (drag.kind === "move") {
       setSelection(moveRect(drag.start, p.x - drag.from.x, p.y - drag.from.y, screenRect));
-      setOcr(null);
+      dismissOcr();
     } else if (drag.kind === "resize") {
       setSelection(resizeRect(drag.start, drag.handle, p.x - drag.from.x, p.y - drag.from.y, screenRect));
-      setOcr(null);
+      dismissOcr();
     } else if (drag.kind === "draw" && draft) {
       const image = toImage(p);
       if ("points" in draft) {
@@ -399,7 +503,7 @@ export function ScreenshotOverlay() {
     if (selection) {
       setSelection(null);
       setTool(null);
-      setOcr(null);
+      dismissOcr();
       setTyping(null);
       setHistory(emptyHistory);
     } else {
@@ -421,6 +525,7 @@ export function ScreenshotOverlay() {
       if (event.key === "Escape") {
         event.preventDefault();
         if (typing) { commitText(); return; }
+        if (ocr) { dismissOcr(); return; }
         void finish("cancel");
         return;
       }
@@ -456,7 +561,7 @@ export function ScreenshotOverlay() {
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [frame, typing, commitText, finish, selection, pointer, scale, screenRect, bridge]);
+  }, [frame, typing, ocr, dismissOcr, commitText, finish, selection, pointer, scale, screenRect, bridge]);
 
   // -- magnifier
   const showMagnifier = Boolean(pointer && frame && (!selection || drag?.kind === "create" || drag?.kind === "resize"));
@@ -484,7 +589,7 @@ export function ScreenshotOverlay() {
     if (frame) setHex(pixelHex(frame, px, py));
   }, [showMagnifier, pointer, scale, frame]);
 
-  if (!bridge) return null;
+  if (!mounted || !bridge) return null;
 
   const outline = selection ?? hovered;
   const editing = Boolean(selection && !(drag?.kind === "create"));
@@ -497,6 +602,20 @@ export function ScreenshotOverlay() {
       : selection && pointer && inside(pointer, selection) ? (tool === "text" ? "text" : tool ? "crosshair" : "move")
         : "crosshair";
   const ocrPlace = ocr && selection ? placeBeside(selection, ocrSize, screenRect) : null;
+  const sizePillPos = outline ? clampSizePill(outline, sizePillSize, screenRect) : null;
+  const hoveredAppName = !selection && hovered && hovered !== screenRect
+    ? (windows.find((w) => clampRect(w.rect, screenRect).x === hovered.x && clampRect(w.rect, screenRect).y === hovered.y)?.app || "")
+    : "";
+
+  const copyOcrText = async () => {
+    const area = ocrRef.current?.querySelector("textarea");
+    const chosen = area && area.selectionEnd > area.selectionStart
+      ? area.value.slice(area.selectionStart, area.selectionEnd)
+      : area?.value ?? ocrText;
+    if (!chosen) return;
+    const ok = await copyText(chosen);
+    if (ok) setOcrCopied(true);
+  };
 
   return (
     <div className={styles.root} style={{ cursor }} onPointerDown={onPointerDown} onPointerMove={onPointerMove}
@@ -506,25 +625,43 @@ export function ScreenshotOverlay() {
       {outline ? (
         <div className={styles.selection} data-hover={!selection || undefined}
           style={{ left: outline.x, top: outline.y, width: outline.width, height: outline.height }}>
-          {selection || hovered ? (
-            <span className={styles.size} data-below={outline.y < 28 || undefined}>
-              {Math.round(outline.width * scale)} × {Math.round(outline.height * scale)}
-              {!selection && hovered && hovered !== screenRect
-                ? `　${windows.find((w) => clampRect(w.rect, screenRect).x === hovered.x && clampRect(w.rect, screenRect).y === hovered.y)?.app || ""}`
-                : ""}
-            </span>
-          ) : null}
           {editing ? HANDLES.map((h) => <span key={h} className={styles.handle} data-handle={h} />) : null}
         </div>
       ) : (
         <div className={styles.dimAll} />
       )}
-      {ocr && selection ? ocr.lines.map((line, i) => (
-        <span key={i} className={styles.ocrBox} style={{
-          left: selection.x + line.box[0] / scale, top: selection.y + line.box[1] / scale,
-          width: line.box[2] / scale, height: line.box[3] / scale,
-        }} />
-      )) : null}
+      {outline && sizePillPos ? (
+        <span
+          ref={setSizePillNode}
+          data-screenshot-size=""
+          data-inside={sizePillPos.inside || undefined}
+          className={styles.size}
+          style={{ left: sizePillPos.x, top: sizePillPos.y }}
+        >
+          {Math.round(outline.width * scale)} × {Math.round(outline.height * scale)}
+          {hoveredAppName ? ` · ${hoveredAppName}` : ""}
+        </span>
+      ) : null}
+      {ocr?.status === "ready" && selection && ocrLines.length > 0 ? (
+        <div
+          data-screenshot-ocr-boxes=""
+          className="pointer-events-none absolute overflow-hidden"
+          style={{ left: selection.x, top: selection.y, width: selection.width, height: selection.height }}
+        >
+          {ocrLines.map((line, i) => (
+            <span
+              key={i}
+              className={styles.ocrBox}
+              style={{
+                left: line.box[0] / scale,
+                top: line.box[1] / scale,
+                width: line.box[2] / scale,
+                height: line.box[3] / scale,
+              }}
+            />
+          ))}
+        </div>
+      ) : null}
       {typing ? (
         <input autoFocus data-screenshot-ui className={styles.textInput}
           style={{ left: typing.css.x, top: typing.css.y, color, fontSize: `${width <= 2 ? 14 : width <= 4 ? 18 : 26}px` }}
@@ -545,13 +682,19 @@ export function ScreenshotOverlay() {
             styleAbove={toolbarPlace.side === "above"}
             actions={(
               <>
-                <ActionButton label={text("Recognize text", "识字")} active={Boolean(ocr)} icon="text-selection"
-                  onClick={() => { void recognize(); }} />
+                <ActionButton
+                  label={ocr?.status === "loading" ? text("Recognizing text…", "正在识别文字…") : text("Recognize text", "识字")}
+                  active={Boolean(ocr)}
+                  disabled={ocr?.status === "loading"}
+                  icon="text-selection"
+                  onClick={() => { void recognize(); }}
+                />
                 <ActionButton label={text("Pin to screen", "钉在屏幕上")} icon="pin" onClick={() => { void finish("pin"); }} />
                 <ActionButton label={text("Save", "保存")} detail={mac ? "⌘S" : "Ctrl+S"} icon="download-minimalistic"
                   onClick={() => { void finish("save"); }} />
                 <ActionButton label={text("Copy", "复制")} detail={text("Enter or double-click", "回车或双击")} icon="copy"
                   onClick={() => { void finish("copy"); }} />
+                <span className={styles.actionDivider} aria-hidden="true" />
                 <ActionButton label={text("Cancel", "取消")} detail="Esc" icon="close-circle"
                   onClick={() => { void finish("cancel"); }} />
                 <HoverTip label={<TipBody title={text("Send to chat", "发送到对话")}
@@ -564,27 +707,73 @@ export function ScreenshotOverlay() {
         </div>
       ) : null}
       {ocr && ocrPlace ? (
-        <div ref={ocrRef} data-screenshot-ui className={styles.ocr} style={{ left: ocrPlace.x, top: ocrPlace.y }}
-          onPointerDown={(event) => event.stopPropagation()}>
-          {ocr.lines.length ? (
-            <textarea className={styles.ocrText} defaultValue={ocrText} spellCheck={false}
-              aria-label={text("Recognized text", "识别出的文字")}
-              rows={Math.min(14, Math.max(3, ocr.lines.length))} />
-          ) : (
-            <p className={styles.ocrEmpty}>{text("No text in the selection.", "选区里没有文字。")}</p>
-          )}
-          {ocr.lines.length ? (
-            <div className="mt-2 flex justify-end gap-1.5">
-              <Button size="xs" onClick={() => {
-                const area = ocrRef.current?.querySelector("textarea");
-                const chosen = area && area.selectionEnd > area.selectionStart
-                  ? area.value.slice(area.selectionStart, area.selectionEnd) : area?.value ?? ocrText;
-                void desktopBridge()?.writeClipboardText?.(chosen);
-              }}>
-                {text("Copy", "复制")}
-              </Button>
+        <div
+          ref={(node) => {
+            ocrRef.current = node;
+            setOcrNode(node);
+          }}
+          data-screenshot-ui
+          data-ocr-status={ocr.status}
+          className={styles.ocr}
+          style={{ left: ocrPlace.x, top: ocrPlace.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="text-fs-xs font-medium text-text-secondary">
+              {text("Recognized text", "文字识别")}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={text("Close", "关闭")}
+              title={text("Close (Esc)", "关闭 (Esc)")}
+              onClick={dismissOcr}
+            >
+              <X size={12} aria-hidden="true" />
+            </Button>
+          </div>
+          {ocr.status === "loading" ? (
+            <div className="flex items-center gap-2 py-2 text-fs-sm text-text-secondary" role="status" aria-live="polite">
+              <Spinner className="size-3.5" />
+              <span>{text("Recognizing text…", "正在识别文字…")}</span>
             </div>
-          ) : null}
+          ) : ocr.status === "error" ? (
+            <div className="flex flex-col gap-2 py-1" role="alert">
+              <p className="text-fs-sm text-destructive">{ocr.message}</p>
+              <div className="flex justify-end">
+                <Button type="button" variant="elevated" size="xs" onClick={() => { void recognize(true); }}>
+                  {text("Retry", "重试")}
+                </Button>
+              </div>
+            </div>
+          ) : ocr.lines.length ? (
+            <>
+              <textarea
+                className={styles.ocrText}
+                defaultValue={ocrText}
+                spellCheck={false}
+                aria-label={text("Recognized text", "识别出的文字")}
+                rows={Math.min(14, Math.max(3, ocr.lines.length))}
+              />
+              <div className="mt-2 flex items-center justify-end gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  data-copied={ocrCopied || undefined}
+                  aria-live="polite"
+                  onClick={() => { void copyOcrText(); }}
+                >
+                  {ocrCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                  <span>{ocrCopied ? text("Copied", "已复制") : text("Copy", "复制")}</span>
+                </Button>
+              </div>
+            </>
+          ) : (
+            <p className={styles.ocrEmpty} role="status">
+              {text("No text in the selection.", "选区里没有文字。")}
+            </p>
+          )}
         </div>
       ) : null}
       {showMagnifier && magnifierAt && pointer ? (

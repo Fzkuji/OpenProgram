@@ -72,11 +72,11 @@
 <table class="stack">
 <thead><tr><th scope="col">Now</th><th scope="col">Event</th><th scope="col">Result</th></tr></thead>
 <tbody>
-<tr><th scope="row">Preview hidden</th><td>Click an entry</td><td>Shows it. Selecting a page by hand turns follow off.</td></tr>
+<tr><th scope="row">Preview hidden</th><td>Click an entry</td><td>Shows the chosen page and keeps the current follow setting.</td></tr>
 <tr><th scope="row">Preview visible</th><td>Close preview</td><td>Hides the view only; selection and mode stay. Later Agent activity does not reopen it.</td></tr>
 <tr><th scope="row">Follow on, preview visible</th><td>Agent switches page</td><td>Preview updates, only to pages allowed in this session</td></tr>
-<tr><th scope="row">Viewing a desktop, machine, terminal or application</th><td>Agent switches page</td><td>Page following does not replace it</td></tr>
-<tr><th scope="row">Web page reopened</th><td>Reopen</td><td>The session's saved display policy applies; an explicitly chosen page stays</td></tr>
+<tr><th scope="row">Viewing a desktop, machine, terminal or application</th><td>Agent switches page</td><td>With automatic following on, the next eligible page operation replaces the preview. A fixed preview keeps its target.</td></tr>
+<tr><th scope="row">Web page reopened</th><td>Reopen</td><td>The page chip reopens the named page, even if the last automatic target was a desktop window.</td></tr>
 <tr><th scope="row">Any</th><td>Switch resource</td><td>Replaces the one preview's view</td></tr>
 <tr><th scope="row">Any</th><td>Switch session</td><td>Hides the old preview; restores the new session's own selection and visibility</td></tr>
 <tr><th scope="row">No preview capability</th><td>Open</td><td>Existing details, no fake preview or connected state. Unknown, connecting and failed are explicit states.</td></tr>

@@ -40,11 +40,13 @@
 </table>
 
 <h2 id="replay">Replay</h2>
+<p>Once a stream reports a hosted search, even in a partial <code translate="no">ServerToolUse</code> block before the first text, a disconnect cannot trigger an automatic resend or a switch to another model. The table covers how a later request carries the recorded search in its history.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Next request goes to</th><th scope="col">The block</th></tr></thead>
 <tbody>
 <tr><th scope="row">Responses, same API</th><td>Resent as a <code translate="no">web_search_call</code> item</td></tr>
 <tr><th scope="row">Anthropic, same API</th><td>Resent as <code translate="no">server_tool_use</code> plus the raw <code translate="no">web_search_tool_result</code>, whose hits carry <code translate="no">encrypted_content</code> that must go back verbatim; a block without the raw result is dropped</td></tr>
+<tr><th scope="row">Anthropic, turn paused</th><td>A response that ends with <code translate="no">pause_turn</code> holds a <code translate="no">server_tool_use</code> with no result yet. The adapter sends its content back unchanged and joins what follows into the same reply, at most five times; a turn still paused then, or one under a governed budget, ends with <code translate="no">stop_reason="length"</code></td></tr>
 <tr><th scope="row">Gemini</th><td>Grounding blocks get synthetic ids and are never resent</td></tr>
 <tr><th scope="row">A different API</th><td>Dropped, like foreign thinking signatures</td></tr>
 </tbody>

@@ -28,7 +28,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { ChevronRight } from "lucide-react";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
-import { MachineIcon, useMachineName } from "@/components/machines/machine-icon";
+import { MachineGroupLabel, useMachineOffline } from "@/components/machines/machine-group-label";
 import { MachineChoiceRows, useOpenFolderOn, type FolderOnMachine } from "@/components/machines/open-folder-on";
 
 import {
@@ -42,7 +42,8 @@ import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { listSessionProjects } from "@/lib/projects/list-projects";
-import { duplicateNamePrefixes } from "@/lib/projects/duplicate-names";
+import { machineNamePrefixes } from "@/lib/projects/duplicate-names";
+import { machineSections } from "@/lib/projects/machine-sections";
 import { canConfirmInPlace, confirmProjectFolder, locationMessage, locationProblem, relocateProject, type RelocateReply } from "@/lib/projects/project-location";
 import { useBoundChat } from "../bound-chat";
 import { CHECK_SLOT, CHECK_SLOT_PAD, GROUP_LABEL, MENU_NOTE, MENU_NOTE_ERROR, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
@@ -50,12 +51,10 @@ import { cn } from "@/lib/utils";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
 import { GitChip } from "../chips/git-chip";
 import { FOLDER_PILL } from "../chips/folder-pill";
-import { onReconnected } from "@/lib/net/ws/changes";
 import {
   LOCAL_ID,
   ensureMachines,
   findMachine,
-  machineKeepsFiles,
   machineOnline,
   projectMachineId,
   useMachines,
@@ -68,13 +67,14 @@ function notifyProjectChanged() {
   window.dispatchEvent(new Event("project-changed"));
 }
 
-interface Project {
+export interface Project {
   id: string;
   name: string;
   path: string;
   is_default: boolean;
   /** The machine the folder is on; its conversations run there. */
   machine_id?: string;
+  machine_name?: string;
   custom_name?: boolean;
   hidden?: boolean;
   /** Backend-computed: the folder no longer exists on disk. */
@@ -103,7 +103,7 @@ export function ProjectMenu({
 }) {
   const { text } = useTranslation();
   const machines = useMachines((s) => s.items);
-  const machineName = useMachineName();
+  const machineOffline = useMachineOffline();
   const [machineMenuOpen, setMachineMenuOpen] = useState(false);
   const machineMenuTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // The main shell's chat, or the bound one (split view, an application's
@@ -282,8 +282,8 @@ export function ProjectMenu({
     (!sessionId ? pendingProjectId : currentId) ??
     list.find((p) => p.is_default)?.id ??
     null;
-  // Same-named projects lead with the parent folder that tells them apart.
-  const parents = duplicateNamePrefixes(list.filter((p) => !p.hidden || p.id === activeId));
+  // Same-named projects of one computer lead with the parent folder that tells them apart.
+  const parents = machineNamePrefixes(list.filter((p) => !p.hidden || p.id === activeId));
   // The main directory freezes when the draft becomes a real session,
   // i.e. exactly when a session_id exists. Past that the picker is gone;
   // the backend rejects a rebind anyway (FROZEN_ERROR).
@@ -351,12 +351,8 @@ export function ProjectMenu({
   // Projects under the machine each is on: this computer first, then the
   // machines in their configured order, then any machine no longer there.
   const visible = list.filter((p) => !p.hidden || p.id === activeId);
-  const groupIds: string[] = [LOCAL_ID];
-  for (const machine of machines) if (!groupIds.includes(machine.id)) groupIds.push(machine.id);
-  for (const p of visible) if (!groupIds.includes(projectMachineId(p))) groupIds.push(projectMachineId(p));
-  const groups = groupIds
-    .map((id) => ({ id, machine: findMachine(machines, id), projects: visible.filter((p) => projectMachineId(p) === id) }))
-    .filter((group) => group.projects.length > 0);
+  const groups = machineSections(visible, machines.map((machine) => machine.id))
+    ?? (visible.length ? [{ machine: LOCAL_ID, members: visible }] : []);
 
   function scheduleMachineMenu(next: boolean) {
     clearTimeout(machineMenuTimer.current);
@@ -368,18 +364,14 @@ export function ProjectMenu({
     // projects and "Open folder on…" stays in place however many there are.
     <div className={cn(MENU_PANEL, "overflow-hidden")}>
       <div className="project-menu-list -mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">
-      {groups.map((group) => {
-        const offline = group.id !== LOCAL_ID && !machineOnline(group.machine);
+      {groups.map(({ machine, name, members }) => {
+        const offline = machineOffline(machine, name);
         return (
-          <div key={group.id} className="flex flex-col" data-project-machine={group.id}>
-            <div className={GROUP_LABEL}>
-              {group.id === LOCAL_ID ? null : <MachineIcon machine={group.machine} fill />}
-              <span className="truncate">{machineName(group.machine, group.id)}</span>
-              {offline ? <span className="font-normal">{text("offline", "离线")}</span> : null}
-            </div>
+          <div key={machine} className="flex flex-col" data-project-machine={machine}>
+            <MachineGroupLabel id={machine} name={name} />
             {/* 目录已不存在的项目仍然列出（静默消失会让用户以为项目丢了），
                 点击它走定位修复而不是选中——选一个死路径当主目录没有意义。 */}
-            {group.projects.map((p) => projectRow(p, offline))}
+            {members.map((p) => projectRow(p, offline))}
           </div>
         );
       })}
@@ -482,95 +474,29 @@ export function ProjectMenu({
  * Popover + `topbar-close-menus` coordination so only one dropdown is
  * ever open.
  *
- * Self-fetches its label over WS (``list_projects`` → ``projects_list``)
- * on mount, when the session changes, and on the ``project-changed``
- * event the menu fires after a switch or bind.
+ * WorkingDirChips supplies the same project and machine access as its
+ * additional folders. A worktree choice belongs to this pane only.
  */
-export function ProjectBadge() {
+export function ProjectBadge({
+  project,
+  sessionId,
+  chatKey: activeChatKey,
+  folderHere,
+  onAddFolder,
+}: {
+  project: Project | undefined;
+  sessionId: string | null;
+  chatKey: string | null;
+  folderHere: boolean;
+  onAddFolder: (path: string) => void;
+}) {
   const { text } = useTranslation();
-  // The main shell's chat, or the bound one (split view, an application's
-  // conversation). A bound draft has no session yet: it shows its own pending
-  // project, never the main shell's chat.
-  const { sessionId, chatKey: activeChatKey } = useBoundChat();
-  const pendingProjectId = useSessionStore((s) =>
-    activeChatKey ? s.pendingProjectsByChat[activeChatKey] ?? null : null,
-  );
-  const takePendingProject = useSessionStore((s) => s.takePendingProject);
   const [open, setOpen] = useState(false);
-  const [label, setLabel] = useState<string>(text("Project", "项目"));
-  const [missing, setMissing] = useState(false);
-  // Real folder of a user project (not the home-dir default) — the git pill's subject.
-  const [gitPath, setGitPath] = useState<string | null>(null);
-  const [projectPath, setProjectPath] = useState<string | null>(null);
-  const [onDefaultProject, setOnDefaultProject] = useState(false);
-  const [projectIcon, setProjectIcon] = useState<{ icon?: string; logoUrl?: string }>({});
   const setPendingProject = useSessionStore((s) => s.setPendingProject);
   const { openOn, pickFolder, dialogs, dialogOpen } = useOpenFolderOn();
-  const [projectMachine, setProjectMachine] = useState<string>(LOCAL_ID);
-  const folderHere = useMachines((s) => {
-    if (projectMachine === LOCAL_ID) return true;
-    const info = findMachine(s.items, projectMachine);
-    return !!info && !machineKeepsFiles(info);
-  });
-
-  // Returns true once it has resolved a project (so the caller can stop
-  // retrying). On a fresh page load the WebSocket may not be OPEN yet, so
-  // `wsRequest` resolves null — we retry below until it answers.
-  const refreshLabel = useCallback(async (): Promise<boolean> => {
-    const data = await listSessionProjects<{
-      projects: Project[];
-      current_project_id: string | null;
-      session_id: string | null;
-    }>(sessionId);
-    if (!data || !Array.isArray(data.projects)) return false;
-    const projects = data.projects;
-    const wantId =
-      (!sessionId ? pendingProjectId : data.current_project_id) ??
-      data.current_project_id ??
-      null;
-    let cur = projects.find((p) => p.id === wantId);
-    if (!cur) {
-      // Drop a stale pending choice and fall back to the default label.
-      if (
-        activeChatKey &&
-        pendingProjectId &&
-        !projects.some((p) => p.id === pendingProjectId)
-      ) {
-        takePendingProject(activeChatKey);
-      }
-      cur = projects.find((p) => p.is_default);
-    }
-    if (cur) {
-      setLabel(cur.name);
-      setMissing(cur.path_missing === true);
-      setProjectMachine(projectMachineId(cur));
-      setGitPath(!cur.is_default && !cur.path_missing && cur.path ? cur.path : null);
-      setProjectPath(cur.path || null);
-      setOnDefaultProject(cur.is_default);
-      setProjectIcon((prev) =>
-        prev.icon === cur.icon && prev.logoUrl === cur.logo_url
-          ? prev
-          : { icon: cur.icon, logoUrl: cur.logo_url },
-      );
-      return true;
-    }
-    return false;
-  }, [activeChatKey, pendingProjectId, sessionId, takePendingProject]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void refreshLabel();
-    // Unanswered while the socket is down: asked again as it opens, so the
-    // chip does not stay on the "Project" placeholder.
-    const offOpen = onReconnected(() => { if (!cancelled) void refreshLabel(); });
-    const onChanged = () => refreshLabel();
-    window.addEventListener("project-changed", onChanged);
-    return () => {
-      cancelled = true;
-      offOpen();
-      window.removeEventListener("project-changed", onChanged);
-    };
-  }, [refreshLabel]);
+  const label = project?.name ?? text("Project", "项目");
+  const missing = project?.path_missing === true;
+  const gitPath = project && !project.is_default && !missing && project.path ? project.path : null;
 
   useEffect(() => {
     const close = () => setOpen(false);
@@ -616,9 +542,9 @@ export function ProjectBadge() {
               title={text(`Project: ${label}`, `项目：${label}`)}
               detail={
                 <>
-                  {onDefaultProject
+                  {project?.is_default
                     ? text("Ad-hoc chats, stored in your home folder", "随手聊，保存在主目录")
-                    : projectPath}
+                    : project?.path}
                   <br />
                   {sessionId
                     ? text("Main folder, fixed for this conversation", "主目录，本会话已固定")
@@ -638,8 +564,8 @@ export function ProjectBadge() {
               <SolarIcon name="danger-triangle" size={16} fit="fill" />
             ) : (
               <ProjectIcon
-                logoUrl={projectIcon.logoUrl}
-                icon={projectIcon.icon}
+                logoUrl={project?.logo_url}
+                icon={project?.icon}
                 size={16}
                 radius="sm"
                 fallback={<SolarIcon name="folder-open" size={16} fit="fill" />}
@@ -658,7 +584,12 @@ export function ProjectBadge() {
         sideOffset={10}
         className="w-auto border-0 bg-transparent p-0 shadow-none"
       >
-        <ProjectMenu onClose={() => setOpen(false)} pickFolder={pickFolder} openOn={openOn} />
+        <ProjectMenu
+          key={sessionId ?? activeChatKey}
+          onClose={() => setOpen(false)}
+          pickFolder={pickFolder}
+          openOn={openOn}
+        />
       </PopoverContent>
     </Popover>
     <GitChip
@@ -681,7 +612,7 @@ export function ProjectBadge() {
   // main folder is frozen, so the worktree joins as a working folder.
   async function moveOntoWorktree(path: string) {
     if (sessionId) {
-      window.dispatchEvent(new CustomEvent("op:workdir-add", { detail: { path } }));
+      onAddFolder(path);
       return;
     }
     const created = await wsRequest<{ ok: boolean; project?: Project | null; error?: string | null }>(

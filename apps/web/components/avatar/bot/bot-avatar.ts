@@ -9,8 +9,8 @@
  * follow the pointer: `followPointer` stays off, which also keeps the
  * renderer from measuring the character every frame.
  * When the system asks for reduced motion a live character is the still
- * picture too. The renderer pauses off screen and shares one animation
- * loop between every character on the page.
+ * picture too. The renderer pauses off screen; every character on the page
+ * shares one frame loop, ours (./frame-clock.ts).
  *
  * The drawing box is scaled and placed so the body fills its slot about
  * as much as an icon fills the same slot (botFit in ./catalog), and the
@@ -29,7 +29,7 @@ import { HOVER_POP, HOVER_POP_FILL, HOVER_SPRING, followHostHover } from "../../
 import { BOT_COLORS, BOT_EYE_COLOR, DEFAULT_BOT_COLOR, botFit, botMarkFit, isBotColor } from "./catalog";
 import { botGlyph } from "./glyph";
 import { loadBotRuntime, loadedBotRuntime } from "./runtime";
-import { shapeReady, startWarming, wantShape, watchShapes } from "./warm";
+import { shapeReady, startWarming, wantShape, warmShapes, watchShapes } from "./warm";
 import { startWander } from "./wander";
 
 export type BotMood = "idle" | "thinking" | "happy";
@@ -49,6 +49,9 @@ export interface BotAvatarProps {
    *  Agent chip and the Agent menu: the body's longer side fills the slot
    *  and the slot grows to exactly 18 px on hover (HOVER_POP_FILL). */
   fit?: BotFitRule;
+  /** One of a set of samples: its shape is prepared in idle time, after
+   *  those of the characters that stand for an Agent. */
+  sample?: boolean;
 }
 
 export type BotFitRule = "avatar" | "mark";
@@ -69,7 +72,7 @@ function useReducedMotion(): boolean {
   return useSyncExternalStore(watchReducedMotion, () => reducedMotionQuery()?.matches ?? false, () => false);
 }
 
-export function BotAvatar({ shape, color, size, live = false, mood = "idle", label = "", className, fit: fitRule = "avatar" }: BotAvatarProps) {
+export function BotAvatar({ shape, color, size, live = false, mood = "idle", label = "", className, fit: fitRule = "avatar", sample = false }: BotAvatarProps) {
   const slot = useRef<HTMLSpanElement | null>(null);
   const host = useRef<HTMLSpanElement | null>(null);
   const pop = useAnimation();
@@ -80,11 +83,14 @@ export function BotAvatar({ shape, color, size, live = false, mood = "idle", lab
   const drawn = !!runtime && prepared;
 
   useEffect(() => {
-    if (!prepared) wantShape(shape);
+    if (!prepared) {
+      if (sample) warmShapes([shape]);
+      else wantShape(shape);
+    }
     const existing = loadedBotRuntime();
     if (existing) startWarming(existing);
     else void loadBotRuntime().then(startWarming).catch(() => {});
-  }, [prepared, shape]);
+  }, [prepared, shape, sample]);
   const reduced = useReducedMotion();
   const moving = live && !reduced;
 

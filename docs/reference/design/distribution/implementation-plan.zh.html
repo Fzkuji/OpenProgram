@@ -53,7 +53,9 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">约定</th></tr></thead>
 <tbody>
 <tr><th scope="row">能力</th><td><code translate="no">web</code>、<code translate="no">providers</code>、<code translate="no">mcp</code>、<code translate="no">memory</code>、<code translate="no">channels</code>、<code translate="no">search</code>、<code translate="no">tui.ink</code>、<code translate="no">browser.playwright</code></td></tr>
-<tr><th scope="row">锁定版本</th><td><code translate="no">scripts/release/product-runtime.json</code> 中的 CPython 3.12.10 和 uv 0.11.16</td></tr>
+<tr><th scope="row">锁定版本</th><td><code translate="no">scripts/release/product-runtime.json</code> 中的 CPython 3.12.16 和 uv 0.13.17</td></tr>
+<tr><th scope="row">Python 安全更新</th><td><code translate="no">python-pin.py</code> 把锁定的版本与 python.org 上同一次版本的发布列表比较，缺少的版本多于一个时，发布工作流在任何构建之前停止。解释器不是锁定版本的 base，<code translate="no">verify-product-runtime.py</code> 会拒绝。主要的 CI 任务和开发版运行时读取同一个锁定版本，所以测试和测量的就是用户运行的版本。改动锁定版本会产生新的 base，每个用户要完整下载一次</td></tr>
+<tr><th scope="row">JSON</th><td><code translate="no">orjson</code>，产品本身的依赖，只通过 <code translate="no">openprogram/host/_platform/json_codec.py</code> 使用。该模块写明了超过 64 位的整数、NaN、半个代理对、键的顺序和 JSON 无法表示的类型各自的规则，并把这些值交给标准库处理。构建好的 base 缺少 <code translate="no">orjson</code> 时检查失败</td></tr>
 <tr><th scope="row">Program</th><td>不捆绑。电脑操作是内置工具，无需捆绑模型。</td></tr>
 <tr><th scope="row">拒绝的发行包</th><td>PyTorch、torchvision、OpenCV、EasyOCR、sentence-transformers、triton、<code translate="no">nvidia-*</code>、<code translate="no">cuda-*</code></td></tr>
 <tr><th scope="row">宿主要求</th><td>Session 和 Memory 历史需要系统 Git；启动器都不捆绑 Git</td></tr>

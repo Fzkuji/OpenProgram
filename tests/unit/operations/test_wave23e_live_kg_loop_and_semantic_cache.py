@@ -140,7 +140,7 @@ async def _collect_loop(
 def _isolated_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     state_dir = tmp_path / "openprogram_state"
     state_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state_dir))
     monkeypatch.delenv("OPENPROGRAM_RESPONSE_CACHE", raising=False)
     monkeypatch.delenv("OPENPROGRAM_KG_AUTO_EXTRACT", raising=False)
     monkeypatch.delenv("OPENPROGRAM_LOOP_SEMANTIC_CACHE", raising=False)

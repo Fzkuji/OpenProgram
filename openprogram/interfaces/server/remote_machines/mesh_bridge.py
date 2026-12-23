@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import threading
-from typing import Any
+from typing import Any, Callable, TypeVar
 from urllib.parse import quote
 
+import anyio
 from starlette.responses import JSONResponse, Response
 
 _log = logging.getLogger(__name__)
@@ -48,21 +50,38 @@ _STRIPPED_RESPONSE_HEADERS = frozenset(
     }
 )
 _PAGE_SEND_LOCK = threading.Lock()
+_Found = TypeVar("_Found")
+
+
+def _known_unused() -> bool:
+    """The mesh is not in use, said without reading its database."""
+    from openprogram.state import mesh_use
+
+    use = mesh_use.kept()
+    return use is not None and not use.in_use()
 
 
 def active_mesh_store():
-    """Return active ``MeshStateStore`` only if mesh federation was already initialized."""
-    from openprogram.state import mesh_state as _ms
-    from openprogram.state.paths import get_state_dir
-    from openprogram.state.relational import configured_relational_dialect
+    """The mesh's store while the mesh is in use (``state.mesh_use``), or ``None``; never makes one."""
+    from openprogram.state.mesh_use import mesh_in_use
 
-    if (
-        _ms._DEFAULT_STORE is not None
-        or (get_state_dir() / "agents" / "mesh_federation.db").exists()
-        or configured_relational_dialect() == "postgres"
-    ):
-        return _ms.get_mesh_state_store()
-    return None
+    if not mesh_in_use():
+        return None
+    from openprogram.state import mesh_state as _ms
+
+    return _ms.get_mesh_state_store()
+
+
+async def find_owner(find: Callable[..., _Found], *arguments: Any, **named: Any) -> _Found:
+    """Call ``find``, which looks for the computer a request belongs to.
+
+    With a mesh it asks the mesh's database, which every other request would
+    wait for on the event loop; without one it only reads memory.
+    """
+    if _known_unused():
+        return find(*arguments, **named)
+    # As in http_proxy, which also runs where the loop is not asyncio's.
+    return await anyio.to_thread.run_sync(functools.partial(find, *arguments, **named))
 
 
 def _active_peer(st: Any, node_id: str, *, required_permission: str | None = None):

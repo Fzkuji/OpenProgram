@@ -10,6 +10,8 @@ export interface ProjectGroupSource {
   session_ids?: readonly string[];
   /** The machine its folder is on; none for this computer. */
   machine_id?: string | null;
+  /** What the server calls that machine, where Settings does not list it. */
+  machine_name?: string | null;
 }
 
 export type ProjectSort = "recency" | "oldest" | "name" | "manual";

@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from openprogram.models.providers.types import Context, Model, StopReason, Tool
 
 # Models accessed via Google APIs that require explicit tool call IDs
@@ -75,9 +77,19 @@ def requires_tool_call_id(model_id: str) -> bool:
 # Message conversion
 # ---------------------------------------------------------------------------
 
-def convert_messages(model: "Model", context: "Context") -> list[dict[str, Any]]:
-    """Convert internal messages to Gemini Content[] format."""
-    from openprogram.models.providers.shared.transform_messages import transform_messages
+def convert_messages(
+    model: "Model", context: "Context",
+    spelled: "Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None" = None,
+) -> list[dict[str, Any]]:
+    """Convert internal messages to Gemini Content[] format.
+
+    The turns before the open step are the ones earlier requests were given
+    (``wire_history``). ``spelled`` writes new turns the way an adapter's
+    endpoint takes them. It is part of what the kept turns are found by, so
+    it is a module-level function.
+    """
+    from openprogram.models.providers.shared.transform_messages import transform_segment
+    from openprogram.models.providers.shared.wire_history import WireForm, model_key, wire_items
 
     # transform_messages 用 3 参签名 (id, model, msg) 调; 闭包里 model
     # 已经在了, msg 这里不用, 但参数数量必须对齐。
@@ -87,9 +99,21 @@ def convert_messages(model: "Model", context: "Context") -> list[dict[str, Any]]
         from openprogram.models.providers.shared.transform_messages import sanitize_tool_call_id
         return sanitize_tool_call_id(id_, max_len=64, strip_item_id=True)
 
-    contents: list[dict[str, Any]] = []
-    transformed = transform_messages(context.messages, model, normalize_tool_call_id)
+    def convert(messages: list[Any], _before: int) -> list[dict[str, Any]]:
+        contents = _contents(model, messages)
+        return contents if spelled is None else spelled(contents)
 
+    return wire_items(context.messages, WireForm(
+        key=("google", model_key(model), spelled),
+        transform=lambda messages: transform_segment(messages, model, normalize_tool_call_id),
+        convert=convert,
+        opens=lambda content: content["role"] == "model",
+    ))
+
+
+def _contents(model: "Model", transformed: list[Any]) -> list[dict[str, Any]]:
+    """Transformed messages as Gemini turns."""
+    contents: list[dict[str, Any]] = []
     pending_media: list[dict[str, Any]] = []
     for msg in transformed:
         role = getattr(msg, "role", None)

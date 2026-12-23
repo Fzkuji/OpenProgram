@@ -55,7 +55,6 @@ def _isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(home / ".openprogram"))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(home / ".openprogram"))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     state = home / ".openprogram"
@@ -526,3 +525,121 @@ def test_wave18b_workflow_control_rest_api_rbac_and_sdk_parity():
         assert cli.workflows.runs.query(eid_sync, "status")["result"]["status"] == "suspended"
         c_sync = cli.workflows.runs.cancel(eid_sync, reason="sync_abort")
         assert c_sync["run"]["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("missing_receipt", [False, True])
+def test_partial_compensation_cannot_repeat_external_effects(tmp_path, missing_receipt):
+    from openprogram.runtime.execution.recovery.effects import EffectClassification
+
+    store = ExecutionStore(tmp_path / "partial.db")
+    registry = WorkflowRegistry()
+    engine = WorkflowEngine(registry=registry, execution_store=store)
+    sent = []
+
+    async def send(value):
+        sent.append(value["id"])
+        if missing_receipt:
+            raise TimeoutError("receipt unavailable")
+        return "ok"
+
+    async def fail(value):
+        raise ValueError("workflow failed")
+
+    registry.register(WorkflowDefinition(
+        name="partial",
+        steps_factory=lambda inp: [
+            StepDefinition("reserve", lambda _input: True, compensate=lambda *_args: None),
+            StepDefinition("send", send, classification=EffectClassification.NONREPEATABLE),
+            StepDefinition("fail", fail),
+        ],
+    ))
+    result = asyncio.run(engine.start("partial", {"id": 7}, execution_id="parent"))
+    assert result.status == "dead_lettered"
+    assert sent == [7]
+    assert result.retry_count == 0
+
+
+@pytest.mark.parametrize("classification,should_retry", [
+    ("nonrepeatable", False), ("compensatable", False), ("unknown", False),
+    ("pure", True), ("idempotent", True),
+])
+@pytest.mark.parametrize("compensation_succeeds", [True, False])
+def test_compensation_does_not_make_a_step_repeatable(
+    tmp_path, classification, should_retry, compensation_succeeds,
+):
+    from openprogram.runtime.execution.recovery.effects import EffectClassification
+
+    registry = WorkflowRegistry()
+    engine = WorkflowEngine(registry=registry, execution_store=ExecutionStore(tmp_path / "effects.db"))
+    actions = []
+
+    async def send(value):
+        actions.append(value["id"])
+        return value["id"]
+
+    async def undo(value, output):
+        actions.append("undo")
+        if not compensation_succeeds:
+            raise TimeoutError("refund receipt unavailable")
+
+    async def fail(_):
+        raise ValueError("delivery unavailable")
+
+    registry.register(WorkflowDefinition(
+        name="delivery", max_retries=2,
+        steps_factory=lambda _: [
+            StepDefinition("send", send, classification=EffectClassification(classification), compensate=undo),
+            StepDefinition("fail", fail),
+        ],
+    ))
+    result = asyncio.run(engine.start("delivery", {"id": 7}, execution_id="delivery-1"))
+    assert result.status == "dead_lettered"
+    retries = 2 if should_retry and compensation_succeeds else 0
+    assert actions == [7, "undo"] * (1 + retries)
+    assert result.retry_count == retries
+    assert result.compensation_epoch == retries
+    engine.close()
+
+
+@pytest.mark.parametrize("ordinary_retry", [False, True])
+def test_resume_after_compensation_reuses_the_current_step_and_signal_namespace(tmp_path, ordinary_retry):
+    path = tmp_path / "resume.db"
+    registry = WorkflowRegistry()
+    actions = []
+    failures = {"before": ordinary_retry, "after": True}
+
+    async def once(where):
+        if failures[where]:
+            failures[where] = False
+            raise ValueError("retry")
+
+    async def reserve(_):
+        actions.append("reserve")
+        return "reserved"
+
+    async def undo(*_):
+        actions.append("undo")
+
+    def steps(_, runtime):
+        return [
+            (StepDefinition("before", once), "before"),
+            StepDefinition("reserve", reserve, compensate=undo),
+            (StepDefinition("after", once), "after"),
+            StepDefinition("wait", lambda _: runtime.wait_for_signal("go")),
+        ]
+
+    registry.register(WorkflowDefinition(name="booking", steps_factory=steps, max_retries=2))
+    engine = WorkflowEngine(registry=registry, execution_store=ExecutionStore(path))
+    run = asyncio.run(engine.start("booking", {}, execution_id="booking-1"))
+    assert run.status == "suspended" and run.retry_count == 1 + ordinary_retry
+    assert actions == ["reserve", "undo", "reserve"]
+    engine.close()
+
+    restarted = WorkflowEngine(registry=registry, execution_store=ExecutionStore(path))
+    completed = asyncio.run(restarted.resume_from_signal(run.execution_id, "go", payload=True))
+    assert completed.status == "completed", completed.last_error
+    assert completed.outputs["reserve"] == "reserved" and completed.outputs["wait"] is True
+    assert completed.retry_count == run.retry_count
+    assert completed.compensation_epoch == run.compensation_epoch == 1
+    assert actions == ["reserve", "undo", "reserve"]
+    restarted.close()

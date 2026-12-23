@@ -12,10 +12,10 @@ import socket
 import struct
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from openprogram.host._platform import background_passes
 from openprogram.operations.mesh.coordinator import MeshCoordinatorError, validate_mesh_route
 
 if TYPE_CHECKING:
@@ -30,6 +30,7 @@ _MAX_BEACON_BYTES = 2048
 _MAX_DISCOVERED_PEERS = 256
 _MAX_WAITING_BEACONS = 32
 _MAX_CLOCK_SKEW_S = 120.0
+_ANSWER_EVERY_S = 1.0
 _DEFAULT_CAPABILITIES = ("turn_stream", "relay_e2ee", "file_mesh", "gpu_inference")
 
 
@@ -123,6 +124,7 @@ class MeshLanDiscoveryService:
         self._transport: asyncio.DatagramTransport | None = None
         self._transport_v6: asyncio.DatagramTransport | None = None
         self._coord: MeshCoordinator | None = None
+        self._answered = 0.0
 
     @staticmethod
     def build_announcement(coord: MeshCoordinator, *, capabilities: tuple[str, ...] = _DEFAULT_CAPABILITIES) -> bytes:
@@ -372,6 +374,22 @@ class MeshLanDiscoveryService:
                     sock6.close()
         return sent_any
 
+    def heard(self, raw: bytes, source_ip: str, *, coord: MeshCoordinator) -> dict[str, Any] | None:
+        """Record a beacon; a computer not heard of before is answered with this one's.
+
+        It found nobody yet, and this computer's next beacon is up to a whole
+        synchronisation interval away. Both answer at most once per
+        ``_ANSWER_EVERY_S``, since any computer can send beacons.
+        """
+        with self._lock:
+            before = {rec["node_id"] for rec in self._discovered.values()}
+        found = self.process_beacon(raw, source_ip, coord=coord)
+        now = time.monotonic()
+        if found is not None and found["node_id"] not in before and now - self._answered >= _ANSWER_EVERY_S:
+            self._answered = now
+            self.announce_once(coord)
+        return found
+
     async def start(self, coord: MeshCoordinator) -> bool:
         """Start UDP multicast listeners (IPv4 224.0.0.251 + IPv6 ff02::fb); degrades gracefully in sandboxes."""
         self._coord = coord
@@ -443,6 +461,7 @@ class MeshLanDiscoveryService:
             tr, self._transport = self._transport, None
             tr6 = getattr(self, "_transport_v6", None)
             self._transport_v6 = None
+            self._discovered.clear()  # Not heard while nobody listens: none of them is known to be there.
         for transport in (tr, tr6):
             if transport is None:
                 continue
@@ -466,7 +485,7 @@ class _LanBeaconProtocol(asyncio.DatagramProtocol):
         self._coord = coord
         self._room = threading.BoundedSemaphore(_MAX_WAITING_BEACONS)
         self._lock = threading.Lock()
-        self._worker: ThreadPoolExecutor | None = None
+        self._worker: background_passes.Executor | None = None
         self._closed = False
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
@@ -476,8 +495,9 @@ class _LanBeaconProtocol(asyncio.DatagramProtocol):
             if self._closed:
                 return
             if self._worker is None:  # The first beacon makes the thread.
-                self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lan-beacons")
-            self._worker.submit(self._record, data, str(addr[0]) if addr else "")
+                self._worker = background_passes.Executor(max_workers=1, thread_name_prefix="lan-beacons")
+            with background_passes.measured("lan-discovery", "datagram"):
+                self._worker.submit(self._record, data, str(addr[0]) if addr else "")
 
     def connection_lost(self, exc: Exception | None) -> None:
         self.close()
@@ -490,7 +510,7 @@ class _LanBeaconProtocol(asyncio.DatagramProtocol):
 
     def _record(self, data: bytes, source_ip: str) -> None:
         try:
-            self._service.process_beacon(data, source_ip, coord=self._coord)
+            self._service.heard(data, source_ip, coord=self._coord)
         except Exception:
             _log.debug("LAN beacon parse ignored from %s", source_ip, exc_info=True)
         finally:

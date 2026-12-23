@@ -368,6 +368,49 @@ def test_parallel_batch_commits_all_outcomes_when_pause_requested_and_tracks_rep
         _shutdown_prompt_gate_executor()
 
 
+def test_a_finished_read_is_on_record_while_a_slower_one_beside_it_runs():
+    """The second read ends only once the first one's result is recorded and shown."""
+    recorded: list[str] = []
+    shown: list[str] = []
+
+    async def body():
+        first_recorded = asyncio.Event()
+
+        async def _read(call_id, args, signal=None, on_update=None):
+            if args["path"] == "slow.txt":
+                await asyncio.wait_for(first_recorded.wait(), 10)
+            return AgentToolResult(content=[TextContent(text=args["path"])])
+
+        async def _safe_point(kind, payload):
+            if kind == "tool.after":
+                recorded.append(payload["tool_call_id"])
+                first_recorded.set()
+            return False
+
+        class _Stream:
+            def push(self, event):
+                if event.type == "tool_execution_end":
+                    shown.append(event.tool_call_id)
+
+        read_tool = AgentTool(
+            name="read", label="read", description="Read file", execute=_read,
+            parameters={"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+        )
+        message = AssistantMessage(
+            role="assistant",
+            content=[ToolCall(id=f"c{number}", name="read", arguments={"path": path})
+                     for number, path in enumerate(("quick.txt", "slow.txt", "third.txt"), 1)],
+            api="openai-completions", provider="openai", model="gpt-5", usage=Usage(),
+            stop_reason="toolUse", timestamp=0,
+        )
+        return await _dispatch_tool_calls([read_tool], message, cancel_event=None, ev_stream=_Stream(),
+                                          safe_point_hook=_safe_point)
+
+    execution = asyncio.run(body())
+    assert [result.content[0].text for result in execution["tool_results"]] == ["quick.txt", "slow.txt", "third.txt"]
+    assert recorded == shown == ["c1", "c2", "c3"], "in call order, though c3 ended before c2"
+
+
 def test_a_stop_that_ends_a_batch_keeps_the_reads_that_had_finished_on_record():
     """One read finishes and the stop arrives before the read beside it starts."""
     stop = threading.Event()
@@ -418,3 +461,21 @@ def test_a_stop_that_ends_a_batch_keeps_the_reads_that_had_finished_on_record():
     assert ran == ["a.txt"]
     assert sorted(ends) == [("c1", "completed"), ("c2", "cancelled")]
     assert recorded == [("c1", "completed", True)]
+
+
+@pytest.mark.parametrize("ids", [("repeat", "repeat"), ("ok", "")])
+def test_ambiguous_call_ids_never_dispatch_a_partial_batch(ids):
+    writes = []
+
+    async def write(call_id, args, cancel_event, on_update):
+        writes.append(call_id)
+        return AgentToolResult(content=[TextContent(text="done")])
+
+    tool = AgentTool(name="write", label="write", description="write", parameters={}, execute=write)
+    msg = AssistantMessage(
+        content=[ToolCall(id=call_id, name="write", arguments={}) for call_id in ids],
+        api="completion", provider="fake", model="fake", stop_reason="toolUse", timestamp=1,
+    )
+    with pytest.raises(ValueError, match="tool call ID"):
+        asyncio.run(_dispatch_tool_calls([tool], msg, cancel_event=None, ev_stream=EventStream()))
+    assert not writes

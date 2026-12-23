@@ -8,7 +8,7 @@
 <tr><th scope="row">重复文字</th><td><code translate="no">guards._RepeatedTextGuard</code></td><td>流消费者，<code translate="no">streaming.py</code></td><td>丢弃这条回复，重新请求</td></tr>
 <tr><th scope="row">重复工具轮次</th><td><code translate="no">tool_loop_guard.ToolLoopGuard</code></td><td>每个工具轮次之后，<code translate="no">runner.py</code></td><td>以一条提示结束本轮</td></tr>
 <tr><th scope="row">写成文字的工具调用</th><td><code translate="no">text_tool_calls.recover_text_tool_calls</code></td><td>回复结束时，<code translate="no">streaming.py</code></td><td>写出的调用变成真的调用</td></tr>
-<tr><th scope="row">反复失败的调用</th><td><code translate="no">failure_policy</code> 和工具执行器</td><td>每次工具调用，<code translate="no">tool_dispatch.py</code></td><td>第三次相同的失败不再执行，用一条提示回应</td></tr>
+<tr><th scope="row">反复失败的调用</th><td><code translate="no">failure_policy</code> 和工具执行器</td><td>每次工具调用，<code translate="no">tool_dispatch.py</code></td><td>同一调用以相同结果失败两次且其间没有变化时，第三次不再执行，用一条提示回应</td></tr>
 <tr><th scope="row">长时间没有任何可见内容</th><td><code translate="no">progress_note.QuietStretch</code></td><td>有人在看的轮次里，每个工具轮次之后，<code translate="no">runner.py</code></td><td>连续 6 轮只有工具调用后，给本轮加一条提示，请模型用几个字说明进度；不结束任何东西</td></tr>
 </tbody>
 </table>
@@ -19,6 +19,8 @@
 <p>前台回合可能反复录制同一应用的声音并处理每段录音，每次的文件路径和返回内容都会变化。检测器单独统计同一应用已完成的录音次数。</p>
 <p>两次后提醒模型，四次后结束回合。只在停止录音成功后判断上限，避免在录音过程中退出。</p>
 <p>收到新的用户输入后重新计数。检测器不会自动开始后台录音。持续观察需要明确的任务、结束条件和取消方式。其他工具的结果发生变化时，仍按原有规则判断进展。</p>
+<p>只有新的用户指令才重置进展记录。工具重复执行时，系统追加的提示和内部后续消息会保留已有计数。测试通过 <code translate="no">agent_loop</code> 对比相同结果、变化结果和用户纠正三种情况。</p>
+<p>同一段重复序列可以包含多个相同的步骤。检测在有界历史内比较完整的调用、参数和结果。相同序列至少重复三次且总计至少八轮，才会中止。输入或结果不断变化时，批处理可以继续。</p>
 <h2>重复文字</h2>
 <dl class="pairs">
 <dt>检查对象</dt><dd>提供了工具的回复；其文字的一段有界尾部</dd>
@@ -37,9 +39,23 @@
 <tr><th scope="row">调用</th><td>名称和参数，键按统一顺序（<code translate="no">failure_policy.repeat_key</code>）；忽略 <code translate="no">bash</code> 仅用于展示的 <code translate="no">description</code></td></tr>
 <tr><th scope="row">结果</th><td>错误标记、文字和图片内容。关于运行本身的文字先归一化：<code translate="no">elapsed 1.2s</code>、<code translate="no">Wall time</code>、<code translate="no">duration_seconds</code></td></tr>
 <tr><th scope="row">计数清零</th><td>结果变了；用户在本轮中途说的任何话（steering）</td></tr>
-<tr><th scope="row">永远不算循环</th><td>全是等待的轮次：工具名里有 sleep、wait、delay、pause 或 poll（<code translate="no">clock__sleep</code>、<code translate="no">waitForCi</code>），或参数只有一个时长</td></tr>
+<tr><th scope="row">等待</th><td>成功的等待调用如 <code translate="no">clock__sleep</code> 和 <code translate="no">waitForCi</code> 不计入重复次数。失败的调用和零时长或时长无效的调用仍计入。</td></tr>
 </tbody>
 </table>
+
+<h2>反复失败的调用</h2>
+<p>修复之后本来就要重新运行测试、构建或连接检查，所以只有同一调用得到相同结果、且其间没有发生可能改变结果的操作时，才算重复失败。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">该调用的计数</th></tr></thead>
+<tbody>
+<tr><th scope="row">同一调用，规范化后的结果相同</th><td>加一；到二时不再执行</td></tr>
+<tr><th scope="row">同一调用，结果不同</th><td>从一重新计</td></tr>
+<tr><th scope="row">该调用成功</th><td>清除</td></tr>
+<tr><th scope="row">文件编辑成功，或启动了另一条命令、Program、子 Agent 或未标记为只读的 MCP 工具（即使失败）</th><td>清除其他所有调用的计数</td></tr>
+<tr><th scope="row">其间只有读取、搜索或任务更新</th><td>不变</td></tr>
+</tbody>
+</table>
+<p>提示会给出上一次的错误，并说明在编辑文件或运行另一条命令（例如服务器启动期间短暂 sleep）之后可以再次执行。本轮的日志保存计数，并在旁边保存每个调用上一次结果的摘要值和节选。从没有该结果的日志恢复的计数从一重新计。</p>
 
 <h2>写成文字的工具调用</h2>
 <p>长对话深处，模型可能按聊天模板的样子把调用写进文字而不真的调用；什么都没执行，本轮结束，被要求继续时，它读到自己写的调用，又照样写下一个。</p>

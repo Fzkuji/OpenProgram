@@ -1,10 +1,10 @@
 """Map a position in the Web bundle's minified JavaScript back to its source.
 
 A long animation frame names its scripts by URL and character position in
-the minified chunk. The Web build writes a source map beside each chunk
-without the ``sourceMappingURL`` comment ("hidden" maps: the browser never
-fetches them) and moves the maps, with a copy of each chunk, out of the
-served export into ``apps/web/out-maps/``; the development deploy copies
+the minified chunk. The Web build makes a source map of each chunk, takes the
+``sourceMappingURL`` comment off the chunk (so the browser never fetches one)
+and moves the maps, with a copy of each chunk, out of the served export into
+``apps/web/out-maps/``; the development deploy copies
 that folder into the runtime as ``source-maps/``. A release package carries
 no maps, so a frame from the official App is reported by its minified
 position.
@@ -21,7 +21,10 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 _B64 = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")}
-_SOURCE_PREFIXES = ("webpack://_N_E/", "webpack://", "./")
+# Turbopack names a source by its path in the repository. The webpack names are
+# those of maps from before, which a deploy keeps for 30 days.
+_SOURCE_PREFIXES = ("turbopack:///[project]/apps/web/", "turbopack:///[project]/", "turbopack:///",
+                    "webpack://_N_E/", "webpack://", "./")
 
 
 def decode_vlq(segment: str) -> list[int]:
@@ -61,12 +64,22 @@ class SourceMap:
     """One decoded map: per generated line, segments sorted by column."""
 
     def __init__(self, raw: dict) -> None:
-        self.sources = [_clean_source(str(source)) for source in raw.get("sources") or []]
-        self.names = [str(name) for name in raw.get("names") or []]
+        self.sources: list[str] = []
+        self.names: list[str] = []
         self._lines: list[list[tuple[int, int, int, int, int]]] = []
-        source = line = column = name = 0
-        for text in str(raw.get("mappings") or "").split(";"):
-            generated = 0
+        # An index map holds the maps of the parts a chunk was put together from.
+        for section in raw.get("sections") or [{"offset": {"line": 0, "column": 0}, "map": raw}]:
+            self._add(section["map"], int(section["offset"]["line"]), int(section["offset"]["column"]))
+        self._columns = [[segment[0] for segment in segments] for segments in self._lines]
+
+    def _add(self, raw: dict, first_line: int, first_column: int) -> None:
+        """Decode the map of the part that starts at this generated position; parts come in order."""
+        source, name = len(self.sources), len(self.names)
+        self.sources += [_clean_source(str(each)) for each in raw.get("sources") or []]
+        self.names += [str(each) for each in raw.get("names") or []]
+        line = column = 0
+        for index, text in enumerate(str(raw.get("mappings") or "").split(";")):
+            generated = first_column if index == 0 else 0
             segments = []
             for piece in text.split(","):
                 if not piece:
@@ -82,8 +95,9 @@ class SourceMap:
                         segments.append((generated, source, line, column, name))
                     else:
                         segments.append((generated, source, line, column, -1))
-            self._lines.append(segments)
-        self._columns = [[segment[0] for segment in segments] for segments in self._lines]
+            while len(self._lines) <= first_line + index:
+                self._lines.append([])
+            self._lines[first_line + index] += segments
 
     @classmethod
     def load(cls, path: Path) -> SourceMap:

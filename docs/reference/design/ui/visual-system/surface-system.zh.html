@@ -16,12 +16,12 @@
   <text class="t-big mid" x="600" y="84">右侧栏</text>
   <text class="t-soft t-cmd mid" translate="no" x="600" y="108">--bg-input</text>
   <text class="t-soft mid" x="340" y="200">卡片背后的底层页面：--bg-secondary</text>
-  <text class="t-soft mid" x="340" y="220">侧栏四周留 7px，中间卡片距上下边 7px</text>
+  <text class="t-soft mid" x="340" y="220">侧栏四周留 8px，中间卡片距上下边 8px</text>
 </svg>
 <dl class="pairs fig-narrow">
 <dt>底层页面</dt><dd><code translate="no">--bg-secondary</code></dd>
-<dt>左右侧栏</dt><dd><code translate="no">--bg-input</code>，留 7px</dd>
-<dt>中间列</dt><dd><code translate="no">--bg-primary</code>，距上下边 7px</dd>
+<dt>左右侧栏</dt><dd><code translate="no">--bg-input</code>，留 8px</dd>
+<dt>中间列</dt><dd><code translate="no">--bg-primary</code>，距上下边 8px</dd>
 </dl>
 
 <h2 id="the-two-surfaces">两类表面</h2>
@@ -30,7 +30,7 @@
 <tbody>
 <tr><th scope="row">组件</th><td>列表行：对话、分支、收藏</td><td>按钮、胶囊、卡片</td></tr>
 <tr><th scope="row">静止</th><td>无边框、无 outline、无填充</td><td>变体外观（<a href="#button-variants">见下</a>）</td></tr>
-<tr><th scope="row">悬停、选中</th><td>可见的灰色，<code translate="no">--bg-hover</code> 或 <code translate="no">--bg-selected</code>；文字保持 <code translate="no">--text-primary</code> 或 <code translate="no">--text-secondary</code></td><td>变体的悬停效果</td></tr>
+<tr><th scope="row">悬停、选中</th><td>可见的灰色，<code translate="no">--bg-hover</code> 或 <code translate="no">--bg-selected</code>；文字保持 <code translate="no">--text-primary</code> 或 <code translate="no">--text-secondary</code>。左侧栏的导航和会话行共用一块悬停底色，比选中的浅，在行间滑动（<code translate="no">components/ui/active-pill.tsx</code>）</td><td>变体的悬停效果</td></tr>
 <tr><th scope="row">品牌色</th><td>只用于很小的 <code translate="no">.indicator-dot</code>：密集、常被扫读的列表要保持安静</td><td>主操作</td></tr>
 </tbody>
 </table>
@@ -41,7 +41,7 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">侧栏</th><td>shadcn Sidebar 的 <code translate="no">floating</code> 外壳（<code translate="no">components/ui/sidebar.tsx</code>）；中间列取其 <code translate="no">inset</code> 思路</td></tr>
-<tr><th scope="row">卡片</th><td><code translate="no">rounded-lg</code>（12px），各主题的 <code translate="no">--composer-shadow</code>，无边框、无 ring。分屏窗格和画布总览同用 <code translate="no">--radius-lg</code>。</td></tr>
+<tr><th scope="row">卡片</th><td><code translate="no">rounded-lg</code>（10px），各主题的 <code translate="no">--composer-shadow</code>，无边框、无 ring。分屏窗格和画布总览同用 <code translate="no">--radius-lg</code>。</td></tr>
 <tr><th scope="row">侧栏为何是白色</th><td>与输入框、用户气泡同一材质；这些元素在中间卡片上才有对比</td></tr>
 <tr><th scope="row">分屏</th><td><code translate="no">.center-col[data-split]</code>：中间卡片消失，每格是同材质的卡片，距侧栏和窗口边 7px，格间 8px。空格自己画卡片。</td></tr>
 <tr><th scope="row">收起的侧栏</th><td><code translate="no">--rail-collapsed-w</code> 62px；<code translate="no">components/layout/use-resizable-rail.ts</code> 用同一数值</td></tr>
@@ -59,7 +59,7 @@
 <dt>静止</dt><dd>透明</dd>
 <dt>悬停、选中</dt><dd><code translate="no">--bg-hover</code>，不用 <code translate="no">--bg-input</code>（白侧栏上的白行看不见）</dd>
 </dl>
-<p class="note">来源：<code translate="no">apps/web/app/styles/base/list-row.css</code> 的 <code translate="no">.ui-list-item</code>。页面列表列用 <code translate="no">RailItem</code>（<a href="../sidebar/secondary-rail.zh.html">二级侧栏</a>）；MCP <code translate="no">.serverItem</code> 与它同尺寸。</p>
+<p class="note">来源：<code translate="no">apps/web/app/styles/base/list-row.css</code> 的 <code translate="no">.ui-list-item</code>。页面列表列用 <code translate="no">RailItem</code>（<a href="../sidebar/secondary-rail.zh.html">二级侧栏</a>）。</p>
 
 <h2 id="buttons">按钮</h2>
 <p><code translate="no">apps/web/components/ui/button.tsx</code> 是官方 registry 的 shadcn radix-nova Button。本地改动：import、React 18 的 <code translate="no">forwardRef</code>、固定 px 尺寸和统一外观：所有尺寸 <code translate="no">rounded-md</code>（8px）、无边框、输入框阴影对（<code translate="no">shadow-raised</code>、<code translate="no">shadow-raised-hover</code>）抬起。只靠颜色区分角色。档位表见<a href="design-tokens.zh.html">设计令牌</a>。</p>
@@ -74,7 +74,7 @@
 <tr><th scope="row"><code translate="no">link</code></th><td>主色文字；下划线</td><td>行内</td></tr>
 </tbody>
 </table>
-<p class="note">按下时都下沉 1px，键盘焦点 3px <code translate="no">ring/50</code>，禁用 50% 透明度。侧栏行不是 Button：用 <code translate="no">.ui-list-item</code> 或 <code translate="no">nav-classes.ts</code>。不提供 <code translate="no">outline</code> 和 <code translate="no">secondary</code>。<code translate="no">Toggle</code>、<code translate="no">ToggleGroup</code> 有与 <code translate="no">elevated</code> 相同的面，开启时着色，另有 <code translate="no">segmented</code> 槽。</p>
+<p class="note">按下时都下沉 1px，键盘焦点画 1.5px <code translate="no">--focus-ring</code>，禁用 50% 透明度。侧栏行不是 Button：用 <code translate="no">.ui-list-item</code> 或 <code translate="no">nav-classes.ts</code>。不提供 <code translate="no">outline</code> 和 <code translate="no">secondary</code>。<code translate="no">Toggle</code>、<code translate="no">ToggleGroup</code> 有与 <code translate="no">elevated</code> 相同的面，开启时着色，另有 <code translate="no">segmented</code> 槽。</p>
 <ul>
 <li>不能做成 <code translate="no">&lt;Button&gt;</code> 的元素（自带 ✕ 的 span、渲染成 span 的 Radix 触发器）用 <code translate="no">cn(buttonVariants({ variant, size }))</code>；<code translate="no">cn()</code> 合并才能解决 <code translate="no">border-transparent</code> 与变体边框的冲突。</li>
 <li>标题行（搜索、胶囊、图标按钮）里 1 到 2px 的高度差是 bug。</li>
@@ -96,7 +96,7 @@
 <tbody>
 <tr><th scope="row">视图、筛选、设置</th><td>32px 高的槽（选项 <code translate="no">--ui-choice-h</code> 26px，四周 3px），看着和旁边浮起来的 30px 控件一样大；选项是纯文字，一块面（<code translate="no">SlidingThumb</code>）滑到选中项下面，冲过头移动距离的 8%（最多 8px），回摆一次再停住；到两端时被槽壁挡住。用 <code translate="no">ToggleGroup variant="segmented"</code>、<code translate="no">Tabs</code>，页面自己拼的一排用 <code translate="no">components/ui/capsule.ts</code> 的 <code translate="no">CAPSULE_GROOVE</code> 和 <code translate="no">CAPSULE_OPTION</code>。</td></tr>
 <tr><th scope="row">文件窗口里</th><td>不用凹槽。文件窗口的模式（预览、分屏、编辑，以及 HTML、SVG 文件的源代码和网页视图）是工具栏里的图标按钮，和旁边的刷新、下载一样大，当前模式保持按下：用凹槽的话，要么整组比按钮大一圈，要么选项比按钮小一圈。</td></tr>
-<tr><th scope="row">尺寸</th><td>页面上的选择一律默认 32px，并排时一样大。<code translate="no">sm</code> 只用于紧凑的工具栏（图片标注），<code translate="no">xs</code> 只用于列表行里。</td></tr>
+<tr><th scope="row">尺寸</th><td>页面上的选择一律默认 32px，并排时一样大。<code translate="no">sm</code> 用在卡片、表单、小对话框里和图片标注的工具栏，<code translate="no">xs</code> 用在列表行或悬浮条里。</td></tr>
 <tr><th scope="row">计数</th><td>标签后一个安静的数字，不用小药丸：药丸会让选项右边变重，面滑过去后看着不居中。</td></tr>
 <tr><th scope="row">拖动</th><td>像手指一样：在槽里任何位置按下，面马上滑到指针下面，按住时一直跟着走（每帧追上三分之一的距离）；松手时选中指针下面的那一项。</td></tr>
 <tr><th scope="row">页面分区</th><td>大一号（<code translate="no">TabsList variant="section"</code>，或 <code translate="no">SECTION_GROOVE</code>、<code translate="no">SECTION_OPTION</code>），居中压在标题和内容之间的分隔线上（<code translate="no">SECTION_BAR</code>）。新内容从切换方向那一侧滑入（<code translate="no">SectionSlide</code>，<code translate="no">TabsContent</code> 自带）。</td></tr>
@@ -134,7 +134,7 @@
 
 <details>
 <summary>菜单框架和几何</summary>
-<p>令牌在 <code translate="no">app/globals.css</code>，菜单、Select 弹层、<code translate="no">Popover</code>、命令面板和页面预览共用。浅色主题：<code translate="no">--popover-ring</code> 透明，<code translate="no">--popover-shadow</code> 即 <code translate="no">--composer-shadow</code>，<code translate="no">--popover-shadow-hover</code> 即 <code translate="no">--composer-shadow-focus</code>。深色主题弹层提亮一级，保留浅色细线和柔和深阴影，悬停不变。</p>
+<p>令牌在 <code translate="no">app/styles/design/shadcn.css</code>，菜单、Select 弹层、<code translate="no">Popover</code>、命令面板和页面预览共用。浅色主题：<code translate="no">--popover-ring</code> 透明，<code translate="no">--popover-shadow</code> 即 <code translate="no">--composer-shadow</code>，<code translate="no">--popover-shadow-hover</code> 即 <code translate="no">--composer-shadow-focus</code>。深色主题弹层提亮一级，保留浅色细线和柔和深阴影，悬停不变。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">Nova，按文档比例</th></tr></thead>
 <tbody>
@@ -177,7 +177,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">SettingsPage</code></th><td>标题（行尾可放操作）、描述、滚动内容</td></tr>
 <tr><th scope="row"><code translate="no">SettingsSection</code></th><td>一张 <code translate="no">Card</code> 上的带标题分组，细线分隔</td></tr>
-<tr><th scope="row"><code translate="no">SettingsRow</code></th><td>横向 <code translate="no">Field</code>：左边名称和描述，右边控件（单个 Select 宽 12rem）。<code translate="no">stacked</code> 把宽控件放到名称下方。</td></tr>
+<tr><th scope="row"><code translate="no">SettingsRow</code></th><td>横向 <code translate="no">Field</code>：左边名称和描述，右边控件（单个 Select 宽 12rem）。<code translate="no">stacked</code> 把宽控件放到名称下方，这时 <code translate="no">action</code> 在名称那行末尾放一个按钮。</td></tr>
 </tbody>
 </table>
 <p class="note">在 <code translate="no">components/settings/settings-ui.tsx</code>。控件：<code translate="no">Switch</code>、<code translate="no">Input</code>、<code translate="no">Textarea</code>、<code translate="no">Slider</code>、<code translate="no">RadioGroup</code>、<code translate="no">ToggleGroup</code>、<code translate="no">Checkbox</code>、<code translate="no">Button</code>、<code translate="no">SimpleSelect</code>。标签页不写自己的行、标签或卡片 CSS。</p>
@@ -204,9 +204,9 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">预览框</th><td><code translate="no">components/center-tabs/pip/web-tab-pip.tsx</code>：菜单框架内 <code translate="no">bg-popover</code>，10px 圆角，内容区同样裁剪。圆角与 <code translate="no">apps/desktop/main/web-views/web-views.js</code> 中原生视图的圆角绑定（DOM 裁不了原生视图），两者一起改。</td></tr>
-<tr><th scope="row">32px 头部</th><td>标题 <code translate="no">text-fs-base font-medium text-text-primary</code>，状态 <code translate="no">text-fs-xs text-text-muted</code>，<code translate="no">ghost</code> <code translate="no">icon-sm</code> 按钮，14px 图标，<code translate="no">HoverTip</code> + <code translate="no">TipBody</code>（<a href="../composer/hover-tips.zh.html">悬停提示</a>）。恢复错误是一行 <code translate="no">text-fs-xs text-destructive</code>。</td></tr>
+<tr><th scope="row">30px 头部</th><td>标题 <code translate="no">text-fs-xs font-medium text-text-primary</code>，状态 <code translate="no">text-fs-2xs text-text-muted</code>，<code translate="no">ghost</code> <code translate="no">icon-xs</code> 按钮，14px 图标，<code translate="no">HoverTip</code> + <code translate="no">TipBody</code>（<a href="../composer/hover-tips.zh.html">悬停提示</a>）。恢复错误是一行 <code translate="no">text-fs-2xs text-destructive</code>。</td></tr>
 <tr><th scope="row">CSS 模块</th><td>只放几何：不分层的模块规则会盖过工具类</td></tr>
-<tr><th scope="row">浏览器工具栏</th><td><code translate="no">webToolbarButton()</code>（<code translate="no">components/center-tabs/browser/toolbar/toolbar-button.ts</code>）：<code translate="no">ghost</code> <code translate="no">icon-sm</code>，由 <code translate="no">.webToolbarBtn</code> 固定 26px，放在 40px 的行内</td></tr>
+<tr><th scope="row">浏览器工具栏</th><td><code translate="no">webToolbarButton()</code>（<code translate="no">components/center-tabs/browser/toolbar/toolbar-button.ts</code>）：<code translate="no">ghost</code> <code translate="no">icon-sm</code>，由 <code translate="no">.webToolbarBtn</code> 固定 28px，放在 40px 的行内</td></tr>
 </tbody>
 </table>
 
@@ -252,7 +252,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td><code translate="no">components/ui</code> 全部是 radix-nova，原有 <code translate="no">&lt;select&gt;</code> 和下拉都已替换：<code translate="no">Command</code>、<code translate="no">Popover</code>、<code translate="no">Tooltip</code>（<code translate="no">--surface-tooltip</code>、<code translate="no">--text-on-tooltip</code> 是 <code translate="no">--foreground</code>、<code translate="no">--background</code> 的别名）、<code translate="no">Tabs</code>（胶囊槽）、<code translate="no">Kbd</code>、<code translate="no">ScrollArea</code>、<code translate="no">Sidebar</code>。所有模态和确认。菜单面板和行、设置通用页、桌面注意力分区、输入框各部分、预览、浏览器工具栏。</td></tr>
+<tr><th scope="row">已实现</th><td><code translate="no">components/ui</code> 全部是 radix-nova，原有 <code translate="no">&lt;select&gt;</code> 和下拉都已替换：<code translate="no">Command</code>、<code translate="no">Popover</code>、<code translate="no">Tooltip</code>（<code translate="no">--surface-tooltip</code>、<code translate="no">--text-on-tooltip</code> 是 <code translate="no">--foreground</code>、<code translate="no">--background</code> 的别名）、<code translate="no">Tabs</code>（胶囊槽）、<code translate="no">Kbd</code>、<code translate="no">Sidebar</code>。所有模态和确认。菜单面板和行、设置通用页、桌面注意力分区、输入框各部分、预览、浏览器工具栏。</td></tr>
 <tr><th scope="row">例外</th><td>附件灯箱保留自己的全屏查看器</td></tr>
 <tr><th scope="row">未完成</th><td>其他设置页（<code translate="no">settings-page.module.css</code> 的行）；设置以外的表单输入框在迁到 shadcn input 前保持 1px 规则</td></tr>
 </tbody>

@@ -820,6 +820,12 @@ function registerAttentionIpc() {
 // An update's trial leaves the port to the running App (main/self-update/trial-sandbox.js).
 if (!trialSandbox.inTrial()) app.commandLine.appendSwitch("remote-debugging-port", String(INSTANCE.debugPort));
 
+// Nothing here is encrypted with a key of the user's keychain (no safeStorage,
+// cookie encryption off): Chromium is never to look for one there, or in the
+// password store of a Linux desktop, nor the system to ask the user for it.
+if (process.platform === "darwin") app.commandLine.appendSwitch("use-mock-keychain");
+if (process.platform === "linux") app.commandLine.appendSwitch("password-store", "basic");
+
 let currentChrome = themeChrome.chromeForTheme("beige-dark");
 
 // "Restart to update" pictures the main window first; the next start shows

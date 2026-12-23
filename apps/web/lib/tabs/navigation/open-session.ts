@@ -1,9 +1,17 @@
 // Open a session or a new chat from outside the sidebar rows: a
 // notification click, the command palette or the sidebar's New chat.
-import { displayTitle, wsSend } from "@/components/sidebar/sessions/helpers";
+import { displayTitle } from "@/components/sidebar/sessions/helpers";
+import { requestSessionDeletion } from "@/lib/chat/session-deletion";
 import { hasPendingFirstAck } from "@/lib/chat/send/pending-user-text";
+import { forgetQueuedSends, parkQueuedSends } from "@/lib/chat/send/send-queue";
 import { releaseSubAgentTranscripts } from "@/lib/chat/transcript/sub-agent-transcripts";
+import { showToast } from "@/lib/format-utils/toast";
+import { translateText } from "@/lib/i18n";
+import {
+  clearChannelRollback, draftChannelChoiceHost, dropDraftChannelChoice,
+} from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
+import { dropHistoryWindow } from "@/lib/runtime-bridge/session/session-history-loader";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { useSessionStore } from "@/lib/session-store";
 import { isDraftSession, sessionWasSent, useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
@@ -20,10 +28,11 @@ export function openSession(sessionId: string, options?: { newTab?: boolean }): 
   pushPath("/s/" + sessionId);
 }
 
-/** An empty New chat: a draft whose first message has not left yet. A
+/** An empty New chat: a draft whose first message has not left yet and that
+ *  is not currently displaying a sidebar page route (e.g. /applications). A
  *  draft waiting for its first acknowledgement already holds a turn. */
 export function isReusableDraft(tab: CenterTab | undefined): boolean {
-  if (tab?.kind !== "session" || !tab.draft || !tab.sessionId) return false;
+  if (tab?.kind !== "session" || !tab.draft || !tab.sessionId || tab.navigationRoute) return false;
   const id = tab.sessionId;
   return !sessionWasSent(id) && !hasPendingFirstAck(id)
     && !(useSessionStore.getState().messageOrder[id]?.length);
@@ -45,7 +54,9 @@ export function openNewChat(options?: { fresh?: boolean; draft?: string | null }
     : isReusableDraft(active) ? active : s.tabs.find(isReusableDraft));
   const existingNtp = existingDraft
     ? null
-    : active?.kind === "ntp" ? active : s.tabs.find((t) => t.kind === "ntp");
+    : active?.kind === "ntp" && !active.navigationRoute
+      ? active
+      : s.tabs.find((t) => t.kind === "ntp" && !t.navigationRoute);
   let draftId: string;
   if (existingDraft) {
     if (s.activeId !== existingDraft.id) s.setActive(existingDraft.id);
@@ -90,10 +101,21 @@ export function reopenActiveSessionRoute(): boolean {
  *  remains, as closing its tab would: a tab that showed it goes back to its
  *  previous page or closes with focus on its neighbour. When that closes the
  *  last tab a fresh New chat opens. Tab activation then routes to the focused tab. */
-export function forgetSessionAndRefocus(sessionId: string): void {
+export function forgetSessionAndRefocus(sessionId: string, options?: { alreadyRemoved: boolean }): void {
+  // The first whole read can still be in flight before a window or rows exist.
+  dropHistoryWindow(sessionId);
   delete runtimeState.conversations[sessionId];
-  const store = useSessionStore.getState();
-  if (store.conversations[sessionId]) store.removeConversation(sessionId);
+  // Before the store changes, so nothing queued is sent to it. The chat may
+  // be missing from the loaded part of the list and still have state here.
+  if (!options?.alreadyRemoved) {
+    forgetQueuedSends([sessionId]);
+    useSessionStore.getState().removeConversation(sessionId);
+  }
+  leaveSession(sessionId);
+}
+
+/** Close the views of a conversation and focus what remains. */
+function leaveSession(sessionId: string): void {
   releaseSubAgentTranscripts(sessionId);
   const hadTabs = useCenterTabs.getState().tabs.length > 0;
   useCenterTabs.getState().removeSessionFromHistory(sessionId);
@@ -118,11 +140,55 @@ export function forgetSessionAndRefocus(sessionId: string): void {
  *  is expected to be unknown until its first message, so it stays. */
 export function forgetMissingSession(sessionId: string): void {
   if (isDraftSession(sessionId)) return;
+  // Not a deletion: what the user typed for it stays.
+  parkQueuedSends(sessionId);
+  dropHistoryWindow(sessionId);
+  delete runtimeState.conversations[sessionId];
+  const store = useSessionStore.getState();
+  const draft = store.composerDrafts[sessionId];
+  store.removeConversation(sessionId);
+  if (draft) store.setComposerInputFor(sessionId, draft);
+  leaveSession(sessionId);
+}
+
+/** A deleted conversation loses its own channel choices. A provisional key
+ *  still held by a draft cannot be removed by a server broadcast. */
+export function forgetDeletedSession(sessionId: string): void {
+  if (isDraftSession(sessionId)) return;
+  clearChannelRollback(sessionId);
+  dropDraftChannelChoice(draftChannelChoiceHost, sessionId, false);
   forgetSessionAndRefocus(sessionId);
 }
 
-/** Delete a conversation (sidebar menu, chat title menu) and refocus. */
-export function deleteSessionAndRefocus(sessionId: string): void {
-  wsSend({ action: "delete_session", session_id: sessionId });
-  forgetSessionAndRefocus(sessionId);
+function currentView() {
+  const { tabs, activeId } = useCenterTabs.getState();
+  const tab = tabs.find((t) => t.id === activeId);
+  return { activeId, sessionId: tab?.sessionId, path: window.location.pathname + window.location.search };
+}
+
+/** Menus delete a saved conversation only after confirmation. The phone's
+ *  return to its list belongs to the view that asked for the delete. */
+export async function deleteSessionAndRefocus(sessionId: string, onDeleted?: () => void): Promise<void> {
+  if (!sessionId) return;
+  if (isDraftSession(sessionId)) {
+    const store = useSessionStore.getState();
+    if (sessionWasSent(sessionId) || hasPendingFirstAck(sessionId) || store.messageOrder[sessionId]?.length) {
+      showToast(translateText("Wait for the first message to be confirmed.", "请等待首条消息确认。"),
+        { tone: "warn", sessionId });
+      return;
+    }
+    store.dropChatDraft(sessionId);
+    dropDraftChannelChoice(draftChannelChoiceHost, sessionId, false);
+    forgetSessionAndRefocus(sessionId);
+    onDeleted?.();
+    return;
+  }
+  const from = currentView();
+  return requestSessionDeletion(sessionId, () => {
+    const here = currentView();
+    forgetDeletedSession(sessionId);
+    if (here.activeId === from.activeId && here.sessionId === from.sessionId && here.path === from.path) {
+      onDeleted?.();
+    }
+  });
 }

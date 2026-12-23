@@ -131,7 +131,12 @@ def broadcast(frame: dict) -> None:
 
 
 def load_programs() -> None:
-    """Load the built-in Programs, so their resource providers register."""
+    """Load the built-in Programs, so their resource providers register.
+
+    A server thread calls this before it imports a module inside
+    ``openprogram.programs``: importing the module first holds it while the
+    package loads, and another thread's load then waits for this one.
+    """
     provider = _provider("load_programs")
     if provider:
         provider()

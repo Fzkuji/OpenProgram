@@ -25,3 +25,14 @@ def test_ruff_gate_passes() -> None:
         "(docs/reference/design/repository/error-handling.html says how to fix each):\n"
         + done.stdout + done.stderr
     )
+
+
+def test_undefined_names_are_checked_in_package_tests_and_scripts() -> None:
+    for directory in ("openprogram", "tests", "scripts"):
+        result = subprocess.run(
+            [sys.executable, "-m", "ruff", "check", "--no-cache", "--output-format", "concise",
+             "--stdin-filename", f"{directory}/example/handler.py", "-"],
+            cwd=ROOT, input="def on_error():\n    missing_handler()\n",
+            capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 1 and "F821" in result.stdout, (directory, result.stdout, result.stderr)

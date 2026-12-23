@@ -60,6 +60,11 @@ class FakeDb:
     def get_branch(self, sid):
         return list(self.messages.get(sid, []))
 
+    def facts_for(self, sids):
+        from openprogram.state.store.session.session_store.facts import last_person_at
+
+        return {sid: {"last_person_at": last_person_at(self.get_branch(sid))} for sid in sids}
+
     def get_messages(self, sid):
         return list(self.messages.get(sid, [])) + list(self.off_chain.get(sid, []))
 
@@ -1582,10 +1587,10 @@ def test_channel_reply_to_a_report_clears_the_approval_and_has_context(agent, wo
     # The channel conversation holds the report exactly once.
     copies = [m for m in world["db"].messages[phone] if m.get("always_on_report") == row["id"]]
     assert len(copies) == 1 and copies[0]["content"] == "CI is green" and copies[0]["report_title"] == "Merge?"
-    assert pending._waiting(sid, [row], 0) == [row]
+    assert [item["report_id"] for item in pending.items()] == [row["id"]]
     world["db"].append_message(phone, {"id": "yes", "role": "user", "content": "yes",
                                        "timestamp": row["at"] + 1})
-    assert pending._waiting(sid, [row], 0) == []
+    assert pending.items() == []
 
 
 def test_a_report_gets_no_copy_without_another_channel_conversation(agent, world, monkeypatch):
@@ -1675,14 +1680,41 @@ def test_an_alias_decides_where_the_copy_goes(agent, world, monkeypatch):
     assert delivery.channel_conversation(TELEGRAM, agent) == phone
 
 
-def test_the_inbox_reads_each_conversation_once(agent, world, monkeypatch):
+def test_the_inbox_asks_for_every_conversation_once_and_together(agent, world, monkeypatch):
     from openprogram.runtime.conversation.always_on import pending
-    reads = []
-    monkeypatch.setattr(pending, "_last_user_message_at", lambda sid: reads.append(sid) or 0.0)
-    rows = [{"id": str(n), "at": 10 + n, "kind": "approval", "deliveries": [{"session_id": "phone"}]}
-            for n in range(5)]
-    assert pending._waiting("c1", rows, 0) == rows
-    assert sorted(reads) == ["c1", "phone"]
+    enable(agent)
+    db, asked = world["db"], []
+    monkeypatch.setattr(db, "facts_for", lambda sids: asked.append(sorted(sids)) or
+                        {sid: {"last_person_at": 0.0} for sid in sids})
+    for sid in ("c1", "c2", "news", "phone"):
+        db.create_session(sid, agent, source="web")
+    for sid in ("c1", "c1", "c2"):
+        store.add_report(sid, title="Merge?", body="", kind="approval", deliveries=[{"session_id": "phone"}])
+    store.add_report("news", title="Merged", body="", kind="done")
+    assert len(pending.items()) == 4
+    assert asked == [["c1", "c2", "phone"]]
+
+
+def test_a_decision_is_listed_until_an_answer_is_known(agent, world, monkeypatch):
+    """The windows ask as soon as a person wrote, before the facts can say so."""
+    from openprogram.runtime.conversation.always_on import pending
+    enable(agent)
+    db = world["db"]
+    monkeypatch.setattr(pending, "_wrote_at", {})
+    sid = db.create_session("c1", agent, source="web")
+    row = store.add_report(sid, title="Merge?", body="", kind="approval")
+    facts = {sid: None}
+    monkeypatch.setattr(db, "facts_for", lambda sids: {name: facts[name] for name in sids})
+    assert [item["report_id"] for item in pending.items()] == [row["id"]]
+    pending.person_wrote(sid, {"role": "user", "display": "runtime", "timestamp": row["at"] + 1})
+    assert [item["report_id"] for item in pending.items()] == [row["id"]]
+    pending.person_wrote(sid, {"role": "user", "timestamp": row["at"] + 1})
+    assert pending.items() == []
+    # What the conversation holds decides once it is known: the message was rewound.
+    facts[sid] = {"last_person_at": row["at"] - 1}
+    assert [item["report_id"] for item in pending.items()] == [row["id"]]
+    facts[sid] = {"last_person_at": None}  # A broken chain.
+    assert [item["report_id"] for item in pending.items()] == [row["id"]]
 
 
 def test_a_scheduled_result_waits_in_the_inbox_until_its_conversation_is_opened(agent, world, monkeypatch):
@@ -2037,7 +2069,8 @@ def test_a_search_from_a_parent_directory_leaves_dangerous_files_out(monkeypatch
         denied = read_scope.read_denier()
         assert denied(str(home / ".ssh" / "id")) and not denied(str(home / "note.txt"))
         out = grep_module._run_python_fallback("SECRET", str(home), None, "files_with_matches", False)
-        ripgrep_lines = grep_module._drop_denied_lines(f"{home / '.ssh' / 'id'}:1:SECRET\n{home / 'note.txt'}:1:SECRET")
+        records = [f"./{name}\0".encode() + b"1:SECRET" for name in (".ssh/id", "note.txt")]
+        ripgrep_lines = "\n".join(grep_module._rg_lines(records, "content", str(home), denied))
         found = " ".join(
             str(asyncio.run(glob_module.glob_tool.execute("call", {"pattern": pattern, "path": str(home)}, None, None)).content)
             for pattern in (".ssh/*", "*.txt"))

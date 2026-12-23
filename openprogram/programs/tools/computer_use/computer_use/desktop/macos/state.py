@@ -54,9 +54,8 @@ class WindowReading:
     def _capture(self, pid: int, frame, window_id: int = 0, *, region=None) -> tuple[bytes | None, float]:
         """PNG of the window (or of ``region``, window-relative points) and its pixels per point.
 
-        The window is found by its window-server id, falling back to its
-        frame; windows on another Space or covered by others are captured
-        as they are, without being brought forward.
+        A supplied window ID must match exactly. Without one, only a
+        single window of that process at the given frame qualifies.
         """
         appkit, _, _, sc = frameworks._frameworks()
         x, y, width, height = frame
@@ -67,12 +66,16 @@ class WindowReading:
             owner = window.owningApplication()
             if owner is None or int(owner.processID()) != pid:
                 continue
-            if window_id and int(window.windowID()) == window_id:
-                match = window
-                break
+            if window_id:
+                if int(window.windowID()) == window_id:
+                    match = window
+                    break
+                continue
             f = window.frame()
-            if (match is None and window.windowLayer() == 0 and max(
+            if (window.windowLayer() == 0 and max(
                     abs(f.origin.x - x), abs(f.origin.y - y), abs(f.size.width - width), abs(f.size.height - height)) < 3):
+                if match is not None:
+                    return None, 1.0
                 match = window
         if match is None:
             return None, 1.0
@@ -180,7 +183,14 @@ class WindowReading:
             frame = self._frame(target) if target is not None else None
             title = str(self._attr(target, "AXTitle") or "") if target is not None else ""
             minimized = bool(self._attr(target, "AXMinimized")) if target is not None else False
-            wid = self._window_id(target, pid, frame) if target is not None else 0
+            if window_id not in (None, "", 0):
+                # The selected AX window can disappear while its attributes are read.
+                # Bounds alone cannot identify a window the caller chose by ID.
+                wid = self._ax_window_id(target) if target is not None else 0
+                if not wid or wid != int(window_id):
+                    raise NotDispatched(f"Cannot verify window_id {window_id} after selection; call list_windows again.")
+            else:
+                wid = self._window_id(target, pid, frame) if target is not None else 0
             same_window = bool(previous) and (previous.window_id == wid if wid else previous.window_title == title)
             self._control(session, pid, str(app.localizedName() or ""), target, wid)
             promoted_tree = False
@@ -362,7 +372,7 @@ class WindowReading:
             text = (f"Zoomed region ({int(px)}, {int(py)}) {int(pw)}x{int(ph)} of the last screenshot, at "
                     f"{scale:g}x pixels per point. Coordinates for actions still refer to the last screenshot, "
                     "not to this image.")
-            return Observation(text=text, image=image, app=str(app.localizedName() or query))
+            return Observation.from_window(text, image, str(app.localizedName() or query), state)
 
     def find(self, session: str, query: str, text: str = "", role: str = "") -> str:
         """Elements of the last full tree whose label, value or placeholder contains ``text``."""
@@ -371,7 +381,8 @@ class WindowReading:
         if not needle and not wanted_role:
             raise BadArgument("find needs text, role, or both")
         with self._lock:
-            _, state = self._state_for(session, query)
+            app, state = self._state_for(session, query)
+            name = str(app.localizedName() or query) if app is not None else ""
             hits = []
             for node in state.nodes:
                 if wanted_role and wanted_role not in (node.role.lower(), role_name(node.role).lower(),
@@ -388,12 +399,14 @@ class WindowReading:
                         state.text_boxes = self._read_text(image, (*state.origin, *state.size), scale)
                 seen = ocr.matching(state.text_boxes, needle)
                 if seen:
-                    return (f"no element matches, but the screenshot shows {len(seen)} line(s) with that text "
-                            "(OCR; act with x,y at the centre):\n" + ocr.render(seen[:60]))
+                    found = (f"no element matches, but the screenshot shows {len(seen)} line(s) with that text "
+                             "(OCR; act with x,y at the centre):\n" + ocr.render(seen[:60]))
+                    return Report.for_window(found, name, state)
             if not hits:
-                return "no element of the last tree matches; call get_state for a fresh tree, or scroll"
+                return Report.for_window("no element of the last tree matches; call get_state for a fresh tree, or scroll",
+                                         name, state)
             more = f"\n…and {len(hits) - 60} more; narrow the search." if len(hits) > 60 else ""
-            return f"{len(hits)} match(es):\n" + "\n".join(hits[:60]) + more
+            return Report.for_window(f"{len(hits)} match(es):\n" + "\n".join(hits[:60]) + more, name, state)
 
     def start_audio(self, session: str, query: str, max_duration=None) -> Report:
         """Record what ``query`` plays until stop_audio or the limit."""

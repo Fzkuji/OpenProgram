@@ -41,6 +41,10 @@ from .keys import gateway_dir
 _lock = threading.RLock()
 
 
+NAME = "harness-stash.json"
+#: Signalled as an agent is connected, disconnected or its record changed.
+CHANGED = "gateway.agents"
+
 #: The stash's entry for what is still to be taken out of an app that was
 #: uninstalled when its agent was turned off (magpie keeps ``alma.takeout``
 #: and ``shelley.takeout`` in its own stash); never an agent's id.
@@ -52,7 +56,7 @@ class StashUnreadable(RuntimeError):
 
 
 def _path():
-    return gateway_dir() / "harness-stash.json"
+    return gateway_dir() / NAME
 
 
 def _upgraded(record: Any) -> Any:
@@ -93,6 +97,8 @@ def _save(data: dict[str, Any]) -> None:
         os.close(fd)
     from openprogram.host._platform.filesystem import replace_file
     replace_file(tmp, path)
+    from openprogram.host._platform import changes
+    changes.signal(CHANGED)
 
 
 def entry(agent: str) -> dict[str, Any] | None:

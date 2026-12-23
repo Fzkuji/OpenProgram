@@ -176,6 +176,14 @@ CREATE TABLE IF NOT EXISTS prefix_baselines (
     expected TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_prefix_baselines_session ON prefix_baselines(session_id);
+-- The units of a lane's request, written in parts so that a reply writes the
+-- part it changed. ``prefix_baselines.fingerprint_json`` keeps the rest.
+CREATE TABLE IF NOT EXISTS prefix_baseline_units (
+    lane TEXT NOT NULL,
+    part INTEGER NOT NULL,
+    units_json TEXT NOT NULL,
+    PRIMARY KEY (lane, part)
+);
 
 CREATE TABLE IF NOT EXISTS usage_requests (
     request_id TEXT PRIMARY KEY,
@@ -421,6 +429,12 @@ CREATE TABLE IF NOT EXISTS prefix_baselines (
     expected TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_prefix_baselines_session ON prefix_baselines(session_id);
+CREATE TABLE IF NOT EXISTS prefix_baseline_units (
+    lane TEXT NOT NULL,
+    part INTEGER NOT NULL,
+    units_json TEXT NOT NULL,
+    PRIMARY KEY (lane, part)
+);
 CREATE TABLE IF NOT EXISTS usage_requests (
     request_id TEXT PRIMARY KEY,
     goal_session_id TEXT NOT NULL,
@@ -795,7 +809,7 @@ class UsageLedger:
             return []
         marks = ", ".join("?" for _ in ids)
         return self._accounting_rows(
-            "SELECT total_tokens, cost_total, cost_source FROM usage_events "
+            "SELECT reservation_id, total_tokens, cost_total, cost_source FROM usage_events "
             f"WHERE budget_scope_id IN ({marks})", ids,
         )
 
@@ -806,7 +820,7 @@ class UsageLedger:
             return []
         marks = ", ".join("?" for _ in ids)
         return self._accounting_rows(
-            "SELECT event_id, reservation_id, tokens_known, cost_source FROM usage_events "
+            "SELECT event_id, reservation_id, job_id, budget_scope_id, tokens_known, cost_source FROM usage_events "
             f"WHERE reservation_id IN ({marks})", ids,
         )
 
@@ -866,20 +880,94 @@ class UsageLedger:
         conn.execute(sql, row)
         _usage_changed((event,))
 
-    @staticmethod
-    def check_reservation_startable(tables, reservation_id: str) -> None:
-        ids = [reservation_id + ":token", reservation_id + ":cost"]
-        now = time.time()
-        if tables.exists(
-            "usage_reservations", reservation_id=ids, state="reserved",
-            where=lambda row: row["expires_at"] is not None and row["expires_at"] <= now,
+    def append_reservation_event(self, conn, event: UsageEvent) -> None:
+        """Only a matching durable receipt may discharge a reservation.
+
+        General metering ignores duplicates. A collision on either event_id or
+        request_id must never authorize a second release of reserved capacity.
+        """
+        self.append_in_transaction(conn, event)
+        rows = conn.execute(
+            "SELECT event_id, request_id, job_id, budget_scope_id, tokens_known, total_tokens, "
+            "cost_source, cost_total FROM usage_events WHERE reservation_id = ?",
+            (event.reservation_id,),
+        ).fetchall()
+        if len(rows) != 1 or any(
+            value != getattr(event, key) for key, value in dict(rows[0]).items()
         ):
-            raise RuntimeError("Provider reservation expired before dispatch")
-        if not tables.exists("usage_reservations", reservation_id=ids, state=("reserved", "started", "settled")):
-            raise KeyError(reservation_id)
+            raise RuntimeError("Usage receipt conflicts with an existing request")
 
     @staticmethod
-    def mark_reservation_started(tables, reservation_id: str) -> None:
+    def permits_reservation(tables, admission) -> bool:
+        """Stop fences apply to all descendants, including borrowed claims."""
+        if not admission or admission["state"] not in ("queued", "live"):
+            return False
+        seen = set()
+        while admission is not None:
+            if (
+                admission["job_id"] in seen
+                or admission["terminal_blocked"]
+                or admission["state"] == "stopping"
+                or (admission["state"] == "queued" and admission["reason_code"])
+                or (admission["reason_code"] or "").startswith(("cancel.", "timeout.", "quota.", "budget."))
+            ):
+                return False
+            borrowed = admission["borrowed_parent_job_id"] is not None
+            if admission["state"] == "queued":
+                if borrowed:
+                    if admission["owner_instance_id"] is None:
+                        return False
+                elif admission["lease_generation"] or not admission["dispatch_ready"]:
+                    return False
+            seen.add(admission["job_id"])
+            # A caller outside the Job scheduler has no admission. Follow
+            # actual budget ancestry fixed at admission, not its caller ID.
+            scope = tables.get("budget_scopes", admission["budget_scope_id"])
+            if scope is None or (scope.get("wall_deadline") is not None and scope["wall_deadline"] <= time.time()):
+                return False
+            parent = tables.get("budget_scopes", scope["parent_scope_id"])
+            if parent is None:
+                return False
+            if parent["scope_kind"] == "session":
+                return True
+            tables.tables.ensure_session(parent["session_id"])
+            prior = admission
+            admission = tables.first("job_admissions", job_id=parent["job_id"])
+            if borrowed and (
+                not admission or admission["state"] != "live"
+                or admission["owner_instance_id"] != prior["owner_instance_id"]
+                or admission["lease_generation"] != prior["lease_generation"]
+            ):
+                return False
+        return False
+
+    @classmethod
+    def check_reservation_startable(cls, tables, reservation_id: str, *, provider: bool = True) -> None:
+        """Validate the entire allocation and its original claim under one lock."""
+        primary = reservation_id + ":token" if provider else reservation_id
+        ids = [primary, reservation_id + ":cost"] if provider else [primary]
+        with tables.tables.lock:
+            rows = tables.rows("usage_reservations", reservation_id=ids)
+            if not any(row["reservation_id"] == primary for row in rows):
+                raise KeyError(reservation_id)
+            now = time.time()
+            if any(row["state"] != "reserved" for row in rows):
+                raise RuntimeError("Reservation is no longer available for dispatch")
+            if any(row["expires_at"] is not None and row["expires_at"] <= now for row in rows):
+                raise RuntimeError("Provider reservation expired before dispatch")
+            job_id = rows[0]["job_id"]
+            cls.ensure_job_session(tables, job_id)
+            admission = tables.first("job_admissions", job_id=job_id)
+            if not cls.permits_reservation(tables, admission) or any(
+                row.get(key) != admission[key]
+                for row in rows
+                for key in ("job_id", "budget_scope_id", "lease_generation")
+            ):
+                raise RuntimeError("Reservation does not belong to an active Job claim")
+
+    @classmethod
+    def mark_reservation_started(cls, tables, reservation_id: str) -> None:
+        cls.check_reservation_startable(tables, reservation_id)
         tables.update(
             "usage_reservations", {"state": "started", "request_started_at": time.time()},
             reservation_id=[reservation_id + ":token", reservation_id + ":cost"], state="reserved",
@@ -915,7 +1003,7 @@ class UsageLedger:
     def settle_provider_reservation(self, conn, reservation_id: str, event: UsageEvent):
         """Record the event in this transaction and settle the reservation after it commits."""
         attributed = self.attribute_provider_event(reservation_id, event)
-        self.append_in_transaction(conn, attributed)
+        self.append_reservation_event(conn, attributed)
         # A known cost with missing tokens cannot release token exposure, and
         # known tokens cannot make an unknown price free.
         known = [
@@ -1484,14 +1572,20 @@ class UsageLedger:
         return self.query(filters={"job_id": job_id})[0]
 
     def job_resource_usage(self, job_id: str) -> dict:
-        """Read the job resource facts from one SQLite result set."""
+        """Return native receipts separately from any external work on the Job."""
         with self._lock:
             rows = self._connect().execute(
                 """SELECT total_tokens, cost_total, cost_source
                    FROM usage_events WHERE job_id = ?""",
                 (job_id,),
             ).fetchall()
+        # Budget scopes are global and remain readable when the session's
+        # finished Jobs have left memory. Never take this lock under SQLite.
+        scope = None
+        if self._run_tables is not None or _run_tables_for_path is not None:
+            scope = self.run_tables().handle.first("budget_scopes", job_id=job_id)
         return {
+            "external_usage_unavailable": bool(scope and scope.get("external_usage_unavailable")),
             "total_tokens": sum(int(row["total_tokens"] or 0) for row in rows),
             "cost_values": [row["cost_total"] or 0 for row in rows],
             "events": len(rows),

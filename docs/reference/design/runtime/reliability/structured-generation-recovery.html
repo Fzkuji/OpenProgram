@@ -6,7 +6,7 @@
 <thead><tr><th scope="col">Failure</th><th scope="col">Action</th></tr></thead>
 <tbody>
 <tr><th scope="row">Structured output cut off by length</th><td>Regenerate from the last complete tool boundary. Partial tool arguments are never executed; partial JSON is never concatenated.</td></tr>
-<tr><th scope="row">Stream ends with no terminal event, empty or partial</th><td>Same as length truncation. Partial content is never submitted or executed.</td></tr>
+<tr><th scope="row">Stream ends with no terminal event, empty or partial</th><td>If replay is safe, handle this like length truncation. Partial content is never submitted or executed.</td></tr>
 <tr><th scope="row">Invalid JSON or schema value</th><td>Repair under the same allowance</td></tr>
 <tr><th scope="row">Repetitive output (<code translate="no">repetitive_output</code>)</th><td>Detected with no token or wall-clock quota. Stops only that response, keeps completed tool rounds, uses the same allowance, exposes its reason.</td></tr>
 <tr><th scope="row">Transient transport</th><td>Provider classification and <code translate="no">Retry-After</code> decide; a separate transport allowance</td></tr>
@@ -21,7 +21,7 @@
 <thead><tr><th scope="col">Allowance</th><th scope="col">Default</th><th scope="col">Spent by</th><th scope="col">Bounded</th></tr></thead>
 <tbody>
 <tr><th scope="row">Failure</th><td>2 extra attempts; <code translate="no">max_retries</code> 0 or 1 disables</td><td>Length, EOF, schema, repetition</td><td>Across the invocation</td></tr>
-<tr><th scope="row">Transport</th><td><code translate="no">OPENPROGRAM_PROVIDER_STREAM_RETRIES</code> (5) minus 1</td><td>A stream that stalls past the idle bound or drops before its final event; the whole request is sent again and the partial reply is void. Never a repair</td><td>Per request: a request that succeeds returns its retries</td></tr>
+<tr><th scope="row">Transport</th><td><code translate="no">OPENPROGRAM_PROVIDER_STREAM_RETRIES</code> (5) minus 1</td><td>A retryable stall or disconnect can restart the request and discard its draft without using a repair. Once the stream reports a hosted tool action or publishes a structured result, the request cannot be resent</td><td>Per request: a request that succeeds returns its retries</td></tr>
 </tbody>
 </table>
 <ul>

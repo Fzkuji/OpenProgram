@@ -32,7 +32,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: "0.11.16"
+          version: "0.13.17"
       # The embedded Tailscale sidecar (apps/tailnet) goes into the runtime.
       - uses: actions/setup-go@v6
         with:
@@ -118,7 +118,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: "0.11.16"
+          version: "0.13.17"
       - name: Install Linux packaging tools
         run: |
           sudo apt-get update

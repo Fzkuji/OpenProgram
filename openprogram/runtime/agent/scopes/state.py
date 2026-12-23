@@ -110,6 +110,23 @@ def _run_pre_invocation_hooks() -> None:
         hook()
 
 
+# Set in a process that runs one Program: called once, when everything around
+# the call is in place and its first line is next.
+_first_body_hook: Optional[Callable] = None
+
+
+def on_first_body(hook: Callable) -> None:
+    global _first_body_hook
+    _first_body_hook = hook
+
+
+def _body_begins() -> None:
+    global _first_body_hook
+    hook, _first_body_hook = _first_body_hook, None
+    if hook is not None:
+        hook()
+
+
 # Host integration point — the seam between the core and whatever is driving
 # it. The webui registers the real provider at import (see
 # conversation/run_control/); embedded use leaves the default, which is what

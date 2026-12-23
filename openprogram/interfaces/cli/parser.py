@@ -267,12 +267,14 @@ def _add_maintenance_commands(sub):
         help="Show both instances and the dev commits not deployed yet")
     p_dev_status.add_argument("--json", action="store_true", help="Emit JSON")
     p_dev_deploy = dev_sub.add_parser("deploy",
-        help="Build a commit into the development instance and restart its worker")
+        help="Build a commit into the development instance and restart only what it changed")
     p_dev_deploy.add_argument("ref", nargs="?", default="dev",
         help="Commit or branch to deploy (default: dev)")
+    p_dev_deploy.add_argument("--json", action="store_true",
+        help="Emit what was restarted, why, and how long each phase took as JSON")
     p_dev_checks = dev_sub.add_parser("checks",
         help="Show which checks a deploy makes, or switch one on or off for this machine")
-    p_dev_checks.add_argument("check", nargs="?", choices=("performance", "docs", "gate", "uncommitted", "all"),
+    p_dev_checks.add_argument("check", nargs="?", choices=("harness", "performance", "docs", "gate", "uncommitted", "all"),
         help="Check to switch; without it, list them all")
     p_dev_checks.add_argument("state", nargs="?", choices=("on", "off"),
         help="Whether later deploys make this check")
@@ -289,7 +291,7 @@ def _add_maintenance_commands(sub):
              "are not shared)")
     p_dev_auth_url = dev_sub.add_parser("auth-url",
         help="Print a sign-in link for the development instance; a deploy "
-             "restarts its worker and makes earlier links and browser "
+             "that restarts its worker makes earlier links and browser "
              "sign-ins expire")
     p_dev_auth_url.add_argument("-s", "--session", default=None,
         help="Include ?open_session=<id> so opening the link jumps straight to the session")
@@ -683,12 +685,18 @@ def _add_diagnostic_commands(sub):
     performance_sub = p_performance.add_subparsers(dest="performance_verb", metavar="verb")
     p_performance_report = performance_sub.add_parser(
         "report",
-        help="Print the worst long frames, event-loop lags and slow replies of the last days",
+        help="Print the worst long frames, event-loop lags and slow replies of the last days, "
+             "and how the running deploy compares with the days before it",
     )
     p_performance_report.add_argument("--days", type=float, default=7.0,
         help="How many days back to read (default: 7)")
     p_performance_report.add_argument("--top", type=int, default=10,
         help="Groups listed per table (default: 10)")
+    shown = p_performance_report.add_mutually_exclusive_group()
+    shown.add_argument("--execution", metavar="ID",
+        help="Show only conversation timings for this execution ID or its local digest")
+    shown.add_argument("--since-deploy", action="store_true",
+        help="Only the comparison of the running deploy with the days before it")
 
     # ---- profiles ---------------------------------------------------------
     p_profiles = sub.add_parser(
@@ -858,12 +866,13 @@ def _add_sessions_command(sub):
     p_ss_send.add_argument("--steer", action="store_true",
         help="Inject mid-turn into a busy steerable session instead of waiting in inbox")
     p_ss_send.add_argument("--timeout", type=int, default=300,
-        help="Maximum seconds to wait when --wait is active (default: 300)")
+        help="Maximum seconds to wait for a reply with --wait, including stream-json (positive integer, default 300, capped at 3600)")
     p_ss_send.add_argument("--model", default=None, help="Model override as PROVIDER/MODEL for standalone turns")
     p_ss_send.add_argument("--effort", choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"), default=None, help="Reasoning effort override for standalone turns")
     p_ss_send.add_argument("--permission-mode", choices=("ask", "acceptEdits", "plan", "auto", "bypass"), default=None, help="Permission mode override for standalone turns")
     p_ss_send.add_argument("--output-format", dest="send_output_format", choices=OUTPUT_FORMATS, default=None, help="Stdout output format (text, json, stream-json)")
-    p_ss_send.add_argument("--standalone", dest="send_standalone", action="store_true", help="Run in this process instead of the running Worker")
+    p_ss_send.add_argument("--standalone", dest="send_standalone", action="store_true",
+        help="Resume a whole session in this process. Requires --wait and excludes --from and --steer.")
     p_ss_send.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_ss_read = sessions_sub.add_parser("read",
@@ -1655,7 +1664,7 @@ def _add_mcp_command(sub):
         metavar="KEY=VALUE",
         help="Env var to inject into the subprocess (repeatable)")
     p_mcp_add.add_argument("--timeout", type=float, default=30.0,
-        help="Startup + per-call timeout (s)")
+        help="Seconds for the start and for listings; a tool call may take at least as long (default: 30)")
     p_mcp_add.add_argument("--disabled", action="store_true",
         help="Create the entry but don't start it")
     p_mcp_rm = p_mcp_sub.add_parser("rm", help="Remove a server (stop + delete config)")

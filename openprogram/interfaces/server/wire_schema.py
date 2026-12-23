@@ -1,0 +1,379 @@
+"""The frames of a send, a command and a question: one definition of their fields.
+
+Holds the ``chat`` command and what answers it (``chat_ack``, the refusal,
+the turn's result or error), ``execution.command.updated``, ``question.*``
+and ``history_fragment``. The commands themselves are in
+``runtime/execution/control/command_schema.py``; transcript rows are in
+``transcript/schema.py``. ``scripts/generators/wire_types.py`` generates the
+TypeScript and Swift types from both command and frame definitions.
+
+A frame that is not here is typed where it is read. It moves here when it is
+next changed.
+"""
+# No ``from __future__ import annotations``: see ``command_schema.py``.
+from typing import Any, Literal, NotRequired, TypedDict
+
+
+class ClientIdentity(TypedDict):
+    name: str
+    version: NotRequired[str]
+
+
+class Attachment(TypedDict):
+    # The bytes, base64.
+    data: str
+    type: NotRequired[str]
+    media_type: NotRequired[str]
+    filename: NotRequired[str]
+    source_path: NotRequired[str]
+    original_data: NotRequired[str]
+    original_media_type: NotRequired[str]
+
+
+class ChatCommand(TypedDict):
+    """One message to an Agent. The Worker ignores a field it does not know."""
+
+    action: Literal["chat"]
+    text: str
+    session_id: NotRequired[str | None]
+    # Correlates gateway errors to a single delivery attempt.
+    request_id: NotRequired[str]
+    # Identifies the logical send (1 to 128 characters) across retries.
+    client_request_id: NotRequired[str]
+    client: NotRequired[ClientIdentity]
+    agent_id: NotRequired[str]
+    project_id: NotRequired[str]
+    branch_id: NotRequired[str]
+    expected_branch_id: NotRequired[str | None]
+    attachments: NotRequired[list[Attachment]]
+    text_elements: NotRequired[list[dict[str, Any]]]
+    # The id of a finished demonstration recording.
+    recording: NotRequired[str]
+    application_note: NotRequired[str]
+    surface: NotRequired[dict[str, Any]]
+    # Settings the message changes on its branch.
+    thinking_effort: NotRequired[str | None]
+    exec_thinking_effort: NotRequired[str]
+    web_search: NotRequired[bool]
+    permission_mode: NotRequired[str]
+    sandbox_enabled: NotRequired[bool]
+    service_tier: NotRequired[str]
+    additional_working_dirs: NotRequired[list[Any]]
+    # Settings of this turn only.
+    turn_model: NotRequired[str]
+    turn_effort: NotRequired[str]
+    turn_permission_mode: NotRequired[str]
+    turn_no_web: NotRequired[bool]
+    interaction: NotRequired[Literal["non-interactive"]]
+    response_format: NotRequired[Any]
+    max_iterations: NotRequired[int]
+    idempotency_key: NotRequired[str]
+    fencing_token: NotRequired[int]
+    # A conversation with an Agent that is tried out or runs with other settings.
+    agent_trial: NotRequired[bool]
+    agent_config: NotRequired[dict[str, Any]]
+    agent_overrides: NotRequired[dict[str, Any]]
+    # The channel a new conversation belongs to.
+    channel: NotRequired[str]
+    account_id: NotRequired[str]
+    peer: NotRequired[str]
+
+
+class ServerIdentity(TypedDict):
+    name: str
+    version: str
+    protocol: int
+    capabilities: list[str]
+    host: dict[str, Any]
+
+
+class FirstRead(TypedDict):
+    """The newest turns, for a socket that holds no view of the conversation."""
+
+    turns: list[dict[str, Any]]
+    window: dict[str, Any]
+
+
+class ChatAck(TypedDict):
+    """The Worker took the send. A slash command that starts no run is answered without an ack."""
+
+    session_id: str
+    # Missing when another computer's Worker runs the turn.
+    msg_id: NotRequired[str]
+    client_request_id: NotRequired[str]
+    # The message as stored.
+    text: NotRequired[str]
+    reply_id: NotRequired[str]
+    execution_id: NotRequired[str]
+    status_version: NotRequired[int]
+    permission_mode: NotRequired[str | None]
+    branch_id: NotRequired[str]
+    # The branch recorded at admission, even if it was current.
+    admitted_branch_id: NotRequired[str]
+    starts_goal: NotRequired[bool]
+    server: NotRequired[ServerIdentity]
+    first_read: NotRequired[FirstRead]
+    function_run: NotRequired[bool]
+    retry_request_id: NotRequired[str | None]
+    # The background job whose turn it is.
+    job_id: NotRequired[str]
+    machine_id: NotRequired[str]
+
+
+class ChatRefusal(TypedDict):
+    """The send started no turn; ``code`` says why."""
+
+    type: Literal["error"]
+    session_id: str | None
+    msg_id: str
+    code: str
+    content: str
+    timestamp: float
+    client_request_id: NotRequired[str]
+    # The text to send again; left out when it must not be queued.
+    retry_query: NotRequired[str]
+    # The execution that holds the conversation, or the first one of a repeated send.
+    execution_id: NotRequired[str]
+    branch_id: NotRequired[str]
+    # Repeating a known request reports its original receipt. The error's
+    # own msg_id identifies this response, never the admitted message.
+    original_msg_id: NotRequired[str]
+    admitted_branch_id: NotRequired[str]
+    status: NotRequired[str]
+    status_version: NotRequired[int]
+    retry_after_ms: NotRequired[int]
+    op_id: NotRequired[str]
+    display: NotRequired[str]
+    kind: NotRequired[str]
+    retryable: NotRequired[bool]
+    issues: NotRequired[list[Any]]
+
+
+class AccessRefusal(TypedDict):
+    """The connection's access does not cover a command, so its handler never started.
+
+    The identifiers are the command's own, each only when it carried a usable
+    one. A frame of this type with ``data`` is something else: a turn's stream
+    error on a computer in the mesh. ``interfaces/send_refusal.py`` reads it."""
+
+    type: Literal["error"]
+    error: Literal["forbidden"]
+    action: str
+    # Names scopes and tenants: for logs, never for the user.
+    detail: str
+    request_id: NotRequired[str]
+    session_id: NotRequired[str]
+    client_request_id: NotRequired[str]
+
+
+class TurnUsage(TypedDict):
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    provider_request_count: int
+
+
+class TurnResult(TypedDict):
+    """The turn, or the function run, ended with a reply."""
+
+    type: Literal["result"]
+    session_id: str
+    # Missing when another computer's Worker ran the turn.
+    msg_id: NotRequired[str]
+    assistant_msg_id: NotRequired[str]
+    # The reply's transcript row.
+    row_id: NotRequired[str]
+    content: NotRequired[str]
+    blocks: NotRequired[list[dict[str, Any]]]
+    structured_output: NotRequired[Any]
+    structured_output_mode: NotRequired[str]
+    usage: NotRequired[TurnUsage]
+    wire_facts: NotRequired[list[Any]]
+    branch_id: NotRequired[str]
+    timestamp: NotRequired[float]
+    function: NotRequired[str]
+    display: NotRequired[str]
+    job_id: NotRequired[str]
+    machine_id: NotRequired[str]
+
+
+class TurnError(TypedDict):
+    """The turn, or the function run, ended without a reply."""
+
+    type: Literal["error"]
+    session_id: str
+    # Missing when another computer's Worker ran the turn.
+    msg_id: NotRequired[str]
+    content: str
+    error_detail: NotRequired[str]
+    # The reply that became an error row.
+    row_id: NotRequired[str]
+    reason: NotRequired[str | None]
+    reason_code: NotRequired[str]
+    retryable: NotRequired[bool | None]
+    retry_after_s: NotRequired[float | None]
+    kind: NotRequired[str | None]
+    # Which limit or refusal stopped the model's call (``failure_cause``).
+    cause: NotRequired[dict[str, Any] | None]
+    code: NotRequired[str]
+    issues: NotRequired[list[Any]]
+    branch_id: NotRequired[str]
+    timestamp: NotRequired[float]
+    function: NotRequired[str]
+    display: NotRequired[str]
+    execution_id: NotRequired[str]
+    client_request_id: NotRequired[str]
+    retry_request_id: NotRequired[str | None]
+    job_id: NotRequired[str]
+    machine_id: NotRequired[str]
+
+
+class CommandState(TypedDict):
+    """What became of one execution command, matched by its ``command_id``."""
+
+    command_id: str
+    execution_id: str
+    # ``marked``: the stop is kept for a send that is not admitted yet.
+    # ``already_terminal``: a stop of an execution that had ended.
+    status: Literal["accepted", "applying", "applied", "rejected", "marked", "already_terminal"]
+    result_version: int | None
+    rejection_code: str | None
+    kind: NotRequired[str]
+    expected_version: NotRequired[int]
+    payload: NotRequired[dict[str, Any]]
+    actor: NotRequired[dict[str, Any]]
+    submitted_at: NotRequired[float]
+    updated_at: NotRequired[float]
+    result_json: NotRequired[dict[str, Any]]
+    latest_snapshot: NotRequired[dict[str, Any]]
+    session_id: NotRequired[str]
+    client_request_id: NotRequired[str]
+    managed_action_count: NotRequired[int]
+
+
+class EventCursor(TypedDict):
+    execution_id: str
+    next_sequence: int
+    snapshot_status_version: int
+
+
+class CommandUpdate(TypedDict):
+    """The same fields the frame has at its root, for a client that reads ``data``."""
+
+    command: CommandState
+    execution: NotRequired[dict[str, Any]]
+    event_cursor: NotRequired[EventCursor]
+    # Of a steer that was taken back.
+    withdrawn: NotRequired[bool]
+    type: NotRequired[Literal["execution.command.updated"]]
+
+
+class QuestionAsked(TypedDict):
+    """An approval or a question that waits for the person."""
+
+    id: str
+    session_id: str | None
+    kind: str
+    execution_id: str
+    # A wait command returns it as ``generation``.
+    wait_generation: int
+    expected_version: int
+    prompt: str
+    options: list[Any]
+    multi: bool
+    allow_custom: bool
+    detail: str
+    schema: dict[str, Any]
+    questions: list[Any]
+    expires_at: float
+    # Of a turn on a branch that is not the selected one.
+    branch_id: NotRequired[str]
+    created_at: NotRequired[float]
+    allowed_scopes: NotRequired[list[str] | None]
+    tool: NotRequired[str | None]
+    args: NotRequired[Any]
+    risk_level: NotRequired[str | None]
+    reason: NotRequired[str]
+    write_root: NotRequired[str]
+    asked_by: NotRequired[str]
+    visual_id: NotRequired[str]
+    takeover_url: NotRequired[str]
+    takeover_reason: NotRequired[str]
+
+
+class QuestionReplied(TypedDict):
+    id: str
+    session_id: NotRequired[str]
+    execution_id: NotRequired[str]
+
+
+class QuestionRejected(TypedDict):
+    """The question was taken back, or its time ran out."""
+
+    id: str
+    session_id: NotRequired[str]
+    reason: NotRequired[str]
+
+
+class HistoryFragment(TypedDict):
+    """A part of the text of one large frame. Joined, the parts are that frame."""
+
+    id: str
+    index: int
+    text: str
+    final: bool
+
+
+class NumberedFrame(TypedDict):
+    # Numbered by the replay buffer when the frame goes to every client of a conversation.
+    seq: NotRequired[int]
+
+
+class ChatAckFrame(NumberedFrame):
+    type: Literal["chat_ack"]
+    data: ChatAck
+
+
+class ChatRefusalFrame(NumberedFrame):
+    type: Literal["chat_response"]
+    data: ChatRefusal
+
+
+class TurnResultFrame(NumberedFrame):
+    type: Literal["chat_response"]
+    data: TurnResult
+
+
+class TurnErrorFrame(NumberedFrame):
+    type: Literal["chat_response"]
+    data: TurnError
+
+
+class ExecutionCommandUpdatedFrame(NumberedFrame):
+    type: Literal["execution.command.updated"]
+    command: CommandState
+    execution: NotRequired[dict[str, Any]]
+    event_cursor: NotRequired[EventCursor]
+    withdrawn: NotRequired[bool]
+    data: CommandUpdate
+
+
+class QuestionAskedFrame(NumberedFrame):
+    type: Literal["question.asked"]
+    data: QuestionAsked
+
+
+class QuestionRepliedFrame(NumberedFrame):
+    type: Literal["question.replied"]
+    data: QuestionReplied
+
+
+class QuestionRejectedFrame(NumberedFrame):
+    type: Literal["question.rejected"]
+    data: QuestionRejected
+
+
+class HistoryFragmentFrame(TypedDict):
+    type: Literal["history_fragment"]
+    data: HistoryFragment

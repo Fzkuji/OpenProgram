@@ -49,8 +49,8 @@
 <thead class="sr"><tr><th scope="col">上次导入之后</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row">没有新内容</th><td>跳过，不写入</td></tr>
-<tr><th scope="row">有新消息</th><td>追加到同一个对话</td></tr>
-<tr><th scope="row">在原 agent 里回退过，或在这里继续过</th><td>新建一个对话；已有内容不被改写</td></tr>
+<tr><th scope="row">有新消息</th><td>已导入的历史仍匹配时，新消息追加到原对话。上次导入时尚未完成的最后一轮可能会更新。</td></tr>
+<tr><th scope="row">在原 agent 里回退过，或在这里继续过</th><td>两边历史分叉时，新建对话导入。若已导入的历史仍匹配，关联了外部线程或期间仅收到跨会话投递时，仍可追加到原对话。</td></tr>
 <tr><th scope="row">导入的对话在这里被删除</th><td>重新作为新对话导入</td></tr>
 </tbody>
 </table>

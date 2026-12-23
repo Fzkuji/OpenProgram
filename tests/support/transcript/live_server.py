@@ -462,6 +462,7 @@ class LiveChat:
 
     def recording(self, name: str, summary: str) -> dict:
         self.effects.effects.drain()
+        self.wait_published()  # The cold read below holds what the ending just wrote.
         cold = self.whole_read()
         return {"name": name, "summary": summary, "session_id": self.session_id,
                 "timeline": self.timeline, "cold": cold}

@@ -427,6 +427,20 @@ function ThemeChoices({
   );
 }
 
+function isLightHex(hex: string): boolean {
+  const clean = hex.trim().replace(/^#/, "");
+  const full = clean.length === 3
+    ? clean.split("").map((c) => c + c).join("")
+    : clean;
+  if (!/^[0-9a-f]{6}$/i.test(full)) return false;
+  const r = Number.parseInt(full.slice(0, 2), 16) / 255;
+  const g = Number.parseInt(full.slice(2, 4), 16) / 255;
+  const b = Number.parseInt(full.slice(4, 6), 16) / 255;
+  const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const lum = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return lum > 0.48;
+}
+
 /** One colour picker for every colour row: round preset swatches, a
  *  custom-colour well (native picker behind a pipette) and Reset, in
  *  that order, left-aligned under the row's label. */
@@ -451,6 +465,7 @@ function ColorSwatches({
 }) {
   const current = value.toLowerCase();
   const isPreset = presets.some((hex) => hex.toLowerCase() === current);
+  const customInk = !isPreset && isLightHex(value) ? "dark" : undefined;
   return (
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label={label}>
       {presets.map((hex) => (
@@ -467,6 +482,7 @@ function ColorSwatches({
       <label
         className={styles.swatchCustom}
         data-active={isPreset ? undefined : ""}
+        data-ink={customInk}
         style={isPreset ? undefined : { background: value }}
       >
         <input

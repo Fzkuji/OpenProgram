@@ -317,7 +317,7 @@ def test_semantic_code_search_rrf_tree_sitter_rest_and_sdk_v2(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     reset_api_key_store()
     clear_tree_sitter_languages()
 

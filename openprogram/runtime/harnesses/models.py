@@ -239,7 +239,7 @@ def read_claude_code() -> dict:
 
     Read from its ``initialize`` answer, which starts no turn (T3 Code merges
     the same answer's models into its own list)."""
-    from openprogram.runtime.harnesses.claude_code import client
+    from openprogram.runtime.harnesses.claude_code import account, client
 
     entry: dict[str, Any] = {
         "id": "claude-code", "provider": "claude-code-harness", "label": "Claude Code",
@@ -250,17 +250,15 @@ def read_claude_code() -> dict:
         return entry
     entry["installed"] = True
     entry["version"] = client.binary_version(binary)
+    marked = account.mark()  # before it starts: a sign-in made meanwhile is another mark
     try:
         answer = client.read_listing(binary)
     except (client.ClaudeError, OSError) as exc:
         _log.info("Claude Code could not be read: %s", exc)
+        account.keep(None, None, marked)
         entry["error"] = "not_started"
         return entry
-    # Whether it is signed in, from the kind of sign-in it reports; no credential is read.
-    # The Claude app hands its own Claude Code a sign-in that a separate start does not have;
-    # without one, the Anthropic API key set in Model Services is handed to it.
-    # Whether it may sign in is checked again at each reading of the entry (``read_harness``).
-    entry["otherSignIn"] = client.own_sign_in(answer.get("account") or {}) and not client.saved_login()
+    account.keep(None, answer, marked)  # how it is signed in is added at each reading of the entry
     entry["models"] = [{
         "id": str(row.get("value")), "label": str(row.get("displayName") or row.get("value")),
         "default": row.get("value") == "default",
@@ -345,11 +343,17 @@ def list_harnesses(*, refresh: bool = False) -> list[dict]:
 def read_harness(harness_id: str, *, refresh: bool = False) -> dict:
     """The harness as last read, its sign-in as it is now."""
     entry = _read_harness(harness_id, refresh=refresh)
-    if harness_id == "claude-code" and "otherSignIn" in entry:
-        # A login or a Model Services key added or removed since shows at once.
-        from openprogram.runtime.harnesses.claude_code import client
-        signed_in, key = client.sign_in_now(bool(entry["otherSignIn"]))
-        entry = {**entry, "signedIn": signed_in, "usesSettingsKey": key is not None}
+    if harness_id == "claude-code" and entry.get("installed"):
+        # A login or a Model Services key added or removed since shows at once: the reading
+        # is taken again when Claude Code's own files say another account.
+        from openprogram.runtime.harnesses.claude_code import account, client
+        reading = account.kept()
+        if reading is None:
+            reading = account.read()
+            entry = _read_harness(harness_id)
+        if reading.own is not None:
+            key = None if reading.own else client.settings_key()
+            entry = {**entry, "signedIn": reading.own or key is not None, "usesSettingsKey": key is not None}
     elif harness_id == "cursor" and entry.get("installed"):
         # A `cursor-agent login` since shows at once.
         from openprogram.runtime.harnesses.cursor import client
@@ -388,6 +392,11 @@ def _read_harness(harness_id: str, *, refresh: bool = False) -> dict:
         with _cache_lock:
             _cache[harness_id] = (read_at, entry)
         return entry
+
+
+def read_listing_again(harness_id: str) -> None:
+    """Read the harness again now; one read in the last second stands."""
+    _read_harness(harness_id, refresh=True)
 
 
 def harness_model(provider: str, model_id: Optional[str]) -> Optional[dict]:
@@ -463,5 +472,7 @@ def update_harness(harness_id: str) -> dict:
 
 
 def forget() -> None:
+    from openprogram.runtime.harnesses.claude_code import account
+    account.forget()
     with _cache_lock:
         _cache.clear()

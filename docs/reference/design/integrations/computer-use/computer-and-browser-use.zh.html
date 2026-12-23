@@ -125,7 +125,7 @@
 <table class="stack">
 <thead><tr><th scope="col">消息</th><th scope="col">方向</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">native.window</code></th><td>worker 到 App</td><td>对话、窗口 id、应用名、序号、是否有画面</td></tr>
+<tr><th scope="row"><code translate="no">native.window</code></th><td>worker 到 App</td><td>会话、执行、窗口和进程标识，应用名、观察序号及 <code translate="no">has_frame</code>。有截图时，<code translate="no">frame_id</code> 标识该次截图，重连后仍可用于核对。</td></tr>
 <tr><th scope="row"><code translate="no">native.action</code></th><td>worker 到 App</td><td>下一步落在哪里，以屏幕点为单位</td></tr>
 <tr><th scope="row"><code translate="no">native.control</code></th><td>worker 到 App</td><td>被操作窗口的框、标题栏按钮、前面的窗口，以及结束</td></tr>
 <tr><th scope="row"><code translate="no">application.used</code></th><td>worker 到 App</td><td>agent 用过的内置应用</td></tr>

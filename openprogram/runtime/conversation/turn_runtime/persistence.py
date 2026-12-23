@@ -31,6 +31,10 @@ from openprogram.runtime.conversation.turn_admission.turn_lifecycle import mark_
 
 _log = logging.getLogger(__name__)
 
+#: What ``error_path`` writes on a reply row to say why the turn failed.
+_ERROR_FIELDS = ("error", "error_type", "error_detail", "trace", "error_reason",
+                 "error_retryable", "error_retry_after_s", "error_cause")
+
 
 def persist_assistant_message(
     *,
@@ -68,6 +72,9 @@ def persist_assistant_message(
     else:
         model_id = model_str or None
         provider_id = None
+    external = usage.get("external_provider")
+    if external:
+        provider_id = external
     has_usage = bool(usage.get("input_tokens") or usage.get("output_tokens"))
     # Fallback for Anthropic-family models when the upstream proxy
     # (meridian / claude-max-api-proxy) doesn't forward usage chunks. Hit
@@ -75,7 +82,10 @@ def persist_assistant_message(
     # /v1/messages/count_tokens — it's a real, authoritative count for the
     # full message list we just sent, and it's free.
     token_source = "provider_usage"
-    if not has_usage and _is_anthropic_family(model_id, provider_id):
+    # An interrupt can reach cleanup before the engine returns any usage.
+    # Stopping a turn must not start another network request.
+    stopped = bool(cancel_event and cancel_event.is_set())
+    if not stopped and not external and not has_usage and _is_anthropic_family(model_id, provider_id):
         try:
             from openprogram.models.providers.shared.anthropic_token_count import (
                 count_tokens_via_anthropic,
@@ -123,11 +133,17 @@ def persist_assistant_message(
     }
     from openprogram.state.memory.policy import stamp
     assistant_msg.update(stamp(req))
+    # An owner-authorized wake may have the same transport as a human.
+    # Preserve the trigger on the reply so both rows remain identifiable.
+    if automation := getattr(req, "automation", None):
+        assistant_msg["automation"] = automation
+    if getattr(req, "message_origin", None) == "agent_delivery":
+        assistant_msg["message_origin"] = "agent_delivery"
     if usage.get("credential_notices"):
         # "Switched to Work: Personal hit its rate limit": the chat's line
         # over this reply, still there after a reload.
         assistant_msg["credential_notices"] = list(usage["credential_notices"])
-    if usage.get("service_tiers"):
+    if external or usage.get("service_tiers"):
         assistant_msg["usage"] = {k: v for k, v in usage.items() if k != "credential_notices"}
     if req.structured_output_mode is not None:
         assistant_msg.update({
@@ -151,7 +167,13 @@ def persist_assistant_message(
         assistant_msg,
         cancelled=bool(cancel_event and cancel_event.is_set()),
     )
-    if has_usage:
+    if external:
+        for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"):
+            if key in usage:
+                assistant_msg[key] = usage[key]
+        if usage.get("tokens_known"):
+            assistant_msg.update(token_source="provider_usage", token_model=model_id)
+    elif has_usage:
         assistant_msg.update({
             "input_tokens":  int(usage.get("input_tokens")  or 0),
             "output_tokens": int(usage.get("output_tokens") or 0),
@@ -283,6 +305,12 @@ def persist_assistant_message(
                 and v is not None
             }
             wanted_status = _meta.pop("status", None)
+            row = db.get_node(req.session_id, assistant_msg["id"])
+            if row is not None and (row.metadata or {}).get("status") == "error" and _execution_goes_on():
+                # This execution's earlier attempt failed and the Worker went
+                # away before that end was recorded. The row is this attempt's.
+                _meta.update(dict.fromkeys(_ERROR_FIELDS), status=wanted_status, finished_at=time.time())
+                wanted_status = None
             _shim.update(
                 assistant_msg["id"],
                 output=assistant_msg.get("content") or "",
@@ -309,6 +337,18 @@ def persist_assistant_message(
         db.append_message(req.session_id, assistant_msg)
 
     return assistant_msg, blocks, tool_calls, usage
+
+
+def _execution_goes_on() -> bool:
+    """Whether the execution this turn runs has not ended. One that somebody
+    else ended as failed keeps the error it was shown with."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES
+    from openprogram.runtime.execution.run_control import get_current_execution_id
+
+    execution_id = get_current_execution_id()
+    execution = default_store().get_execution(execution_id) if execution_id else None
+    return execution is not None and execution.status not in TERMINAL_EXECUTION_STATUSES
 
 
 def stopped_reply_interruption(blocks: list[dict]) -> dict:

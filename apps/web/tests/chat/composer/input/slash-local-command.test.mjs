@@ -43,6 +43,8 @@ globalThis.fetch = async (url) => ({
 
 const { createElement, useRef } = await import("react");
 const { useSlashMenu, filterSlashCommands } = await import("../../../../components/chat/composer/slash/use-slash-menu.ts");
+// The page has its first screen: the commands are read from then on.
+(await import("../../../../lib/net/startup-ready.ts")).markListArrived(null);
 
 async function mountMenu(boundSessionId = null, opts = {}) {
   const frames = [];

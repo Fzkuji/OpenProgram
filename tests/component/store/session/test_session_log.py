@@ -298,7 +298,7 @@ def test_a_cold_fold_reads_the_checkpoint_and_only_the_lines_after_it(tmp_path: 
     root = tmp_path / "s"
     log = _filled(root, 200)
     log.list_history()
-    assert (root / "checkpoint" / "fold.json").is_file()
+    assert (root / "checkpoint" / "nodes.json").is_file()
     covered = log._writer_path().stat().st_size
     log.patch_node("a", {"output": "after"})
 
@@ -555,6 +555,89 @@ def test_fields_written_while_another_thread_reads_them_are_not_hidden(tmp_path,
     assert SessionLog(log.path).read_meta() == {"head_id": "second"}
 
 
+@pytest.mark.parametrize("failure", ["short_write", "fsync"])
+def test_metadata_batch_storage_failure_drops_all_patches(tmp_path, monkeypatch, failure):
+    from openprogram.state.store.session.session_store import SessionStore
+
+    db = SessionStore(tmp_path / "store")
+    try:
+        for node, previous in (("a", None), ("b", "a")):
+            db.append_message("s", {
+                "id": node, "predecessor": previous, "role": "user", "content": node,
+            })
+        log, _ = db._open("s")
+        target = log._writer_path()
+        baseline = target.read_bytes()
+        write, fsync = session_log.os.write, session_log.os.fsync
+        faulty = None
+
+        def partial(fd, data):
+            nonlocal faulty
+            if fd == faulty and failure == "short_write":
+                raise OSError("metadata write failed")
+            if b'"batch_test"' in data:
+                faulty = fd
+                if failure == "short_write":
+                    return write(fd, data[:len(data) // 2])
+            return write(fd, data)
+
+        def sync(fd):
+            if fd == faulty and failure == "fsync":
+                raise OSError("metadata flush failed")
+            fsync(fd)
+
+        patches = {"a": {"batch_test": 1}, "b": {"batch_test": 2}}
+        with monkeypatch.context() as fault:
+            fault.setattr(session_log.os, "write", partial)
+            fault.setattr(session_log.os, "fsync", sync)
+            with pytest.raises(OSError):
+                db.merge_node_metadata_batch("s", patches)
+        assert faulty is not None
+        assert target.read_bytes() == baseline
+        assert not any("batch_test" in row for row in db.get_branch("s"))
+        db.merge_node_metadata_batch("s", patches)
+        assert [row.get("batch_test") for row in db.get_branch("s")] == [1, 2]
+        appended = target.read_bytes()[len(baseline):]
+        assert appended.count(b"\n") == 1
+        changed = [r["metadata"].get("batch_test") for r in SessionLog(log.path).list_history()]
+        assert changed == [1, 2]
+        # A crash leaving even the last byte unwritten exposes no patch.
+        torn = SessionLog(tmp_path / "torn")
+        torn.main_path.parent.mkdir(exist_ok=True)
+        torn.main_path.write_bytes(baseline + appended[:-1])
+        assert [r["metadata"].get("batch_test") for r in torn.list_history()] == [None, None]
+    finally:
+        db.close()
+
+
+def test_a_metadata_batch_is_one_visible_change_with_all_ids(tmp_path, monkeypatch):
+    from openprogram.state.store.session import conversation_index
+
+    log = SessionLog(tmp_path / "s")
+    for position, name in enumerate(("u1", "u2")):
+        log.write_history(position, "user", name, _node(name, position))
+    changes = []
+
+    def observe(*change):
+        changes.append(change)
+        raise OSError("observer unavailable after durable append")
+
+    monkeypatch.setattr(session_log, "_record_observer", observe)
+    monkeypatch.setattr(session_log, "_record_observer_pid", session_log.os.getpid())
+    offset = log.main_path.stat().st_size
+    log.patch_metadata_batch({"u1": {"alpha": 1}, "u2": {"beta": 2}})
+    assert changes == [("s", "node.patch", ("u1", "u2"), frozenset({"alpha", "beta"}))]
+    line = log.main_path.read_bytes()[offset:]
+    assert [node["metadata"] for node in log.list_history()] == [{"alpha": 1}, {"beta": 2}]
+    item = conversation_index.LoggedRecord("s", "main.jsonl", offset, len(line), decode_line(line[:-1]))
+    index = conversation_index.open_index(tmp_path / "index.sqlite")
+    try:
+        conversation_index.apply_records(index, [item])
+        assert index.execute("SELECT node_id FROM records").fetchall() == [("u1,u2",)]
+    finally:
+        index.close()
+
+
 def _damage_line(path: Path, containing: bytes) -> None:
     """Change one byte of the first line holding ``containing``."""
     lines = path.read_bytes().splitlines(keepends=True)
@@ -604,14 +687,16 @@ def test_a_checkpoint_that_ended_at_a_damaged_line_is_not_used(tmp_path: Path, m
     log.write_history(0, "user", "a", _node("a", 0))
     log.list_history()
     log.write_history(1, "user", "b", _node("b", 1))
-    stored = log.path / "checkpoint" / "fold.json"
-    content = json.loads(stored.read_text())
+    stored = log.path / "checkpoint" / "nodes.json"
+    header, nodes = stored.read_text().splitlines()
+    content = json.loads(header)
+    content.pop("crc")
     for entry in content["positions"].values():
         # As a fold that stopped at the damaged line wrote it: at the file's end.
         body = log.main_path if log.main_path.exists() else next(log.agent_directory.glob("*.jsonl"))
         entry[0], entry[2] = body.stat().st_size, True
         entry[3] = session_log._tail_of(body, entry[0])
-    stored.write_text(json.dumps(content))
+    assert session_log._write_checkpoint(log.path, "nodes.json", json.loads(nodes), header=content)
     assert [n["id"] for n in SessionLog(log.path).list_history()] == ["a", "b"]
 
 

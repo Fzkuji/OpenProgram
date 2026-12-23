@@ -158,6 +158,9 @@ def test_a_channel_turn_remembers_its_thread(monkeypatch) -> None:
 
 def _question_posts(monkeypatch) -> list[tuple]:
     from openprogram.interfaces.channels.inbound import _question_bridge
+    from openprogram.runtime.conversation import bound_reply
+    # The background lane ends as soon as it is idle.
+    monkeypatch.setattr(bound_reply, "_LANE_IDLE_S", 0.01)
     posts: list[tuple] = []
     monkeypatch.setattr(_question_bridge, "_channel_target_for_session",
                         lambda session_id: ("telegram", "acct1", "first-peer"))
@@ -173,6 +176,11 @@ def _ask(session_id: str) -> None:
     from openprogram.interfaces.channels.inbound import _question_bridge
     _question_bridge._on_question_asked(SimpleNamespace(
         payload={"session_id": session_id, "id": "q1", "prompt": "Which one?"}))
+    # The question is sent in the background, so the asking turn never waits for it.
+    from openprogram.runtime.conversation import bound_reply
+    assert bound_reply.wait_for_deliveries(10)
+    for thread in list(bound_reply._LANES._threads.values()):
+        thread.join(10)
 
 
 def test_a_question_goes_to_the_chat_and_thread_of_the_running_turn(monkeypatch) -> None:

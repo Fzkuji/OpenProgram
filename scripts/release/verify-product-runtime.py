@@ -148,6 +148,30 @@ def _probe_ink_terminal(root: Path, tui: Path | None = None) -> tuple[str, str]:
         raise RuntimeError(f"bundled Ink terminal UI probe failed: {detail}")
     return node_relative, entry_relative
 
+
+def _probe_json() -> None:
+    """The compiled ``orjson`` loads, and the product reads and writes with it.
+
+    Every release up to 1.15.15 shipped without it and fell back to the standard
+    module, which no check saw: logs and socket frames took several times the CPU.
+    """
+    module = importlib.import_module("orjson")
+    if not any(Path(getattr(part, "__file__", "") or "").suffix in {".so", ".pyd"}
+               for name, part in sys.modules.items() if name.split(".")[0] == "orjson"):
+        raise RuntimeError(f"orjson is not a compiled package: {module}")
+    codec = importlib.import_module("openprogram.host._platform.json_codec")
+    value = {"text": "\u4e2d\ud83d", "whole": [2**70, -1.5, True, None]}
+    if codec.loads(codec.dumps(value)) != value or codec.dumps({"n": float("nan")}) != b'{"n":null}':
+        raise RuntimeError("the JSON module does not follow its rules on this Python")
+
+
+def _probe_python(product: dict) -> None:
+    """The interpreter is the pinned one, with its own TLS library."""
+    if platform.python_version() != product["python"]:
+        raise RuntimeError(f"the runtime runs Python {platform.python_version()}, pinned is {product['python']}")
+    importlib.import_module("ssl").create_default_context()
+
+
 def _probe_macos_window_control() -> None:
     if platform.system() != "Darwin":
         return
@@ -202,6 +226,8 @@ def _probe(
                 "stable managed Python launcher does not select this runtime"
             )
     _reject_excluded_runtime_wheels()
+    _probe_python(product)
+    _probe_json()
 
     importlib.import_module("openprogram")
     frontend = importlib.import_module("openprogram.interfaces.server.frontend")

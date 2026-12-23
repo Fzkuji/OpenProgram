@@ -35,6 +35,7 @@ author: ...
 </tbody>
 </table>
 <p class="note">冲突时后者覆盖前者。名字是相对来源根目录的路径（<code translate="no">anthropic-skills/docx</code>），重名即同一技能的两个来源。</p>
+<p>系统提示里的列表最多 16,000 个字符，因为每次请求都带着它。每条描述取第一行的前 250 个字符；超出预算时，长描述一起截到同一个更短的长度；这个长度要低于 100 个字符时，先省去文件位置；只有光是名字就占满预算时（约 200 个技能）才省去描述。不会漏掉任何技能：<code translate="no">skill</code> 工具按名字就能找到。</p>
 
 <h2 id="plugin">插件</h2>
 <table class="stack fixed">
@@ -156,7 +157,7 @@ author: ...
 <tbody>
 <tr><th scope="row">导航</th><td>在 Abilities 下，和 Programs、MCP 服务端相邻；<code translate="no">/skills</code>、<code translate="no">/plugins</code>、<code translate="no">/mcp</code>、<code translate="no">/programs</code> 时高亮</td></tr>
 <tr><th scope="row"><code translate="no">/skills</code></th><td>按分类列表，optional 折叠；详情含调用轨迹；创建；远程索引</td></tr>
-<tr><th scope="row"><code translate="no">/plugins</code></th><td>Installed、Marketplace、Errors 三个标签页</td></tr>
+<tr><th scope="row"><code translate="no">/plugins</code></th><td>已安装、发现、问题三个标签页</td></tr>
 </tbody>
 </table>
 <p class="note">技能详情把 <code translate="no">SKILL.md</code> 当不受信 Markdown 渲染：原始 HTML 和类 HTML 公式显示为文本，技能链接不获得资源解析或文件系统访问。</p>

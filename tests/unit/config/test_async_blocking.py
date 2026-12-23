@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import time
 
 from scripts.checks import async_blocking as check
 
@@ -103,7 +104,7 @@ def test_main_fails_on_a_new_hit_in_a_changed_file(tmp_path: Path, monkeypatch, 
     monkeypatch.setattr(check, "counts_for", lambda paths, root=tmp_path: original(paths, root))
 
     assert check.main(["openprogram/route.py"]) == 1
-    assert "openprogram/route.py:3 time.sleep()" in capsys.readouterr().err
+    assert "openprogram/route.py:3 time.sleep" in capsys.readouterr().err
 
     baseline.write_text(json.dumps({"openprogram/route.py": {"time.sleep": 2}}), encoding="utf-8")
     assert check.main(["openprogram/route.py", "--lower"]) == 0
@@ -113,4 +114,105 @@ def test_main_fails_on_a_new_hit_in_a_changed_file(tmp_path: Path, monkeypatch, 
 def test_the_recorded_baseline_holds_only_files_in_the_package() -> None:
     recorded = json.loads(check.BASELINE.read_text(encoding="utf-8"))
     assert all(check.in_package(path) for path in recorded)
-    assert all(name in check.BLOCKING for calls in recorded.values() for name in calls)
+    assert all(name in check.BLOCKING or name.lstrip(".") in check.METHODS
+               or name.startswith((check.STORE, check.IMPORT)) for calls in recorded.values() for name in calls)
+
+
+def test_a_file_or_database_used_in_a_coroutine_is_found() -> None:
+    source = """
+import asyncio, os, sqlite3
+
+async def route(path, connection, library):
+    open(path)
+    os.listdir(path)
+    path.read_text()
+    sqlite3.connect(path)
+    connection.execute("SELECT 1")
+    await library.execute("SELECT 1")
+    await asyncio.to_thread(path.read_text)
+    os.path.exists(path)
+"""
+    assert _names(source) == ["open", "os.listdir", ".read_text", "sqlite3.connect", ".execute"]
+
+
+def test_a_store_is_found_by_the_name_of_what_returns_it() -> None:
+    source = """
+async def route(session_id):
+    default_db().get_session(session_id)
+    store = get_trace_store()
+    store.list_traces()
+    await store.list_traces_async()
+    await asyncio.to_thread(store.list_traces)
+    await asyncio.to_thread(lambda: get_trace_store().list_traces())
+    get_prompt_rollout_manager().set_rollout()
+    get_metrics_registry().count()
+
+def in_a_thread():
+    default_db().get_session("s")
+"""
+    assert sorted(check.hits(source)) == [
+        (3, "store default_db"), (3, "store default_db.get_session"),
+        (4, "store get_trace_store"), (5, "store get_trace_store.list_traces"),
+        (9, "store get_prompt_rollout_manager"), (9, "store get_prompt_rollout_manager.set_rollout")]
+
+
+def test_an_import_counts_when_the_start_does_not_load_the_module() -> None:
+    source = """
+async def route():
+    import json
+    from openprogram.loaded import a
+    from openprogram.late import b
+    from .late import c
+    import websockets.frames
+"""
+    started = frozenset({"openprogram.loaded"})
+    assert check.hits(source, "openprogram/pkg/route.py", started) == [
+        (5, "import openprogram.late"), (6, "import openprogram.pkg.late"), (7, "import websockets.frames")]
+    assert check.hits(source, "openprogram/pkg/route.py") == []
+
+
+def test_the_modules_of_the_start_are_read_from_the_import_statements(tmp_path: Path) -> None:
+    def write(path: str, text: str = "") -> None:
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+
+    for package in ("openprogram", "openprogram/interfaces", "openprogram/interfaces/server", "openprogram/a"):
+        write(f"{package}/__init__.py")
+    write("openprogram/interfaces/server/server.py", """
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    import openprogram.for_types
+try:
+    from openprogram.a import first
+except ImportError:
+    pass
+def create_app():
+    from ... import routes
+def later():
+    import openprogram.later
+""")
+    write("openprogram/a/first.py", "from . import second\nimport httpx\n")
+    for name in ("a/second", "routes", "later", "for_types"):
+        write(f"openprogram/{name}.py")
+    started = check.startup_modules(tmp_path)
+    assert {"openprogram.a.first", "openprogram.a.second", "openprogram.routes", "httpx"} <= started
+    assert not {"openprogram.later", "openprogram.for_types"} & started
+
+
+def test_the_start_of_the_worker_loads_its_routes_and_not_the_mcp_sdk() -> None:
+    started = check.startup_modules()
+    assert {"fastapi", "openprogram.interfaces.server.owner_auth",
+            "openprogram.interfaces.server.routes.catalog.mcp"} <= started
+    assert "openprogram.extensions.mcp.client" not in started
+
+
+def test_every_file_is_within_the_baseline_and_quickly_read() -> None:
+    """20 s of processor time is the limit, and 7 s is usual."""
+    before = time.process_time()
+    baseline = json.loads(check.BASELINE.read_text(encoding="utf-8"))
+    scope = {*check.package_files(), *baseline}
+    counts, _detail = check.counts_for(scope)
+    assert time.process_time() - before < 20
+    raised, _lowered = check.compare(counts, baseline, scope)
+    assert raised == []

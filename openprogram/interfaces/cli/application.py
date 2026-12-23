@@ -1474,6 +1474,9 @@ def _dispatch_domain_command(args) -> None:
     if args.command == "projects":
         from openprogram.interfaces.cli.commands.conversations.projects import dispatch_projects
         sys.exit(dispatch_projects(args, args._cmd_parser))
+    if args.command == "conversations":
+        from openprogram.interfaces.cli.commands.conversations.record import dispatch_conversations
+        sys.exit(dispatch_conversations(args, args._cmd_parser))
     if args.command == "harnesses":
         from openprogram.interfaces.cli.commands.capabilities.harnesses import dispatch_harnesses
         sys.exit(dispatch_harnesses(args, args._cmd_parser))
@@ -1527,6 +1530,7 @@ def _dispatch_domain_command(args) -> None:
 # Subcommand name -> the helper that runs its family.
 _COMMAND_DISPATCH = {
     "projects": _dispatch_domain_command,
+    "conversations": _dispatch_domain_command,
     "harnesses": _dispatch_domain_command,
     "models": _dispatch_domain_command,
     "scheduler": _dispatch_domain_command,

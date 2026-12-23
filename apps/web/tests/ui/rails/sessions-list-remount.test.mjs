@@ -16,15 +16,21 @@ const web = dirname(fileURLToPath(new URL('../../../package.json', import.meta.u
 const dir = scratchDir(web, 'sessions-remount');
 const stubs = {
   'next/navigation': 'export const usePathname=()=>"/s/a"; export const useRouter=()=>({push(){},replace(){}});',
-  '@/lib/nav/use-app-router': 'export const useAppRouter=()=>({push(){},replace(){}});',
-  '../use-window-globals': 'export const useCurrentSessionId=()=>{ globalThis.listRenders.count+=1; return "a"; };',
+  // One router read per SessionsList render. A subtree Profiler would also
+  // count the toolbar's menu positioning itself after every mount.
+  '@/lib/nav/use-app-router': 'export const listRenders={count:0}; export const useAppRouter=()=>{ listRenders.count++; return {push(){},replace(){}}; };',
   '@/lib/net/ws/ws-request': 'export const replies={count:0,projects:[]}; export async function wsRequest(){ replies.count+=1; return {projects: replies.projects.map((p)=>({...p}))}; } export const wsFire=()=>{}; export const wsListen=()=>()=>{};',
 };
 
 test('mounting again with the same projects and collapsed set renders the list once', async () => {
   await build({
     absWorkingDir: web,
-    stdin: { contents: "export {SessionsList} from './components/sidebar/sessions/sessions-list'; export {replies} from '@/lib/net/ws/ws-request';", resolveDir: web },
+    stdin: { contents: [
+      "export {SessionsList} from './components/sidebar/sessions/sessions-list';",
+      "export {replies} from '@/lib/net/ws/ws-request';",
+      "export {useSessionStore} from '@/lib/session-store';",
+      "export {listRenders} from '@/lib/nav/use-app-router';",
+    ].join('\n'), resolveDir: web },
     bundle: true, format: 'esm', platform: 'node', packages: 'external', jsx: 'automatic',
     outfile: join(dir, 'test.mjs'), tsconfig: join(web, 'tsconfig.json'), loader: { '.css': 'empty' },
     plugins: [{ name: 'fixtures', setup(b) {
@@ -40,9 +46,8 @@ test('mounting again with the same projects and collapsed set renders the list o
   Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements, IS_REACT_ACT_ENVIRONMENT: true });
   const { act, createElement } = await import('react');
   const { createRoot } = await import('react-dom/client');
-  const listRenders = { count: 0 };
-  globalThis.listRenders = listRenders;
-  const { SessionsList, replies } = await import(pathToFileURL(join(dir, 'test.mjs')));
+  const { SessionsList, replies, useSessionStore, listRenders } = await import(pathToFileURL(join(dir, 'test.mjs')));
+  useSessionStore.setState({ currentSessionId: 'a', lastSessionId: 'a' });
   replies.projects = [{ id: 'p1', name: 'One', session_ids: ['a'] }, { id: 'p2', name: 'Two', session_ids: [] }];
 
   async function mountOnce() {

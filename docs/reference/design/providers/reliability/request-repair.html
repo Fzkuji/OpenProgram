@@ -18,7 +18,7 @@
 <tr><th scope="row">Events</th><td>Never held back; the consumer sees the reply begin once</td></tr>
 <tr><th scope="row">Resend</th><td>Its first <code translate="no">start</code> is dropped; the refusal is not passed on</td></tr>
 <tr><th scope="row">After anything beyond <code translate="no">start</code></th><td>Events pass through, nothing is resent</td></tr>
-<tr><th scope="row">Cancel</th><td><code translate="no">RepairingStream.cancel_producer</code> closes the current provider stream, with the same bounded wait</td></tr>
+<tr><th scope="row">Repair and cancellation</th><td>A snapshot of a hosted tool invocation prevents another request, even if the refusal is the first event after <code translate="no">start</code>. Recheck cancellation and the deadline before sending a repaired request. The bounded close reaches the active provider stream through <code translate="no">RepairingStream.cancel_producer</code>.</td></tr>
 <tr><th scope="row">Refusal no repair knows</th><td>Goes on to <a href="llm-fault-tolerance.html">retry and failover</a></td></tr>
 </tbody>
 </table>

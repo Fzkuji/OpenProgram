@@ -79,6 +79,32 @@ def test_a_change_to_the_installed_packages_compiles_again(tmp_path, monkeypatch
     assert not library_readiness.is_done(root, BYTECODE)
 
 
+def _installed(root, *names):
+    for name in names:
+        (root / "site-packages" / f"{name}.dist-info").mkdir()
+
+
+def test_a_deployment_of_the_product_alone_repeats_nothing(tmp_path, monkeypatch):
+    """Installing ``openprogram`` changes the folder's time; no library changed."""
+    root = _library(tmp_path, monkeypatch)
+    _installed(root, "fastapi-1.0", "openprogram-1.0")
+    before = library_readiness.fingerprint(root)
+    (root / "site-packages" / "openprogram-1.0.dist-info").rmdir()
+    _installed(root, "openprogram-1.1")
+    os.utime(root / "site-packages", (1, 1))
+
+    assert library_readiness.fingerprint(root) == before
+
+
+def test_another_library_version_is_another_base(tmp_path, monkeypatch):
+    root = _library(tmp_path, monkeypatch)
+    _installed(root, "fastapi-1.0")
+    before = library_readiness.fingerprint(root)
+    (root / "site-packages" / "fastapi-1.0.dist-info").rename(root / "site-packages" / "fastapi-1.1.dist-info")
+
+    assert library_readiness.fingerprint(root) != before
+
+
 def test_a_compile_that_runs_too_long_is_stopped_and_not_recorded(tmp_path, monkeypatch):
     root = _library(tmp_path, monkeypatch)
 
@@ -93,7 +119,7 @@ def test_a_compile_that_runs_too_long_is_stopped_and_not_recorded(tmp_path, monk
             self.killed = True
 
     stuck = Stuck()
-    monkeypatch.setattr(library_readiness, "_lower_priority", lambda _process: None)
+    monkeypatch.setattr(library_readiness, "lower_priority", lambda *_args: None)
 
     assert library_readiness.run_once(BYTECODE, run=lambda *_a, **_k: stuck, dont_write=True) == "timed_out"
     assert stuck.killed
@@ -118,7 +144,7 @@ def test_each_step_is_recorded_on_its_own(tmp_path, monkeypatch):
         def wait(self, timeout=None):
             return 0
 
-    monkeypatch.setattr(library_readiness, "_lower_priority", lambda _process: None)
+    monkeypatch.setattr(library_readiness, "lower_priority", lambda *_args: None)
     run = lambda command, **_options: started.append(command) or Loaded()  # noqa: E731
 
     assert library_readiness.run_once(NATIVE, run=run, dont_write=True) == "done"
@@ -138,6 +164,6 @@ def test_an_install_that_cannot_be_written_is_not_tried_at_every_start(tmp_path,
 
 
 def test_windows_creationflags_use_idle_priority():
-    flags = library_readiness._windows_creationflags()
+    flags = library_readiness.low_priority_creation_flags(idle=True)
     expected_idle = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0x00000040)
     assert flags & expected_idle == expected_idle

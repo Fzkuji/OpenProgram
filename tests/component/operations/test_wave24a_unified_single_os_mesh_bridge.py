@@ -78,7 +78,6 @@ def _isolate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     monkeypatch.setattr(_ss_shared, "_default_store", None)

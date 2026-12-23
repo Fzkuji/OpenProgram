@@ -225,17 +225,21 @@ class SampleRequests:
             self._listener.close()
 
 
-def watch_sample_requests() -> SampleRequests:
-    """Start answering sample requests under this profile's ``logs`` folder."""
+def watch_sample_requests() -> Callable[[], None]:
+    """Start answering sample requests under this profile's ``logs`` folder; what is returned ends it."""
+    from openprogram.interfaces.server.server_runtime import memory_sample
     from openprogram.state.paths import get_state_dir
 
     logs = get_state_dir() / "logs"
-    requests = SampleRequests(logs)
-    requests.start()
-    from openprogram.interfaces.server.server_runtime import memory_sample
-    # The memory sample is one look, answered by the same kind of watcher;
-    # it stops with the Worker (a daemon thread), like this one.
-    SampleRequests(logs, sample=memory_sample.take_sample,
-                   request_name=memory_sample.REQUEST_NAME,
-                   result_name=memory_sample.RESULT_NAME).start()
-    return requests
+    # The memory sample is one look, answered by the same kind of watcher.
+    watchers = [SampleRequests(logs),
+                SampleRequests(logs, sample=memory_sample.take_sample,
+                               request_name=memory_sample.REQUEST_NAME, result_name=memory_sample.RESULT_NAME)]
+    for watcher in watchers:
+        watcher.start()
+
+    def stop() -> None:
+        for watcher in watchers:
+            watcher.stop()
+
+    return stop

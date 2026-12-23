@@ -67,7 +67,7 @@ openprogram: running (PID 82472, port 18100, up 48m)
 <tr><th scope="row"><code translate="no">ink-startup</code></th><td><code translate="no">~/.openprogram/logs/ink-startup.log</code>，终端 UI 启动日志</td></tr>
 </tbody>
 </table>
-<p class="note">支持前缀：<code translate="no">logs tail ink</code>。worker 日志超过 16 MB 时在启动时轮转到 <code translate="no">worker.log.1</code>，最多到 <code translate="no">.3</code>。</p>
+<p class="note">支持前缀：<code translate="no">logs tail ink</code>。worker 日志的每一行以日期和时间开头。超过 16 MB 时在启动时轮转到 <code translate="no">worker.log.1</code>，最多到 <code translate="no">.3</code>。</p>
 
 <h2 id="running-as-a-login-service">登录服务</h2>
 <p><code translate="no">openprogram worker install</code> 让 worker 在登录时启动、崩溃后重启；<code translate="no">uninstall</code> 移除。</p>

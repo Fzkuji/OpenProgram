@@ -42,9 +42,10 @@ export function ToolbarTip({
   );
 }
 
-/** The bookmark star inside the address pill: a small ghost icon Button. */
+/** The bookmark star inside the address pill: a small ghost icon Button
+ *  with radius-sm (6px) concentric inside the radius-md (8px) pill's 2px inset. */
 export function addressStarButton() {
-  return cn(buttonVariants({ variant: "ghost", size: "icon-xs" }), styles.webAddressStar);
+  return cn(buttonVariants({ variant: "ghost", size: "icon-xs" }), "rounded-sm", styles.webAddressStar);
 }
 
 /** The browser address field: a borderless pill like the chat input box.

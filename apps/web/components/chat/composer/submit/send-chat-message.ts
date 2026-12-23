@@ -9,8 +9,11 @@ import { setRunning } from "@/lib/runtime-bridge/ui";
 import { useSessionStore } from "@/lib/session-store";
 import {
   registerChatSender,
+  selectedSendBranch,
   rememberSendSettings,
 } from "@/lib/chat/send/send-queue";
+import { awaitingAdmission, watchAdmission } from "@/lib/chat/send/chat-admission";
+import { unconfirmedSend } from "@/lib/net/ws/unacked-sends";
 import { appendLocalUserTurn } from "@/lib/net/ws/chat-stream";
 import { defaultScrollerKey, noteTakeLatest } from "@/lib/chat/history/chat-scroll";
 import {
@@ -25,13 +28,16 @@ import {
   getPendingUserAck,
   getPendingUserMessageId,
   getPendingUserReject,
+  getPendingUserBranchId,
   getPendingUserRequestId,
   hasPendingFirstAck,
   hasPendingUserText,
   pendingUserHasAttachments,
   setPendingFirstAck,
   setPendingUserText,
+  type RejectCallback,
 } from "@/lib/chat/send/pending-user-text";
+import { requestIdFor, type SendRequest } from "@/lib/chat/send/returned-sends";
 import { applicationNote } from "@/lib/chat/send/application-notes";
 
 /**
@@ -76,6 +82,8 @@ export interface ChatAttachment {
 }
 
 interface SendMessageBridgeArgs {
+  /** Captured by the caller before any asynchronous preparation. */
+  branchId?: string | null;
   text: string;
   /** Pasted spans to show collapsed (lib/chat/send/paste-elements.ts). */
   textElements?: PastedTextElement[];
@@ -102,8 +110,11 @@ interface SendMessageBridgeArgs {
   onAck?: () => void;
   /** Draft-only cleanup after the socket accepts the frame. */
   onSent?: () => void;
-  /** Restore the captured draft after a pre-ACK backend rejection. */
-  onReject?: () => void;
+  /** Restore the captured draft after a pre-ACK backend rejection or a
+   *  connection lost before the ACK. */
+  onReject?: RejectCallback;
+  /** The request id this message already has (returned-sends.ts). */
+  request?: SendRequest;
   hasAttachments?: boolean;
   /** Submitting scroller. Defaults from sessionId + background. Drain must not pass live activeChatKey. */
   scrollerKey?: string;
@@ -118,8 +129,9 @@ function reservePendingChatSend(
   sessionId: string | null,
   text: string,
   requestId: string,
+  branchId: string | null,
   onAck?: () => void,
-  onReject?: () => void,
+  onReject?: RejectCallback,
   hasAttachments = false,
 ): (() => void) | null {
   if (!sessionId) return () => {};
@@ -135,11 +147,13 @@ function reservePendingChatSend(
   const messageId = `pending_${crypto.randomUUID()}`;
   const previousMessageId = getPendingUserMessageId(sessionId);
   const previousRequestId = getPendingUserRequestId(sessionId);
-  setPendingUserText(sessionId, text, Date.now(), { onAck, onReject, hasAttachments, messageId, requestId });
+  const previousBranchId = getPendingUserBranchId(sessionId);
+  setPendingUserText(sessionId, text, Date.now(), { onAck, onReject, hasAttachments, messageId, requestId, branchId });
   if (sessionId.startsWith("local_")) {
     setPendingFirstAck(sessionId);
   }
   return () => {
+    if (getPendingUserRequestId(sessionId) !== requestId) return;
     if (getPendingUserText(sessionId) === text) {
       if (hadPreviousText && previousText !== undefined) {
         setPendingUserText(sessionId, previousText, previousTimestamp ?? Date.now(), {
@@ -148,6 +162,7 @@ function reservePendingChatSend(
           messageId: previousMessageId,
           onReject: previousReject,
           requestId: previousRequestId,
+          branchId: previousBranchId,
         });
       } else {
         clearPendingUserText(sessionId);
@@ -185,6 +200,7 @@ export function sentControls(
  * the user's text so it isn't lost).
  */
 export function sendChatMessage({
+  branchId,
   text,
   textElements,
   sessionId,
@@ -197,6 +213,7 @@ export function sendChatMessage({
   onAck,
   onSent,
   onReject,
+  request,
   hasAttachments = Boolean(attachments?.length),
   scrollerKey,
   bubble = true,
@@ -213,24 +230,27 @@ export function sendChatMessage({
       ?? runtimeState.currentSessionId ?? null
     );
   };
-  // Remember the knobs this turn rode out under, so a `run_active`
-  // rejection (which echoes only the text back) can be re-queued with
-  // the same settings instead of guessed defaults.
-  if (sessionId) {
-    rememberSendSettings(sessionId, {
-      thinking, webSearchEnabled, serviceTier, background,
-    });
-  }
+  // A recording is a separate payload even when it has no inline files.
+  // Converting the send to a plain text retry would discard that payload.
+  const carriesAttachments = hasAttachments || Boolean(attachments?.length || recording);
+  // Direct callers can race the composer's running flag. A second send
+  // must never swap out the ACK callbacks or the first request's files.
+  // Stop can release the visual slot before the receipt arrives.
+  if (sessionId && awaitingAdmission(sessionId)) return bubble && hasPendingFirstAck(sessionId);
+  const selected = selectedSendBranch(sessionId);
+  if (selected === undefined || (branchId !== undefined && branchId !== selected)) return false;
   // Names this turn on the wire: the server echoes it on chat_ack and on an
   // error before the ACK, so a reply is matched to the exact send.
-  const requestId = crypto.randomUUID();
+  const requestId = requestIdFor(request, selected);
+  if (!requestId) return false;
   const rollbackPendingSend = reservePendingChatSend(
     sessionId,
     text,
     requestId,
+    selected,
     onAck,
     onReject,
-    hasAttachments,
+    carriesAttachments,
   );
   if (!rollbackPendingSend) {
     // A second browser event before the first ACK is already represented by
@@ -278,7 +298,7 @@ export function sendChatMessage({
     ...(textElements?.length ? { text_elements: textElements } : {}),
     session_id: sessionId,
     client_request_id: requestId,
-    expected_branch_id: sessionId ? useSessionStore.getState().composerSettingsBySession[sessionId]?.active_branch_id ?? null : null,
+    expected_branch_id: selected,
     ...sentControls(sessionId, draftSettings, { thinking, webSearchEnabled }),
     exec_thinking_effort: runtimeState._execThinkingEffort ?? undefined,
     permission_mode: permissionMode,
@@ -297,9 +317,7 @@ export function sendChatMessage({
       };
     }
   }
-  const sandbox = useSessionStore.getState().composerSettingsBySession[
-    sessionId ?? "__new__"
-  ]?.sandbox;
+  const sandbox = draftSettings?.sandbox;
   if (typeof sandbox === "boolean") {
     payload.sandbox_enabled = sandbox;
   }
@@ -355,8 +373,20 @@ export function sendChatMessage({
     payload.channel = channelChoice.channel;
     payload.account_id = channelChoice.account_id || "";
   }
+  /** One write of the message; each has a `request_id` of its own. */
+  const transmit = (): string => {
+    const transport = crypto.randomUUID();
+    ws.send(JSON.stringify({ ...payload, request_id: transport }));
+    return transport;
+  };
+  let transport: string;
   try {
-    ws.send(JSON.stringify(payload));
+    // Reservation callbacks must not swap the settings under the payload.
+    if (selectedSendBranch(sessionId) !== selected) {
+      rollbackPendingSend();
+      return false;
+    }
+    transport = transmit();
     if (ws.readyState !== WebSocket.OPEN) {
       rollbackPendingSend();
       return false;
@@ -365,6 +395,12 @@ export function sendChatMessage({
     rollbackPendingSend();
     console.error("[sendChatMessage] WebSocket send failed:", error);
     return false;
+  }
+  // A busy refusal must recover this request's destination and controls.
+  if (sessionId) {
+    rememberSendSettings(sessionId, requestId, selected, {
+      thinking, webSearchEnabled, serviceTier, background,
+    });
   }
   traceThemeEvent("message-send");
   const acceptedAt = Date.now();
@@ -385,10 +421,24 @@ export function sendChatMessage({
     setPendingUserText(sessionId, text, acceptedAt, {
       onAck,
       onReject,
-      hasAttachments,
+      hasAttachments: carriesAttachments,
       messageId: optimisticMessageId,
       requestId,
+      branchId: selected,
     });
+    watchAdmission(sessionId, requestId, transport, () => {
+      if (getPendingUserRequestId(sessionId) !== requestId
+        || getSocket() !== ws || ws.readyState !== WebSocket.OPEN
+        || runtimeState._optimisticStops[sessionId] || selectedSendBranch(sessionId) !== selected) return;
+      const owner = useSessionStore.getState().runningTasks[sessionId];
+      if (owner?.client_request_id !== requestId || owner.execution_id || owner.msg_id) return;
+      try {
+        return transmit();
+      } catch {
+        unconfirmedSend(sessionId, requestId);
+      }
+    }, () => unconfirmedSend(sessionId, requestId),
+    request?.outcome === "unanswered" && request.requestId === requestId);
   }
   // Close the clear→ACK race for every session, not only provisional
   // drafts. A queued send is already in flight once the socket accepted
@@ -403,6 +453,8 @@ export function sendChatMessage({
       store.setRunningTaskFor(sessionId, {
         session_id: sessionId,
         msg_id: "",
+        client_request_id: requestId,
+        ...(selected ? { branch_id: selected } : {}),
         started_at: acceptedAt / 1000,
       });
     }

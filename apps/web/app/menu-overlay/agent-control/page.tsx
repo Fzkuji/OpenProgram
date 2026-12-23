@@ -13,14 +13,19 @@
  * - the agent cursor, which stays in the window between steps and glides
  *   along a gentle arc to the next one, pressing where it clicks.
  *
- * Windows in front of the controlled one are cut out of the glow and lights,
+ * Windows in front of the controlled one are cut out of the glow, lights, and
+ * annotations (including HTML text/cards via the SVG mask + occlusion check),
  * and the cursor hides while the point it goes to lies under one of them.
  */
 
 import { Suspense, useEffect, useRef, useState } from "react";
 
 import { AgentCursor } from "@/components/agent-cursor/agent-cursor";
-import { coveredPoint } from "@/components/agent-cursor/covered-point";
+import {
+  clampAnnotationLabel,
+  coveredPoint,
+  coveredRect,
+} from "@/components/agent-cursor/covered-point";
 import styles from "./agent-control.module.css";
 
 interface OverlayAnnotation {
@@ -171,8 +176,101 @@ function AgentControlPage() {
   const lights = buttons ? (() => {
     const [bx, by, bw, bh] = buttons;
     const r = bh / 2;
-    return [0, 1, 2].map(i => ({ cx: bx + r + (i * (bw - bh)) / 2, cy: by + r, r: r + 0.5 }));
+    return [0, 1, 2].map((i) => ({ cx: bx + r + (i * (bw - bh)) / 2, cy: by + r, r: r + 0.5 }));
   })() : [];
+
+  const htmlAnnotations = annotations.map((ann) => {
+    if (ann.kind === "text") {
+      const content = ann.text || ann.label;
+      if (!content) return null;
+      const fontSize = ann.fontSize ?? 96;
+      const estW = ann.width > 0 ? ann.width : Math.min(width * 0.9, Math.max(fontSize, content.length * fontSize * 0.55));
+      const estH = ann.height > 0 ? ann.height : fontSize * 1.1;
+      if (coveredRect(occluders, { x: ann.x - estW / 2, y: ann.y - estH / 2, width: estW, height: estH })) {
+        return null;
+      }
+      const hasBg = Boolean(ann.bg && ann.bg !== "none" && ann.bg !== "transparent");
+      const isSurfacePill = ann.bg === "glass";
+      return (
+        <div
+          key={ann.id}
+          data-overlay-kind="text"
+          data-overlay-id={ann.id}
+          className={`${styles.overlayText} ${hasBg ? styles.overlayTextPill : ""} ${isSurfacePill ? styles.overlayTextSurface : ""}`}
+          style={{
+            left: `${ann.x}px`,
+            top: `${ann.y}px`,
+            fontSize: `${fontSize}px`, // glyph: dynamic on-screen canvas text size (12..420px)
+            fontWeight: ann.weight ?? 700,
+            color: ann.color || undefined,
+            background: hasBg && !isSurfacePill ? ann.bg : undefined,
+            opacity: ann.opacity ?? 1,
+          }}
+        >
+          {content}
+        </div>
+      );
+    }
+    if (ann.kind === "card") {
+      const content = ann.text || ann.label;
+      if (!content && !ann.title) return null;
+      const cardW = ann.width > 0 ? ann.width : 320;
+      const cardH = ann.height > 0 ? ann.height : 96;
+      const centered = ann.anchor === "center";
+      const left = centered ? ann.x - cardW / 2 : ann.x;
+      const top = centered ? ann.y - cardH / 2 : ann.y;
+      if (coveredRect(occluders, { x: left, y: top, width: cardW, height: cardH })) {
+        return null;
+      }
+      const hasCustomBg = Boolean(ann.bg && ann.bg !== "glass" && ann.bg !== "none" && ann.bg !== "transparent");
+      return (
+        <div
+          key={ann.id}
+          data-overlay-kind="card"
+          data-overlay-id={ann.id}
+          className={styles.overlayCard}
+          style={{
+            left: `${ann.x}px`,
+            top: `${ann.y}px`,
+            width: `${cardW}px`,
+            minHeight: ann.height > 0 ? `${ann.height}px` : undefined,
+            transform: centered ? "translate(-50%, -50%)" : undefined,
+            fontSize: ann.fontSize ? `${ann.fontSize}px` : undefined, // glyph: dynamic on-screen overlay card size
+            color: ann.color || undefined,
+            background: hasCustomBg ? ann.bg : undefined,
+            opacity: ann.opacity ?? 1,
+          }}
+        >
+          {ann.title ? <div className={styles.overlayCardTitle}>{ann.title}</div> : null}
+          {content ? <div className={styles.overlayCardBody}>{content}</div> : null}
+        </div>
+      );
+    }
+    if (!ann.label) return null;
+    const layout = clampAnnotationLabel(ann, width, height);
+    if (coveredPoint(occluders, layout.anchorX, layout.anchorY) || coveredPoint(occluders, layout.left, layout.top)) {
+      return null;
+    }
+    return (
+      <div
+        key={ann.id}
+        data-overlay-kind="label"
+        data-overlay-id={ann.id}
+        data-label-align={layout.align}
+        className={styles.annotationLabel}
+        style={{
+          left: `${layout.left}px`,
+          top: `${layout.top}px`,
+          transform: layout.transform,
+          maxWidth: `${layout.maxWidth}px`,
+          borderColor: ann.color || undefined,
+          opacity: ann.opacity ?? 1,
+        }}
+      >
+        {ann.label}
+      </div>
+    );
+  });
 
   return (
     <div className={styles.stage} data-ending={ending ? "true" : undefined} data-reduced-motion={reducedMotion ? "true" : undefined}
@@ -278,93 +376,15 @@ function AgentControlPage() {
               })}
             </g>
           ) : null}
+          {annotations.length ? (
+            <foreignObject x={0} y={0} width={width} height={height} data-agent-control-html-layer="true">
+              <div className={styles.htmlLayer} style={{ width, height }}>
+                {htmlAnnotations}
+              </div>
+            </foreignObject>
+          ) : null}
         </g>
       </svg>
-      {annotations.map((ann) => {
-        if (ann.kind === "text") {
-          const content = ann.text || ann.label;
-          if (!content) return null;
-          const fontSize = ann.fontSize ?? 96;
-          const hasBg = Boolean(ann.bg && ann.bg !== "none" && ann.bg !== "transparent");
-          const isGlass = ann.bg === "glass";
-          return (
-            <div
-              key={ann.id}
-              data-overlay-kind="text"
-              data-overlay-id={ann.id}
-              className={`${styles.overlayText} ${hasBg ? styles.overlayTextPill : ""} ${isGlass ? styles.overlayTextGlass : ""}`}
-              style={{
-                left: `${ann.x}px`,
-                top: `${ann.y}px`,
-                fontSize: `${fontSize}px`, // glyph: dynamic on-screen canvas text size (12..420px)
-                fontWeight: ann.weight ?? 700,
-                color: ann.color || undefined,
-                background: hasBg && !isGlass ? ann.bg : undefined,
-                opacity: ann.opacity ?? 1,
-              }}
-            >
-              {content}
-            </div>
-          );
-        }
-        if (ann.kind === "card") {
-          const content = ann.text || ann.label;
-          if (!content && !ann.title) return null;
-          const cardW = ann.width > 0 ? ann.width : 320;
-          const cardH = ann.height > 0 ? ann.height : undefined;
-          const centered = ann.anchor === "center";
-          const hasCustomBg = Boolean(ann.bg && ann.bg !== "glass" && ann.bg !== "none" && ann.bg !== "transparent");
-          return (
-            <div
-              key={ann.id}
-              data-overlay-kind="card"
-              data-overlay-id={ann.id}
-              className={styles.overlayCard}
-              style={{
-                left: `${ann.x}px`,
-                top: `${ann.y}px`,
-                width: `${cardW}px`,
-                minHeight: cardH ? `${cardH}px` : undefined,
-                transform: centered ? "translate(-50%, -50%)" : undefined,
-                fontSize: ann.fontSize ? `${ann.fontSize}px` : undefined, // glyph: dynamic on-screen overlay card size
-                color: ann.color || undefined,
-                background: hasCustomBg ? ann.bg : undefined,
-                opacity: ann.opacity ?? 1,
-              }}
-            >
-              {ann.title ? <div className={styles.overlayCardTitle}>{ann.title}</div> : null}
-              {content ? <div className={styles.overlayCardBody}>{content}</div> : null}
-            </div>
-          );
-        }
-        const labelX =
-          ann.kind === "box"
-            ? ann.x + ann.width / 2
-            : ann.kind === "arrow" && typeof ann.x2 === "number"
-              ? (ann.x + ann.x2) / 2
-              : ann.x;
-        const labelY =
-          ann.kind === "circle"
-            ? ann.y - Math.max(12, Math.max(ann.width, ann.height) / 2 || 36) - 26
-            : ann.kind === "arrow" && typeof ann.y2 === "number"
-              ? Math.min(ann.y, ann.y2) - 26
-              : ann.y - 26;
-        if (!ann.label || coveredPoint(occluders, labelX, ann.y)) return null;
-        return (
-          <div
-            key={ann.id}
-            className={styles.annotationLabel}
-            style={{
-              left: `${labelX}px`,
-              top: `${Math.max(8, labelY)}px`,
-              borderColor: ann.color || undefined,
-              opacity: ann.opacity ?? 1,
-            }}
-          >
-            {ann.label}
-          </div>
-        );
-      })}
       <div
         ref={cursorRef}
         className={styles.cursor}

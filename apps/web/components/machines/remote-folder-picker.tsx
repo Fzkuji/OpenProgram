@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { itemCls } from "@/components/ui/menu/menu-styles";
+import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import type { MachineInfo } from "@/lib/machines/store";
@@ -166,31 +167,45 @@ export function useRemoteFolderPicker(): {
           />
           <div className="-mx-1 flex h-[280px] flex-col overflow-y-auto px-1" data-remote-folders="">
             {loading && !listing ? (
-              <div className="px-2 py-3 text-fs-sm text-text-muted">
-                {text("Loading folders…", "正在加载文件夹…")}
+              <div className="flex items-center gap-2 px-2 py-3 text-fs-sm text-text-muted" role="status">
+                <Spinner />
+                <span>{text("Loading folders…", "正在加载文件夹…")}</span>
               </div>
             ) : null}
-            {listing?.ok && listing.parent ? (
-              <button
-                type="button"
-                className={cn(itemCls(false), "w-full border-0 bg-transparent text-left")}
-                onClick={() => void go(listing.parent ?? "/")}
-              >
-                <SolarIcon name="folder" size={16} className="opacity-70" aria-hidden="true" />
-                <span className="flex-1 truncate">..</span>
-              </button>
+            {loading && listing ? (
+              <div className="flex items-center gap-2 px-2 py-1.5 text-fs-xs text-text-muted" role="status">
+                <Spinner />
+                <span>{text("Loading folders…", "正在加载文件夹…")}</span>
+              </div>
             ) : null}
-            {(listing?.ok ? listing.folders ?? [] : []).map((folder) => (
-              <button
-                key={folder}
-                type="button"
-                className={cn(itemCls(false), "w-full border-0 bg-transparent text-left", folder.startsWith(".") && "text-text-muted")}
-                onClick={() => void go(`${(listing?.path ?? "").replace(/\/$/, "")}/${folder}`)}
-              >
-                <SolarIcon name="folder" size={16} className="opacity-70" aria-hidden="true" />
-                <span className="flex-1 truncate">{folder}</span>
-              </button>
-            ))}
+            <div className={cn("flex flex-col", loading && listing && "pointer-events-none opacity-60")}>
+              {listing?.ok && listing.parent ? (
+                <button
+                  type="button"
+                  className={cn(itemCls(false), "w-full border-0 bg-transparent text-left")}
+                  onClick={() => void go(listing.parent ?? "/")}
+                >
+                  <SolarIcon name="folder" size={16} className="opacity-70" aria-hidden="true" />
+                  <span className="flex-1 truncate">..</span>
+                </button>
+              ) : null}
+              {(listing?.ok ? listing.folders ?? [] : []).map((folder) => (
+                <button
+                  key={folder}
+                  type="button"
+                  className={cn(itemCls(false), "w-full border-0 bg-transparent text-left", folder.startsWith(".") && "text-text-muted")}
+                  onClick={() => void go(`${(listing?.path ?? "").replace(/\/$/, "")}/${folder}`)}
+                >
+                  <SolarIcon name="folder" size={16} className="opacity-70" aria-hidden="true" />
+                  <span className="flex-1 truncate">{folder}</span>
+                </button>
+              ))}
+              {!loading && listing?.ok && (listing.folders ?? []).length === 0 ? (
+                <div className="px-2 py-3 text-fs-xs text-text-muted">
+                  {text("No subfolders", "没有子文件夹")}
+                </div>
+              ) : null}
+            </div>
           </div>
           {problem ? (
             <p className="text-fs-base text-destructive" role="alert">{problem}</p>

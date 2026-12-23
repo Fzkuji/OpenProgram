@@ -213,7 +213,7 @@ export function LayeredImagePreview({ sourceUrl, path, hideDownload = false }: {
             }
           />
           {data.layers.length ? (
-            <div className="w-full max-w-md rounded-md border border-(--border-subtle) bg-(--bg-secondary) p-3 text-fs-xs">
+            <div className="w-full max-w-md rounded-md border border-(--border-light) bg-(--bg-secondary) p-3 text-fs-xs">
               <p className="mb-1 font-medium text-(--text-primary)">{text("Layers", "图层")}</p>
               <ul className="list-disc space-y-0.5 pl-4 text-(--text-secondary)">
                 {data.layers.map((layer, index) => <li key={`${layer}-${index}`}>{layer}</li>)}

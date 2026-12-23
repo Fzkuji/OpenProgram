@@ -45,7 +45,10 @@ interface WriterStatus {
   last_outcome: "success" | "failure" | null;
   last_success_at: string | null;
   last_failure: { at: string; reason_code: string; retryable: boolean } | null;
-  pending_turns?: number;
+  /** Null until every conversation has been counted once. */
+  pending_turns?: number | null;
+  /** Conversations `pending_turns` leaves out because theirs is not known. */
+  pending_turns_unknown?: number;
   /** Topic files whose bytes are not text: each stays out of memory on its own. */
   not_text?: string[];
   /** Why writing into this memory is paused for every conversation. */
@@ -104,11 +107,14 @@ export function WriterHealthBanner({ statusUrl, revision = 0 }: {
   if (writer?.last_outcome !== "failure" || !writer.last_failure) return rows;
   const since = writer.last_success_at ? Date.parse(writer.last_success_at) / 1000 : 0;
   const pending = writer.pending_turns ?? 0;
+  const waiting = (writer.pending_turns_unknown ?? 0) > 0
+    ? text(`at least ${pending} turns waiting`, `至少 ${pending} 轮对话待写入`)
+    : text(`${pending} turns waiting`, `${pending} 轮对话待写入`);
   const detail = [
     since
       ? text(`last written ${formatDate(since, locale)}`, `上次写入成功：${formatDate(since, locale)}`)
       : text("nothing written yet", "还没有成功写入过"),
-    pending > 0 ? text(`${pending} turns waiting`, `${pending} 轮对话待写入`) : "",
+    pending > 0 ? waiting : "",
   ].filter(Boolean).join(" · ");
 
   return (

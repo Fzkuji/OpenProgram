@@ -22,6 +22,8 @@ table and the flat picker emit.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from concurrent.futures import Future
 import threading
 import time
 from typing import Any
@@ -203,10 +205,54 @@ def _model_to_dict(model: Any, enabled: bool) -> dict[str, Any]:
     }
 
 
+class _QueuedRead:
+    """One computation for every reader that asks before it begins.
+
+    A reader is never given the answer of a computation already under way
+    when it asked: a key saved just before the ask could be missing from it.
+    So readers asking together cost two computations at most, not one each."""
+
+    def __init__(self) -> None:
+        self._running = threading.RLock()
+        self._guard = threading.Lock()
+        self._queued: dict[str, Future] = {}
+
+    def read(self, key: str, compute: Callable[[], Any]) -> Any:
+        with self._guard:
+            queued = self._queued.get(key)
+            first = queued is None
+            if queued is None:
+                queued = self._queued[key] = Future()
+        if not first:
+            return queued.result()
+        try:
+            with self._running:
+                with self._guard:
+                    del self._queued[key]
+                value = compute()
+        except BaseException as exc:
+            with self._guard:
+                if self._queued.get(key) is queued:
+                    del self._queued[key]
+            queued.set_exception(exc)
+            raise
+        queued.set_result(value)
+        return value
+
+
+_provider_reads = _QueuedRead()
+
+
 def list_providers() -> list[dict[str, Any]]:
     from openprogram.models.providers.catalog.metadata import credential_status_snapshot
-    with credential_status_snapshot():
-        return _list_providers()
+    from openprogram.state.paths import get_config_path
+
+    def read() -> list[dict[str, Any]]:
+        with credential_status_snapshot():
+            return _list_providers()
+
+    # Each reader gets rows of its own to add to.
+    return [dict(row) for row in _provider_reads.read(str(get_config_path()), read)]
 
 
 def _list_providers() -> list[dict[str, Any]]:
@@ -458,9 +504,12 @@ def list_models_for_provider(
     # spec row copied from a browse row via ``spec_row_for`` — the toggle path
     # — carries the endpoint the runtime needs to dispatch.
     from openprogram.models.providers.catalog.local import is_local_provider
+    # Once for the reply: each call reads the configuration, and a provider
+    # can have hundreds of models.
+    local = is_local_provider(provider_id)
     cfg_base_url = (
         (_resolve_base_url(provider_id) or "")
-        if pcfg.get("source") == "custom" or is_local_provider(provider_id)
+        if pcfg.get("source") == "custom" or local
         else (pcfg.get("base_url") or "")
     )
 
@@ -478,7 +527,7 @@ def list_models_for_provider(
             all_rows = cached_rows
         else:
             saved, _ = load_catalog(provider_id)
-            all_rows = saved or ([] if is_local_provider(provider_id) else [
+            all_rows = saved or ([] if local else [
                 dict(row, id=mid) for mid, row in _models_dev_for(provider_id).items()
             ])
     else:
@@ -528,7 +577,7 @@ def list_models_for_provider(
             "thinking_levels": levels,
             "default_thinking_level": default_lv,
             "thinking_variant": variant,
-            "tools": raw.get("tools") if is_local_provider(provider_id) else bool(raw.get("tools", True)),
+            "tools": raw.get("tools") if local else bool(raw.get("tools", True)),
             "enabled": mid in enabled_ids,
         })
         if not entry.get("base_url") and cfg_base_url:

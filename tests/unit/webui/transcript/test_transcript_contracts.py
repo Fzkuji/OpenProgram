@@ -54,13 +54,13 @@ _RECEIPT_HEADER = re.compile(r"\(\?:?task\|message\) from")
 
 
 def test_only_the_legacy_module_reads_old_record_shapes() -> None:
-    """Old ``extra`` strings and receipt headers are read in transcript/legacy.py alone."""
+    """Receipt headers are read in transcript/legacy.py alone, and ``extra`` strings not even there:
+    ``reading/parts.py`` of the store answers for them."""
     found = []
     for path in _tracked(TRANSCRIPT, "openprogram/interfaces/server/websocket_actions/session/"):
-        if _relative(path) == f"{TRANSCRIPT}legacy.py":
-            continue
+        patterns = (_OLD_EXTRA,) if _relative(path) == f"{TRANSCRIPT}legacy.py" else (_OLD_EXTRA, _RECEIPT_HEADER)
         source = path.read_text(encoding="utf-8")
-        found += [f"{_relative(path)}: {match.group(0)}" for pattern in (_OLD_EXTRA, _RECEIPT_HEADER) for match in pattern.finditer(source)]
+        found += [f"{_relative(path)}: {match.group(0)}" for pattern in patterns for match in pattern.finditer(source)]
     assert found == []
 
 

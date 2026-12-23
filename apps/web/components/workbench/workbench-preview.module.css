@@ -51,47 +51,6 @@
   color: var(--accent-orange);
 }
 
-.pickerPanel {
-  position: absolute;
-  white-space: normal;
-  left: calc(100% + 12px);
-  top: 0;
-  width: 360px;
-  padding: 6px;
-  border-radius: var(--radius-lg);
-  background: var(--surface-popover);
-  border: 1px solid var(--border-popover);
-  box-shadow: var(--shadow-popover);
-}
-.pickerPanel input {
-  width: 100%;
-  height: var(--ui-button-h-sm);
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-md);
-  outline: none;
-  background: var(--bg-input);
-  color: var(--text-bright);
-  font-size: var(--fs-sm);
-  user-select: text;
-}
-.pickerResults > span { padding: 8px 10px; }
-.pickerResults button {
-  display: flex !important;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  height: auto !important;
-  padding: 6px 10px !important;
-  text-align: left;
-}
-.pickerResults button span {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* A folder card: a bar with where it is, then its rows. */
 .folder {
   display: flex;
@@ -109,7 +68,7 @@
   gap: 6px;
   height: 36px;
   padding: 0 6px 0 10px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-light);
   flex-shrink: 0;
 }
 .folderCrumbs {

@@ -1,10 +1,24 @@
 .overlay {
   position: fixed;
   inset: 0;
-  z-index: 10002;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-fullscreen);
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  translate: none;
+  transform: none;
   display: flex;
   flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
   background: var(--bg-primary);
+  color: var(--text-primary);
 }
 
 .toolbar {
@@ -44,7 +58,7 @@
   max-width: 100%;
   max-height: calc(100vh - 120px);
   border-radius: var(--radius-sm);
-  box-shadow: 0 4px 24px rgb(0 0 0 / 0.25);
+  box-shadow: var(--popover-shadow);
   cursor: crosshair;
   touch-action: none;
 }
@@ -56,12 +70,22 @@
 .textInput {
   position: absolute;
   min-width: 120px;
+  max-width: calc(100% - 8px);
+  box-sizing: border-box;
   padding: 2px 4px;
   font-weight: 600;
   font-size: var(--fs-md);
   font-family: var(--font-sans);
-  background: rgb(0 0 0 / 0.35);
+  background: var(--scrim-attachment-preview);
   border: 1px dashed currentColor;
   border-radius: var(--radius-xs);
   outline: none;
+}
+
+.textInput[data-ink-tone="dark"] {
+  background: color-mix(in srgb, var(--document-paper) 88%, transparent);
+}
+
+.textInput[data-ink-tone="light"] {
+  background: var(--scrim-attachment-preview);
 }

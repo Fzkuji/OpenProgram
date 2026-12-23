@@ -21,6 +21,7 @@ import { errorDetailText } from "@/lib/net/error-text";
 import { SECONDS, useNow } from "@/lib/clock/use-now";
 import { Button } from "@/components/ui/button";
 import { POPOVER_SURFACE } from "@/components/ui/menu/menu-styles";
+import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import styles from "./recording-bar.module.css";
 
 /** How soon the status stream is opened again after the Worker closed it
@@ -55,6 +56,10 @@ function wavMs(wav: Blob): number {
 
 function RecordingBar() {
   const { text } = useTranslation();
+  const textRef = useRef(text);
+  useEffect(() => {
+    textRef.current = text;
+  }, [text]);
   const params = useSearchParams();
   const id = params.get("id") || "";
   const maxSeconds = Number(params.get("max")) || 600;
@@ -103,10 +108,19 @@ function RecordingBar() {
     try {
       const response = await fetch(`/api/recordings/${id}/stop`, { method: "POST" });
       const body = await response.json().catch(() => ({})) as RecordingReply;
-      if (!response.ok) finish(null, errorDetailText(body.error, "The recording could not be stopped."));
-      else finish(body);
+      if (!response.ok) {
+        finish(
+          null,
+          errorDetailText(
+            body.error,
+            textRef.current("The recording could not be stopped.", "无法停止录制。"),
+          ),
+        );
+      } else {
+        finish(body);
+      }
     } catch {
-      finish(null, "Could not reach the worker.");
+      finish(null, textRef.current("Could not reach the worker.", "无法连接 Worker。"));
     }
   }, [ending, finish, id]);
 
@@ -138,14 +152,14 @@ function RecordingBar() {
         if (!live) return;
         if (status.state === "missing") {
           source?.close();
-          finish(null, "The recording no longer exists.");
+          finish(null, textRef.current("The recording no longer exists.", "该录制已不存在。"));
           return;
         }
         if (typeof status.elapsed_ms === "number") {
           base.current = { elapsed: status.elapsed_ms, at: performance.now() };
           const start = Math.round(performance.timeOrigin + base.current.at - status.elapsed_ms);
           // Only a moved start draws again: a push that agrees keeps the clock.
-          setStartedAt(current => (current !== null && Math.abs(current - start) < 50 ? current : start));
+          setStartedAt((current) => (current !== null && Math.abs(current - start) < 50 ? current : start));
         }
         setSteps(Number(status.steps) || 0);
         if (status.state === "finished") {
@@ -226,54 +240,71 @@ function RecordingBar() {
   const elapsed = startedAt === null ? 0 : Math.max(0, clockNow - startedAt);
   const remaining = maxSeconds - elapsed / 1000;
   const warning = remaining <= WARN_SECONDS;
+  const labelState = warning ? "warning" : micError ? "error" : "normal";
+  const labelText = warning
+    ? text(`${Math.max(0, Math.ceil(remaining))} s left`, `还剩 ${Math.max(0, Math.ceil(remaining))} 秒`)
+    : micError || text(`${steps} ${steps === 1 ? "step" : "steps"}`, `${steps} 步`);
+
+  const micLabel = micOn ? text("Turn narration off", "关闭讲解") : text("Turn narration on", "开启讲解");
+  const discardLabel = text("Discard recording", "丢弃录制");
+  const stopLabel = ending === "done" ? text("Finishing…", "正在完成…") : text("Stop recording", "停止录制");
 
   return (
     <div className={styles.stage}>
       <div className={`${styles.bar} ${POPOVER_SURFACE}`} data-recording-bar>
         <span className={styles.mark} aria-hidden="true"><span /></span>
         <span className={styles.time} aria-live="off">{clock(elapsed)}</span>
-        <span className={styles.label} data-warning={warning || !!micError ? "true" : "false"}>
-          {warning
-            ? text(`${Math.max(0, Math.ceil(remaining))} s left`, `还剩 ${Math.max(0, Math.ceil(remaining))} 秒`)
-            : micError || text(`${steps} ${steps === 1 ? "step" : "steps"}`, `${steps} 步`)}
+        <span
+          className={styles.label}
+          data-state={labelState}
+          role={labelState === "error" ? "alert" : "status"}
+          data-tip={labelText}
+        >
+          {labelText}
         </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={`${styles.quiet} rounded-full [-webkit-app-region:no-drag]`}
-          data-on={micOn ? "true" : "false"}
-          data-speaking={speaking ? "true" : "false"}
-          aria-pressed={micOn}
-          aria-label={micOn ? text("Turn narration off", "关闭讲解") : text("Turn narration on", "开启讲解")}
-          disabled={!!ending}
-          onClick={() => setMicOn((on) => !on)}
-        >
-          {micOn ? <Mic size={16} /> : <MicOff size={16} />}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={`${styles.quiet} rounded-full [-webkit-app-region:no-drag]`}
-          aria-label={text("Discard recording", "丢弃录制")}
-          disabled={!!ending}
-          onClick={() => void discard()}
-        >
-          <Trash2 size={16} />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={`${styles.stop} rounded-full [-webkit-app-region:no-drag]`}
-          aria-label={ending === "done" ? text("Finishing…", "正在完成…") : text("Stop", "停止")}
-          data-ending={ending === "done" ? "true" : "false"}
-          disabled={!!ending}
-          onClick={() => void stop()}
-        >
-          <Square size={12} fill="currentColor" strokeWidth={0} />
-        </Button>
+        <HoverTip label={<TipBody title={micLabel} />} side="bottom">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={`${styles.quiet} rounded-full [-webkit-app-region:no-drag]`}
+            data-on={micOn ? "true" : "false"}
+            data-speaking={speaking ? "true" : "false"}
+            aria-pressed={micOn}
+            aria-label={micLabel}
+            disabled={!!ending}
+            onClick={() => setMicOn((on) => !on)}
+          >
+            {micOn ? <Mic size={16} aria-hidden="true" /> : <MicOff size={16} aria-hidden="true" />}
+          </Button>
+        </HoverTip>
+        <HoverTip label={<TipBody title={discardLabel} />} side="bottom">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={`${styles.quiet} rounded-full [-webkit-app-region:no-drag]`}
+            aria-label={discardLabel}
+            disabled={!!ending}
+            onClick={() => void discard()}
+          >
+            <Trash2 size={16} aria-hidden="true" />
+          </Button>
+        </HoverTip>
+        <HoverTip label={<TipBody title={stopLabel} />} side="bottom">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={`${styles.stop} rounded-full [-webkit-app-region:no-drag]`}
+            aria-label={stopLabel}
+            data-ending={ending === "done" ? "true" : "false"}
+            disabled={!!ending}
+            onClick={() => void stop()}
+          >
+            <Square size={12} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+          </Button>
+        </HoverTip>
       </div>
     </div>
   );

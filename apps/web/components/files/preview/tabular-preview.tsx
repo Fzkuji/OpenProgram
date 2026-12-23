@@ -1,6 +1,8 @@
 "use client";
 
-import { BetweenHorizontalEnd, BetweenVerticalEnd } from "lucide-react";
+import { BetweenHorizontalEnd, BetweenVerticalEnd, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { PreviewToolbar, ToolbarButton, ToolbarFilter, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
@@ -163,9 +165,9 @@ export function TabularPreview({
       <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-fs-sm text-(--text-muted)">
         <span>{text("Empty table", "空表格")}</span>
         {onChange ? (
-          <button type="button" onClick={addRow}>
+          <Button type="button" variant="elevated" size="sm" onClick={addRow}>
             {text("Add row", "添加行")}
-          </button>
+          </Button>
         ) : null}
       </div>
     );
@@ -195,7 +197,7 @@ export function TabularPreview({
         <table className="w-full border-collapse text-left font-mono text-fs-xs">
           <thead className="sticky top-0 z-10 bg-(--bg-secondary)">
             <tr>
-              <th className="w-12 border-b border-r border-(--border-subtle) px-2 py-1.5 text-right font-medium text-(--text-muted)">#</th>
+              <th className="w-12 border-b border-r border-(--border-light) px-2 py-1.5 text-right font-medium text-(--text-muted)">#</th>
               {Array.from({ length: colCount }, (_, colIndex) => {
                 const label = header[colIndex] ?? "";
                 const activeSort = sort?.col === colIndex ? sort.dir : null;
@@ -206,10 +208,10 @@ export function TabularPreview({
                     onDoubleClick={() => {
                       if (onChange) setEditing({ row: 0, col: colIndex, value: label });
                     }}
-                    className="border-b border-r border-(--border-subtle) px-2 py-1.5 font-medium text-(--text-primary)"
+                    className="border-b border-r border-(--border-light) px-2 py-1.5 font-medium text-(--text-primary)"
                   >
                     {isHeaderEditing ? (
-                      <input
+                      <Input
                         autoFocus
                         aria-label={text(`Rename column ${colIndex + 1}`, `重命名第 ${colIndex + 1} 列`)}
                         value={editing.value}
@@ -220,13 +222,13 @@ export function TabularPreview({
                           else if (event.key === "Tab") { event.preventDefault(); stepEdit(0, colIndex, editing.value, event.shiftKey ? "prev" : "next"); }
                           else if (event.key === "Escape") setEditing(null);
                         }}
-                        className="w-full"
+                        className="h-(--ui-button-h-xs) w-full font-mono text-fs-xs"
                       />
                     ) : (
                       <button
                         type="button"
                         onClick={() => toggleSort(colIndex)}
-                        className="flex w-full items-center justify-between gap-1 border-0 bg-transparent p-0 text-left font-medium text-(--text-primary)"
+                        className="flex w-full cursor-pointer items-center justify-between gap-1 border-0 bg-transparent p-0 text-left font-medium text-(--text-primary)"
                       >
                         <span className="truncate">{label || `Col ${colIndex + 1}`}</span>
                         {activeSort ? <span>{activeSort === "asc" ? "↑" : "↓"}</span> : null}
@@ -235,13 +237,13 @@ export function TabularPreview({
                   </th>
                 );
               })}
-              {onChange ? <th className="w-10 border-b border-(--border-subtle) px-1 py-1.5" /> : null}
+              {onChange ? <th className="w-10 border-b border-(--border-light) px-1 py-1.5" /> : null}
             </tr>
           </thead>
           <tbody>
             {visible.map(({ rowIndex, cells }) => (
               <tr key={rowIndex} className="hover:bg-(--bg-hover)">
-                <td className="border-b border-r border-(--border-subtle) px-2 py-1 text-right text-(--text-muted)">
+                <td className="border-b border-r border-(--border-light) px-2 py-1 text-right text-(--text-muted)">
                   {rowIndex}
                 </td>
                 {Array.from({ length: colCount }, (_, colIndex) => {
@@ -254,10 +256,10 @@ export function TabularPreview({
                       onDoubleClick={() => {
                         if (onChange) setEditing({ row: rowIndex, col: colIndex, value: cell });
                       }}
-                      className={`max-w-72 border-b border-r border-(--border-subtle) px-2 py-1 text-(--text-primary) ${numeric ? "text-right" : ""}`}
+                      className={`max-w-72 border-b border-r border-(--border-light) px-2 py-1 text-(--text-primary) ${numeric ? "text-right" : ""}`}
                     >
                       {isEditing ? (
-                        <input
+                        <Input
                           autoFocus
                           value={editing.value}
                           onChange={(event) => setEditing({ ...editing, value: event.target.value })}
@@ -267,7 +269,7 @@ export function TabularPreview({
                             else if (event.key === "Tab") { event.preventDefault(); stepEdit(rowIndex, colIndex, editing.value, event.shiftKey ? "prev" : "next"); }
                             else if (event.key === "Escape") setEditing(null);
                           }}
-                          className="w-full"
+                          className="h-(--ui-button-h-xs) w-full font-mono text-fs-xs"
                         />
                       ) : (
                         <span className="block truncate">{cell}</span>
@@ -276,14 +278,14 @@ export function TabularPreview({
                   );
                 })}
                 {onChange ? (
-                  <td className="border-b border-(--border-subtle) px-1 py-1 text-center">
+                  <td className="border-b border-(--border-light) px-1 py-1 text-center">
                     <button
                       type="button"
-                      className="opacity-45 hover:opacity-100 focus:opacity-100"
+                      className="inline-flex size-(--ui-control-inline) cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-text-muted opacity-45 transition-opacity hover:bg-(--bg-hover) hover:text-text-bright hover:opacity-100 focus-visible:opacity-100"
                       aria-label={text(`Delete row ${rowIndex}`, `删除第 ${rowIndex} 行`)}
                       onClick={() => deleteRow(rowIndex)}
                     >
-                      ×
+                      <X size={12} aria-hidden="true" />
                     </button>
                   </td>
                 ) : null}
@@ -292,10 +294,10 @@ export function TabularPreview({
           </tbody>
         </table>
         {filtered.length > limit ? (
-          <div className="flex justify-center border-t border-(--border-subtle) p-3">
-            <button type="button" onClick={() => setLimit((value) => value + PAGE_SIZE)}>
+          <div className="flex justify-center border-t border-(--border-light) p-3">
+            <Button type="button" variant="elevated" size="sm" onClick={() => setLimit((value) => value + PAGE_SIZE)}>
               {text(`Show more (${filtered.length - limit} remaining)`, `显示更多（还剩 ${filtered.length - limit} 行）`)}
-            </button>
+            </Button>
           </div>
         ) : null}
       </div>

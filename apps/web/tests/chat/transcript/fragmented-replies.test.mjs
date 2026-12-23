@@ -77,11 +77,12 @@ test("a small reply does not wait for a transfer in progress, and giving up on a
 
 test("a large sub-agent transcript and a large tool output reach their readers", async () => {
   await withOpenChat(stored.cold, async ({ deliverTogether, sent }) => {
-    const { readSubAgentTranscript } = await import("../../../lib/chat/transcript/sub-agent-transcripts.ts");
+    const { readSubAgentTranscript, subAgentChatKey } = await import("../../../lib/chat/transcript/sub-agent-transcripts.ts");
     const { fetchFullToolOutput } = await import("../../../lib/net/tool-output.ts");
     const read = readSubAgentTranscript(session, "agent", { headId: "head" });
     await deliverTogether(fragments({ type: "sub_agent_transcript", data: {
       session_id: session, action: "load_sub_agent_transcript", request_id: asked(sent, "load_sub_agent_transcript").request_id,
+      view: subAgentChatKey(session, "agent"),
       turns: [{ id: "big", rows: [{ id: "big", role: "assistant", rowKind: "assistant", content: large, status: "done" }] }],
       window: { ...loaded.data.window, head_id: "big" },
     } }));
@@ -122,9 +123,9 @@ test("a disconnect in the middle of a transfer ends the request, and the next co
     assert.equal(wsDispatcherAttached(first), false);
 
     window.dispatchEvent(new window.Event("op:ws-reconnect-now"));
-    for (let turn = 0; getSocket() === first && turn < 50; turn += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    for (let turn = 0; [first, undefined, null].includes(getSocket()) && turn < 50; turn += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     const next = getSocket();
-    assert.notEqual(next, first);
+    assert.ok(next && next !== first);
     const receive = (frame) => {
       const event = { data: JSON.stringify(frame) };
       next.onmessage(event);

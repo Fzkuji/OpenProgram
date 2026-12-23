@@ -583,6 +583,7 @@ const CORRELATED_ACTIONS = new Set([
   "project_file_copy", "project_file_delete", "project_file_reveal",
   "review_scope", "review_file_diff",
   "turn_history_state", "revert_turn", "reapply_turn",
+  "git_folder_status", "git_folder_pull_request",
 ]);
 
 type FrameHandler = (frame: WsFrame) => void;
@@ -601,6 +602,15 @@ interface SocketDispatch {
 // nothing waits, so an idle socket carries none.
 const dispatchers = new WeakMap<WebSocket, SocketDispatch>();
 
+/** A wake or handoff can retire a socket before the browser emits close. */
+export function disposeWsRequests(ws: WebSocket): void {
+  const dispatch = dispatchers.get(ws);
+  if (!dispatch) return;
+  dispatch.detach();
+  for (const finish of [...dispatch.onClose]) finish();
+  dispatch.byType.clear();
+}
+
 function dispatcherFor(ws: WebSocket): SocketDispatch {
   const existing = dispatchers.get(ws);
   if (existing) return existing;
@@ -611,7 +621,8 @@ function dispatcherFor(ws: WebSocket): SocketDispatch {
     detach: () => {},
   };
   const onFrame = (frame: WsFrame) => {
-    const replyId = frame.data?.request_id;
+    const replyId = frame.type === "error" && frame.error === "forbidden"
+      ? frame.request_id : frame.data?.request_id;
     const routed: FrameHandler[] = [];
     if (typeof replyId === "string") {
       const handler = dispatch.byRequestId.get(replyId);
@@ -620,11 +631,12 @@ function dispatcherFor(ws: WebSocket): SocketDispatch {
     if (typeof frame.type === "string") routed.push(...(dispatch.byType.get(frame.type) ?? []));
     // A throwing handler must not starve the others of the frame.
     for (const handler of routed) {
+      if (dispatchers.get(ws) !== dispatch) return;
       try { handler(frame); } catch { /* handler error stays local */ }
     }
   };
   const onClose = () => {
-    for (const handler of [...dispatch.onClose]) handler();
+    if (dispatchers.get(ws) === dispatch) disposeWsRequests(ws);
   };
   const stopFrames = onSocketFrame(ws, onFrame);
   ws.addEventListener("close", onClose);
@@ -721,7 +733,16 @@ export function wsRequest<T = unknown>(
     };
     // Correlated requests only ever see frames echoing their own request_id.
     const onFrame: FrameHandler = (m) => {
-      if (id && m.type === "operation_error" && m.data?.action === action) {
+      if (id && m.type === "error" && m.error === "forbidden"
+        && m.action === action && m.session_id === payload.session_id) {
+        finish({
+          request_id: id, action, session_id: m.session_id,
+          status: "error", error_code: "forbidden", error: "forbidden",
+        } as T);
+        return;
+      }
+      if (id && (m.type === "operation_error" || m.type === "action_error") && m.data?.action === action) {
+        if (typeof payload.session_id === "string" && payload.session_id !== m.data.session_id) return;
         finish({
           ...m.data,
           status: "error",
@@ -752,6 +773,7 @@ export function wsRequest<T = unknown>(
       finish(null);
       return;
     }
+    if (done) return;
     timeout = setTimeout(() => {
       finish(null);
     }, timeoutMs);

@@ -19,7 +19,14 @@ async def run_in_thread(work: Callable[[], Any], *, timeout: float | None = None
     given_up = asyncio.Event()
     with cancel_scope(given_up):
         context = contextvars.copy_context()
-    running = asyncio.get_running_loop().run_in_executor(None, context.run, work)
+
+    def run() -> Any:
+        from openprogram.runtime.tool_calls.resources import hold_in_worker
+
+        with hold_in_worker():
+            return work()
+
+    running = asyncio.get_running_loop().run_in_executor(None, context.run, run)
     try:
         return await (running if timeout is None else asyncio.wait_for(running, timeout=timeout))
     finally:

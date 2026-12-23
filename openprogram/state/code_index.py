@@ -8,6 +8,8 @@ import contextlib
 from dataclasses import asdict, dataclass
 import fnmatch
 import hashlib
+import heapq
+import io
 import ipaddress
 import json
 import logging
@@ -17,6 +19,7 @@ from pathlib import Path
 import re
 import socket
 import sqlite3
+import stat
 import struct
 import threading
 import time
@@ -202,6 +205,8 @@ _TS_LANG_LOCK = threading.Lock()
 _TS_LANGUAGES: dict[str, Any] = {}
 _TS_AUTO_PROBED: set[str] = set()
 _TS_PROBE_EVENTS: dict[str, threading.Event] = {}
+
+_CONTENTLESS = "content='', contentless_delete=1, " if sqlite3.sqlite_version_info >= (3, 43) else ""
 
 _SEMANTIC_DIM = 256
 _CONCEPT_CLUSTERS: dict[str, tuple[str, ...]] = {
@@ -885,7 +890,7 @@ def _extract_symbol_chunks_for_text(
     """Build ``(qualname, kind, line, end_line, docstring, snippet, embed_input)`` tuples."""
     if not symbols:
         return []
-    lines = text.splitlines()
+    lines = _line_texts(relpath, text)
     n_lines = len(lines)
     doc_by_line: dict[int, str] = {}
     if lang == "python" and text:
@@ -955,6 +960,72 @@ def _tokenize_identifier(text: str) -> list[str]:
         if len(sub) > 1:
             tokens.extend(sub)
     return tokens
+
+
+#: A name with more definitions than this says nothing about which one is meant.
+MOST_DEFINITIONS = 3
+#: Names of one text that are looked up.
+_MOST_NAMES = 8
+_NAME = re.compile(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)*(?:\(\))?", re.ASCII)
+# It begins where its characters begin: tried at each of them, a pasted line of 40,000 took 7 s.
+_FILE = re.compile(r"(?<![\w./-])[\w./-]+\.\w+", re.ASCII)
+_JOINED_WORDS = re.compile(r"[A-Za-z0-9]_+[A-Za-z0-9]|[a-z0-9][A-Z]|[A-Z][a-z]+[A-Z]")
+
+
+def names_as_code(text: str) -> tuple[list[tuple[str, str, bool]], list[str]]:
+    """The names a text writes as code, and the source files it names.
+
+    A name is written as code when it joins words (``load_user``,
+    ``UserStore``) or is called (``load()``), or stands behind a class or a
+    module (``UserStore.load``). Each comes with that qualifier and with
+    whether it would do without it.
+    """
+    files = [name.lstrip("./") for name in _FILE.findall(text) if Path(name).suffix.lower() in _SUPPORTED_SUFFIXES]
+    names: dict[tuple[str, str, bool], None] = {}
+    for written in _NAME.findall(_FILE.sub(lambda m: " " if m.group(0).lstrip("./") in files else m.group(0), text)):
+        whole = written.removesuffix("()")
+        qualifier, _, name = whole.replace("::", ".").rpartition(".")
+        by_itself = len(name) >= 3 and (whole != written or bool(_JOINED_WORDS.search(name)))
+        if by_itself or (qualifier and len(name) >= 3):
+            names[qualifier.rpartition(".")[2], name, by_itself] = None
+        if len(names) >= _MOST_NAMES:
+            break
+    return list(names), files
+
+
+#: The BM25 score of a symbol whose name holds the query without having it as a word.
+_PART_OF_A_NAME = 0.25
+
+
+def _bm25_part(freq: int, doc_freq: int, n_docs: int, length: int, avgdl: float) -> float:
+    """What one word of the query adds to the score of a symbol with ``length`` words."""
+    idf = math.log(1.0 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
+    denom = freq + 1.5 * (1.0 - 0.75 + 0.75 * (length / avgdl))
+    return idf * ((freq * 2.5) / denom)
+
+
+def _name_bonus(q_lower: str, name_low: str, qual_low: str) -> float:
+    if not q_lower:
+        return 0.0
+    if q_lower in (name_low, qual_low):
+        return 0.35
+    return 0.15 if name_low.startswith(q_lower) else 0.0
+
+
+def _combined(bm25: float, max_bm25: float, rank: float, max_rank: float, asked: bool, bonus: float) -> float:
+    rank_norm = (rank / max_rank) if max_rank > 0.0 else 0.0
+    if not asked:
+        return rank_norm + bonus
+    return 0.72 * ((bm25 / max_bm25) if max_bm25 > 0.0 else 0.0) + 0.28 * rank_norm + bonus
+
+
+def _scored_symbol(row: Any, combined: float, bm25: float, rank: float) -> dict[str, Any]:
+    return {
+        "relpath": str(row["relpath"]), "name": str(row["name"]), "qualname": str(row["qualname"]),
+        "kind": str(row["kind"]), "line": int(row["line"]), "end_line": row["end_line"],
+        "signature": str(row["signature"]),
+        "score": round(combined, 6), "bm25_score": round(bm25, 6), "pagerank_score": round(rank, 8),
+    }
 
 
 @dataclass(frozen=True)
@@ -1072,7 +1143,7 @@ def _extract_brace_calls(
 
 
 def _extract_ts_js(relpath: str, text: str) -> tuple[list[RepoSymbol], list[str], list[tuple[str, str, int]]]:
-    lines = text.splitlines()
+    lines = _line_texts(relpath, text)
     symbols: list[RepoSymbol] = []
     imports: list[str] = []
     current_class: str | None = None
@@ -1143,7 +1214,7 @@ def _extract_ts_js(relpath: str, text: str) -> tuple[list[RepoSymbol], list[str]
 
 
 def _extract_go(relpath: str, text: str) -> tuple[list[RepoSymbol], list[str], list[tuple[str, str, int]]]:
-    lines = text.splitlines()
+    lines = _line_texts(relpath, text)
     symbols: list[RepoSymbol] = []
     imports: list[str] = []
     in_import_block = False
@@ -1188,7 +1259,7 @@ def _extract_go(relpath: str, text: str) -> tuple[list[RepoSymbol], list[str], l
 
 
 def _extract_rust(relpath: str, text: str) -> tuple[list[RepoSymbol], list[str], list[tuple[str, str, int]]]:
-    lines = text.splitlines()
+    lines = _line_texts(relpath, text)
     symbols: list[RepoSymbol] = []
     imports: list[str] = []
     current_impl: str | None = None
@@ -1234,7 +1305,7 @@ def _extract_rust(relpath: str, text: str) -> tuple[list[RepoSymbol], list[str],
 
 
 def _extract_c_java(relpath: str, text: str, lang: str) -> tuple[list[RepoSymbol], list[str], list[tuple[str, str, int]]]:
-    lines = text.splitlines()
+    lines = _line_texts(relpath, text)
     symbols: list[RepoSymbol] = []
     imports: list[str] = []
     current_class: str | None = None
@@ -1312,6 +1383,8 @@ class RepoCodeIndex:
         self._in_use = 0
         self._close_pending = False
         self._last_refresh_at = 0.0
+        #: The state of the database the ranks were computed for, and the ranks.
+        self._ranks: tuple[tuple[int, int], dict[str, float]] | None = None
 
         from openprogram.state.relational import configured_relational_dialect, open_relational_store
 
@@ -1373,6 +1446,7 @@ class RepoCodeIndex:
             CREATE INDEX IF NOT EXISTS {idx_prefix}chunks_relpath ON {t_chunks}(relpath);
         """
         self._has_fts5 = False
+        self._has_words = False
         self._has_pgvector = False
         if is_pg:
             self._rel = open_relational_store("code_index", self.db_path)
@@ -1398,6 +1472,7 @@ class RepoCodeIndex:
             with self._lock:
                 self._conn.execute("PRAGMA journal_mode=WAL")
                 self._conn.execute("PRAGMA busy_timeout=5000")
+                self._conn.create_function("python_lower", 1, lambda text: str(text).lower(), deterministic=True)
                 self._conn.executescript(schema_sql)
                 with contextlib.suppress(sqlite3.OperationalError):
                     fts_cols = {
@@ -1441,6 +1516,48 @@ class RepoCodeIndex:
                             except Exception:
                                 self._conn.execute("ROLLBACK")
                                 raise
+                self._has_words = self._open_symbol_words()
+
+    def _open_symbol_words(self) -> bool:
+        """The words of every symbol by word, so that ``hybrid_search`` reads only the entries of its query.
+
+        ``symbols.words`` counts those of one symbol. A symbol without a count
+        was written by an earlier version; the next ``hybrid_search`` enters it.
+        """
+        made = ("symbol_words", "symbol_word", "idx_symbols_not_entered")  # The index names the column too.
+        if self._conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name IN (?, ?, ?)", made).fetchone()[0] == len(made):
+            return True
+        try:
+            with self._tx():
+                if "words" not in {str(r[1]) for r in self._conn.execute("PRAGMA table_info(symbols)")}:
+                    self._conn.execute("ALTER TABLE symbols ADD COLUMN words INTEGER")
+                self._conn.execute(
+                    f"CREATE VIRTUAL TABLE IF NOT EXISTS symbol_words USING fts5(words, {_CONTENTLESS}tokenize='ascii')")
+                self._conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS symbol_word USING fts5vocab(symbol_words, 'instance')")
+                self._conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_symbols_not_entered ON symbols(id) WHERE words IS NULL")
+        except sqlite3.OperationalError:
+            _log.warning("%s keeps no words; each search reads every symbol", self.db_path, exc_info=True)
+            return False
+        return True
+
+    def _enter_words_locked(self, rel: str | None = None) -> None:
+        rows = self._conn.execute(
+            "SELECT id, name, qualname, relpath, signature FROM symbols WHERE words IS NULL"
+            + (" AND relpath = ?" if rel is not None else ""), (rel,) if rel is not None else ()).fetchall()
+        entries = [(int(r[0]), _tokenize_identifier(f"{r[1]} {r[2]} {r[3]} {r[4]}")) for r in rows]
+        self._conn.executemany("INSERT INTO symbol_words(rowid, words) VALUES (?, ?)",
+                               [(number, " ".join(words)) for number, words in entries])
+        self._conn.executemany("UPDATE symbols SET words = ? WHERE id = ?",
+                               [(len(words), number) for number, words in entries])
+
+    def _drop_symbols_locked(self, rel: str) -> None:
+        t_syms = self._tbl("symbols")
+        if self._has_words:
+            self._conn.execute(
+                f"DELETE FROM symbol_words WHERE rowid IN (SELECT id FROM {t_syms} WHERE relpath = ?)", (rel,))
+        self._conn.execute(f"DELETE FROM {t_syms} WHERE relpath = ?", (rel,))
 
     def _tbl_for(self, is_pg: bool, base: str) -> str:
         return f"ci_{self._repo_hash}_{base}" if is_pg else base
@@ -1630,7 +1747,6 @@ class RepoCodeIndex:
 
     def _delete_relpath_locked(self, rel: str) -> bool:
         t_files = self._tbl("indexed_files")
-        t_syms = self._tbl("symbols")
         t_imps = self._tbl("imports")
         t_calls = self._tbl("call_edges")
         t_chunks = self._tbl("symbol_chunks")
@@ -1638,7 +1754,7 @@ class RepoCodeIndex:
             f"SELECT 1 FROM {t_files} WHERE relpath = ? LIMIT 1",
             (rel,),
         ).fetchone() is not None
-        self._conn.execute(f"DELETE FROM {t_syms} WHERE relpath = ?", (rel,))
+        self._drop_symbols_locked(rel)
         self._conn.execute(f"DELETE FROM {t_imps} WHERE relpath = ?", (rel,))
         self._conn.execute(f"DELETE FROM {t_calls} WHERE relpath = ?", (rel,))
         self._conn.execute(f"DELETE FROM {t_chunks} WHERE relpath = ?", (rel,))
@@ -1664,18 +1780,23 @@ class RepoCodeIndex:
         t_imps = self._tbl("imports")
         t_calls = self._tbl("call_edges")
         t_chunks = self._tbl("symbol_chunks")
-        self._conn.execute(f"DELETE FROM {t_syms} WHERE relpath = ?", (rel,))
-        self._conn.execute(f"DELETE FROM {t_imps} WHERE relpath = ?", (rel,))
-        self._conn.execute(f"DELETE FROM {t_calls} WHERE relpath = ?", (rel,))
-        self._conn.execute(f"DELETE FROM {t_chunks} WHERE relpath = ?", (rel,))
-        if self._has_fts5:
-            with contextlib.suppress(sqlite3.OperationalError):
-                self._conn.execute("DELETE FROM symbols_fts WHERE relpath = ?", (rel,))
+        # A file's rows are written and removed together with its own row here, so
+        # a file without one has nothing to remove: each file of a first index.
+        if self._conn.execute(f"SELECT 1 FROM {t_files} WHERE relpath = ? LIMIT 1", (rel,)).fetchone() is not None:
+            self._drop_symbols_locked(rel)
+            self._conn.execute(f"DELETE FROM {t_imps} WHERE relpath = ?", (rel,))
+            self._conn.execute(f"DELETE FROM {t_calls} WHERE relpath = ?", (rel,))
+            self._conn.execute(f"DELETE FROM {t_chunks} WHERE relpath = ?", (rel,))
+            if self._has_fts5:
+                with contextlib.suppress(sqlite3.OperationalError):
+                    self._conn.execute("DELETE FROM symbols_fts WHERE relpath = ?", (rel,))
         if syms:
             self._conn.executemany(
                 f"INSERT INTO {t_syms} (relpath, name, qualname, kind, line, end_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(s.relpath, s.name, s.qualname, s.kind, s.line, s.end_line, s.signature) for s in syms],
             )
+            if self._has_words:
+                self._enter_words_locked(rel)
             if self._has_fts5:
                 with contextlib.suppress(sqlite3.OperationalError):
                     self._conn.executemany(
@@ -1735,7 +1856,11 @@ class RepoCodeIndex:
         )
 
     def refresh(self, *, max_files: int = 5000, max_bytes: int = 1_000_000) -> dict[str, int]:
-        """Incrementally index modified/added files and prune deleted files."""
+        """Index new and changed files and prune deleted ones.
+
+        ``max_files`` limits how many files are found. Those the index holds
+        beyond them, from a caller with a higher limit, stay in it.
+        """
         files = self._iter_source_files(max_files=max_files, max_bytes=max_bytes)
         disk_map = {rel: (path, lang, mtime_ns, size) for rel, path, lang, mtime_ns, size in files}
         t_files = self._tbl("indexed_files")
@@ -1745,6 +1870,17 @@ class RepoCodeIndex:
                 for r in self._conn.execute(f"SELECT relpath, mtime_ns, size FROM {t_files}").fetchall()
             }
         stale_rels = set(existing_rows) - set(disk_map)
+        if len(files) >= max_files:
+            for rel in list(stale_rels):
+                path = self.root / rel
+                try:
+                    st = path.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode) and st.st_size <= max_bytes:
+                    stale_rels.discard(rel)
+                    lang = _SUPPORTED_SUFFIXES[path.suffix.lower()]
+                    disk_map[rel] = (path, lang, int(st.st_mtime_ns), int(st.st_size))
         parsed_updates: list[tuple[str, str, int, int, list[RepoSymbol], list[str], list[tuple[str, str, int]], list[tuple[Any, ...]]]] = []
         skipped = 0
         for rel, (path, lang, mtime_ns, size) in disk_map.items():
@@ -2015,23 +2151,6 @@ class RepoCodeIndex:
         file_set = set(files)
         sym_to_files: dict[str, set[str]] = {}
         file_symbols: dict[str, list[str]] = {f: [] for f in files}
-        module_to_file: dict[str, str] = {}
-        stem_counts: dict[str, int] = {}
-        stem_first: dict[str, str] = {}
-        for f in files:
-            stem = f[:-3] if f.endswith(".py") else f.rsplit(".", 1)[0]
-            dotted = stem.replace("/", ".")
-            module_to_file[dotted] = f
-            module_to_file[stem] = f
-            if dotted.endswith(".__init__"):
-                module_to_file[dotted[:-9]] = f
-            short = Path(f).stem
-            if short not in {"__init__", "index"}:
-                stem_counts[short] = stem_counts.get(short, 0) + 1
-                stem_first.setdefault(short, f)
-        for short, count in stem_counts.items():
-            if count == 1:
-                module_to_file.setdefault(short, stem_first[short])
         for r in sym_rows:
             rel = str(r["relpath"])
             name = str(r["name"])
@@ -2049,6 +2168,28 @@ class RepoCodeIndex:
             for dst in sym_to_files.get(callee, ()):
                 if dst != src and dst in file_set:
                     out_edges[src].add(dst)
+        self._add_import_edges(out_edges, files, imp_rows)
+        return self._ranks_of(files, out_edges, focus_paths), file_symbols
+
+    def _add_import_edges(self, out_edges: dict[str, set[str]], files: list[str], imp_rows: Sequence[Any]) -> None:
+        file_set = set(files)
+        module_to_file: dict[str, str] = {}
+        stem_counts: dict[str, int] = {}
+        stem_first: dict[str, str] = {}
+        for f in files:
+            stem = f[:-3] if f.endswith(".py") else f.rsplit(".", 1)[0]
+            dotted = stem.replace("/", ".")
+            module_to_file[dotted] = f
+            module_to_file[stem] = f
+            if dotted.endswith(".__init__"):
+                module_to_file[dotted[:-9]] = f
+            short = Path(f).stem
+            if short not in {"__init__", "index"}:
+                stem_counts[short] = stem_counts.get(short, 0) + 1
+                stem_first.setdefault(short, f)
+        for short, count in stem_counts.items():
+            if count == 1:
+                module_to_file.setdefault(short, stem_first[short])
         for r in imp_rows:
             src = str(r["relpath"])
             tgt = str(r["target"])
@@ -2056,6 +2197,8 @@ class RepoCodeIndex:
             if dst and dst != src and dst in file_set:
                 out_edges[src].add(dst)
 
+    @staticmethod
+    def _ranks_of(files: list[str], out_edges: dict[str, set[str]], focus_paths: Sequence[str]) -> dict[str, float]:
         focus_set = {str(p).strip().replace("\\", "/") for p in focus_paths if str(p).strip()}
         weights = {f: (3.0 if f in focus_set else 1.0) for f in files}
         w_sum = sum(weights.values()) or 1.0
@@ -2077,7 +2220,7 @@ class RepoCodeIndex:
                 for f in files:
                     new_ranks[f] += damping * dangling * pers[f]
             ranks = new_ranks
-        return ranks, file_symbols
+        return ranks
 
     def compute_pagerank(self, *, focus_paths: Sequence[str] = ()) -> dict[str, float]:
         """Compute deterministic file-level PageRank weights over indexed imports and call edges."""
@@ -2198,6 +2341,98 @@ class RepoCodeIndex:
                 kind=kind,
             )
         max_results = max(1, min(int(limit), 200))
+        clean_query = query.strip()
+        q_lower = clean_query.lower()
+        q_tokens = list(dict.fromkeys(_tokenize_identifier(clean_query)))
+        if not q_tokens and clean_query:
+            q_tokens = [q_lower]
+        focus_set = {str(p).strip().replace("\\", "/") for p in focus_paths if str(p).strip()}
+        search = self._rank_by_words if self._has_words else self._rank_every_symbol
+        return search(q_lower, q_tokens, focus_set, kind, max_results)
+
+    def _rank_by_words(
+        self, q_lower: str, q_tokens: list[str], focus_set: set[str], kind: str | None, max_results: int,
+    ) -> list[dict[str, Any]]:
+        """``hybrid_search`` from the entries of the query's words; the same results as ``_rank_every_symbol``."""
+        of_kind, kind_value = (" AND s.kind = ?", (kind,)) if kind else ("", ())
+        conn = self._conn
+        with self._borrow(), self._lock:
+            if conn.execute("SELECT 1 FROM symbols WHERE words IS NULL LIMIT 1").fetchone():
+                with self._tx():
+                    self._enter_words_locked()
+            conn.execute("BEGIN")       # every read below sees one state of the index
+            try:
+                n_docs, total_len = conn.execute(
+                    f"SELECT count(*), coalesce(sum(max(s.words, 1)), 0) FROM symbols s WHERE 1{of_kind}", kind_value,
+                ).fetchone()
+                if not n_docs:
+                    return []
+                avgdl = total_len / float(n_docs)
+                found: dict[int, tuple[float, str, int]] = {}       # BM25, file and line of a symbol
+                for token in q_tokens:
+                    rows = conn.execute(
+                        "SELECT s.id, count(*), max(s.words, 1), s.relpath, s.line "
+                        "FROM symbol_word w CROSS JOIN symbols s ON s.id = w.doc "
+                        f"WHERE w.term = ?{of_kind} GROUP BY w.doc", (token, *kind_value)).fetchall()
+                    for number, freq, length, rel, line in rows:
+                        so_far = found[number][0] if number in found else 0.0
+                        found[number] = so_far + _bm25_part(freq, len(rows), n_docs, length, avgdl), rel, line
+                exact: dict[int, float] = {}
+                if q_lower:
+                    lower = "lower" if q_lower.isascii() else "python_lower"
+                    for number, name, qual, rel, line in conn.execute(
+                            f"SELECT s.id, s.name, s.qualname, s.relpath, s.line FROM symbols s "
+                            f"WHERE (instr({lower}(s.name), ?) OR instr({lower}(s.qualname), ?)){of_kind}",
+                            (q_lower, q_lower, *kind_value)):
+                        found.setdefault(number, (_PART_OF_A_NAME, rel, line))
+                        exact[number] = _name_bonus(q_lower, name.lower(), qual.lower())
+                else:
+                    found = {number: (0.0, rel, line) for number, rel, line in conn.execute(
+                        f"SELECT s.id, s.relpath, s.line FROM symbols s WHERE 1{of_kind}", kind_value)}
+                ranks = self._ranks_locked(focus_set)
+                max_pr = max(ranks.values(), default=1.0) or 1.0
+                max_bm25 = max((bm25 for bm25, _, _ in found.values()), default=0.0)
+                scored = [
+                    (-_combined(bm25, max_bm25, ranks.get(rel, 0.0), max_pr, bool(q_tokens),
+                                exact.get(number, 0.0) + (0.10 if rel in focus_set else 0.0)), rel, line, number)
+                    for number, (bm25, rel, line) in found.items()
+                ]
+                items = []
+                for negative, rel, _line, number in heapq.nsmallest(max_results, scored):
+                    row = conn.execute(
+                        "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols WHERE id = ?",
+                        (number,)).fetchone()
+                    items.append(_scored_symbol(row, -negative, found[number][0], ranks.get(rel, 0.0)))
+                return items
+            finally:
+                conn.execute("COMMIT")
+
+    def _ranks_locked(self, focus_set: set[str]) -> dict[str, float]:
+        """The rank of every file, computed again only after the index changed or for files in focus."""
+        conn = self._conn
+        state = (int(conn.execute("PRAGMA data_version").fetchone()[0]), conn.total_changes)
+        if not focus_set and self._ranks is not None and self._ranks[0] == state:
+            return self._ranks[1]
+        files = [str(r[0]) for r in conn.execute("SELECT relpath FROM indexed_files ORDER BY relpath ASC")]
+        out_edges: dict[str, set[str]] = {f: set() for f in files}
+        defined_in: dict[str, set[str]] = {}
+        for name, rel in conn.execute("SELECT DISTINCT name, relpath FROM symbols"):
+            defined_in.setdefault(name, set()).add(rel)
+        for src, callee in conn.execute("SELECT DISTINCT relpath, callee FROM call_edges"):
+            if src in out_edges:
+                out_edges[src] |= defined_in.get(callee, set())
+        for src, targets in out_edges.items():
+            targets.discard(src)
+        self._add_import_edges(out_edges, files, conn.execute("SELECT relpath, target FROM imports").fetchall())
+        ranks = self._ranks_of(files, out_edges, tuple(focus_set))
+        if not focus_set:
+            self._ranks = state, ranks
+        return ranks
+
+    def _rank_every_symbol(
+        self, q_lower: str, q_tokens: list[str], focus_set: set[str], kind: str | None, max_results: int,
+    ) -> list[dict[str, Any]]:
+        """``hybrid_search`` where the database keeps no entries by word (Postgres): every symbol is read and split."""
         t_files = self._tbl("indexed_files")
         t_syms = self._tbl("symbols")
         t_imps = self._tbl("imports")
@@ -2216,101 +2451,89 @@ class RepoCodeIndex:
             return []
         files = [str(r["relpath"]) for r in file_rows]
         ranks, _ = self._compute_pagerank_from_rows(
-            files, all_sym_rows, imp_rows, call_rows, focus_paths=focus_paths
+            files, all_sym_rows, imp_rows, call_rows, focus_paths=tuple(focus_set)
         )
         max_pr = max(ranks.values(), default=1.0) or 1.0
-        focus_set = {str(p).strip().replace("\\", "/") for p in focus_paths if str(p).strip()}
 
-        clean_query = query.strip()
-        q_lower = clean_query.lower()
-        q_tokens = list(dict.fromkeys(_tokenize_identifier(clean_query)))
-        if not q_tokens and clean_query:
-            q_tokens = [q_lower]
-
-        docs: list[tuple[sqlite3.Row, list[str]]] = []
+        docs: list[tuple[sqlite3.Row, dict[str, int], int]] = []
         df: dict[str, int] = {}
         total_len = 0
         for row in sym_rows:
-            doc_tokens = (
-                _tokenize_identifier(str(row["name"]))
-                + _tokenize_identifier(str(row["qualname"]))
-                + _tokenize_identifier(str(row["relpath"]))
-                + _tokenize_identifier(str(row["signature"]))
-            )
-            docs.append((row, doc_tokens))
-            total_len += max(1, len(doc_tokens))
-            for tok in set(doc_tokens):
+            counts: dict[str, int] = {}
+            tokens = _tokenize_identifier(f"{row['name']} {row['qualname']} {row['relpath']} {row['signature']}")
+            for tok in tokens:
+                counts[tok] = counts.get(tok, 0) + 1
+            docs.append((row, counts, max(1, len(tokens))))
+            total_len += max(1, len(tokens))
+            for tok in counts:
                 df[tok] = df.get(tok, 0) + 1
 
-        n_docs = len(docs)
-        avgdl = (total_len / float(n_docs)) if n_docs else 1.0
-        k1 = 1.5
-        b = 0.75
-
-        scored: list[tuple[float, dict[str, Any]]] = []
-        bm25_values: list[float] = []
-        raw_items: list[tuple[sqlite3.Row, float, float, float]] = []
-        for row, doc_tokens in docs:
+        avgdl = total_len / float(len(docs))
+        raw_items: list[tuple[sqlite3.Row, float, float]] = []
+        for row, counts, length in docs:
             name_low = str(row["name"]).lower()
             qual_low = str(row["qualname"]).lower()
-            rel = str(row["relpath"])
-            dl = float(max(1, len(doc_tokens)))
             bm25 = 0.0
-            if q_tokens:
-                tf_map: dict[str, int] = {}
-                for tok in doc_tokens:
-                    tf_map[tok] = tf_map.get(tok, 0) + 1
-                for qt in q_tokens:
-                    freq = tf_map.get(qt, 0)
-                    if freq <= 0:
-                        continue
-                    doc_freq = df.get(qt, 0)
-                    idf = math.log(1.0 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
-                    denom = freq + k1 * (1.0 - b + b * (dl / avgdl))
-                    bm25 += idf * ((freq * (k1 + 1.0)) / denom)
-                # Keep substring hits when camelCase/snake split didn't catch exact fragment
-                if bm25 == 0.0 and q_lower and (q_lower in name_low or q_lower in qual_low):
-                    bm25 = 0.25
-                if bm25 <= 0.0:
+            for token in q_tokens:
+                if token in counts:
+                    bm25 += _bm25_part(counts[token], df[token], len(docs), length, avgdl)
+            if q_tokens and bm25 == 0.0:
+                if not (q_lower in name_low or q_lower in qual_low):
                     continue
-            exact_bonus = 0.0
-            if q_lower:
-                if name_low == q_lower or qual_low == q_lower:
-                    exact_bonus = 0.35
-                elif name_low.startswith(q_lower):
-                    exact_bonus = 0.15
-            if rel in focus_set:
-                exact_bonus += 0.10
-            pr_val = ranks.get(rel, 0.0)
-            bm25_values.append(bm25)
-            raw_items.append((row, bm25, pr_val, exact_bonus))
+                bm25 = _PART_OF_A_NAME
+            bonus = _name_bonus(q_lower, name_low, qual_low) + (0.10 if str(row["relpath"]) in focus_set else 0.0)
+            raw_items.append((row, bm25, bonus))
 
-        max_bm25 = max(bm25_values, default=0.0)
-        for row, bm25, pr_val, exact_bonus in raw_items:
-            bm25_norm = (bm25 / max_bm25) if max_bm25 > 0.0 else 0.0
-            pr_norm = (pr_val / max_pr) if max_pr > 0.0 else 0.0
-            if q_tokens:
-                combined = 0.72 * bm25_norm + 0.28 * pr_norm + exact_bonus
-            else:
-                combined = pr_norm + exact_bonus
-            item = asdict(
-                RepoSymbol(
-                    relpath=str(row["relpath"]),
-                    name=str(row["name"]),
-                    qualname=str(row["qualname"]),
-                    kind=str(row["kind"]),
-                    line=int(row["line"]),
-                    end_line=row["end_line"],
-                    signature=str(row["signature"]),
-                )
-            )
-            item["score"] = round(combined, 6)
-            item["bm25_score"] = round(bm25, 6)
-            item["pagerank_score"] = round(pr_val, 8)
-            scored.append((combined, item))
-
+        max_bm25 = max((bm25 for _, bm25, _ in raw_items), default=0.0)
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for row, bm25, bonus in raw_items:
+            rank = ranks.get(str(row["relpath"]), 0.0)
+            combined = _combined(bm25, max_bm25, rank, max_pr, bool(q_tokens), bonus)
+            scored.append((combined, _scored_symbol(row, combined, bm25, rank)))
         scored.sort(key=lambda pair: (-pair[0], pair[1]["relpath"], int(pair[1]["line"])))
         return [item for _, item in scored[:max_results]]
+
+    def definitions_named_in(self, text: str, *, limit: int = 4) -> list[dict[str, Any]]:
+        """The definitions of the names ``text`` writes as code, in the order it writes them.
+
+        A name defined in more than ``MOST_DEFINITIONS`` places that nothing
+        else in the text tells apart is left out. It reads the entries of these
+        names alone, whatever the size of the project.
+        """
+        names, files = names_as_code(text)
+        found: dict[tuple[str, int], dict[str, Any]] = {}
+        t_syms = self._tbl("symbols")
+        with self._borrow(), self._lock:
+            for qualifier, name, by_itself in names:
+                rows = [dict(row) for row in self._conn.execute(
+                    f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms} "
+                    "WHERE name = ? ORDER BY relpath, line LIMIT 200", (name,)).fetchall()]
+                if qualifier:
+                    within = [row for row in rows if row["qualname"].endswith(f"{qualifier}.{name}")
+                              or Path(row["relpath"]).stem == qualifier]
+                    rows = within or (rows if by_itself else [])
+                if len(rows) > 1:
+                    rows = [row for row in rows if any(f"/{row['relpath']}".endswith(f"/{file}") for file in files)] or rows
+                if len(rows) <= MOST_DEFINITIONS:
+                    for row in rows:
+                        found.setdefault((row["relpath"], row["line"]), row)
+        return list(found.values())[:limit]
+
+    def as_it_is_now(self, symbol: dict[str, Any]) -> dict[str, Any] | None:
+        """``symbol`` with the lines it has in its file now, or ``None`` when it is no longer there."""
+        rel = str(symbol["relpath"])
+        path = self.root / rel
+        with self._borrow(), self._lock:
+            row = self._conn.execute(
+                f"SELECT mtime_ns, size FROM {self._tbl('indexed_files')} WHERE relpath = ?", (rel,)).fetchone()
+        try:
+            st = path.stat()
+            if row is not None and (int(row["mtime_ns"]), int(row["size"])) == (st.st_mtime_ns, st.st_size):
+                return symbol
+            span = find_symbol_span(path, str(symbol["qualname"]))
+        except (OSError, ValueError):
+            return None
+        return {**symbol, "line": span[0], "end_line": span[1], "signature": ""} if span else None
 
     def _ensure_chunks_current(self) -> None:
         model_name = self._embedding_model_name
@@ -2946,6 +3169,21 @@ def notify_repo_file_changed(file_path: str | Path) -> int:
     return notify_repo_files_changed([file_path])
 
 
+def source_lines(file_path: str | Path, text: str) -> list[str]:
+    """The lines symbol line numbers count, each with its terminator.
+
+    Python's parser also ends a line at a lone carriage return, the others
+    only at a newline. ``str.splitlines`` would break at a form feed and at
+    U+2028 too.
+    """
+    universal = Path(file_path).suffix.lower() in {".py", ".pyi"}
+    return list(io.StringIO(text, newline="" if universal else "\n"))
+
+
+def _line_texts(file_path: str | Path, text: str) -> list[str]:
+    return [line.rstrip("\r\n") for line in source_lines(file_path, text)]
+
+
 def _brace_balanced_end_line(lines: list[str], start_line: int, *, is_rust: bool = False) -> int:
     """Find 1-based closing brace line for a C/TS/JS/Go/Rust declaration starting at *start_line*."""
     idx = max(0, int(start_line) - 1)
@@ -3092,7 +3330,7 @@ def find_symbol_span(
         raise ValueError(f"ambiguous symbol {target!r}: matches {opts}")
     hit = exact_hits[0]
     s_line = max(1, int(hit.line))
-    lines = src.splitlines()
+    lines = _line_texts(str(p), src)
     if hit.end_line is not None and int(hit.end_line) >= s_line:
         e_line = min(len(lines), int(hit.end_line))
     else:
@@ -3140,96 +3378,10 @@ def list_file_symbol_names(
     return []
 
 
-class RepoIndexWatcher:
-    """Continuous debounced ``watchfiles`` daemon refreshing ``RepoCodeIndex`` and LSP listeners."""
-
-    def __init__(
-        self,
-        repo_root: str | Path,
-        *,
-        debounce_s: float = 0.25,
-        on_files_changed: Any = None,
-    ) -> None:
-        self.repo_root = Path(repo_root).resolve()
-        self.debounce_s = max(0.05, min(5.0, float(debounce_s)))
-        self._on_files_changed = on_files_changed
-        self._stop_event: Any = None
-        self._task: Any = None
-
-    def start(self) -> Any:
-        import asyncio
-
-        if self._task is not None and not self._task.done():
-            return self._task
-        self._stop_event = asyncio.Event()
-        self._task = asyncio.create_task(self._run(), name=f"repo-idx-watch-{self.repo_root.name}")
-        return self._task
-
-    async def stop(self) -> None:
-        ev = self._stop_event
-        if ev is not None:
-            ev.set()
-        task = self._task
-        self._task = None
-        if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(BaseException):
-                await task
-
-    async def _run(self) -> None:
-        import asyncio
-
-        try:
-            import watchfiles  # type: ignore[import-not-found]
-        except ImportError:
-            return
-        ignore_fn = await asyncio.to_thread(load_ignore_matcher, self.repo_root)
-        stop_ev = self._stop_event
-
-        def _watch_filter(_change: Any, path_str: str) -> bool:
-            try:
-                rel = Path(path_str).resolve().relative_to(self.repo_root).as_posix()
-            except Exception:
-                return False
-            if rel.startswith(".git/") or rel == ".git":
-                return False
-            return not ignore_fn(rel)
-
-        def _extract_changed_rels(batch: Any) -> list[str]:
-            rels: list[str] = []
-            for _kind, raw_p in batch:
-                with contextlib.suppress(Exception):
-                    rel = Path(raw_p).resolve().relative_to(self.repo_root).as_posix()
-                    if rel not in rels:
-                        rels.append(rel)
-            return rels
-
-        try:
-            async for changes in watchfiles.awatch(
-                self.repo_root,
-                watch_filter=_watch_filter,
-                debounce=int(self.debounce_s * 1000),
-                stop_event=stop_ev,
-            ):
-                changed_rels = await asyncio.to_thread(_extract_changed_rels, changes)
-                if not changed_rels:
-                    continue
-                await asyncio.to_thread(notify_repo_files_changed, self.repo_root, changed_rels)
-                if callable(self._on_files_changed):
-                    res = self._on_files_changed(list(changed_rels))
-                    if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
-                        await res
-        except asyncio.CancelledError:
-            return
-        except Exception:
-            logging.getLogger(__name__).debug("RepoIndexWatcher loop stopped", exc_info=True)
-
-
 __all__ = [
     "DenseCodeEmbeddingClient",
     "LocalSemanticCodeEmbedder",
     "RepoCodeIndex",
-    "RepoIndexWatcher",
     "RepoSymbol",
     "check_tree_sitter_syntax",
     "clear_repo_map_cache",

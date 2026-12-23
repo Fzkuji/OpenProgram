@@ -55,7 +55,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Recent failure map</th><td>Bounded to the 16 entries <code translate="no">AgentCheckpointV1</code> enforces, shared by loop and serializer. Eviction bounds storage, not permission or execution budgets. Full history stays in events; no failure count declares a task complete.</td></tr>
+<tr><th scope="row">Recent failure map</th><td>Bounded to <code translate="no">MAX_AGENT_REPEAT_FAILURES</code>, 16 entries. Eviction bounds storage, not permission or execution budgets. Full history stays in events; no failure count declares a task complete.</td></tr>
 <tr><th scope="row">Identity</th><td>Tool-specific: excludes presentation-only fields such as Bash description, keeps command, working directory and permissions. Fields named description on other tools are kept. Shell programs are never inferred equivalent. Legacy checkpoints stay readable; old keys are normalized only where the tool contract is known.</td></tr>
 <tr><th scope="row">Fallback thresholds</th><td>Three consecutive or twenty total classifier refusals trigger manual prompting, through the existing owner approval wait; never overrides explicit denial</td></tr>
 <tr><th scope="row">Scope</th><td>Session and owner policy version; a permission version change starts a new epoch</td></tr>

@@ -143,3 +143,19 @@ test("what runs is one set for every way a conversation runs, the same until one
   assert.deepEqual([...runningConversations()].sort(), ["goal", "task"]);
   off();
 });
+
+test("a deferred run state cannot overwrite the next synchronous frame", async () => {
+  const { acceptRunFrame } = await import("../../../lib/chat/decisions/run-seq.ts");
+  const set = useSessionStore.getState().setRunningTaskFor;
+  const current = { session_id:"overlap", execution_id:"new", msg_id:"m2" };
+  applyRunState({ session_id:"overlap", run_active:false, run_seq:100 });
+  assert.equal(acceptRunFrame("overlap", 101), true);
+  set("overlap", current, "never");
+  await settle();
+  assert.equal(useSessionStore.getState().runningTasks.overlap?.execution_id, "new");
+  applyRunState({ session_id:"overlap", run_active:true, run_seq:102, run_task:current });
+  assert.equal(acceptRunFrame("overlap", 103), true);
+  set("overlap", null, "never");
+  await settle();
+  assert.equal(useSessionStore.getState().runningTasks.overlap, undefined);
+});

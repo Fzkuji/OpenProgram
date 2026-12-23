@@ -9,8 +9,9 @@
 .calendar :global(.is-dark) {
   --sx-color-primary: var(--theme-accent);
   --sx-color-on-primary: var(--primary-foreground);
-  --sx-color-primary-container: color-mix(in srgb, var(--theme-accent) 14%, var(--bg-primary));
+  --sx-color-primary-container: color-mix(in srgb, var(--theme-accent) 18%, transparent);
   --sx-color-on-primary-container: var(--text-bright);
+  --sx-color-on-surface-container: var(--text-bright);
   --sx-color-secondary: var(--text-secondary);
   --sx-color-on-secondary: var(--bg-primary);
   --sx-color-secondary-container: var(--bg-tertiary);
@@ -33,7 +34,7 @@
   --sx-color-shadow: var(--scrim);
   --sx-color-surface-tint: var(--theme-accent);
   --sx-color-neutral: var(--text-muted);
-  --sx-color-neutral-variant: var(--border-light);
+  --sx-color-neutral-variant: var(--text-secondary);
   --sx-internal-color-gray-ripple-background: var(--bg-hover);
   --sx-internal-color-light-gray: var(--bg-secondary);
   --sx-internal-color-text: var(--text-primary);
@@ -65,6 +66,65 @@
 .calendar :global(.is-dark .sx__date-input-label),
 .calendar :global(.is-dark .sx__view-selection-label) {
   display: block;
+}
+
+/* Token-bound popups for View switcher and Date picker in Light & Dark themes. */
+.calendar :global(.sx__view-selection-items),
+.calendar :global(.sx__date-picker-popup) {
+  background-color: var(--popover);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+}
+
+.calendar :global(.sx__view-selection-items) {
+  padding: 4px;
+}
+
+.calendar :global(.sx__view-selection-item) {
+  color: var(--text-primary);
+  border-radius: var(--radius-md);
+}
+
+.calendar :global(.sx__view-selection-item.is-selected) {
+  background-color: var(--sx-color-primary-container);
+  color: var(--text-bright);
+  font-weight: 500;
+}
+
+.calendar :global(.sx__date-picker__day-name) {
+  color: var(--text-secondary);
+}
+
+.calendar :global(.sx__date-picker__day.is-leading-or-trailing) {
+  color: var(--text-muted);
+}
+
+/* Keep Today & Prev/Next navigation reachable on compact mobile widths and
+   align Schedule-X header controls toward OpenProgram's 32px control tier. */
+.calendar :global(.sx__is-calendar-small .sx__today-button) {
+  display: inline-flex;
+  align-items: center;
+}
+
+.calendar :global(.sx__is-calendar-small .sx__forward-backward-navigation) {
+  display: flex;
+  align-items: center;
+}
+
+.calendar :global(.sx__calendar-header .sx__today-button),
+.calendar :global(.sx__calendar-header .sx__view-selection-selected-item),
+.calendar :global(.sx__calendar-header .sx__date-input) {
+  min-height: var(--ui-button-h-lg);
+  height: var(--ui-button-h-lg);
+  border-radius: var(--radius-md);
+  padding-block: 0;
+}
+
+.calendar :global(.sx__calendar-header .sx__forward-backward-navigation) {
+  height: var(--ui-button-h-lg);
 }
 
 .calendar :global(.op-scheduler-run) {

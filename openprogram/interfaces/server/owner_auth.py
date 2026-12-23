@@ -75,6 +75,8 @@ _PUBLIC_FRONTEND_ROUTES = frozenset(
         "/tasks",
     }
 )
+#: Answered without a credential: whether this server is up and ready.
+_PROBES = frozenset({"/healthz", "/readyz", "/healthz/live", "/healthz/ready"})
 _PUBLIC_STATIC_FILES = frozenset(
     {
         "/favicon.ico",
@@ -835,9 +837,9 @@ def _replace_header(
 def _shell_content_security_policy(
     body: bytes = b"", *, frame_ancestors: str = "'none'"
 ) -> bytes:
-    from openprogram.interfaces.server.frontend import dev_live_upstream
+    from openprogram.interfaces.server.frontend import recent_live_upstream
 
-    if dev_live_upstream() is not None:
+    if recent_live_upstream() is not None:
         return (
             f"object-src 'none'; base-uri 'none'; frame-ancestors {frame_ancestors}; "
             "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
@@ -1006,7 +1008,7 @@ def _gateway_artifact(scope, headers: dict[str, list[str]]) -> bool:
             return False
     elif scope.get("type") != "http" or scope.get("method") not in ("GET", "HEAD", "POST"):
         return False
-    return path.startswith(GATEWAY_ARTIFACTS) and _direct_from_here(scope, headers)
+    return path.startswith(GATEWAY_ARTIFACTS) and direct_from_here(scope, headers)
 
 
 #: Where a page the user shared is served to anyone with its link, through
@@ -1044,7 +1046,7 @@ def _gateway_keyless_app(scope, headers: dict[str, list[str]], origin: str | Non
         return False
     if not str(scope.get("path") or "").startswith(prefix):
         return False
-    return _direct_from_here(scope, headers)
+    return direct_from_here(scope, headers)
 
 
 #: Headers a proxy adds: a request carrying any came through one, so it is
@@ -1052,9 +1054,12 @@ def _gateway_keyless_app(scope, headers: dict[str, list[str]], origin: str | Non
 _FORWARDED = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip")
 
 
-def _direct_from_here(scope, headers: dict[str, list[str]]) -> bool:
+def direct_from_here(scope, headers: dict[str, list[str]] | None = None) -> bool:
     """A request from a loopback peer to one loopback Host, nothing forwarded:
-    what a keyless way into the gateway asks of a caller."""
+    what a keyless way into the gateway asks of a caller, and what goes
+    uncompressed (``ws_protocol``). ``headers`` are the scope's when left out."""
+    if headers is None:
+        headers = _headers(scope)
     if not _peer_is_loopback(scope):
         return False
     if any(name in headers for name in _FORWARDED):
@@ -1075,7 +1080,7 @@ def _keyless_agent(headers: dict[str, list[str]], scope) -> bool:
     no web page (no ``Origin``)."""
     from openprogram.models.gateway.attribution import path_agent
     agent_id = path_agent(scope)
-    if not agent_id or headers.get("origin") or not _direct_from_here(scope, headers):
+    if not agent_id or headers.get("origin") or not direct_from_here(scope, headers):
         return False
     from openprogram.models.gateway import stash
     from openprogram.models.gateway.agents import find
@@ -1094,7 +1099,7 @@ def _rooted_agent(agent_id: str | None, headers: dict[str, list[str]], scope) ->
     can't reach): let in with no key from this computer only (a loopback peer
     and Host, nothing forwarded, as for Obsidian), and from no web page (no
     ``Origin``, which a browser sends on such a request)."""
-    if not agent_id or headers.get("origin") or not _direct_from_here(scope, headers):
+    if not agent_id or headers.get("origin") or not direct_from_here(scope, headers):
         return False
     from openprogram.models.gateway import stash
     try:
@@ -1207,6 +1212,12 @@ def _is_visual_takeover_token_request(
     return False
 
 
+def _names_office_host(scope: dict[str, Any]) -> bool:
+    """Whether a Host header may name an Office host; the ``office_editor`` service checks the whole of it."""
+    return any(name.lower() == b"host" and b".office.localhost" in value
+               for name, value in scope.get("headers") or ())
+
+
 class OwnerAuthMiddleware:
     """Authenticate HTTP, SSE, and WebSocket before route dispatch."""
 
@@ -1222,7 +1233,10 @@ class OwnerAuthMiddleware:
         if scope.get("type") not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
-        office = self.office() if self.office is not None else None
+        # Looking the service up loads the Programs layer when nothing has yet:
+        # only for a request that names an Office host, and never on the loop.
+        office = (await asyncio.to_thread(self.office)
+                  if self.office is not None and _names_office_host(scope) else None)
         if office is not None and office.is_office_host(scope, self.auth_state.port):
             if scope["type"] == "websocket":
                 await _websocket_response(send, 403, "office_asset_method_rejected", scope)
@@ -1334,10 +1348,13 @@ class OwnerAuthMiddleware:
             return
 
         rooted = None
-        if scope["type"] == "http" and not path.startswith(("/gateway/", "/api/")):
+        if (scope["type"] == "http" and not path.startswith(("/gateway/", "/api/"))
+                and path not in _PROBES and not _public_shell(scope)):
             # A path an agent asks for at its endpoint host's root, where its
             # address's key can't reach (Muse Code's model list), is served
             # as that agent's own path (gateway/attribution.py root_path).
+            # Reading these paths loads every agent's module, so what a page
+            # asks for first, none of which is an agent's, does not wait for it.
             from openprogram.models.gateway.attribution import root_path, root_paths
             cache_info = getattr(root_paths, "cache_info", None)
             if cache_info is not None and not cache_info().currsize:
@@ -1403,7 +1420,7 @@ class OwnerAuthMiddleware:
             or (method == "POST" and path in {"/oauth/register", "/oauth/token", "/oauth/revoke", "/api/mesh/pair/mutual"})
         )
         public = scope["type"] == "http" and (
-            path in {"/healthz", "/readyz", "/healthz/live", "/healthz/ready"}
+            path in _PROBES
             or path.startswith("/api/approvals/callback/")
             or _is_public_saml_request(path, method)
             or is_public_interop
@@ -1411,7 +1428,7 @@ class OwnerAuthMiddleware:
         )
         if public:
             is_probe = (
-                path in {"/healthz", "/readyz", "/healthz/live", "/healthz/ready"}
+                path in _PROBES
                 or path.startswith("/api/approvals/callback/")
                 or _is_public_saml_request(path, method)
                 or is_public_interop

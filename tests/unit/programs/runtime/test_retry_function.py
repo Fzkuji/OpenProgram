@@ -88,7 +88,7 @@ def test_retry_carries_the_send_id(monkeypatch):
 
     def _fake_run(name, kwargs, session_id, **options):
         seen.update(options)
-        return {"session_id": session_id, "msg_id": "abc"}
+        return {"session_id": session_id, "msg_id": "abc", "execution_id": "exec-1"}
 
     monkeypatch.setattr(
         "openprogram.interfaces.server.routes.chat.run_agent_method_call", _fake_run
@@ -101,12 +101,53 @@ def test_retry_carries_the_send_id(monkeypatch):
     assert seen["client_request_id"] == "req-retry"
 
 
+@pytest.mark.parametrize("missing", [{"session_id": "s1", "msg_id": "transport"},
+                                     {"session_id": "another", "msg_id": "m", "execution_id": "e"}])
+def test_retry_does_not_invent_an_execution_or_adopt_another_session(monkeypatch, missing):
+    node = _code("word_count", {"text": "hello world"}, seq=1)
+    _patch_db(monkeypatch, [node])
+    errors = []
+    monkeypatch.setattr("openprogram.interfaces.server.routes.chat.run_agent_method_call", lambda *a, **k: missing)
+    monkeypatch.setattr("openprogram.interfaces.server.server._broadcast_chat_response",
+                        lambda sid, mid, env: errors.append(env))
+    ws = _FakeWS()
+    asyncio.run(chat.handle_retry_function(ws, {
+        "session_id": "s1", "function": "word_count", "node_id": node.id, "client_request_id": "req-retry",
+    }))
+    assert not ws.sent and errors[0]["code"] == "execution_admission_failed"
+    assert "execution_id" not in errors[0]
+
+
+def test_retry_replay_returns_only_the_public_request_receipt(monkeypatch):
+    node = _code("word_count", {"text": "hello world"}, seq=1)
+    _patch_db(monkeypatch, [node])
+    errors = []
+    receipt = {"code": "request_admitted", "original_msg_id": "m", "execution_id": "e",
+               "status": "completed", "status_version": 5, "admitted_branch_id": "branch"}
+    monkeypatch.setattr(
+        "openprogram.interfaces.server.routes.chat.run_agent_method_call",
+        lambda *a, **kw: {"error": "already sent", "client_request_fingerprint": "private", **receipt},
+    )
+    monkeypatch.setattr(
+        "openprogram.interfaces.server.server._broadcast_chat_response",
+        lambda sid, mid, env: errors.append(env),
+    )
+    asyncio.run(chat.handle_retry_function(_FakeWS(), {
+        "session_id": "s1", "function": "word_count", "node_id": node.id,
+        "client_request_id": "req-retry", "retry_request_id": "retry-1",
+    }))
+    [error] = errors
+    assert {k: error[k] for k in receipt} == receipt
+    assert error["client_request_id"] == "req-retry" and error["retry_request_id"] == "retry-1"
+    assert "client_request_fingerprint" not in error and "retry_query" not in error
+
+
 def test_retry_ack_names_the_send_and_carries_a_first_read(monkeypatch):
     nodes = [_code("word_count", {"text": "hello world"}, seq=1)]
     _patch_db(monkeypatch, nodes)
     monkeypatch.setattr(
         "openprogram.interfaces.server.routes.chat.run_agent_method_call",
-        lambda name, kwargs, session_id, **options: {"session_id": session_id, "msg_id": "abc"},
+        lambda name, kwargs, session_id, **options: {"session_id": session_id, "msg_id": "abc", "execution_id": "exec-1"},
     )
     ended = []
 
@@ -137,7 +178,7 @@ def test_retry_redispatches_with_original_kwargs(monkeypatch):
     def _fake_run(name, kwargs, session_id, anchor_msg_id="ROOT", **options):
         calls.append((name, kwargs, session_id, anchor_msg_id,
                       options.get("retry_of")))
-        return {"session_id": session_id, "msg_id": "abc"}
+        return {"session_id": session_id, "msg_id": "abc", "execution_id": "exec-1"}
 
     monkeypatch.setattr(
         "openprogram.interfaces.server.routes.chat.run_agent_method_call", _fake_run
@@ -235,7 +276,7 @@ def test_retry_anchors_at_original_calls_predecessor(monkeypatch):
 
     def _fake_run(name, kwargs, session_id, anchor_msg_id="ROOT", **options):
         anchors.append((anchor_msg_id, options.get("retry_of")))
-        return {"session_id": session_id, "msg_id": "abc"}
+        return {"session_id": session_id, "msg_id": "abc", "execution_id": "exec-1"}
 
     monkeypatch.setattr(
         "openprogram.interfaces.server.routes.chat.run_agent_method_call", _fake_run
@@ -265,7 +306,7 @@ def test_retry_targets_exact_top_level_call_not_nested(monkeypatch):
 
     def _fake_run(name, kwargs, session_id, anchor_msg_id="ROOT", **options):
         calls.append((kwargs, anchor_msg_id, options.get("retry_of")))
-        return {"session_id": session_id, "msg_id": "abc"}
+        return {"session_id": session_id, "msg_id": "abc", "execution_id": "exec-1"}
 
     monkeypatch.setattr(
         "openprogram.interfaces.server.routes.chat.run_agent_method_call", _fake_run
@@ -290,7 +331,7 @@ def test_retry_preserves_registered_origin_window(monkeypatch):
     monkeypatch.setattr(
         "openprogram.interfaces.server.routes.chat.run_agent_method_call",
         lambda *args, **kwargs: seen.update(kwargs) or {
-            "session_id": args[2], "msg_id": "abc",
+            "session_id": args[2], "msg_id": "abc", "execution_id": "exec-1",
         },
     )
     ws = _FakeWS()
@@ -320,7 +361,7 @@ def test_retry_legacy_node_uses_click_time_origin_page(monkeypatch):
     monkeypatch.setattr(
         "openprogram.interfaces.server.routes.chat.run_agent_method_call",
         lambda *args, **kwargs: seen.update(kwargs) or {
-            "session_id": args[2], "msg_id": "abc",
+            "session_id": args[2], "msg_id": "abc", "execution_id": "exec-1",
         },
     )
     ws = _FakeWS()
@@ -473,7 +514,7 @@ def test_retry_rejects_surface_from_another_window(monkeypatch):
     monkeypatch.setattr(
         "openprogram.interfaces.server.routes.chat.run_agent_method_call",
         lambda *args, **kwargs: dispatched.append((args, kwargs)) or {
-            "session_id": args[2], "msg_id": "abc",
+            "session_id": args[2], "msg_id": "abc", "execution_id": "exec-1",
         },
     )
     errors = []

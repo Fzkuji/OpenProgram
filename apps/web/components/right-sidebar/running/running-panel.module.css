@@ -1,4 +1,4 @@
-.panel { display: flex; flex-direction: column; min-height: 0; height: 100%; color: var(--text); font-size: var(--right-panel-text-size, var(--fs-sm)); line-height: var(--right-panel-line-height, 1.5); font-family: var(--font-sans); }
+.panel { display: flex; flex-direction: column; min-height: 0; height: 100%; color: var(--text-primary); font-size: var(--right-panel-text-size, var(--fs-sm)); line-height: var(--right-panel-line-height, 1.5); font-family: var(--font-sans); }
 /* A page over the overview. It is the sidebar's own surface, so it covers
    what it slides over, with a hairline on the edge that leads; use-page-slide.ts
    writes where it is. */

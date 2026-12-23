@@ -49,6 +49,7 @@ another installation or another computer (``url=`` and ``token=``).
 - **`run_client.py`** — Deprecated: the headless run client, now part of :class:`AsyncOpenProgram`
 - **`sync.py`** — The blocking client: the asynchronous one on an event loop of its own
 - **`sync_resources.py`** — The blocking resource namespaces of :class:`OpenProgram`
+- **`turn_admission.py`** — One chat request's ownership, acknowledgement deadline and permitted retransmission
 
 ## Sub-packages
 

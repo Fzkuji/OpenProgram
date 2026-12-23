@@ -210,11 +210,12 @@ def test_stop_cancels_the_prompt_and_keeps_what_came(dsh):
             cancel.set()
 
     req = _request()
-    text, _, _ = DeepSeekHarnessEngine().run_turn(
+    text, usage, _ = DeepSeekHarnessEngine().run_turn(
         req=req, history=[], on_event=on_event, cancel_event=cancel,
         assistant_msg_id=f"{req.user_msg_id}_reply", ordered_blocks_out=[], execution_context=None)
     assert text == "partial" and time.monotonic() - stopped[0] < 5
     assert dsh.log("in", "session/cancel")
+    assert usage["cancellation"] == "acknowledged"
 
 
 def test_effort_maps_to_the_nearest_level():

@@ -496,3 +496,205 @@ def test_budget_retry_never_cancels_replacement_after_pending_delivery():
     ProgressOperations._budget_tick(runner)
     assert cancelled == []
     assert not entry["budget_cancelled"]
+
+
+def test_async_child_cannot_renew_live_ancestors_runtime(store_fixture, fake_worker, monkeypatch, tmp_path):
+    from openprogram.models.usage.ledger import UsageLedger
+    from openprogram.runtime.jobs.resource_governance import ResourceGovernor, ResourceLimits, resolve_resource_limits
+    from openprogram.runtime.jobs.runner import JobRunner
+
+    monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
+    clock = _FakeMonotonic()
+    resolved = resolve_resource_limits(ResourceLimits(max_runtime_seconds=10), scheduler_capacity=2)
+    runner = JobRunner(
+        max_workers=2,
+        governor=ResourceGovernor(
+            UsageLedger(tmp_path / "governance.db"),
+            limit_resolver=lambda _sid, _job: resolved,
+        ),
+        monotonic_clock=clock,
+    )
+    calls, release, _cancel, entered = fake_worker
+    try:
+        parent = runner.spawn_job("p1", "root", "main")
+        assert entered.wait(WORKER_START_TIMEOUT)
+        entered.clear()
+        clock.advance(8)
+        child = runner.spawn_job("p1", "inspect", "main", parent_job_id=parent)
+        assert entered.wait(WORKER_START_TIMEOUT)
+        assert [item["prompt"] for item in calls] == ["root", "inspect"]
+        assert runner.bounded_operation_timeout(child, 30) == 2
+        clock.advance(1)
+        assert runner.bounded_operation_timeout(child, 30) == 1
+    finally:
+        release.set()
+        runner.shutdown()
+
+
+def test_expired_envelope_in_queue_never_starts_work_and_releases_slot(
+    store_fixture, fake_worker, monkeypatch, tmp_path,
+):
+    from openprogram.models.usage.ledger import UsageLedger
+    from openprogram.runtime.jobs.resource_governance import ResourceGovernor, ResourceLimits, resolve_resource_limits
+    from openprogram.runtime.jobs.runner import JobRunner
+    from openprogram.state.subagent_envelope import (
+        SubagentBudgetEnvelope, SubagentEnvelopeTracker, clear_envelope_trackers, register_envelope_tracker,
+    )
+
+    monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
+    clock = _FakeMonotonic()
+    resolved = resolve_resource_limits(ResourceLimits(), scheduler_capacity=1)
+    governor = ResourceGovernor(UsageLedger(tmp_path / "governance.db"), limit_resolver=lambda _sid, _job: resolved)
+    runner = JobRunner(max_workers=1, governor=governor, monotonic_clock=clock)
+    calls, release, _cancel, entered = fake_worker
+    try:
+        runner.spawn_job("p1", "healthy", "main")
+        assert entered.wait(WORKER_START_TIMEOUT)
+        tracker = SubagentEnvelopeTracker(SubagentBudgetEnvelope(max_wall_seconds=1.5), clock=clock)
+        register_envelope_tracker("expired", tracker)
+        queued = runner.spawn_job("p1", "expired", "main", job_id="expired")
+        after = runner.spawn_job("p1", "later", "main")
+        clock.advance(2)
+        release.set()
+        expired = _await_canonical_terminal(runner, queued)
+        assert expired.status.value == "cancelled"
+        assert expired.reason_code == "budget.runtime_exhausted"
+        assert _await_canonical_terminal(runner, after).status.value == "completed"
+        assert [item["prompt"] for item in calls] == ["healthy", "later"]
+        row = governor.ledger.run_tables().handle.first("job_admissions", job_id=queued)
+        assert row["state"] == "released"
+    finally:
+        release.set()
+        runner.shutdown()
+        clear_envelope_trackers()
+
+
+def test_childs_first_operation_cannot_run_ahead_of_deadline_registration(
+    store_fixture, fake_worker, monkeypatch, tmp_path,
+):
+    from openprogram.models.usage.ledger import UsageLedger
+    from openprogram.runtime.conversation.production_driver import AgentProductionDriver
+    from openprogram.runtime.jobs.resource_governance import ResourceGovernor, ResourceLimits, resolve_resource_limits
+    from openprogram.runtime.jobs.runner import JobRunner
+
+    monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
+    clock = _FakeMonotonic()
+    resolved = resolve_resource_limits(ResourceLimits(max_runtime_seconds=10), scheduler_capacity=2)
+    runner = JobRunner(
+        max_workers=2,
+        governor=ResourceGovernor(UsageLedger(tmp_path / "governance.db"), limit_resolver=lambda _sid, _job: resolved),
+        monotonic_clock=clock,
+    )
+    recorded = []
+    inspected = threading.Event()
+    activate = runner._activate_canonical_claim
+    original = AgentProductionDriver._default_turn_runner
+
+    def run(*, request, **kwargs):
+        if request.user_text == "fast":
+            recorded.append(runner.bounded_operation_timeout("fast", 30))
+            inspected.set()
+        return original(request=request, **kwargs)
+
+    def inspect_before_dispatch_returns(claim, event):
+        active = activate(claim, event)
+        if claim.job_id == "fast":
+            inspected.wait(WORKER_START_TIMEOUT)
+        return active
+
+    monkeypatch.setattr(AgentProductionDriver, "_default_turn_runner", staticmethod(run))
+    monkeypatch.setattr(runner, "_activate_canonical_claim", inspect_before_dispatch_returns)
+    try:
+        parent = runner.spawn_job("p1", "root", "main")
+        assert fake_worker[3].wait(WORKER_START_TIMEOUT)
+        clock.advance(8)
+        runner.spawn_job("p1", "fast", "main", parent_job_id=parent, job_id="fast")
+        assert inspected.wait(WORKER_START_TIMEOUT)
+        assert recorded == [2]
+    finally:
+        fake_worker[1].set()
+        runner.shutdown()
+
+
+def test_a_captured_driver_context_cannot_reserve_against_a_replacement_claim(
+    store_fixture, fake_worker, monkeypatch, tmp_path,
+):
+    from contextvars import copy_context
+    from types import SimpleNamespace
+
+    from openprogram.models.usage.ledger import UsageLedger
+    from openprogram.runtime.conversation.production_driver import AgentProductionDriver
+    from openprogram.runtime.jobs.resource_governance import ResourceGovernor, ResourceLimits, resolve_resource_limits
+    from openprogram.runtime.jobs.runner import JobRunner
+    from openprogram.state.facts.execution import current_job_resource_context
+
+    monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
+    limits = resolve_resource_limits(ResourceLimits(max_total_tokens=10), scheduler_capacity=1)
+    governor = ResourceGovernor(UsageLedger(tmp_path / "governance.db"), limit_resolver=lambda _sid, _job: limits)
+    runner = JobRunner(max_workers=1, governor=governor)
+    original = AgentProductionDriver._default_turn_runner
+    contexts = []
+
+    def capture(**kwargs):
+        contexts.append(copy_context())
+        return original(**kwargs)
+
+    monkeypatch.setattr(AgentProductionDriver, "_default_turn_runner", staticmethod(capture))
+    try:
+        job_id = runner.spawn_job("p1", "old", "main")
+        assert fake_worker[3].wait(WORKER_START_TIMEOUT)
+        fake_worker[1].set()
+        assert _await_canonical_terminal(runner, job_id).status.value == "completed"
+    finally:
+        fake_worker[1].set()
+        runner.shutdown()
+    assert contexts[0].run(current_job_resource_context).job_id == job_id
+    row = governor.ledger.run_tables().handle.first("job_admissions", job_id=job_id)
+    assert row["state"] == "released"
+    assert governor.queue_resume(job_id, admission_id=row["admission_id"], command_id="resume")
+    claim = governor.claim_next(owner_instance_id="worker")
+    assert claim.lease_generation != row["lease_generation"]
+
+    def reserve():
+        return governor.reserve_provider_request(
+            job_id, input_token_upper_bound=5, requested_max_output_tokens=5,
+            model=SimpleNamespace(max_tokens=10, cost=None),
+        )
+
+    assert not contexts[0].run(reserve).allowed
+    assert reserve().allowed
+
+
+def test_manual_first_step_obeys_the_same_expired_envelope_and_frees_executor(
+    store_fixture, fake_worker, monkeypatch, tmp_path,
+):
+    from openprogram.models.usage.ledger import UsageLedger
+    from openprogram.runtime.jobs.resource_governance import ResourceGovernor, ResourceLimits, resolve_resource_limits
+    from openprogram.runtime.jobs.runner import JobRunner
+    from openprogram.state.subagent_envelope import (
+        SubagentBudgetEnvelope, SubagentEnvelopeTracker, clear_envelope_trackers, register_envelope_tracker,
+    )
+
+    monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
+    clock = _FakeMonotonic()
+    limits = resolve_resource_limits(ResourceLimits(), scheduler_capacity=1)
+    governor = ResourceGovernor(UsageLedger(tmp_path / "governance.db"), limit_resolver=lambda _sid, _job: limits)
+    runner = JobRunner(max_workers=1, governor=governor, monotonic_clock=clock)
+    calls, release, _cancel, _entered = fake_worker
+    release.set()
+    try:
+        tracker = SubagentEnvelopeTracker(SubagentBudgetEnvelope(max_wall_seconds=1.5), clock=clock)
+        register_envelope_tracker("manual", tracker)
+        job_id = runner.spawn_job("p1", "expired", "main", job_id="manual", defer_dispatch=True)
+        execution = runner._execution_store.get_execution(job_id)
+        clock.advance(2)
+        runner.queue_job_resume(
+            command_id="step", execution_id=job_id, expected_version=execution.status_version, actor={}, step=True,
+        )
+        assert _await_canonical_terminal(runner, job_id).reason_code == "budget.runtime_exhausted"
+        after = runner.spawn_job("p1", "later", "main")
+        assert _await_canonical_terminal(runner, after).status.value == "completed"
+        assert [item["prompt"] for item in calls] == ["later"]
+    finally:
+        runner.shutdown()
+        clear_envelope_trackers()

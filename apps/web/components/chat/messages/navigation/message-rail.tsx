@@ -14,15 +14,15 @@
  * 一样长：只有章节更长。它的预览卡列出任务标题，点一条滚到那个任务块并展开。
  */
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { Paperclip } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
-import { selectViewRows, useSessionStore } from "@/lib/session-store";
+import { useSessionStore } from "@/lib/session-store";
+import { selectRowStructure } from "@/lib/chat/history/row-structure";
 import { announceReaderSeek, whenAreaScrollSettles } from "@/lib/chat/history/chat-scroll";
 import type { TurnFileSummary } from "@/lib/session-store/types";
 import { Markdown } from "@/lib/format-utils/markdown";
-import { AttachmentChips } from "../attachments/user-attachments";
 import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
-import { TurnFilesChips } from "../turn-files/turn-files-chips";
 import {
   shouldRenderTurnFiles,
   type FileWriteState,
@@ -38,8 +38,6 @@ import { useTaskStore, type TaskSegment } from "@/lib/chat/transcript/task-block
 import { revealTask } from "@/lib/chat/transcript/use-row-tasks";
 import { useTranslation } from "@/lib/i18n";
 
-const EMPTY_ORDER: string[] = [];
-
 const BASE_W = 9; // 静息宽度 px
 const MAX_EXTRA_W = 27; // 放大最多再加的宽度 px：最长 36，和右上角控件竖条同宽
 const CHAPTER_W = 18; // 钉为章节的刻度静息宽度 px：一眼能从普通刻度里挑出来
@@ -47,30 +45,15 @@ const CARD_LEAVE_MS = 160; // 从刻度移到预览卡里的任务条目，中�
 const NO_SEGMENTS: TaskSegment[] = [];
 const GAP = 10; // 刻度间距 px（固定，不随消息数压缩；超长时 rail 内部滚动）
 
-/** Flatten one rail row into scalars so the subscription can compare
- *  shallowly — `useShallow` only looks one level deep, and fresh row
- *  OBJECTS would defeat it on every read. */
-
 function useUserMessages(sessionIdOverride?: string | null): RailMsg[] {
-  // Derived in the selector and shallow-compared as flat strings. The
-  // rail used to subscribe to the whole row map, so every
-  // streaming token invalidated it: an O(n²) rebuild plus three effects
-  // (one of them a ResizeObserver reconnect, one a per-message DOM
-  // query) tearing down and re-running per delta. The rail only depends
-  // on USER turns and the head of each reply, neither of which moves
-  // while the assistant streams — the compare makes those deltas free.
-  // Task segments change only when a task tool runs, not per token.
-  const storeSessionId = useSessionStore((s) => s.currentSessionId);
-  const sessionId = sessionIdOverride !== undefined ? sessionIdOverride : storeSessionId;
+  const sessionId = useSessionStore((s) => sessionIdOverride === undefined ? s.currentSessionId : sessionIdOverride);
   const segments = useTaskStore((s) => (sessionId ? s.segmentsBySession[sessionId] : undefined) ?? NO_SEGMENTS);
-  const packed = useSessionStore(
-    useShallow((s): string[] => {
-      const sid = sessionIdOverride !== undefined ? sessionIdOverride : s.currentSessionId;
-      const order = (sid ? s.messageOrder[sid] : undefined) || EMPTY_ORDER;
-      const rows = selectViewRows(sid)(s);
-      return buildRailRows(order, rows, segments).map(packRailRow);
-    }),
-  );
+  // Only rebuild for a change in this transcript or its tasks. A structural
+  // change that left the previews identical keeps the existing DOM observers.
+  const select = useMemo(() => selectRowStructure(sessionId, (ids, rows) =>
+    buildRailRows(ids, rows, segments).map(packRailRow),
+  ), [sessionId, segments]);
+  const packed = useSessionStore(useShallow(select));
   return useMemo(() => packed.map(unpackRailRow), [packed]);
 }
 
@@ -115,16 +98,43 @@ function scrollToMsg(
   else window.setTimeout(flash, 400);
 }
 
+/** Clamp a translateY(-50%) preview card's `top` (relative to `.msg-rail-anchor`)
+ *  inside the visible chat area above the floating composer. */
+export function clampPreviewCardTop(
+  rawTop: number,
+  cardHeight: number,
+  anchorTop: number,
+  minViewportY: number,
+  maxViewportY: number,
+): number {
+  if (
+    !Number.isFinite(rawTop)
+    || !Number.isFinite(cardHeight)
+    || !Number.isFinite(anchorTop)
+    || !Number.isFinite(minViewportY)
+    || !Number.isFinite(maxViewportY)
+  ) {
+    return Number.isFinite(rawTop) ? rawTop : 0;
+  }
+  const half = cardHeight / 2;
+  const minTop = minViewportY - anchorTop + half;
+  const maxTop = maxViewportY - anchorTop - half;
+  if (minTop > maxTop) return (minTop + maxTop) / 2;
+  return Math.max(minTop, Math.min(rawTop, maxTop));
+}
+
 /** 单条消息的预览卡 — 只有悬停/聚焦那条才渲染（惰性解析附件）。 */
 function PreviewCard({
   content,
   top,
   left,
+  anchorEl,
+  areaEl,
+  composerHostEl,
   assistantSummary,
   assistantId,
   assistantTurnFiles,
   assistantFileWriteState = "none",
-  assistantReverted,
   tasks,
   onEnter,
   onLeave,
@@ -136,21 +146,65 @@ function PreviewCard({
   content: string;
   top: number;
   left: number;
+  anchorEl: HTMLElement | null;
+  areaEl: HTMLElement | null;
+  composerHostEl: HTMLElement | null;
   assistantSummary?: string;
   assistantId?: string;
   assistantTurnFiles?: TurnFileSummary;
   assistantFileWriteState?: FileWriteState;
-  assistantReverted?: boolean;
 }) {
   const { attachments, text } = useMemo(
     () => parseAttachments(content),
     [content],
   );
   const { text: tr } = useTranslation();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [clampedTop, setClampedTop] = useState<number | null>(null);
+
+  useEffect(() => {
+    const card = cardRef.current;
+    if (!card || !anchorEl) return;
+    const clamp = () => {
+      const h = card.getBoundingClientRect().height;
+      const ar = anchorEl.getBoundingClientRect();
+      const areaRect = areaEl?.getBoundingClientRect();
+      const ia = (composerHostEl?.firstElementChild as HTMLElement | null)
+        ?? (areaEl?.parentElement?.querySelector('[class*="inputArea"]') as HTMLElement | null)
+        ?? document.querySelector<HTMLElement>('[class*="inputArea"]');
+      const vh = typeof window.innerHeight === "number" && Number.isFinite(window.innerHeight) ? window.innerHeight : 800;
+      const minY = (areaRect?.top ?? 0) + 8;
+      const areaBottom = (areaRect?.bottom ?? vh) - 8;
+      const composerTop = ia ? ia.getBoundingClientRect().top - 12 : areaBottom;
+      const maxY = Math.min(areaBottom, composerTop > minY + 48 ? composerTop : areaBottom);
+      setClampedTop(clampPreviewCardTop(top, h, ar.top, minY, maxY));
+    };
+    const raf = typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame(clamp)
+      : null;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(clamp) : null;
+    ro?.observe(card);
+    if (areaEl) ro?.observe(areaEl);
+    return () => {
+      if (raf !== null) window.cancelAnimationFrame?.(raf);
+      ro?.disconnect();
+    };
+  }, [top, anchorEl, areaEl, composerHostEl, content, assistantSummary, tasks?.length]);
+
+  const showFiles = Boolean(
+    assistantId
+    && assistantTurnFiles
+    && shouldRenderTurnFiles(assistantTurnFiles, undefined, assistantFileWriteState),
+  );
+  const files = showFiles ? assistantTurnFiles!.files ?? [] : [];
+  const totalAdded = files.reduce((sum, f) => sum + (f.added ?? 0), 0);
+  const totalRemoved = files.reduce((sum, f) => sum + (f.removed ?? 0), 0);
+
   return (
     <div
+      ref={cardRef}
       className={"msg-rail-card" + (tasks?.length ? " has-tasks" : "")}
-      style={{ top, left }}
+      style={{ top: clampedTop ?? top, left }}
       role="presentation"
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
@@ -160,7 +214,19 @@ function PreviewCard({
           <Markdown source={text} escapeRawHtml />
         </div>
       ) : null}
-      <AttachmentChips items={attachments} />
+      {attachments.length > 0 ? (
+        <div className="msg-rail-card-meta">
+          {attachments.slice(0, 2).map((item, idx) => (
+            <span key={`${item.filename}:${idx}`} className="msg-rail-card-chip">
+              <Paperclip size={12} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">{item.filename}</span>
+            </span>
+          ))}
+          {attachments.length > 2 ? (
+            <span className="msg-rail-card-chip">+{attachments.length - 2}</span>
+          ) : null}
+        </div>
+      ) : null}
       {tasks?.length ? (
         <div className="msg-rail-card-tasks">
           {tasks.map((task) => (
@@ -190,18 +256,32 @@ function PreviewCard({
           <Markdown source={assistantSummary} escapeRawHtml />
         </div>
       ) : null}
-      {assistantId && shouldRenderTurnFiles(
-        assistantTurnFiles,
-        undefined,
-        assistantFileWriteState,
-      ) ? (
-        <TurnFilesChips
-          key={assistantId}
-          assistantMsgId={assistantId}
-          summary={assistantTurnFiles}
-          writeState={assistantFileWriteState}
-          initiallyReverted={assistantReverted}
-        />
+      {files.length > 0 ? (
+        <div className="msg-rail-card-files">
+          <div className="msg-rail-card-files-head">
+            <span>
+              {files.length === 1
+                ? tr("1 file changed", "改动了 1 个文件")
+                : tr(`${files.length} files changed`, `改动了 ${files.length} 个文件`)}
+            </span>
+            {(totalAdded > 0 || totalRemoved > 0) ? (
+              <span className="msg-rail-card-files-diff">
+                <span className="msg-rail-card-files-add">+{totalAdded}</span>
+                <span className="msg-rail-card-files-del">−{totalRemoved}</span>
+              </span>
+            ) : null}
+          </div>
+          {files.slice(0, 3).map((file) => (
+            <span key={file.path} className="msg-rail-card-files-name">
+              {file.path.split("/").pop() || file.path}
+            </span>
+          ))}
+          {files.length > 3 ? (
+            <span className="msg-rail-card-files-name">
+              {tr(`+${files.length - 3} more`, `其余 ${files.length - 3} 个文件`)}
+            </span>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );
@@ -427,7 +507,8 @@ export function MessageRail({
           // anchor 内。用命中条相对 anchor 的实时 rect 定位——rail 内部
           // 滚动后仍贴在命中那条右侧。
           const el = dashRefs.current[hoverIdx];
-          const anchor = railRef.current?.parentElement;
+          const anchor = railRef.current?.parentElement ?? null;
+          const areaEl = areaRef ? areaRef.current : document.getElementById("chatArea");
           const ar = anchor?.getBoundingClientRect();
           const r = el?.getBoundingClientRect();
           const top = el && ar && r ? r.top - ar.top + r.height / 2 : 0;
@@ -440,10 +521,13 @@ export function MessageRail({
               content={msgs[hoverIdx].content}
               top={top}
               left={left}
+              anchorEl={anchor}
+              areaEl={areaEl}
+              composerHostEl={composerHostRef?.current ?? null}
               assistantSummary={msgs[hoverIdx].assistantSummary}
               assistantId={msgs[hoverIdx].assistantId}
               assistantTurnFiles={msgs[hoverIdx].assistantTurnFiles}
-              assistantReverted={msgs[hoverIdx].assistantReverted}
+              assistantFileWriteState={msgs[hoverIdx].assistantFileWriteState}
               tasks={msgs[hoverIdx].tasks}
               onEnter={keepCard}
               onLeave={() => setHoverIdx(null)}

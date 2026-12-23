@@ -63,13 +63,13 @@ export function OfficeFallbackPreview({ identity }: { identity: DocumentIdentity
               : <p key={idx} className="leading-relaxed">{block.text}</p>;
           }
           return (
-            <div key={idx} className="overflow-auto rounded-md border border-(--border-subtle)">
+            <div key={idx} className="overflow-auto rounded-md border border-(--border-light)">
               <table className="w-full border-collapse text-left text-fs-xs">
                 <tbody>
                   {block.rows.map((row, rIdx) => (
                     <tr key={rIdx}>
                       {row.map((cell, cIdx) => (
-                        <td key={cIdx} className="border-b border-r border-(--border-subtle) px-2 py-1">{cell}</td>
+                        <td key={cIdx} className="border-b border-r border-(--border-light) px-2 py-1">{cell}</td>
                       ))}
                     </tr>
                   ))}
@@ -93,6 +93,7 @@ export function OfficeFallbackPreview({ identity }: { identity: DocumentIdentity
                 key={item.name + idx}
                 type="button"
                 role="tab"
+                className={previewStyles.subtoolbarButton}
                 aria-selected={idx === sheetIndex}
                 aria-pressed={idx === sheetIndex}
                 onClick={() => setSheetSelection({ query, index: idx })}
@@ -111,7 +112,7 @@ export function OfficeFallbackPreview({ identity }: { identity: DocumentIdentity
                 {sheet.rows.map((row, rIdx) => (
                   <tr key={rIdx} className={rIdx === 0 ? "bg-(--bg-secondary) font-medium" : undefined}>
                     {row.map((cell, cIdx) => (
-                      <td key={cIdx} className="border border-(--border-subtle) px-2 py-1">{cell}</td>
+                      <td key={cIdx} className="border border-(--border-light) px-2 py-1">{cell}</td>
                     ))}
                   </tr>
                 ))}
@@ -128,7 +129,7 @@ export function OfficeFallbackPreview({ identity }: { identity: DocumentIdentity
       {data.slides.length === 0 ? (
         <p className="text-fs-xs text-(--text-muted)">{text("No slide text found.", "未检测到幻灯片文本。")}</p>
       ) : data.slides.map((slide) => (
-        <section key={slide.index} className="rounded-md border border-(--border-subtle) bg-(--bg-secondary) p-4">
+        <section key={slide.index} className="rounded-md border border-(--border-light) bg-(--bg-secondary) p-4">
           <div className="mb-1 text-fs-xs text-(--text-muted)">
             {text(`Slide ${slide.index}`, `第 ${slide.index} 页`)}
           </div>

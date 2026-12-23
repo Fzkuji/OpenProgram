@@ -1,6 +1,6 @@
 <title>变化通知</title>
 <meta name="description" content="Worker 和窗口怎样得知有变化，而不是定时再看一遍；以及每个循环等什么来代替原来的间隔。">
-<meta name="covers" content="openprogram/host/_platform/changes.py apps/web/lib/net/ws/changes.ts openprogram/runtime/execution/store/run_tables.py openprogram/runtime/jobs/runner/dispatch.py openprogram/runtime/jobs/runner/recovery.py openprogram/runtime/jobs/runner/progress.py openprogram/runtime/jobs/runner/service.py openprogram/runtime/jobs/notices.py openprogram/runtime/conversation/process_notices.py openprogram/runtime/conversation/run_control/idle.py openprogram/runtime/conversation/run_control/run_slot.py openprogram/runtime/execution/run_control/tokens.py openprogram/runtime/execution/waits.py openprogram/runtime/execution/projections/dag.py openprogram/runtime/execution/event_effects.py openprogram/operations/self_update/control/watchdog.py openprogram/operations/self_update/control/switch.py openprogram/operations/self_update/versions/store.py openprogram/host/_platform/process_exits.py openprogram/runtime/conversation/process_notices.py openprogram/interfaces/server/server_runtime/loop_stall.py openprogram/host/resources/conversation_changes.py openprogram/host/processes/record_changes.py openprogram/host/processes/store.py openprogram/host/processes/channel.py openprogram/host/processes/supervisor.py openprogram/host/processes/group_guard.py openprogram/programs/tools/files/bash/session.py openprogram/host/cancellation.py openprogram/interfaces/server/routes/files/document_changes.py openprogram/interfaces/server/routes/settings/routing.py openprogram/interfaces/server/routes/execution/recordings.py openprogram/interfaces/server/routes/identity/provider_login.py openprogram/interfaces/channels/_heartbeats.py openprogram/state/memory/session_watcher.py openprogram/state/memory/checkpoints.py openprogram/state/store/session/files/session_log.py openprogram/programs/_host/watcher.py openprogram/extensions/skills/watcher.py openprogram/operations/worker/runner.py openprogram/operations/worker/web.py openprogram/runtime/conversation/always_on/ticker.py openprogram/runtime/scheduler/worker.py apps/web/lib/browser/browser-resource-projection.ts apps/web/lib/desktop/terminal-output.ts openprogram/programs/tools/computer_use/computer_use/desktop/embedding/follow/ openprogram/programs/tools/computer_use/computer_use/desktop/embedding/follow/macos.py openprogram/programs/tools/computer_use/computer_use/desktop/embedding/follow/windows.py openprogram/programs/tools/computer_use/computer_use/desktop/embedding/follow/linux.py openprogram/interfaces/server/websocket_actions/embedded_window.py openprogram/programs/tools/computer_use/computer_use/desktop/macos/window_watch.py openprogram/programs/tools/computer_use/computer_use/desktop/macos/ax_events.py openprogram/state/store/operation_receipts.py openprogram/interfaces/server/routes/settings/config.py openprogram/interfaces/server/routes/catalog/agents.py openprogram/interfaces/server/routes/identity/providers.py apps/web/components/center-tabs/window/live-window-view.tsx apps/web/lib/desktop/embedded-window/embedded-window.ts apps/desktop/main/windows/embedded-windows.js apps/web/lib/clock/use-now.ts apps/web/lib/runtime-bridge/optimistic-action.ts apps/web/lib/net/ws/ws-request.ts apps/web/lib/net/ws/change-bus.ts apps/web/lib/desktop/recording/pane-recorder.ts apps/web/lib/chat/send/send-queue.ts apps/web/lib/chat/send/steer-message.ts apps/web/lib/chat/rewind/rewind-actions.ts apps/web/lib/query-client.ts apps/web/lib/prefs/settings-cache.ts apps/web/lib/execution/activity-reads.ts apps/web/lib/projects/list-projects.ts">
+<meta name="covers" content="openprogram/host/_platform/changes.py openprogram/host/_platform/file_events.py openprogram/host/_platform/file_event_sources.py apps/web/lib/net/ws/changes.ts openprogram/runtime/execution/store/run_tables.py openprogram/runtime/jobs/runner/dispatch.py openprogram/runtime/jobs/runner/recovery.py openprogram/runtime/jobs/runner/progress.py openprogram/runtime/jobs/runner/service.py openprogram/runtime/jobs/notices.py openprogram/runtime/conversation/process_notices.py openprogram/runtime/conversation/run_control/idle.py openprogram/runtime/conversation/run_control/run_slot.py openprogram/runtime/execution/run_control/tokens.py openprogram/runtime/execution/waits.py openprogram/runtime/execution/projections/dag.py openprogram/runtime/execution/event_effects.py openprogram/operations/self_update/control/watchdog.py openprogram/operations/self_update/control/switch.py openprogram/operations/self_update/versions/store.py openprogram/host/_platform/process_exits.py openprogram/runtime/conversation/process_notices.py openprogram/interfaces/server/server_runtime/loop_stall.py openprogram/host/resources/conversation_changes.py openprogram/host/processes/record_changes.py openprogram/host/processes/store.py openprogram/host/processes/channel.py openprogram/host/processes/supervisor.py openprogram/host/processes/group_guard.py openprogram/programs/tools/files/bash/session.py openprogram/host/cancellation.py openprogram/interfaces/server/routes/files/document_changes.py openprogram/interfaces/server/routes/settings/routing.py openprogram/interfaces/server/routes/execution/recordings.py openprogram/interfaces/server/routes/identity/provider_login.py openprogram/interfaces/channels/_heartbeats.py openprogram/state/memory/session_watcher.py openprogram/state/memory/checkpoints.py openprogram/state/store/session/files/session_log.py openprogram/programs/_host/watcher.py openprogram/extensions/skills/watcher.py openprogram/operations/worker/runner.py openprogram/operations/worker/web.py openprogram/runtime/conversation/always_on/ticker.py openprogram/runtime/scheduler/worker.py apps/web/lib/browser/browser-resource-projection.ts apps/web/lib/desktop/terminal-output.ts openprogram/programs/tools/computer_use/computer_use/desktop/embedding/follow/ openprogram/programs/tools/computer_use/computer_use/desktop/embedding/follow/macos.py openprogram/programs/tools/computer_use/computer_use/desktop/embedding/follow/windows.py openprogram/programs/tools/computer_use/computer_use/desktop/embedding/follow/linux.py openprogram/interfaces/server/websocket_actions/embedded_window.py openprogram/programs/tools/computer_use/computer_use/desktop/macos/window_watch.py openprogram/programs/tools/computer_use/computer_use/desktop/macos/ax_events.py openprogram/state/store/operation_receipts.py openprogram/interfaces/server/routes/settings/config.py openprogram/interfaces/server/routes/catalog/agents.py openprogram/interfaces/server/routes/identity/providers.py apps/web/components/center-tabs/window/live-window-view.tsx apps/web/lib/desktop/embedded-window/embedded-window.ts apps/desktop/main/windows/embedded-windows.js apps/web/lib/clock/use-now.ts apps/web/lib/runtime-bridge/optimistic-action.ts apps/web/lib/net/ws/ws-request.ts apps/web/lib/net/ws/change-bus.ts apps/web/lib/desktop/recording/pane-recorder.ts apps/web/lib/chat/send/send-queue.ts apps/web/lib/chat/send/steer-message.ts apps/web/lib/chat/rewind/rewind-actions.ts apps/web/lib/query-client.ts apps/web/lib/prefs/settings-cache.ts apps/web/lib/execution/activity-reads.ts apps/web/lib/projects/list-projects.ts openprogram/state/work.py openprogram/state/mesh_use.py openprogram/operations/mesh/transport.py openprogram/operations/worker/control_plane_daemons.py openprogram/operations/worker/config_reloader.py openprogram/runtime/events/webhooks.py openprogram/models/gateway/codex/app.py openprogram/models/gateway/agents/lifecycle.py openprogram/interfaces/server/ws_protocol.py openprogram/interfaces/server/frontend.py openprogram/state/store/session/external_import/live.py openprogram/interfaces/server/server_runtime/loop_lag.py">
 <h1>变化通知</h1>
 
 <p>Worker 和窗口里没有任何地方靠短间隔定时再看一遍来发现变化。做出改动的代码说一次，等着它的就醒来。有期限的循环睡到期限。空闲的 Worker 几乎什么都不做。</p>
@@ -42,7 +42,7 @@
 <tr><th scope="row"><code translate="no">signal(topic, *keys)</code></th><td>改动写完后立刻调用。键说明改了什么：一个对话、一个 Job、一张表。没人听时没有开销</td></tr>
 <tr><th scope="row"><code translate="no">listen</code>、<code translate="no">wait_for</code></th><td>循环等它的主题、下一个必须行动的时间（<code translate="no">due</code>），或一个很长的 <code translate="no">resync</code>。它忙的时候收到的通知会留着</td></tr>
 <tr><th scope="row"><code translate="no">subscribe</code></th><td>给已经在等自己事件的循环用：在发通知的线程上调一个回调把事件置位</td></tr>
-<tr><th scope="row"><code translate="no">watch</code></th><td>别的进程写的文件（CLI、命令的监管进程、更新控制器、用户改技能）。一个线程通过 <code translate="no">watchfiles</code> 接操作系统的文件事件，它随 <code translate="no">uvicorn[standard]</code> 已经装好：空闲时每 30 秒占 8 毫秒处理器，改动约 0.7 秒内送到</td></tr>
+<tr><th scope="row"><code translate="no">watch</code></th><td>别的进程写的文件（CLI、命令的监管进程、更新控制器、用户改技能）。登记只是记下来；一个线程向操作系统要文件事件并分拣（<a href="#file-events">见下</a>）。改动约 0.7 秒内送到</td></tr>
 <tr><th scope="row"><code translate="no">process_exits.watch_process(pid, identity, topic, key)</code></th><td>命令的监管进程或更新控制器：它结束时发这个主题的通知。macOS 用 <code translate="no">kqueue</code> 的 <code translate="no">NOTE_EXIT</code>，Linux 用放进 <code translate="no">epoll</code> 的 <code translate="no">pidfd</code>，Windows 用放进 <code translate="no">WaitForMultipleObjects</code> 的进程句柄。一个线程服务所有进程；macOS 上进程被杀后约 1 毫秒就被看到。先拿住进程再比对出生标识，所以被复用的 PID 立即算作已结束。拿不到这些时每 10 秒看一次</td></tr>
 <tr><th scope="row"><code translate="no">publish</code></th><td>把主题以 <code translate="no">{"type": "changed", "topic", "keys"}</code> 帧转给窗口，0.2 秒内的改动合成一帧</td></tr>
 </tbody>
@@ -57,12 +57,68 @@
 <tbody>
 <tr><th scope="row"><code translate="no">turn_ended</code></th><td>键是会话：一个回合的取消令牌第一次退役、服务端交还运行槽，或 Worker 开始关闭（不带键）</td></tr>
 <tr><th scope="row"><code translate="no">session.records</code></th><td>对话日志做了一次持久写入；有实时运行在被关注时，会话的 <code translate="no">main.jsonl</code> 或 <code translate="no">agents/</code> 上的文件事件也算。键是会话</td></tr>
+<tr><th scope="row"><code translate="no">session_rows</code></th><td>键是会话：不是由本进程写入而变化的列表行，从注册表文件或日志里发现。服务端把这一行发给窗口</td></tr>
 <tr><th scope="row"><code translate="no">memory.checkpoint</code></th><td>手动编辑记忆，让一个历史检查点进入待办</td></tr>
 <tr><th scope="row"><code translate="no">recordings</code></th><td>键是录制 id：加了一步、开始在新元素里打字，或录制停止。它驱动服务端推送流 <code translate="no">/api/recordings/{id}/events</code></td></tr>
+<tr><th scope="row"><code translate="no">work.&lt;queue&gt;</code></th><td>某个 store 为控制面的一个队列提交了工作：审计投递、定时器、工作流、swarm、批处理、代码托管 webhook、沙箱</td></tr>
+<tr><th scope="row"><code translate="no">mesh.use</code></th><td>配对或取消配对了一台电脑，开始了一次配对，设置了中继，或有人在寻找电脑</td></tr>
+<tr><th scope="row"><code translate="no">configuration</code></th><td>本进程或另一个进程写了 <code translate="no">config.json</code></td></tr>
+<tr><th scope="row"><code translate="no">web.export</code></th><td>网页导出被替换</td></tr>
 </tbody>
 </table>
 
 <p><code translate="no">subscribe_idle</code>（<code translate="no">run_control/idle.py</code>）汇集能结束对话忙碌状态的来源：<code translate="no">turn_ended</code>、<code translate="no">runs</code>，以及对 <code translate="no">executions</code> 或 <code translate="no">job_finalizations</code> 的运行表提交。替忙着的对话留着东西的，都等它。</p>
+
+<h2 id="file-events">文件事件</h2>
+
+<p>一个进程里只有 <code translate="no">file_events.py</code> 向操作系统询问文件的变化。<code translate="no">watch(folder, topic)</code> 记下登记就返回，从不等操作系统。其余由一个线程做。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">步骤</th><th scope="col">做什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">登记</th><td>相隔不超过 0.3 秒的登记合成一次对系统的请求，最多攒 2 秒。已经跟着的文件夹里面的文件夹不再请求。没人要的文件夹一分钟后交还。要换一组文件夹的，先登记新的，再对旧的调用 <code translate="no">close</code>，中间没有没人盯的时刻。两处做了同一个登记，两处都 <code translate="no">close</code> 后才结束</td></tr>
+<tr><th scope="row">向系统请求</th><td>macOS：一条 FSEvents 流，覆盖最少的一组文件夹。Linux 和 Windows：只看条目的文件夹共用一个 <code translate="no">watchfiles</code> 监视器，每棵目录树各一个；被盯的文件夹换成了另一个同名的，就重新开监视器，因为监视属于文件夹本身而不是它的名字。代码在 <code translate="no">file_event_sources.py</code></td></tr>
+<tr><th scope="row">分拣</th><td>一条流会报告它的文件夹下面的一切；层级、<code translate="no">names</code>、<code translate="no">skip</code> 和 <code translate="no">contents</code> 在这里比对，每条通知 1 到 2 微秒</td></tr>
+<tr><th scope="row">看一次</th><td>新的监视器开始后，每个新登记看一次：变更时间晚于登记时刻的文件就是改过的。系统丢了通知时也这样看（macOS 的 <code translate="no">MustScanSubDirs</code>，其他系统上一次来的数量达到系统缓冲区大小），只看它指出的文件夹</td></tr>
+<tr><th scope="row">量延迟</th><td>线程每分钟一次、以及每个新监视器之后，把自己放在临时文件夹里的文件改四次，每次等上一次的通知到了再改。每条通知应该在 1.5 秒内到；改四次，是因为忙的系统会丢掉一些、送到另一些</td></tr>
+<tr><th scope="row">自己看</th><td>其中一条晚了，就每 2 秒把被盯的文件看一遍，直到这样相隔 10 秒的四轮都准时。一棵树看一次越费时间，歇得越久，一个进程的全部查看加起来占一个处理器不到 2%。超过 2 万个文件的树不逐个看：它的主题每分钟报一次“什么都可能变了”</td></tr>
+<tr><th scope="row">更换没有声音的监视器</th><td>改了自己的文件之后 30 秒里什么通知都没有，线程就为同一组文件夹重新向系统请求，每 10 分钟最多一次。系统拒绝了全部请求时，每分钟再问一次</td></tr>
+<tr><th scope="row">什么也不报告的地方自己看</th><td>系统什么也不报告的文件夹（网络卷、inotify 监视数用完）一直这样看</td></tr>
+<tr><th scope="row">找丢了的通知</th><td>别的通知都准时，也可能单独丢一条。所以线程自己的通知每分钟到达时，它还会找一遍改动晚于自己的键最后一次报告的文件。看一次要花 60 毫秒以上处理器时间的，就看得更少，因此每棵树占一个处理器不到 0.1%</td></tr>
+</tbody>
+</table>
+
+<p>通知是去看的理由，但不是唯一的理由。所以循环不用为通知晚到另设定时；很长的兜底重读留给它自己的错误。改动通常 0.7 秒内被发现，通知丢了时约 65 秒。</p>
+
+<ul>
+<li>看一次要花 60 毫秒以上的树：单独丢的一条通知按这个花费成比例地更晚才找到。</li>
+<li>超过 2 万个文件的树：单独丢的一条通知找不回来。</li>
+</ul>
+
+<p><code translate="no">poll</code> 只在没有这个线程（CLI）或它出错的地方用。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">由测试守住的上限</th><th scope="col">数值</th></tr></thead>
+<tbody>
+<tr><th scope="row">Worker 启动时全部登记用的流</th><td>1 条；测试允许 3 条，因为慢的机器上，状态文件夹以外的文件夹会晚于第一次请求。若每次改动都重建，完整 Worker 的 28 个文件夹要 247 条</td></tr>
+<tr><th scope="row">许多线程同时做 160 个登记</th><td>每停顿 0.3 秒向系统请求一次，登记的线程都不等它</td></tr>
+<tr><th scope="row">打开一个对话、启动一条命令、同一文件夹的第二个文档</th><td>0 条新流：它们的文件夹在状态文件夹里，或已经跟着</td></tr>
+<tr><th scope="row">什么也没变</th><td>线程每分钟醒一次，把自己的文件改四次（macOS）</td></tr>
+</tbody>
+</table>
+
+<h3 id="who-watches">谁要文件事件</h3>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">部分</th><th scope="col">怎么要</th></tr></thead>
+<tbody>
+<tr><th scope="row">设置、智能体、命令进程、自更新、打开的文档、对话日志、采样请求</th><td><code translate="no">changes.watch</code></td></tr>
+<tr><th scope="row">程序和技能（<code translate="no">programs/_host/watcher.py</code>、<code translate="no">extensions/skills/watcher.py</code>）</th><td><code translate="no">changes.watch</code>。重新扫描要很久，所以各有自己的循环；它们不向系统请求什么</td></tr>
+<tr><th scope="row">共享工作区（<code translate="no">operations/mesh/workspace_watcher.py</code>）</th><td><code translate="no">changes.watch</code>，用 <code translate="no">skip</code> 去掉不共享的文件夹，攒 0.1 秒</td></tr>
+<tr><th scope="row">其他 App 的对话（<code translate="no">external_import/feed.py</code>）</th><td>在跟随进程里用 <code translate="no">changes.watch</code>；那是另一个进程，有自己的线程和流。没有名字的通知让一次全量对账到期</td></tr>
+<tr><th scope="row">进程结束（<code translate="no">process_exits.py</code>）</th><td>不是文件：另一个线程，用 kqueue、<code translate="no">pidfd</code> 或进程句柄</td></tr>
+</tbody>
+</table>
 
 <h2 id="windows">窗口</h2>
 
@@ -70,7 +126,7 @@
 <ul>
 <li>隐藏的窗口先记下改动，显示出来时读一次。</li>
 <li>重连后所有主题都算有变化：断开期间发的帧丢了。</li>
-<li>页面的第一个 socket 带着页面已打开的时长发 <code translate="no">changes_since</code>；Worker 从最近 10 分钟发过的帧里回答（<code translate="no">changes.py</code> 的 <code translate="no">changed_since</code>），只有这些主题再读一次。</li>
+<li>页面的第一个 socket 带着从 Worker 回答该页面起经过的时长和其中的安全余量，发 <code translate="no">changes_since</code>；Worker 从最近 10 分钟发过的帧里回答（<code translate="no">changes.py</code> 的 <code translate="no">changed_since</code>），只有这些主题再读一次。</li>
 <li>Worker 比页面启动得晚，或 10 秒内没回答，按重连处理。</li>
 <li>缓存的答案一直算新，直到某个主题说它变了：React Query 的答案不会过期（<code translate="no">staleTime: Infinity</code>），由 <code translate="no">QUERY_TOPICS</code> 按主题作废。</li>
 <li>已过时间、倒计时和“5 分钟前”共用一个时钟（见下）。</li>
@@ -108,7 +164,10 @@
 <tr><th scope="row">报告变化，不去找变化</th><td>OpenCode 就是这样：服务端一条总线，操作系统的文件事件，客户端读事件流而不是轮询。每隔几秒看一遍让空闲的 Worker 每 30 秒花 2.5 秒处理器，却什么也没找到</td></tr>
 <tr><th scope="row">保留很长的兜底重读</th><td>丢了一个通知不能让工作没人做。Kubernetes 控制器靠事件工作，仍然隔很久全量列一次；这里占着回合或 Job 的循环 30 到 60 秒，其余 300 秒</td></tr>
 <tr><th scope="row">睡到到期时间</th><td>期限（Job 的预算、持久等待到期、定时的智能体、待办的检查点、凭据到期、渠道和路由返回的 <code translate="no">recheck_in</code>）事先知道；循环或窗口睡到最早的那个，而不是反复看它到了没有</td></tr>
-<tr><th scope="row">通过 <code translate="no">watchfiles</code> 用操作系统的文件事件</th><td>它已随服务端装好，macOS、Linux、Windows 都有预编译包，拿不到事件的地方（WSL、部分网络盘）自己退回轮询</td></tr>
+<tr><th scope="row">macOS 上直接用 FSEvents</th><td><code translate="no">watchfiles</code> 把文件夹一个一个交给它的 <code translate="no">notify</code> 库，每交一个就停掉流再开一条：<em>n</em> 个文件夹在每次改动时要 <em>n</em> 条流。<code translate="no">fseventsd</code> 为整台电脑的所有程序服务；成千上万条短命的流让它对所有程序都变慢，通知就晚几秒才到。它还丢弃“请重新看一遍”的通知。用到的 FSEvents 只有十来个函数，通过 <code translate="no">ctypes</code> 调用</td></tr>
+<tr><th scope="row">Linux 和 Windows 上用 <code translate="no">watchfiles</code></th><td>那里一个文件夹花的是一个监视，不是一条流，而且这个库已随服务端装好。每棵树一个监视器，之后加文件夹就不用把大树再走一遍；会超过系统监视数上限的树改为自己看</td></tr>
+<tr><th scope="row">量通知的延迟</th><td>系统不会说它的通知晚了或没有来。在 <code translate="no">fseventsd</code> 过载的电脑上，三分之一的通知对任何程序都没有来，其余的最多晚 12 秒，依赖它们的循环全都停在那里。一个自己的文件就能看出来，代价是每分钟四次很小的写入</td></tr>
+<tr><th scope="row">不给每个文件开描述符（kqueue）</th><td>它能立刻报告事先知道的文件，但报告不了新文件，每个文件占一个描述符，而且会成为流之外的第二套机制</td></tr>
 <tr><th scope="row">循环不被自己的写入唤醒</th><td>否则一遍写了东西就会永远唤醒自己</td></tr>
 <tr><th scope="row">文件夹元数据不算改动</th><td>自更新存储每次加写锁都会 chmod 它的文件夹；算作改动会让看门狗和协调循环白白醒来。被监视文件夹里新建或改动的文件照样算</td></tr>
 <tr><th scope="row">存活由操作系统告知，不靠心跳</th><td>心跳要在进程整个生命里一直写，而进程死了还要等失效期限过去才被发现（监管进程 15 秒，控制器 30 秒）。进程结束的那一刻操作系统就知道，父进程靠 <code translate="no">waitpid</code> 得知；kqueue、pidfd 和进程句柄让任何进程都能得知。进程只说一次自己是谁（pid 和出生标识，写在记录、<code translate="no">controller.json</code> 或 <code translate="no">.migrating</code> 标记里），之后什么也不写</td></tr>
@@ -127,14 +186,14 @@
 <thead><tr><th scope="col">循环</th><th scope="col">以前</th><th scope="col">现在</th></tr></thead>
 <tbody>
 <tr><th scope="row">Job 调度</th><td>每 0.5 秒领一次，每次拿自更新锁并开一个账本事务</td><td>别的线程对准入、收尾或资源意图的运行表提交，或自更新文件；60 秒兜底</td></tr>
-<tr><th scope="row">Job 对账</th><td>每 5 秒：每个会话目录、每条自更新记录</td><td>别的线程的运行表提交、自更新文件，或下一个持久等待的期限；有系统权限等待开着时每 5 秒到期（<code translate="no">SYSTEM_ACCESS_PROBE_SECONDS</code>、<code translate="no">waits.next_due</code>）；两遍至少相隔 5 秒；60 秒兜底</td></tr>
+<tr><th scope="row">Job 对账</th><td>每 5 秒：每个会话目录、每条自更新记录</td><td>别的线程的运行表提交、自更新文件，或下一个持久等待的期限；有系统权限等待开着时每 5 秒到期（<code translate="no">SYSTEM_ACCESS_PROBE_SECONDS</code>、<code translate="no">waits.next_due</code>）；两遍至少相隔 5 秒；60 秒兜底。每遍还会让对话注册表与日志对账，最多每 60 秒一次</td></tr>
 <tr><th scope="row">Job 预算</th><td>每秒四次</td><td>睡到最早的运行时长、空闲、停滞或强制停止期限；别的线程往 <code translate="no">commands</code> 写停止、写入助手用量（<code translate="no">roster</code>，花费检查至少相隔 5 秒）或有 Job 开始时也醒；60 秒兜底。没有 Job 时等一个开始</td></tr>
 <tr><th scope="row">事件效果</th><td>每次提交唤醒，另外每秒一次</td><td>每次提交唤醒，或到失败效果的下一次重试；300 秒兜底</td></tr>
 <tr><th scope="row">智能体通知和排队的消息</th><td>每 2 秒</td><td>有通知排进来（<code translate="no">agent_notices</code>）；有一条在等忙着的对话时，那个对话可能空闲了（<code translate="no">subscribe_idle</code>）；投递失败 2 秒后重试一次；300 秒兜底</td></tr>
 <tr><th scope="row">后台命令退出通知</th><td>每 2 秒</td><td><code translate="no">processes.db</code> 有改动；输出不断进来时最多每 2 秒看一次，对话空闲或监管进程结束时提前；300 秒兜底。每次查看都跟住每条活记录的监管进程（<code translate="no">record_changes.follow_supervisors</code>）；没写下命令结局就结束的，记录立即变成 <code translate="no">unknown</code>。安静运行的命令什么也不写</td></tr>
-<tr><th scope="row">命令的 supervisor</th><td>每 50 毫秒读一次停止和 stdin 行，并查看命令是否还活着</td><td>命令结束（<code translate="no">SIGCHLD</code> 经 <code translate="no">set_wakeup_fd</code>；Windows 作业对象的完成端口）、写入方插入行后连上它的门铃、阻塞的 stdin 管道重新有空间，或停止的 5 秒宽限到期</td></tr>
+<tr><th scope="row">命令的 supervisor</th><td>每 50 毫秒读一次停止和 stdin 行，并查看命令是否还活着</td><td>命令结束（一个线程等进程组的最后一个成员；带终端时是 <code translate="no">SIGCHLD</code> 经 <code translate="no">set_wakeup_fd</code>；Windows 作业对象的完成端口）、写入方插入行后连上它的门铃、阻塞的 stdin 管道重新有空间，或停止的 5 秒宽限到期</td></tr>
 <tr><th scope="row">命令工具调用（<code translate="no">collect</code>）、等待生效的停止或输入、启动</th><td>每 50 毫秒读一次记录</td><td>supervisor 每写一段输出、一次状态或一次确认后的响铃；它的连接关闭；这一轮被停止（<code translate="no">cancellation.on_cancel</code>）；启动时的 <code translate="no">ready</code> 行；等待时间或时限；10 秒兜底。在 Worker、<code translate="no">--print</code> 和脚本里都一样</td></tr>
-<tr><th scope="row">命令的进程组组长（<code translate="no">group_guard</code>）</th><td>每 0.1 秒列一次进程组，直到后台子进程结束</td><td>其余每个成员的退出（kqueue <code translate="no">NOTE_EXIT</code>、pidfd），然后再列一次进程组</td></tr>
+<tr><th scope="row">命令的进程组结束</th><td>每 0.1 秒列一次进程组，直到后台子进程结束</td><td>其余每个成员的退出（kqueue <code translate="no">NOTE_EXIT</code>、pidfd），然后再列一次进程组</td></tr>
 <tr><th scope="row">Goal 下一回合的运行槽（<code translate="no">run_slot.hold_admitted</code>）</th><td>每 0.5 秒</td><td><code translate="no">subscribe_idle</code>；30 秒兜底；只在会话文件锁超时时 0.5 秒后重试</td></tr>
 <tr><th scope="row">实时运行树（<code translate="no">dag.live_progress</code>）</th><td>每 0.15 秒，逐渐放慢到 1.2 秒</td><td>运行写入节点（<code translate="no">session.records</code>），合并推送：第一棵树至少隔 0.1 秒，之后至少相隔 1 秒；60 秒兜底；结束时最后推一次</td></tr>
 <tr><th scope="row">自更新看门狗</th><td>每 10 秒</td><td>自更新文件，或更新的 <code translate="no">controller.json</code> 里写的那个进程退出，随即重新启动控制器；启动后给新控制器 30 秒说出自己是谁；300 秒兜底；只在拿不到文件事件的地方每 10 秒看</td></tr>
@@ -147,6 +206,16 @@
 <tr><th scope="row">定时任务</th><td>每分钟</td><td>睡到下一次 cron 匹配、一次性运行或命令时限；保存任务会唤醒它（<code translate="no">schedule.entries</code>）。每次等待最多一分钟墙钟时间，所以电脑睡眠时错过的触发会被看到</td></tr>
 <tr><th scope="row">空闲会话的记忆监视</th><td>每 5 分钟</td><td>睡到下一个已知的空闲期限或重试，最多 300 秒</td></tr>
 <tr><th scope="row">记忆的手动检查点</th><td>每 15 秒</td><td>睡到待办检查点到期；<code translate="no">memory.checkpoint</code> 唤醒它；300 秒兜底</td></tr>
+<tr><th scope="row">控制面（<a href="../operations/idle-work.zh.html#control-plane">空闲时的工作</a>）</th><td>每秒问一遍所有 store</td><td>它那个队列的 <code translate="no">work.&lt;queue&gt;</code>，或下一项工作到期；300 秒兜底。几个 Worker 共用 store 时每秒看一次</td></tr>
+<tr><th scope="row">mesh 同步</th><td>从启动起每 10 秒，不论有没有配对</td><td>mesh <a href="../operations/idle-work.zh.html#mesh">在用</a>时每 10 秒；<code translate="no">mesh.use</code> 让它开始和结束</td></tr>
+<tr><th scope="row">webhook 投递</th><td>每个事件、每隔几秒都查数据库</td><td>订阅保存在内存里；有投递排队，或重试到期</td></tr>
+<tr><th scope="row">Worker 在 Worker 登记表里的条目</th><td>每隔几秒写一次</td><td>只有一个 Worker 时放在内存里；另一个进程要求排空，是 store 上的文件事件</td></tr>
+<tr><th scope="row">配置监视</th><td>每隔几秒看一次 <code translate="no">config.json</code></td><td>它的文件事件</td></tr>
+<tr><th scope="row">其他 App 的对话，同步已关闭</th><td>每 2 秒读一次设置</td><td><code translate="no">configuration</code>；300 秒兜底</td></tr>
+<tr><th scope="row">网页导出</th><td>每 2 秒看一次</td><td>文件事件（<code translate="no">web.export</code>）；没有文件事件或旁边有开发服务器时每 2 秒</td></tr>
+<tr><th scope="row">Codex 应用监视</th><td>从启动起每 3 秒</td><td>有 Codex 连接时才运行：文件写入或 app-server 结束；只在等 app-server 结束或回来时每 3 秒</td></tr>
+<tr><th scope="row">已连接智能体的守护</th><td>每 10 秒</td><td>有智能体连接；连接期间每 10 秒</td></tr>
+<tr><th scope="row">HTTP 监听（<code translate="no">ws_protocol.listener</code>）</th><td>uvicorn 自己每秒看十次</td><td>被要求结束（<code translate="no">should_exit</code>）；Date 头在回答时生成</td></tr>
 <tr><th scope="row">跟随其他应用的窗口（<code translate="no">embedding/follow/</code>）</th><td>视图每 1.5 秒读一次窗口状态</td><td>从这个窗口的第一个视图到最后一个，跟随操作系统事件：macOS 上是辅助功能观察器和 kqueue，Windows 上是 <code translate="no">SetWinEventHook</code>，X11 上是 <code translate="no">StructureNotify</code> 和 <code translate="no">PropertyChange</code>；每次都发 <code translate="no">embedded_windows</code></td></tr>
 <tr><th scope="row">控制浮层的位置报告（<code translate="no">desktop/macos/window_watch.py</code>、<code translate="no">desktop/macos/ax_events.py</code>）</th><td>步骤运行时每 0.12 秒</td><td>屏幕上每个有窗口的应用，在其应用元素上挂辅助功能观察器（窗口创建、移动、缩放、销毁、最小化、还原；焦点窗口变化；应用激活、失活、隐藏、显示），每个进程一个 kqueue 退出事件；一串通知只读一次窗口列表；步骤运行时 5 秒兜底；按住鼠标左键时每帧读一次，因为被拖动窗口的应用很晚才得知；只在有窗口被监视时挂观察器</td></tr>
 </tbody>
@@ -167,8 +236,8 @@
 <tr><th scope="row">未确认的写入（<code translate="no">ws-request.ts</code>）</th><td>每 250 毫秒对账</td><td>等它的幂等键对应的 <code translate="no">operation.receipts</code> 帧；重连时问一次；一个期限</td></tr>
 <tr><th scope="row">被录制窗格的位置（<code translate="no">pane-recorder.ts</code>）</th><td>每 200 毫秒</td><td><code translate="no">ResizeObserver</code>、祖先 <code translate="no">style</code> 和 <code translate="no">class</code> 上的 <code translate="no">MutationObserver</code>、尺寸变化和滚动；只在过渡或动画进行时每个动画帧看</td></tr>
 <tr><th scope="row">被录制窗格关闭</th><td>每 500 毫秒</td><td><code translate="no">ResizeObserver</code> 加 body 上的 <code translate="no">MutationObserver</code></td></tr>
-<tr><th scope="row">发送队列的运行状态（<code translate="no">send-queue.ts</code>）</th><td>每 1.5 秒</td><td>没有 id 的运行槽位，在当前微任务之后问一次；之后只在 <code translate="no">running_task_clear</code> 对不上或重连时再问</td></tr>
-<tr><th scope="row">插话的确认（<code translate="no">steer-message.ts</code>）</th><td>一个计时器</td><td>在那次执行的 <code translate="no">op:execution-update</code>、运行槽位变化或重连时再问；只有传输失败才用退避计时器</td></tr>
+<tr><th scope="row">发送队列的运行状态（<code translate="no">send-queue.ts</code>）</th><td>每 1.5 秒</td><td>运行槽位缺少标识且没有待确认的发送请求时，在微任务中查询一次。<code translate="no">running_task_clear</code> 不匹配、连接恢复或收到当前执行的终态快照时也会查询。停止后，如有消息待发，队列在 1.5 秒后查询一次，最多暂停 35 秒。每次收到重启恢复尚未决定的状态，队列都重新等待，15 秒后查询一次，60 秒仍无答复就解除这次等待。</td></tr>
+<tr><th scope="row">插话的确认（<code translate="no">steer-message.ts</code>）</th><td>一个计时器</td><td>收到该执行的 <code translate="no">op:execution-update</code>、运行槽位变化或重连时，查询原命令回执。传输失败或原执行已不在当前槽位时，按指数退避查询，间隔最长 30 秒。</td></tr>
 <tr><th scope="row">先停再回退（<code translate="no">rewind-actions.ts</code>）</th><td>每 400 毫秒，逐渐放慢到 5 秒</td><td>会话的运行槽位变化、<code translate="no">op:execution-update</code>、<code translate="no">op:job-status</code> 或重连；一个 15 秒期限</td></tr>
 </tbody>
 </table>
@@ -209,7 +278,7 @@
 <tr><th scope="row">后备的进程查看</th><td>每 10 秒，只针对这里操作系统跟不住的进程</td></tr>
 <tr><th scope="row">停止的宽限</th><td>被停止的命令的进程组在 SIGTERM 之后有 5 秒，然后才 SIGKILL；进程忽略 SIGTERM 这件事没人通知</td></tr>
 <tr><th scope="row">没有退出事件的命令进程组</th><td>kqueue 和 pidfd 都没有的地方（5.3 之前的 Linux 内核），后台子进程运行期间 <code translate="no">group_guard</code> 每 0.1 秒列一次进程组</td></tr>
-<tr><th scope="row">事件循环卡顿探测</th><td>每秒让事件循环应答四次，用来发现不再应答的循环：这是卡住，没有退出可以通知。空闲时每 20 秒花 8.8 毫秒处理器时间。只给循环的工作计时（包一层它的 selector）空闲时零开销，但看不到已被唤醒、却在等别的线程占着的解释器的循环，也就是 <code translate="no">busy_threads</code> 要指出的情形；应答探测看得到</td></tr>
+<tr><th scope="row">事件循环心跳</th><td>循环上的一个任务定时醒来，报告自己晚了多久：工作时每秒十次，空闲时每秒四次。延迟日志和“循环不再应答”的记录都用它；后者是卡住，没有退出可以通知。只给循环的工作计时（包一层它的 selector）空闲时零开销，但看不到已被唤醒、却在等别的线程占着的解释器的循环，也就是 <code translate="no">busy_threads</code> 要指出的情形；心跳看得到。<a href="../operations/idle-work.zh.html#limits">空闲的 Worker</a> 几乎只做这一件事</td></tr>
 <tr><th scope="row">共用的时钟</th><td>已过时间和“2 分钟前”由整个 App 唯一的计时器重画，它定在下一个会有文字变化的时刻；它们不读任何东西</td></tr>
 <tr><th scope="row">系统权限探测</th><td>操作系统不通知权限授予；只在有系统权限等待开着时，Worker 每 5 秒查一次</td></tr>
 <tr><th scope="row">没有辅助功能权限</th><td>Worker 起不了辅助功能观察器的地方，窗口视图开着时每 1.5 秒读一次状态、重试丢了的画面，浮层在步骤运行时每 0.12 秒读一次窗口列表。接管窗口或执行步骤本来就要这个权限；ScreenCaptureKit 替代不了它，因为窗口截取永远看不到盖在上面的窗口</td></tr>

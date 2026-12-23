@@ -39,6 +39,7 @@ from .agent import (
 )
 from .config import MemoryConfig
 from .retrying import STRUCTURED_OUTPUT_ATTEMPTS
+from .transaction import BatchCommit, TransactionError, workspace_write_lock
 
 logger = logging.getLogger(__name__)
 
@@ -115,9 +116,10 @@ def _retrieve(
         copied = Path(temporary) / "memory"
         # The runtime directory holds logs and indexes, not memory, and can
         # be the largest thing in the workspace.
-        shutil.copytree(
-            memory_dir, copied, ignore=shutil.ignore_patterns(*RUNTIME_DIR_NAMES),
-        )
+        with workspace_write_lock(memory_dir):
+            shutil.copytree(
+                memory_dir, copied, ignore=shutil.ignore_patterns(".git", *RUNTIME_DIR_NAMES),
+            )
         final: list[str] = []
         audit = _run_agent(
             copied,
@@ -177,12 +179,15 @@ def verify_batch(
     turns: list[tuple[str, str]],
     refs: list[str],
     config: MemoryConfig | None = None,
+    batch_commit: BatchCommit | None = None,
 ) -> dict[str, Any]:
     """Probe, retrieve, judge, and repair once. Raises on a model failure."""
     from .config import load_memory_config
 
     root = Path(memory_dir).resolve()
     config = config or load_memory_config()
+    if batch_commit is not None:
+        batch_commit.validate()
     probe = _structured(
         agent,
         prompt=VERIFY_PROBE.format(
@@ -233,6 +238,8 @@ def verify_batch(
         ),
         config=config,
         stage="verify-repair",
+        allowed_new_source_refs=set(refs),
+        batch_commit=batch_commit,
     )
     after = check()
     return {
@@ -250,13 +257,14 @@ def verify_after_write(
     observation_date: str,
     turns: list[tuple[str, str]],
     refs: list[str],
+    batch_commit: BatchCommit | None = None,
 ) -> list[str]:
     """Verify a committed batch; never raises. Returns files a repair changed."""
     root = Path(memory_dir).resolve()
     try:
         report = verify_batch(
             root, agent=agent, observation_date=observation_date,
-            turns=turns, refs=refs,
+            turns=turns, refs=refs, batch_commit=batch_commit,
         )
     except Exception as exc:  # noqa: BLE001 - verification cannot fail a write
         logger.info("memory verification did not finish: %s", exc)
@@ -273,11 +281,12 @@ def _append(root: Path, report: dict[str, Any]) -> None:
     entry = {"at": datetime.now(timezone.utc).isoformat(), **report}
     path = _log_path(root)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        lines.append(json.dumps(entry, ensure_ascii=False))
-        atomic_write_text(path, "\n".join(lines[-LOG_LIMIT:]) + "\n")
-    except OSError as exc:
+        with workspace_write_lock(root):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            lines.append(json.dumps(entry, ensure_ascii=False))
+            atomic_write_text(path, "\n".join(lines[-LOG_LIMIT:]) + "\n")
+    except (OSError, TransactionError) as exc:
         logger.debug("memory verification result was not saved: %s", exc)
 
 

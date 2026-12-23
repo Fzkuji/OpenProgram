@@ -37,9 +37,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram dev deploy</code><span class="arg"><code translate="no">[ref]</code> 默认 <code translate="no">dev</code></span></th><td>构建进 <code translate="no">~/.openprogram-dev/runtime</code>；在 macOS 上还更新 <code translate="no">/Applications/OpenProgram Dev.app</code>。稳定版 App 照常运行。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram dev deploy</code><span class="arg"><code translate="no">[ref]</code> 默认 <code translate="no">dev</code></span></th><td>构建进 <code translate="no">~/.openprogram-dev/runtime</code>；在 macOS 上还更新 <code translate="no">/Applications/OpenProgram Dev.app</code>。<a href="../reference/design/distribution/dev-instance.zh.html#what-a-deploy-restarts">只重启有变化的部分</a>。稳定版 App 照常运行。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev checks</code><span class="arg"><code translate="no">[名字] [on|off]</code></span></th><td>列出部署时做哪些检查，或为本机之后的每次部署开关其中一项。</td></tr>
-<tr><th scope="row"><code translate="no">openprogram dev open</code></th><td>在默认浏览器以已登录状态打开。每次部署都会让浏览器重新登录；OpenProgram Dev 自己重新登录。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram dev open</code></th><td>在默认浏览器以已登录状态打开。重启了 worker 的部署会让浏览器重新登录；OpenProgram Dev 自己重新登录。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev copy-models</code></th><td>复制稳定版的 provider 设置、API key 和委托给 CLI 的登录。OAuth 登录要单独进行。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev status</code></th><td>稳定版 App 的发布版本、开发版的提交，以及 <code translate="no">dev</code> 上还没部署的提交</td></tr>
 </tbody>
@@ -61,7 +61,7 @@ openprogram upgrade</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">模式</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">开发版 App</th><td><code translate="no">scripts/local-instances/install-dev-app.sh</code> 用固定的本地证书签名 <code translate="no">OpenProgram Dev.app</code>，不向 Apple 提交任何内容。签名状态保存在仓库外；不要为消除权限弹窗删除它。</td></tr>
+<tr><th scope="row">开发版 App</th><td><code translate="no">scripts/local-instances/install-dev-app.sh</code> 用固定的本地证书签名 <code translate="no">OpenProgram Dev.app</code>，不向 Apple 提交任何内容。签名状态保存在仓库外；不要为消除权限弹窗删除它。<a href="../capabilities/permissions.zh.html#password-prompts">要“signing”钥匙串密码的弹窗</a>可以直接取消。</td></tr>
 <tr><th scope="row">正式发布</th><td><code translate="no">Release</code> 工作流在 <code translate="no">v*</code> 标签时运行，或手动指定已有不可变标签。用 Developer ID 签名 App 和原生组件，等待公证，附加并验证票据，运行打包 runtime 检查，再发布带校验和的产物。分支推送不触发。</td></tr>
 </tbody>
 </table>

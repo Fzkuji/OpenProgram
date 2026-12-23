@@ -20,12 +20,13 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Spinner } from "@/components/ui/spinner";
+import { HoverTip } from "@/components/ui/tooltip";
 
 import { CatalogList } from "./catalog-list";
 import { hostname, slugFromUrl } from "./helpers";
 import type { CatalogState, Source } from "./types";
-import { activateOnKey, cn } from "@/lib/utils";
-import { ChevronRight } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { ChevronRight, RefreshCw } from "lucide-react";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import styles from "../skills-page.module.css";
 
@@ -358,6 +359,20 @@ export function DiscoverySources({ query }: { query?: string } = {}) {
     }
   }
 
+  async function handleRemoveCustom(source: Source) {
+    const ok = await confirmAction({
+      title: text(`Remove source “${source.label}”?`, `移除来源“${source.label}”？`),
+      description: text(
+        "Installed skills stay on disk; only this catalog URL is removed from Discover.",
+        "已安装的技能会保留在磁盘上，仅从“发现”中移除该目录 URL。",
+      ),
+      confirmLabel: text("Remove", "移除"),
+      destructive: true,
+    });
+    if (!ok) return;
+    await removeDiscoverySource(source.url);
+  }
+
   return (
     <div className="space-y-4">
       <section>
@@ -390,54 +405,51 @@ export function DiscoverySources({ query }: { query?: string } = {}) {
             const isBulkBusy = bulkUrl === s.url;
             return (
               <li key={s.url} className="overflow-hidden rounded-xl border border-border">
-                <div
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={open}
-                  onKeyDown={activateOnKey(() => toggleExpand(s.url))}
-                  onClick={() => toggleExpand(s.url)}
-                  className="flex cursor-pointer select-none items-start gap-3 p-3 hover:bg-bg-hover hover:text-nav-color-hover"
-                >
-                  <ChevronRight
-                    size={14}
-                    aria-hidden
-                    className={cn("mt-[3px] shrink-0 text-text-secondary op-disclosure-chev", open && "rotate-90")}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-fs-sm font-medium text-text-bright">{s.label}</span>
-                      {installed > 0 && (
-                        <Badge
-                          variant="success"
-                          data-tip={text(`Installed under ${s.slug}/`, `安装在 ${s.slug}/ 下`)}
-                        >
-                          {catalogTotal !== undefined
-                            ? text(`${installed}/${catalogTotal} installed`, `已安装 ${installed}/${catalogTotal}`)
-                            : text(`${installed} installed`, `已安装 ${installed}`)}
-                        </Badge>
+                <div className="flex items-start gap-3 p-3 hover:bg-bg-hover hover:text-nav-color-hover">
+                  <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => toggleExpand(s.url)}
+                    className="flex min-w-0 flex-1 cursor-pointer select-none items-start gap-3 border-0 bg-transparent p-0 text-left text-inherit"
+                  >
+                    <ChevronRight
+                      size={14}
+                      aria-hidden
+                      className={cn("mt-[3px] shrink-0 text-text-secondary op-disclosure-chev", open && "rotate-90")}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-fs-sm font-medium text-text-bright">{s.label}</span>
+                        {installed > 0 && (
+                          <Badge
+                            variant="success"
+                            data-tip={text(`Installed under ${s.slug}/`, `安装在 ${s.slug}/ 下`)}
+                          >
+                            {catalogTotal !== undefined
+                              ? text(`${installed}/${catalogTotal} installed`, `已安装 ${installed}/${catalogTotal}`)
+                              : text(`${installed} installed`, `已安装 ${installed}`)}
+                          </Badge>
+                        )}
+                        {outdatedCount > 0 && (
+                          <Badge
+                            variant="warning"
+                            data-tip={text("Local SKILL.md content differs from upstream", "本地 SKILL.md 与上游不同")}
+                          >
+                            {text(`${outdatedCount} outdated`, `${outdatedCount} 个过期`)}
+                          </Badge>
+                        )}
+                        {s.origin === "custom" && (
+                          <Badge variant="outline">{text("custom", "自定义")}</Badge>
+                        )}
+                      </div>
+                      {s.description && (
+                        <p className="mt-1 line-clamp-2 text-fs-2xs text-text-secondary">{s.description}</p>
                       )}
-                      {outdatedCount > 0 && (
-                        <Badge
-                          variant="warning"
-                          data-tip={text("Local SKILL.md content differs from upstream", "本地 SKILL.md 与上游不同")}
-                        >
-                          {text(`${outdatedCount} outdated`, `${outdatedCount} 个过期`)}
-                        </Badge>
-                      )}
-                      {s.origin === "custom" && (
-                        <Badge variant="outline">{text("custom", "自定义")}</Badge>
-                      )}
+                      <p className="mt-1 truncate text-fs-2xs text-text-secondary">{s.url}</p>
                     </div>
-                    {s.description && (
-                      <p className="mt-1 line-clamp-2 text-fs-2xs text-text-secondary">{s.description}</p>
-                    )}
-                    <p className="mt-1 truncate text-fs-2xs text-text-secondary">{s.url}</p>
-                  </div>
+                  </button>
                   {(installed > 0 || uninstalledCount > 0 || s.origin === "custom") && (
-                    <div
-                      className="flex shrink-0 flex-wrap items-center gap-2 self-center"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <div className="flex shrink-0 flex-wrap items-center gap-2 self-center">
                       {uninstalledCount > 0 && (
                         <Button
                           type="button"
@@ -453,44 +465,50 @@ export function DiscoverySources({ query }: { query?: string } = {}) {
                           {isBulkBusy ? text("Working…", "处理中…") : text(`Install ${uninstalledCount}`, `安装 ${uninstalledCount} 个`)}
                         </Button>
                       )}
-                      {installed > 0 && (
+                      {installed > 0 && outdatedCount > 0 && (
                         <Button
                           type="button"
                           variant="elevated"
                           size="xs"
-                          className="group"
-                          onClick={() => {
-                            // Outdated > 0  → install the drifted skills.
-                            // Outdated == 0 → re-check upstream (no destructive op).
-                            if (outdatedCount > 0) handleUpdateOutdated(s);
-                            else handleRefreshDiff(s);
-                          }}
+                          onClick={() => handleUpdateOutdated(s)}
                           disabled={isBulkBusy || checkingUrl === s.url}
-                          title={
-                            outdatedCount > 0
-                              ? text(
-                                  `Re-pull ${outdatedCount} skill${outdatedCount === 1 ? "" : "s"} whose upstream SKILL.md changed`,
-                                  `重新拉取 ${outdatedCount} 个上游 SKILL.md 已变化的技能`,
-                                )
-                              : text("Check upstream for new versions", "检查上游新版本")
+                          title={text(
+                            `Re-pull ${outdatedCount} skill${outdatedCount === 1 ? "" : "s"} whose upstream SKILL.md changed`,
+                            `重新拉取 ${outdatedCount} 个上游 SKILL.md 已变化的技能`,
+                          )}
+                        >
+                          {isBulkBusy ? text("Updating...", "更新中...") : text(`Update ${outdatedCount}`, `更新 ${outdatedCount}`)}
+                        </Button>
+                      )}
+                      {installed > 0 && (
+                        <HoverTip
+                          label={
+                            checkingUrl === s.url
+                              ? text("Checking…", "检查中…")
+                              : outdatedCount > 0
+                                ? text("Check again", "重新检查")
+                                : text("Check for updates", "检查更新")
                           }
                         >
-                          {isBulkBusy ? (
-                            text("Updating...", "更新中...")
-                          ) : checkingUrl === s.url ? (
-                            text("Checking...", "检查中...")
-                          ) : outdatedCount > 0 ? (
-                            <>
-                              <span className="group-hover:hidden">{text(`Update ${outdatedCount}`, `更新 ${outdatedCount}`)}</span>
-                              <span className="hidden group-hover:inline">↻ {text("Check again", "重新检查")}</span>
-                            </>
-                          ) : (
-                            <>
-                              <span className="group-hover:hidden">{text("Up to date", "已是最新")}</span>
-                              <span className="hidden group-hover:inline">↻ {text("Check now", "立即检查")}</span>
-                            </>
-                          )}
-                        </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            onClick={() => handleRefreshDiff(s)}
+                            disabled={isBulkBusy || checkingUrl === s.url}
+                            aria-label={
+                              outdatedCount > 0
+                                ? text(`Check ${s.label} again`, `重新检查 ${s.label}`)
+                                : text(`Check ${s.label} for updates`, `检查 ${s.label} 更新`)
+                            }
+                          >
+                            {checkingUrl === s.url ? (
+                              <Spinner />
+                            ) : (
+                              <RefreshCw size={12} aria-hidden />
+                            )}
+                          </Button>
+                        </HoverTip>
                       )}
                       {installed > 0 && (
                         <Button
@@ -512,7 +530,7 @@ export function DiscoverySources({ query }: { query?: string } = {}) {
                           type="button"
                           variant="elevated"
                           size="xs"
-                          onClick={() => removeDiscoverySource(s.url)}
+                          onClick={() => void handleRemoveCustom(s)}
                         >
                           {text("Remove source", "移除来源")}
                         </Button>
@@ -558,14 +576,20 @@ export function DiscoverySources({ query }: { query?: string } = {}) {
           <code>https://github.com/owner/repo</code>
           {text(") or a JSON index URL.", "）或 JSON 索引 URL。")}
         </p>
-        <div className="flex max-w-[560px] gap-2">
+        <form
+          className="flex max-w-[560px] gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleAddCustom();
+          }}
+        >
           <Input
             value={newUrl}
             onChange={(e) => setNewUrl(e.target.value)}
             placeholder="https://github.com/owner/repo"
           />
-          <Button onClick={handleAddCustom}>{text("Add", "添加")}</Button>
-        </div>
+          <Button type="submit" disabled={!newUrl.trim()}>{text("Add", "添加")}</Button>
+        </form>
       </section>
 
       {status && <div className="text-fs-xs text-text-secondary">{status}</div>}

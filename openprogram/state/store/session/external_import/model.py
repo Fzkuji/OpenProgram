@@ -91,6 +91,22 @@ class Turn:
     #: (its fingerprint, ids and times): its reply and pictures were let go once a later
     #: turn began. Only a whole reading writes it (``claude_code.LiveTranscripts``).
     stub: bool = False
+    #: Its secrets were removed (``sanitize.remove_secrets``). Only such a turn's text may
+    #: leave the process that read it (``reading``).
+    redacted: bool = False
+    #: The digest of a stub's reply, taken before it was let go, where that is known.
+    source_digest: Optional[str] = None
+
+    def let_go(self) -> None:
+        """Become a stub: what the reply and the pictures held is no longer kept."""
+        if self.stub:
+            return
+        self.source_fingerprint = self.fingerprint()
+        # Taken after secrets were removed; of a turn that was not cleaned it is not known.
+        self.source_digest = self.digest() if self.redacted else None
+        if self.blocks:
+            self.blocks = [{"type": "stub"}]
+        self.images, self.stub = [], True
 
     def reply_text(self) -> str:
         parts = [b["text"].strip() for b in self.blocks
@@ -102,6 +118,8 @@ class Turn:
 
     def digest(self) -> str:
         """Changes whenever the reply grows: more text, a call, a result."""
+        if self.source_digest is not None:
+            return self.source_digest
         h = hashlib.sha256()
         for b in self.blocks:
             if isinstance(b, ToolBlock):
@@ -129,6 +147,10 @@ class ExternalSession:
     model: str = ""
     #: The provider the agent ran ``model`` on, where the agent names one.
     model_provider: str = ""
+    #: Turns were taken back in the app (Codex's ``thread_rolled_back``), so it may hold none.
+    rolled_back: bool = False
+    #: Later turns follow: this is the conversation up to where it was cut (``reading``).
+    more: bool = False
 
     @property
     def started_at(self) -> Optional[float]:

@@ -74,7 +74,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">release.yml</code></th><td>只能手动给出 <code translate="no">tag</code>，带安装包发布（<code translate="no">vX.Y.0</code> 或 <code translate="no">--full</code>）时 <code translate="no">publish-github.sh --tag vX.Y.Z</code> 就是这样启动它；<code translate="no">rehearse</code> 构建并检查全部内容但不发布</td></tr>
 <tr><th scope="row"><code translate="no">release-runner-retry.yml</code></th><td>Release 运行或演练中有任务没等到 GitHub 的机器时，重新运行其中所有未成功的任务。人取消的运行，以及每个任务都分到了机器的运行，保持原样</td></tr>
-<tr><th scope="row"><code translate="no">docs-pages.yml</code></th><td>每次发版由 <code translate="no">publish-github.sh --tag</code> 启动，让网站显示发布的代码；其他时候手动</td></tr>
+<tr><th scope="row"><code translate="no">docs-pages.yml</code></th><td>每次发版由 <code translate="no">publish-github.sh --tag</code> 启动，让网站显示发布的代码；带安装包的发布在文件齐全后再由 <code translate="no">announce-when-built.sh</code> 启动一次，让网站直接链接到这些文件；其他时候手动</td></tr>
 <tr><th scope="row"><code translate="no">ci.yml</code>、<code translate="no">contributors-readme.yml</code>、<code translate="no">linux-release-smoke.yml</code>、<code translate="no">windows-install-smoke.yml</code></th><td>只能手动（<code translate="no">workflow_dispatch</code>）</td></tr>
 </tbody>
 </table>
@@ -194,7 +194,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tr><th scope="row">已验证的独立域名</th><td><code translate="no">openprogram.io</code> 已在 Fzkuji 账号下验证并绑定此仓库。保留 DNS TXT 所有权验证记录；<code translate="no">www</code> 指向该账号的 Pages 主机。个人主页独立保留。</td></tr>
 <tr><th scope="row">在代码里推导</th><td>canonical 和语言链接、sitemap、Markdown 副本、<code translate="no">llms.txt</code>、<code translate="no">robots.txt</code>、社交卡片地址、IndexNow 的主机和密钥、更新源及其主机。<code translate="no">docs/_static_root</code> 里的文件写 <code translate="no">{{SITE_URL}}</code>；只有自定义域名时构建才写 <code translate="no">CNAME</code></td></tr>
 <tr><th scope="row">挂载路径</th><td>构建写出的链接以 <code translate="no">OPENPROGRAM_DOCS_BASE</code> 开头：worker 里是 <code translate="no">/docs/</code>，工作流里是 <code translate="no">project_site.DOCS_PATH</code>。它们保持从根开始的绝对路径，因为站点脚本换页时保留侧栏、按路径匹配。放在站点根的文件（如 <code translate="no">favicon.ico</code>）通过这个路径的上一级链接，所以在地址自带的路径下也能找到</td></tr>
-<tr><th scope="row">相对链接</th><td>文档页之间手写的链接，包括指向 <code translate="no">../latest.html?&lt;name&gt;</code> 的最新版下载链接，以及落地页上的所有链接。<code translate="no">latest.js</code> 只读 GitHub 和页面自己的查询串</td></tr>
+<tr><th scope="row">相对链接</th><td>文档页之间手写的链接，包括指向 <code translate="no">../latest.html?&lt;name&gt;</code> 的最新版下载链接，以及落地页上的所有链接。发布时，最新版下载链接会换成发行版里文件的 URL（<a href="installation-packaging.zh.html#one-copy-per-file">做法</a>）</td></tr>
 <tr><th scope="row">写明地址</th><td>README、发行说明、安装脚本、落地页的 canonical 和社交地址、桌面 App 的更新源。<code translate="no">tests/unit/config/test_site_address.py</code> 在任何受跟踪文件写了别的网站地址时失败，文档页之间用了绝对链接时也失败</td></tr>
 <tr><th scope="row">运行时读取</th><td>站点根下的 <code translate="no">install</code>、<code translate="no">install.ps1</code> 和 <code translate="no">install.cmd</code>；<code translate="no">update-source.json</code>，可选，只在 GitHub 失败时读</td></tr>
 </tbody>
@@ -230,7 +230,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tbody>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_UPDATE_SIGNING_KEY</code> 缺失或不在 <code translate="no">RELEASE_PUBLIC_KEYS</code> 里</th><td>Windows 和 Linux App 被略过，并在发布说明里写明：没有受信任更新签名密钥的轻量壳 App 永远无法更新</td></tr>
 <tr><th scope="row">AppImage 构建失败</th><td>deb 照常发布</td></tr>
-<tr><th scope="row">每个文件一份</th><td>每个 App 只上传一次，文件名带版本号；最新版下载链接经文档站的 <code translate="no">latest.html</code> 解析（<a href="installation-packaging.zh.html#one-copy-per-file">原因</a>）</td></tr>
+<tr><th scope="row">每个文件一份</th><td>每个 App 只上传一次，文件名带版本号；发布网站时把最新版下载链接指向这些文件（<a href="installation-packaging.zh.html#one-copy-per-file">原因</a>）</td></tr>
 </tbody>
 </table>
 <p>仓库变量用来调整各分支。正常发布一个都不需要设置。</p>

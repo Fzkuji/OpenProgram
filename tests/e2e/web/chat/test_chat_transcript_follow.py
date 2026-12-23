@@ -240,32 +240,84 @@ window.unlock=()=>{document.getElementById('welcome-mount').innerHTML='';useSess
             browser.close()
 
 
-def test_send_during_older_load_then_fetches_latest(tmp_path):
+@pytest.fixture
+def follow_page(tmp_path):
+    """Start on the newest page. The test controls each real, correlated page read."""
     from playwright.sync_api import sync_playwright
+
     entry = history_wire_script() + r'''
-import React from 'react';import {createRoot} from 'react-dom/client';
+import React from 'react';
+import {createRoot} from 'react-dom/client';
 import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-stick';
 import {useSessionStore} from './lib/session-store';
-import {useSessionHistory,registerSessionHistory,updateSessionHistory} from './lib/chat/history/session-history';
-import {seedHistoryWindow,loadSessionHistoryWindow} from './lib/runtime-bridge/session/session-history-loader';
+import {useSessionHistory} from './lib/chat/history/session-history';
+import {loadSessionHistoryWindow} from './lib/runtime-bridge/session/session-history-loader';
 import {runtimeState,setSocket} from './lib/runtime-bridge/state';
 import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
 import {isFollowLocked} from './lib/chat/history/history-viewport';
-function page(id,start){let end=start+50;return {messages:Array.from({length:50},(_,i)=>({id:`${id}-${start+i}`,role:'user',content:`m${start+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-499`,before:start>0?`${id}-${start}`:null,after:end<500?`${id}-${end-1}`:null,start,end,total:500}};}
-class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){let req=JSON.parse(wire);if(req.action==='load_session')window.requests.push(req);}}
-window.requests=[];window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
-window.seed=(id,start)=>{const r=page(id,start);runtimeState.conversations[id]={id,messages:r.messages};seedWire(id,r);useSessionStore.getState().applyRead(id,r.messages);};
-window.reply=(req,fail=false)=>{let start=req.history_latest?450:req.history_before?Number(String(req.history_before).split('-').at(-1))-50:400;socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session_history_page',data:{id:fail?'wrong':req.session_id,action:'load_session',request_id:req.request_id,...asWire(page(req.session_id,start))}})}));};
-window.pageState=id=>useSessionHistory.getState().pages[id];
-runtimeState.currentSessionId='main';useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});window.seed('main',450);
-function Main(){const ids=useSessionStore(s=>s.messageOrder.main??[]);useChatAreaStick('main',ids.at(-1)??null,true);return <div id="chatArea" tabIndex={0}><div id="chatMessages">{ids.map(id=><div data-msg-id={id} className="row" key={id}>{id}</div>)}</div></div>;}
+import {lastSettledTakeLatest,peekTakeLatest} from './lib/chat/history/chat-scroll';
+
+function page(start) {
+  const end = start + 50;
+  const messages = Array.from({length:50}, (_,i)=>({
+    id:'main-'+(start+i), role:'user', rowKind:'user', content:'m'+(start+i), status:'completed'
+  }));
+  return {messages,history:{
+    head_id:'main-499', before:start>0?messages[0].id:null, after:end<500?messages.at(-1).id:null,
+    start,end,total:500
+  }};
+}
+class Socket extends EventTarget {
+  static OPEN=1; readyState=1;
+  send(wire){
+    const request = JSON.parse(wire);
+    if(request.action==='load_session') window.requests.push(request);
+    if(request.action==='chat') window.sends.push(request);
+  }
+}
+window.requests=[];window.sends=[];window.WebSocket=Socket;
+const socket=new Socket();setSocket(socket);
+window.reply=(req,fail=false)=>{
+  const index=id=>Number(id.split('-').at(-1));
+  const start = req.history_latest ? 450 : req.history_before
+    ? index(req.history_before)-50 : index(req.history_around)-25;
+  socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({
+    type:'session_history_page', data:{
+      id:fail?'wrong':req.session_id,action:'load_session',request_id:req.request_id,...asWire(page(start))
+    }
+  })}));
+};
+const initial=page(450);
+runtimeState.currentSessionId='main';
+runtimeState.conversations.main={id:'main',messages:initial.messages};
+useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});
+seedWire('main',initial);
+useSessionStore.getState().applyRead('main',initial.messages);
+
+function Main() {
+  const ids=useSessionStore(s=>s.messageOrder.main);
+  const {detached,jumpToLatest}=useChatAreaStick('main',ids.at(-1)??null,true);
+  return <>
+    <div id="chatArea" tabIndex={0}><div id="chatMessages">
+      {ids.map(id=><div data-msg-id={id} className="row" key={id}>{id}</div>)}
+    </div></div>
+    {detached&&<button onClick={jumpToLatest}>Jump</button>}
+  </>;
+}
 createRoot(document.getElementById('mount')).render(<Main/>);
-window.beginOlder=()=>{const g=useSessionHistory.getState().pages.main.generation;updateSessionHistory('main',g,{loading:true,error:false});};
-window.endOlder=()=>{const g=useSessionHistory.getState().pages.main.generation;updateSessionHistory('main',g,{loading:false});};
+window.pageState=()=>useSessionHistory.getState().pages.main;
+window.load=direction=>loadSessionHistoryWindow('main',direction,direction==='around'?'main-425':undefined);
 window.send=()=>sendChatMessage({text:'during older',sessionId:'main',thinking:'medium',webSearchEnabled:false});
 window.locked=()=>isFollowLocked('main');
+window.latestCount=()=>window.requests.filter(r=>r.history_latest).length;
+window.noteGen=()=>peekTakeLatest('main','main')?.generation??null;
+window.settled=()=>lastSettledTakeLatest('main','main');
+window.remaining=()=>{
+  const area=document.getElementById('chatArea');
+  return Math.abs(area.scrollHeight-area.scrollTop-area.clientHeight);
+};
 '''
-    bundle = tmp_path / "older-send.js"
+    bundle = tmp_path / "during-read.js"
     subprocess.run(
         [
             "node",
@@ -279,214 +331,145 @@ window.locked=()=>isFollowLocked('main');
         check=True,
         capture_output=True,
     )
-    shell = tmp_path / "older-send.html"
+    shell = tmp_path / "during-read.html"
     shell.write_text(
-        "<!doctype html><style>#chatArea{height:500px;overflow:auto}.row{height:120px}</style><div id='mount'></div>"
+        "<!doctype html><style>#chatArea{height:500px;overflow:auto;overflow-anchor:none}.row{height:120px}</style><div id='mount'></div>"
     )
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        try:
+
+        def open_page(*, in_history=True):
             page = browser.new_page()
             page.goto(shell.as_uri())
             page.add_script_tag(path=str(bundle))
-            page.wait_for_function("document.getElementById('chatArea')")
-            page.evaluate("window.beginOlder()")
-            page.wait_for_function("window.pageState('main').loading===true")
-            assert page.evaluate("window.send()") is True
-            page.wait_for_function("window.locked()===true")
-            page.wait_for_timeout(50)
-            page.evaluate("window.endOlder()")
-            page.wait_for_function("window.requests.some(r=>r.history_latest)")
-            page.evaluate("window.requests.splice(0).forEach(r=>window.reply(r))")
-            page.wait_for_function("Math.abs(document.getElementById('chatArea').scrollHeight-document.getElementById('chatArea').scrollTop-document.getElementById('chatArea').clientHeight)<8")
+            page.wait_for_function("document.getElementById('chatArea') && window.remaining()<8")
+            if in_history:
+                # A real seek leaves an older window on screen with a newer cursor.
+                # Mounting on that window would first request a different latest read.
+                page.evaluate("void window.load('around')")
+                page.wait_for_function("window.requests.some(r=>r.history_around==='main-425')")
+                page.evaluate("window.reply(window.requests.shift())")
+                page.wait_for_function("!window.pageState().loading && window.pageState().after==='main-449'")
+            page.locator("#chatArea").dispatch_event("wheel", {"deltaY": -80})
+            page.evaluate("document.getElementById('chatArea').scrollTop=0")
+            page.wait_for_function("window.remaining()>8 && document.querySelector('button')")
+            return page
+
+        try:
+            yield open_page
         finally:
             browser.close()
 
 
-def test_jump_during_older_send_wait_still_fetches_latest(tmp_path):
-    from playwright.sync_api import sync_playwright
-    entry = history_wire_script() + r'''
-import React from 'react';import {createRoot} from 'react-dom/client';
-import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-stick';
-import {useSessionStore} from './lib/session-store';
-import {useSessionHistory,registerSessionHistory} from './lib/chat/history/session-history';
-import {seedHistoryWindow,loadOlderSessionHistory} from './lib/runtime-bridge/session/session-history-loader';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
-import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
-import {isFollowLocked} from './lib/chat/history/history-viewport';
-import {lastSettledTakeLatest,peekTakeLatest} from './lib/chat/history/chat-scroll';
-function page(id,start){let end=start+50;return {messages:Array.from({length:50},(_,i)=>({id:`${id}-${start+i}`,role:'user',content:`m${start+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-499`,before:start>0?`${id}-${start}`:null,after:end<500?`${id}-${end-1}`:null,start,end,total:500}};}
-class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){let req=JSON.parse(wire);if(req.action==='load_session')window.requests.push(req);}}
-window.requests=[];window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
-window.seed=(id,start)=>{const r=page(id,start);runtimeState.conversations[id]={id,messages:r.messages};seedWire(id,r);useSessionStore.getState().applyRead(id,r.messages);};
-window.reply=(req,fail=false)=>{let start=req.history_latest?450:req.history_before?Number(String(req.history_before).split('-').at(-1))-50:400;socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session_history_page',data:{id:fail?'wrong':req.session_id,action:'load_session',request_id:req.request_id,...asWire(page(req.session_id,start))}})}));};
-window.pageState=id=>useSessionHistory.getState().pages[id];
-runtimeState.currentSessionId='main';useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});window.seed('main',450);
-function Main(){const ids=useSessionStore(s=>s.messageOrder.main??[]);const {detached,jumpToLatest}=useChatAreaStick('main',ids.at(-1)??null,true);window.jump=jumpToLatest;return <><div id="chatArea" tabIndex={0}><div id="chatMessages">{ids.map(id=><div data-msg-id={id} className="row" key={id}>{id}</div>)}</div></div>{detached&&<button onClick={jumpToLatest}>Jump</button>}</>;}
-createRoot(document.getElementById('mount')).render(<Main/>);
-window.loadOlder=()=>loadOlderSessionHistory('main');
-window.send=()=>sendChatMessage({text:'during older',sessionId:'main',thinking:'medium',webSearchEnabled:false});
-window.locked=()=>isFollowLocked('main');
-window.latestCount=()=>window.requests.filter(r=>r.history_latest).length;
-window.noteGen=()=>peekTakeLatest('main','main')?.generation??null;
-window.settled=()=>lastSettledTakeLatest('main','main');
-'''
-    bundle = tmp_path / "older-send-jump.js"
-    built = subprocess.run(
-        [
-            "node",
-            "-e",
-            "require('esbuild').buildSync({stdin:{contents:process.argv[3],resolveDir:process.argv[1],loader:'tsx'},bundle:true,format:'iife',platform:'browser',jsx:'automatic',loader:{'.css':'empty'},outfile:process.argv[2],tsconfig:process.argv[1]+'/tsconfig.json'});",
-            str(ROOT / "apps/web"),
-            str(bundle),
-            entry,
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    if built.returncode != 0:
-        raise AssertionError(built.stderr)
-    shell = tmp_path / "older-send-jump.html"
-    shell.write_text(
-        "<!doctype html><style>#chatArea{height:500px;overflow:auto}.row{height:120px}</style><div id='mount'></div>"
-    )
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
-        try:
-            page = browser.new_page()
-            page.goto(shell.as_uri())
-            page.add_script_tag(path=str(bundle))
-            page.wait_for_function("document.getElementById('chatArea')")
-            page.evaluate("const a=document.getElementById('chatArea');a.scrollTop=0")
-            page.evaluate("void window.loadOlder()")
-            page.wait_for_function("window.pageState('main').loading===true")
-            page.wait_for_function("window.requests.some(r=>r.history_before)")
-            assert page.evaluate("window.send()") is True
-            page.wait_for_function("window.locked()===true")
-            page.wait_for_function("document.querySelector('button')")
-            page.evaluate("void window.jump()")
-            page.wait_for_timeout(30)
-            older = page.evaluate("window.requests.filter(r=>r.history_before)")
-            page.evaluate("(reqs)=>reqs.forEach(r=>window.reply(r))", older)
-            page.wait_for_function("window.latestCount()>0")
-            latest = page.evaluate("window.requests.filter(r=>r.history_latest)")
-            page.evaluate("(reqs)=>reqs.forEach(r=>window.reply(r))", latest)
-            page.wait_for_function("Math.abs(document.getElementById('chatArea').scrollHeight-document.getElementById('chatArea').scrollTop-document.getElementById('chatArea').clientHeight)<8")
-            page.wait_for_function("window.locked()===false")
-            page.wait_for_function("window.settled()>=window.noteGen()")
-        finally:
-            browser.close()
+def _start_page_read(page, direction="older"):
+    page.evaluate("direction=>{void window.load(direction)}", direction)
+    page.wait_for_function("direction=>window.pageState().loading && window.pageState().loadingDirection===direction", arg=direction)
+    assert page.evaluate("window.requests.length") == 1
+    cursor = "history_before" if direction == "older" else "history_around"
+    assert page.evaluate("key=>!!window.requests[0][key]", cursor)
+    assert page.evaluate("window.remaining()") > 8
 
 
-def test_cancelled_or_failed_jump_releases_lock_and_does_not_retry(tmp_path):
-    from playwright.sync_api import sync_playwright
-    entry = history_wire_script() + r'''
-import React from 'react';import {createRoot} from 'react-dom/client';
-import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-stick';
-import {useSessionStore} from './lib/session-store';
-import {useSessionHistory,registerSessionHistory} from './lib/chat/history/session-history';
-import {seedHistoryWindow,loadOlderSessionHistory} from './lib/runtime-bridge/session/session-history-loader';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
-import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
-import {isFollowLocked} from './lib/chat/history/history-viewport';
-import {lastSettledTakeLatest,peekTakeLatest} from './lib/chat/history/chat-scroll';
-function page(id,start){let end=start+50;return {messages:Array.from({length:50},(_,i)=>({id:`${id}-${start+i}`,role:'user',content:`m${start+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-499`,before:start>0?`${id}-${start}`:null,after:end<500?`${id}-${end-1}`:null,start,end,total:500}};}
-class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){let req=JSON.parse(wire);if(req.action==='load_session')window.requests.push(req);}}
-window.requests=[];window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
-window.seed=(id,start)=>{const r=page(id,start);runtimeState.conversations[id]={id,messages:r.messages};seedWire(id,r);useSessionStore.getState().applyRead(id,r.messages);};
-window.reply=(req,fail=false)=>{let start=req.history_latest?450:req.history_before?Number(String(req.history_before).split('-').at(-1))-50:400;socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session_history_page',data:{id:fail?'wrong':req.session_id,action:'load_session',request_id:req.request_id,...asWire(page(req.session_id,start))}})}));};
-window.pageState=id=>useSessionHistory.getState().pages[id];
-runtimeState.currentSessionId='main';useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});window.seed('main',200);
-function Main(){const ids=useSessionStore(s=>s.messageOrder.main??[]);const {detached,jumpToLatest}=useChatAreaStick('main',ids.at(-1)??null,true);window.jump=jumpToLatest;return <><div id="chatArea" tabIndex={0}><div id="chatMessages">{ids.map(id=><div data-msg-id={id} className="row" key={id}>{id}</div>)}</div></div>{detached&&<button onClick={jumpToLatest}>Jump</button>}</>;}
-createRoot(document.getElementById('mount')).render(<Main/>);
-window.loadOlder=()=>loadOlderSessionHistory('main');
-window.send=()=>sendChatMessage({text:'during older',sessionId:'main',thinking:'medium',webSearchEnabled:false});
-window.locked=()=>isFollowLocked('main');
-window.latestCount=()=>window.requests.filter(r=>r.history_latest).length;
-window.noteGen=()=>peekTakeLatest('main','main')?.generation??null;
-window.settled=()=>lastSettledTakeLatest('main','main');
-window.wheel=()=>{const a=document.getElementById('chatArea');a.dispatchEvent(new WheelEvent('wheel',{deltaY:-80,bubbles:true}));};
-'''
-    bundle = tmp_path / "jump-cancel.js"
-    built = subprocess.run(
-        [
-            "node",
-            "-e",
-            "require('esbuild').buildSync({stdin:{contents:process.argv[3],resolveDir:process.argv[1],loader:'tsx'},bundle:true,format:'iife',platform:'browser',jsx:'automatic',loader:{'.css':'empty'},outfile:process.argv[2],tsconfig:process.argv[1]+'/tsconfig.json'});",
-            str(ROOT / "apps/web"),
-            str(bundle),
-            entry,
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    if built.returncode != 0:
-        raise AssertionError(built.stderr)
-    shell = tmp_path / "jump-cancel.html"
-    shell.write_text(
-        "<!doctype html><style>#chatArea{height:500px;overflow:auto}.row{height:120px}</style><div id='mount'></div>"
-    )
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
-        try:
-            page = browser.new_page()
-            page.goto(shell.as_uri())
-            page.add_script_tag(path=str(bundle))
-            page.wait_for_function("document.getElementById('chatArea')")
-            page.evaluate("const a=document.getElementById('chatArea');a.scrollTop=0")
-            page.evaluate("void window.jump()")
-            page.wait_for_function("window.locked()===true")
-            page.evaluate("window.wheel()")
-            page.wait_for_function("window.locked()===false")
-            latest_pending = page.evaluate("window.requests.filter(r=>r.history_latest)")
-            if latest_pending:
-                page.evaluate("(reqs)=>reqs.forEach(r=>window.reply(r))", latest_pending)
-                page.wait_for_function("window.pageState('main').loading===false")
-            before = page.evaluate("document.getElementById('chatArea').scrollTop")
-            page.evaluate("void window.loadOlder()")
-            page.wait_for_function("window.requests.some(r=>r.history_before)")
-            older = page.evaluate("window.requests.filter(r=>r.history_before)")
-            page.evaluate("(reqs)=>reqs.forEach(r=>window.reply(r))", older)
-            page.wait_for_function(
-                "(top)=>document.getElementById('chatArea').scrollTop>top+1000",
-                arg=before,
-            )
-            remain = page.evaluate(
-                "Math.abs(document.getElementById('chatArea').scrollHeight-document.getElementById('chatArea').scrollTop-document.getElementById('chatArea').clientHeight)"
-            )
-            assert remain > 8
+def _send_waiting_for_latest(page):
+    assert page.evaluate("window.send()") is True
+    page.wait_for_function("window.locked()===true")
+    assert page.evaluate("window.sends.length") == 1
+    assert page.evaluate("window.latestCount()") == 0
 
-            page2 = browser.new_page()
-            page2.goto(shell.as_uri())
-            page2.add_script_tag(path=str(bundle))
-            page2.wait_for_function("document.getElementById('chatArea')")
-            page2.evaluate("window.seed('main',450)")
-            page2.evaluate("const a=document.getElementById('chatArea');a.scrollTop=0")
-            page2.evaluate("void window.loadOlder()")
-            page2.wait_for_function("window.pageState('main').loading===true")
-            assert page2.evaluate("window.send()") is True
-            page2.wait_for_function("window.locked()===true")
-            page2.evaluate("void window.jump()")
-            page2.wait_for_timeout(30)
-            older2 = page2.evaluate("window.requests.filter(r=>r.history_before)")
-            page2.evaluate("(reqs)=>reqs.forEach(r=>window.reply(r))", older2)
-            page2.wait_for_function("window.latestCount()>0")
-            fail_count = page2.evaluate("window.latestCount()")
-            latest2 = page2.evaluate("window.requests.filter(r=>r.history_latest)")
-            page2.evaluate("(reqs)=>reqs.forEach(r=>window.reply(r,true))", latest2)
-            page2.wait_for_function("window.locked()===false")
-            page2.wait_for_timeout(80)
-            page2.evaluate("void window.loadOlder()")
-            page2.wait_for_timeout(150)
-            assert page2.evaluate("window.latestCount()") == fail_count
-            remain2 = page2.evaluate(
-                "Math.abs(document.getElementById('chatArea').scrollHeight-document.getElementById('chatArea').scrollTop-document.getElementById('chatArea').clientHeight)"
-            )
-            assert remain2 > 8
-        finally:
-            browser.close()
+
+def _finish_read_and_get_latest(page):
+    page.evaluate("window.reply(window.requests[0])")
+    page.wait_for_function("window.latestCount()>0")
+    assert page.evaluate("window.latestCount()") == 1
+    assert page.evaluate("window.locked()") is True
+
+
+def _finish_jump(page):
+    page.evaluate("window.reply(window.requests.find(r=>r.history_latest))")
+    page.wait_for_function("window.remaining()<8")
+    page.wait_for_function("window.locked()===false")
+    page.wait_for_function("window.settled()>=window.noteGen()")
+    assert page.evaluate("window.pageState().end") == 500
+    assert page.evaluate("window.latestCount()") == 1
+    assert page.evaluate("window.sends.length") == 1
+
+
+@pytest.mark.parametrize("direction", ["older", "around"])
+def test_send_during_older_load_then_fetches_latest(follow_page, direction):
+    page = follow_page(in_history=direction == "older")
+    _start_page_read(page, direction)
+    _send_waiting_for_latest(page)
+    page.wait_for_timeout(50)
+    assert page.evaluate("window.remaining()") > 8
+    _finish_read_and_get_latest(page)
+    _finish_jump(page)
+
+
+def test_send_during_tail_prefetch_follows_without_rereading(follow_page):
+    page = follow_page(in_history=False)
+    _start_page_read(page)
+    assert page.evaluate("window.pageState().after") is None
+    assert page.evaluate("window.send()") is True
+    page.wait_for_function("window.remaining()<8 && window.settled()>=window.noteGen()")
+    assert page.evaluate("window.locked()") is False
+    assert page.evaluate("window.pageState().loadingDirection") == "older"
+    assert page.evaluate("window.requests.length") == 1
+    page.evaluate("window.reply(window.requests[0])")
+    page.wait_for_function("!window.pageState().loading && window.remaining()<8")
+    assert page.evaluate("window.pageState().start") == 400
+    assert page.evaluate("window.pageState().after") is None
+    assert page.evaluate("window.latestCount()") == 0
+    assert page.evaluate("window.sends.length") == 1
+
+
+def test_jump_during_older_send_wait_still_fetches_latest(follow_page):
+    page = follow_page()
+    _start_page_read(page)
+    _send_waiting_for_latest(page)
+    page.get_by_role("button", name="Jump", exact=True).click()
+    page.wait_for_timeout(30)
+    assert page.evaluate("window.latestCount()") == 0
+    _finish_read_and_get_latest(page)
+    _finish_jump(page)
+
+
+def test_cancelled_or_failed_jump_releases_lock_and_does_not_retry(follow_page):
+    page = follow_page()
+    page.get_by_role("button", name="Jump", exact=True).click()
+    page.wait_for_function("window.locked()===true")
+    page.locator("#chatArea").dispatch_event("wheel", {"deltaY": -80})
+    page.wait_for_function("window.locked()===false")
+    assert page.evaluate("window.latestCount()") == 1
+    page.evaluate("window.reply(window.requests.shift())")
+    page.wait_for_function("window.pageState().loading===false")
+    before = page.evaluate("document.getElementById('chatArea').scrollTop")
+    _start_page_read(page)
+    page.evaluate("window.reply(window.requests.shift())")
+    page.wait_for_function(
+        "(top)=>document.getElementById('chatArea').scrollTop>top+1000", arg=before,
+    )
+    assert page.evaluate("window.remaining()") > 8
+    assert page.evaluate("window.requests.length") == 0
+
+    page2 = follow_page()
+    _start_page_read(page2)
+    _send_waiting_for_latest(page2)
+    page2.get_by_role("button", name="Jump", exact=True).click()
+    page2.wait_for_timeout(30)
+    _finish_read_and_get_latest(page2)
+    fail_count = page2.evaluate("window.latestCount()")
+    page2.evaluate("window.reply(window.requests.find(r=>r.history_latest),true)")
+    page2.wait_for_function("window.locked()===false")
+    page2.wait_for_timeout(80)
+    page2.evaluate("void window.load('older')")
+    page2.wait_for_function("window.requests.filter(r=>r.history_before).length===2")
+    page2.wait_for_timeout(150)
+    assert page2.evaluate("window.latestCount()") == fail_count
+    page2.evaluate("window.reply(window.requests.at(-1))")
+    page2.wait_for_function("!window.pageState().loading")
+    assert page2.evaluate("window.latestCount()") == fail_count
+    assert page2.evaluate("window.locked()") is False
+    assert page2.evaluate("window.remaining()") > 8
 
 
 def test_cold_activation_follows_async_transcript_and_later_growth(tmp_path):

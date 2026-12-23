@@ -14,7 +14,10 @@ when its current turn ends.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 import logging
+from typing import Literal
 
 _log = logging.getLogger(__name__)
 
@@ -118,6 +121,17 @@ def resolve_branch_harness_model(
     return None
 
 
+@dataclass(frozen=True)
+class DeliveryAdmission:
+    """The durable identity of a delivery, independent of its human-readable notice."""
+
+    kind: Literal["steering", "queued", "delivered"]
+    session_id: str
+    target_tip: str
+    execution_id: str
+    command_id: str | None = None
+
+
 def deliver(
     *,
     message: str,
@@ -134,6 +148,7 @@ def deliver(
     job_id: str | None = None,
     ancestors: list[str] | None = None,
     steer: bool = False,
+    on_admitted: Callable[[DeliveryAdmission], None] | None = None,
 ) -> str:
     """Admit the delivery Job and start or queue it; the tool's result text.
 
@@ -153,6 +168,10 @@ def deliver(
         target_label,
         target_uses_harness,
     )
+
+    def admitted(kind, execution_id: str, command_id: str | None = None) -> None:
+        if on_admitted is not None:
+            on_admitted(DeliveryAdmission(kind, run_session, target_tip, execution_id, command_id))
 
     # Named after the target branch, so the reply notice says who answered.
     label = target_label(run_session, target_tip, sid)
@@ -176,6 +195,7 @@ def deliver(
     busy = inbox.target_busy(run_session, tip, sid)
     if busy:
         steered = _steer_own_helper(
+            admitted=admitted,
             message=message, delivery_message=delivery_message, sid=sid, aid=aid,
             parent_agent=parent_agent, chosen_agent=chosen_agent, run_session=run_session,
             target_tip=target_tip, caller_authority=caller_authority, messages=messages,
@@ -185,6 +205,7 @@ def deliver(
             return steered
         if steer:
             steered = _steer_active_session(
+                admitted=admitted,
                 message=message,
                 delivery_message=delivery_message,
                 use_external_header=use_external_header,
@@ -285,6 +306,7 @@ def deliver(
                         f"{type(cancel_error).__name__}: {cancel_error}")
             return ("[send_message] duplicate message ignored — an identical message "
                     "from you is already queued for this target (sent within the last 60s).")
+        admitted("queued", job.id)
         hold_for_relay(job)
         # Race window: the target may have finished between the busy check
         # and the enqueue; drain runs only what is ready.
@@ -329,6 +351,7 @@ def deliver(
         )
     except Exception as e:  # noqa: BLE001
         return f"[send_message error] {type(e).__name__}: {e}"
+    admitted("delivered", job_id)
     if run_session != sid:
         inbox.note_session_delivery(run_session, job_id)
     hold_for_relay(job_id)
@@ -362,7 +385,7 @@ def _enqueue_steer_fallback(
 
 
 def _steer_own_helper(
-    *, message: str, delivery_message: str, sid: str, aid: str, parent_agent: str | None,
+    *, admitted, message: str, delivery_message: str, sid: str, aid: str, parent_agent: str | None,
     chosen_agent: str, run_session: str, target_tip: str, caller_authority: dict,
     messages: int, generations: int, from_name: str, label: str,
     ancestors: list[str] | None,
@@ -381,6 +404,7 @@ def _steer_own_helper(
     )
     if command_id is None:
         return None
+    admitted("steering", helper.id, command_id)
     _enqueue_steer_fallback(
         execution_id=helper.id, command_id=command_id, message=message, sid=sid, aid=aid,
         parent_agent=parent_agent, chosen_agent=chosen_agent, run_session=run_session,
@@ -398,6 +422,7 @@ def _steer_own_helper(
 
 def _steer_active_session(
     *,
+    admitted,
     message: str,
     delivery_message: str,
     use_external_header: bool,
@@ -448,6 +473,7 @@ def _steer_active_session(
     )
     if command_id is None:
         return None
+    admitted("steering", exec_id, command_id)
     _enqueue_steer_fallback(
         execution_id=exec_id, command_id=command_id, message=message, sid=sid, aid=aid,
         parent_agent=parent_agent, chosen_agent=chosen_agent, run_session=run_session,

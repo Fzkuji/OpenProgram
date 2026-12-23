@@ -5,8 +5,9 @@
  * Automations. Inbox lists what always-on Agents and scheduled task runs
  * left for the user; Scheduled lists the tasks, as a list or a calendar.
  */
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { QueryClientContext } from "@tanstack/react-query";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { ManagePage, ManagePageHeader, managePageStyles as shared } from "@/components/ui/manage-page";
 import { ScheduledTasks } from "@/components/scheduler/scheduler-page";
@@ -22,6 +23,8 @@ export function TasksPage() {
   const router = useRouter();
   const asked = coerceTasksTab(useSearchParams()?.get("tab"));
   const inbox = usePendingInbox();
+  const queryClient = useContext(QueryClientContext);
+  const [refreshingInbox, setRefreshingInbox] = useState(false);
   const [tab, setTab] = useState<TasksTab | null>(() => asked);
   const [scheduledCount, setScheduledCount] = useState<number | undefined>(() => lastKept<unknown[]>(TASKS_KEY)?.length);
 
@@ -68,7 +71,26 @@ export function TasksPage() {
     />
   );
 
-  if (tab === "inbox") return <TasksInbox header={header} items={inbox.items} />;
+  async function refreshInbox() {
+    if (!queryClient || refreshingInbox) return;
+    setRefreshingInbox(true);
+    try {
+      await queryClient.invalidateQueries({ queryKey: ["always-on-pending"] });
+    } finally {
+      setRefreshingInbox(false);
+    }
+  }
+
+  if (tab === "inbox") {
+    return (
+      <TasksInbox
+        header={header}
+        items={inbox.items}
+        onRefresh={() => { void refreshInbox(); }}
+        refreshing={refreshingInbox}
+      />
+    );
+  }
   if (tab === "scheduled") return <ScheduledTasks header={header} onCountChange={setScheduledCount} />;
   return (
     <ManagePage>

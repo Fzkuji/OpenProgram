@@ -206,7 +206,7 @@ test("deny with a note sends the note as the reason in one decline", async () =>
   await mounted(decision, async ({ host, button, frames, resolved }) => {
     await typeNote(host, button, "Deny with a note", "Keep build/ and just run npm run build");
     assert.equal(button("Allow once"), undefined, "the note replaces the approve controls");
-    assert.match(host.textContent, /goes to the agent with the denial/);
+    assert.match(host.textContent, /goes to the agent with the denial/i);
     await act(async () => button("Deny and send").click());
     assert.equal(frames.length, 1);
     assert.equal(frames[0].action, "execution.wait.decline");

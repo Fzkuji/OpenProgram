@@ -1,6 +1,7 @@
 """JobRunner dispatch operations."""
 from __future__ import annotations
 from concurrent.futures import Future
+from openprogram.host._platform import background_passes
 from openprogram.runtime.jobs.runner import shared
 
 
@@ -147,7 +148,7 @@ class DispatchOperations:
             # commit by another thread (an admission, a finished job, a
             # resource intent) or a self-update file (the maintenance
             # marker). The long wait is only a safety net.
-            self._dispatch_wake.wait(shared._DISPATCH_RESYNC_SECS)
+            background_passes.wait(self._dispatch_wake, shared._DISPATCH_RESYNC_SECS)
             self._dispatch_wake.clear()
             # A continue/step command writes its intent before capacity is
             # claimed.  Reconcile that hand-off before selecting the next
@@ -159,312 +160,328 @@ class DispatchOperations:
                 shared._log.exception("failed to reconcile pending Job resource claims")
             blocked_sessions: set[str] = set()
             while not self._shutdown_event.is_set():
-                if not self._executor_slots.acquire(blocking=False):
-                    break
                 try:
-                    from openprogram.runtime import maintenance
                     with self._initial_step_claim_lock:
-                        claim = maintenance.claim_job(self._governor,
-                            state=self._maintenance_state,
-                            owner_instance_id=self._instance_id,
-                            excluded_sessions=blocked_sessions,
-                            only_job_id=self._claim_only_job_id,
-                        )
+                        claim = self._claim_job(blocked_sessions, self._claim_only_job_id)
                 except Exception:
-                    self._executor_slots.release()
                     shared._log.exception("failed to claim next durable job")
                     break
                 if claim is None:
-                    self._executor_slots.release()
                     break
-                # The durable canonical record is the dispatch gate.  A
-                # resumed Job remains paused until its resource claim reaches
-                # this dispatcher, where RuntimeControlService creates its
-                # next attempt.  JobStore is never used to upgrade lifecycle.
-                canonical = self._execution_store.get_execution(claim.job_id)
-                canonical_job = self._canonical_job(claim.job_id)
-                resume_command_id = self._claimed_resume_command_id(claim.job_id)
-                resume_command = (
-                    self._execution_store.get_command(resume_command_id)
-                    if resume_command_id is not None else None
+                self._dispatch_claim(claim, blocked_sessions)
+
+
+    def _claim_job(self, blocked_sessions: set[str], only_job_id: str | None):
+        """Take one local slot and one durable claim, or neither."""
+        from openprogram.runtime import maintenance
+
+        if not self._executor_slots.acquire(blocking=False):
+            return None
+        claim = None
+        try:
+            claim = maintenance.claim_job(
+                self._governor, state=self._maintenance_state, owner_instance_id=self._instance_id,
+                excluded_sessions=blocked_sessions, only_job_id=only_job_id,
+            )
+            return claim
+        finally:
+            if claim is None:
+                self._executor_slots.release()
+
+
+    def _dispatch_claim(self, claim, blocked_sessions: set[str]):
+        """Only a submitted driver takes ownership of the executor slot."""
+        done = None
+        try:
+            done = self._submit_claim(claim, blocked_sessions)
+            return done
+        finally:
+            if done is None:
+                self._executor_slots.release()
+
+
+    def _submit_claim(self, claim, blocked_sessions: set[str]):
+        # The durable canonical record is the dispatch gate.  A
+        # resumed Job remains paused until its resource claim reaches
+        # this dispatcher, where RuntimeControlService creates its
+        # next attempt.  JobStore is never used to upgrade lifecycle.
+        canonical = self._execution_store.get_execution(claim.job_id)
+        canonical_job = self._canonical_job(claim.job_id)
+        resume_command_id = self._claimed_resume_command_id(claim.job_id)
+        resume_command = (
+            self._execution_store.get_command(resume_command_id)
+            if resume_command_id is not None else None
+        )
+        claimed_resume = (
+            canonical is not None
+            and canonical.status.value in {"paused", "queued"}
+            and resume_command is not None
+            and resume_command.status.value == "accepted"
+            and resume_command.kind.value in {
+                "execution.continue", "execution.step",
+            }
+            and (
+                canonical.status.value == "paused"
+                or (
+                    canonical.status.value == "queued"
+                    and resume_command.kind.value == "execution.step"
                 )
-                claimed_resume = (
-                    canonical is not None
-                    and canonical.status.value in {"paused", "queued"}
-                    and resume_command is not None
-                    and resume_command.status.value == "accepted"
-                    and resume_command.kind.value in {
-                        "execution.continue", "execution.step",
-                    }
-                    and (
-                        canonical.status.value == "paused"
-                        or (
-                            canonical.status.value == "queued"
-                            and resume_command.kind.value == "execution.step"
-                        )
+            )
+        )
+        if (
+            canonical is None
+            or (canonical.status.value != "queued" and not claimed_resume)
+            or canonical_job is None
+        ):
+            if canonical is not None and canonical.status.value in {
+                "completed", "cancelled", "failed", "interrupted",
+            }:
+                try:
+                    self._project_canonical_terminal(
+                        canonical,
+                        admission_owner_instance_id=self._instance_id,
+                        admission_lease_generation=claim.lease_generation,
                     )
-                )
-                if (
-                    canonical is None
-                    or (canonical.status.value != "queued" and not claimed_resume)
-                    or canonical_job is None
-                ):
-                    if canonical is not None and canonical.status.value in {
-                        "completed", "cancelled", "failed", "interrupted",
-                    }:
-                        try:
-                            self._project_canonical_terminal(
-                                canonical,
-                                admission_owner_instance_id=self._instance_id,
-                                admission_lease_generation=claim.lease_generation,
-                            )
-                        except Exception:
-                            shared._log.exception(
-                                "failed to project terminal claim for %s",
-                                claim.job_id,
-                            )
-                            # Keep the durable admission fenced while the
-                            # projection is repaired, then return the slot.
-                            try:
-                                self._governor.block_dispatch(claim.job_id)
-                                self._governor.requeue_job(
-                                    claim.job_id,
-                                    owner_instance_id=self._instance_id,
-                                    lease_generation=claim.lease_generation,
-                                )
-                            except Exception:
-                                shared._log.exception(
-                                    "failed to park terminal claim for %s",
-                                    claim.job_id,
-                                )
-                        self._executor_slots.release()
-                        self._dispatch_wake.set()
-                        continue
-                    reason_code = (
-                        canonical.reason_code
-                        if canonical is not None and canonical.reason_code
-                        else "error.canonical_admission"
+                except Exception:
+                    shared._log.exception(
+                        "failed to project terminal claim for %s",
+                        claim.job_id,
                     )
-                    projection = shared._store_load(claim.session_id, claim.job_id)
-                    if projection is not None and not shared.is_terminal(projection.status):
-                        try:
-                            shared._store_update_status(
-                                claim.session_id,
-                                claim.job_id,
-                                shared.JobStatus.ERRORED,
-                                error="canonical execution admission is missing",
-                                reason_code=reason_code,
-                            )
-                        except Exception:
-                            shared._log.exception(
-                                "failed to terminalize invalid claim projection for %s",
-                                claim.job_id,
-                            )
+                    # Keep the durable admission fenced while the
+                    # projection is repaired, then return the slot.
                     try:
-                        released = self._governor.release_job(
+                        self._governor.block_dispatch(claim.job_id)
+                        self._governor.requeue_job(
                             claim.job_id,
-                            reason_code,
                             owner_instance_id=self._instance_id,
                             lease_generation=claim.lease_generation,
                         )
                     except Exception:
-                        released = False
                         shared._log.exception(
-                            "failed to release terminal claim for job %s",
+                            "failed to park terminal claim for %s",
                             claim.job_id,
                         )
-                    if released:
-                        projection = shared._store_load(claim.session_id, claim.job_id)
-                        if projection is not None:
-                            self._broadcast_job_status(projection)
-                            self._update_attach_card(projection)
-                        self._wake_done(claim.job_id)
-                        with self._lock:
-                            self._jobs.pop(claim.job_id, None)
-                            self._done_events.pop(claim.job_id, None)
-                        self._executor_slots.release()
-                        self._dispatch_wake.set()
-                        continue
-                time_limits = self._governor.job_time_limits(claim.job_id)
-                claimed_monotonic = self._monotonic()
-                # Establish the process-local handle before canonical
-                # activation.  The driver must retain this exact Event; a
-                # later lookup must not silently replace it.
-                with self._lock:
-                    entry = self._jobs.get(claim.job_id)
-                    if entry is None:
-                        cancel_ev = shared.threading.Event()
-                        done_ev = self._done_events.setdefault(
-                            claim.job_id, shared.threading.Event(),
-                        )
-                        entry = {
-                            "event": cancel_ev,
-                            "future": None,
-                            "session_id": claim.session_id,
-                            "context": shared.contextvars.copy_context(),
-                        }
-                        self._jobs[claim.job_id] = entry
-                        self._budget_wake.set()
-                    else:
-                        cancel_ev = entry["event"]
-                        done_ev = self._done_events[claim.job_id]
-                    ctx = entry["context"]
-                canonical_claim = (
-                    self._activate_claimed_job_command(
-                        claim, resume_command_id, cancel_ev,
-                    )
-                    if claimed_resume and resume_command_id is not None
-                    else self._activate_canonical_claim(claim, cancel_ev)
-                )
-                if canonical_claim is None:
-                    from openprogram.runtime.execution import ExecutionStatus
-
-                    current_execution = self._execution_store.get_execution(claim.job_id)
-                    if claimed_resume:
-                        current_command = (
-                            self._execution_store.get_command(resume_command_id)
-                            if resume_command_id is not None else None
-                        )
-                        # An activation fault before RuntimeControlService
-                        # claims the command leaves the canonical execution
-                        # paused and the command accepted.  Return only this
-                        # fenced resource claim to the queue; it is not a
-                        # failed execution and must not be terminalized.
-                        if (
-                            current_execution is not None
-                            and current_execution.status.value == "paused"
-                            and current_command is not None
-                            and current_command.status.value == "accepted"
-                        ):
-                            try:
-                                self._governor.requeue_job(
-                                    claim.job_id,
-                                    owner_instance_id=self._instance_id,
-                                    lease_generation=claim.lease_generation,
-                                )
-                            except Exception:
-                                shared._log.exception(
-                                    "failed to requeue paused Job resume %s",
-                                    claim.job_id,
-                                )
-                        else:
-                            try:
-                                self._governor.release_job(
-                                    claim.job_id,
-                                    "resume.command_rejected",
-                                    owner_instance_id=self._instance_id,
-                                    lease_generation=claim.lease_generation,
-                                )
-                            except Exception:
-                                shared._log.exception(
-                                    "failed to release rejected Job resume %s",
-                                    claim.job_id,
-                                )
-                        with self._lock:
-                            self._jobs.pop(claim.job_id, None)
-                            self._done_events.pop(claim.job_id, None)
-                        blocked_sessions.add(claim.session_id)
-                        self._executor_slots.release()
-                        continue
-                    if (
-                        current_execution is not None
-                        and current_execution.status.value == "queued"
-                    ):
-                        try:
-                            current_execution = self._execution_store.transition_execution(
-                                claim.job_id,
-                                expected_version=current_execution.status_version,
-                                target=ExecutionStatus.FAILED,
-                                reason_code="error.activation_failed",
-                            )
-                        except Exception:
-                            current_execution = self._execution_store.get_execution(
-                                claim.job_id,
-                            )
-                    activation_reason = (
-                        current_execution.reason_code
-                        if current_execution is not None
-                        and current_execution.reason_code
-                        else "error.worker_lost"
-                    )
-                    self._governor.release_job(
-                        claim.job_id,
-                        activation_reason,
-                        owner_instance_id=self._instance_id,
-                        lease_generation=claim.lease_generation,
-                    )
-                    if current_execution is not None:
-                        self._project_canonical_terminal(current_execution)
-                    self._executor_slots.release()
-                    self._dispatch_wake.set()
-                    continue
-                canonical_attempt, canonical_running, canonical_binding = canonical_claim
-                with self._lock:
-                    entry["started_monotonic"] = claimed_monotonic
-                    entry["last_activity_monotonic"] = claimed_monotonic
-                    entry["time_limits"] = time_limits
-                    entry["lease_generation"] = claim.lease_generation
-                    entry["attempt_id"] = canonical_attempt.attempt_id
-                    entry["attempt_generation"] = canonical_attempt.generation
-                    entry["execution_version"] = canonical_running.status_version
-                    entry["driver"] = canonical_binding.driver
-                    entry.pop("budget_retry", None)
-                    entry["budget_cancelled"] = False
-                self._consume_pending_canonical_cancel(
-                    claim.job_id,
-                    canonical_attempt.attempt_id,
-                    canonical_attempt.generation,
-                    cancel_ev,
-                )
+                self._dispatch_wake.set()
+                return None
+            reason_code = (
+                canonical.reason_code
+                if canonical is not None and canonical.reason_code
+                else "error.canonical_admission"
+            )
+            projection = shared._store_load(claim.session_id, claim.job_id)
+            if projection is not None and not shared.is_terminal(projection.status):
                 try:
-                    future: Future = self._pool.submit(
-                        ctx.run, self._run_one, claim.job_id, claim.session_id,
-                        cancel_ev, done_ev, claim.lease_generation,
-                        canonical_attempt.attempt_id, canonical_attempt.generation,
-                        canonical_binding,
+                    shared._store_update_status(
+                        claim.session_id,
+                        claim.job_id,
+                        shared.JobStatus.ERRORED,
+                        error="canonical execution admission is missing",
+                        reason_code=reason_code,
                     )
                 except Exception:
-                    from openprogram.runtime.conversation_link import unregister_cancel_event
-                    unregister_cancel_event(
-                        claim.session_id, cancel_ev, execution_id=claim.job_id,
+                    shared._log.exception(
+                        "failed to terminalize invalid claim projection for %s",
+                        claim.job_id,
                     )
-                    self._executor_slots.release()
-                    updated = None
+            try:
+                released = self._governor.release_job(
+                    claim.job_id,
+                    reason_code,
+                    owner_instance_id=self._instance_id,
+                    lease_generation=claim.lease_generation,
+                )
+            except Exception:
+                released = False
+                shared._log.exception(
+                    "failed to release terminal claim for job %s",
+                    claim.job_id,
+                )
+            if released:
+                projection = shared._store_load(claim.session_id, claim.job_id)
+                if projection is not None:
+                    self._broadcast_job_status(projection)
+                    self._update_attach_card(projection)
+                self._wake_done(claim.job_id)
+                with self._lock:
+                    self._jobs.pop(claim.job_id, None)
+                    self._done_events.pop(claim.job_id, None)
+                self._dispatch_wake.set()
+            return None
+        claimed_monotonic = self._monotonic()
+        try:
+            time_limits = self._claim_time_limits(
+                claim.job_id, claim.lease_generation, claimed_monotonic,
+            )
+        except Exception:
+            # A failed check or cancellation cannot authorize execution.
+            # Leave the claimed work recoverable and continue other sessions.
+            shared._log.exception("failed to prepare Job budget for %s", claim.job_id)
+            blocked_sessions.add(claim.session_id)
+            try:
+                self._governor.requeue_job(
+                    claim.job_id, owner_instance_id=self._instance_id,
+                    lease_generation=claim.lease_generation,
+                )
+            except Exception:
+                shared._log.exception("failed to return Job claim %s", claim.job_id)
+            return None
+        if time_limits is None:
+            self._governor.release_job(
+                claim.job_id, "budget.runtime_exhausted", owner_instance_id=self._instance_id,
+                lease_generation=claim.lease_generation,
+            )
+            self._dispatch_wake.set()
+            return None
+        entry, done_ev = self._register_claim(
+            claim.job_id, claim.session_id, claim.lease_generation, claimed_monotonic, time_limits,
+        )
+        cancel_ev, ctx = entry["event"], entry["context"]
+        canonical_claim = (
+            self._activate_claimed_job_command(
+                claim, resume_command_id, cancel_ev,
+            )
+            if claimed_resume and resume_command_id is not None
+            else self._activate_canonical_claim(claim, cancel_ev)
+        )
+        if canonical_claim is None:
+            from openprogram.runtime.execution import ExecutionStatus
+
+            with self._lock:
+                entry.pop("started_monotonic", None)
+
+            current_execution = self._execution_store.get_execution(claim.job_id)
+            if claimed_resume:
+                current_command = (
+                    self._execution_store.get_command(resume_command_id)
+                    if resume_command_id is not None else None
+                )
+                # An activation fault before RuntimeControlService
+                # claims the command leaves the canonical execution
+                # paused and the command accepted.  Return only this
+                # fenced resource claim to the queue; it is not a
+                # failed execution and must not be terminalized.
+                if (
+                    current_execution is not None
+                    and current_execution.status.value == "paused"
+                    and current_command is not None
+                    and current_command.status.value == "accepted"
+                ):
                     try:
-                        updated = self._finalize_job_status(
-                            claim.session_id,
+                        self._governor.requeue_job(
                             claim.job_id,
-                            claim.lease_generation,
-                            shared.JobStatus.ERRORED,
-                            "error.dispatch_failed",
-                            attempt_id=canonical_attempt.attempt_id,
-                            attempt_generation=canonical_attempt.generation,
-                            error="executor submission failed",
+                            owner_instance_id=self._instance_id,
+                            lease_generation=claim.lease_generation,
                         )
                     except Exception:
                         shared._log.exception(
-                            "failed to durably finalize undispatched job %s",
+                            "failed to requeue paused Job resume %s",
                             claim.job_id,
                         )
-                    if updated is None:
-                        current = shared._store_load(claim.session_id, claim.job_id)
-                        if current is not None and shared.is_terminal(current.status):
-                            updated = current
-                    if updated is not None:
-                        self._broadcast_job_status(updated)
-                        self._update_attach_card(
-                            updated, error_text="executor submission failed",
+                else:
+                    try:
+                        self._governor.release_job(
+                            claim.job_id,
+                            "resume.command_rejected",
+                            owner_instance_id=self._instance_id,
+                            lease_generation=claim.lease_generation,
                         )
-                        self._wake_done(claim.job_id)
-                        with self._lock:
-                            self._jobs.pop(claim.job_id, None)
-                            self._done_events.pop(claim.job_id, None)
-                    self._dispatch_wake.set()
-                    shared._log.exception("failed to submit claimed job %s", claim.job_id)
-                    continue
+                    except Exception:
+                        shared._log.exception(
+                            "failed to release rejected Job resume %s",
+                            claim.job_id,
+                        )
                 with self._lock:
-                    if self._jobs.get(claim.job_id) is entry:
-                        entry["future"] = future
+                    self._jobs.pop(claim.job_id, None)
+                    self._done_events.pop(claim.job_id, None)
+                blocked_sessions.add(claim.session_id)
+                return None
+            if (
+                current_execution is not None
+                and current_execution.status.value == "queued"
+            ):
+                try:
+                    current_execution = self._execution_store.transition_execution(
+                        claim.job_id,
+                        expected_version=current_execution.status_version,
+                        target=ExecutionStatus.FAILED,
+                        reason_code="error.activation_failed",
+                    )
+                except Exception:
+                    current_execution = self._execution_store.get_execution(
+                        claim.job_id,
+                    )
+            activation_reason = (
+                current_execution.reason_code
+                if current_execution is not None
+                and current_execution.reason_code
+                else "error.worker_lost"
+            )
+            self._governor.release_job(
+                claim.job_id,
+                activation_reason,
+                owner_instance_id=self._instance_id,
+                lease_generation=claim.lease_generation,
+            )
+            if current_execution is not None:
+                self._project_canonical_terminal(current_execution)
+            self._dispatch_wake.set()
+            return None
+        canonical_attempt, canonical_running, canonical_binding = canonical_claim
+        self._register_attempt(entry, canonical_attempt, canonical_binding)
+        with self._lock:
+            entry["execution_version"] = canonical_running.status_version
+        self._consume_pending_canonical_cancel(
+            claim.job_id,
+            canonical_attempt.attempt_id,
+            canonical_attempt.generation,
+            cancel_ev,
+        )
+        try:
+            future: Future = self._pool.submit(
+                ctx.run, self._run_one, claim.job_id, claim.session_id,
+                cancel_ev, done_ev, claim.lease_generation,
+                canonical_attempt.attempt_id, canonical_attempt.generation,
+                canonical_binding,
+            )
+        except Exception:
+            from openprogram.runtime.conversation_link import unregister_cancel_event
+            unregister_cancel_event(
+                claim.session_id, cancel_ev, execution_id=claim.job_id,
+            )
+            updated = None
+            try:
+                updated = self._finalize_job_status(
+                    claim.session_id,
+                    claim.job_id,
+                    claim.lease_generation,
+                    shared.JobStatus.ERRORED,
+                    "error.dispatch_failed",
+                    attempt_id=canonical_attempt.attempt_id,
+                    attempt_generation=canonical_attempt.generation,
+                    error="executor submission failed",
+                )
+            except Exception:
+                shared._log.exception(
+                    "failed to durably finalize undispatched job %s",
+                    claim.job_id,
+                )
+            if updated is None:
+                current = shared._store_load(claim.session_id, claim.job_id)
+                if current is not None and shared.is_terminal(current.status):
+                    updated = current
+            if updated is not None:
+                self._broadcast_job_status(updated)
+                self._update_attach_card(
+                    updated, error_text="executor submission failed",
+                )
+                self._retire_claim(claim.job_id, done_ev)
+            self._dispatch_wake.set()
+            shared._log.exception("failed to submit claimed job %s", claim.job_id)
+            return None
+        with self._lock:
+            if self._jobs.get(claim.job_id) is entry:
+                entry["future"] = future
+        return done_ev
 
 
     def _run_one(
@@ -560,10 +577,7 @@ class DispatchOperations:
                     )
             except Exception:
                 shared._log.exception("failed to project canonical Job completion for %s", job_id)
-            self._wake_done(job_id)
-            with self._lock:
-                self._jobs.pop(job_id, None)
-                self._done_events.pop(job_id, None)
+            self._retire_claim(job_id, done_ev)
             self._executor_slots.release()
             self._dispatch_wake.set()
 

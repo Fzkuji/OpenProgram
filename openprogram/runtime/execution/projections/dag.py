@@ -31,6 +31,7 @@ from contextlib import contextmanager
 from typing import Optional
 
 from openprogram.state.store.session.nodes import WITHIN_CALL
+from openprogram.state.store.session.reading.parts import attach_of, run_blocks_of
 
 from .. import hooks
 import logging
@@ -152,11 +153,10 @@ def _exec_tnode(n, kids: dict[str, list]) -> dict | None:
                 # Placeholder for clients that have not subscribed to
                 # execution_stream yet — full fidelity still via reducer.
                 tn["raw_reply"] = tn["stream_preview"]
-        # Before execution_stream.v1, exec nodes persisted an ordered block
-        # projection directly on metadata. Preserve it as a legacy fallback;
-        # the frontend normalizes it into one attempt and keeps tool refs.
-        if isinstance(meta.get("blocks"), list):
-            tn["stream_blocks"] = meta["blocks"]
+        # What a run recorded before execution_stream.v1: the frontend makes
+        # one attempt of it and keeps the references to the calls.
+        if (blocks := run_blocks_of(n)) is not None:
+            tn["stream_blocks"] = blocks
     else:
         if isinstance(n.input, dict):
             tn["params"] = {k: v for k, v in n.input.items()
@@ -355,14 +355,11 @@ LIVE_FIRST_GAP_SECONDS = 0.1
 #: With no write announced, the DAG is read again only this often.
 LIVE_RESYNC_SECONDS = 60.0
 
-_watched_lock = threading.Lock()
-_watched_sessions: dict[str, int] = {}
-
 
 def _watch_session_files(session_id: str) -> Optional[list]:
     """In the Worker, announce writes another process (an Agent method
     run's forked child) makes to the conversation's logs; what this process
-    writes is announced by the log itself. Returns what to unwatch."""
+    writes is announced by the log itself. Returns the watches, to close."""
     from openprogram.host._platform import changes
     if not changes.file_events_available():
         return None
@@ -378,28 +375,9 @@ def _watch_session_files(session_id: str) -> Optional[list]:
     except Exception:
         _log.debug("session logs of %s not watched", session_id, exc_info=True)
         return None
-    with _watched_lock:
-        count = _watched_sessions.get(session_id, 0)
-        _watched_sessions[session_id] = count + 1
-    if count == 0:
-        changes.watch(root, RECORDS_TOPIC, names={MAIN_LOG}, key=lambda _p: session_id)
-        changes.watch(root / AGENT_LOG_DIRECTORY, RECORDS_TOPIC, key=lambda _p: session_id)
-    return [root, root / AGENT_LOG_DIRECTORY]
-
-
-def _unwatch_session_files(session_id: str, paths: Optional[list]) -> None:
-    if not paths:
-        return
-    from openprogram.host._platform import changes
-    from openprogram.state.store.session.files.session_log import RECORDS_TOPIC
-    with _watched_lock:
-        count = _watched_sessions.get(session_id, 1) - 1
-        if count > 0:
-            _watched_sessions[session_id] = count
-            return
-        _watched_sessions.pop(session_id, None)
-    for path in paths:
-        changes.unwatch(path, RECORDS_TOPIC)
+    # Two runs of one conversation hold the same watch; it ends with the second.
+    return [changes.watch(root, RECORDS_TOPIC, names={MAIN_LOG}, key=lambda _p: session_id),
+            changes.watch(root / AGENT_LOG_DIRECTORY, RECORDS_TOPIC, key=lambda _p: session_id)]
 
 
 def _poll(session_id: str, msg_id: str, func_name: str,
@@ -445,19 +423,6 @@ def _poll(session_id: str, msg_id: str, func_name: str,
         flips to done in place — no second envelope, no duplicate row.
         """
         try:
-            # On the final flush the terminal code node was just written
-            # by the Agent method subprocess straight to git; the
-            # parent worker's cached SessionMemoryIndex hasn't observed
-            # it, so a plain build would re-read the stale running tree.
-            # Drop the cache first so the forced flush reflects the
-            # on-disk completed state.
-            if force:
-                try:
-                    from openprogram.runtime.context.session_database import default_db
-                    default_db().invalidate_cache(session_id)
-                except Exception:
-                    # Build anyway; the tree may still show the stale running state.
-                    _log.warning("session cache not invalidated for %s", session_id, exc_info=True)
             tree = build_exec_dag(session_id, func_name, msg_id)
             if tree is not None:
                 sig = json.dumps(tree, default=str, sort_keys=True)
@@ -564,7 +529,8 @@ def _poll(session_id: str, msg_id: str, func_name: str,
             last = time.monotonic()
     finally:
         unsubscribe()
-        _unwatch_session_files(session_id, watched)
+        for each in watched or ():
+            each.close()
     # Final flush after stop: emit the terminal tree (root flipped to
     # completed) through the same channel so the card finalizes.
     _tick(force=True)
@@ -705,8 +671,8 @@ def _repair_canonical_node(node, execution, shim) -> bool:
 def _close_stale_attach(node, session_id: str, shim) -> bool:
     """Close a running attach row whose job can no longer end it."""
     meta = node.metadata or {}
-    attach = meta.get("attach")
-    if (meta.get("function") != "attach" or not isinstance(attach, dict)
+    attach = attach_of(node) if meta.get("function") == "attach" else None
+    if (attach is None
             or attach.get("status") not in {"pending", "queued", "running"}):
         return False
     job_id = attach.get("job_id")
@@ -829,8 +795,8 @@ def _has_open_work(nodes) -> bool:
         meta = node.metadata or {}
         if not _is_imported_node(meta) and meta.get("status") in {"running", "cancelling"}:
             return True
-        attach = meta.get("attach")
-        if (meta.get("function") == "attach" and isinstance(attach, dict)
+        attach = attach_of(node) if meta.get("function") == "attach" else None
+        if (attach is not None
                 and attach.get("status") in {"pending", "queued", "running"}):
             return True
     return False

@@ -6,7 +6,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Opens</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram</code></th><td>Terminal chat</td></tr>
+<tr><th scope="row"><code translate="no">openprogram</code></th><td>Choose terminal chat or the Web UI in an interactive terminal</td></tr>
 <tr><th scope="row"><code translate="no">openprogram web</code></th><td>Browser at <code translate="no">http://localhost:18100</code>, signed in</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --print "…"</code></th><td>One question, one reply, exit</td></tr>
 <tr><th scope="row"><code translate="no">openprogram status</code>, <code translate="no">restart</code>, <code translate="no">stop</code></th><td>The background service: state, restart after code or config changes, stop</td></tr>
@@ -18,7 +18,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram sessions list</code></th><td>Every session across agents</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions list</code></th><td>In the terminal, list the 10 most recent unarchived sessions by default. Add <code translate="no">--all</code> to include all sessions, even archived ones.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram sessions overview</code></th><td>Sessions by computer and project with their state; <code translate="no">--watch</code> keeps it current</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --resume &lt;session_id&gt;</code></th><td>Continue in the terminal</td></tr>
 <tr><th scope="row"><code translate="no">openprogram sessions resume</code></th><td>Answer a session waiting for input</td></tr>
@@ -51,7 +51,7 @@
 <tr><th scope="row">Right sidebar</th><td>The DAG: user messages, LLM calls, function calls. Scrolls with the chat; clicking a node scrolls to its message</td></tr>
 </tbody>
 </table>
-<p class="note">Branches that touch files run in isolated git worktrees, so concurrent branches do not fight over one source tree.</p>
+<p class="note">Conversation branches can share a working folder. To edit files independently, create a separate Git worktree for each branch.</p>
 
 <p class="next"><a href="features.html">Features</a> · <a href="faq.html">FAQ</a></p>
 

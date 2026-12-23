@@ -1,27 +1,27 @@
 """The Programs watcher takes a fingerprint when a file event says so, not every few seconds."""
 from __future__ import annotations
 
-import time
+from types import SimpleNamespace
 
 from openprogram.host._platform import changes
 from openprogram.programs._host import watcher
+from tests.support.file_notices import tell
 
 
-def test_a_file_written_in_a_package_wakes_the_watcher(tmp_path, monkeypatch):
+def test_a_notice_of_a_file_in_a_package_wakes_the_watcher(tmp_path, monkeypatch):
     programs = tmp_path / "programs"
     (programs / "pkg").mkdir(parents=True)
     monkeypatch.setattr(watcher, "_watch_targets", lambda base: {(base, True, None)})
-    changes.start_watching()
+    monkeypatch.setattr(watcher, "_catalog_fingerprint", lambda base: ("same",))
     pass_ = watcher._Watcher(str(programs))
     try:
         with changes.listen(watcher.TOPIC) as listener:
-            monkeypatch.setattr(watcher, "_catalog_fingerprint", lambda base: ("same",))
             pass_.begin()
-            time.sleep(1.5)  # the watcher has started on the folder
-            (programs / "pkg" / "tool.py").write_text("x = 1\n", encoding="utf-8")
-            assert listener.wait(5.0) == {watcher.TOPIC}
+            tell(programs / "pkg" / "tool.py")
+            assert listener.wait(0) == {watcher.TOPIC}
+            tell(tmp_path / "elsewhere.py")
+            assert listener.wait(0) == set()
     finally:
-        changes.stop_watching()
         changes.unwatch(programs, watcher.TOPIC)
 
 
@@ -45,8 +45,12 @@ def test_an_event_that_changes_no_fingerprint_does_not_rescan(monkeypatch):
 
 def test_the_watched_directories_follow_the_sources(monkeypatch):
     calls = []
-    monkeypatch.setattr(changes, "watch", lambda path, topic, **kw: calls.append(("+", path, kw["recursive"])))
-    monkeypatch.setattr(changes, "unwatch", lambda path, topic: calls.append(("-", path)))
+
+    def watch(path, topic, *, recursive, names):
+        calls.append(("+", path, recursive))
+        return SimpleNamespace(close=lambda: calls.append(("-", path)))
+
+    monkeypatch.setattr(changes, "watch", watch)
     targets = [{("/p", True, None), ("/app", True, None)}]
     monkeypatch.setattr(watcher, "_watch_targets", lambda base: targets[0])
     pass_ = watcher._Watcher("/p")
@@ -55,4 +59,4 @@ def test_the_watched_directories_follow_the_sources(monkeypatch):
     calls.clear()
     targets[0] = {("/p", True, None), ("/other", True, None)}
     pass_.follow_sources()
-    assert calls == [("-", "/app"), ("+", "/other", True)]
+    assert calls == [("+", "/other", True), ("-", "/app")]

@@ -24,6 +24,9 @@ from typing import Any, Protocol
 class InterfaceLink(Protocol):
     """The operations an interface implements for the core."""
 
+    def record_turn_performance(self, kind: str, **fields: Any) -> None:
+        """Queue one content-free timing sample in this Worker's local log."""
+
     def broadcast(self, frame: dict) -> None:
         """Send one ``{"type", "data"}`` frame to every connected client."""
 
@@ -56,6 +59,9 @@ class InterfaceLink(Protocol):
 
     def broadcast_session_upsert(self, session_id: str) -> None:
         """Send one up-to-date session summary row to every client."""
+
+    def run_state_changed(self, session_id: str) -> None:
+        """Send the session's current run state to every client."""
 
 
 _link: InterfaceLink | Any | None = None
@@ -140,3 +146,12 @@ def broadcast_session_upsert(session_id: str) -> None:
     """Send one up-to-date session summary row to every client."""
     if _link is not None:
         _link.broadcast_session_upsert(session_id)
+
+
+def run_state_changed(session_id: str) -> None:
+    """Send the session's current run state to every client.
+
+    For a change no turn's own frame tells them: a restart decided whether an
+    interrupted turn goes on."""
+    if _link is not None:
+        _link.run_state_changed(session_id)

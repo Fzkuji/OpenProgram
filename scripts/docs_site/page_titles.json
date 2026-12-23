@@ -1115,6 +1115,10 @@
     "en": "Chat turn layout",
     "zh": "聊天轮次布局"
   },
+  "reference/design/ui/visual-system/component-methodology.html": {
+    "en": "Component methodology",
+    "zh": "组件方法论"
+  },
   "reference/design/ui/composer/composer-fast-control.html": {
     "en": "Speed control",
     "zh": "速度控制"

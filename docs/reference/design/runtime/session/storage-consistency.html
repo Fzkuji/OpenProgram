@@ -1,36 +1,53 @@
 <title>Storage consistency</title>
-<meta name="description" content="Timestamp, snapshot, branch-record, merged-head, lock-scope and removal contracts of SessionStore.">
+<meta name="description" content="Registry, branch-record, merged-head, lock-scope and removal contracts of SessionStore.">
 <h1 id="session-storage-consistency">Storage consistency</h1>
 <p>Data model: <a href="storage.html">Session storage</a>.</p>
 
-<h2 id="registry">Registry timestamps and snapshots</h2>
-<p><code translate="no">updated_at</code> is the last content append, not the last metadata write.</p>
+<h2 id="registry">Registry</h2>
+<p>A conversation's log is the only source of its metadata. <code translate="no">.chats-index.json</code> holds one derived row per listed conversation, so a list opens no log.</p>
 <table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Operation</th><th scope="col">Contract</th></tr></thead>
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">_persist_meta</code></th><td>Rename, pin, read markers, branch markers and HEAD keep the timestamp. Append advances it. Branch records come from disk (<a href="#branch-records">Branch records</a>).</td></tr>
-<tr><th scope="row"><code translate="no">_index</code>, <code translate="no">list_sessions()</code></th><td>Readers get a point-in-time copy of each row. Concurrent creation, mutation and deletion cannot tear fields or break iteration.</td></tr>
-<tr><th scope="row">Deferred flush</th><td>An older snapshot cannot overwrite a newer one. Mutations during publication stay dirty for the next flush.</td></tr>
+<tr><th scope="row">Row</th><td><code translate="no">_project_row</code> makes the whole row from the metadata when <code translate="no">_store_meta</code> has written it, under the conversation's write lock. The key and <code translate="no">id</code> are the folder's name. Branch records come from disk (<a href="#branch-records">Branch records</a>).</td></tr>
+<tr><th scope="row"><code translate="no">updated_at</code></th><td>The last appended message. Rename, pin, read markers, branch markers and HEAD keep it.</td></tr>
+<tr><th scope="row"><code translate="no">preview</code></th><td>Not in the metadata. Appending a user message sets it; every other write keeps it. A row made without one takes it from <a href="#conversation-facts">the stored values</a>, or else reads the last user message backwards, at most 1 MB, without folding the history.</td></tr>
+<tr><th scope="row"><code translate="no">status</code></th><td><code translate="no">running</code> is shown only for a run of this process. A <code translate="no">running</code> found in a log or in the file reads as <code translate="no">idle</code>; nothing is written back.</td></tr>
+<tr><th scope="row">Listed</th><td>A row has <code translate="no">created_at</code> or <code translate="no">updated_at</code>. Drafts and deleted ids have no row.</td></tr>
 </tbody>
 </table>
 
-<h3 id="registry-flow">State flow</h3>
+<h3 id="registry-processes">Several processes, one file</h3>
+<p>The Worker, a one-shot CLI and a Worker of the previous version share the file.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Write</th><td>Under the <code translate="no">chats-index</code> file lock: read the file, apply only the rows this process changed and the ids it deleted, replace the file by rename. Other rows stay as found. A row whose log has grown since is made again from the log.</td></tr>
+<tr><th scope="row">Read</th><td><code translate="no">list_sessions()</code> checks the file's inode, time and size at most once a second. When they differ, a background thread reads the metadata of each differing row; the log decides, not the file. The list in progress does not wait.</td></tr>
+<tr><th scope="row">Announce</th><td>Rows that now show something else are signalled as <code translate="no">session_rows</code>; the server sends each as <code translate="no">session_updated</code>, a removed one as <code translate="no">session_deleted</code>. A change that a write of this process took into its row is signalled by the next read or sweep.</td></tr>
+<tr><th scope="row">PostgreSQL</th><td>The same changed rows are upserted into <code translate="no">session_registry</code>, followed by the invalidation message.</td></tr>
+</tbody>
+</table>
+
+<h3 id="registry-sweep">Reconciliation with the logs</h3>
+<p><code translate="no">reconcile_index()</code> finds what no process recorded: a process killed between the log and the registry, or a row a previous version put back. The job reconciler calls it after the first list is served, then at most once every 60 s.</p>
 <ol>
-<li>Appending generates one timestamp for session metadata and its registry entry.</li>
-<li>Registry mutations hold the state lock. Listing copies rows under it, then filters and sorts outside.</li>
-<li>A writer takes the write lock, captures JSON and clears only the covered dirty state under the state lock, then releases that lock.</li>
-<li>Atomic publication runs outside the state lock.</li>
-<li>A concurrent mutation marks the registry dirty again; a timer or exit flush publishes it.</li>
+<li>Each conversation's log sizes are compared with those its row was made from. Metadata is read only where they differ. A sweep that read 16 or more writes what it compared to <code translate="no">.chats-read.json</code>, with the row's digest and the log's time: the first sweep of the next process starts from it instead of reading every conversation. An entry of other code, of another row or of a changed log is not used.</li>
+<li>A row that differs from its metadata is replaced, unless this process changed it after the read.</li>
+<li>The first sweep writes its time to <code translate="no">.chats-reconciled.json</code> in the store root. It adds no conversation: one without a row is only counted in the Worker log.</li>
+<li>Later, a conversation without a row is added when it was created after that time.</li>
 </ol>
 
 <h3 id="failure-compatibility">Failure and compatibility</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Disk failure</th><td>Warns; memory keeps serving; the next mutation or flush retries.</td></tr>
+<tr><th scope="row">File missing or damaged</th><td>A store that opens makes every row again from metadata, without folding history; one already open writes its rows. The file is written again.</td></tr>
+<tr><th scope="row">Killed before the deferred write</th><td>The next sweep restores the row; appends wait at most 5 s for the write.</td></tr>
+<tr><th scope="row">Disk failure</th><td>Warns; memory keeps serving; the changed ids stay pending for the next write.</td></tr>
+<tr><th scope="row">Previous version</th><td>Reads the same file and fields. A row it writes back from memory is corrected from the log at the next read or sweep.</td></tr>
 <tr><th scope="row">Returned rows</th><td>Copies. Caller changes do not reach the registry.</td></tr>
-<tr><th scope="row">Creation</th><td>An explicit historical timestamp is kept. Rebuilds do not migrate the schema.</td></tr>
-<tr><th scope="row">Sorting</th><td>Descending <code translate="no">updated_at</code>; absent counts as zero. Wire shape unchanged.</td></tr>
+<tr><th scope="row">Creation</th><td>An explicit historical timestamp is kept.</td></tr>
+<tr><th scope="row">Sorting</th><td>Descending <code translate="no">updated_at</code>; absent counts as zero.</td></tr>
 </tbody>
 </table>
 
@@ -39,10 +56,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">Boundary</th><td>As in <code translate="no">SessionMemoryIndex</code>: update state under lock, file I/O after release.</td></tr>
-<tr><th scope="row">Locks</th><td>Standard <code translate="no">threading</code>: one state lock for dictionaries, dirty state and timers; one write lock for publication order.</td></tr>
+<tr><th scope="row">Locks</th><td>Order: conversation lock, <code translate="no">chats-index</code> file lock, in-memory state lock. A separate write lock keeps the saves of one process in order. File I/O runs outside the state lock.</td></tr>
+<tr><th scope="row">Rows</th><td>Replaced, never changed in place, so a save or a sweep can tell whether a row changed while it worked.</td></tr>
 <tr><th scope="row">Replacement</th><td><code translate="no">atomic_write_text</code></td></tr>
-<tr><th scope="row">Rejected</th><td>Global lock around every store call; synchronous registry write per append; a new timestamp field; a database; cross-process registry locks; new background services.</td></tr>
+<tr><th scope="row">Rejected</th><td>Choosing between two versions of a row by <code translate="no">updated_at</code>: metadata writes do not move it, so an old title could win. Writing the whole registry from memory: it undoes other processes' rows. A registry write per append. A database.</td></tr>
 </tbody>
 </table>
 </details>
@@ -50,13 +67,16 @@
 <details id="registry-acceptance">
 <summary>Registry acceptance</summary>
 <table class="stack">
-<thead><tr><th scope="col">Public entry</th><th scope="col">Scenario</th><th scope="col">Result</th></tr></thead>
+<thead><tr><th scope="col">Entry</th><th scope="col">Scenario</th><th scope="col">Result</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">update_session</code></th><td>Rename, pin or mark read</td><td>Timestamps and list order unchanged</td></tr>
-<tr><th scope="row"><code translate="no">append_message</code></th><td>Append content</td><td>Metadata and index advance together; list uses the new time</td></tr>
-<tr><th scope="row"><code translate="no">list_sessions</code></th><td>Mutate a returned row</td><td>Next list unaffected</td></tr>
-<tr><th scope="row">Deferred flush</th><td>Mutate while an earlier snapshot writes</td><td>Next flush keeps the new fields in <code translate="no">index.json</code></td></tr>
-<tr><th scope="row">Update, list and flush together</th><td>Readers and writers run concurrently</td><td>No iteration errors; JSON parseable; memory and disk agree at the end</td></tr>
+<tr><th scope="row"><code translate="no">append_message</code></th><td>Append content</td><td>Metadata and row advance together; the list uses the new time</td></tr>
+<tr><th scope="row"><code translate="no">list_sessions</code></th><td>Change a returned row</td><td>Next list unaffected</td></tr>
+<tr><th scope="row">Two processes</th><td>One creates or renames while the other lists and writes</td><td>Shown within 3 s; the other's next write keeps the new title</td></tr>
+<tr><th scope="row">Two processes</th><td>One opens the store while the other runs a turn</td><td>The running row is unchanged in memory and in the file</td></tr>
+<tr><th scope="row">Kill</th><td>Between the log write and the registry write</td><td>Listed after the next sweep</td></tr>
+<tr><th scope="row">First sweep</th><td>Conversations the list does not show</td><td>Counted, not added</td></tr>
+<tr><th scope="row">500 conversations</th><td>First sweep; sweep with nothing changed</td><td>Under 1 s; under 200 ms</td></tr>
 </tbody>
 </table>
 </details>
@@ -106,6 +126,69 @@
 <li>Whitespace and duplicates keep normalization and idempotency.</li>
 </ul>
 </details>
+
+<h2 id="conversation-facts">Values that need the messages</h2>
+<p>Some values of a list need every message of a conversation. <code translate="no">checkpoint/facts.json</code> keeps them beside the log, so a list reads one small file per conversation. The file is derived: deleting it loses nothing.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Content</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">preview</code></th><td>The preview line of the latest user message</td></tr>
+<tr><th scope="row"><code translate="no">last_person_at</code></th><td>When a person last wrote on the selected branch</td></tr>
+<tr><th scope="row"><code translate="no">branches</code></th><td>The rows of <code translate="no">list_branches</code>, each with its number of messages, their characters and the last text</td></tr>
+<tr><th scope="row"><code translate="no">memory</code></th><td>The turns memory may still write, as groups of [the workspace that wrote them, imported, the fields its policy check reads, count]. <code translate="no">waiting_counts</code> (<code translate="no">state/memory/waiting_turns.py</code>) applies the live settings to them when a number is asked for</td></tr>
+<tr><th scope="row">Validity</th><td>Versions, the offset and last bytes read of each log as in the other checkpoints, a digest of the metadata the values depend on, a signature of <code translate="no">context/commits</code>, and a CRC</td></tr>
+</tbody>
+</table>
+<p>The file is accepted when all of these hold. Otherwise the conversation is read and every value is worked out again; none is adjusted.</p>
+<ol>
+<li>Every log still has the bytes that were read.</li>
+<li>No line added since contains <code translate="no">"node.</code>, and none is damaged.</li>
+<li>HEAD, the branch records and names, merged heads, what a rewind hides and the Agent are unchanged. A new title or a read marker reads no message.</li>
+<li><code translate="no">context/commits</code> holds the same commits.</li>
+<li>No rewind is unfinished.</li>
+</ol>
+<p>Only a read of the files writes it, with the positions that read reached and under the conversation's process lock.</p>
+<p>Every write forgets those positions, so a conversation changed in memory is answered from memory and nothing is stored: a value stored with the wrong position would be believed.</p>
+<p>An answer made while a context commit could not be opened is given and not stored: the commit may tell of a merge.</p>
+<p>A chain that is broken, or a turn that names no speaker, gives an unknown value and not a smaller one.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Call</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">conversation_facts(id)</code></th><td>The accepted file, else reads the conversation without keeping it in memory</td></tr>
+<tr><th scope="row"><code translate="no">facts_for(ids, wait)</code></th><td>The accepted files; what is missing is worked out for at most <code translate="no">wait</code> seconds, never more than one, and is unknown after that. <code translate="no">wait=0</code> reads no message. <code translate="no">set_facts_refresher</code> lets a process give this work to another one</td></tr>
+</tbody>
+</table>
+<p>What reads them for many conversations opens none whose file holds:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Reader</th><th scope="col">Value, and what an unknown one means</th></tr></thead>
+<tbody>
+<tr><th scope="row">Memory status</th><td><code translate="no">pending_turns</code>, the sum of <code translate="no">memory</code>. Null until every conversation has been worked out once in this process; then <code translate="no">pending_turns_unknown</code> counts the conversations left out, and the page says "at least". When none of those still missing was worked out for 60 seconds, they no longer hold the number back. Callers at the same time share one reading</td></tr>
+<tr><th scope="row">Idle memory pass</th><td>A conversation whose groups show nothing left to write is skipped. Unknown: it is read</td></tr>
+<tr><th scope="row">Always-on inbox</th><td><code translate="no">last_person_at</code> answers a decision. Unknown: the time this process last saw a person write there, else the decision stays listed</td></tr>
+<tr><th scope="row"><code translate="no">list_agents</code></th><td>The branch lines. A conversation in memory is read there; one that started agents is read to match a job to its branch, and not kept. Unknown: only the selected branch is listed, from the metadata</td></tr>
+</tbody>
+</table>
+<details>
+<summary>Limits and acceptance</summary>
+<ul>
+<li>Bytes changed in place before the recorded offset, with the same length and the same last 32 bytes, are not noticed. The fold's checkpoint has the same limit.</li>
+<li><code translate="no">FACTS_VERSION</code> is raised when a function the values are made by can answer differently. A test compares the source of those functions with the version.</li>
+<li>The previous version ignores the file. What it writes makes the file invalid like any other write.</li>
+<li>After each of a random series of messages, repeated messages, patches, streamed text, deletions, branches, merges, archived branches, rewinds, damaged lines and late lines of another process, the values equal those worked out from a copy of the logs alone.</li>
+</ul>
+</details>
+
+<h2 id="read-only-store">A store that only reads</h2>
+<p><code translate="no">SessionStore(read_only=True)</code> is for a process that reads conversations another process owns.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Files</th><td>Changes nothing but the checkpoints and the search index, which can be deleted: no registry write, no startup cleanup, no removal of leftovers</td></tr>
+<tr><th scope="row">Locks</th><td>Takes the conversation's process lock only, never its flock, so it waits for no write of the owner</td></tr>
+<tr><th scope="row">Writes</th><td>Every method that changes a conversation raises <code translate="no">ReadOnlyStoreError</code></td></tr>
+<tr><th scope="row">Unfinished rewind</th><td>Not replayed. The conversation cannot be read (<code translate="no">UnfinishedRewindError</code>) until its owner has opened it</td></tr>
+</tbody>
+</table>
 
 <h2 id="lock-scope">Store lock scope</h2>
 <p>Slow I/O for one session must not block others.</p>
@@ -210,6 +293,7 @@
 <li>The rebuilt index records that captured fingerprint, never a newer one.</li>
 <li>A concurrent atomic replacement changes the fingerprint, so the next public read rebuilds.</li>
 <li>A writer changes a node in the index and appends its log line under the conversation's write lock, the lock a rebuild runs under. A rebuild by another thread of the same process cannot fall between the two and drop the node from that process's index while its line reaches disk.</li>
+<li>For memory source marks, the writer tries the conversation lock without waiting and rechecks the sources under the lock. <code translate="no">merge_node_metadata_batch</code> appends one checksummed <code translate="no">node.patch</code> record for the batch. Only after <code translate="no">fsync</code> succeeds does it update the in-memory index.</li>
 </ol>
 <details>
 <summary>Acceptance</summary>
@@ -234,9 +318,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Source</th><th scope="col">Responsibility</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/</code></th><td>Timestamps, registry locks, snapshots, deferred flush, merged heads and store locks</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/</code></th><td>Registry rows, their file and reconciliation, merged heads and store locks</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/session_node_writer.py</code></th><td>One activity timestamp per append, shared by metadata and index</td></tr>
-<tr><th scope="row"><code translate="no">tests/component/store/session/test_session_index_consistency.py</code></th><td>Public regressions for ordering, snapshots and concurrent writes</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_session_index_consistency.py</code></th><td>Ordering, copies, concurrent writes, rows made from logs, sweeps</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_registry_two_processes.py</code></th><td>Two real processes on one store</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_conversation_facts.py</code></th><td>The stored values and when they are accepted</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_read_only_store.py</code></th><td>What a read-only store leaves alone</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/jobs/runner/recovery.py</code></th><td>When the sweep runs</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/session/listing.py</code></th><td>Sends the rows that changed to the windows</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/files/session_lock.py</code></th><td>The conversation lock: process lock, flock holder record, bounded waits</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_stress.py</code></th><td>Many threads on one conversation; a stuck conversation errors</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_processes.py</code></th><td>Two processes on one conversation; a killed holder; a revert that misses the cache</td></tr>

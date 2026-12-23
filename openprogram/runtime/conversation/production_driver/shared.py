@@ -183,6 +183,7 @@ _PAYLOAD_ENVELOPE_KEYS = frozenset({"version", "kind", "request", "tool_name", "
 _ADDED_REQUEST_DEFAULTS = {
     "last_round_text": "", "resumes_message_id": None, "automation": None,
     "recall_query": None, "detached": False, "starts_goal": False,
+    "channel_origin": None,
 }
 
 
@@ -403,6 +404,7 @@ class CanonicalAgentEntry:
         admission_key: str | None = None,
         recovery_from: tuple[str, int] | None = None,
         client_request_id: str | None = None,
+        client_request_fingerprint: str | None = None,
     ) -> CanonicalAgentAdmission:
         payload = normalize_agent_turn_payload(turn_payload)
         supplied_session = (
@@ -434,6 +436,7 @@ class CanonicalAgentEntry:
             capabilities=self.driver.capabilities_for_payload(payload),
             agent_turn_payload=payload,
             client_request_id=client_request_id,
+            client_request_fingerprint=client_request_fingerprint,
         )
         return CanonicalAgentAdmission(
             execution_id=record.execution_id,
@@ -678,7 +681,9 @@ class CanonicalAgentAdapter:
         user_message_id: str | None,
         assistant_message_id: str | None = None,
         config_snapshot_ref: str,
+        admission_key: str | None = None,
         client_request_id: str | None = None,
+        client_request_fingerprint: str | None = None,
     ) -> CanonicalAgentAdmission:
         # A resumed checkpoint is fenced against the message anchors of the
         # immutable input, so every admitted turn records them. A transport
@@ -716,7 +721,9 @@ class CanonicalAgentAdapter:
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
             config_snapshot_ref=config_snapshot_ref,
+            admission_key=admission_key,
             client_request_id=client_request_id,
+            client_request_fingerprint=client_request_fingerprint,
         )
 
     def admit_payload(
@@ -731,6 +738,7 @@ class CanonicalAgentAdapter:
         admission_key: str | None = None,
         recovery_from: tuple[str, int] | None = None,
         client_request_id: str | None = None,
+        client_request_fingerprint: str | None = None,
     ) -> CanonicalAgentAdmission:
         return self.entry.admit(
             session_id=session_id,
@@ -742,6 +750,7 @@ class CanonicalAgentAdapter:
             **({"admission_key": admission_key} if admission_key is not None else {}),
             **({"recovery_from": recovery_from} if recovery_from is not None else {}),
             **({"client_request_id": client_request_id} if client_request_id else {}),
+            **({"client_request_fingerprint": client_request_fingerprint} if client_request_fingerprint else {}),
         )
 
     async def activate(

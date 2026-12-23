@@ -29,36 +29,43 @@
   flex: none;
 }
 
-.colors,
-.widths {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .swatch {
-  width: 16px;
-  height: 16px;
+  width: var(--ui-control-inline);
+  height: var(--ui-control-inline);
+  display: inline-grid;
+  place-items: center;
   padding: 0;
   border: 0;
   border-radius: var(--radius-full);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text-bright) 22%, transparent);
+  background: transparent;
   cursor: pointer;
 }
 
+.swatchDot {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text-bright) 22%, transparent);
+}
+
 .swatch[aria-checked="true"] {
-  outline: 2px solid var(--accent-blue);
+  box-shadow: inset 0 0 0 1.5px var(--accent-blue);
+}
+
+.swatch:focus-visible,
+.width:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 .width {
-  width: 24px;
-  height: 24px;
+  width: var(--ui-button-h-sm);
+  height: var(--ui-button-h-sm);
   display: grid;
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-primary);
   cursor: pointer;

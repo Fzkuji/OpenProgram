@@ -20,6 +20,7 @@ import logging
 import pkgutil
 import time
 
+from openprogram.host import runtime_facts
 from openprogram.operations.worker.startup_log import worker_print
 
 _log = logging.getLogger(__name__)
@@ -70,8 +71,82 @@ def provider_sdks() -> list[str]:
     return modules
 
 
+#: What a turn imports inside functions, much of it on the event loop: each by
+#: the module that brings the others. The counted work of ``first_send``
+#: (``scripts/testing/perf``) says what is missing here.
+_TURN_MODULES = (
+    # Taking the message in.
+    "openprogram.interfaces.server.websocket_actions.agent_invocation",
+    "openprogram.runtime.conversation.turn_admission.turn_input",
+    "openprogram.runtime.conversation.turn_admission.local_commands",
+    "openprogram.runtime.conversation.production_driver",
+    "openprogram.runtime.conversation.chat",
+    "openprogram.runtime.conversation.bound_reply",
+    "openprogram.runtime.conversation.topics",
+    "openprogram.runtime.conversation.view_context",
+    "openprogram.runtime.conversation.rewinds.rewind_marks",
+    "openprogram.runtime.conversation.peer_agents.sub_agent_run",
+    "openprogram.runtime.conversation.session_settings.branch_config",
+    "openprogram.runtime.conversation.turn_runtime.stop_hook",
+    "openprogram.runtime.conversation.turn_runtime.turn_compaction",
+    "openprogram.runtime.execution.admission_input.slash_actions",
+    "openprogram.runtime.execution.projections.activity_runs",
+    "openprogram.runtime.execution.run_control.wakeups",
+    "openprogram.runtime.harnesses.execution",
+    "openprogram.runtime.agent_registry.gating",
+    "openprogram.runtime.permissions.attended",
+    "openprogram.runtime.permissions.tool_authority",
+    "openprogram.state.project_commit",
+    "openprogram.state.store.session.context_commit",
+    "openprogram.state.subagent_envelope",
+    # What the model is given.
+    "openprogram.runtime.context.engine",
+    "openprogram.runtime.context.compaction.fork",
+    "openprogram.runtime.context.compaction.request",
+    "openprogram.state.code_index",
+    "openprogram.state.memory.retrieval.bm25",
+    "openprogram.state.memory.retrieval.layers",
+    "openprogram.state.memory.runtime.writer_status",
+    "openprogram.programs.tools.planning.todo.progress",
+    "tree_sitter_language_pack",
+    # The loop and its requests.
+    "openprogram.runtime.agent.loop.driver",
+    "openprogram.runtime.agent.loop.session",
+    "openprogram.runtime.agent.loop.bandit_hook",
+    "openprogram.runtime.agent.loop.memory_cache_hook",
+    "openprogram.runtime.agent.loop.provider_lifecycle",
+    "openprogram.runtime.agent.loop.tool_epoch",
+    "openprogram.runtime.agent.runtime.execution_stream.adapter",
+    "openprogram.runtime.agent.runtime.provider_search",
+    "openprogram.runtime.agent.scopes.agent",
+    "openprogram.runtime.agent.scopes.runtime",
+    "openprogram.runtime.agent.tool_defaults",
+    "openprogram.runtime.agent.turns.api",
+    "openprogram.models.auth.context",
+    "openprogram.models.auth.tenant_resolver",
+    "openprogram.models.usage.request",
+    "openprogram.models.providers.failures.failover",
+    "openprogram.models.providers.http_transport.connections",
+    "openprogram.models.providers.http_transport.http_client",
+    "openprogram.models.providers.recording.wire_facts",
+    "openprogram.models.providers.request_hygiene.redaction",
+    "openprogram.models.providers.settings.tool_search_spec",
+    "openprogram.models.providers.shared.bedrock_auth",
+    "openprogram.models.providers.shared.cache_key",
+    "openprogram.models.providers.shared.opencode_headers",
+    "openprogram.models.providers.streaming.background_llm",
+    "openprogram.models.providers.streaming.credential_failover",
+)
+
+
 def turn_modules() -> list[str]:
     """Import the modules a turn loads on its first run."""
+    runtime_facts.load_programs()
+    for name in _TURN_MODULES:
+        try:
+            importlib.import_module(name)
+        except ImportError:  # A library that is an option, or not built for this computer.
+            _log.debug("not imported ahead: %s", name, exc_info=True)
     from openprogram.programs.tools.computer_use.computer_use import providers
     from openprogram.runtime.conversation import turn_runtime
 

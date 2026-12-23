@@ -1,0 +1,107 @@
+<title>空闲时的工作</title>
+<meta name="description" content="没有人使用时 Worker 做什么：mesh、控制面、辅助进程和监视各在什么时候运行、被什么唤醒，以及测试用来约束它们的次数。">
+<meta name="covers" content="openprogram/state/mesh_use.py openprogram/operations/mesh/use.py openprogram/operations/mesh/transport.py openprogram/operations/mesh/continuity.py openprogram/operations/mesh/lan_discovery.py openprogram/operations/worker/control_plane_daemons.py openprogram/operations/worker/fleet.py openprogram/operations/worker/config_reloader.py openprogram/state/work.py openprogram/interfaces/server/ws_protocol.py openprogram/programs/_host/ui/windows.py openprogram/programs/_host/ui/service.py openprogram/models/gateway/agents/lifecycle.py openprogram/models/gateway/codex/app.py tests/component/worker/test_idle_worker_limits.py">
+<h1>空闲时的工作</h1>
+
+<p>Worker 整天运行，真正被使用的只有几分钟。它的任何部分只要在空闲时有开销（套接字、定时器、辅助进程、写入），就要有一个明确的运行条件，条件结束就停下。文件或数据表存在不算这样的条件。</p>
+
+<h2 id="limits">上限</h2>
+
+<p>一个测试用全新的主目录启动完整的 Worker，等它安静下来后数十秒（<code translate="no">test_idle_worker_limits.py</code>）。</p>
+
+<table>
+<thead><tr><th scope="col">十秒内</th><th scope="col">实测</th><th scope="col">上限</th><th scope="col">循环按时钟查看时</th></tr></thead>
+<tbody>
+<tr><th scope="row">事件循环的轮次</th><td>80</td><td>110</td><td>532</td></tr>
+<tr><th scope="row">其他线程醒来</th><td>40</td><td>60</td><td>166</td></tr>
+<tr><th scope="row">数据库语句</th><td>0</td><td>5</td><td>205</td></tr>
+<tr><th scope="row">启动的进程</th><td>0</td><td>0</td><td>1 或 2</td></tr>
+<tr><th scope="row">数据包和连接</th><td>0</td><td>0</td><td>34</td></tr>
+<tr><th scope="row">服务端口以外的套接字</th><td>0</td><td>0</td><td>10</td></tr>
+</tbody>
+</table>
+
+<p>剩下的是测量事件循环的心跳，每秒四次（<a href="../../ui/performance-architecture.zh.html#watch">监测</a>）。按分钟算，空闲的 Worker 每分钟用 0.3 秒处理器时间，按时钟查看时是 1.07 秒，子进程另用 0.43 秒。测量用的电脑上文件事件来得晚，所以被监视的文件夹还要自己查看（<a href="../reliability/change-notification.zh.html#file-events">文件事件</a>）。</p>
+
+<h2 id="mesh">mesh</h2>
+
+<p>mesh 把这台电脑和所有者的其他电脑连起来。它的套接字、局域网广播、NAT 探测和每 10 秒一次的同步，只在 mesh 在用时运行。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">在用的情形</th><th scope="col">直到</th></tr></thead>
+<tbody>
+<tr><th scope="row">有已配对的电脑，不论能不能连上</th><td>最后一台被取消配对</td></tr>
+<tr><th scope="row">有配对码在等待</th><td>它被使用或过期</td></tr>
+<tr><th scope="row">有人在寻找电脑或进行配对</th><td>最后一次请求之后 5 分钟（<code translate="no">ASKED_SECONDS</code>）</td></tr>
+<tr><th scope="row">设置了中继，写在环境变量里或手动连接</th><td>它被移除</td></tr>
+<tr><th scope="row">设置 <code translate="no">mesh.discoverable</code> 打开</th><td>它被关闭</td></tr>
+</tbody>
+</table>
+
+<ul>
+<li>store 在可能改变答案的提交之后发 <code translate="no">mesh.use</code> 通知（<code translate="no">state/mesh_use.py</code>）。传输层当时就在运行中的 Worker 里打开或关闭全部连接。正在进行的一次同步先结束，否则它会把已关闭的再打开。另外每 5 分钟重新读一次答案，以发现别的进程做的改动。数据库读不出来时，连接保持原样，5 秒后再问，之后间隔逐次加长。</li>
+<li>两个运行中的 Worker 互相配对，输入配对码后 2 秒内双向连上，取消配对后，对方在下一次同步时得知，两边的套接字都关闭。</li>
+<li>从未配对的电脑不会创建 <code translate="no">mesh_federation.db</code>。只有在它上面有人寻找电脑时，或打开了 <code translate="no">mesh.discoverable</code>，局域网里才找得到它。所以配对时两台电脑都要打开那个页面，或其中一台打开这个设置。</li>
+<li>电脑的监听端口在页面或已配对的电脑询问时才收集。它安装的运行环境的快照只在有变化时写入和发送。</li>
+<li>别人占用这台电脑资源的租约按时到期，mesh 不在用时也一样。</li>
+<li>取消配对一台电脑时，它的对话列表和项目列表一起删除。</li>
+</ul>
+
+<h2 id="control-plane">控制面</h2>
+
+<p>控制面从各个 store 领取工作：审计投递、定时器、工作流、swarm、批处理、代码托管 webhook 和空闲的沙箱。每个队列有自己的跟随任务，所以一个很长的工作流不会挡住其他队列。跟随任务在这些时候查看：</p>
+
+<ul>
+<li>store 在提交之后通知有工作（<code translate="no">work.added</code>，主题 <code translate="no">work.&lt;queue&gt;</code>）；</li>
+<li>下一项工作到期（store 的 <code translate="no">next_due</code>）；</li>
+<li>过了 5 分钟。</li>
+</ul>
+
+<p>空队列五分钟只查看两次，不写任何东西；加入的工作在 0.2 秒内开始。到期却领不走的工作 5 秒后再试。有工作稍后才到期时，跟随者每分钟看一次当前时间：电脑睡眠期间，等待所用的时钟可能停住。webhook 投递在自己的线程里按同样的方式跟随，配置监视等 <code translate="no">config.json</code> 被写入。</p>
+
+<p>共用 store 的几个 Worker（Redis 协调或 PostgreSQL）听不到彼此的提交。它们每秒查看一次，也每隔几秒向彼此报告。</p>
+
+<h2 id="fleet">单独的 Worker</h2>
+
+<p>Worker 登记表是给共用一个 store 的几个 Worker 用的。单独的 Worker 把自己的条目放在内存里，只在启动、排空和停止时写入。别的进程靠它的进程认出它，不看报告有多旧。命令行要求的排空通过对数据库文件的监视传到它，在 2 秒之内。</p>
+
+<h2 id="agent-apps">已连接的智能体应用</h2>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">部分</th><th scope="col">何时运行</th></tr></thead>
+<tbody>
+<tr><th scope="row">Codex 应用的监视</th><td>有 Codex 连接到网关时。它等文件写入或 app-server 结束；在等 app-server 结束或回来时，每 3 秒查看一次</td></tr>
+<tr><th scope="row">已连接智能体的守护</th><td>等到有智能体连接；之后每 10 秒一次，针对会把自己的设置写回去的应用</td></tr>
+<tr><th scope="row">让 Codex 的 rollout 可移动</th><td>Codex 不在网关上时由守护来做，启动后 2 分钟一次，之后每 10 分钟一次</td></tr>
+</tbody>
+</table>
+
+<h2 id="helpers">辅助进程</h2>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">进程</th><th scope="col">何时结束</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="../../integrations/browser/tab-driver.zh.html#连接">标签页驱动</a>的 Playwright 进程</th><td>最后一次操作 30 分钟后，或某次操作后它超过 768 MB。被占用的标签页、等待中的文件选择、录制和正在运行的脚本会让它保留。下一次操作重新启动它</td></tr>
+<tr><th scope="row"><a href="../programs/application-runtime.zh.html">应用</a>的待命 runner</th><td>最后一个显示这个应用的窗口关闭 5 分钟后；没有窗口时，智能体最后一次操作 5 分钟后。每个应用最多 2 个，总共最多 6 个</td></tr>
+<tr><th scope="row"><a href="worker-processes.zh.html#utility-host">Utility host</a></th><td>最后一个任务 60 秒后</td></tr>
+</tbody>
+</table>
+
+<p>窗口在每次变化时、每次连上 socket 时，报告自己显示的全部应用（<code translate="no">application_windows</code>）；连接结束时这些报告一起收回。</p>
+
+<h2 id="decisions">决定</h2>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">决定</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">在不在用看数据行，不看文件</th><td>打开 store 就会创建数据库，而 Worker 每次启动都打开它：从此每台电脑都算在 mesh 里</td></tr>
+<tr><th scope="row">默认找不到</th><td>在加入的每个网络里广播每个 Worker，会为一个多数人从不使用的功能把它告诉别人。要配对的人本来就开着那个页面</td></tr>
+<tr><th scope="row">每个队列一个跟随任务，不用一个循环</th><td>一个循环要等最长的那项工作做完，才能知道下一项</td></tr>
+<tr><th scope="row">监听不用 uvicorn 的定时器</th><td>uvicorn 每秒醒十次，查看 <code translate="no">should_exit</code>，并记下 Date 头要用的时间。这里改成设置 <code translate="no">should_exit</code> 时唤醒它，回答在生成时取时间（<code translate="no">ws_protocol.listener</code>）</td></tr>
+<tr><th scope="row">上限按次数定</th><td>处理器时间随电脑和负载变化。多一个每秒查看的循环，测试的每个窗口就多十个轮次</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">实现状态</h2>
+
+<p>标签页驱动会附加到 App 的每个页面，而不只是正在操作的那个：Playwright 通过 CDP 连接时无法选择，对话框、下载和新标签页也由同一个附加得知。</p>

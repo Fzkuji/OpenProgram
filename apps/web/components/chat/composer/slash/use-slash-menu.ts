@@ -31,6 +31,7 @@ import {
 
 import { useSessionStore } from "@/lib/session-store";
 import { useSkills } from "@/lib/abilities/skills-store";
+import { useStartupReady } from "@/lib/net/use-startup-ready";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { showToast } from "@/lib/format-utils/toast";
@@ -113,7 +114,8 @@ export interface SlashMenuHook {
    *  so `/compact 5000` still runs after the space closed the menu while
    *  prose that merely starts with `/` is sent as a normal turn. The
    *  submitter supplies the run state and its send path. */
-  runCommand: (text: string, submitter: Submitter) => SlashOutcome;
+  /** `setInput` replaces the composer's own for a command typed elsewhere. */
+  runCommand: (text: string, submitter: Submitter & { setInput?: SlashContext["setInput"] }) => SlashOutcome;
 }
 
 export function useSlashMenu({ input, textareaRef, send, openContextPanel, boundSessionId, outsideHarness = false }: UseSlashMenuArgs): SlashMenuHook {
@@ -139,7 +141,12 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   const [unifiedCommands, setUnifiedCommands] = useState<UnifiedCommand[]>([]);
   const [pluginCommands, setPluginCommands] = useState<PluginCommand[]>([]);
 
+  // The menu shows once a `/` is typed: the lists behind it are read then, or
+  // after what the first screen shows, whichever comes first.
+  const settled = useStartupReady();
+  const wanted = settled || input.trimStart().startsWith("/");
   useEffect(() => {
+    if (!wanted) return;
     if (skills.length === 0) fetchSkills();
     fetch("/api/commands")
       .then(async (r) => (r.ok ? await r.json() as CommandsReply<UnifiedCommand> : null))
@@ -162,7 +169,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
       })
       .catch(() => { /* offline / not wired — ignore */ });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [wanted]);
 
   const [query, setQuery] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
@@ -400,7 +407,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   );
 
   const runCommand = useCallback(
-    (text: string, submitter: Submitter): SlashOutcome => {
+    (text: string, submitter: Submitter & { setInput?: SlashContext["setInput"] }): SlashOutcome => {
       const hit = resolve(text);
       if (!hit) return null;
       if (hit.cmd.ignoredWhileBusy && submitter.busy) return "failed";
@@ -412,7 +419,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
         return "failed";
       }
       filledRef.current = false;
-      if (!hit.cmd.run(hit.rest, { ...slashContext, ...submitter })) return "failed";
+      if (!hit.cmd.run(hit.rest, { ...slashContext, ...submitter, setInput: submitter.setInput ?? slashContext.setInput })) return "failed";
       return filledRef.current ? "filled" : "ran";
     },
     [slashContext, resolve],

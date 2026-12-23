@@ -19,6 +19,8 @@ _log = logging.getLogger(__name__)
 _OPENPROGRAM = "openprogram"
 _RETURN_FIELDS = ("provider_override", "model_override", "thinking_effort")
 _READ_ACTIONS = ("harnesses", "inspect")
+#: How long the action ``sync`` waits before it answers with what is done.
+_SYNC_WAIT_SECONDS = 5.0
 MODE_RANK: dict[str, int] = {mode: idx for idx, mode in enumerate(MODE_ORDER)}
 
 _HARNESS_ALIASES = {
@@ -670,7 +672,7 @@ def _action_sync(db, harness: str) -> str:
     _, _, sec_err = _check_mutation_security(db)
     if sec_err:
         return sec_err
-    from openprogram.state.store.session.external_import import app_sync, codex_sync
+    from openprogram.state.store.session.external_import import live
 
     want = _norm_harness(harness) if (harness or "").strip() else ""
     if want and want != _OPENPROGRAM:
@@ -678,30 +680,22 @@ def _action_sync(db, harness: str) -> str:
         if want not in set(HARNESS_IDS.values()):
             known = ", ".join(sorted(set(HARNESS_IDS.values())))
             return f"[manage_session error] unknown harness {harness!r} — choose from: {known}."
-    codex_res: list[dict[str, Any]] = []
-    app_res: list[dict[str, Any]] = []
-    if not want or want == "codex":
-        codex_res = codex_sync.sync(store=db) or []
-    if want != "codex":
-        found = None
-        if want:
-            item_agent = want.replace("-", "_")
-            found = [item for item in app_sync.items() if item.agent == item_agent or item.agent.replace("_", "-") == want]
-        app_res = app_sync.sync(store=db, found=found) or []
-
-    combined = [*codex_res, *app_res]
+    done = live.sync_now({want} if want else None, _SYNC_WAIT_SECONDS, store=db)
+    combined = done.results
     changed = [r for r in combined if r.get("status") not in ("unchanged", "deferred")]
     for r in changed:
         if r.get("session_id"):
             _broadcast_session(str(r["session_id"]), _lookup_session_meta(db, str(r["session_id"])))
+    unfinished = "" if done.finished else (
+        f"\n[manage_session sync] the sync goes on after {_SYNC_WAIT_SECONDS:g} s: this is what it did until now.")
     if not combined:
-        return "[manage_session sync] no external harness sessions found to sync."
+        return f"[manage_session sync] {'no external harness sessions found to sync' if done.finished else 'nothing changed yet'}.{unfinished}"
     summary = [
         f"  - session={r.get('session_id') or '?'} ({r.get('status') or 'synced'}, +{r.get('turns_added', 0)} turns)"
         for r in changed[:20]
     ]
     head = f"[manage_session sync] scanned {len(combined)} external conversation(s); {len(changed)} created/updated."
-    return "\n".join([head, *summary]) if summary else head
+    return "\n".join([head, *summary]) + unfinished
 
 
 def _manage_session_impl(

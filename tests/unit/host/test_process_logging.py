@@ -3,10 +3,19 @@ from __future__ import annotations
 
 import io
 import logging
+import re
+import sys
 
 import pytest
 
-from openprogram.host.process_logging import ENV_LEVEL, QUIET_LOGGERS, configure_process_logging
+from openprogram.host.process_logging import (
+    ENV_LEVEL,
+    QUIET_LOGGERS,
+    configure_process_logging,
+    date_every_line,
+)
+
+DATED = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ")
 
 
 @pytest.fixture
@@ -101,3 +110,22 @@ def test_a_root_configured_elsewhere_is_left_alone(bare_root, monkeypatch):
     configure_process_logging("WARNING")
     assert root.handlers == [theirs]
     assert root.level == logging.INFO
+
+
+def test_a_terminal_and_a_pipe_are_left_alone(monkeypatch):
+    piped, screen = io.StringIO(), io.StringIO()
+    monkeypatch.setattr(sys, "stdout", piped)
+    monkeypatch.setattr(sys, "stderr", screen)
+    date_every_line()
+    assert sys.stdout is piped and sys.stderr is screen
+
+
+def test_a_record_has_its_day_except_on_a_terminal(bare_root):
+    for terminal in (False, True):
+        root = bare_root()
+        stream = io.StringIO()
+        stream.isatty = lambda terminal=terminal: terminal
+        configure_process_logging("INFO", stream=stream)
+        logging.getLogger("openprogram.example").info("x")
+        assert bool(DATED.match(stream.getvalue())) is not terminal
+        root.handlers = []

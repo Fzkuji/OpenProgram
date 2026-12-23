@@ -13,8 +13,10 @@ import { ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
  *
  * `inline` is the form inside an Activity row's second line.
  */
-export function RowMachine({ id, inline, className, style }: {
+export function RowMachine({ id, name: called, inline, className, style }: {
   id: string;
+  /** What to call it where Settings does not list it. */
+  name?: string;
   inline?: boolean;
   className?: string;
   style?: React.CSSProperties;
@@ -22,7 +24,7 @@ export function RowMachine({ id, inline, className, style }: {
   const machines = useMachines((s) => s.items);
   const machine = findMachine(machines, id);
   useEffect(() => { void ensureMachines(); }, []);
-  const name = machine?.name ?? id;
+  const name = machine?.name ?? called ?? id;
   if (inline) {
     return (
       <span className="inline-flex max-w-full items-center gap-[3px] align-bottom" data-row-machine={id} data-tip={name}>

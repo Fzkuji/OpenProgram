@@ -75,7 +75,7 @@ function useChangedLines(path: string | undefined) {
     if (!path) return;
     let live = true;
     void wsRequest<{ path: string; status: { changes?: { insertions: number; deletions: number } } }>(
-      "git_folder_status", { path }, "git_folder_status", (d) => d.path === path, 6000,
+      "git_folder_status", { path }, "git_folder_status",
     ).then((data) => {
       const changes = data?.status?.changes;
       if (live && changes && (changes.insertions || changes.deletions)) setLines({ add: changes.insertions, del: changes.deletions });

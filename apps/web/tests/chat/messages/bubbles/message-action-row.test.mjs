@@ -22,7 +22,7 @@ export const selectViewRows=(view)=>(state)=>state.rowsByView[view]??{};
   i18n: 'export const useTranslation=()=>({text:en=>en}); export const translateText=en=>en;',
   toast: 'export const showToast=(m,o)=>globalThis.__row.toasts.push({m,o});',
   state: 'export const getSocket=()=>null; export const runtimeState=globalThis.__row.runtime;',
-  load: 'export const sendRuntimeCommand=p=>{globalThis.__row.sent.push(p);return true;};',
+  load: 'export const sendRuntimeCommand=p=>{globalThis.__row.sent.push(p);return true;};export const followCheckout=(sid,reply)=>{globalThis.__row.followed=[sid,reply];};',
   handlers: 'export const setRunActive=()=>{};',
   clipboard: 'export const copyText=async t=>{globalThis.__row.copied.push(t);return true;};',
   tooltip: 'export const HoverTip=({children})=>children; export const TipBody=()=>null;',
@@ -90,6 +90,7 @@ async function mount(props) {
       await act(async () => el.dispatchEvent(new window.Event('click', {bubbles: true})));
       await act(async () => { for (let i = 0; i < 4; i += 1) await new Promise((r) => setTimeout(r, 0)); });
     },
+    render: (next) => act(() => root.render(h(MessageActions, next))),
     async close() { await act(() => root.unmount()); host.remove(); },
   };
 }
@@ -225,6 +226,8 @@ test('the version arrows switch versions in place', async () => {
     await view.click('Previous version');
     assert.deepEqual(row.fetches, [{url: '/api/chat/checkout', body: {session_id: 'S', msg_id: 'r2'}}]);
     assert.equal(row.runtime._postCheckoutScrollTo, 'r2');
+    assert.equal(row.followed[0], 'S', 'the answer switches the page, which reads the branch once');
+    assert.deepEqual(row.sent, []);
   } finally { await view.close(); }
 });
 
@@ -289,4 +292,70 @@ test('Fork copies through the reply of the message', async () => {
     await view.click('Fork from here');
     assert.deepEqual(row.forks, [['S', 'r1']]);
   } finally { await view.close(); }
+});
+
+test('Edit and Regenerate are disabled while a turn runs (EXEC-11)', async () => {
+  reset();
+  row.store.runningTasks = {S: {}};
+  let edited = 0;
+  const userView = await mount({msg: user, onEdit: () => { edited += 1; }});
+  try {
+    assert.equal(userView.button('Edit message').disabled, true);
+    await userView.click('Edit message');
+    assert.equal(edited, 0);
+  } finally { await userView.close(); }
+
+  const replyView = await mount({msg: reply});
+  try {
+    assert.equal(replyView.button('Regenerate').disabled, true);
+    await replyView.click('Regenerate');
+    assert.equal(row.fetches.length, 0);
+  } finally { await replyView.close(); }
+});
+
+test('Regenerate failure surfaces an error toast (EXEC-11)', async () => {
+  reset();
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 409,
+    statusText: 'Conflict',
+    json: async () => ({error: 'Run already active'}),
+  });
+  const view = await mount({msg: reply});
+  try {
+    await view.click('Regenerate');
+    assert.equal(row.toasts.length, 1);
+    assert.equal(row.toasts[0].o?.tone, 'error');
+    assert.match(row.toasts[0].m, /Run already active/);
+  } finally { await view.close(); }
+});
+
+test("a failed Regenerate says why and can be pressed again; while the turn runs it cannot", async () => {
+  reset();
+  globalThis.fetch = async () => ({ok: false, status: 409, statusText: 'Conflict',
+    headers: new Headers({'content-type': 'application/json'}),
+    text: async () => JSON.stringify({error: 'a turn is running'}), json: async () => ({error: 'a turn is running'})});
+  const errors = console.error;
+  console.error = () => {};
+  const view = await mount({msg: reply});
+  try {
+    await view.click('Regenerate');
+    assert.equal(row.toasts.length, 1);
+    assert.match(row.toasts[0].m, /Could not regenerate the reply.*a turn is running/);
+    assert.equal(row.toasts[0].o.tone, 'error');
+    assert.equal(view.button('Regenerate').disabled, false);
+  } finally { console.error = errors; await view.close(); }
+
+  reset();
+  const running = await mount({msg: reply});
+  try {
+    await running.click('Regenerate');
+    assert.equal(running.button('Regenerate').disabled, false, 'the request is over');
+    row.store.runningTasks = {S: {session_id: 'S', msg_id: 'u1'}};
+    await running.render({msg: {...reply}});
+    assert.equal(running.button('Regenerate').disabled, true);
+    row.store.runningTasks = {};
+    await running.render({msg: {...reply}});
+    assert.equal(running.button('Regenerate').disabled, false);
+  } finally { await running.close(); }
 });

@@ -91,12 +91,23 @@ function subscribe(listener: () => void): () => void {
  *  as the rail opens and closes. */
 export const useListColumns = (): number => useSyncExternalStore(subscribe, () => columns, () => 0);
 
-/** As `useListColumns`, of the line over the list: how many pinned programs it has room for. */
-export const useLineRoom = (): number => useSyncExternalStore(subscribe, () => lineRoom, () => 1);
+/** As `useListColumns`, of the line over the list: how many pinned programs it has room for.
+ *  When `pinnedCount` is passed, the snapshot is capped at `max(1, pinnedCount)` so dragging
+ *  a wide sidebar does not re-render `<FavoritesList />` when there are no extra items to reveal. */
+export const useLineRoom = (pinnedCount?: number): number =>
+  useSyncExternalStore(
+    subscribe,
+    () => columns ? Math.min(lineRoom, Math.max(1, pinnedCount ?? lineRoom)) : 1,
+    () => 1,
+  );
 
 /** Whether the wide sidebar's nav line has enough room to show Search as a bounded field
  *  instead of collapsing it to a 30px icon button. */
 export const useSearchField = (pinnedCount: number): boolean =>
-  useSyncExternalStore(subscribe, () => fieldPinnedCap, () => 0) >= Math.max(0, pinnedCount);
+  useSyncExternalStore(
+    subscribe,
+    () => columns > 0 && fieldPinnedCap >= Math.max(0, pinnedCount),
+    () => false,
+  );
 
 export const useWideList = (): boolean => useListColumns() > 0;

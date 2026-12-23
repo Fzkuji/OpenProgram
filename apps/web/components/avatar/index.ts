@@ -33,6 +33,7 @@ export {
   type BotShape,
 } from "./bot/catalog";
 export { botLookFor, type BotLook } from "./bot/identity";
+export { warmShapes } from "./bot/warm";
 export type { BotFitRule, BotMood } from "./bot/bot-avatar";
 export { STYLES } from "./styles";
 export { UPLOAD_ACCEPT, UPLOAD_MAX_BYTES, fileToDataUrl } from "./upload";

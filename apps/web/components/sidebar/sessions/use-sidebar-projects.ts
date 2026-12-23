@@ -38,7 +38,7 @@ async function readProjects(): Promise<SidebarProject[] | null> {
 }
 
 /** What the sidebar shows of a project, beside its chats. */
-const PROJECT_FIELDS = ["id", "name", "path", "is_default", "machine_id", "session_count", "unarchived_session_count",
+const PROJECT_FIELDS = ["id", "name", "path", "is_default", "machine_id", "machine_name", "session_count", "unarchived_session_count",
   "hidden", "icon", "logo_url", "logo_version", "status"] as const satisfies readonly (keyof SidebarProject)[];
 function sameProjects(a: SidebarProject[], b: SidebarProject[]): boolean {
   return a === b || (a.length === b.length && a.every((x, index) => {

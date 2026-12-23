@@ -437,6 +437,8 @@ def _collect_landlock_roots(
     read_only_roots: tuple[str, ...] = (),
 ) -> tuple[list[str], list[str]]:
     """Build ``(ro_paths, rw_paths)`` excluding ``deny_read`` and preserving non-overlapping roots."""
+    from openprogram.host._platform.dev_releases import read_by_children
+
     from . import protected_writes, read_is_denied, _writable_roots
 
     rw_candidates = [*_writable_roots(cwd, policy), "/tmp", "/var/tmp", "/dev/shm"]
@@ -455,7 +457,7 @@ def _collect_landlock_roots(
     sys_dirs = [
         "/bin", "/usr", "/lib", "/lib64", "/lib32", "/sbin",
         "/etc", "/opt", "/proc", "/sys",
-        sys.prefix, sys.base_prefix, *read_only_roots,
+        sys.prefix, sys.base_prefix, *read_by_children(), *read_only_roots,
     ]
     protect = not protected_writes.lifted(policy.writable_roots)
     if protect:

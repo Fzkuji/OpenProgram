@@ -17,8 +17,9 @@ in its own threads and holding the interpreter:
     SDKs a Worker loads, spent inside ``import``.
 
 Both run in separate low-priority processes. A version's build does them
-before the version is tried (``self_update/versions/build.py``), so an update
-switches to a base that is ready. The Worker does what is missing after its
+before the version is tried (``self_update/versions/build.py``), and a
+development deploy before it switches (``self_update/control/dev_release.py``), so both change to
+a base that is ready. The Worker does what is missing after its
 first page has loaded: a first installation, whose base no build prepared. A
 step that finished leaves a record in the library tree itself, so it goes
 with the base; a file that cannot be compiled or written (a path too long on
@@ -27,6 +28,7 @@ package is compiled when the version is built and its files are sealed.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -34,6 +36,8 @@ import sys
 import sysconfig
 import time
 from pathlib import Path
+
+from openprogram.host._platform.process_ownership import low_priority_creation_flags, lower_priority
 
 from .startup_log import worker_print
 
@@ -55,13 +59,25 @@ def library_root() -> Path | None:
     return root if root.is_dir() else None
 
 
-def fingerprint(root: Path) -> dict[str, object]:
-    """What a finished step was of: the tree, the Python, the packages installed."""
+def _installed_libraries(root: Path) -> str:
+    """Digest of the installed distributions, the product's own left out.
+
+    Every deployment installs ``openprogram`` anew, which changes the
+    folder's own time although no library changed.
+    """
+    found: list[str] = []
     try:
-        packages = (root / "site-packages").stat().st_mtime_ns
+        for entry in os.scandir(root / "site-packages"):
+            if entry.name.endswith(".dist-info") and not entry.name.startswith("openprogram-"):
+                found.append(f"{entry.name} {entry.stat().st_mtime_ns}")
     except OSError:
-        packages = 0
-    return {"root": str(root), "python": sys.version, "packages": packages}
+        return ""
+    return hashlib.sha256("\n".join(sorted(found)).encode()).hexdigest()
+
+
+def fingerprint(root: Path) -> dict[str, object]:
+    """What a finished step was of: the tree, the Python, the libraries installed."""
+    return {"root": str(root), "python": sys.version, "packages": _installed_libraries(root)}
 
 
 def record_path(root: Path, step: str) -> Path:
@@ -90,24 +106,6 @@ def command(root: Path, step: str) -> list[str]:
     return [sys.executable, *isolated, "-B", "-m", "openprogram.interfaces.server.prewarm"]
 
 
-def _windows_creationflags() -> int:
-    # Yield background bytecode compilation and its Defender writes so cold
-    # Windows startup stays responsive for UI and worker request threads.
-    return (
-        getattr(subprocess, "IDLE_PRIORITY_CLASS", 0x00000040)
-        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    )
-
-
-def _lower_priority(process: subprocess.Popen) -> None:
-    if os.name == "nt":
-        return  # set at creation
-    try:
-        os.setpriority(os.PRIO_PROCESS, process.pid, 19)
-    except (OSError, AttributeError):
-        pass
-
-
 def run_once(step: str, *, run=subprocess.Popen, dont_write: bool | None = None) -> str:
     """Do ``step`` for the running interpreter's base unless it was done; returns what happened."""
     if not needed(dont_write=dont_write):
@@ -123,12 +121,14 @@ def run_once(step: str, *, run=subprocess.Popen, dont_write: bool | None = None)
         "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
     }
     if os.name == "nt":
-        options["creationflags"] = _windows_creationflags()
+        # Idle class: compiling, and the Defender scan of each file written,
+        # give way to the window and to request threads on a cold start.
+        options["creationflags"] = low_priority_creation_flags(idle=True)
     try:
         process = run(command(root, step), **options)
     except OSError:
         return "failed_to_start"
-    _lower_priority(process)
+    lower_priority(process, 19)
     try:
         # compileall exits 1 when any file would not compile, and a library
         # may not load on this computer; both would go the same way again.
@@ -143,6 +143,13 @@ def run_once(step: str, *, run=subprocess.Popen, dont_write: bool | None = None)
     except OSError:
         return "unrecorded"
     return "done"
+
+
+def carry_over(source: Path, target: Path) -> None:
+    """Record in ``target``, a copy of the library tree ``source``, the steps done in ``source``."""
+    for step in (BYTECODE, NATIVE):
+        if is_done(source.resolve(), step):
+            record_path(target.resolve(), step).write_text(json.dumps(fingerprint(target.resolve())), encoding="utf-8")
 
 
 def run_reported(step: str) -> None:

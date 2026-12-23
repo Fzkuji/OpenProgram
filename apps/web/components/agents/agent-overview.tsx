@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { BoxIcon, BrainIcon, ChevronRightIcon, ClockIcon, FlameIcon, MessageCircleIcon, PlugZapIcon, SearchIcon, SparklesIcon, XIcon } from "@/components/animated-icons";
+import { BoxIcon, BrainIcon, ChevronRightIcon, ClockIcon, FlameIcon, MessageCircleIcon, PlugZapIcon, RocketIcon, SearchIcon, SparklesIcon, XIcon } from "@/components/animated-icons";
 import { Button } from "@/components/ui/button";
 import { ManageEmptyState } from "@/components/ui/manage-page";
 import { Input } from "@/components/ui/input";
@@ -77,7 +77,7 @@ function effortLabel(agent: Agent, text: Text) {
 /** The chip row under the editor's header; each chip opens its tab. */
 export function AgentChips({ draft, catalog, text, onTab }: { draft: Agent; catalog: ModelCatalog; text: Text; onTab: (tab: TabId) => void }) {
   const alwaysOn = draft.always_on.enabled;
-  return <div className="flex flex-wrap gap-[6px] max-[760px]:hidden" role="group" aria-label={text("Agent summary", "Agent 概览")}>
+  return <div className="flex flex-wrap gap-[6px] max-[1200px]:hidden" role="group" aria-label={text("Agent summary", "Agent 概览")}>
     <AgentButton variant="elevated" icon={BrainIcon} onClick={() => onTab("overview")}>{modelLabel(draft, catalog, text)}</AgentButton>
     <AgentButton variant="elevated" icon={FlameIcon} onClick={() => onTab("overview")}>{effortLabel(draft, text)}</AgentButton>
     <AgentButton variant="elevated" icon={BoxIcon} onClick={() => onTab("programs")}>{capabilityLabel("programs", draft, text)}</AgentButton>
@@ -161,7 +161,7 @@ function QuickSettings({ draft, catalog, text, dirty, busy, formError, canStart,
       <HoverTip label={text("Close", "关闭")}><AgentButton variant="ghost" size="icon" icon={XIcon} aria-label={text("Close", "关闭")} onClick={close} /></HoverTip>
     </div>
     <div className={styles.quickActions}>
-      <AgentButton variant="elevated" icon={MessageCircleIcon} disabled={busy || !canStart || Boolean(formError)} title={text("Start a new conversation with the draft; memory is read only or off.", "使用草稿开始新对话；记忆只读或关闭。")} onClick={() => start(true)}>{text("Try draft", "试运行草稿")}</AgentButton>
+      <AgentButton variant="elevated" icon={RocketIcon} disabled={busy || !canStart || Boolean(formError)} title={text("Start a new conversation with the draft; memory is read only or off.", "使用草稿开始新对话；记忆只读或关闭。")} onClick={() => start(true)}>{text("Try draft", "试运行草稿")}</AgentButton>
       <AgentButton icon={MessageCircleIcon} disabled={busy} onClick={() => start(false)}>{text("New conversation", "新对话")}</AgentButton>
     </div>
     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
@@ -181,7 +181,7 @@ function QuickSettings({ draft, catalog, text, dirty, busy, formError, canStart,
     </div>
     <div className={styles.quickFoot}>
       {formError ? <span role="alert" className={styles.inlineError}>{formError}</span> : <span>{dirty ? text("Unsaved changes", "有未保存的修改") : ""}</span>}
-      <AgentButton variant="ghost" disabled={!dirty || busy} onClick={discard}>{text("Discard", "放弃")}</AgentButton>
+      <AgentButton variant="elevated" disabled={!dirty || busy} onClick={discard}>{text("Discard", "放弃")}</AgentButton>
       <AgentButton disabled={!dirty || busy || Boolean(formError)} onClick={save}>{busy ? text("Working…", "处理中…") : text("Save", "保存")}</AgentButton>
     </div>
   </>;
@@ -215,7 +215,7 @@ export function AgentGrid({ agents, search, quickOpen, onOpen, busy, ...quick }:
       <div className={`${styles.gridInner} p-[24px_24px_32px] flex flex-col gap-[28px]`}>
         {!visible.length ? <ManageEmptyState compact icon={<SearchIcon size={20} />} title={text("No matching Agents", "没有匹配的 Agent")} /> : null}
         {group(text("Chat", "对话"), text("The Agents you talk to", "你和它对话的 Agent"), chat)}
-        {group(text("Always-on", "常驻"), text("Wake on their own while you are away", "你不在时自己醒来干活"), alwaysOn, true)}
+        {group(text("Always-on", "常驻"), text("Wake on their own while you are away", "你离开时按计划自动唤醒运行"), alwaysOn, true)}
       </div>
     </div>
     <AnimatePresence initial={false}>

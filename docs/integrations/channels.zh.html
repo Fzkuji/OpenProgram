@@ -134,7 +134,7 @@ openprogram channels accounts group-users reset telegram --group -1001234567890 
 <tr><th scope="row">渠道标签</th><td>Web 和 App 输入框上方、机器标签旁：logo 和账号，或 <strong>No channel</strong>。圆点：黄色降级，红色不可达。打开后每个应用一行；选账号绑定或切换，<strong>Disconnect</strong> 停止，<strong>Manage channels</strong> 添加。</td></tr>
 <tr><th scope="row">绑定微信账号</th><td>你微信发给 bot 的消息到这里，不进单独对话。账号上每个聊天对象只归一个对话；在别处选择同一对象会移走，同账号其他对象的对话不受影响。没有已知对象的选择会占用整个账号。断开或切换后回到平常的对话。</td></tr>
 <tr><th scope="row">绑定对话的回复</th><td>每条助手回复都发出，不管谁启动的轮次：App 里输入、Goal 或提醒。只发回复：你输入的内容、工具进度和思考留在 App。常驻检查和定时任务改发报告，除非 Agent 的<strong>渠道</strong>设置已关闭。</td></tr>
-<tr><th scope="row">审批暂停</th><td>发送之前写的；批准后只发之后的</td></tr>
+<tr><th scope="row">审批暂停</th><td>先发之前写的，再发审批或问题；答复后只发之后的</td></tr>
 <tr><th scope="row">没有接收方</th><td>未指定聊天的 Telegram、Discord、Slack 账号，回复留在 App</td></tr>
 <tr><th scope="row">投递失败</th><td>App 显示带渠道和错误类型的通知；回复已保存</td></tr>
 <tr><th scope="row">账号状态</th><td>设置的频道页，每个 bot 一行：<strong>运行中</strong>、<strong>已关闭</strong>、<strong>未登录</strong>、<strong>已退出登录</strong>（token 或登录已失效）、<strong>因错误停止</strong>、<strong>正在重连</strong>、<strong>没有响应</strong>或<strong>尚未启动</strong>。异常状态会写明该做什么，重新登录后 bot 自动启动。</td></tr>
@@ -190,7 +190,7 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <tr><th scope="row"><code translate="no">/help</code></th><td>列出这些命令</td></tr>
 <tr><th scope="row"><code translate="no">/activation [mention|always|ambient]</code></th><td>查看或切换群模式</td></tr>
 <tr><th scope="row"><code translate="no">/memory [on|read|off]</code></th><td>查看或收窄群的记忆访问</td></tr>
-<tr><th scope="row"><code translate="no">/answer &lt;question_id&gt; &lt;choice&gt;</code></th><td>回答函数的问题（<code translate="no">runtime.ask</code>）或工具审批；可写自由文本</td></tr>
+<tr><th scope="row"><code translate="no">/answer &lt;question_id&gt; &lt;choice&gt;</code></th><td>回答函数的问题（<code translate="no">runtime.ask</code>）或工具审批。审批：<code translate="no">1</code> 允许这一次，<code translate="no">2</code> 拒绝。多个问题：每题一个答案，用 <code translate="no">;</code> 隔开。表单：JSON。问题接受时可写自由文本</td></tr>
 <tr><th scope="row"><code translate="no">/decline &lt;question_id&gt;</code></th><td>拒绝</td></tr>
 </tbody></table>
 <p class="note">群里不用提及也能用；Telegram 也接受 <code translate="no">/new@yourbot</code>。只能回答本聊天会话的问题；群里只有发起该轮的人能回答。</p>

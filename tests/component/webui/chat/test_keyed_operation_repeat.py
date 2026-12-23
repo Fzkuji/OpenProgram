@@ -5,8 +5,8 @@ of the operation that holds it (the same rewind or revert with its
 idempotency key) is not a second operation: it waits for the first and
 returns the same result, through the real action handlers. A different
 key on that branch is still refused, and a send repeated with its
-``client_request_id`` is answered ``request_admitted``, never queued as a
-new turn.
+``client_request_id`` is answered ``request_pending`` until a durable execution
+exists, never queued as a new turn.
 """
 from __future__ import annotations
 
@@ -179,7 +179,7 @@ def test_a_repeated_send_is_answered_as_that_send(world, monkeypatch):
     world.create_session(session_id, "main", title="send")
     assert server._try_reserve_run(session_id, "first-turn", key="send:req-1")
     try:
-        for request_id, code in (("req-1", "request_admitted"), ("req-2", "run_active")):
+        for request_id, code in (("req-1", "request_pending"), ("req-2", "run_active")):
             ws = _WebSocket()
             req = turn._ChatRequest(
                 cmd={"client_request_id": request_id}, text="hello", session_id=session_id,
@@ -195,6 +195,9 @@ def test_a_repeated_send_is_answered_as_that_send(world, monkeypatch):
             data = ws.frames[-1]["data"]
             assert data["code"] == code
             assert data["client_request_id"] == request_id
+            if code == "request_pending":
+                assert data["retry_after_ms"] == 1000
+                assert "execution_id" not in data and "original_msg_id" not in data
             # Only a send refused for another's turn is queued to send again.
             assert ("retry_query" in data) is (code == "run_active")
     finally:

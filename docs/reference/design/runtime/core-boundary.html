@@ -22,7 +22,7 @@
 <thead><tr><th scope="col">Part</th><th scope="col">Interface</th><th scope="col">Chosen by</th></tr></thead>
 <tbody>
 <tr><th scope="row">Context engine</th><td><code translate="no">ContextEngine</code> in <code translate="no">openprogram/runtime/context/engine.py</code>: <code translate="no">prepare</code>, <code translate="no">should_auto_compact</code>, <code translate="no">compact</code>, <code translate="no">after_turn</code></td><td><code translate="no">context.engine</code> in the configuration file</td></tr>
-<tr><th scope="row">Outside Agent</th><td><code translate="no">HarnessEngine.run_turn</code> in <code translate="no">openprogram/runtime/harnesses/__init__.py</code></td><td>The conversation's model provider (<code translate="no">codex-harness</code>, <code translate="no">claude-code-harness</code> and others)</td></tr>
+<tr><th scope="row">Outside Agent</th><td><code translate="no">ExternalTurn.run_turn</code> in <code translate="no">openprogram/runtime/harnesses/execution.py</code> checks requirements before dispatch</td><td>The selected model provider and the <a href="../integrations/harness-engines.html#capabilities">controls the engine supports</a></td></tr>
 <tr><th scope="row">Model</th><td>The events of a provider stream</td><td>The model setting, <code translate="no">stream_fn</code>, or <code translate="no">Runtime(call=fn)</code></td></tr>
 <tr><th scope="row">Tools and Programs</th><td><code translate="no">AgentTool</code>: name, schema, <code translate="no">execute</code></td><td>The tools of the Agent</td></tr>
 <tr><th scope="row">Agent loop</th><td><code translate="no">GuardedToolCall</code> below it, the <a href="#loop-contract">behaviour a loop keeps</a> above it</td><td>One implementation; see <a href="#implementation-status">Implementation status</a></td></tr>
@@ -118,11 +118,16 @@
 <p class="note">A call takes the result of its early read at its own turn, after <code translate="no">ask</code> and <code translate="no">admit</code>. Observers hear of it there, once and in order, and <code translate="no">tool.after</code> carries <code translate="no">ran_early</code>, the time the tool ran.</p>
 <p class="note">Only then does the file count as read for later edits. A result nobody takes, because the message was sent again or a gate refused, is in no event and no record.</p>
 
+<h3>File access</h3>
+<p>Native calls, speculative reads and programmatic tool calls share a scheduler in each worker. It uses read and write declarations in <code translate="no">path_params</code> and the profile's <code translate="no">written_paths</code>. Paths resolve against the active worktree. The scheduler checks directory ancestry, symbolic links and file identity.</p>
+<p>After argument rewrites and approval, a call reserves all its files together. Readers can overlap. Conflicting requests wait in submission order. Programmatic calls waiting for files leave execution slots available. A nested call fails if it would wait while its caller holds files.</p>
+<p>Cancellation removes a waiting call. A running blocking operation retains ownership until its worker exits. A speculative read is checked again before reuse. Remote files, commands with undeclared paths and other processes require separate coordination.</p>
+
 <h3 id="callers">Callers</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Caller</th><th scope="col">What is its own</th></tr></thead>
 <tbody>
-<tr><th scope="row">Agent loop, <code translate="no">openprogram/runtime/agent/loop/tool_dispatch.py</code></th><td>Which calls of a message run side by side, the read cache, early reads, retries, repeated failures, pause points</td></tr>
+<tr><th scope="row">Agent loop, <code translate="no">openprogram/runtime/agent/loop/tool_dispatch.py</code></th><td>Which calls of a message run side by side, the read cache, early reads, retries, repeated failures, pause points. Up to eight reads run together; results are stored and shown in call order, each as soon as those before it are there. A tool that does more than read joins them by <code translate="no">ToolProfile.runs_beside_others</code>, up to four calls at a time (<code translate="no">web_fetch</code>, <code translate="no">web_search</code>); permission, early reads and the read cache do not look at it.</td></tr>
 <tr><th scope="row">Code, <code translate="no">openprogram/runtime/ptc/broker.py</code></th><td><a href="#code">Calls made by code</a></td></tr>
 </tbody>
 </table>
@@ -147,7 +152,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Run</th><th scope="col">Held by</th></tr></thead>
 <tbody>
-<tr><th scope="row">The own tools of an outside Agent</th><td>That Agent's engine, which applies OpenProgram's permission modes and rules (<code translate="no">openprogram/runtime/harnesses/permissions.py</code>). <code translate="no">tool.before</code> is not asked.</td></tr>
+<tr><th scope="row">Tools of an outside Agent</th><td>The engine runs them. OpenProgram can handle only the approvals it sends. The <a href="../integrations/harness-engines.html#capabilities">engine contract</a> determines whether the whole task can run. External tools bypass <code translate="no">tool.before</code>.</td></tr>
 <tr><th scope="row">A tool an outside MCP client calls</th><td>Allowlist, tier and approval (<a href="../integrations/extensions/mcp-server.html">MCP server</a>)</td></tr>
 <tr><th scope="row">A Program the owner starts from its form</th><td>The owner's own action. The calls it makes inside follow the conversation's permissions.</td></tr>
 </tbody>

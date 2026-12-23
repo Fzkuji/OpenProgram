@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+import threading
 import time
 
 from fastapi import FastAPI
@@ -11,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from openprogram.interfaces.server.routes import performance_frames
 from openprogram.interfaces.server.server_runtime import loop_lag, slow_replies
-from openprogram.operations.diagnostics import performance_log
+from openprogram.operations.diagnostics import performance_fields, performance_log
 from openprogram.operations.diagnostics.performance_log import PerfLog
 
 
@@ -47,6 +49,45 @@ def test_the_monitor_measures_a_blocked_loop():
     assert worst["ms"] >= 150
     stacks = [call for look in worst.get("looks", []) for call in look["stack"]]
     assert any("test_performance_watch_live.py" in call and call.endswith(" main") for call in stacks), stacks
+
+
+def test_one_second_of_a_held_loop_is_one_lag_line_and_one_stack(caplog):
+    lines = []
+
+    async def main():
+        watch = loop_lag.watch_running_loop(lambda kind, **f: lines.append(f))
+        await asyncio.sleep(0.5)
+        time.sleep(1.4)  # one second and what the slowest heartbeat may miss of it
+        await asyncio.sleep(0.4)
+        watch.stop()
+
+    with caplog.at_level("WARNING", logger="openprogram.interfaces.server.server_runtime.loop_stall"):
+        asyncio.run(main())
+    long = [line for line in lines if line["ms"] >= 1000]
+    assert len(long) == 1 and len(long[0]["looks"]) == loop_lag.SAMPLES
+    said = [record.getMessage() for record in caplog.records]
+    assert len(said) == 2 and " main" in said[0] and said[1] == "the Worker answers again"
+
+
+def test_the_monitors_wake_an_idle_loop_and_its_thread_ten_times_a_second_at_most(monkeypatch):
+    """Each beat is one wake of the loop and one of the thread, and a wake is up to
+    two context switches: ten stay under the limit of 25 a second."""
+    beats, looks = [], []
+    woke, check = loop_lag.LoopLagMonitor.woke, loop_lag.LoopLagMonitor.check
+    monkeypatch.setattr(loop_lag.LoopLagMonitor, "woke", lambda self, due: (beats.append(1), woke(self, due))[1])
+    monkeypatch.setattr(loop_lag.LoopLagMonitor, "check", lambda self: (looks.append(1), check(self))[1])
+
+    async def main():
+        watch = loop_lag.watch_running_loop(lambda kind, **f: None)
+        deadline = time.monotonic() + 20  # a busy computer makes it look at work for longer
+        while watch.monitor._quiet_beats < loop_lag.REST_AFTER and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        beats.clear(), looks.clear()
+        await asyncio.sleep(2.0)
+        watch.stop()
+        return len(beats) + len(looks)
+
+    assert asyncio.run(main()) <= 20
 
 
 def _app(lines, threshold):
@@ -95,6 +136,33 @@ def test_frames_are_bounded_and_logged(monkeypatch):
     assert len(lines) == 1
     kind, fields = lines[0]
     assert kind == "frame" and fields["ms"] == 120.5 and fields["route"] == "/chat"
-    assert len(fields["scripts"]) == performance_frames.MAX_SCRIPTS
+    assert len(fields["scripts"]) == performance_fields.MAX_SCRIPTS
     assert len(fields["scripts"][0]["fn"]) == 300 and "extra" not in fields["scripts"][0]
 
+
+def test_a_collection_at_any_line_of_the_waiting_thread_does_not_block_it():
+    """The collector calls back in whichever thread allocates, also in the one that waits to be told."""
+    from openprogram.interfaces.server.server_runtime.collection_pauses import FullCollections
+
+    pending, looks = [0], []
+    collections = FullCollections(collect=lambda: None, pending=lambda: pending[0], limit=300)
+
+    def look():
+        looks.append(1)
+        collections._stopped = len(looks) == 5
+
+    collections.look = look
+
+    def at_every_line(_frame, _event, _argument):
+        pending[0] = 300
+        collections.collected("stop", {"generation": 1})
+        return at_every_line
+
+    def run():
+        sys.settrace(at_every_line)
+        collections._run()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(10)
+    assert not thread.is_alive() and len(looks) == 5

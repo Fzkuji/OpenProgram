@@ -68,6 +68,7 @@ export function ApplicationsPage() {
   const [trust, setTrust] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [installError, setInstallError] = useState("");
   const [notice, setNotice] = useState("");
   const [uninstalling, setUninstalling] = useState<ApplicationRow | null>(null);
   const [exporting, setExporting] = useState<ApplicationRow | null>(null);
@@ -122,11 +123,31 @@ export function ApplicationsPage() {
     finally { setBusy(false); }
   }
   async function chooseDirectory() {
+    setInstallError("");
     try { const selected = await pickFolder(); if (selected) { setDirectory(selected); setReplace(false); setTrust(false); } }
-    catch (reason) { setError(String(reason)); }
+    catch (reason) { setInstallError(reason instanceof Error ? reason.message : String(reason)); }
   }
   function openInstall(source = "") {
-    setDirectory(source); setReplace(Boolean(source)); setTrust(false); setInstalling(true);
+    setDirectory(source); setReplace(Boolean(source)); setTrust(false); setInstallError(""); setInstalling(true);
+  }
+  function closeInstall() {
+    if (busy) return;
+    setInstalling(false);
+    setInstallError("");
+  }
+  async function submitInstall() {
+    if (busy) return;
+    setBusy(true); setInstallError(""); setNotice("");
+    try {
+      await applicationRequest("/api/applications/install", "POST", { path: directory.trim(), replace, trust });
+      await refresh();
+      setNotice(text("Application installed", "应用已安装"));
+      setInstalling(false);
+    } catch (reason) {
+      setInstallError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
   }
   const update = (row: ApplicationRow, patch: Partial<Pick<ApplicationDefinition, "enabled" | "hidden">>) => void change(
     () => applicationRequest(`/api/applications/${encodeURIComponent(row.id)}`, "PATCH", patch),
@@ -264,7 +285,7 @@ export function ApplicationsPage() {
                       <MenuRow glyph={row.definition.hidden ? "eye" : "eye-closed"} label={row.definition.hidden ? text("Show in new tab", "在新标签页显示") : text("Hide from new tab", "从新标签页隐藏")} />
                     </DropdownMenuItem>}
                     {exportable(row) && <DropdownMenuItem className={menuItem} disabled={busy} onSelect={() => setExporting(row)}>
-                      <MenuRow glyph="export" label={text("Export as an application of its own…", "导出为独立应用…")} />
+                      <MenuRow glyph="export" label={text("Install as desktop app…", "安装为桌面应用…")} />
                     </DropdownMenuItem>}
                     {!row.builtin && row.source && <DropdownMenuItem className={menuItem + " " + ITEM_TWO_LINE} disabled={busy} onSelect={() => { openInstall(row.source); setNotice(text("Review the source, then install to update.", "请审查来源，然后安装以完成更新。")); }}>
                       <MenuIcon glyph="refresh" className="mt-0.5 self-start" />
@@ -291,19 +312,16 @@ export function ApplicationsPage() {
       </div>
     </div>
 
-    <Dialog open={installing} onOpenChange={next => { if (!busy) setInstalling(next); }}>
+    <Dialog open={installing} onOpenChange={next => { if (!next) closeInstall(); }}>
       <DialogContent className="sm:max-w-[520px]">
-        <form className="grid gap-[10px]" onSubmit={event => { event.preventDefault(); void change(
-          () => applicationRequest("/api/applications/install", "POST", { path: directory.trim(), replace, trust }),
-          text("Application installed", "应用已安装"),
-        ).then(done => { if (done) setInstalling(false); }); }}>
+        <form className="grid gap-[10px]" onSubmit={event => { event.preventDefault(); void submitInstall(); }}>
           <DialogHeader>
             <DialogTitle>{text("Install from a folder", "从文件夹安装")}</DialogTitle>
             <DialogDescription>{text("Applications have their own interface and saved data. Enabled applications appear on the new tab page.", "应用拥有自己的界面和数据。已启用的应用会显示在新标签页。")}</DialogDescription>
           </DialogHeader>
           <label className={styles.fieldLabel} htmlFor="application-directory">{text("Application directory", "应用目录")}</label>
           <div className={`${styles.directory} flex gap-[8px]`}>
-            <Input id="application-directory" className="flex-1 max-[760px]:flex-none" value={directory} onChange={event => { setDirectory(event.target.value); setTrust(false); }} placeholder={text("Local directory containing application.json", "包含 application.json 的本地目录")} required disabled={busy} />
+            <Input id="application-directory" className="flex-1 max-[760px]:flex-none" value={directory} onChange={event => { setDirectory(event.target.value); setTrust(false); if (installError) setInstallError(""); }} placeholder={text("Local directory containing application.json", "包含 application.json 的本地目录")} required disabled={busy} />
             <Button type="button" variant="elevated" disabled={busy} onClick={() => void chooseDirectory()}>
               <FolderOpenIcon size={16} aria-hidden />{text("Browse", "浏览")}
             </Button>
@@ -312,9 +330,9 @@ export function ApplicationsPage() {
             <label><Checkbox checked={replace} onCheckedChange={value => setReplace(value === true)} disabled={busy} />{text("Replace the installed version from this source", "替换此来源的已安装版本")}</label>
             <label><Checkbox checked={trust} onCheckedChange={value => setTrust(value === true)} disabled={busy} />{text("I reviewed and trust this application's Python code to run locally", "我已审查并信任此应用的 Python 代码在本机运行")}</label>
           </div>
-          {error && installing && <p role="alert" className={styles.dialogError}>{error}</p>}
+          {installError && <p role="alert" className={styles.dialogError}>{installError}</p>}
           <DialogFooter>
-            <Button type="button" variant="elevated" disabled={busy} onClick={() => setInstalling(false)}>{text("Cancel", "取消")}</Button>
+            <Button type="button" variant="elevated" disabled={busy} onClick={closeInstall}>{text("Cancel", "取消")}</Button>
             <Button type="submit" disabled={busy || !directory.trim()}>{busy ? text("Working…", "处理中…") : text("Install application", "安装应用")}</Button>
           </DialogFooter>
         </form>

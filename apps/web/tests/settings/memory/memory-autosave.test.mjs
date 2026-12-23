@@ -51,7 +51,7 @@ test("serializes saves and never marks newer typing saved by an earlier response
 test("retains a rejected draft across reopening and exposes a Git warning", async () => {
   const local = storage();
   const draft = new MemoryDraft("/note", async (_url, init) => init
-    ? { ok: false, json: async () => ({ error: "conflict" }) } : reply("before"), local);
+    ? { ok: false, status: 409, json: async () => ({ error: "conflict" }) } : reply("before"), local);
   await draft.load();
   draft.edit("mine");
   await draft.flush();
@@ -161,6 +161,113 @@ test("undo and redo survive automatic file saves", async () => {
   assert.equal(draft.state.base, "before");
   draft.redo(); await draft.flush();
   assert.equal(draft.state.base, "one");
+});
+
+/** A server that keeps one document as the real one does: a stale base is
+ *  answered 409, unless the document already holds what is sent. */
+function server(content, fail = () => undefined) {
+  const puts = [];
+  const made = { content, puts, async request(_url, init) {
+    if (!init) return { ...reply(made.content), status: 200 };
+    const body = JSON.parse(init.body);
+    puts.push(body);
+    const failure = await fail(puts.length, () => { made.content = body.content; });
+    if (failure) return failure;
+    if (body.base_content !== made.content && body.content !== made.content) {
+      return { ok: false, status: 409, json: async () => ({ error: "changed elsewhere" }) };
+    }
+    made.content = body.content;
+    return { ...reply(made.content), status: 200 };
+  } };
+  return made;
+}
+const refusal = (status, error) => ({ ok: false, status, json: async () => ({ error }) });
+/** Runs the timers until `done`, at most a minute of their time. */
+async function until(t, done) {
+  for (let i = 0; i < 600 && !done(); i++) {
+    t.mock.timers.tick(100);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.ok(done());
+}
+
+test("saving goes on by itself after a busy answer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
+  const notes = server("before", n => n === 1 ? refusal(503, "busy") : undefined);
+  const draft = new MemoryDraft("/note", notes.request, storage());
+  await draft.load();
+  draft.edit("one");
+  await until(t, () => draft.state.failing);
+  assert.equal(draft.state.error, "");
+  // Typing meanwhile does not bring the next attempt nearer.
+  for (const text of ["two", "three"]) { draft.edit(text); t.mock.timers.tick(200); }
+  assert.equal(notes.puts.length, 1);
+  await until(t, () => draft.state.content === draft.state.base);
+  assert.equal(notes.content, "three");
+  assert.equal(draft.state.failing, false);
+  assert.equal(draft.state.error, "");
+});
+test("a conflict stops saving until the person answers it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const notes = server("before");
+  const draft = new MemoryDraft("/note", notes.request, storage());
+  await draft.load();
+  notes.content = "theirs";
+  draft.edit("mine");
+  await until(t, () => draft.state.error);
+  draft.edit("mine too");
+  for (let i = 0; i < 50; i++) { t.mock.timers.tick(1000); await new Promise(resolve => setImmediate(resolve)); }
+  assert.equal(notes.puts.length, 1);
+  assert.equal(notes.content, "theirs");
+  assert.equal(draft.state.failing, false);
+});
+test("a save that was stored but not answered is no conflict, whatever was typed since", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
+  const local = storage();
+  const lost = (n, store) => { if (n === 1) { store(); throw new TypeError("Failed to fetch"); } };
+  const notes = server("before", lost);
+  const draft = new MemoryDraft("/note", notes.request, local);
+  await draft.load();
+  draft.edit("one");
+  await until(t, () => draft.state.failing);
+  draft.edit("two");
+  await until(t, () => draft.state.content === draft.state.base);
+  assert.equal(notes.content, "two");
+  assert.deepEqual(notes.puts.map(put => [put.content, put.base_content]), [["one", "before"], ["one", "before"], ["two", "one"]]);
+  assert.equal(draft.state.error, "");
+
+  // The same when the page was reloaded before the answer.
+  const again = server("before", lost);
+  const leaving = new MemoryDraft("/again", again.request, local);
+  await leaving.load();
+  leaving.edit("one");
+  await leaving.flush();
+  clearTimeout(leaving.timer);
+  const reopened = new MemoryDraft("/again", again.request, local);
+  await reopened.load();
+  assert.equal(reopened.state.error, "");
+  await until(t, () => !reopened.unsaved);
+  assert.equal(reopened.state.error, "");
+  assert.equal(reopened.state.content, "one");
+  assert.equal(local.getItem(reopened.key), undefined);
+});
+test("typing without a pause is one save, and leaving saves at once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const notes = server("before");
+  const draft = new MemoryDraft("/note", notes.request, storage());
+  await draft.load();
+  for (let i = 0; i < 20; i++) {
+    draft.edit("x".repeat(i + 1));
+    t.mock.timers.tick(40);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await until(t, () => draft.state.content === draft.state.base);
+  assert.equal(notes.puts.length, 1);
+  draft.edit("last");
+  await draft.flush();
+  assert.equal(notes.content, "last");
 });
 
 // MemorySettings: every change is saved the moment it is made (no Save bar),

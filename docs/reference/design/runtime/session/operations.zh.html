@@ -13,13 +13,17 @@
 <tr id="creating-a-session"><th scope="row"><code translate="no">create_session</code></th><td>建目录，写元数据</td><td>新增一行，立即写入</td><td>无；通过 <code translate="no">list_sessions</code> 发现</td></tr>
 <tr id="writing-a-message"><th scope="row"><code translate="no">append_message</code></th><td>日志追加节点行；元数据，对话链前进时包括 head</td><td><code translate="no">updated_at</code>。用户消息：<code translate="no">preview</code>，超过 80 字符时取 77 字符 + "…"。5 秒内落盘。</td><td>无；内容走单独的流式通道</td></tr>
 <tr id="updating-fields"><th scope="row"><code translate="no">update_session</code></th><td>只写传入字段</td><td>相同字段，不动 <code translate="no">updated_at</code>，立即写入</td><td><code translate="no">session_updated</code>，只含变化字段，前端增量更新</td></tr>
-<tr id="listing"><th scope="row"><code translate="no">list_sessions</code></th><td>不读</td><td>复制行，去掉归档，过滤，按 <code translate="no">updated_at</code> 降序，按 offset 和 limit 分页</td><td><code translate="no">sessions_list</code>：注册表字段、<code translate="no">preview</code>、项目目录给的 <code translate="no">project</code></td></tr>
-<tr id="deleting"><th scope="row"><code translate="no">delete_session</code></th><td>持 session 锁销毁</td><td>移除行并立即写入；清除位置，解绑项目</td><td><code translate="no">session_deleted</code></td></tr>
+<tr id="listing"><th scope="row"><code translate="no">list_sessions</code></th><td>调用本身不读；另一个进程改过注册表文件时<a href="storage-consistency.zh.html#registry-processes">在后台读取</a></td><td>复制行，去掉归档，过滤，按 <code translate="no">updated_at</code> 降序，按 offset 和 limit 分页</td><td><code translate="no">sessions_list</code>：注册表字段、<code translate="no">preview</code>、项目目录给的 <code translate="no">project</code></td></tr>
+<tr id="deleting"><th scope="row"><code translate="no">delete_session</code></th><td>持 session 锁销毁</td><td>移除行并立即写入；清除位置，解绑项目</td><td><code translate="no">session_delete_result</code> 回给请求方，<code translate="no">session_deleted</code> 广播到所有窗口</td></tr>
 <tr id="archiving"><th scope="row"><code translate="no">set_archived</code></th><td>元数据上的布尔值</td><td>同一布尔值</td><td><code translate="no">session_updated</code>；未知 id 返回 <code translate="no">False</code></td></tr>
 </tbody>
 </table>
-<p class="note">注册表写入都经临时文件加 rename，退出时刷新。SIGKILL 后从日志重建，最多丢 5 秒的预览。帧由 WebSocket handler 发出。</p>
+<p class="note">注册表写入都经临时文件加 rename，退出时刷新。被杀的进程没有写入的内容，由下一次<a href="storage-consistency.zh.html#registry-sweep">对账</a>从日志恢复。帧由 WebSocket handler 发出。</p>
 <p class="note">归档不删除、不移动、不追加，<code translate="no">updated_at</code> 不变，取消归档后回到原位（<a href="storage-consistency.zh.html">存储一致性</a>）；<code translate="no">get_messages</code> 继续可用。</p>
+<p>通过 WebSocket 删除单个会话时，带请求 ID 的命令会收到 <code translate="no">session_delete_result</code>。其中的 <code translate="no">data</code> 回传动作、会话 ID 和请求 ID，状态为 <code translate="no">deleted</code> 或 <code translate="no">failed</code>。结果以存储操作为准。删除成功后，即使清理浏览器标签或发送广播失败，删除结果也不变。权限拒绝按<a href="../../ui/turn-lifecycle/websocket-command-lifecycle.zh.html#data-flow">命令错误协议</a>返回。</p>
+<p>发出删除请求或请求被拒时，Web 客户端保留标签页、列表项和草稿。连接中断或 20 秒内未获确认时，客户端提示删除结果未知，不会自动重发。</p>
+<p>收到匹配的成功回执或 Worker 对该会话的删除广播后，客户端关闭标签页，清除该会话的草稿正文、输入设置和待绑定项目。即使列表刷新已移除该会话的摘要，确认后仍会按会话 ID 清理草稿。</p>
+<p>用户已切换到其他会话时，焦点留在新会话。空白且未发送的草稿直接在本地关闭，首条消息等待确认的草稿会保留。</p>
 
 <details>
 <summary>入口和过滤</summary>
@@ -34,7 +38,7 @@
 <tr><th scope="row">归档，WebSocket</th><td><code translate="no">{"action": "update_session_flags", "session_id": ..., "archived": true}</code></td></tr>
 <tr><th scope="row">归档，REST</th><td><code translate="no">POST /api/sessions/archive</code>、<code translate="no">POST /api/sessions/unarchive</code>，请求体 <code translate="no">{"session_id": ...}</code></td></tr>
 <tr><th scope="row">归档，CLI</th><td><code translate="no">openprogram sessions archive &lt;id&gt;</code>、<code translate="no">openprogram sessions unarchive &lt;id&gt;</code></td></tr>
-<tr><th scope="row">删除，WebSocket</th><td><code translate="no">{"action": "delete_session", "session_id": ...}</code></td></tr>
+<tr><th scope="row">删除，WebSocket</th><td><code translate="no">{"action": "delete_session", "session_id": ..., "request_id": ...}</code></td></tr>
 <tr><th scope="row">删除，REST</th><td><code translate="no">POST /api/sessions/delete</code>，请求体 <code translate="no">{"session_id": ...}</code>；未知 id 返回 404</td></tr>
 <tr><th scope="row">删除，CLI</th><td><code translate="no">openprogram sessions delete &lt;id&gt;</code>：在终端里先询问，其他情况要有 <code translate="no">--yes</code>；Worker 在运行时走上面的 REST 调用，因为在别的进程里删的会话会被 Worker 的会话索引写回列表；没有 Worker 时在 CLI 进程里删</td></tr>
 <tr><th scope="row">删除的落盘步骤</th><td>在 <code translate="no">.deleted/</code> 记录删除意图；销毁 session 目录和记录的其他位置；清除运行表；移除 <code translate="no">.file-recovery/&lt;id&gt;</code>；释放文件历史；移除锁文件。见<a href="#after-delete">删除之后</a></td></tr>
@@ -45,7 +49,7 @@
 <h2 id="startup">启动</h2>
 <ol>
 <li>把 <code translate="no">.chats-index.json</code> 读入 <code translate="no">_index</code>。缺失或解析失败：扫描项目布局和持久位置，从各日志的元数据重建并写入。</li>
-<li>把 <code translate="no">running</code> 行重置为 <code translate="no">idle</code>；执行恢复是另一条路径。</li>
+<li><code translate="no">running</code> 行显示为 <code translate="no">idle</code>，不写回：可能有另一个进程正在运行它。执行恢复是另一条路径。</li>
 <li>清理未归档且超过一小时的行：</li>
 </ol>
 <table class="stack fixed">

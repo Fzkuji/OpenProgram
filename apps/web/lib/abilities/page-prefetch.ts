@@ -6,6 +6,7 @@
  * and a page reads again behind what it shows, so a prefetch that fails
  * only warns.
  */
+import { applicationsPage, capabilitiesPage, historyPage, tasksPage } from "@/lib/abilities/page-code";
 import { prefetchAgents } from "@/lib/agents/agents-query";
 import { prefetchAgentModels } from "@/lib/agents/agent-models";
 import { prefetchPlugins } from "@/lib/abilities/plugins-store";
@@ -25,20 +26,16 @@ function warn(page: string) {
   return (cause: unknown) => { console.warn(`[prefetch] ${page}`, cause); };
 }
 
-// The page code the route loads lazily, fetched alongside its data.
-const abilitiesCode = () => import("@/components/capabilities/capabilities-page");
-const historyCode = () => import("@/components/history/history-page");
-
 const STARTS: Record<PrefetchPage, () => Promise<unknown>> = {
   agents: () => Promise.all([prefetchAgents(), prefetchAgentModels()]),
-  programs: () => Promise.all([prefetchPrograms(), abilitiesCode()]),
-  plugins: () => Promise.all([prefetchPlugins(), abilitiesCode()]),
-  skills: () => Promise.all([prefetchSkills(), abilitiesCode()]),
-  mcp: () => Promise.all([prefetchMcp(), abilitiesCode()]),
-  applications: () => Promise.all([refreshApplications(), import("@/components/applications/applications-page")]),
-  history: () => { void historyCode().catch(warn("history")); return prefetchHistory(); },
-  memory: () => Promise.all([prefetchMemory(), historyCode()]),
-  tasks: () => Promise.all([prefetchScheduler(), import("@/components/tasks/tasks-page")]),
+  programs: () => Promise.all([prefetchPrograms(), capabilitiesPage()]),
+  plugins: () => Promise.all([prefetchPlugins(), capabilitiesPage()]),
+  skills: () => Promise.all([prefetchSkills(), capabilitiesPage()]),
+  mcp: () => Promise.all([prefetchMcp(), capabilitiesPage()]),
+  applications: () => Promise.all([refreshApplications(), applicationsPage()]),
+  history: () => { void historyPage().catch(warn("history")); return prefetchHistory(); },
+  memory: () => Promise.all([prefetchMemory(), historyPage()]),
+  tasks: () => Promise.all([prefetchScheduler(), tasksPage()]),
 };
 
 /** A page read ahead less than this long ago is not asked for again on hover. */

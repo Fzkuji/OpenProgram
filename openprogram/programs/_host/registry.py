@@ -573,6 +573,28 @@ def load_errors() -> list[dict[str, str]]:
     return [dict(row) for row in list(_load_errors)]
 
 
+_interrupted_lock = threading.Lock()
+
+
+def load_interrupted_programs() -> None:
+    """Load again the Programs whose import met another thread's.
+
+    Python raised ``_DeadlockError`` for them (``openprogram._load_programs``)
+    although nothing is wrong with them; that import has ended by now.
+    """
+    if not any(row["error"].startswith("_DeadlockError") for row in list(_load_errors)):
+        return
+    package = sys.modules.get("openprogram.programs")
+    if getattr(getattr(package, "__spec__", None), "_initializing", False):
+        return  # called from inside the package's own import
+    # Never waited for: the holder imports, and so may this caller.
+    if _interrupted_lock.acquire(blocking=False):
+        try:
+            rescan()
+        finally:
+            _interrupted_lock.release()
+
+
 def _debug_registry_error(name: str, e: Exception) -> None:
     # OPENPROGRAM_DEBUG_REGISTRY adds the traceback.
     _load_errors.append({"name": name, "error": f"{type(e).__name__}: {e}"})

@@ -10,7 +10,7 @@ registerHooks({
 });
 
 const { BOT_SHAPES } = await import("../../components/avatar/bot/catalog.ts");
-const { resetWarming, shapeReady, startWarming, wantShape, watchShapes } = await import("../../components/avatar/bot/warm.ts");
+const { resetWarming, shapeReady, startWarming, wantShape, warmShapes, watchShapes } = await import("../../components/avatar/bot/warm.ts");
 const { loadBotRuntime } = await import("../../components/avatar/bot/runtime.ts");
 
 /** Timers and idle callbacks that run only when told, in order. */
@@ -31,7 +31,14 @@ function fakeRuntime() {
   return { prepared, runtime: { prepare: (shape) => prepared.push(shape) } };
 }
 
-test("shapes are prepared one per task: wanted ones first, the rest in idle time", () => {
+/** Runs what is scheduled until nothing is; answers the kinds that ran. */
+function drain(clock) {
+  const kinds = [];
+  while (clock.tasks.length) kinds.push(clock.step());
+  return kinds;
+}
+
+test("a page prepares the shapes of the characters it shows, one per task, and no others", () => {
   resetWarming();
   const clock = fakeScheduler();
   try {
@@ -40,17 +47,46 @@ test("shapes are prepared one per task: wanted ones first, the rest in idle time
     wantShape("ghost");
     assert.equal(clock.tasks.length, 0, "nothing runs before the renderer is in");
     startWarming(runtime);
-    assert.equal(clock.step(), "task");
-    assert.equal(clock.step(), "task");
+    assert.equal(clock.tasks.length, 1, "one shape at a time");
+    assert.deepEqual(drain(clock), ["task", "task"]);
     assert.deepEqual(prepared, ["rocket", "ghost"]);
+    assert.deepEqual(BOT_SHAPES.filter(shapeReady).sort(), ["ghost", "rocket"]);
+  } finally {
+    clock.restore();
+  }
+});
+
+test("a page that shows no character prepares nothing", () => {
+  resetWarming();
+  const clock = fakeScheduler();
+  try {
+    const { runtime, prepared } = fakeRuntime();
+    startWarming(runtime);
+    drain(clock);
+    assert.deepEqual(prepared, []);
+  } finally {
+    clock.restore();
+  }
+});
+
+test("what a control will show is prepared in idle time, once, after what a character waits for", () => {
+  resetWarming();
+  const clock = fakeScheduler();
+  try {
+    const { runtime, prepared } = fakeRuntime();
+    wantShape("rocket");
+    startWarming(runtime);
+    drain(clock);
+    warmShapes(["cat", "rocket", "cat", "mug", "star"]);
+    warmShapes(["star", "cat"]);
     assert.equal(clock.step(), "idle");
     assert.equal(clock.tasks.length, 1, "one shape at a time");
-    // A shape wanted meanwhile jumps the idle queue.
-    wantShape("witch-hat");
-    while (clock.tasks.length) clock.step();
-    assert.equal(prepared.indexOf("witch-hat"), 3);
-    assert.deepEqual([...prepared].sort(), [...BOT_SHAPES].sort());
-    for (const shape of BOT_SHAPES) assert.equal(shapeReady(shape), true);
+    // A shape wanted meanwhile jumps the idle queue, wherever it stood in it.
+    wantShape("star");
+    drain(clock);
+    assert.deepEqual(prepared, ["rocket", "cat", "star", "mug"]);
+    warmShapes(["cat", "mug"]);
+    assert.equal(clock.tasks.length, 0, "ready ones are not asked for again");
   } finally {
     clock.restore();
   }
@@ -62,6 +98,7 @@ test("a prepared shape tells its watchers, and a failing one does not hold its g
   try {
     let told = 0;
     const stop = watchShapes(() => { told += 1; });
+    warmShapes(["chat", "mug"]);
     startWarming({ prepare: (shape) => { if (shape === "chat") throw new Error("bad"); } });
     clock.step();
     assert.equal(shapeReady("chat"), true);

@@ -190,3 +190,55 @@ test("without a storage key the rail stores nothing and the handle takes no keys
   assert.equal(rail.resizeHandleProps.role, undefined);
   await unmount();
 });
+
+test("useSearchField snapshot only flips when crossing the pinned threshold, not every 32px", async () => {
+  const { useSearchField } = await import("../../../components/sidebar/use-wide-list.ts");
+  const prevRO = globalThis.ResizeObserver;
+  let roCallback = null;
+  globalThis.ResizeObserver = class {
+    constructor(cb) { roCallback = cb; }
+    observe() {}
+    disconnect() {}
+  };
+  const convSection = document.createElement("div");
+  convSection.id = "convSection";
+  document.body.appendChild(convSection);
+
+  let renders = 0;
+  let latest = false;
+  function SearchFieldProbe({ pinnedCount }) {
+    renders += 1;
+    latest = useSearchField(pinnedCount);
+    return null;
+  }
+
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(SearchFieldProbe, { pinnedCount: 3 })));
+    const initialRenders = renders;
+    assert.equal(latest, false);
+
+    // Below the threshold, in one column and, from 416, in two: must not re-render.
+    await act(async () => roCallback([{ contentRect: { width: 360 } }]));
+    await act(async () => roCallback([{ contentRect: { width: 420 } }]));
+    assert.equal(latest, false);
+    assert.equal(renders, initialRenders, "no re-render while staying below threshold");
+
+    // Cross the threshold (440 - 16 = 424 -> cap = 3 >= 3): flips true once.
+    await act(async () => roCallback([{ contentRect: { width: 440 } }]));
+    assert.equal(latest, true);
+    assert.equal(renders, initialRenders + 1, "re-renders once when crossing threshold");
+
+    // Keep widening by 32px+ steps while cap rises 4, 5, 6: must not re-render again.
+    await act(async () => roCallback([{ contentRect: { width: 472 } }]));
+    await act(async () => roCallback([{ contentRect: { width: 504 } }]));
+    await act(async () => roCallback([{ contentRect: { width: 536 } }]));
+    assert.equal(latest, true);
+    assert.equal(renders, initialRenders + 1, "no extra re-renders as fieldPinnedCap increments above threshold");
+  } finally {
+    await act(async () => root.unmount());
+    convSection.remove();
+    globalThis.ResizeObserver = prevRO;
+  }
+});

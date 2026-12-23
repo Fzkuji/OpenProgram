@@ -271,10 +271,12 @@ def _seen_inside(hidden: list[str], cwd: str) -> list[str]:
     An installation keeps its Python in the state folder, and so are the
     working folders of conversations without a project.
     """
+    from openprogram.host._platform.dev_releases import read_by_children
+
     executable = os.path.abspath(sys.executable)
     bundle = executable.find(".app/Contents/MacOS/")
     program = executable[:bundle + len(".app")] if bundle >= 0 else os.path.dirname(executable)
-    roots = [os.path.realpath(path) for path in (sys.prefix, sys.base_prefix, program, cwd)]
+    roots = [os.path.realpath(path) for path in (sys.prefix, sys.base_prefix, program, *read_by_children(), cwd)]
     folders = [os.path.realpath(folder) for folder in hidden]
     # A folder that is hidden itself, or lies around a hidden one, is not opened by standing in it.
     return [root for root in dict.fromkeys(roots)

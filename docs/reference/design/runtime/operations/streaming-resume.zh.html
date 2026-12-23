@@ -7,7 +7,7 @@
 <tbody>
 <tr><th scope="row">刷新页面，worker 存活</th><td>运行中的行及其最新已保存状态，随后接收编号更新和按偏移放置的文字帧</td><td>已存的行、<code translate="no">running_task</code> 帧、<code translate="no">transcript_update</code></td></tr>
 <tr><th scope="row">加载期间运行结束</th><td>运行槽关闭</td><td><code translate="no">running_task_clear</code></td></tr>
-<tr><th scope="row">Worker 重启</th><td>行标为 <code translate="no">interrupted</code>，琥珀色，并显示 “Worker restarted before this turn finished”</td><td><code translate="no">reconcile_interrupted_runs</code></td></tr>
+<tr><th scope="row">Worker 重启</th><td>行标为 <code translate="no">interrupted</code>，琥珀色，并显示 “Worker restarted before this turn finished”；execution 已经结束的行显示那个结束</td><td><code translate="no">reconcile_interrupted_runs</code></td></tr>
 <tr><th scope="row">有待答问题或待批准项</th><td>重新绘制卡片</td><td><code translate="no">_replay_open_waits</code></td></tr>
 </tbody>
 </table>
@@ -50,7 +50,8 @@
 <table class="grid">
 <thead><tr><th scope="col">节点</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">running</code>，启动之前留下的</th><td class="deny">变为 <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row">未结束，但它的 execution 已经结束</th><td class="deny">取<a href="../execution/control.zh.html#owed-endings">那个结束</a>：完成、<code translate="no">error</code>、<code translate="no">cancelled</code> 或 <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row"><code translate="no">running</code>，启动之前留下的，没有活动或已结束的 execution</th><td class="deny">变为 <code translate="no">interrupted</code></td></tr>
 <tr><th scope="row"><code translate="no">running</code>，启动之后打开或重新开始的</th><td class="run">不动</td></tr>
 <tr><th scope="row"><code translate="no">cancelling</code>，所有者已退出</th><td class="deny">变为 <code translate="no">cancelled</code></td></tr>
 <tr><th scope="row"><code translate="no">cancelling</code>，所有者存活</th><td class="run">继续取消</td></tr>
@@ -58,7 +59,7 @@
 <tr><th scope="row">execution 仍在活动</th><td class="run">交给 execution</td></tr>
 </tbody>
 </table>
-<p class="note">重启后继续某个 execution 由 <code translate="no">openprogram/runtime/execution/recovery/restart.py</code> 负责，受 <code translate="no">execution.auto_resume_window_seconds</code> 限制。<a href="../../../api/agent.zh.html#durable-steps-and-code-selection">保留步骤的程序</a>接着运行时，原来的节点重新显示 <code translate="no">running</code>，结束后显示它自己的结果。</p>
+<p class="note">重启后继续某个 execution 由 <code translate="no">openprogram/runtime/execution/recovery/restart.py</code> 负责，受 <code translate="no">execution.auto_resume_window_seconds</code> 限制。<a href="../../../api/agent.zh.html#durable-steps-and-code-selection">保留步骤的程序</a>接着运行时，原来的节点重新显示 <code translate="no">running</code>，结束后显示它自己的结果。在它决定被中断的轮次是否继续之前，读取结果和运行状态带有 <code translate="no">restart_undecided</code>，客户端会<a href="../../ui/turn-lifecycle/send-queue-reliability.zh.html#restart-undecided">保留排队的消息</a>。</p>
 
 <h2 id="implementation-status">实现状态</h2>
 <table class="stack fixed">

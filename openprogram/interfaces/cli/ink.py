@@ -84,14 +84,19 @@ def _sealed_version_tui() -> tuple[Path, Path] | None:
 def packaged_tui() -> tuple[Path, Path] | None:
     """``(bundle, node)`` an installed runtime ships; ``None`` in a source checkout.
 
-    An installed runtime (a sealed version, or a release or App runtime found
-    by its manifest) brings its own terminal UI and Node.js and never builds
-    either. The paths may be missing when the install is damaged; callers
-    check them.
+    An installed runtime (a sealed version, a development release, or a release
+    or App runtime found by its manifest) brings its own terminal UI and
+    Node.js and never builds either. The paths may be missing when the install
+    is damaged; callers check them.
     """
     sealed = _sealed_version_tui()
     if sealed is not None:
         return sealed
+    from openprogram.host._platform import dev_releases
+
+    development = dev_releases.running()
+    if development is not None:
+        return dev_releases.terminal_ui(development.layout.site_packages(development.version))
     runtime_root = _managed_runtime_root()
     if runtime_root is None:
         return None

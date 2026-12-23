@@ -27,6 +27,7 @@
 <li>Text of a conversation holds briefly while that conversation is being read, then catches up.</li>
 <li>History loads in whole turns, so one load can bring a slightly different row count.</li>
 <li>A message the server refuses before accepting it shows the reason on its "Not sent" line, and no separate red reply appears under it.</li>
+<li>A missing receipt leaves delivery unconfirmed. Retrying unchanged text reuses its request ID. Files return to the composer. A request ID conflict restores the draft and offers no retry of the conflicting command.</li>
 </ol>
 <p>Everything else keeps its position and look.</p>
 <h3>Step 0. Harness and baselines (tests only)</h3>

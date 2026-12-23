@@ -10,37 +10,34 @@
   position: absolute;
   pointer-events: none;
   color: var(--text-primary);
-  padding: 7px 9px;
+  padding: 8px 10px;
   font-size: var(--fs-2xs);
   line-height: 1.4;
-  width: 280px;
-  max-width: 280px;
-  max-height: 380px;
+  width: min(280px, calc(100vw - 16px));
+  max-width: min(280px, calc(100vw - 16px));
+  max-height: min(380px, calc(100vh - 24px));
   overflow: hidden;
   opacity: 0;
   transition: opacity var(--motion-fast);
-  z-index: 50;
+  z-index: var(--z-tooltip);
   word-break: break-word;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  /* Glass popover recipe (app/styles/themes/fallback.css --glass-*). */
-  background: var(--glass-surface);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  backdrop-filter: var(--glass-backdrop);
-  border: 0.5px solid var(--glass-ring);
-  border-radius: var(--glass-radius);
-  box-shadow: var(--glass-shadow);
+  background: var(--surface-popover);
+  border: 1px solid var(--border-popover);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-popover);
 }
 .history-tooltip.visible { opacity: 1; }
 /* Expanded (right-click) state: the same card grows, scrolls, and
    becomes interactive so its verb buttons work. z above the HUD. */
 .history-tooltip.detail {
   pointer-events: auto;
-  width: 300px;
-  max-width: 300px;
-  max-height: 480px;
+  width: min(300px, calc(100vw - 16px));
+  max-width: min(300px, calc(100vw - 16px));
+  max-height: min(480px, calc(100vh - 24px));
   overflow-y: auto;
-  z-index: 200;
+  z-index: var(--z-popover);
   /* The card's content is data the user reads — id, model, output,
      coverage — so it must be selectable and copyable. */
   user-select: text;

@@ -35,6 +35,7 @@ def test_a_step_on_a_window_announces_it_with_its_frame(tmp_path, _clean):
     assert _clean == [{"type": "native.window", "data": {
         "session_id": "conv", "execution_id": "exec-1", "window_id": 7, "pid": 42,
         "app_name": "WeChat", "sequence": 1, "at": _clean[0]["data"]["at"], "has_frame": True,
+        "frame_id": nw.latest_window("conv")["frame_id"],
     }}]
     assert nw.latest_window("conv")["frame"] == b"\x89PNG one"
 
@@ -87,11 +88,12 @@ def test_the_frame_route_serves_only_the_current_window_of_an_allowed_session(tm
     app = FastAPI()
     processes.register(app)
     with TestClient(app) as client:
-        frame = client.get("/api/session/conv/native-window/frame?window_id=7")
-        assert client.get("/api/session/conv/native-window/frame?window_id=7&v=2").status_code == 404
-        stale = client.get("/api/session/conv/native-window/frame?window_id=9")
-        other = client.get("/api/session/other/native-window/frame?window_id=7")
         state = client.get("/api/session/conv/native-window")
+        version = state.json()["window"]["frame_id"]
+        frame = client.get(f"/api/session/conv/native-window/frame?window_id=7&v={version}")
+        assert client.get("/api/session/conv/native-window/frame?window_id=7&v=2").status_code == 404
+        stale = client.get(f"/api/session/conv/native-window/frame?window_id=9&v={version}")
+        other = client.get(f"/api/session/other/native-window/frame?window_id=7&v={version}")
     assert frame.status_code == 200 and frame.content == b"\x89PNG one"
     assert frame.headers["content-type"] == "image/png"
     assert stale.status_code == 404
@@ -361,7 +363,7 @@ def test_subprocess_teardown_ends_unclosed_native_control(monkeypatch, _clean, t
     assert controls[1]["session_id"] == "conv-kill" and controls[1]["window_id"] == 55 and controls[1]["active"] is False
 
 
-@pytest.mark.parametrize("change", [{"pid": 99}, {"app_name": "Terminal"}])
+@pytest.mark.parametrize("change", [{"pid": 99}, {"app_name": "Terminal"}, {"launch_time": "new"}])
 def test_reused_window_id_does_not_inherit_picture_or_title(tmp_path, change):
     step = _step(tmp_path)
     step["window"]["window_title"] = "Previous"
@@ -370,3 +372,273 @@ def test_reused_window_id_does_not_inherit_picture_or_title(tmp_path, change):
     current = nw.latest_window("conv")
     assert current["frame"] is None
     assert not current.get("window_title")
+
+
+@pytest.fixture
+def window_reader(monkeypatch):
+    """Real window provider, cache and search, with only synthetic desktop data."""
+    from contextlib import nullcontext
+    from importlib import import_module
+    from threading import RLock
+    from types import SimpleNamespace
+    from openprogram.programs.tools.computer_use.computer_use.contract import Call
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.tree import Node
+    from openprogram.programs.tools.computer_use.computer_use.providers.window.provider import AppProvider
+
+    def reader(platform="macos", reader_type=None):
+        backend = import_module(f"openprogram.programs.tools.computer_use.computer_use.desktop.{platform}.state")
+        computer = (reader_type or backend.WindowReading)()
+        computer._lock = RLock()
+        app = SimpleNamespace(pid=11, processIdentifier=lambda: 11, name="zoom.us", localizedName=lambda: "zoom.us")
+        computer.resolve_app = lambda query, launch: app
+        computer.app_key = lambda app: app
+        computer._capture = lambda *_a, **_kw: pytest.fail("no real capture")
+        computer._states = {
+            ("agent", 11): backend.WindowState(pid=11, window_id=101, window_title="Meeting",
+                                               nodes=[Node("button", 0, label="Search Meeting", index=1)]),
+            ("agent", 22): backend.WindowState(pid=22, window_id=202, window_title="Shell"),
+            ("another", 33): backend.WindowState(pid=33, window_id=303, window_title="Another"),
+        }
+        machine = SimpleNamespace(id="local", instance=lambda conversation: conversation)
+        provider = AppProvider(machine, "conv", system=platform)
+        monkeypatch.setattr(provider, "_computer", lambda: computer)
+        monkeypatch.setattr(provider, "_kept", lambda app: nullcontext())
+        return computer, provider, Call(conversation="conv", agent="agent")
+    return reader
+
+
+@pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
+@pytest.mark.parametrize("search", ["Meeting", "absent"])
+def test_window_identity_find_refers_to_the_observed_window_even_if_the_cache_changes(window_reader, _clean, platform, search):
+    computer, provider, call = window_reader(platform)
+    nw.note_operated_window({"window": {"pid": 11, "window_id": 101, "app_name": "zoom.us"}, "frame": b"Meeting"})
+    find = computer.find
+
+    def interleaved(*args):
+        result = find(*args)
+        # The same app acquires a different active window before the provider publishes.
+        state = computer._states[("agent", 11)]
+        state.window_id, state.window_title = 102, "Preferences"
+        return result
+
+    computer.find = interleaved
+    result = provider.act({"app": "zoom.us"}, [("find", {"text": search})], call)
+    assert ("Search Meeting" in result.text) == (search == "Meeting")
+    assert len(_clean) == 2
+    event = _clean[-1]["data"]
+    assert (event["app_name"], event["pid"], event["window_id"], event["window_title"]) == (
+        "zoom.us", 11, 101, "Meeting")
+    assert event["has_frame"] and nw.latest_window("conv")["frame"] == b"Meeting"
+
+
+@pytest.mark.parametrize("missing", ["window_id", "pid", "app", "unverified"])
+def test_window_identity_never_fills_missing_fields_from_another_cached_window(window_reader, _clean, missing):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import Observation
+
+    computer, provider, call = window_reader()
+    nw.record_operated_window({"pid": 22, "window_id": 202, "app_name": "Terminal", "frame": b"Shell"},
+                              session_id="conv")
+    if missing == "unverified":
+        computer.find = lambda *_: "report without identity"
+        provider.act({"app": "zoom.us"}, [("find", {"text": "Meeting"})], call)
+    else:
+        result = Observation("read", b"unverified", "zoom.us", window_id=101, pid=11)
+        setattr(result, missing, "" if missing == "app" else 0)
+        computer.get_state = lambda *a, **kw: result
+        provider.get_state({"app": "zoom.us"}, {}, call)
+    assert len(_clean) == 1
+    assert nw.latest_window("conv")["frame"] == b"Shell"
+
+
+def test_window_identity_zoom_keeps_the_matching_whole_picture(window_reader, monkeypatch, _clean):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import state
+
+    computer, provider, call = window_reader()
+    held = computer._states[("agent", 11)]
+    held.size, held.scale, held.has_screenshot = (100, 100), 1, True
+    monkeypatch.setattr(state, "_unlocked", lambda: None)
+    computer._capture = lambda *_a, **_kw: (b"detail", 1)
+    nw.note_operated_window({"window": {"pid": 11, "window_id": 101, "app_name": "zoom.us"}, "frame": b"whole"})
+    result = provider.act({"app": "zoom.us"}, [("zoom", {"x": 0, "y": 0, "width": 12, "height": 12})], call)
+    assert "Zoomed region" in result.text
+    assert len(_clean) == 2 and _clean[-1]["data"]["window_id"] == 101
+    assert nw.latest_window("conv")["frame"] == b"whole"
+
+
+def test_window_identity_ambiguous_macos_geometry_does_not_choose_a_window():
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.app_windows import AppWindows
+
+    windows = AppWindows()
+    windows._ax_window_id = lambda _: 0
+    bounds = {"X": 10, "Y": 20, "Width": 100, "Height": 90}
+    row = {"kCGWindowOwnerPID": 11, "kCGWindowLayer": 0, "kCGWindowBounds": bounds, "kCGWindowNumber": 101}
+    rows = [row, {**row, "kCGWindowOwnerPID": 22, "kCGWindowNumber": 202}]
+    windows._window_rows = lambda: rows
+    frame = (10, 20, 100, 90)
+    assert windows._window_id(None, 11, frame) == 101
+    rows.insert(0, {**row, "kCGWindowNumber": 0})
+    assert windows._window_id(None, 11, frame) == 0
+    rows.pop(0)
+    rows.append({**row, "kCGWindowNumber": 102})
+    assert windows._window_id(None, 11, frame) == 0
+    windows._ax_window_id = lambda _: 102
+    assert windows._window_id(None, 11, frame) == 102
+
+
+def test_window_identity_macos_capture_requires_exact_pid_and_window_or_unique_geometry(monkeypatch):
+    from types import SimpleNamespace as NS
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import state
+
+    def window(pid, wid):
+        return NS(owningApplication=lambda: NS(processID=lambda: pid), windowID=lambda: wid, windowLayer=lambda: 0,
+                  frame=lambda: NS(origin=NS(x=10, y=20), size=NS(width=100, height=90)))
+
+    # Fail before invoking any capture API. Reaching the filter tells which synthetic target was selected.
+    class Selected(Exception):
+        pass
+
+    def selected(target):
+        raise Selected(target.windowID())
+
+    config = NS(setWidth_=lambda _: None, setHeight_=lambda _: None, setShowsCursor_=lambda _: None)
+    sc = NS(SCStreamConfiguration=NS(alloc=lambda: NS(init=lambda: config)),
+            SCContentFilter=NS(alloc=lambda: NS(initWithDesktopIndependentWindow_=selected)))
+    rows = [window(22, 101), window(11, 102)]
+    monkeypatch.setattr(state.frameworks, "_frameworks", lambda: (None, None, None, sc))
+    monkeypatch.setattr(state, "_await", lambda _cb: NS(windows=lambda: rows))
+    reader = state.WindowReading()
+    reader._backing_scale = lambda _frame: 1
+    frame = (10, 20, 100, 90)
+    assert reader._capture(11, frame, 101) == (None, 1.0)
+    with pytest.raises(Selected, match="102"):
+        reader.capture_window(11, frame)
+    rows.append(window(11, 101))
+    assert reader.capture_window(11, frame) == (None, 1.0)
+    with pytest.raises(Selected, match="101"):
+        reader._capture(11, frame, 101)
+
+
+@pytest.mark.parametrize("current", [0, 102, 101])
+def test_window_identity_macos_explicit_selection_survives_the_frame_read(window_reader, monkeypatch, _clean, current):
+    from types import SimpleNamespace as NS
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import state
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.app_windows import AppWindows
+
+    class Reader(state.WindowReading, AppWindows):
+        pass
+
+    computer, provider, call = window_reader(reader_type=Reader)
+    app = computer.resolve_app("zoom.us", False)
+    app.bundleIdentifier, app.isActive, app.isHidden = lambda: "zoom", lambda: True, lambda: False
+    ax = NS(AXUIElementCreateApplication=lambda pid: None, AXUIElementSetMessagingTimeout=lambda *_: None)
+    monkeypatch.setattr(state.frameworks, "_frameworks", lambda: (None, ax, None, None))
+    monkeypatch.setattr(state, "_unlocked", lambda: None)
+    computer._await_answer = lambda _: None
+    computer._windows = lambda _: ["Meeting"]
+    computer._attr = lambda _, key: "Meeting" if key == "AXTitle" else None
+    computer._file_panel = lambda *_: False
+    computer._read_tree = lambda *_: ([], [], True)
+    computer._read_text = computer._read_shapes = lambda *_: []
+    # Selection saw 101. While reading the frame, it may disappear or be replaced.
+    seen, controlled, captured = [], [], []
+
+    def frame(window):
+        seen.append(window)
+        return 10, 20, 100, 90
+
+    def capture(pid, frame, wid):
+        captured.append(wid)
+        return (b"meeting" if wid == 101 else b"other"), 1
+
+    computer._ax_window_id = lambda _: current if seen else 101
+    computer._frame = frame
+    computer._window_rows = lambda: [{"kCGWindowOwnerPID": 11, "kCGWindowLayer": 0, "kCGWindowNumber": 102,
+                                      "kCGWindowBounds": {"X": 10, "Y": 20, "Width": 100, "Height": 90}}]
+    computer._control = lambda *args: controlled.append(args[-1])
+    computer._capture = capture
+    previous = computer._states[("agent", 11)]
+    result = provider.get_state({"app": "zoom.us", "window_id": "101"}, {"include": "screenshot"}, call)
+    assert seen == ["Meeting"]
+    if current != 101:
+        assert result.is_error and "101" in result.text
+        assert result.json_data == {"action_dispatched": False}
+        assert not result.images and not controlled and not captured
+        assert computer._states[("agent", 11)] is previous
+        assert not _clean and nw.latest_window("conv") is None
+    else:
+        assert not result.is_error and result.images == [b"meeting"]
+        assert controlled == captured == [101]
+        assert _clean[-1]["data"]["window_id"] == 101
+        assert nw.latest_window("conv")["frame"] == b"meeting"
+
+
+@pytest.mark.parametrize("selector", [{"window_id": 101}, {"window": "Meeting"}, {"window": 0}, {}])
+def test_window_identity_busy_app_front_window_is_only_for_unscoped_reads(window_reader, _clean, selector):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import NotAnswering, Observation
+
+    computer, provider, call = window_reader()
+    requested = []
+
+    def busy(*args, **kwargs):
+        raise NotAnswering("zoom.us", 10)
+
+    def front(*args):
+        requested.append(True)
+        return Observation("front", b"other", "zoom.us", window_id=102, pid=11)
+
+    computer.get_state, computer.busy_screenshot = busy, front
+    result = provider.get_state({"app": "zoom.us", **selector}, {"include": "screenshot"}, call)
+    if selector:
+        assert result.is_error and not result.images and not requested and not _clean
+    else:
+        assert not result.is_error and result.images == [b"other"] and requested == [True]
+        assert _clean[-1]["data"]["window_id"] == 102
+
+
+@pytest.mark.parametrize(("before", "after"), [("old", "new"), ("", "new"), ("old", ""), ("", "")])
+def test_new_execution_cannot_inherit_the_previous_windows_picture(_clean, before, after):
+    window = {"window_id": 7, "pid": 1, "app_name": "Notes"}
+    nw.record_operated_window({**window, "window_title": "old task", "frame": b"old"},
+                              session_id="conv", execution_id=before)
+    nw.record_operated_window(window, session_id="conv", execution_id=after)
+    entry = nw.latest_window("conv")
+    assert entry["frame"] is None
+    assert "frame_id" not in nw.public_window(entry)
+    assert "window_title" not in nw.public_window(entry)
+
+
+def test_frame_identity_survives_no_capture_and_changes_on_restart(_clean, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from openprogram.interfaces.server.routes.execution import processes
+
+    monkeypatch.setattr(nw, "time", SimpleNamespace(time=lambda: 123.0))
+    monkeypatch.setattr(processes, "_authorize", lambda request, sid: None)
+    window = {"window_id": 7, "pid": 1, "app_name": "Notes"}
+
+    def record(frame=None):
+        nw.record_operated_window({**window, "frame": frame}, session_id="conv", execution_id="task")
+        return _clean[-1]["data"]
+
+    app = FastAPI()
+    processes.register(app)
+    path = "/api/session/conv/native-window/frame?window_id=7"
+    with TestClient(app) as client:
+        first = record(b"first")
+        old = f"{path}&v={first['frame_id']}"
+        assert client.get(old).content == b"first"
+        assert record()["frame_id"] == first["frame_id"]
+        assert client.get(old).content == b"first"
+        nw._latest.clear()  # new Worker, same clock, execution, window and sequence
+        after = record(b"second")
+        assert after["at"] == first["at"] and after["sequence"] == first["sequence"] == 1
+        assert after["frame_id"] != first["frame_id"]
+        assert client.get(old).status_code == 404
+        assert client.get(f"{path}&v=1").status_code == 404
+        assert client.get(path).status_code == 404
+        current = f"{path}&v={after['frame_id']}"
+        assert client.get(current).content == b"second"
+        assert client.get(current).headers["cache-control"] == "no-store"
+        assert record(b"third")["frame_id"] != after["frame_id"]
+        assert client.get(current).status_code == 404

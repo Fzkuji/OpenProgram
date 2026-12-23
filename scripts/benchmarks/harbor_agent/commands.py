@@ -44,7 +44,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable
 
 #: uv release used to install Python and OpenProgram in the task container.
-UV_VERSION = "0.11.16"
+UV_VERSION = "0.13.17"
 #: Interpreter OpenProgram runs on, downloaded by uv when the image has none.
 PYTHON_VERSION = "3.12"
 

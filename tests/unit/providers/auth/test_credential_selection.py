@@ -265,6 +265,58 @@ def test_a_rate_limit_without_retry_after_backs_off_longer_each_strike(store):
     assert 50_000 < first <= 60_000 and 230_000 < second <= 240_000
 
 
+def _limited(store, cred, *, sent_at_ms: int, hold_ms: int | None = None):
+    selection.rate_limited(P, cred.id, sent_at_ms=sent_at_ms, hold_ms=hold_ms, message="Rate limited")
+    return _row(store, cred)
+
+
+def test_refusals_of_requests_sent_before_a_limit_count_it_once(store):
+    a = _key(store, "a")
+    sent = selection._now_ms()
+    first = _limited(store, a, sent_at_ms=sent)
+    for _ in range(5):
+        assert _limited(store, a, sent_at_ms=sent) == first
+    assert first.strikes == 1
+    longer = _limited(store, a, sent_at_ms=sent, hold_ms=90_000)
+    assert longer.strikes == 1 and longer.cooldown_until_ms > first.cooldown_until_ms + 20_000
+    assert _limited(store, a, sent_at_ms=sent, hold_ms=5_000).cooldown_until_ms == longer.cooldown_until_ms
+
+
+def test_a_limit_met_after_the_cooldown_is_another_strike(store):
+    a = _key(store, "a")
+    sent = selection._now_ms()
+    _limited(store, a, sent_at_ms=sent)
+    store.update(P, a.id, lambda r: setattr(r, "cooldown_until_ms", selection._now_ms() - 1))
+    late = _limited(store, a, sent_at_ms=sent)
+    assert late.strikes == 1 and 50_000 < late.cooldown_until_ms - time.time() * 1000 <= 60_000
+    store.update(P, a.id, lambda r: setattr(r, "cooldown_until_ms", selection._now_ms() - 1))
+    second = _limited(store, a, sent_at_ms=selection._now_ms() + 1)
+    assert second.strikes == 2 and 110_000 < second.cooldown_until_ms - time.time() * 1000 <= 120_001
+
+
+@pytest.mark.parametrize("status, until", [("quota", 3_600_000), ("invalid_key", 0), ("needs_login", 0)])
+def test_a_late_rate_limit_does_not_replace_a_stronger_state(store, status, until):
+    a = _key(store, "a")
+    held = selection.mark(P, a.id, status, until_ms=selection._now_ms() + until if until else 0)
+    assert _limited(store, a, sent_at_ms=selection._now_ms()) == held
+
+
+def test_a_hold_that_grows_while_it_is_waited_for_is_waited_out(store, monkeypatch):
+    a = _key(store, "a")
+    slept: list[float] = []
+
+    async def _sleep(seconds):
+        slept.append(seconds)
+        grow = len(slept) == 1
+        store.update(P, a.id, lambda r: setattr(r, "cooldown_until_ms",
+                                                selection._now_ms() + (10_000 if grow else -1)))
+
+    monkeypatch.setattr(credential_failover.asyncio, "sleep", _sleep)
+    seen: list[str] = []
+    _run(_attempt({"a": [_Http(429, retry_after=20)]}, seen))
+    assert seen == ["a", "a"] and [round(s) for s in slept] == [20, 10]
+
+
 def test_spent_quota_holds_the_key_until_its_reset(store):
     a, _b = _key(store, "a"), _key(store, "b")
     seen: list[str] = []
@@ -615,3 +667,24 @@ def test_missing_import_file_is_unusable_and_skipped_by_choose(store, tmp_path):
     assert selection.usable(missing) is False
     chosen = selection.choose("gemini-subscription", record=False)
     assert chosen.id == live.id
+
+
+def test_replay_boundary_credential_switch_checks_partial_mutation_before_failure(store):
+    from openprogram.models.providers.types import ServerToolUse
+
+    first, _second = _key(store, "a"), _key(store, "b")
+    seen = []
+
+    async def attempt(opts):
+        seen.append(opts.credential.label)
+        partial = AssistantMessage.empty(_model())
+        yield EventStart(partial=partial)
+        if len(seen) == 1:
+            partial.content.append(ServerToolUse(id="hosted", name="web_search"))
+            raise _Http(429, retry_after=120)
+        yield EventDone(reason="stop", message=partial)
+
+    with pytest.raises(_Http):
+        _run(attempt)
+    assert seen == ["a"]
+    assert _row(store, first).status == "cooling"

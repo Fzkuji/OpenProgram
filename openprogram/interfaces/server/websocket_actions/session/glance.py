@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import re
 
+from openprogram.host import runtime_facts
+
 from .load import _session_io
 
 PROMPT_CHARS = 240
@@ -77,9 +79,9 @@ def _latest(db, session_id: str, ids: list[str]) -> tuple[dict | None, dict | No
 
 
 def _tool_input(row: dict) -> str:
-    from openprogram.state.store.session.reading.transcript import tool_use
+    from openprogram.state.store.session.reading.parts import call_of
 
-    args = tool_use(row).get("arguments")
+    args = call_of(row).seen_input
     if not isinstance(args, dict):
         return str(args or "")[:TOOL_INPUT_CHARS]
     # Still JSON after the cut: a client reads the command or path out of it.
@@ -100,8 +102,9 @@ def _counted_steps(title: str, steps: list[tuple[str, str]]) -> dict | None:
 
 def _steps(session_id: str, calls: list[dict]) -> dict | None:
     """The open task's progress, or the list an outside agent keeps with ``todo_write``."""
+    runtime_facts.load_programs()
     from openprogram.programs.tools.planning.todo import shared as todo
-    from openprogram.state.store.session.reading.transcript import tool_use
+    from openprogram.state.store.session.reading.parts import call_of
 
     task = next((t for t in reversed(todo.load_tasks(session_id)) if t.get("status") == "open"), None)
     if task is not None:
@@ -111,7 +114,7 @@ def _steps(session_id: str, calls: list[dict]) -> dict | None:
     for call in reversed(calls):
         if call.get("function") != "todo_write":
             continue
-        args = tool_use(call).get("arguments")
+        args = call_of(call).seen_input
         items = args.get("todos") if isinstance(args, dict) else None
         if isinstance(items, list):
             return _counted_steps("", [(str(i.get("content") or i.get("subject") or ""), str(i.get("status") or ""))
@@ -119,12 +122,12 @@ def _steps(session_id: str, calls: list[dict]) -> dict | None:
     return None
 
 
-def _question(session_id: str) -> str:
+def _question(session_id: str, *, execution_id: str | None = None) -> str:
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.waits import DurableWaitStore
     from openprogram.state.store.session.reading.text_clip import shorten
 
-    for wait in DurableWaitStore(default_store()).list_open(session_id=session_id):
+    for wait in DurableWaitStore(default_store()).list_open(session_id=session_id, execution_id=execution_id):
         request = wait.request
         questions = request.get("questions") or [{}]
         first = questions[0] if isinstance(questions[0], dict) else {}

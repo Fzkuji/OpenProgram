@@ -63,8 +63,8 @@ export function UpdateBadge() {
     : installing
       ? "…"
       : scheduledInstall
-        ? "Wait"
-        : "New";
+        ? text("Wait", "等待")
+        : text("New", "新版本");
   return (
     <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
       <DropdownMenuTrigger asChild>
@@ -190,8 +190,8 @@ export function UpdateBadge() {
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-hover" aria-hidden="true">
                 <div
                   className={progressView.indeterminate
-                    ? "h-full rounded-full bg-accent updateProgressIndeterminate"
-                    : "h-full rounded-full bg-accent transition-[width] duration-200 ease-out"}
+                    ? "h-full rounded-full bg-primary updateProgressIndeterminate"
+                    : "h-full rounded-full bg-primary transition-[width] duration-200 ease-out"}
                   style={progressView.percent !== null ? { width: `${progressView.percent}%` } : undefined}
                 />
               </div>

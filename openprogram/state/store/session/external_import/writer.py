@@ -20,6 +20,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from openprogram.state.store.session import session_node_writer
 from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_LLM, ROLE_USER
 
 from .model import ExternalSession, ToolBlock, Turn
@@ -135,14 +136,42 @@ def _stands(there: Optional[Call], node: Call) -> bool:
     return all(key in kept and kept[key] == value for key, value in (node.metadata or {}).items())
 
 
-def _put(store, writer, session_id: str, node: Call, there: Optional[Call] = None) -> None:
+class _NewNodes:
+    """The nodes not here yet, written many at a time (``SessionNodeWriter.append_many``).
+
+    A node that is here is changed only after the new ones before it are written, so
+    the log has them in the order of the transcript."""
+
+    def __init__(self, store, session_id: str) -> None:
+        self._store = store
+        self._session_id = session_id
+        self._writer = session_node_writer.SessionNodeWriter(store, session_id, advance_head=False)
+        self._nodes: list[Call] = []
+
+    def append(self, node: Call) -> None:
+        self._nodes.append(node)
+        if len(self._nodes) >= session_node_writer.BATCH_NODES:
+            self.flush()
+
+    def flush(self) -> None:
+        nodes, self._nodes = self._nodes, []
+        for node in self._writer.append_many(nodes):  # written elsewhere since this pass looked
+            _refresh(self._store, self._session_id, node)
+
+
+def _refresh(store, session_id: str, node: Call) -> None:
+    store.update_node(session_id, node.id, output=node.output, name=node.name,
+                      input=node.input, metadata=node.metadata)
+
+
+def _put(store, writer: _NewNodes, session_id: str, node: Call, there: Optional[Call]) -> None:
     """Append ``node``, or refresh it when an earlier import wrote it. ``there`` is the node as
     it is here: of a long turn read as it grows, all calls but the last stand as they were."""
     if _stands(there, node):
         return
-    if store.message_exists(session_id, node.id):
-        store.update_node(session_id, node.id, output=node.output, name=node.name,
-                          input=node.input, metadata=node.metadata)
+    if there is not None and store.message_exists(session_id, node.id):
+        writer.flush()
+        _refresh(store, session_id, node)
     else:
         writer.append(node)
 
@@ -239,16 +268,18 @@ def _reply(last: Optional[_Reply], blocks: list[dict], calls: list[dict]) -> _Re
 
 def _put_reply(
     store,
-    writer,
+    writer: _NewNodes,
     session_id: str,
     node: Call,
     blocks: list[dict],
+    there: Optional[Call],
     *,
     running: bool,
     last: Optional[_Reply] = None,
 ) -> None:
-    """Append a reply node, or stream only what grew since the last sync (``last``)."""
-    if not store.message_exists(session_id, node.id):
+    """Append a reply node, or stream only what grew since the last sync (``last``).
+    ``there``: the reply as it is here."""
+    if there is None:
         writer.append(node)
         return
 
@@ -279,6 +310,7 @@ def _put_reply(
                         change["metadata"] = meta_diff
                     if not change:
                         return
+                    writer.flush()
                     store.update_stream_progress(
                         session_id,
                         node.id,
@@ -290,7 +322,7 @@ def _put_reply(
                     )
                     return
 
-    _put(store, writer, session_id, node)
+    _put(store, writer, session_id, node, there)
 
 
 def write_turns(
@@ -316,11 +348,10 @@ def write_turns(
     The turn at ``open_turn`` is still being answered in its app: its reply
     is written running, and so is each call that has no result yet.
     """
-    from openprogram.state.store import SessionNodeWriter
     from .tool_names import name_tools
 
     name_tools(session)  # each call as OpenProgram's own tool, where it has one
-    writer = SessionNodeWriter(store, session_id, advance_head=False)
+    writer = _NewNodes(store, session_id)
     if not store.message_exists(session_id, _ROOT_ID):
         writer.append(Call(id=_ROOT_ID, created_at=session.started_at or time.time(),
                            role=ROLE_USER, output="", metadata={"display": "root"}))
@@ -373,6 +404,7 @@ def write_turns(
                 metadata=reply_meta,
             ),
             blocks,
+            nodes.get(rid),
             running=running,
             last=written,
         )
@@ -389,4 +421,5 @@ def write_turns(
                           "status": "running" if running and tool.result is None else "completed"},
             ), nodes.get(node_id))
         previous = last = rid
+    writer.flush()
     return last

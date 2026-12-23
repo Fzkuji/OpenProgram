@@ -37,7 +37,7 @@ def test_looks_like_tui_invocation_positive_detection():
 
 
 def test_cli_projects_crud_and_settings(monkeypatch, tmp_path: Path, capsys):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     from openprogram.state.store.project import project_store as ps
 
     ps.clear_project_settings_cache()
@@ -120,7 +120,7 @@ def test_cli_harnesses_commands(monkeypatch, capsys):
 
 
 def test_cli_models_commands(monkeypatch, tmp_path: Path, capsys):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     from openprogram.models import listing
 
     monkeypatch.setattr(
@@ -157,7 +157,7 @@ def test_cli_models_commands(monkeypatch, tmp_path: Path, capsys):
 
 
 def test_cli_scheduler_crud(monkeypatch, tmp_path: Path, capsys):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
 
     code, out, _ = _run_cli(
         [

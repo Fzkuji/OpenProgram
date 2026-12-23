@@ -46,7 +46,7 @@ store/
 │    session_node_writer.py   SessionNodeWriter: the NodeStore over a session's
 │                           log
 │    _message_adapter.py        message-dict ⇄ Call-node translation
-│    search.py              cross-session message search (ripgrep)
+│    search.py              cross-session message search (the SQLite index)
 │    external_import/       import Claude Code / Codex transcripts as
 │                           native sessions; a ledger makes re-imports
 │                           skip unchanged sources and append grown ones
@@ -59,6 +59,11 @@ store/
 │                           which decides where spill cuts
 │    rewind_recovery.py     replays an interrupted rewind's journal when a
 │                           session is opened
+│
+├─ record/    ─ THE NEXT FORM of a conversation: one SQLite file each. Not in
+│                           use yet; `record/__init__.py` says how to use it
+├─ catalog/   ─ the list of all conversations and the search over them, made
+│                           from the records; not in use yet either
 │
 ├─ project/   ─ ② PROJECT ENTITY LAYER — user's working dir as git
 │    project_store.py       Project + ProjectGit. A project = a real working
@@ -121,6 +126,21 @@ it loads (`openprogram/runtime/lower_layers.py`): `current.py` for the
 Context's store, `state/facts/execution.py` for the bound session and
 execution, running turns and live work on a session (migration fails
 closed without it), and `state/event_sink.py` for publishing events.
+
+### Conversation record — the form that replaces the logs
+
+`openprogram.state.store.record` keeps a conversation in one SQLite file with
+its attachments beside it: `~/.openprogram/conversations/<id>/`. Nothing uses
+it yet. Its public names and the rules for extensions are in
+`record/__init__.py`, its design in
+[`conversation-record.html`](../../../docs/reference/design/runtime/session/conversation-record.html).
+It imports nothing but the platform layer.
+
+`openprogram.state.store.catalog` makes two files from all records:
+`catalog.sqlite`, the list, and `search.sqlite`, the search index. Both can be
+deleted. Remove content with its `purge` and `delete`, not with those of the
+record, or the words stay in these files. Its design is in
+[`conversation-catalog.html`](../../../docs/reference/design/runtime/session/conversation-catalog.html).
 
 ## ② Project entity layer — `git log` of what the agent changed
 

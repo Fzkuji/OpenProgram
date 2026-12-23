@@ -53,6 +53,12 @@
       if (part && COMPONENT_TAGS.has(fiber.tag) && (prev === null || (fiber.flags & PERFORMED_WORK))) {
         const entry = (perf.parts[part] = perf.parts[part] || { commits: 0, components: 0 });
         entry.components += 1;
+        if (perf.names) {
+          // Asked for where the code keeps its names (apps/web/tests/perf/shell.mjs).
+          const type = fiber.type?.type ?? fiber.type?.render ?? fiber.type;
+          const name = `${part}: ${type?.displayName || type?.name || "(unnamed)"}`;
+          perf.names[name] = (perf.names[name] || 0) + 1;
+        }
         touched.add(part);
       }
       if (prev !== null && fiber.child === prev.child) continue;

@@ -32,7 +32,6 @@ def _isolated_wave25a_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state))
     monkeypatch.setenv("OPENPROGRAM_DISABLE_P2P_AUTOSTART", "1")
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())

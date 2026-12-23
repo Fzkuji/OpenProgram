@@ -152,6 +152,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 50px;
+  max-width: clamp(96px, 28%, 220px);
 }
 
 .barTrack {
@@ -164,7 +165,7 @@
 .barFill {
   height: 100%;
   border-radius: var(--radius-xs);
-  background: var(--accent-blue);
+  background: var(--text-muted);
   transition: width var(--motion-slow) var(--ease-standard);
 }
 

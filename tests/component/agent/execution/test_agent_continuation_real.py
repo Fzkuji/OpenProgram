@@ -1477,10 +1477,11 @@ def test_permission_change_resumes_real_approval_without_repeating_provider(
     from openprogram.runtime.execution.waits import DurableWaitStore, WaitStatus
 
     assert DurableWaitStore(h.store).get_wait(question.id).status is WaitStatus.RESOLVED
-    assert any(
-        frame["type"] == "question.replied" and frame["data"]["id"] == question.id
-        for frame in frames
-    )
+    replied = [frame for frame in frames if frame["type"] == "question.replied"]
+    assert question.id in [frame["data"]["id"] for frame in replied]
+    from tests.support.wire_frames import check_frame
+
+    assert [check_frame(frame).__name__ for frame in replied] == ["QuestionRepliedFrame"] * len(replied)
 
 
 def test_permission_change_before_tool_check_applies_to_running_turn(

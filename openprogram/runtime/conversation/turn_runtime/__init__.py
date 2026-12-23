@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 #   titles.py         — trigger_compaction
 #   forced_tool.py    — dispatch_forced_tool_call (webui/routes/chat.py imports it)
 #   runtime_attach.py — _wrap_agentic_runtime_block (process_runner.py imports it)
+from openprogram.runtime.events import turn_performance
 from openprogram.runtime.conversation.turn_runtime.titles import trigger_compaction
 from openprogram.runtime.conversation.turn_runtime.forced_tool import dispatch_forced_tool_call
 from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
@@ -73,7 +74,16 @@ from openprogram.runtime.conversation.run_control import run_slot as _run_slot
 
 
 from openprogram.runtime.conversation.turn_runtime.post_turn import SessionJobs, _memory_write
-from openprogram.runtime.conversation.turn_runtime.completion import complete_turn, fail_turn
+from openprogram.runtime.conversation.turn_runtime.completion import (
+    attach_close,
+    complete_turn,
+    deferred_close,
+    detach_close,
+    end_without_reply,
+    fail_turn,
+    hand_over_close,
+    take_expected_close,
+)
 
 _memory_jobs = SessionJobs()
 
@@ -144,7 +154,28 @@ def execute_turn(
     Chat Goals use canonical ordinary turns. Their terminal notification
     admits subsequent work or a read-only completion verification turn;
     the dispatcher never invokes a nested Goal Workflow.
+
+    The content is stored on return. What announces the end (the
+    conversation status, the slot, the result or error frame) is left to
+    the driver that ends the turn's execution; without one it has run.
     """
+    expected = take_expected_close()
+    canonical = bool((execution_context or {}).get("canonical_execution"))
+    if expected is not None or canonical:
+        execution_context = {**(execution_context or {}), "_defer_turn_close": True}
+    try:
+        result = _run_gated_turn(req, on_event=on_event, cancel_event=cancel_event,
+                                 execution_context=execution_context)
+    except BaseException as interruption:
+        hand_over_close(interruption, expected)
+        raise
+    hand_over_close(result, expected)
+    return result
+
+
+def _run_gated_turn(req: TurnRequest, *, on_event, cancel_event, execution_context) -> TurnResult:
+    """The turn and the turns its stop hook adds. The result returned holds
+    the close of the whole run if that is deferred."""
     # Same-session spawned turns are components inside another execution,
     # so they do not enter the top-level turn.stop gate.
     if req.source == "agent_spawn":
@@ -161,20 +192,17 @@ def execute_turn(
 
             get_dirty_files().clear(req.session_id)
     install_pre_finish_verification_gate()
-    is_canonical = bool((execution_context or {}).get("canonical_execution"))
-    if is_canonical:
+    deferring = bool((execution_context or {}).get("_defer_turn_close"))
+    if deferring:
         from openprogram.runtime.events import get_event_bus
         if not get_event_bus().has_gates("turn.stop"):
             return _process_turn_once(
                 req, on_event=on_event, cancel_event=cancel_event,
                 execution_context=execution_context)
-        exec_ctx = {**(execution_context or {}), "_defer_turn_close": True}
-    else:
-        exec_ctx = execution_context
     initial_user_msg_id = getattr(req, "user_msg_id", None)
     result = _process_turn_once(
         req, on_event=on_event, cancel_event=cancel_event,
-        execution_context=exec_ctx)
+        execution_context=execution_context)
     initial_user_msg_id = initial_user_msg_id or getattr(result, "user_msg_id", None)
     # Hooks may deny the stop and force ordinary continuation turns.
     hook_crashed = False
@@ -183,48 +211,59 @@ def execute_turn(
         final = continue_stop_hook_turns(
             req, result, run_turn=_process_turn_once,
             on_event=on_event, cancel_event=cancel_event,
-            execution_context=exec_ctx)
+            execution_context=execution_context)
     except Exception:
         _log.warning("turn.stop hook continuation failed for session %s",
                      req.session_id, exc_info=True)
         final = result
         hook_crashed = True
-    # Hook continuations have their own message IDs, but admission still
-    # belongs to the first turn. Mark that owner before the final frame.
-    if (
-        initial_user_msg_id
-        and getattr(final, "user_msg_id", None) != initial_user_msg_id
-        and not getattr(final, "_execution_safe_point_handoff", False)
-    ):
-        _run_slot.finishing(req.session_id, initial_user_msg_id)
-    deferred_close = getattr(final, "_deferred_turn_close", None)
-    if callable(deferred_close):
-        setattr(final, "_deferred_turn_close", None)
-        deferred_close()
-    elif hook_crashed and is_canonical and not (
-        getattr(final, "failed", False)
-        or getattr(final, "_execution_safe_point_handoff", False)
-    ):
+    except BaseException as interruption:
+        # Cut off before the hook decided: the turn's close goes with it.
+        if (close := detach_close(result)) is not None:
+            attach_close(interruption, close)
+        raise
+    if getattr(final, "_execution_safe_point_handoff", False):
+        return final
+    close = detach_close(final)
+    if close is None and hook_crashed and deferring and not getattr(final, "failed", False):
         # An earlier turn flushed its reply with ``continuing=True`` before
-        # the hook continuation crashed; converge session & slot state here.
-        try:
-            from openprogram.runtime.context import session_database
-            from openprogram.runtime.conversation.turn_runtime.turn_writer import mark_session_finished
-            if not beside_conversation(req):
-                mark_session_finished(
-                    session_database.turn_store(req.session_id),
-                    req.session_id,
-                    quiet=bool(getattr(req, "quiet_finish", False)),
-                    own_msg_id=getattr(final, "user_msg_id", None) or initial_user_msg_id,
-                )
-        except Exception:
-            _log.warning("failed to mark session %s finished after stop-hook crash",
-                         req.session_id, exc_info=True)
-        if initial_user_msg_id:
+        # the hook continuation crashed; its close is what is left of it.
+        def close() -> None:
+            _close_after_hook_crash(req, getattr(final, "user_msg_id", None) or initial_user_msg_id)
+    if initial_user_msg_id and getattr(final, "user_msg_id", None) != initial_user_msg_id:
+        # Hook continuations have their own message IDs, but admission still
+        # belongs to the first turn. Mark that owner before the final frame.
+        last_close = close
+
+        def close() -> None:
             _run_slot.finishing(req.session_id, initial_user_msg_id)
-        if not getattr(req, "background", False):
-            _drain_send_message_inbox(req.session_id)
+            if last_close is not None:
+                last_close()
+    if close is not None:
+        attach_close(final, deferred_close(close))
     return final
+
+
+def _close_after_hook_crash(req: TurnRequest, user_msg_id: str | None) -> None:
+    """Close a run whose reply was announced before its stop hook's
+    continuation crashed: everything but the frame, which was sent."""
+    try:
+        from openprogram.runtime.context import session_database
+        from openprogram.runtime.conversation.turn_runtime.turn_writer import mark_session_finished
+        if not beside_conversation(req):
+            mark_session_finished(
+                session_database.turn_store(req.session_id),
+                req.session_id,
+                quiet=bool(getattr(req, "quiet_finish", False)),
+                own_msg_id=user_msg_id,
+            )
+    except Exception:
+        _log.warning("failed to mark session %s finished after stop-hook crash",
+                     req.session_id, exc_info=True)
+    if user_msg_id:
+        _run_slot.finishing(req.session_id, user_msg_id)
+    if not getattr(req, "background", False):
+        _drain_send_message_inbox(req.session_id)
 
 
 from openprogram.runtime.conversation.memory_execution import scoped_execution as _memory_execution
@@ -250,6 +289,9 @@ def _usage_fields(usage) -> dict:
     the Worker."""
     if not isinstance(usage, dict):
         return {}
+    if usage.get("external_provider"):
+        # External engines can report a result without a model request count.
+        return {"usage": dict(usage)}
     counts = {key: int(usage.get(key) or 0) for key in (
         "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
         "provider_request_count")}
@@ -265,6 +307,27 @@ def execute_continuation(
     execution_context: dict | None = None,
 ) -> TurnResult:
     """Resume an Agent checkpoint without replaying dispatcher admission.
+    Its close is left to the driver as in :func:`execute_turn`."""
+    expected = take_expected_close()
+    try:
+        result = _continue_turn(continuation, on_event=on_event, cancel_event=cancel_event,
+                                execution_context=execution_context, defer=expected is not None)
+    except BaseException as interruption:
+        hand_over_close(interruption, expected)
+        raise
+    hand_over_close(result, expected)
+    return result
+
+
+def _continue_turn(
+    continuation,
+    *,
+    on_event: Optional[EventCallback] = None,
+    cancel_event: Optional[threading.Event] = None,
+    execution_context: dict | None = None,
+    defer: bool = False,
+) -> TurnResult:
+    """Run the attempt of :func:`execute_continuation`.
 
     A continuation owns an already-persisted user node and assistant
     placeholder.  Re-entering ``_process_turn_once`` would append both again,
@@ -343,6 +406,7 @@ def execute_continuation(
                     continuation=continuation,
                 )
             finally:
+                turn_performance.finishing(cancel_event)
                 _on_event_persist.flush()
         except (asyncio.CancelledError, Cancelled, ExecInterrupt) as _cancel_exc:
             if _bound_reply is not None:
@@ -382,7 +446,7 @@ def execute_continuation(
                 user_msg_id=user_msg_id, assistant_msg_id=assistant_msg_id,
                 project_baseline=None, on_event=on_event, started_at=started_at,
                 assistant_msg=assistant_msg, blocks=_blocks, usage=_usage, tool_calls=_tcalls,
-                tap=_on_event_persist, cancelled=True, cancel_event=cancel_event,
+                tap=_on_event_persist, interruption=_cancel_exc, cancel_event=cancel_event, defer=defer,
             )
             if result is not None:
                 return result
@@ -392,7 +456,7 @@ def execute_continuation(
                 db=db, req=req, session=session, writer=writer,
                 user_msg_id=user_msg_id, assistant_msg_id=assistant_msg_id,
                 project_baseline=None, on_event=on_event, started_at=started_at,
-                exc=e, bound_reply=_bound_reply, placeholder_inserted=True,
+                exc=e, bound_reply=_bound_reply, placeholder_inserted=True, defer=defer,
             )
         except BaseException:
             if _bound_reply is not None:
@@ -441,6 +505,7 @@ def execute_continuation(
             assistant_msg=assistant_msg, blocks=_blocks, usage=usage, tool_calls=tool_calls,
             tap=_on_event_persist, cancel_event=cancel_event,
             final_text=final_text, attached_files=attached_files, bound_reply=_bound_reply,
+            defer=defer,
         )
     finally:
         with contextlib.suppress(ValueError):
@@ -595,6 +660,7 @@ def _run_turn_once(
     """
     started_at = time.time()
     on_event = on_event or _noop
+    defer = bool((execution_context or {}).get("_defer_turn_close"))
     user_msg_id = req.user_msg_id or uuid.uuid4().hex[:12]
     req.user_msg_id = user_msg_id
     from openprogram.runtime.conversation import turn_hooks
@@ -749,29 +815,17 @@ def _run_turn_once(
     with maintenance.turn_admission(req.source) as admitted:
         if not admitted:
             if maintenance.hold_turn(req):
-                _run_slot.finishing(req.session_id, user_msg_id)
-                on_event({"type": "chat_response", "data": {
-                    "type": "result", "session_id": req.session_id, "msg_id": user_msg_id,
-                    "assistant_msg_id": assistant_msg_id, "content": maintenance.HELD_MESSAGE, "blocks": [],
-                }})
-                return TurnResult(
+                return end_without_reply(TurnResult(
                     final_text=maintenance.HELD_MESSAGE,
                     user_msg_id=user_msg_id,
                     assistant_msg_id=assistant_msg_id,
                     error_reason=maintenance.HELD_REASON,
-                )
+                ), {
+                    "type": "result", "session_id": req.session_id, "msg_id": user_msg_id,
+                    "assistant_msg_id": assistant_msg_id, "content": maintenance.HELD_MESSAGE, "blocks": [],
+                }, session_id=req.session_id, on_event=on_event, defer=defer)
             message = "This turn did not run: OpenProgram is switching to an update. Send it again once the update has finished."
-            on_event({
-                "type": "chat_response",
-                "data": {
-                    "type": "error",
-                    "session_id": req.session_id,
-                    "msg_id": user_msg_id,
-                    "content": message,
-                    "reason_code": "SELF_UPDATE_MAINTENANCE",
-                },
-            })
-            return TurnResult(
+            return end_without_reply(TurnResult(
                 final_text="",
                 user_msg_id=user_msg_id,
                 assistant_msg_id=assistant_msg_id,
@@ -779,7 +833,13 @@ def _run_turn_once(
                 error=message,
                 error_reason="SELF_UPDATE_MAINTENANCE",
                 error_retryable=True,
-            )
+            ), {
+                "type": "error",
+                "session_id": req.session_id,
+                "msg_id": user_msg_id,
+                "content": message,
+                "reason_code": "SELF_UPDATE_MAINTENANCE",
+            }, session_id=req.session_id, on_event=on_event, defer=defer)
         restart_existing = bool(
             execution_context and execution_context.get("restart_initial")
             and db.message_exists(req.session_id, user_msg_id)
@@ -958,6 +1018,7 @@ def _run_turn_once(
                 execution_context=execution_context,
             )
         finally:
+            turn_performance.finishing(cancel_event)
             _on_event_persist.flush()
     except (asyncio.CancelledError, Cancelled, ExecInterrupt) as _cancel_exc:
         if _bound_reply is not None:
@@ -997,7 +1058,8 @@ def _run_turn_once(
             user_msg_id=user_msg_id, assistant_msg_id=assistant_msg_id,
             project_baseline=_project_baseline, on_event=on_event, started_at=started_at,
             assistant_msg=assistant_msg, blocks=_blocks, usage=_usage, tool_calls=_tcalls,
-            tap=_on_event_persist if _placeholder_inserted else None, cancelled=True, cancel_event=cancel_event,
+            tap=_on_event_persist if _placeholder_inserted else None, interruption=_cancel_exc,
+            cancel_event=cancel_event, defer=defer,
         )
         if result is not None:
             return result
@@ -1007,7 +1069,7 @@ def _run_turn_once(
             db=db, req=req, session=session, writer=_writer,
             user_msg_id=user_msg_id, assistant_msg_id=assistant_msg_id,
             project_baseline=_project_baseline, on_event=on_event, started_at=started_at,
-            exc=e, bound_reply=_bound_reply, placeholder_inserted=_placeholder_inserted,
+            exc=e, bound_reply=_bound_reply, placeholder_inserted=_placeholder_inserted, defer=defer,
         )
     except BaseException:
         if _bound_reply is not None:
@@ -1078,7 +1140,7 @@ def _run_turn_once(
         assistant_msg=assistant_msg, blocks=blocks, usage=usage, tool_calls=tool_calls,
         tap=_on_event_persist if _placeholder_inserted else None, cancel_event=cancel_event,
         final_text=final_text, attached_files=attached_files, bound_reply=_bound_reply,
-        defer=bool((execution_context or {}).get("_defer_turn_close")),
+        defer=defer,
     )
 
 

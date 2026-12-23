@@ -34,6 +34,7 @@ from openprogram.host.security.url_policy import URLPolicyError, normalize_origi
 from openprogram.programs.tools.web._owner_fetch import owner_open
 from openprogram.programs._authoring.helpers import read_bool_param, read_int_param, read_string_param
 from openprogram.programs._host.runtime import ToolReturn, function
+from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.security.injection import format_untrusted_warning
 import logging
 
@@ -400,6 +401,10 @@ def execute(
 def _execute_agent_tool(**kwargs) -> ToolReturn:
     text = execute(**kwargs)
     return ToolReturn(text=text, is_error=text.startswith("Error:"))
+
+
+# Each call has its own HTTP client and leaves nothing behind.
+tool_profiles.register(NAME, tool_profiles.ToolProfile(runs_beside_others=lambda _args: True))
 
 
 # Register as an AgentTool. ``execute`` stays a plain callable so any

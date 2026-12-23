@@ -597,6 +597,23 @@ def company_of(provider: str) -> Optional[tuple[Company, Way]]:
     return _current()[1].get(provider)
 
 
+def company_id_for_key(provider: str, fallback: str) -> str:
+    """Resolve the key file owner without building the list of sibling ways.
+
+    A pinned placement must settle on its first read and stay consistent.
+    Otherwise _place never moves a listed way, and can group an unlisted
+    ID under another only at a hyphen or by explicit placement.
+    """
+    if _pinned.get() is None:
+        listed = _WAY_OF.get(provider)
+        if listed is not None:
+            return listed[0].id
+        if "-" not in provider and provider == fallback and provider not in _own_placement():
+            return provider
+    found = company_of(provider)
+    return found[0].id if found is not None else fallback
+
+
 def offered_ways(provider: str) -> list[str]:
     """The other ways of ``provider``'s company that Add provider offers
     beside it as tabs, in the table's order."""
@@ -628,7 +645,7 @@ def describe(provider: str) -> dict:
 
 __all__ = [
     "API_KEY", "COMPANIES", "Company", "LoginMethod", "ProviderAuth", "Way", "accepts_api_key",
-    "check_style", "companies", "company_of", "console_url", "default_method", "describe", "env_vars",
-    "listed_providers", "login_method_list", "login_method_payload", "login_methods",
+    "check_style", "companies", "company_id_for_key", "company_of", "console_url", "default_method",
+    "describe", "env_vars", "listed_providers", "login_method_list", "login_method_payload", "login_methods",
     "offered_ways", "provider_auth", "provider_for_env_var", "signin_name",
 ]

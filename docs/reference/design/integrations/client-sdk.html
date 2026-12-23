@@ -39,9 +39,25 @@
 <tr><th scope="row">How a turn ends</th><td>The <code translate="no">result</code> frame, or <code translate="no">cancelled</code>; a <code translate="no">cancelled</code> or <code translate="no">failed</code> execution status ends it after a short grace, for a stop the frame never follows. A failure is <code translate="no">TurnFailed</code> with the frame's <code translate="no">retryable</code> and <code translate="no">kind</code>; a refusal before the ack is <code translate="no">TurnRefused</code>.</td></tr>
 <tr><th scope="row">Stopping</th><td><code translate="no">execution.cancel</code> by execution id, or by <code translate="no">client_request_id</code> before the ack names it, when the Worker offers <code translate="no">cancel_by_request</code>. The result keeps the text written before the stop.</td></tr>
 <tr><th scope="row">Sync and async</th><td><code translate="no">AsyncOpenProgram</code> is the implementation; <code translate="no">OpenProgram</code> runs it on a private event loop in a daemon thread, as Codex pairs <code translate="no">Codex</code> with <code translate="no">AsyncCodex</code>. Its waits answer by blocking, and <code translate="no">run()</code> handlers run in the caller's thread so they can prompt.</td></tr>
-<tr><th scope="row">No TypeScript SDK</th><td>Codex and OpenCode generate theirs from a schema. The Worker's frames have none; the TUI's hand-written types in <code translate="no">apps/cli/src/ws/client.ts</code> are the nearest thing. A hand-written second SDK would drift, so TypeScript waits for a frame schema.</td></tr>
+<tr><th scope="row">No TypeScript SDK</th><td>Codex and OpenCode generate theirs from a schema. Of the Worker's frames, <a href="../ui/transcript-model/wire.html#frame-definition">commands, sends and their answers</a> have one; the others do not. A hand-written second SDK would drift, so TypeScript waits until the stream and list frames are defined too.</td></tr>
 </tbody>
 </table>
+
+<h2 id="turn-ownership">Which send owns a reply?</h2>
+<p>Both clients use the same asynchronous turn. A session can have several sends awaiting admission. A turn accepts an acknowledgement or refusal only for its session and request. After admission the original message or execution must match. Any contradictory identifier excludes a frame, even if its session matches.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Observation</th><th scope="col">Client behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">One send</th><td><code translate="no">send()</code> and <code translate="no">run()</code> use <code translate="no">client_request_id</code> or its alias <code translate="no">idempotency_key</code>, a nonempty string of up to 128 characters. The default is a fresh ID. One client allows a single active owner per session and ID. Reusing the ID for another command is a conflict.</td></tr>
+<tr><th scope="row">Admission pending</th><td>Only <code translate="no">request_pending</code> permits one repeat of the message as it was written, with a new <code translate="no">request_id</code>, on its original socket after the advertised delay. Acknowledgement, stop, disconnection or expiry cancels that repeat. Admission has a 30-second deadline. A shorter caller timeout applies to the whole turn, including event iteration. Timeout leaves the outcome unknown.</td></tr>
+<tr><th scope="row">Refusal before the handler</th><td><code translate="no">TurnRefused</code> at once, with the code of the refusal and fixed words. On a repeat, and for a handler that failed, <code translate="no">RequestError</code> with <code translate="no">admission_unknown</code> instead. See the <a href="../ui/turn-lifecycle/send-queue-reliability.html#send-refusal">rule of every client</a>.</td></tr>
+<tr><th scope="row">Already admitted</th><td><code translate="no">request_admitted</code> binds the original message and execution, ignoring the receipt envelope’s new message ID. The client follows that execution. <code translate="no">request_conflict</code> refuses the send. Neither permits another write.</td></tr>
+<tr><th scope="row">Stopping</th><td>Before acknowledgement a capable Worker can mark the specific request for cancellation. Otherwise a stop names the execution. A command receipt acknowledges the stop request. Only a matching terminal frame or stored execution status establishes the outcome.</td></tr>
+<tr><th scope="row">Lost result</th><td>A completed execution with no result after a short grace raises <code translate="no">RequestError</code> with <code translate="no">result_unavailable</code>. A broken socket ends the affected handles with <code translate="no">ConnectionLost</code>. Reconnection permits future sends. Inspect <code translate="no">messages()</code> or follow the known execution with <code translate="no">attach_turn()</code>. The client never repeats a write on a new connection.</td></tr>
+</tbody></table>
+<p>The deprecated <code translate="no">RunClient</code> wrappers use HTTP execution and workflow resources. Their event stream resumes with a cursor independently of chat admission.</p>
+
+<p>A turn retains at most 16 early terminal or status frames until acknowledgement, then checks each against the admitted owner. A Program run also requires its own final code node for successful output. A missing node raises <code translate="no">result_unavailable</code> even when the execution completed.</p>
 
 <h2 id="protocol">Protocol additions</h2>
 <table class="stack fixed">
@@ -56,7 +72,7 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">State</th></tr></thead>
 <tbody>
 <tr><th scope="row">Conversations, streaming, approvals, questions, cancel, listings, model and Agent choice, Program runs, sync and async</th><td>Implemented</td></tr>
-<tr><th scope="row">Reattaching to a running turn after the socket or the Worker restarts</th><td>Open: <code translate="no">ConnectionLost</code> ends the turn handle; the turn's stored result is read with <code translate="no">messages()</code></td></tr>
+<tr><th scope="row">Following an existing execution</th><td>Explicit <code translate="no">attach_turn()</code> reads its snapshot and follows matching frames. Read the conversation for stored answers.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --print</code> on the SDK</th><td>Open: <code translate="no">interfaces/cli/print_mode/worker_turn.py</code> relays the same frames with its own code</td></tr>
 <tr><th scope="row">Steering a running turn, forking, attachments</th><td>Not built</td></tr>
 <tr><th scope="row">TypeScript</th><td>Waits for a machine-readable frame schema</td></tr>

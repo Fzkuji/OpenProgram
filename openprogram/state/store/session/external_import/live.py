@@ -1,17 +1,25 @@
 """Other apps' conversations kept in OpenProgram as they are written.
 
-One loop follows every app ``app_sync`` and ``codex_sync`` bring in: the
+Every app ``app_sync`` and ``codex_sync`` bring in is followed: the
 Claude app and ``claude`` in a terminal, DeepSeek Harness, Antigravity
 (the app and ``agy``), Cursor (the editor and ``cursor-agent``), Hermes,
-Codex. It wakes when one of their files changes and, within about a second,
-writes what was added and tells OpenProgram's clients what each conversation
-is doing (``on_activity``: thinking, or the tool running).
+Codex. Within about a second of a change to one of their files what was added
+is written, and OpenProgram's clients are told what each conversation is doing
+(``on_activity``: thinking, or the tool running).
 
-Three things wake it (after magpie's ``dirent`` watch and Ping Island's
+The work is split. A :class:`Follower` reads, in the ``follow`` process where
+there is one (``feed``, ``operations/utility_host``); a :class:`Writer` decides
+and writes, always in the process that owns the conversations. :func:`run` is
+the loop between them: it asks for the next batch, writes it, and says with the
+next question what became of it. It has one batch at a time, so a slow write
+holds the reading back, and either side may end at any moment: what was not
+written is read again.
+
+Three things wake the follower (after magpie's ``dirent`` watch and Ping Island's
 per-file watch):
 
-* the file system's own notices (``watchfiles``: FSEvents, inotify,
-  ReadDirectoryChangesW), gathered for ``DEBOUNCE_MS``;
+* the file system's own notices (``host/_platform/file_events``), gathered
+  for ``GATHER_SECONDS``;
 * a look every ``HOT_SECONDS`` at the size and time of the files being
   written now and of the databases an app holds open. macOS tells of a write
   to a file held open only once it is closed, and Codex keeps its rollout
@@ -39,11 +47,13 @@ import logging
 import os
 import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Union
+from typing import Any, Callable, Generator, Iterable, Optional, Protocol, Union
 
+from openprogram.host._platform import changes, stopping
 from openprogram.host._platform.changes import file_state as _stat
-from . import antigravity, app_removals, app_sync, claude_code, codex, codex_sync, codex_threads, cursor, deepseek_harness, hermes
+from . import antigravity, app_removals, app_sync, claude_code, codex, codex_sync, codex_threads, cursor, deepseek_harness, engine_turns, hermes
 from .app_files import AppFiles, Kind
 from .claude_live import registry, registry_dir, transcripts
 from .codex_live import rollouts
@@ -51,25 +61,23 @@ from .codex_sync import HARNESS_PROVIDER
 from .engine_turns import is_running
 from .ledger import LedgerUnreadable, key as ledger_key, known
 from .model import AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CODEX, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity
+from .passing import Passing
+from .reading import decode, encode
 
 _log = logging.getLogger(__name__)
-_refresh_callback: Optional[Callable[[str], None]] = None
 
-
-def request_refresh(session_id: str) -> None:
-    """Queue a conversation for the local follower without delaying the caller."""
-    callback = _refresh_callback
-    if session_id and callback is not None:
-        callback(session_id)
-
-
-#: How long file notices are gathered before a wake, and how often the watcher looks for more.
-DEBOUNCE_MS = 250
-STEP_MS = 200
+#: How long file notices are gathered before a wake.
+GATHER_SECONDS = 0.25
 #: How often the files being written now are looked at.
 HOT_SECONDS = 1.0
 #: Bound the transcript work in a production wake so the loop can publish and handle new writes.
 SYNC_BATCH_SIZE = 12
+#: How many more a wake takes of those that stand as they were written here. Nothing of them is
+#: read; the Worker looks at what it keeps of each (its place, whether it was deleted here).
+UNCHANGED_BATCH_SIZE = 200
+#: How much text is read before it is written: a long conversation comes in parts. Python keeps
+#: several times the size of the largest batch once it has decoded one.
+READ_CHARACTERS = 1024 * 1024
 #: Minimum spacing between consecutive wakes when files stream continuously.
 MIN_WAKE_INTERVAL_SECONDS = 1.0
 #: How long a file counts as being written after its last change.
@@ -88,10 +96,102 @@ _IN_DATABASE = (CURSOR, HERMES)
 
 Key = tuple[str, str]
 _Found = Union[app_sync.Item, codex_threads.Thread]
+#: What was read of some conversations, all Codex's or all the other apps', as JSON values:
+#: ``found`` (``reading.encode``), and which of them are ``live`` and ``asked`` for, by key.
+Batch = dict[str, Any]
+#: What writing one came to (``Writer.write``): the conversations ``wanted`` whole, the CPU
+#: time each ``took``, and the time ``shared`` by all of them.
+Written = dict[str, Any]
+#: A pass: it hands out what it read and goes on once it is told what became of it.
+Steps = Generator[Batch, Written, Any]
+
+
+class Writer:
+    """Writes what a :class:`Follower` read. Every decision and every write is made here, in the
+    process that owns the conversations; the follower may be in another."""
+
+    def __init__(self, store=None, ledger_root: Optional[Path] = None) -> None:
+        self.store = store
+        self.ledger_root = ledger_root
+        #: What each conversation of the last batch came to, as ``sync`` answers; not those
+        #: that are read again whole.
+        self.results: list[dict[str, Any]] = []
+        self._sessions: set[str] = set()
+        self._projects = False
+        self._passing = Passing()
+
+    def write(self, batch: Batch) -> Written:
+        began = time.thread_time()
+        found = [decode(values) for values in batch["found"]]
+        live, asked = ({(agent, source_id) for agent, source_id in batch[name]} for name in ("live", "asked"))
+        took: dict[Key, float] = {}
+        self.results = []
+        self._passing.opened.clear()
+        thread = isinstance(found[0], codex_threads.Thread)
+        if thread:
+            self.results = codex_sync.sync(store=self.store, ledger_root=self.ledger_root, found=found,
+                                           live={source_id: True for _agent, source_id in live}, took=took,
+                                           passing=self._passing)
+        else:
+            self.results = app_sync.sync(store=self.store, ledger_root=self.ledger_root, found=found,
+                                         live=dict.fromkeys(live, True), refresh=asked or None, took=took,
+                                         passing=self._passing)
+        shared = max(0.0, time.thread_time() - began - sum(took.values()))
+        for item in self._passing.opened:
+            # Once in memory it stays: its next turns do not cost this, so it does not rest for it.
+            took.pop((CODEX if thread else item.agent, item.id), None)
+        # Kept as each batch is written: a later one that fails leaves these conversations changed.
+        for result in self.results:
+            placed = result.get("placed")
+            if result.get("status") == "created" or placed:
+                self._projects = True
+            if result.get("status") in ("created", "appended") or result.get("refreshed") or placed:
+                self._sessions.add(str(result["session_id"]))
+        wanted = [_result_key(result) for result in self.results if result.get("status") == "wanted"]
+        self.results = [result for result in self.results if result.get("status") != "wanted"]
+        return {
+            "wanted": wanted,
+            "took": [[*key, seconds] for key, seconds in took.items()],
+            "shared": shared,
+        }
+
+    def take_changes(self) -> tuple[set[str], bool]:
+        """The conversations here written to since this was last asked, by session id, and whether
+        one was made or moved into a project."""
+        changed = self._sessions, self._projects
+        self._sessions, self._projects = set(), False
+        return changed
+
+    def removals(self, standing: dict[str, Any]) -> set[str]:
+        """Flush deferred outbound archives, then archive here what the apps archived or deleted
+        (``Follower.standing``); the conversations here that changed."""
+        self._passing.clear()
+        store = self.store or _default_store()
+        homes, flushed = standing["homes"], 0
+        try:
+            flushed = app_removals.flush_pending_outbound(store=store, **{
+                name: [Path(path) for path in where] if isinstance(where, list) else Path(where)
+                for name, where in homes.items()})
+        except Exception:  # noqa: BLE001 - tried again on the next full pass
+            _log.debug("pending outbound archive flush failed", exc_info=True)
+        if flushed:
+            # ``standing`` was read before: by it, one just taken out of its app's archive is
+            # still in there, and would be archived here again. The next full pass follows.
+            return set()
+        ids = {agent: set(standing["ids"].get(agent, ())) for agent in (*app_sync.APPS, CODEX)}
+        verdicts = {agent: app_removals.listed(ids[agent]) for agent in (DEEPSEEK_HARNESS, CURSOR, HERMES)}
+        for agent, archived in standing["archived"].items():
+            verdicts[agent] = app_removals.marked(ids[agent], set(archived))
+        return app_removals.follow(store, self.ledger_root, verdicts)
+
+
+def _result_key(result: dict[str, Any]) -> list[str]:
+    return [result.get("agent", CODEX), result.get("source_id") or result.get("thread_id")]
 
 
 class Follower:
-    """What the loop knows between wakes; ``wake`` does one pass."""
+    """What is known of the apps' conversations between passes. ``steps`` is one pass: it reads,
+    and hands out what is to be written; ``wake`` does both here."""
 
     def __init__(self, *, claude_homes: Optional[list[Path]] = None, claude_app: Optional[Path] = None,
                  dsh_home: Optional[Path] = None, codex_home: Optional[Path] = None,
@@ -109,8 +209,10 @@ class Follower:
                                                      else antigravity_homes)]
         self.cursor_homes = [Path(p) for p in (cursor.default_homes() if cursor_homes is None else cursor_homes)]
         self.hermes_homes = [Path(p) for p in (hermes.default_homes() if hermes_homes is None else hermes_homes)]
-        self.store = store
         self.ledger_root = ledger_root
+        self.writer = Writer(store, ledger_root)
+        #: Told of each file before it is read (``utility_host/jobs.Job.reads_files``).
+        self.starting: Callable[[Optional[Path]], bool] = lambda _path: True
         self.files = self._app_files()
         #: Each app's conversations as last listed, by id, and which have each file.
         self._items: dict[str, dict[str, _Found]] = {}
@@ -139,9 +241,9 @@ class Follower:
         #: The conversation here of each one being answered, and the app it is shown in.
         self._here: dict[Key, dict[str, str]] = {}
         self.activity: dict[str, dict] = {}
-        self.projects_changed: bool = False
-        #: The conversations here the last wake changed, by session id.
+        #: What the last ``wake`` changed (``Writer.take_changes``).
         self.sessions_changed: set[str] = set()
+        self.projects_changed: bool = False
 
     def _app_files(self) -> AppFiles:
         return AppFiles(claude_homes=self.claude_homes, claude_apps=self.claude_apps, dsh_home=self.dsh_home,
@@ -198,13 +300,33 @@ class Follower:
     def wake(self, everything: bool = False,
              paths: Optional[Iterable[str]] = None, *,
              refresh: Iterable[str] = ()) -> tuple[bool, Optional[dict[str, dict]]]:
-        """One pass: (a conversation here changed, the activity now when it moved on, else None).
+        """One pass, read and written here: (a conversation here changed, the activity now when it
+        moved on, else None). Its arguments are those of :meth:`steps`."""
+        try:
+            activity = self._write_all(self.steps(everything, paths, refresh))
+        finally:
+            self.sessions_changed, self.projects_changed = self.writer.take_changes()
+        if everything:
+            self.sessions_changed |= self._removals()
+        return bool(self.sessions_changed), activity
+
+    def _write_all(self, steps: Steps) -> Any:
+        written = None
+        while True:
+            try:
+                batch = steps.send(written)
+            except StopIteration as over:
+                return over.value
+            written = self.writer.write(batch)
+
+    def steps(self, everything: bool = False, paths: Optional[Iterable[str]] = None,
+              refresh: Iterable[str] = ()) -> Steps:
+        """One pass; at its end the activity now when it moved on, else None.
 
         ``paths`` are the files that changed (``told``, ``hot_changed``): only the
         conversations they concern are looked at. Without them every app is listed;
-        ``everything`` also checks every conversation here, changed or not."""
-        self.projects_changed = False
-        self.sessions_changed = set()
+        ``everything`` also checks every conversation here, changed or not. ``refresh``:
+        the conversations here somebody opened."""
         wanted = set(refresh)
         priority: set[Key] = set()
         if wanted:
@@ -218,14 +340,13 @@ class Follower:
                     if separator and agent in {*app_sync.APPS, CODEX}:
                         priority.add((agent, source_id))
         if everything or paths is None:
-            self._look({*app_sync.APPS, CODEX}, set(), registered=True, at_once=True,
-                       everything=everything, priority=priority)
+            yield from self._look({*app_sync.APPS, CODEX}, set(), registered=True, at_once=True,
+                                  everything=everything, priority=priority)
             if everything:
                 self._left_out.clear()
                 self._here.clear()
-                self.sessions_changed |= self._removals()
         else:
-            self._asked(paths, priority)
+            yield from self._asked(paths, priority)
         activity = self._activity()
         moved = activity != self.activity
         self.activity = activity
@@ -234,9 +355,9 @@ class Follower:
             stat = self._hot[path]
             if stat is None or stat[0] / 1e9 < cutoff:
                 self._hot.pop(path, None)
-        return bool(self.sessions_changed), (activity if moved else None)
+        return activity if moved else None
 
-    def _asked(self, paths: Iterable[str], priority: Optional[set[Key]] = None) -> None:
+    def _asked(self, paths: Iterable[str], priority: Optional[set[Key]] = None) -> Steps:
         """Look at what ``paths`` concern, and at what waited for its rest to end."""
         now = time.monotonic()
         keys = {key for key in self._waiting if self._rests.get(key, 0.0) <= now}
@@ -264,7 +385,8 @@ class Follower:
                 elif agent == CLAUDE_CODE and app_sync.may_be_listed_now(Path(path)):
                     self._owe(agent, now, spaced=True)
         lists = {agent for agent, at in self._owed.items() if at <= now}
-        self._look(lists | {agent for agent, _ in priority or ()}, keys, registered=registered, priority=priority)
+        yield from self._look(lists | {agent for agent, _ in priority or ()}, keys, registered=registered,
+                              priority=priority)
         for path in unknown:
             agent = self.files.of(path)[0]
             if agent in lists and path not in self._by_file.get(agent, {}):
@@ -303,11 +425,11 @@ class Follower:
         return codex_threads.threads(self.codex_home) if db else []
 
     def _look(self, lists: set[str], keys: set[Key], *, registered: bool, at_once: bool = False,
-              everything: bool = False, priority: Optional[set[Key]] = None) -> None:
+              everything: bool = False, priority: Optional[set[Key]] = None) -> Steps:
         """List ``lists`` again, then bring in what moved of their conversations, of ``keys``
         and of those being answered. ``registered``: Claude Code's registry moved.
-        ``at_once``: one read lately is not left to rest; ``everything``: nor one that did
-        not move."""
+        ``at_once``: one read lately is not left to rest, unless ``everything`` and it rests
+        for longer than a wake; ``everything``: one that did not move is brought in too."""
         if registered:
             before, self._busy = self._busy, registry(self.claude_homes)
             keys = keys | {(CLAUDE_CODE, sid) for sid in before.keys() | self._busy.keys()
@@ -345,24 +467,30 @@ class Follower:
             # One asked for (it was opened here) is not left to rest, but is read again
             # only when its files moved: opening a conversation that stands as it was
             # must not cost a whole read of its transcript.
-            moved = self._due(key, _stamp(item, key in live), at_once or turned or key in priority)
-            if moved or sweep or turned:
+            # The periodic pass leaves a long rest alone: read at every pass, a conversation
+            # that takes seconds would exceed what its rest is for. It is read once it has rested.
+            rests = everything and self._rests.get(key, 0.0) - time.monotonic() > MIN_WAKE_INTERVAL_SECONDS
+            moved = self._due(key, _stamp(item, key in live), (at_once and not rests) or turned or key in priority)
+            if moved or turned or (sweep and key not in self._waiting):
                 due[key] = item
             if key in live:
                 self._open[key] = live[key].to_dict()
             else:
                 self._open.pop(key, None)
+        self.starting(None)
         if self.batch_size and (due or self._pending):
             # When the watcher is quiet, drain in queue order without
             # rebuilding or sorting the entire history for each batch.
             if not due:
-                while self._pending and len(due) < self.batch_size:
+                changed = 0
+                while self._pending and changed < self.batch_size and len(due) - changed < UNCHANGED_BATCH_SIZE:
                     key = next(iter(self._pending))
                     self._pending.pop(key)
                     if (item := self._items.get(key[0], {}).get(key[1])) is not None:
                         due[key] = item
-                self._sync({k: v for k, v in due.items() if k[0] != CODEX}, live, priority)
-                self._sync({k: v for k, v in due.items() if k[0] == CODEX}, live, priority)
+                        changed += not self._stands(key, item, key in live)
+                yield from self._syncing({k: v for k, v in due.items() if k[0] != CODEX}, live, priority)
+                yield from self._syncing({k: v for k, v in due.items() if k[0] == CODEX}, live, priority)
                 return
             for key in list(self._pending):
                 pending = self._items.get(key[0], {}).get(key[1])
@@ -379,22 +507,37 @@ class Follower:
             ))
             for key in ordered:
                 self._pending.setdefault(key, None)
-            selected = ordered[:self.batch_size]
-            oldest = next(iter(self._pending))
-            if oldest not in selected:
+            unchanged = {key for key in ordered if key not in priority and self._stands(key, due[key], key in live)}
+            selected = [key for key in ordered if key not in unchanged][:self.batch_size]
+            oldest = next((key for key in self._pending if key not in unchanged), None)
+            if oldest is not None and oldest not in selected:
                 selected[-1] = oldest
+            selected += [key for key in ordered if key in unchanged][:UNCHANGED_BATCH_SIZE]
             due = {key: due[key] for key in selected}
-        self._sync({key: item for key, item in due.items() if key[0] != CODEX}, live, priority)
-        self._sync({key: item for key, item in due.items() if key[0] == CODEX}, live, priority)
+        yield from self._syncing({key: item for key, item in due.items() if key[0] != CODEX}, live, priority)
+        yield from self._syncing({key: item for key, item in due.items() if key[0] == CODEX}, live, priority)
         for key in due:
             self._pending.pop(key, None)
 
+    def _stands(self, key: Key, item: _Found, running: bool) -> bool:
+        """Whether the ledger has the conversation as its files stand: nothing of it is read."""
+        entry = self._entry(key)
+        alive = bool(entry.get("session_id"))
+        if entry.get("deleted") or (entry.get("engine") and not alive):
+            return True
+        if isinstance(item, codex_threads.Thread):
+            return codex_sync._at_rest(item, entry, alive, codex_sync.file_signature(item), running)
+        return app_sync._at_rest(item, entry, alive, app_sync._file_stamp(item, running), running)
+
     def _doing(self, item: _Found) -> Optional[Activity]:
         """What the conversation is doing in its app now; None for one an engine here is writing."""
-        if isinstance(item, codex_threads.Thread):
-            return None if is_running((HARNESS_PROVIDER, item.id)) else rollouts.activity(item.path)
-        if item.log is None or app_sync._running(item):
+        thread = isinstance(item, codex_threads.Thread)
+        if is_running((HARNESS_PROVIDER, item.id)) if thread else item.log is None or app_sync._running(item):
             return None
+        if not self.starting(item.path if thread else item.log):
+            return None
+        if thread:
+            return rollouts.activity(item.path)
         if item.transcript is not None:
             return transcripts.activity(item.transcript, self._busy)
         return item.activity() if item.activity else None
@@ -411,49 +554,95 @@ class Follower:
         return moved
 
     def _sync(self, due: dict[Key, _Found], live: dict[Key, Activity], priority: Optional[set[Key]] = None) -> None:
+        self._write_all(self._syncing(due, live, priority))
+
+    def _syncing(self, due: dict[Key, _Found], live: dict[Key, Activity],
+                 priority: Optional[set[Key]] = None) -> Steps:
         if not due:
             return
-        began = time.thread_time()
-        found, doing = list(due.values()), {key: activity for key, activity in live.items() if key in due}
-        if next(iter(due))[0] == CODEX:
-            results = codex_sync.sync(home=self.codex_home, store=self.store, ledger_root=self.ledger_root,
-                                      live={sid: activity for (_agent, sid), activity in doing.items()}, found=found)
-        else:
-            results = app_sync.sync(store=self.store, ledger_root=self.ledger_root, found=found, live=doing,
-                                   refresh=priority.intersection(due) if priority else None)
-        now, took = time.monotonic(), (time.thread_time() - began) / len(due)
+        costs: dict[Key, float] = {}
+        wanted = yield from self._bring(due, live, priority, costs)
+        if wanted:
+            yield from self._bring({key: item for key, item in due.items() if key in wanted}, live, priority,
+                                   costs, whole=True)
+        # Each conversation rests for what it cost itself.
+        now = time.monotonic()
         for key in due:
+            took = costs.get(key, 0.0)
             # One dear reading (the first, a rewind) is followed by cheap ones; two in a row are its way.
             self._rests[key] = now + REST * min(took, self._took.get(key, 0.0))
             self._took[key] = took
-        for result in results:
-            placed = result.get("placed")
-            if result.get("status") == "created" or placed:
-                self.projects_changed = True
-            if result.get("status") in ("created", "appended") or result.get("refreshed") or placed:
-                self.sessions_changed.add(str(result["session_id"]))
+
+    def _bring(self, due: dict[Key, _Found], live: dict[Key, Activity], priority: Optional[set[Key]],
+               costs: dict[Key, float], *, whole: bool = False) -> Generator[Batch, Written, set[Key]]:
+        """Read ``due`` (conversations of Codex, or of the other apps) and hand out what is to be
+        written; those of them wanted whole. ``whole``: the first reading lacked text that is
+        needed. The CPU time each one took, here and to write, is added to ``costs``."""
+        held = app_removals.in_trash()
+        wanted: set[Key] = set()
+        found: dict[Key, list[dict[str, Any]]] = {}
+        characters = 0
+
+        def hand_out() -> Steps:
+            nonlocal characters
+            keys = list(found)
+            written = yield {"found": [values for read in found.values() for values in read],
+                             "live": [list(key) for key in keys if key in live],
+                             "asked": [list(key) for key in keys if key in (priority or ())]}
+            found.clear()
+            characters = 0
+            wanted.update((agent, source_id) for agent, source_id in written["wanted"])
+            for agent, source_id, seconds in written["took"]:
+                costs[(agent, source_id)] = costs.get((agent, source_id), 0.0) + seconds
+            for key in keys:  # the ledger's own cost
+                costs[key] = costs.get(key, 0.0) + written["shared"] / len(keys)
+
+        for key, item in due.items():
+            if stopping.requested():
+                break  # the worker is stopping; the next start reads the rest
+            if ledger_key(*key) in held:
+                continue  # left alone until it is restored
+            thread = isinstance(item, codex_threads.Thread)
+            how = {"live": key in live, "whole": whole, "characters": READ_CHARACTERS}
+            if thread:
+                readings = codex_sync.read_parts(item, lambda key=key: self._entry(key), **how)
+            else:
+                readings = app_sync.read_parts(item, lambda key=key: self._entry(key),
+                                               asked=key in (priority or ()), **how)
+            # Named again for each part: the batch handed out before it ended the naming.
+            while self.starting(item.path if thread else item.log):
+                began = time.thread_time()
+                if (reading := next(readings, None)) is not None:
+                    found.setdefault(key, []).append(encode(item, reading))
+                costs[key] = costs.get(key, 0.0) + time.thread_time() - began
+                if reading is None:
+                    break
+                characters += reading.characters
+                if characters >= READ_CHARACTERS or reading.more:
+                    yield from hand_out()
+        self.starting(None)
+        if found:
+            yield from hand_out()
+        return wanted
+
+    def _entry(self, key: Key) -> dict[str, Any]:
+        """What the ledger says of a conversation now."""
+        return known(self.ledger_root).get(ledger_key(*key)) or {}
 
     def _removals(self) -> set[str]:
-        """Flush deferred outbound archives, then archive here what the apps archived or deleted;
-        the conversations here that changed."""
-        store = self.store or _default_store()
-        try:
-            app_removals.flush_pending_outbound(
-                store=store,
-                codex_home=self.codex_home,
-                claude_app=self.claude_app,
-                claude_homes=self.claude_homes,
-                dsh_home=self.dsh_home,
-                antigravity_homes=self.antigravity_homes,
-            )
-        except Exception:  # noqa: BLE001 - tried again on the next full pass
-            _log.debug("pending outbound archive flush failed", exc_info=True)
-        ids = {agent: set(items) for agent, items in self._items.items()}
-        verdicts = {agent: app_removals.listed(ids[agent]) for agent in (DEEPSEEK_HARNESS, CURSOR, HERMES)}
-        verdicts[ANTIGRAVITY] = app_removals.marked(ids[ANTIGRAVITY], antigravity.archived_ids(self.antigravity_homes))
-        verdicts[CLAUDE_CODE] = app_removals.marked(ids[CLAUDE_CODE], set(app_sync.claude_archived))
-        verdicts[CODEX] = app_removals.marked(ids[CODEX], self._archived_threads())
-        return app_removals.follow(store, self.ledger_root, verdicts)
+        return self.writer.removals(self.standing())
+
+    def standing(self) -> dict[str, Any]:
+        """What the apps show now, for ``Writer.removals``: the conversations each lists, those it
+        archived where it says so, and the folders that says it of."""
+        return {
+            "ids": {agent: sorted(items) for agent, items in self._items.items()},
+            "archived": {ANTIGRAVITY: sorted(antigravity.archived_ids(self.antigravity_homes)),
+                         CLAUDE_CODE: sorted(app_sync.claude_archived), CODEX: sorted(self._archived_threads())},
+            "homes": {"codex_home": str(self.codex_home), "claude_app": str(self.claude_app),
+                      "claude_homes": [str(path) for path in self.claude_homes], "dsh_home": str(self.dsh_home),
+                      "antigravity_homes": [str(path) for path in self.antigravity_homes]},
+        }
 
     def _archived_threads(self) -> set[str]:
         db = codex_threads.state_db(self.codex_home)
@@ -506,52 +695,10 @@ def _app(agent: str, entry: dict) -> str:
     return "Claude" if agent == CLAUDE_CODE else AGENT_LABELS.get(agent, agent)
 
 
-async def _watch(roots: list[Path], told: Callable[[set[str]], None], stop: asyncio.Event) -> None:
-    """Call ``told`` with the paths of every gathered batch of file notices under ``roots``, on
-    the watcher's own thread, until ``stop``."""
-    try:
-        import watchfiles
-    except ImportError:  # the hot look and the full pass still run
-        await stop.wait()
-        return
-    wf_log = logging.getLogger("watchfiles.main")
-    if wf_log.level == logging.NOTSET or wf_log.level < logging.WARNING:
-        wf_log.setLevel(logging.WARNING)
-    thread_stop = threading.Event()
-
-    async def _bridge_stop() -> None:
-        await stop.wait()
-        thread_stop.set()
-
-    bridge = asyncio.create_task(_bridge_stop())
-
-    def _run_watch() -> None:
-        try:
-            for changes in watchfiles.watch(
-                *roots,
-                debounce=DEBOUNCE_MS,
-                step=STEP_MS,
-                stop_event=thread_stop,
-                watch_filter=None,
-                ignore_permission_denied=True,
-            ):
-                if thread_stop.is_set():
-                    break
-                told({path for _kind, path in changes})
-        except Exception:  # noqa: BLE001 - a folder gone: the full pass looks again
-            _log.debug("app conversation watch ended", exc_info=True)
-
-    try:
-        await asyncio.to_thread(_run_watch)
-    finally:
-        thread_stop.set()
-        bridge.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await bridge
-
-
-#: How often the loop reads the setting again while the sync is turned off.
+#: How long until a source that failed is asked again.
 PAUSED_SECONDS = 5.0
+#: How often the setting is read again although nothing said that the configuration changed.
+CHECK_SECONDS = 300.0
 
 
 def sync_enabled() -> bool:
@@ -564,149 +711,337 @@ def sync_enabled() -> bool:
         return True
 
 
+class Source(Protocol):
+    """Where :func:`run` has its batches from: the ``follow`` process, or this one."""
+
+    @property
+    def usable(self) -> bool: ...
+
+    def next(self, written: Optional[Written], opened: list[str], asked: int) -> asyncio.Future:
+        """``feed.Feed.next``, after ``tell``. The future raises when there is no answer."""
+
+    def tell(self, opened: list[str], asked: int) -> bool:
+        """Say what changed here while ``next`` is out. False: say it with the next ``next``."""
+
+    def end(self) -> None:
+        """Let go of everything. Blocks for a moment; ``next`` begins anew."""
+
+
+_process: Optional[Source] = None
+
+
+def use_process(process: Optional[Source]) -> None:
+    """Have ``process`` read for :func:`run`: the Worker hands down its Utility host here."""
+    global _process
+    _process = process
+
+
+class _Here:
+    """The apps' files read on a thread of this process."""
+
+    usable = True
+
+    def __init__(self, follower: Optional[Follower] = None) -> None:
+        # Loaded now: a checkout updated under a running Worker holds another one later.
+        from .feed import Feed
+
+        self._make = lambda: Feed(follower)
+        self._feed: Optional[Feed] = None
+        #: Changed by :meth:`end`: a question from before it makes no feed any more.
+        self._turn = 0
+        self._lock = threading.Lock()
+
+    def next(self, written: Optional[Written], opened: list[str], asked: int) -> asyncio.Future:
+        turn = self._turn
+
+        def answer() -> dict[str, Any]:
+            with self._lock:
+                if turn != self._turn:
+                    return {}
+                feed = self._feed = self._feed or self._make()
+            feed.tell(opened, asked)
+            return feed.next(written)
+
+        return asyncio.ensure_future(asyncio.to_thread(answer))
+
+    def tell(self, opened: list[str], asked: int) -> bool:
+        feed = self._feed
+        if feed is None:
+            return False
+        feed.tell(opened, asked)
+        return True
+
+    def end(self) -> None:
+        with self._lock:
+            self._turn += 1
+            feed, self._feed = self._feed, None
+        if feed is not None:
+            feed.close()
+
+
+@dataclass(eq=False)
+class Pass:
+    """A pass over every app that somebody waits for (:func:`request_pass`)."""
+    #: One row per conversation written while it was waited for, as ``sync`` answers.
+    results: list[dict[str, Any]] = field(default_factory=list)
+    #: Whether every app was looked at and all that was new is written.
+    finished: bool = False
+    number: int = 0
+    over: threading.Event = field(default_factory=threading.Event)
+
+
+class _Asked:
+    """What the rest of the Worker asks of the running loop. Everything here is read and changed
+    on the loop's thread; :meth:`soon` brings it there."""
+
+    def __init__(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self.thread = threading.get_ident()
+        #: Set when there is something to tell the follower.
+        self.news = asyncio.Event()
+        #: The conversations opened here since the follower was last told.
+        self.opened: set[str] = set()
+        #: How many passes were asked for, and those not through.
+        self.number = 0
+        self._passes: list[Pass] = []
+        #: Whether the setting is on.
+        self.following = False
+
+    def soon(self, change: Callable[[], None]) -> None:
+        def apply() -> None:
+            change()
+            self.news.set()
+
+        with contextlib.suppress(RuntimeError):  # the loop is closing
+            self._loop.call_soon_threadsafe(apply)
+
+    def turned(self) -> None:
+        """An engine turn began or ended here, or the configuration changed."""
+        self.soon(lambda: None)
+
+    def add(self, wanted: Pass) -> None:
+        self.number += 1
+        wanted.number = self.number
+        if self.following:
+            self._passes.append(wanted)
+        else:
+            wanted.over.set()
+
+    def drop(self, wanted: Pass) -> None:
+        if wanted in self._passes:
+            self._passes.remove(wanted)
+
+    def take_opened(self) -> list[str]:
+        self.news.clear()
+        opened, self.opened = self.opened, set()
+        return sorted(opened)
+
+    def heard(self, results: list[dict[str, Any]]) -> None:
+        for wanted in self._passes:
+            wanted.results.extend(results)
+
+    def through(self, number: float, *, finished: bool = True) -> None:
+        """The passes up to ``number`` are over."""
+        for wanted in [wanted for wanted in self._passes if wanted.number <= number]:
+            self._passes.remove(wanted)
+            wanted.finished = finished
+            wanted.over.set()
+
+
+_asked: Optional[_Asked] = None
+
+
+def request_refresh(session_id: str) -> None:
+    """Have a conversation opened here looked at next, without delaying the caller."""
+    asked = _asked
+    if session_id and asked is not None:
+        asked.soon(lambda: asked.opened.add(session_id))
+
+
+def request_pass(wait: float) -> Optional[Pass]:
+    """Have every app looked at now, and wait for it ``wait`` seconds at most. None when nothing
+    follows the apps here, or the caller would wait for its own thread: it syncs by itself."""
+    asked = _asked
+    if asked is None or not asked.following or threading.get_ident() == asked.thread:
+        return None
+    wanted = Pass()
+    asked.soon(lambda: asked.add(wanted))
+    if not wanted.over.wait(wait):
+        asked.soon(lambda: asked.drop(wanted))
+    return Pass(list(wanted.results), wanted.finished)
+
+
+def sync_now(agents: Optional[set[str]], wait: float, *, store=None) -> Pass:
+    """Bring in what ``agents`` (None: every app) wrote, for somebody who asks for it: by the
+    loop that follows the apps, for ``wait`` seconds at most, or here when none does."""
+    asked = request_pass(wait)
+    if asked is not None:
+        asked.results = [result for result in asked.results if agents is None or _result_key(result)[0] in agents]
+        return asked
+    results: list[dict[str, Any]] = []
+    if agents is None or CODEX in agents:
+        results += codex_sync.sync(store=store) or []
+    if agents is None or agents & {*app_sync.APPS}:
+        found = None if agents is None else [item for item in app_sync.items() if item.agent in agents]
+        results += app_sync.sync(store=store, found=found) or []
+    return Pass(results, True)
+
+
+class _Telling:
+    """Tells the clients what changed, at most every ``NOTIFY_SECONDS``."""
+
+    def __init__(self, notify: Callable[[set[str]], None], on_projects_changed: Callable[[], None]) -> None:
+        self._notify, self._on_projects_changed = notify, on_projects_changed
+        self._sessions: set[str] = set()
+        self._projects = False
+        self._last = float("-inf")
+
+    def add(self, sessions: set[str], projects: bool = False) -> None:
+        self._sessions |= sessions
+        self._projects = self._projects or projects
+        self.tell()
+
+    def wait(self, longest: float) -> float:
+        """How long until there is something to tell."""
+        if not (self._sessions or self._projects):
+            return longest
+        return min(longest, max(0.0, self._last + NOTIFY_SECONDS - time.monotonic()))
+
+    def tell(self) -> None:
+        if not (self._sessions or self._projects) or time.monotonic() - self._last < NOTIFY_SECONDS:
+            return
+        if self._projects:
+            self._projects = False
+            self._on_projects_changed()
+        if self._sessions:
+            sessions, self._sessions = self._sessions, set()
+            self._notify(sessions)
+        self._last = time.monotonic()
+
+
+async def _answer(source: Source, written: Optional[Written], asked: _Asked, telling: _Telling,
+                  stopped: asyncio.Task) -> Optional[dict[str, Any]]:
+    """What ``source`` says next, while it is told what changes here. None: the Worker is
+    stopping or the sync was turned off."""
+    answer = source.next(written, asked.take_opened(), asked.number)
+    # One that nobody waits for any more ends with the process, and nobody reads why.
+    answer.add_done_callback(lambda done: done.cancelled() or done.exception())
+    news: Optional[asyncio.Task] = None
+    try:
+        while not answer.done():
+            news = news or asyncio.create_task(asked.news.wait())
+            await asyncio.wait({answer, stopped, news}, timeout=telling.wait(CHECK_SECONDS),
+                               return_when=asyncio.FIRST_COMPLETED)
+            telling.tell()
+            if stopped.done() or not sync_enabled():
+                return None
+            if news.done() and not answer.done():
+                news, opened = None, asked.take_opened()
+                if not await asyncio.to_thread(source.tell, opened, asked.number):
+                    asked.opened.update(opened)
+        return answer.result()
+    finally:
+        if news is not None:
+            news.cancel()
+
+
+async def _apply(writer: Writer, answer: dict[str, Any], asked: _Asked, telling: _Telling) -> Optional[Written]:
+    """Write what ``answer`` brought; what its source is told of it."""
+    batch, written = answer.get("batch"), None
+    if batch is not None:
+        try:
+            written = await asyncio.to_thread(writer.write, batch)
+            asked.heard(writer.results)
+        except Exception:  # noqa: BLE001 - the next full pass tries again
+            _log.warning("app conversations not synced", exc_info=True)
+            written = {}
+            asked.through(asked.number, finished=False)
+        written["batch"] = batch["batch"]
+        # What was written before it failed changed too: the clients are told of it.
+        telling.add(*writer.take_changes())
+    if "standing" in answer:
+        try:
+            telling.add(await asyncio.to_thread(writer.removals, answer["standing"]))
+        except Exception:  # noqa: BLE001 - the next full pass tries again
+            _log.warning("conversations archived in their apps not followed", exc_info=True)
+    if "through" in answer:
+        asked.through(answer["through"])
+    return written
+
+
 async def run(stop: asyncio.Event, notify: Callable[[set[str]], None],
               on_activity: Callable[[dict[str, dict]], None] = lambda _: None,
               follower: Optional[Follower] = None,
               on_projects_changed: Callable[[], None] = lambda: None) -> None:
-    """Follow the apps' conversations until ``stop``.
+    """Follow the apps' conversations until ``stop``: ask for what is new in them (``use_process``;
+    ``follower`` is asked here instead), write it, ask again.
 
     ``notify`` is called with the session ids of the conversations here that
     changed (at most once every ``NOTIFY_SECONDS``, and once more when they
     rest); ``on_activity`` with every conversation being answered in its app, by
     session id, whenever that moves on; ``on_projects_changed`` when external
     sync creates or moves a conversation into a project."""
-    global _refresh_callback
+    global _asked
     if follower is None and os.environ.get("PYTEST_CURRENT_TEST"):
         return  # a test's Worker never reads the person's own apps
-    if follower is None:
-        follower = Follower()
-        follower.batch_size = SYNC_BATCH_SIZE
-    loop = asyncio.get_running_loop()
-    wake = asyncio.Event()
-    moved: set[str] = set()
-    wanted: set[str] = set()
-    roots: list[Path] = []
-    watcher: Optional[asyncio.Task] = None
-    last_full = float("-inf")
-    last_notice = float("-inf")
-    last_wake = float("-inf")
-    owed: set[str] = set()
-    projects_owed = False
+    writer = follower.writer if follower is not None else Writer()
+    here = _Here(follower)
+    source: Optional[Source] = None
+    telling = _Telling(notify, on_projects_changed)
+    asked = _asked = _Asked()
+    engine_turns.watch(asked.turned)
+    from openprogram.state.user.config import CONFIG_TOPIC
+    unsubscribe = changes.subscribe(CONFIG_TOPIC, lambda _keys: asked.turned())
+    stopped = asyncio.create_task(stop.wait())
+    written: Optional[Written] = None
+    shown = False
 
-    def take(paths: set[str]) -> None:
-        moved.update(paths)
-        wake.set()
+    async def let_go() -> None:
+        nonlocal source, written, shown
+        ending, source, written = source, None, None
+        asked.through(float("inf"), finished=False)
+        if shown:
+            shown = False
+            on_activity({})
+        if ending is not None:
+            await asyncio.to_thread(ending.end)
 
-    def take_refresh(session_id: str) -> None:
-        wanted.add(session_id)
-        wake.set()
-
-    def request(session_id: str) -> None:
-        with contextlib.suppress(RuntimeError):  # the loop is closing
-            loop.call_soon_threadsafe(take_refresh, session_id)
-
-    def told(paths: set[str]) -> None:
-        mine = follower.told(paths)
-        if mine:
-            with contextlib.suppress(RuntimeError):  # the loop is closing
-                loop.call_soon_threadsafe(take, mine)
-
-    def tell() -> None:
-        """Tell the clients what changed, unless they were told just now."""
-        nonlocal projects_owed, owed, last_notice
-        if not (owed or projects_owed) or time.monotonic() - last_notice < NOTIFY_SECONDS:
-            return
-        if projects_owed:
-            on_projects_changed()
-            projects_owed = False
-        if owed:
-            owed, ids = set(), owed
-            notify(ids)
-        last_notice = time.monotonic()
-
-    async def wake_to_stop() -> None:
-        await stop.wait()
-        wake.set()
-
-    stopper = asyncio.create_task(wake_to_stop())
-    _refresh_callback = request
     try:
         while not stop.is_set():
-            since_wake = time.monotonic() - last_wake
-            if since_wake < MIN_WAKE_INTERVAL_SECONDS:
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=MIN_WAKE_INTERVAL_SECONDS - since_wake)
-                    break
-                except asyncio.TimeoutError:
-                    pass
-            if not sync_enabled():
+            asked.following = sync_enabled()
+            if not asked.following:
                 # Turned off in Settings: nothing is read until it is turned on again.
-                if watcher is not None:
-                    watcher.cancel()
-                    watcher, roots = None, []
-                last_full = float("-inf")
-                wanted.clear()
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=PAUSED_SECONDS)
-                    break
-                except asyncio.TimeoutError:
-                    continue
-            now = time.monotonic()
-            everything = now - last_full >= RECONCILE_SECONDS
-            if everything:
-                last_full = now
-                current = await asyncio.to_thread(follower.roots)
-                if current != roots or watcher is None or watcher.done():
-                    if watcher is not None:
-                        watcher.cancel()
-                    roots = current
-                    watcher = asyncio.create_task(_watch(roots, told, stop)) if roots else None
-            wake.clear()
-            paths, moved = moved, set()
-            refresh, wanted = wanted, set()
-            last_wake = time.monotonic()
+                await let_go()
+                asked.news.clear()
+                news = asyncio.create_task(asked.news.wait())
+                await asyncio.wait({stopped, news}, timeout=CHECK_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+                news.cancel()
+                continue
+            process = _process if follower is None else None
+            chosen = process if process is not None and process.usable else here
+            if source is not None and source is not chosen:
+                await let_go()
+            source = chosen
             try:
-                if refresh:
-                    _changed, activity = await asyncio.to_thread(follower.wake, everything, paths, refresh=refresh)
-                else:
-                    _changed, activity = await asyncio.to_thread(follower.wake, everything, paths)
-                if activity is not None:
-                    on_activity(activity)
-                owed |= follower.sessions_changed
-                projects_owed = projects_owed or follower.projects_changed
-            except Exception:  # noqa: BLE001 - the next full pass tries again
-                _log.warning("app conversations not synced", exc_info=True)
-            # Until a notice, a hot file moving, something rested, or the full pass is due.
-            while not stop.is_set() and not wake.is_set():
-                tell()
-                now = time.monotonic()
-                due = [last_full + RECONCILE_SECONDS]
-                if (waiting := follower.next_due()) is not None:
-                    due.append(waiting)
-                if min(due) <= now:
-                    if follower.looks:
-                        hot = await asyncio.to_thread(follower.hot_changed)
-                        if hot:
-                            take(hot)
-                    break
-                if follower.looks:
-                    due.append(now + HOT_SECONDS)
-                if owed or projects_owed:
-                    due.append(last_notice + NOTIFY_SECONDS)
-                try:
-                    await asyncio.wait_for(wake.wait(), timeout=max(0.0, min(due) - now))
-                except asyncio.TimeoutError:
-                    pass
-                if follower.looks and not stop.is_set():
-                    hot = await asyncio.to_thread(follower.hot_changed)
-                    if hot:
-                        take(hot)
-            tell()
+                answer = await _answer(source, written, asked, telling, stopped)
+            except Exception as failed:  # noqa: BLE001 - asked again; a new process begins with a full pass
+                if getattr(failed, "code", None) != "stopping":  # else the Worker is: ``stop`` follows
+                    _log.warning("app conversations not read", exc_info=True)
+                written = None
+                asked.through(asked.number, finished=False)
+                await asyncio.wait({stopped}, timeout=PAUSED_SECONDS)
+                continue
+            if answer is None:
+                continue
+            written = await _apply(writer, answer, asked, telling)
+            if "activity" in answer and (shown or answer["activity"]):
+                shown = bool(answer["activity"])
+                on_activity(answer["activity"])
     finally:
-        if _refresh_callback is request:
-            _refresh_callback = None
-        stopper.cancel()
-        if watcher is not None:
-            watcher.cancel()
-        if follower.activity:
-            on_activity({})
+        unsubscribe()
+        asked.following = False
+        if _asked is asked:
+            _asked = None
+            engine_turns.watch(None)
+        stopped.cancel()
+        await let_go()

@@ -11,7 +11,9 @@
 import { dispatchMissed, dispatchOpened, dispatchReconnected, type MissedChange } from "@/lib/net/ws/change-bus";
 
 /** Asked a little further back than the page's age: reads start after it,
- *  and the Worker sends a change up to 0.2 s after it happened. */
+ *  and the Worker sends a change up to 0.2 s after it happened. The frame
+ *  names it, so a Worker that served this page in its first two seconds
+ *  still knows that nothing before its start was missed. */
 const MARGIN_SECONDS = 2;
 const ANSWER_MS = 10_000;
 
@@ -25,6 +27,15 @@ function stopWaiting(): boolean {
   return true;
 }
 
+/** How long ago a Worker answered with this page. Nothing was read before
+ *  that, and a window can wait for a starting Worker long before it. */
+function secondsSinceServed(): number {
+  if (typeof performance === "undefined") return 0;
+  const [page] = performance.getEntriesByType?.("navigation") ?? [];
+  const answered = (page as PerformanceNavigationTiming | undefined)?.responseStart ?? 0;
+  return Math.max(0, performance.now() - answered) / 1000;
+}
+
 /** The socket opened; `send` puts a frame on it. */
 export function socketOpened(send: (frame: Record<string, unknown>) => void): void {
   if (openedBefore) {
@@ -34,9 +45,9 @@ export function socketOpened(send: (frame: Record<string, unknown>) => void): vo
   }
   openedBefore = true;
   waiting = setTimeout(() => { waiting = undefined; dispatchMissed(null); }, ANSWER_MS);
-  const seconds = (typeof performance !== "undefined" ? performance.now() / 1000 : 0) + MARGIN_SECONDS;
+  const seconds = secondsSinceServed() + MARGIN_SECONDS;
   try {
-    send({ action: "changes_since", seconds });
+    send({ action: "changes_since", seconds, margin: MARGIN_SECONDS });
   } catch {
     stopWaiting();
     dispatchMissed(null);

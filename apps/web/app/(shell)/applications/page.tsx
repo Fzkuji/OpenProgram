@@ -1,4 +1,5 @@
 "use client";
 import dynamic from "next/dynamic";
-const ApplicationsPage = dynamic(() => import("@/components/applications/applications-page").then(m => m.ApplicationsPage), { ssr: false });
+import { applicationsPage } from "@/lib/abilities/page-code";
+const ApplicationsPage = dynamic(applicationsPage, { ssr: false });
 export default function Page() { return <ApplicationsPage />; }

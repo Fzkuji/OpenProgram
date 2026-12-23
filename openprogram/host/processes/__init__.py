@@ -11,10 +11,13 @@ import threading
 import time
 
 from . import channel
-from .store import ACTIVE, ProcessStore
+from .store import ACTIVE, ProcessStore, uses_postgres
 
 #: How long a start waits for the supervisor to say its command runs.
 LAUNCH_SECONDS = 10
+
+#: Where ``openprogram`` is imported from.
+_PACKAGE_PARENT = str(Path(__file__).resolve().parents[3])
 
 
 def current_owner():
@@ -32,7 +35,13 @@ def current_owner():
 
 
 def _supervisor_command(store, process_id, launch):
-    command = [sys.executable, "-m", "openprogram.host.processes.supervisor", str(store.path), process_id]
+    # The supervisor needs the standard library and this package, which it finds
+    # in its working folder (``start``): reading the environment's .pth files
+    # would cost more than the rest of its start. Only a Postgres store needs
+    # an installed driver, and PYTHONSAFEPATH keeps the working folder out.
+    options = ["-S"] if (os.name == "posix" and not uses_postgres()
+                         and not os.environ.get("PYTHONSAFEPATH")) else []
+    command = [sys.executable, *options, "-m", "openprogram.host.processes.supervisor", str(store.path), process_id]
     if not sys.platform.startswith("linux"):
         return command
     # setsid does not move a child out of a systemd service's cgroup. Keep
@@ -64,6 +73,7 @@ def start(command, cwd=None, *, store=None, tty=False, run_command=None):
     command shown and recorded (a workdir prefix, for instance).
     """
     from openprogram.host.machines import get_active_backend
+    from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
     from openprogram.host.backend.base import spawned_on
     session_id, execution_id, tool_call_id = current_owner()
     if not isinstance(command, str) or not command.strip():
@@ -75,20 +85,25 @@ def start(command, cwd=None, *, store=None, tty=False, run_command=None):
     launch = backend.spawn_spec(run_command or command, cwd=cwd)
     if tty:
         launch["_tty"] = True
+    if launch.get("cwd") is None:
+        # The supervisor runs in this package's folder, not in the caller's.
+        launch["cwd"] = os.getcwd()
     store = store or ProcessStore()
     record = store.create(session_id=session_id, execution_id=execution_id,
                           tool_call_id=tool_call_id, command=command,
                           cwd=cwd or (os.getcwd() if backend.backend_id == "local" else None), backend_id=backend.backend_id,
                           tty=tty, sandboxed=bool(launch.get("sandboxed")))
-    options = {"start_new_session": True} if os.name == "posix" else {
-        "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS,
-    }
+    # On Windows the supervisor gets a console without a window rather than no
+    # console (DETACHED_PROCESS): a virtual environment's python.exe only starts
+    # the base interpreter, and Windows opens a console window for a console
+    # program whose parent has none.
+    options = process_tree_popen_kwargs()
     supervisor = None
     try:
         supervisor = subprocess.Popen(
             _supervisor_command(store, record["id"], launch),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            **options,
+            cwd=_PACKAGE_PARENT, **options,
         )
         # Counted on its machine while it lives, so switching the machine off lets the command finish
         # before its instance goes.

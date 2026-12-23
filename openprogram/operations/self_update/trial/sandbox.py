@@ -20,7 +20,9 @@ from typing import Sequence
 
 _BLOCKED_HOME_DIRECTORIES = (".ssh", ".aws", ".gnupg", ".claude", ".config", "Library/Keychains")
 _BLOCKED_HOME_FILES = (".claude.json", ".netrc")
-LOCAL_SIGNING = "Library/Application Support/OpenProgram/local-signing"
+# The keychains with the certificates OpenProgram signs with, and their passwords.
+_SIGNING_FOLDERS = ("Library/Application Support/OpenProgram/local-signing",
+                    "Library/Application Support/OpenProgram/developer-id")
 
 
 def _sandbox_profile(
@@ -58,7 +60,7 @@ def _sandbox_profile(
         f"(deny file-read* (literal {quoted(Path.home() / '.claude.json')}))",
         f"(deny file-read* (literal {quoted(Path.home() / '.netrc')}))",
         f"(deny file-read* (subpath {quoted(Path.home() / 'Library/Keychains')}))",
-        f"(deny file-read* (subpath {quoted(Path.home() / 'Library/Application Support/OpenProgram/local-signing')}))",
+        *(f"(deny file-read* (subpath {quoted(Path.home() / folder)}))" for folder in _SIGNING_FOLDERS),
         '(allow file-ioctl file-read-data file-write-data (literal "/dev/null"))',
         '(allow file-read-data (literal "/dev/zero"))',
         '(allow file-read-data (literal "/dev/random"))',
@@ -145,7 +147,7 @@ def trial_profile(policy: TrialPolicy) -> str:
     ]
     rules += [f"(deny file-read* (subpath {_quoted(home / name)}))" for name in _BLOCKED_HOME_DIRECTORIES]
     rules += [f"(deny file-read* (literal {_quoted(home / name)}))" for name in _BLOCKED_HOME_FILES]
-    rules.append(f"(deny file-read* (subpath {_quoted(home / LOCAL_SIGNING)}))")
+    rules += [f"(deny file-read* (subpath {_quoted(home / name)}))" for name in _SIGNING_FOLDERS]
     rules.append('(deny file-read* (regex #".*/\\.env($|/).*$"))')
     rules += [
         '(allow file-write* (literal "/dev/null"))',
@@ -185,7 +187,7 @@ def _bubblewrap_command(policy: TrialPolicy, argv: Sequence[str], relay: Sequenc
                "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
                "--tmpfs", str(policy.live_state.resolve())]
     home = (policy.home or Path.home()).resolve()
-    for name in (*_BLOCKED_HOME_DIRECTORIES, LOCAL_SIGNING):
+    for name in (*_BLOCKED_HOME_DIRECTORIES, *_SIGNING_FOLDERS):
         target = home / name
         if target.is_dir():
             command += ["--tmpfs", str(target)]

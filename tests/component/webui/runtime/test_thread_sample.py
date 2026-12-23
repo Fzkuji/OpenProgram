@@ -1,12 +1,12 @@
 """A Worker asked for a sample writes where its threads were working."""
 from __future__ import annotations
 
-import pytest
-
 import sys
 import threading
 
 from openprogram.interfaces.server.server_runtime import thread_sample
+from tests.support.file_notices import tell
+from tests.support.waiting import wait_until
 
 
 def test_a_request_file_is_answered_once_with_the_sample(tmp_path):
@@ -82,30 +82,26 @@ def test_a_sample_says_which_threads_used_the_processor():
     assert tail[1:] == ["  1.00 s  reader  store.py:fold", "  0.50 s  late  store.py:fold"]
 
 
-@pytest.mark.slow
-def test_the_request_file_event_starts_the_sample_without_a_timer(tmp_path, monkeypatch):
-    """The folder is not read every few seconds: the request's file event
-    wakes the watcher."""
-    import time
-
+def test_the_notice_of_the_request_starts_the_sample_without_a_timer(tmp_path, monkeypatch):
+    """The folder is not read every few seconds: the notice of the request wakes the watcher."""
     from openprogram.host._platform import changes
 
     monkeypatch.setattr(thread_sample, "POLL_SECONDS", 600.0)
-    changes.start_watching()
+    checked = threading.Event()
+    check = thread_sample.SampleRequests.check
+    monkeypatch.setattr(thread_sample.SampleRequests, "check", lambda self: (check(self), checked.set())[0])
     requests = thread_sample.SampleRequests(tmp_path, sample=lambda: "busy there\n")
     try:
         requests.start()
-        time.sleep(1.5)  # the watcher has started on the folder
-        (tmp_path / thread_sample.REQUEST_NAME).write_text("", encoding="utf-8")
+        assert checked.wait(30)  # the look for a request left before the start
+        request = tmp_path / thread_sample.REQUEST_NAME
+        request.write_text("", encoding="utf-8")
+        tell(request)
         result = tmp_path / thread_sample.RESULT_NAME
-        for _ in range(100):
-            if result.exists():
-                break
-            time.sleep(0.05)
+        assert wait_until(lambda: result.exists() and bool(result.read_text(encoding="utf-8")))
         assert result.read_text(encoding="utf-8") == "busy there\n"
     finally:
         requests.stop()
-        changes.stop_watching()
         changes.unwatch(tmp_path, requests.topic)
 
 
@@ -142,7 +138,7 @@ def test_windows_paths_are_named_like_any_other():
     base = "C:\\Users\\me\\.openprogram\\runtime"
     frame = _frames(
         (f"{base}\\bases\\py3.12\\python\\Lib\\threading.py", "run"),
-        (f"{base}\\versions\\v1\\venv\\Lib\\site-packages\\openprogram\\host\\_platform\\changes.py", "_run_watcher"),
+        (f"{base}\\versions\\v1\\venv\\Lib\\site-packages\\openprogram\\host\\_platform\\file_event_sources.py", "wait"),
         (f"{base}\\versions\\v1\\venv\\Lib\\site-packages\\watchfiles\\main.py", "watch"),
     )
-    assert _own_calls(frame) == "changes.py:_run_watcher > watchfiles/main.py:watch"
+    assert _own_calls(frame) == "file_event_sources.py:wait > watchfiles/main.py:watch"

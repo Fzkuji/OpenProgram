@@ -19,8 +19,8 @@
 <tr><th scope="row">产物</th><td><code translate="no">OpenProgram-&lt;version&gt;-mac-&lt;arch&gt;.dmg</code> 和 <code translate="no">.zip</code>，架构 <code translate="no">arm64</code> 或 <code translate="no">x64</code></td></tr>
 <tr><th scope="row">更新器</th><td>优先选带签名的文件名；旧发行版仍选 <code translate="no">-unsigned.dmg</code></td></tr>
 <tr><th scope="row">公证等待</th><td>45 分钟。超时不会取消提交：脚本读取状态，只有 <code translate="no">Accepted</code> 才继续</td></tr>
-<tr><th scope="row">本地签名</th><td>专用钥匙串和已校验的 <code translate="no">notarytool</code> 配置</td></tr>
-<tr><th scope="row">CI 签名</th><td>退出时删除的临时钥匙串。Secrets：<code translate="no">MAC_CSC_LINK</code>、<code translate="no">MAC_CSC_KEY_PASSWORD</code>、<code translate="no">APPLE_ID</code>、<code translate="no">APPLE_APP_SPECIFIC_PASSWORD</code>、<code translate="no">APPLE_TEAM_ID</code>；变量 <code translate="no">MAC_SIGNING_IDENTITY</code></td></tr>
+<tr><th scope="row">本地签名</th><td><code translate="no">~/Library/Application Support/OpenProgram/developer-id</code> 里的钥匙串和已校验的 <code translate="no">notarytool</code> 配置。发布脚本用它旁边的 <code translate="no">password</code> 文件解锁，也可以用 <code translate="no">OPENPROGRAM_SIGNING_KEYCHAIN_PASSWORD_FILE</code> 指定别的文件；没有密码文件就在签名之前停止。它<a href="dev-instance.zh.html#signing-keychain">只在 <code translate="no">codesign</code> 签名期间</a>在钥匙串搜索列表上</td></tr>
+<tr><th scope="row">CI 签名</th><td>临时钥匙串，只在 <code translate="no">codesign</code> 签名期间在搜索列表上；任务结束时删除，准备步骤失败时也删除。Secrets：<code translate="no">MAC_CSC_LINK</code>、<code translate="no">MAC_CSC_KEY_PASSWORD</code>、<code translate="no">APPLE_ID</code>、<code translate="no">APPLE_APP_SPECIFIC_PASSWORD</code>、<code translate="no">APPLE_TEAM_ID</code>；变量 <code translate="no">MAC_SIGNING_IDENTITY</code></td></tr>
 <tr><th scope="row">缺凭据</th><td>不产生正式产物</td></tr>
 <tr><th scope="row">构建输出中</th><td>只有公开的证书身份。密钥和凭据不进仓库</td></tr>
 <tr><th scope="row">本地源码构建</th><td>单独的开发身份。源码更新不得悄悄用它替换已安装的正式身份</td></tr>

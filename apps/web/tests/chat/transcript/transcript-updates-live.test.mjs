@@ -76,9 +76,28 @@ test("branches that came with the conversation are not asked for again", async (
   const withNone = stored.cold.map((frame) => frame === loaded ? { ...frame, data: without } : frame);
   for (const [cold, asks] of [[withBranches, false], [withNone, true]]) {
     await withOpenChat(cold, async ({ sent }) => {
-      assert.equal(sent().some((message) => message.action === "list_branches"), asks);
+      const requests = sent().filter((message) => message.action === "list_branches");
+      assert.equal(requests.length, asks ? 1 : 0);
+      if (asks) assert.equal(requests[0].include_graph, false);
     });
   }
+});
+
+test("an open history graph requests one full list, with or without embedded branch rows", async () => {
+  await withOpenChat(stored.cold, async ({ answer, sent }) => {
+    const panel = document.createElement("div");
+    panel.id = "historyPanel";
+    document.body.append(panel);
+    try {
+      for (const branches of [undefined, { session_id: session, branches: [] }]) {
+        const previous = sent().length;
+        await answer([{ type: "session_loaded", data: { ...loaded.data, branches } }]);
+        const reads = sent().slice(previous).filter(frame => frame.action === "list_branches");
+        assert.equal(reads.length, 1);
+        assert.notEqual(reads[0].include_graph, false);
+      }
+    } finally { panel.remove(); }
+  });
 });
 
 test("the DAG panel's branches are asked for again after an attach", async () => {

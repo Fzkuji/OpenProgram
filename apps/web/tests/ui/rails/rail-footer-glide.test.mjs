@@ -30,6 +30,7 @@ function declarations(sheet, selector) {
 }
 const hookSource = read('components/layout/use-resizable-rail.ts');
 const RAIL_MOVE_MS = Number(hookSource.match(/const RAIL_MOVE_MS = (\d+);/)[1]);
+const RAIL_FLOATING_EASING = hookSource.match(/const RAIL_FLOATING_EASING = "([^"]+)";/)[1];
 const RAIL_EASING = hookSource.match(/const RAIL_EASING = "([^"]+)";/)[1];
 
 test('the trigger rests at 16px open and 5px collapsed, the values the old width clamp gave', () => {
@@ -58,9 +59,11 @@ test('the padding moves on the rail\'s own duration and curve, read from the rai
   assert.match(transition, /padding-left var\(--rail-move-duration, 0s\) var\(--rail-move-easing, linear\)/);
   assert.match(transition, /padding-right var\(--rail-move-duration, 0s\) var\(--rail-move-easing, linear\)/);
   assert.match(transition, /^background /, 'the hover fill keeps its own transition');
-  assert.match(hookSource, /"--rail-move-duration": `\$\{RAIL_MOVE_MS\}ms`/);
-  assert.match(hookSource, /"--rail-move-easing": RAIL_EASING/);
-  assert.match(hookSource, /const RAIL_TRANSITION = `width \$\{RAIL_MOVE_MS\}ms \$\{RAIL_EASING\}/);
+  // One pace for the width and for what moves with it, whichever of the two holds.
+  assert.match(hookSource, /const move = `\$\{pace\.duration\}ms \$\{pace\.easing\}`;/);
+  assert.match(hookSource, /`width \$\{move\}, min-width \$\{move\}`/);
+  assert.match(hookSource, /"--rail-move-duration": `\$\{pace\.duration\}ms`/);
+  assert.match(hookSource, /"--rail-move-easing": pace\.easing/);
 });
 
 test('the footer is laid out at the open width in both states, and only its width is set', () => {
@@ -78,8 +81,10 @@ test('the name and the chevron fade by opacity alone, never switched off', () =>
     const collapsed = declarations('sidebar', `.sidebar.collapsed ${part}`);
     assert.deepEqual(Object.fromEntries(collapsed), { opacity: '0' }, part);
   }
-  assert.match(declarations('sidebar', '.user-menu-footer-info').get('transition').replace(/\s+/g, ' '), /^opacity var\(--motion-medium\) cubic-bezier\([^)]*\)$/);
-  assert.equal(declarations('sidebar', '.sidebar .user-menu-footer-chevron').get('transition').replace(/\s+/g, ' '), 'opacity var(--motion-medium) var(--ease-standard)');
+  for (const part of ['.user-menu-footer-info', '.sidebar .user-menu-footer-chevron']) {
+    assert.equal(declarations('sidebar', part).get('transition').replace(/\s+/g, ' '),
+      'opacity var(--rail-fade-duration, var(--motion-medium)) var(--rail-move-easing, var(--ease-standard))', part);
+  }
 });
 
 /** cubic-bezier(x1, y1, x2, y2) as progress over time, by bisection. */
@@ -93,8 +98,11 @@ function bezier(easing) {
   };
 }
 
-test('the avatar never reaches the card\'s moving edge and never steps more than a frame of travel', () => {
-  const progress = bezier(RAIL_EASING);
+// 11px over 200ms at 60 Hz: about 2.2px in the steepest frame of the docked curve, and
+// a little more in the first frame of the floating one, which sets out at full speed.
+for (const [place, easing, most] of [['docked', RAIL_EASING, 2.5], ['floating', RAIL_FLOATING_EASING, 3.5]])
+test(`${place}, the avatar never reaches the card's moving edge and never steps more than a frame of travel`, () => {
+  const progress = bezier(easing);
   const AVATAR = 36;
   for (const open of [164, 272, 464]) {
     for (const [from, to] of [[[46, 5], [open, 16]], [[open, 16], [46, 5]]]) {
@@ -108,8 +116,7 @@ test('the avatar never reaches the card\'s moving edge and never steps more than
         largest = Math.max(largest, Math.abs(pad - last));
         last = pad;
       }
-      // 11px over 200ms at 60 Hz: about 2.2px in the steepest frame of the curve.
-      assert.ok(largest < 2.5, `largest step ${largest}px`);
+      assert.ok(largest < most, `largest step ${largest}px`);
     }
   }
 });
@@ -123,7 +130,7 @@ const stubs = {
   '../animated-icons': 'import {forwardRef} from "react"; const Icon=forwardRef(()=>null); export const PanelLeftCloseIcon=Icon,PanelLeftOpenIcon=Icon,PlusIcon=Icon,SearchIcon=Icon;',
   '@/lib/command-palette': 'export const openCommandPalette=()=>{};',
   '@/lib/keybindings/use-keybindings': 'export const useShortcut=()=>{}; export const useShortcutCaps=()=>""; export const useModKeyHeld=()=>false;',
-  'framer-motion': 'import React,{forwardRef} from "react"; export const motion={div:forwardRef(({layoutScroll,...props},ref)=>React.createElement("div",{...props,ref}))};',
+  'framer-motion': 'import React,{forwardRef} from "react"; export const useReducedMotion=()=>false; export const motion={div:forwardRef(({layoutScroll,...props},ref)=>React.createElement("div",{...props,ref})),span:forwardRef(({layoutId,transition,...props},ref)=>React.createElement("span",{...props,ref}))};',
   '../user-menu-footer': 'import React from "react"; export const UserMenuFooter=()=>React.createElement("div",{className:"user-menu-footer"});',
   './sessions/sessions-list': 'export const SessionsList=()=>null;',
   './sessions/favorites-list': 'export const FavoritesList=()=>null;',

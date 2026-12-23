@@ -1,0 +1,119 @@
+<title>对话目录与搜索</title>
+<meta name="covers" content="openprogram/state/store/catalog/">
+<meta name="description" content="全部对话的列表和跨对话搜索，都由对话记录生成：行、比对、多进程、分词、清除。">
+<h1 id="conversation-catalog">对话目录与搜索</h1>
+<p>两个 SQLite 文件回答涉及全部对话的问题，不需要逐个打开对话：<code translate="no">catalog.sqlite</code> 是对话列表，<code translate="no">search.sqlite</code> 记录哪些词出现在哪条消息里。两者都由<a href="conversation-record.zh.html">对话记录</a>生成，随时可以删除。代码在 <code translate="no">openprogram/state/store/catalog/</code>。目前还没有启用。</p>
+
+<h2 id="files">文件</h2>
+<p>两个文件与 <code translate="no">&lt;state&gt;/conversations/</code> 同级，使用与对话记录相同的类：锁文件、三道检查、刷盘、30 秒不用即关闭。文件被删除后会重新创建，其他进程正在使用时也一样。损坏的文件由空文件取代。</p>
+<p>只有一项信息仅存在目录中：其他智能体的哪些对话已经看过但没有导入。丢失后重新读取即可。备份不包含这两个文件。</p>
+
+<h2 id="catalog">目录</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">表</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">conversation</code></th><td>列表显示的内容：标题、预览、项目、智能体、时间、归档、置顶、未读、状态、消息数、大小；以及生成该行时记录的变更戳</td></tr>
+<tr><th scope="row"><code translate="no">open</code></th><td>可能正在写入的对话及其进程</td></tr>
+<tr><th scope="row"><code translate="no">execution</code></th><td>一次执行属于哪个对话</td></tr>
+<tr><th scope="row"><code translate="no">source</code></th><td>其他智能体的对话的处理结果：已跟随、已删除或未导入</td></tr>
+<tr><th scope="row"><code translate="no">project</code></th><td>每个 <code translate="no">project.json</code> 的内容</td></tr>
+</tbody>
+</table>
+<p>只有 <code translate="no">row_of</code> 一个函数负责由记录生成行，所以重建得到相同的行。修改这个函数时要增大 <code translate="no">RULE</code>，下一次比对会重新生成所有行。</p>
+
+<h3 id="stamps">行对应记录的哪个状态</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">操作</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">普通写入</th><td><code translate="no">update(record)</code> 先让记录落盘，包括其他进程写入的内容，然后才写行。较旧的变更戳永远不会覆盖较新的。</td></tr>
+<tr><th scope="row">比对</th><td>断电之后或恢复备份之后，记录比行更旧，上面的规则会一直保留错误的行。<code translate="no">compare()</code> 持有每个记录的锁，只要行不同就替换，不看变更戳。每周运行一次；<code translate="no">compared</code> 为空时和恢复备份后也要运行。</td></tr>
+<tr><th scope="row">跟随变化</th><td><code translate="no">changes(stamp)</code> 返回此后任何进程修改过的行，以及已经消失的 id。消失的 id 保留 30 天。</td></tr>
+</tbody>
+</table>
+
+<h3 id="open">谁在使用</h3>
+<p>调用 <code translate="no">attach()</code> 之后，记录会在第一次写入之前和合并关闭时通知目录。<code translate="no">open</code> 中的行在写入之前就已落盘。每个进程有自己的行，所以一个进程关闭而另一个仍在写入时，对话仍然在表中。进程用进程号和启动时间标识。</p>
+<p><code translate="no">left_open()</code> 返回写入进程未正常关闭就结束的对话，以及有未完成内容但没有进程打开的对话。启动时只检查这些对话，并对每个调用 <code translate="no">settled(record)</code>。</p>
+<p>目录无法写入时不影响对话：错误写入日志，下一次写入时再次尝试。如果一个被暂停的进程占着目录的锁，对话最多等待 1 秒，之后 10 秒内不再尝试。</p>
+
+<h2 id="search">搜索</h2>
+<p>索引只给出候选，由记录决定结果。每个候选都在记录中读取并与查询比较，同时得到匹配位置附近的文字。因此已撤回、已清除或只在已合并分支上的消息不会被找到，即使索引还没有更新。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">表</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">said</code></th><td>消息、回复和摘要中的词及其位置。不包含思考内容</td></tr>
+<tr><th scope="row"><code translate="no">ran</code></th><td>调用的输入和输出中的词，不含位置。这部分占全部文字的九成以上</td></tr>
+<tr><th scope="row"><code translate="no">piece</code></th><td>一行对应哪条消息的哪个部分</td></tr>
+<tr><th scope="row"><code translate="no">conversation</code></th><td>每个对话已索引到哪个变更戳</td></tr>
+</tbody>
+</table>
+<p>不保存原文：索引大小是文字的 0.06 到 0.09。3.43 之前的 SQLite 无法从这种索引中删除行，因此在那些版本上也保存分词后的文字。</p>
+
+<h3 id="queries">能找到什么</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">查询</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">普通文字</th><td>按词和词序查找，最后一个词可以只是开头。只有找不到时才匹配词中间的片段，通过索引的全部词表完成。调用的输出也适用。</td></tr>
+<tr><th scope="row">正则表达式</th><td>可在任意位置匹配。先用每个匹配都必须包含的文字缩小范围。</td></tr>
+<tr><th scope="row">中文、日文和韩文</th><td>任意片段。因为没有空格，在 <code translate="no">said</code> 中每个字是一个词，在 <code translate="no">ran</code> 中每两个相邻的字是一个词。</td></tr>
+<tr><th scope="row">不含词的查询，例如 <code translate="no">!!</code></th><td>包含它的消息和回复；从最新的开始逐条读取。</td></tr>
+<tr><th scope="row">不会找到</th><td>运行时的提示，以及从自动运行的提示开始直到有人发言为止的内容。</td></tr>
+</tbody>
+</table>
+<p>一次搜索读取记录最多 3 秒。时间不够或被取消时，<code translate="no">complete</code> 为假。由常见词组成的短语会出现这种情况，因为调用输出中没有保存词的位置。</p>
+<p>如果查询需要的每个片段都出现在调用的 10,000 个以上的词中，例如 <code translate="no">id: \d+</code>，它也为假。此时会读取消息；在调用中只能找到以该片段开头的词。</p>
+
+<h3 id="indexing">建立索引</h3>
+<p><code translate="no">update(record)</code> 只读取上次之后改变的节点，每页 500 个节点或 4 MB，每页一个事务。文字在所在部分完成后索引，调用在结束后索引。对正在增长的回复只读取新增的部分。日志丢失末尾或恢复备份会使记录退回旧状态，此时重新索引该对话。它之前的内容视为已移除，下一次清理会把它从文件中去掉。</p>
+<p><code translate="no">due(catalog.stamps())</code> 返回索引落后的对话。</p>
+
+<h2 id="purging">清除</h2>
+<p>本包的 <code translate="no">purge</code> 和 <code translate="no">delete</code> 先完成记录的同名操作，再清理这两个文件。FTS5 删除一行时只做标记，合并索引块之后其中的词才会消失。因此清除的最后几步是：</p>
+<ol>
+<li>合并索引，每步约 0.1 秒，直到只剩一棵块树。</li>
+<li>归还空闲页，合并日志。</li>
+<li>覆盖所有页的未使用部分，每次 8 MB。</li>
+</ol>
+<p>各步之间其他进程可以写入。标记 <code translate="no">unclean</code> 保留到最后一步完成，所以进程被终止、磁盘已满或有读取方时只是推迟。此时返回 <code translate="no">False</code>，由 <code translate="no">clean(root)</code> 继续。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">已清除的消息</th><td>从索引中删除它的行，并从列表的行中去掉由它生成的内容</td></tr>
+<tr><th scope="row">已删除的对话</th><td>从所有表中删除它的行。它跟随过的外部对话在 <code translate="no">source</code> 中保留为已删除</td></tr>
+<tr><th scope="row">已移除但未删除</th><td>清空它的行，搜索不再返回它。<code translate="no">restore()</code> 并 <code translate="no">update()</code> 之后两者恢复</td></tr>
+</tbody>
+</table>
+<p><code translate="no">correct()</code> 在导入的消息中替换掉的内容也按同样方式处理：之后调用 <code translate="no">follow(record)</code>。</p>
+
+<h2 id="use">用法</h2>
+<pre translate="no" tabindex="0"><code>from openprogram.state.store.catalog import delete, open_catalog, open_search, purge
+
+catalog, search = open_catalog(), open_search()
+catalog.attach()                          # 每个写入对话的进程调用一次
+
+catalog.update(record)                    # 写入了列表会显示的内容之后
+for id in search.due(catalog.stamps()):   # 在负责这类工作的进程中
+    search.update(open_record(id))        # Deleted：search.forget(id)
+
+catalog.conversations(limit=100)
+search.find("disk full", limit=50).hits
+search.find_conversations("disk full").hits</code></pre>
+
+<h2 id="limits">测试保证的上限</h2>
+<table>
+<thead><tr><th scope="col">操作</th><th scope="col">上限</th></tr></thead>
+<tbody>
+<tr><th scope="row">打开并读取 5,000 行中的前 100 行</th><td>5 ms CPU</td></tr>
+<tr><th scope="row">5,000 行中一行改变</th><td>1 ms CPU</td></tr>
+<tr><th scope="row">已打开时读取 5,000 行中的前 100 行</th><td>2,800 步</td></tr>
+<tr><th scope="row">一条消息之后更新行</th><td>记录中 650 步，目录中 270 步</td></tr>
+<tr><th scope="row">一条消息之后更新索引</th><td>记录中 900 步，索引中 300 步</td></tr>
+<tr><th scope="row">比对 10,000 个对话</th><td>10 s CPU，记录旁边不留下文件</td></tr>
+<tr><th scope="row">比对，每个对话</th><td>1,000 步，没有变化时 850 步</td></tr>
+<tr><th scope="row">索引大小</th><td>文字的 0.2</td></tr>
+</tbody>
+</table>
+<p>6 MB 和 36 MB 的对话步数相同。测试位于 <code translate="no">tests/unit/</code>、<code translate="no">tests/component/</code> 和 <code translate="no">tests/integration/</code> 下的 <code translate="no">store/catalog/</code>。其中一项用同一批对话和同样的查询，将本搜索与日志的搜索进行比较。</p>
+
+<h2 id="status">实现状态</h2>
+<p>代码和测试已经完成。产品的列表和搜索仍使用日志的索引。</p>

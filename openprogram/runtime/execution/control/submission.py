@@ -10,6 +10,12 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
+from .command_schema import (
+    PUBLIC_COMMAND_ACTIONS,
+    validate_execution_command_request,
+    validate_request_target,
+)
+
 
 def trusted_runtime_actor(scope, *, surface: str | None = None) -> dict | None:
     """Resolve runtime-control authority from authenticated transport state."""
@@ -43,19 +49,6 @@ def trusted_runtime_actor(scope, *, surface: str | None = None) -> dict | None:
     return actor
 
 
-PUBLIC_COMMAND_ACTIONS = {
-    "pause": "execution.pause",
-    "continue": "execution.continue",
-    "step": "execution.step",
-    "steer": "execution.steer",
-    "cancel": "execution.cancel",
-    "fork": "execution.fork",
-    "retry": "execution.retry",
-    "wait_answer": "execution.wait.answer",
-    "wait_decline": "execution.wait.decline",
-}
-
-
 #: What this Worker's runtime control does, announced to every socket on
 #: connect (the ``worker_capabilities`` frame), so a client drops a fallback
 #: only for a Worker that makes it needless:
@@ -65,8 +58,6 @@ PUBLIC_COMMAND_ACTIONS = {
 #:                              id is known.
 CONTROL_CAPABILITIES = ("cancel_ignores_version", "cancel_by_request")
 
-
-STEER_ATTACHMENT_LIMIT = 20
 
 # Saves a steer's attachments where the agent can read them and returns the
 # payload the command stores: ``(session_id, payload) -> payload``. The
@@ -82,84 +73,6 @@ def steer_attachments_digest(attachments: list) -> str:
 
     encoded = json.dumps(attachments, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode()).hexdigest()
-
-
-def validate_execution_command_request(cmd: dict, operation: str) -> str | None:
-    """Validate the one public command envelope before touching a runtime.
-
-    Target identity, actor, session, project, lease, and capability data are
-    server-owned.  A transport cannot supply any of them as a second control
-    path.
-    """
-    if operation not in PUBLIC_COMMAND_ACTIONS or not isinstance(cmd, dict):
-        return "invalid_command"
-    if set(cmd) - {"type", "action", "command_id", "execution_id", "expected_version", "payload"}:
-        return "invalid_command"
-    if cmd.get("type") != "execution.command" or cmd.get("action") != PUBLIC_COMMAND_ACTIONS[operation]:
-        return "invalid_command"
-    command_id = cmd.get("command_id")
-    execution_id = cmd.get("execution_id")
-    expected_version = cmd.get("expected_version")
-    payload = cmd.get("payload", {})
-    if (
-        not isinstance(command_id, str) or not command_id or len(command_id) > 256
-        or not isinstance(execution_id, str) or not execution_id or len(execution_id) > 256
-        or type(expected_version) is not int or expected_version < 0
-        or not isinstance(payload, dict)
-    ):
-        return "invalid_command"
-    if operation == "continue":
-        return None if not payload or (set(payload) == {"code_change_policy"} and payload["code_change_policy"] in ("keep_original", "use_latest")) else "invalid_payload"
-    if operation in {"pause", "step", "cancel"}:
-        return None if not payload else "invalid_payload"
-    if operation == "steer":
-        message = payload.get("message")
-        attachments = payload.get("attachments", [])
-        return (
-            None
-            if set(payload) - {"attachments"} == {"message"} and isinstance(message, str)
-            and len(message) <= 4096
-            and isinstance(attachments, list) and len(attachments) <= STEER_ATTACHMENT_LIMIT
-            and all(isinstance(item, dict) for item in attachments)
-            and (message.strip() or attachments)
-            else "invalid_payload"
-        )
-    if operation == "retry":
-        checkpoint_id = payload.get("checkpoint_id")
-        return (
-            None
-            if set(payload).issubset({"checkpoint_id"})
-            and (checkpoint_id is None or isinstance(checkpoint_id, str) and checkpoint_id)
-            else "invalid_payload"
-        )
-    if operation == "fork":
-        return (
-            None
-            if set(payload) == {"manifest_id", "checkpoint_id", "proof_hash"}
-            and isinstance(payload.get("manifest_id"), str) and payload["manifest_id"]
-            and isinstance(payload.get("checkpoint_id"), str) and payload["checkpoint_id"]
-            and isinstance(payload.get("proof_hash"), str) and payload["proof_hash"]
-            else "invalid_payload"
-        )
-    if operation == "wait_answer":
-        return (
-            None
-            if set(payload) == {"wait_id", "generation", "answer"}
-            and isinstance(payload.get("wait_id"), str) and payload["wait_id"]
-            and type(payload.get("generation")) is int
-            else "invalid_payload"
-        )
-    if operation == "wait_decline":
-        return (
-            None
-            if set(payload).issubset({"wait_id", "generation", "reason"})
-            and {"wait_id", "generation"}.issubset(payload)
-            and isinstance(payload.get("wait_id"), str) and payload["wait_id"]
-            and type(payload.get("generation")) is int
-            and (payload.get("reason") is None or isinstance(payload.get("reason"), str))
-            else "invalid_payload"
-        )
-    return "invalid_command"
 
 
 def _accept_released_wait_payload(cmd: dict, operation: str) -> dict:
@@ -179,42 +92,12 @@ def _accept_released_wait_payload(cmd: dict, operation: str) -> dict:
     return {**cmd, "payload": payload}
 
 
-#: Fields of a stop that names a send (``session_id`` and the send's
-#: ``client_request_id``) instead of an execution, for a client that has not
-#: been told the execution id yet.
-_REQUEST_TARGET_FIELDS = frozenset({
-    "type", "action", "command_id", "session_id", "client_request_id",
-    "expected_version", "payload",
-})
-
-
 def names_request(cmd: object) -> bool:
     """Whether ``cmd`` is a stop naming a send rather than an execution."""
     return (
         isinstance(cmd, dict) and "execution_id" not in cmd
         and "client_request_id" in cmd and "session_id" in cmd
     )
-
-
-def validate_request_target(cmd: dict) -> str | None:
-    """Validate a stop that names a send: only a cancel may, with no version
-    needed, since a send has none before its execution exists."""
-    if set(cmd) - _REQUEST_TARGET_FIELDS:
-        return "invalid_command"
-    if cmd.get("type") != "execution.command" or cmd.get("action") != PUBLIC_COMMAND_ACTIONS["cancel"]:
-        return "invalid_command"
-    command_id = cmd.get("command_id")
-    session_id = cmd.get("session_id")
-    request_id = cmd.get("client_request_id")
-    expected_version = cmd.get("expected_version", 0)
-    if (
-        not isinstance(command_id, str) or not command_id or len(command_id) > 256
-        or not isinstance(session_id, str) or not session_id or len(session_id) > 256
-        or not isinstance(request_id, str) or not request_id or len(request_id) > 128
-        or type(expected_version) is not int or expected_version < 0
-    ):
-        return "invalid_command"
-    return None if not cmd.get("payload", {}) else "invalid_payload"
 
 
 def stop_marked_command(cmd: dict) -> dict:
@@ -476,15 +359,7 @@ async def submit_execution_control(
         if is_job:
             service = job_runner._execution_control
         if operation in {"wait_answer", "wait_decline"}:
-            payload = cmd.get("payload")
-            if not isinstance(payload, dict):
-                raise ExecutionConflict("invalid_wait", "wait command requires a payload")
-            allowed = (
-                {"wait_id", "generation", "answer"}
-                if operation == "wait_answer" else {"wait_id", "generation", "reason"}
-            )
-            if set(payload) - allowed or not isinstance(payload.get("wait_id"), str) or not payload["wait_id"] or type(payload.get("generation")) is not int:
-                raise ExecutionConflict("invalid_wait", "wait command payload is invalid")
+            payload = cmd["payload"]
             request = service.request_wait_answer if operation == "wait_answer" else service.request_wait_decline
             dispatch = await request(
                 command_id=command_id, execution_id=execution_id,

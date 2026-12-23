@@ -30,6 +30,7 @@ what it cannot change).
 - **`content.py`** — What the runtime does with a Context on a model request
 - **`engine.py`** — ContextEngine
 - **`model.py`** — Task-local context content and DAG history selection
+- **`request_history.py`** — What a request's history costs, kept between the requests of a branch
 - **`scope.py`** — Task-local scope that context construction reads
 - **`session_database.py`** — session_db
 - **`types.py`** — Shared dataclasses for the context-management pipeline

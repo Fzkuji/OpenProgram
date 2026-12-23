@@ -62,7 +62,7 @@ class TelegramChannel(Channel):
         #: (peer_id 变成 "{chat_id}_{user_id}", _transport 出站取前半).
         self.group_sessions = settings.get("group_sessions", "shared")
         # 群聊 @提及 门槛在 base 的房间层 (_room), 这里只判定"是不是冲
-        # 机器人说的"并剥掉提及. run() 里 getMe 后填充.
+        # 机器人说的"并剥掉提及. _learn_identity 里 getMe 后填充.
         self.bot_username = ""
         self.bot_user_id = ""
 
@@ -76,13 +76,8 @@ class TelegramChannel(Channel):
     def run(self, stop: threading.Event) -> None:
         from openprogram.host.security.safe_http import safe_client
 
-        me = self._get_me()
         tag = f"telegram:{self.account_id}"
-        if me:
-            self.bot_username = str(me.get("username") or "")
-            self.bot_user_id = str(me.get("id") or "")
-            print(f"[{tag}] @{me.get('username','?')} online — ctrl+c to stop")  # noqa: T201 - terminal status
-        else:
+        if not self._learn_identity():
             _log.warning("[%s] online (identity check failed); continuing", tag)
 
         while not stop.is_set():
@@ -109,7 +104,13 @@ class TelegramChannel(Channel):
                     _log.warning("[%s] API error %s", tag, r.status_code)
                     stop.wait(5)
                     continue
-                for upd in data.get("result", []):
+                updates = data.get("result", [])
+                if updates and not self.bot_user_id:
+                    # A mention is only recognised with the bot's own name,
+                    # so a failed identity check is repeated before these
+                    # messages are read; they show that Telegram answers.
+                    self._learn_identity()
+                for upd in updates:
                     self.offset = upd["update_id"] + 1
                     # parse 在 loop 里 (纯 dict 访问); dispatch 的
                     # per-message 线程派发在 base.handle_inbound.
@@ -119,6 +120,16 @@ class TelegramChannel(Channel):
             except Exception as e:  # noqa: BLE001
                 _log.info("[%s] poll failed: %s", tag, type(e).__name__)
                 stop.wait(3)
+
+    def _learn_identity(self) -> bool:
+        """Ask Telegram for the bot's own name and id."""
+        me = self._get_me()
+        if not me:
+            return False
+        self.bot_username = str(me.get("username") or "")
+        self.bot_user_id = str(me.get("id") or "")
+        print(f"[telegram:{self.account_id}] @{self.bot_username or '?'} online — ctrl+c to stop")  # noqa: T201 - terminal status
+        return True
 
     def _get_me(self) -> dict[str, Any] | None:
         from openprogram.host.security.safe_http import safe_client

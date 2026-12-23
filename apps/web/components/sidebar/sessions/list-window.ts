@@ -126,7 +126,7 @@ export class ListWindow {
    *  Drawn at once (before the frame paints) only when part of the view
    *  would otherwise be blank or the boxes the wrong height; otherwise in a
    *  transition. */
-  settle(mode: "layout" | "scroll"): void {
+  settle(mode: "layout" | "scroll" | "resize"): void {
     const view = this.view();
     if (!view) return;
     const metrics = this.measured();
@@ -135,7 +135,10 @@ export class ListWindow {
       return from < to && (from < shown.from || to > shown.to);
     };
     const resized = metrics !== this.metrics;
-    let moves = resized;
+    // A smaller viewport or a taller section above a run can leave every
+    // visible row covered by the old window. Refit on resize either way.
+    // Only a scroll within the same view can reuse the overscan unchanged.
+    let moves = resized || mode === "resize";
     let blank = false;
     const runs = [...this.runs].map((run) => {
       const reach = run.measure(metrics);
@@ -166,7 +169,7 @@ export function useListWindow(on: boolean): ListWindow {
     if (!on || !scroller) return;
     const moved = () => list.settle("scroll");
     scroller.addEventListener("scroll", moved, { passive: true });
-    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(moved);
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => list.settle("resize"));
     resize?.observe(scroller);
     if (content) resize?.observe(content);
     return () => {

@@ -1,39 +1,82 @@
 import { wsRequest } from "@/lib/net/ws/ws-request";
 
 /**
- * The project list as one conversation sees it (`current_project_id` is
- * that conversation's project; the empty key is the sidebar's list).
+ * One project list per conversation. Its current_project_id is specific
+ * to that conversation. Drafts and the sidebar use the empty key.
  *
- * Many parts of the page ask for it: the sidebar, the top bar's project
- * chip, the working-folder chips, the file tree, and every reply that links
- * the files it names, including replies that mount after the answer came
- * back. Readers share one answer per key, the one on its way or the one
- * already settled, so opening a conversation costs one request.
- *
- * Every change to a project or to a conversation's project is broadcast as
- * `projects_changed`, which fires `project-changed`: that drops every kept
- * answer, so a reader asking after it never gets a list from before the
- * change. A reconnect drops them too (a broadcast may have been missed).
- * Until then a kept answer stays, however old.
+ * Readers share an in-flight request and reuse a successful answer. An
+ * invalidation cancels the request and requires another read. A pane that
+ * is still open can keep showing the last good snapshot during that read,
+ * even if it fails. All panes see the same snapshot when any reader retries.
  */
 interface Entry {
-  request: Promise<unknown>;
+  pending?: { promise: Promise<unknown>; controller: AbortController };
   value?: unknown;
+  fresh: boolean;
+  listeners: Set<() => void>;
+  freshListeners: Set<() => void>;
 }
 
 const answers = new Map<string, Entry>();
 
-export function forgetProjectLists(): void {
-  answers.clear();
+function entryFor(key: string): Entry {
+  const found = answers.get(key);
+  if (found) return found;
+  const entry: Entry = { fresh: false, listeners: new Set(), freshListeners: new Set() };
+  answers.set(key, entry);
+  return entry;
 }
 
-/** Return the already-settled project listing for ``sessionId`` synchronously, if cached. */
+function releaseStale(key: string, entry: Entry): void {
+  if (entry.fresh || entry.listeners.size) return;
+  // A file reader needs notifications, but cannot keep a stale folder
+  // binding alive for a pane that opens after the original pane left.
+  delete entry.value;
+  if (!entry.pending && !entry.freshListeners.size && answers.get(key) === entry) answers.delete(key);
+}
+
+export function forgetProjectLists(): void {
+  for (const [key, entry] of answers) {
+    const previous = entry.pending;
+    delete entry.pending;
+    const wasFresh = entry.fresh;
+    entry.fresh = false;
+    releaseStale(key, entry);
+    previous?.controller.abort();
+    if (wasFresh) for (const notify of entry.freshListeners) notify();
+    // A registry refresh can invalidate a pane without a project-changed
+    // event. Let direct readers start first, then cover only live panes
+    // that still need a fresh answer on this connection.
+    if (entry.freshListeners.size) queueMicrotask(() => {
+      if (disconnected || !entry.freshListeners.size || answers.get(key) !== entry) return;
+      if (!entry.fresh && !entry.pending) void listSessionProjects(key);
+    });
+  }
+}
+
+export function subscribeSessionProjects(
+  sessionId: string | null | undefined,
+  notify: () => void,
+  mode: "latest" | "fresh" = "latest",
+): () => void {
+  const key = sessionId || "";
+  const entry = entryFor(key);
+  const listeners = mode === "fresh" ? entry.freshListeners : entry.listeners;
+  listeners.add(notify);
+  return () => {
+    listeners.delete(notify);
+    releaseStale(key, entry);
+  };
+}
+
+/** Stable snapshot for currently bound panes. A refresh uses listSessionProjects. */
 export function peekSessionProjects<T extends { session_id?: string | null }>(
   sessionId: string | null | undefined,
+  mode: "latest" | "fresh" = "latest",
 ): T | null {
-  const key = sessionId || "";
-  const kept = answers.get(key);
-  return kept && "value" in kept ? (kept.value as T) : null;
+  const entry = answers.get(sessionId || "");
+  if (mode === "fresh" && !entry?.fresh) return null;
+  return (entry?.value as T | undefined) ?? null;
 }
 
 let disconnected = false;
@@ -60,31 +103,50 @@ export function listSessionProjects<T extends { session_id?: string | null }>(
   sessionId: string | null | undefined,
 ): Promise<T | null> {
   const key = sessionId || "";
-  const kept = answers.get(key);
-  if (kept) return kept.request as Promise<T | null>;
-  const request = wsRequest<T>(
+  const entry = entryFor(key);
+  if (entry.fresh) return Promise.resolve(entry.value as T);
+  if (entry.pending) return entry.pending.promise as Promise<T | null>;
+
+  // Same-session reads across a change have identical session_id. Only
+  // the direct response to this request may replace the snapshot.
+  const controller = new AbortController();
+  const promise = wsRequest<T>(
     "list_projects",
     { session_id: key },
     "projects_list",
-    // Lists asked for other conversations (or none: the sidebar's) are in
-    // flight too, and their current project is not this one's. The server
-    // echoes the request's session id (null for none).
-    (data) => (data.session_id ?? null) === (key || null),
-  );
-  const entry: Entry = { request };
-  answers.set(key, entry);
-  request.then(
-    (data) => {
-      if (answers.get(key) !== entry) return;
-      // No answer (socket closed, timeout, error) is not kept: the next
-      // reader asks again.
-      const failed = !data || (data as { status?: string }).status === "error";
-      if (failed) answers.delete(key);
-      else entry.value = data;
-    },
-    () => {
-      if (answers.get(key) === entry) answers.delete(key);
-    },
-  );
-  return request;
+    (data) => (data.session_id || "") === key,
+    undefined,
+    { requestId: true, signal: controller.signal },
+  ).then((reply) => {
+    if (entry.pending?.controller !== controller) return null;
+    delete entry.pending;
+    if (!reply) {
+      releaseStale(key, entry);
+      return null;
+    }
+    // Coordination metadata belongs to this read, not to the project list.
+    const data: T & { request_id?: string; action?: string; projects?: unknown; status?: unknown } = { ...reply };
+    delete data.request_id;
+    delete data.action;
+    if (data.status === "error" || !Array.isArray(data.projects)) {
+      releaseStale(key, entry);
+      return data;
+    }
+    entry.fresh = true;
+    if (!entry.value || JSON.stringify(entry.value) !== JSON.stringify(data)) {
+      entry.value = data;
+      for (const notify of entry.listeners) notify();
+    }
+    // File readers temporarily lose their valid selection on invalidation.
+    // Even an unchanged answer makes it available again.
+    for (const notify of entry.freshListeners) notify();
+    return entry.value as T;
+  }, (error) => {
+    if (entry.pending?.controller !== controller) return null;
+    delete entry.pending;
+    releaseStale(key, entry);
+    throw error;
+  });
+  entry.pending = { promise, controller };
+  return promise;
 }

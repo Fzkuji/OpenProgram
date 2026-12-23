@@ -11,6 +11,7 @@ import { installDom, render } from "../_support/dom.mjs";
 installLoader({
   stubs: {
     "@/lib/desktop/desktop-bridge": "export const desktopBridge = () => globalThis.__bridge ?? null;",
+    "@/components/ui/confirm-dialog": "export const confirmAction = async (opts) => { (globalThis.__confirmCalls ??= []).push(opts); return globalThis.__confirmResult ?? true; };",
     "@/components/ui/search-input": [
       "import { createElement as h } from 'react';",
       "export const SearchInput = ({ value, onChange, placeholder, 'aria-label': label }) =>",
@@ -46,11 +47,15 @@ function fakeDownloads(initial) {
 
 // The page lists 100 ms after mounting; let that timer and the promise land.
 const listed = () => new Promise((resolve) => setTimeout(resolve, 130));
-const rows = (container) => [...container.querySelectorAll(".browsing-history-row")];
+const rows = (container) => [...container.querySelectorAll(".downloads-row")];
 const byLabel = (scope, label) => scope.querySelector(`[aria-label="${label}"]`);
 const buttonNamed = (container, text) => [...container.querySelectorAll("button")].find((b) => b.textContent === text);
 
-afterEach(() => { delete globalThis.__bridge; });
+afterEach(() => {
+  delete globalThis.__bridge;
+  delete globalThis.__confirmCalls;
+  delete globalThis.__confirmResult;
+});
 
 test("without the desktop bridge the page says downloads are managed by the desktop app", async () => {
   const view = await render(h(DownloadsPage));
@@ -73,12 +78,15 @@ test("in the desktop app the list opens, cancels, shows and clears through the b
 
   const [report, video, partial] = rows(container);
   assert.equal(rows(container).length, 3);
+  for (const row of rows(container)) {
+    assert.equal(row.children.length, 5, "each downloads row has 5 grid cells (icon, filename, state, progress, action)");
+  }
   assert.deepEqual(
-    rows(container).map((row) => row.querySelector(".browsing-history-time").textContent),
+    rows(container).map((row) => row.querySelector(".downloads-state").textContent),
     ["Completed", "Downloading", "Interrupted"],
   );
   assert.deepEqual(
-    rows(container).map((row) => row.querySelector(".browsing-history-host").textContent),
+    rows(container).map((row) => row.querySelector(".downloads-progress").textContent),
     ["2.0 KB / 2.0 KB", "512 B / 4.0 KB", "100 B"],
   );
 
@@ -108,6 +116,16 @@ test("in the desktop app the list opens, cancels, shows and clears through the b
   downloads.set([entry("video", "completed", 4096, 4096), entry("other", "cancelled", 10, 100)]);
   await view.act(async () => { downloads.change(); await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(rows(container).length, 2);
+
+  // Cancelling the destructive confirmation keeps the finished downloads intact.
+  globalThis.__confirmResult = false;
+  await view.act(async () => { buttonNamed(container, "Clear").click(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(globalThis.__confirmCalls?.length, 1, "Clear asks for destructive confirmation");
+  assert.equal(globalThis.__confirmCalls[0].destructive, true);
+  assert.equal(rows(container).length, 2, "declining confirmation leaves downloads intact");
+
+  // Confirming clears the finished downloads and refreshes.
+  globalThis.__confirmResult = true;
   await view.act(async () => { buttonNamed(container, "Clear").click(); await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.deepEqual(downloads.calls.slice(-2).map(([name]) => name), ["clear", "list"], "Clear re-lists afterwards");
   assert.match(container.textContent, /No downloads yet/);

@@ -226,7 +226,19 @@ class DshTurn:
         return _error_reason(message)
 
     def _settled(self, answer: Any) -> None:
-        """The prompt's answer, once its turn ended."""
+        """A matching ACP response carries the stop reason and optional token counts."""
+        if not isinstance(answer, dict):
+            return
+        if self.cancel_event.is_set() and answer.get("stopReason") == "cancelled":
+            self.usage["cancellation"] = "acknowledged"
+        counts = answer.get("usage")
+        if isinstance(counts, dict):
+            from openprogram.runtime.harnesses.usage import add_counts
+
+            add_counts(
+                self.usage, input_tokens=counts.get("inputTokens"), output_tokens=counts.get("outputTokens"),
+                cache_read_tokens=counts.get("cachedReadTokens"), cache_write_tokens=counts.get("cachedWriteTokens"),
+            )
 
     def _reopened(self) -> None:
         """A saved session was reopened in this process."""

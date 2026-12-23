@@ -238,6 +238,10 @@ def _node_fields(record: dict) -> tuple[Optional[str], Optional[str], Optional[s
         return (payload.get("id"), payload.get("role"), payload.get("predecessor"),
                 payload.get("caller"), text)
     if kind == "node.patch":
+        if "batch" in data:
+            # One physical record owns one byte range, as for node.delete.
+            ids = ",".join(str(patch["id"]) for patch in data["batch"])
+            return ids or None, None, None, None, ""
         fields = data.get("set") or {}
         text = fields.get("output") if isinstance(fields.get("output"), str) else ""
         return data.get("id"), None, fields.get("predecessor"), fields.get("caller"), text
@@ -265,7 +269,7 @@ def _meta_column(key: str, value: Any) -> dict[str, Any]:
         if column in ("title", "grp"):
             return {column: value if isinstance(value, str) else ""}
         if column == "status":
-            # A running status never survives a restart (``_reset_running_status``).
+            # A running status never survives a restart (``IndexOperations._shown``).
             return {column: "idle" if value in (None, "running") else str(value)}
         return {column: None if value is None else str(value)}
     if key in _META_TIMES:

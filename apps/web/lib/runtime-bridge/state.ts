@@ -47,7 +47,6 @@ export interface RuntimeState {
   selectedPath: string | null;
   isPaused: boolean;
   isRunning: boolean;
-  reconnectTimer: ReturnType<typeof setTimeout> | null;
   /** Derived from the URL; kept in lockstep by AppShell's route effect. */
   currentSessionId: string | null;
   /** Heavy per-session conversation map (the sidebar mirrors summaries). */
@@ -117,6 +116,8 @@ export interface RuntimeState {
    *  the server before the stop frame is read, so only the page can keep
    *  a stopped turn from showing as running again when the ack arrives. */
   _optimisticStops: Record<string, {
+    clientRequestId?: string;
+    targetMessageId?: string;
     messageId?: string;
     previousMessageStatus?: string;
     /** The stop already sent naming the send (`client_request_id`). */
@@ -145,7 +146,6 @@ export const runtimeState: RuntimeState = {
   selectedPath: null,
   isPaused: false,
   isRunning: false,
-  reconnectTimer: null,
   currentSessionId: initialSessionId(),
   conversations: {},
   availableFunctions: [],

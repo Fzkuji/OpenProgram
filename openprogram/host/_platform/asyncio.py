@@ -10,7 +10,8 @@ def install_asyncio_exception_handler(loop) -> None:
     ``_call_connection_lost`` *after* the WebSocket has already completed its
     normal disconnect path.  The callback runs outside application code, so
     catching ``WebSocketDisconnect`` cannot prevent the noisy ``WinError
-    10054`` traceback.  Suppress only that exact transport-teardown callback;
+    10054`` traceback.  Suppress only that exact transport-teardown callback,
+    and the failed half of an accept that ``_keep_accepting`` starts again;
     every other loop exception keeps the caller's existing/default handling.
     """
 
@@ -31,7 +32,7 @@ def install_asyncio_exception_handler(loop) -> None:
             and callback_name == "_call_connection_lost"
             and owner_module == "asyncio.proactor_events"
         )
-        if benign_windows_disconnect:
+        if benign_windows_disconnect or _is_repeated_accept(context):
             return
         if previous is not None:
             previous(active_loop, context)
@@ -45,6 +46,19 @@ def install_asyncio_exception_handler(loop) -> None:
 #: A client gone before its connection was accepted: ERROR_NETNAME_DELETED,
 #: ERROR_CONNECTION_ABORTED, WSAENETRESET, WSAECONNABORTED, WSAECONNRESET.
 _CLIENT_GONE = frozenset({64, 1236, 10052, 10053, 10054})
+
+
+def _is_repeated_accept(context) -> bool:
+    """Whether this is the proactor's own watcher of an accept whose client went away.
+
+    The watcher awaits the same future as the accept and nobody awaits the
+    watcher, so asyncio reports its error once more, as never retrieved.
+    """
+    if getattr(context.get("exception"), "winerror", None) not in _CLIENT_GONE:
+        return False
+    get_coro = getattr(context.get("future"), "get_coro", None)
+    name = getattr(get_coro() if get_coro else None, "__qualname__", "")
+    return name == "IocpProactor.accept.<locals>.accept_coro"
 
 
 def _keep_accepting(loop) -> None:

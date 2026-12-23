@@ -258,6 +258,11 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
     and owns the count; the breakdown is stored for the head it was counted
     at (``token_accounting.context_record``), so opening the conversation
     reads it instead of counting again.
+
+    ``running_turn``: the turn reports after each provider reply, and its own
+    rounds reach the branch only when it ends. The rows counted for one
+    report serve the next while what they were counted from is unchanged
+    (``session_stats.breakdown_key``).
     """
     from openprogram.runtime.context.token_accounting import session_stats as _cs
 
@@ -266,8 +271,13 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
         if store and not head_id:
             from openprogram.runtime.context.session_database import default_db
             head_id = (default_db().get_session(session_id) or {}).get("head_id")
+        key = (_cs.breakdown_key(session_id, head_id, window)
+               if running_turn and conv is not None and estimated_total is None else None)
+        known_key, known_rows = (conv or {}).get("_turn_context_rows") or (None, None)
+        rows = known_rows if key is not None and key == known_key else None
         occupancy = _cs.build_stats(
             session_id,
+            breakdown=rows,
             head_id=head_id,
             measured_total=measured_total,
             window=window,
@@ -276,6 +286,12 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
             offset=offset,
         )
         snapshot = occupancy.pop("_breakdown", None)
+        if conv is not None and estimated_total is None:
+            # The rows as counted: the finalized ones are scaled to one report.
+            if key is not None and snapshot is not None:
+                conv["_turn_context_rows"] = (key, snapshot)
+            else:
+                conv.pop("_turn_context_rows", None)
         if snapshot is not None and conv is not None:
             occ = {
                 key: occupancy[key]
@@ -289,7 +305,7 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
             finalized["head_id"] = conv.get("head_id")
             finalized["_context_rev"] = int(conv.get("_context_rev") or 0)
             conv["_last_context_breakdown"] = finalized
-            if store and estimated_total is None:
+            if store and estimated_total is None and rows is None:
                 from openprogram.runtime.context.token_accounting import context_record
                 context_record.write(session_id, head_id, {**finalized, "head_id": head_id})
         return occupancy

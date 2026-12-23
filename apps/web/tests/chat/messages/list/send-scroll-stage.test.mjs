@@ -187,6 +187,87 @@ test("background older-page prefetch on the latest window never blocks send scro
   await act(async () => root.unmount());
 });
 
+test("reserve-only resizes preserve reading position except while a send or jump owns it", async t => {
+  const root = createRoot(document.querySelector("#root"));
+  t.after(() => act(async () => root.unmount()));
+  const id = "reserve";
+  baseContentHeight = 1400;
+  userTopInArea = 1350;
+  padBottom = 160;
+  client = 700;
+  top = 0;
+  await act(async () => root.render(createElement(View, { id })));
+  const reserve = async padding => {
+    padBottom = padding;
+    area.scrollTop = top; // Browser clamp after the padding shrinks.
+    const height = baseContentHeight + stageH();
+    await act(async () => resize([{ target: column, contentRect: { width: 600, height } }]));
+  };
+  const send = async turnSeed => act(async () => {
+    noteTakeLatest({ sessionId: id, scrollerKey: id, turnSeed, reason: "send" });
+  });
+
+  await reserve(160);
+  baseContentHeight = 1500;
+  await reserve(160);
+  assert.equal(top, 960, "changed content follows the bottom");
+  await act(async () => resize([{ target: area }]));
+  baseContentHeight = 1400;
+  await act(async () => resize([{ target: area }]));
+  assert.equal(top, 860, "a viewport report alone cannot establish a padding-only change");
+  await reserve(160);
+  await reserve(90);
+  assert.equal(top, 860, "normal reading keeps the same rows after composer collapse");
+  assert.equal(held(), 160);
+  // A long first reply needs no stage, but its first resize still follows.
+  userTopInArea = 500;
+  await send("first");
+  assert.equal(stageH(), 0);
+  assert.equal(held(), 0);
+  await reserve(160);
+  assert.equal(top, 860, "pending send follows even when only padding changes");
+
+  userTopInArea = 1350;
+  await send("second");
+  await reserve(160); // Deliver the initial resize before a reserve-only change.
+  assert.equal(stageH(), 474);
+  await reserve(90);
+  assert.equal(stageH(), 544, "an active turn absorbs the shorter composer in its stage");
+  assert.equal(top, 1334);
+  assert.equal(held(), 0);
+
+  await act(async () => {
+    area.dispatchEvent(wheel(-100));
+    top = area.scrollHeight - client - 30;
+    area.dispatchEvent(new window.Event("scroll"));
+  });
+  const motion = globalThis.matchMedia;
+  const request = globalThis.requestAnimationFrame;
+  const cancel = globalThis.cancelAnimationFrame;
+  let pending;
+  globalThis.matchMedia = () => ({ matches: false });
+  globalThis.requestAnimationFrame = callback => { pending = callback; return 1; };
+  globalThis.cancelAnimationFrame = () => { pending = null; };
+  try {
+    await reserve(90);
+    await act(async () => stick.jumpToLatest());
+    assert.equal(typeof pending, "function");
+    await reserve(20);
+    assert.equal(top, area.scrollHeight - client, "a jump follows the browser clamp until its next animation frame");
+    assert.equal(held(), 0, "a jump cannot acquire a hold before its next animation frame");
+    await act(async () => area.dispatchEvent(wheel(-100)));
+    assert.equal(pending, null);
+    client = 0;
+    top = 0;
+    await reserve(90);
+    assert.equal(held(), 0, "a hidden viewport never locks the composer reserve");
+  } finally {
+    globalThis.matchMedia = motion;
+    globalThis.requestAnimationFrame = request;
+    globalThis.cancelAnimationFrame = cancel;
+  }
+});
+
 test("all send entry points mark noteTakeLatest with reason: send and render [data-turn-stage]", () => {
   const sendMsg = readFileSync(join(web, "components/chat/composer/submit/send-chat-message.ts"), "utf8");
   assert.match(sendMsg, /noteTakeLatest\(\{[\s\S]*?reason:\s*"send"/);

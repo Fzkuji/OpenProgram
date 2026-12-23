@@ -32,7 +32,7 @@
 <tr><th scope="row">Deleted transcripts</th><td>Dropped</td><td>—</td><td>Kept</td><td>Kept, 92 days</td></tr>
 <tr><th scope="row">Codex quota</th><td>Live endpoint</td><td>Live endpoint</td><td>Live endpoint</td><td>What Codex reports: its app-server's <code translate="no">account/rateLimits/read</code> at start, then <code translate="no">account/rateLimits/updated</code>, or its rollout files' <code translate="no">rate_limits</code>, whichever is newer</td></tr>
 <tr><th scope="row">Claude quota</th><td>Live endpoint</td><td>Claude Code's sign-in</td><td>Claude Code's sign-in</td><td>Not shown</td></tr>
-<tr><th scope="row">When it reads</th><td>Polls every 10–15 s</td><td>On request</td><td>On request</td><td>At Worker start, then when the page asks</td></tr>
+<tr><th scope="row">When it reads</th><td>Polls every 10–15 s</td><td>On request</td><td>On request</td><td>After the Worker's first page, then when the page asks</td></tr>
 <tr><th scope="row">Which app started a session</th><td>Not shown</td><td>Not shown</td><td>Not shown</td><td>Shown</td></tr>
 </tbody>
 </table>
@@ -58,7 +58,7 @@
 <dt>Databases</dt><dd>An Antigravity conversation is read whole again when its transcript, its <code translate="no">.db</code> or that database's write-ahead log changes.</dd>
 <dt>Archive</dt><dd>A zstd archive is read whole, and again only when its size or time changes.</dd>
 <dt>Markers</dt><dd>A line is parsed only when it holds a marker (<code translate="no">"usage"</code>, <code translate="no">token_count</code>, a title record), so tool output and images are skipped as bytes.</dd>
-<dt>Timing</dt><dd>The Worker scans at start, in the background, and again when the page asks and the last scan is older than 5 seconds; one scan at a time. The open page asks every 10 seconds.</dd>
+<dt>Timing</dt><dd>The <a href="../runtime/operations/worker-processes.html#utility-host">Utility host</a> scans, not the Worker: in steps after the first page, and again when the page asks and the last scan is older than 5 seconds. A request reads for at most about 5 seconds, shows what is indexed, and the next one reads on. The open page asks every 10 seconds.</dd>
 </dl>
 <p class="note">On this computer the first scan, 8.6 GB of Claude Code files and 4.7 GB of Codex rollouts, took 37 seconds; the next took 0.04 seconds, and a 30-day report 0.2 seconds.</p>
 

@@ -242,8 +242,11 @@ def test_failed_turn_records_failure_with_unread(connections):
     writer.record_failure("reply-1")
 
     # The head only goes forward: a later turn written under this reply keeps it.
-    assert db.updates == [("s1", {"status": "failed", "unread": True, "head_id": "reply-1",
-                                  "head_forward_only": True})]
+    assert db.updates == [("s1", {"head_id": "reply-1", "head_forward_only": True})]
+
+    # The status waits for the turn's close, after its end is recorded.
+    writer.mark_failed()
+    assert db.updates[1:] == [("s1", {"status": "failed", "unread": True})]
 
 
 def test_loading_a_session_does_not_mark_it_viewed(monkeypatch):

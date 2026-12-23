@@ -30,7 +30,7 @@ WRITE_TOKEN_THRESHOLD = 16_000
 
 
 #: Recall keeps a hit only when it holds at least this share of the
-#: message's content words (IDF-weighted, ``bm25._coverage``). Measured on
+#: message's content words (IDF-weighted, ``coverage`` of a result). Measured on
 #: a real 1,500-paragraph memory: hits about the subject asked after sit at
 #: 0.46-1.0, unrelated ones that BM25Plus still ranks in the top five at
 #: 0-0.30.
@@ -39,6 +39,11 @@ RECALL_MIN_COVERAGE = 0.35
 RECALL_RELATIVE_FLOOR = 0.6
 #: What one turn's recalled paragraphs may take, labels included.
 RECALL_MAX_BYTES = 2_500
+#: Seconds a turn waits for changed files to be indexed. A memory that takes
+#: longer (the first index of more than about 5,000 paragraphs) is recalled
+#: from what is indexed by then, and a thread reads the rest.
+RECALL_WAIT = 1.0
+_failed_recalls: set[str] = set()
 
 
 def relevant(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -259,13 +264,17 @@ class LocalMemoryBackend(MemoryBackend):
                 # A wider pool, so the hits the floor drops leave room for
                 # the next relevant ones.
                 top_k=min(10, config.retrieval_top_k * 2),
+                wait=RECALL_WAIT,
             )
         except Exception as exc:  # noqa: BLE001
-            # An empty or unindexed workspace is the ordinary case on a
-            # fresh install, not something to surface mid-turn.
+            # The turn goes on without memory. An empty workspace gives no
+            # error, so each kind of failure is told once in a process.
             from .policy import require_or_empty
             require_or_empty(exc)
-            logger.debug("memory recall failed: %s", exc)
+            kind = getattr(exc, "code", "") or type(exc).__name__
+            level = logging.DEBUG if kind in _failed_recalls else logging.WARNING
+            _failed_recalls.add(kind)
+            logger.log(level, "nothing was recalled from memory: %s", exc)
             return ""
         hits = relevant(found.get("results", []))[: config.retrieval_top_k]
         rendered = render_recall(hits)

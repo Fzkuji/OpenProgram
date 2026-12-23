@@ -136,13 +136,7 @@ class Summarizer:
 
         try:
             text: Optional[str] = None
-            if getattr(model, "api", None) == "openai-responses":
-                text = await self._native_responses_summary(
-                    prefix=prefix,
-                    model=model,
-                    cancel_event=cancel_event,
-                )
-            if text is None and fork is not None:
+            if fork is not None:
                 from openprogram.runtime.context.compaction.fork import summarize_by_fork
                 try:
                     text = await summarize_by_fork(
@@ -221,8 +215,14 @@ class Summarizer:
         # Select only complete user-turn boundaries. The latest two user
         # turns are the default minimum; a giant recent turn may exceed the
         # target, but must never be split from its calls/results.
-        tokens = [_message_tokens(m) for m in messages]
-        if sum(tokens) <= effective_keep:
+        # Each boundary is a suffix of the same history. Repeated slicing
+        # and summing here made long conversations quadratic in turn count.
+        suffix_tokens = [0] * (n + 1)
+        suffix_text = [0] * (n + 1)
+        for i in range(n - 1, -1, -1):
+            suffix_tokens[i] = suffix_tokens[i + 1] + _message_tokens(messages[i])
+            suffix_text[i] = suffix_text[i + 1] + _has_text_block(messages[i])
+        if suffix_tokens[0] <= effective_keep:
             return 0
         # A posted report is a finished message of its own, so a run of them
         # can be cut between, as can a run of user turns.
@@ -235,10 +235,9 @@ class Summarizer:
                       if 1 <= i <= latest_allowed
                       and i >= self.protect_first_n
                       and n - i >= self.protect_last_n
-                      and sum(_has_text_block(m) for m in messages[i:])
-                      >= self.keep_min_messages]
+                      and suffix_text[i] >= self.keep_min_messages]
         for cut in boundaries:
-            if sum(tokens[cut:]) <= effective_keep:
+            if suffix_tokens[cut] <= effective_keep:
                 return cut
         # The two-turn preference is not a hard floor. A single completed
         # tool-heavy turn can exceed the entire keep budget while the next
@@ -247,71 +246,11 @@ class Summarizer:
         # boundary leaves the preferred tail at all, too: one giant turn
         # followed by a short one is exactly that case.
         for cut in turn_starts[1:]:
-            if cut >= max(1, self.protect_first_n) and sum(tokens[cut:]) <= effective_keep:
+            if cut >= max(1, self.protect_first_n) and suffix_tokens[cut] <= effective_keep:
                 return cut
         return boundaries[-1] if boundaries else 0
 
     # ---- LLM call ------------------------------------------------------
-
-    async def _native_responses_summary(
-        self,
-        *,
-        prefix: list[dict],
-        model: Any,
-        cancel_event: threading.Event | None,
-    ) -> str | None:
-        if cancel_event is not None and cancel_event.is_set():
-            raise asyncio.CancelledError()
-        try:
-            from openprogram.models.providers.types import (
-                AssistantMessage,
-                SimpleStreamOptions,
-                TextContent,
-                UserMessage,
-            )
-            from openprogram.runtime.context.compaction.request import _try_openai_responses_native_compact
-
-            api_key = ""
-            try:
-                from openprogram.models.auth.resolver import resolve_api_key_sync
-
-                resolved = await asyncio.to_thread(
-                    resolve_api_key_sync,
-                    str(getattr(model, "provider", "openai") or "openai"),
-                )
-                api_key = str(resolved or "")
-            except Exception:
-                api_key = ""
-            if not api_key:
-                return None
-
-            converted: list[Any] = []
-            for m in prefix:
-                role = str(m.get("role") or "user")
-                txt = str(m.get("content") or "").strip()
-                if not txt:
-                    continue
-                ts = int(m.get("timestamp") or 0)
-                if role == "assistant":
-                    converted.append(
-                        AssistantMessage(
-                            content=[TextContent(text=txt)],
-                            api=getattr(model, "api", "openai-responses"),
-                            provider=getattr(model, "provider", "openai"),
-                            model=getattr(model, "id", ""),
-                            timestamp=ts,
-                        )
-                    )
-                else:
-                    converted.append(UserMessage(content=[TextContent(text=txt)], timestamp=ts))
-            if not converted:
-                return None
-            opts = SimpleStreamOptions(api_key=api_key, signal=cancel_event)
-            return await _try_openai_responses_native_compact(converted, model, opts)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            return None
 
     async def _llm_summary(self,
                            *,

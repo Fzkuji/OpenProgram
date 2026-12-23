@@ -1,11 +1,15 @@
 import { execFile } from 'child_process';
 import { BackendClient } from '../ws/client.js';
-import type { PickerKind } from '../screens/repl/types.js';
+import type { ForkPayload, RetryPayload, SteerPayload } from '../ws/wire.generated.js';
+import type { PermissionMode, PickerKind, ThinkingEffort } from '../screens/repl/types.js';
 import { allSlashCommands } from './registry.js';
 import { backendBase, backendFetch, openInBrowser, webUiUrls } from '../utils/backend.js';
 
-type ThinkingEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
-type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
+/** An execution command typed as a slash command, with its payload. */
+type ExecutionRequest =
+  | ['steer', SteerPayload]
+  | ['fork', ForkPayload]
+  | ['retry', RetryPayload];
 
 export interface SlashContext {
   client: BackendClient;
@@ -50,10 +54,7 @@ export interface SlashContext {
   currentAgent?: string;
   currentModel?: string;
   currentConversation?: string;
-  submitExecutionCommand?: (
-    operation: 'steer' | 'fork' | 'retry',
-    payload: Record<string, unknown>,
-  ) => boolean;
+  submitExecutionCommand?: (...command: ExecutionRequest) => boolean;
   /**
    * Tell the REPL that the *next* ``session_aliases`` envelope should
    * be printed to the system area. Used by /aliases — picker
@@ -475,40 +476,6 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       // wechat / telegram sessions started by the channels worker.
       refreshConversations(ctx.client);
       ctx.openPicker('resume');
-      return true;
-    }
-
-    case 'branch': {
-      const sid = ctx.currentConversation;
-      if (!sid) {
-        ctx.pushSystem('/branch needs an active conversation.');
-        return true;
-      }
-      // /branch rename [name]  → empty name = AI auto-name
-      // /branch delete         → delete the active branch's tail
-      // /branch                → open picker (checkout)
-      // The server falls back to the session's current head_id when
-      // we don't pass head_msg_id, so these all operate on whatever
-      // the session is currently checked out to.
-      if (args[0] === 'rename') {
-        const name = args.slice(1).join(' ').trim();
-        if (!name) {
-          ctx.client.send({ action: 'auto_name_branch', session_id: sid });
-          ctx.pushSystem('Asking the model to name this branch…');
-        } else {
-          ctx.client.send({ action: 'rename_branch', session_id: sid, name });
-          ctx.pushSystem(`Renamed current branch → ${name}`);
-        }
-        return true;
-      }
-      if (args[0] === 'delete') {
-        // The outcome (or the refusal) arrives as branch_deleted.
-        ctx.client.send({ action: 'delete_branch', session_id: sid });
-        ctx.pushSystem('Deleting the current branch…');
-        return true;
-      }
-      ctx.client.send({ action: 'list_branches', session_id: sid });
-      ctx.openPicker('branch');
       return true;
     }
 

@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { FileTextIcon, CopyIcon } from "@/components/animated-icons";
+import { FileTextIcon } from "@/components/animated-icons";
 import { jsonFetch } from "@/lib/net/fetch-client";
+import { CopyButton } from "@/components/ui/copy-button";
 import { SimpleSelect } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -11,7 +12,6 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
 import { AvatarPicker, type AvatarConfig, type AvatarSource } from "@/components/avatar";
 import { AGENT_AVATAR_UPLOAD_MAX_BYTES, agentAvatarConfig } from "@/lib/agents/agent-avatar";
-import { AgentButton } from "./agent-controls";
 import { isAbort, lastKept, readUntilAnswered } from "@/lib/abilities/kept-read";
 import { ModelPicker, type ModelCatalog } from "./model-picker";
 import { delegationOn, type Agent, type MemorySpace, type Text } from "./agent-types";
@@ -26,11 +26,13 @@ const AGENT_AVATAR_SOURCES: readonly AvatarSource[] = ["bot", "dicebear", "uploa
 function Intro({ title, children }: { title: string; children: React.ReactNode }) {
   return <div className={`${styles.panelIntro} mb-[18px]`}><h3>{title}</h3><p>{children}</p></div>;
 }
+const RESPONSIVE_IDENTITY_ROW = "max-[560px]:flex-col max-[560px]:data-with-content:items-stretch max-[560px]:[&>[data-settings-control]]:max-w-none max-[560px]:[&>[data-settings-control]]:w-full max-[560px]:[&>[data-settings-control]]:justify-start";
+
 export function OverviewPanel({ draft, update, text, catalog, dirty }: Props & { catalog: ModelCatalog; dirty: boolean }) {
   return <div className="flex flex-col gap-[22px]">
     <SettingsSection title={text("Identity", "身份")} description={text("How this Agent appears in the composer and the Agent list.", "此 Agent 在输入框和 Agent 列表中的显示方式。")}>
-      <SettingsRow label={text("Display name", "显示名称")} htmlFor="agent-name"><Input id="agent-name" className="w-64" value={draft.name} maxLength={80} onChange={(event) => update({ name: event.target.value })} /></SettingsRow>
-      <SettingsRow label={text("Agent ID", "Agent ID")} description={text("Used by channels and the CLI; it cannot change.", "供频道与命令行使用，不可修改。")} htmlFor="agent-id"><Input id="agent-id" className="w-64 font-mono" value={draft.id} disabled /></SettingsRow>
+      <SettingsRow className={RESPONSIVE_IDENTITY_ROW} label={text("Display name", "显示名称")} htmlFor="agent-name"><Input id="agent-name" className="w-64 max-[560px]:w-full" value={draft.name} maxLength={80} onChange={(event) => update({ name: event.target.value })} /></SettingsRow>
+      <SettingsRow className={RESPONSIVE_IDENTITY_ROW} label={text("Agent ID", "Agent ID")} description={text("Used by channels and the CLI; it cannot change.", "供频道与命令行使用，不可修改。")} htmlFor="agent-id"><Input id="agent-id" className="w-64 font-mono max-[560px]:w-full" value={draft.id} disabled /></SettingsRow>
       <SettingsRow stacked label={text("Description", "描述")} htmlFor="agent-description"><Textarea id="agent-description" className={styles.descriptionField} rows={2} value={draft.description} maxLength={2000} onChange={(event) => update({ description: event.target.value })} placeholder={text("When to use this Agent", "说明何时使用此 Agent")} /></SettingsRow>
       <SettingsRow label={text("Other agents can use it", "其他 Agent 可以调用")} htmlFor="agent-delegation">
         <HoverTip label={text("Listed to other agents with its description.", "连同描述一起列给其他 Agent。")}><span className="inline-flex"><Switch id="agent-delegation" checked={delegationOn(draft)} onCheckedChange={(on) => update({ delegation: on ? "on" : "off" })} /></span></HoverTip>
@@ -81,10 +83,8 @@ export function ContextPanel({ draft, update, text }: Props) {
 }
 export function AdvancedPanel({ draft, update, text }: Props) {
   // The kept answer at once, read again behind it; a failed read is tried
-  // again quietly. Copy's own failure is the only message here.
+  // again quietly.
   const [agentsMd, setAgentsMd] = useState<AgentsMdReply | null>(() => lastKept<AgentsMdReply>(AGENTS_MD_KEY) ?? null);
-  const [error, setError] = useState("");
-  const [copied, setCopied] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     readUntilAnswered(AGENTS_MD_KEY, () => jsonFetch<AgentsMdReply>(AGENTS_MD_KEY), controller.signal)
@@ -96,18 +96,14 @@ export function AdvancedPanel({ draft, update, text }: Props) {
     { path: agentsMd.global.path, exists: agentsMd.global.exists, scope: text("Every project", "所有项目") },
     ...agentsMd.loaded.filter((path) => path !== agentsMd.global.path).map((path) => ({ path, exists: true, scope: path.slice(0, path.lastIndexOf("/") + 1) })),
   ] : [];
-  async function copy(path: string) {
-    try { await navigator.clipboard.writeText(path); setCopied(path); }
-    catch { setError(text("Unable to copy this path", "无法复制路径")); }
-  }
   return <><Intro title={text("Advanced", "高级")}>{text("Channel identity, optional instructions and AGENTS.md.", "频道身份、可选指令与 AGENTS.md。")}</Intro>
     <div className={`${styles.formGrid} mb-[15px] grid grid-cols-[repeat(2,minmax(0,1fr))] gap-[15px]`}><label>{text("Channel identity", "频道身份")}<Input value={draft.identity.name} maxLength={80} onChange={(event) => update({ identity: { ...draft.identity, name: event.target.value } })} /></label><label>{text("Mention patterns", "提及规则")}<Input value={draft.identity.mention_patterns.join(", ")} onChange={(event) => update({ identity: { ...draft.identity, mention_patterns: event.target.value.split(",").map((item) => item.trim()).filter(Boolean) } })} /><small>{text("Comma-separated patterns.", "使用逗号分隔。")}</small></label>
-      <label htmlFor="agent-isolation">{text("When delegated", "被委派时")}<HoverTip label={text("Where it works when another agent starts it. Automatic: its own worktree for background work that edits files, otherwise the same folder.", "其他 Agent 启动它时在哪里工作。自动：后台且会改文件时用独立工作树，否则用同一文件夹。")}><span className="flex min-w-0"><SimpleSelect id="agent-isolation" label={text("When delegated", "被委派时")} className="w-full max-w-none" value={draft.isolation ?? ""} onValueChange={(isolation) => update({ isolation })} options={[
+      <label className={styles.fullField} htmlFor="agent-isolation">{text("When delegated", "被委派时")}<HoverTip label={text("Where it works when another agent starts it. Automatic: its own worktree for background work that edits files, otherwise the same folder.", "其他 Agent 启动它时在哪里工作。自动：后台且会改文件时用独立工作树，否则用同一文件夹。")}><span className="flex min-w-0"><SimpleSelect id="agent-isolation" label={text("When delegated", "被委派时")} className="w-full max-w-none" value={draft.isolation ?? ""} onValueChange={(isolation) => update({ isolation })} options={[
         { value: "", label: text("Automatic", "自动") },
         { value: "none", label: text("Same folder", "同一文件夹") },
         { value: "worktree", label: text("Own worktree", "独立工作树") },
       ]} /></span></HoverTip></label></div>
     <label className={styles.dialogField}>{text("System prompt", "系统指令")}<Textarea className={styles.instructionsField} rows={6} maxLength={100000} value={draft.system_prompt} onChange={(event) => update({ system_prompt: event.target.value })} /><small>{text("Optional. Leave empty to use instructions from the call and Context.", "可选。留空时使用调用处与 Context 提供的指令。")}</small></label>
-    <section className={styles.workspaceSection}><h4>AGENTS.md</h4><p className={styles.note}>{text("Every Agent reads AGENTS.md: the global file, then each one from the project root down to the working directory. One in a subdirectory is read when the Agent opens a file there. Closer files win on a conflict.", "所有 Agent 都读 AGENTS.md：先全局文件，再从项目根到工作目录逐级读取；子目录里的在 Agent 打开那里的文件时读取。离得越近越优先。")}</p>{error ? <p role="alert" className={styles.inlineError}>{error}</p> : null}{agentsMd ? <><p className={styles.workspacePath}>{text("Working directory: ", "工作目录：")}{agentsMd.working_dir}</p><div className={styles.workspaceList}>{agentsMdFiles.map((file) => <div className={styles.workspaceFile} key={file.path}><span><FileTextIcon size={16} aria-hidden /></span><div><strong>{file.scope}</strong><small>{file.exists ? file.path : text(`Not created yet: ${file.path}`, `尚未创建：${file.path}`)}</small></div><AgentButton variant="ghost" size="sm" icon={CopyIcon} aria-label={text(`Copy ${file.path}`, `复制 ${file.path}`)} onClick={() => void copy(file.path)}>{copied === file.path ? text("Copied", "已复制") : text("Copy path", "复制路径")}</AgentButton></div>)}</div></> : null}</section>
+    <section className={styles.workspaceSection}><h4>AGENTS.md</h4><p className={styles.note}>{text("Every Agent reads AGENTS.md: the global file, then each one from the project root down to the working directory. One in a subdirectory is read when the Agent opens a file there. Closer files win on a conflict.", "所有 Agent 都读 AGENTS.md：先全局文件，再从项目根到工作目录逐级读取；子目录里的在 Agent 打开那里的文件时读取。离得越近越优先。")}</p>{agentsMd ? <><p className={styles.workspacePath}>{text("Working directory: ", "工作目录：")}{agentsMd.working_dir}</p><div className={styles.workspaceList}>{agentsMdFiles.map((file) => <div className={styles.workspaceFile} key={file.path}><span><FileTextIcon size={16} aria-hidden /></span><div><strong>{file.scope}</strong><small>{file.exists ? file.path : text(`Not created yet: ${file.path}`, `尚未创建：${file.path}`)}</small></div><CopyButton value={file.path} label={text(`Copy ${file.path}`, `复制 ${file.path}`)} size="icon-sm" /></div>)}</div></> : null}</section>
   </>;
 }

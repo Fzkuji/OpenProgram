@@ -16,7 +16,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # Names imported only to be read as ``server.<name>`` (``from ... import
 # server as state`` / ``_s``) by the sibling Server modules, or patched here by
@@ -735,25 +735,31 @@ def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
         except Exception:
             logger.debug("mesh session_store wiring skipped", exc_info=True)
         # The relay RPC channel is attached when the mesh transport starts
-        # (_bootstrap_mesh_relay_rpc): it loads the end-to-end encryption.
+        # (operations/mesh/transport.py): it loads the end-to-end encryption.
     except Exception:
         logger.debug("mesh runtime handler wiring skipped", exc_info=True)
 
 
-def _bootstrap_mesh_relay_rpc() -> None:
-    """Attach the relay RPC channel to the mesh coordinator, not yet started.
+def _mesh_transport():
+    """The mesh's connections: opened while a computer is paired or being paired, and only then."""
+    from openprogram.operations.mesh import transport
 
-    Runs off the loop as the mesh transport starts: the channel's end-to-end
-    encryption loads cryptography (about 60 modules), which binding the port
-    does not need.
-    """
-    try:
-        from openprogram.operations.mesh.coordinator import get_mesh_coordinator
-        from openprogram.operations.mesh.relay_rpc import bootstrap_mesh_relay_rpc
+    def name_dispatcher() -> None:
+        # Peers' WebSocket actions reach this Worker through relay RPC; its
+        # dispatcher is named before the relay starts.
+        with contextlib.suppress(Exception):
+            from openprogram.interfaces.server.remote_machines.mesh_bridge import install_mesh_ws_action_dispatcher
 
-        bootstrap_mesh_relay_rpc(get_mesh_coordinator(), loop=None, register_global_hook=True)
-    except Exception:
-        logger.debug("mesh relay RPC bootstrap skipped", exc_info=True)
+            install_mesh_ws_action_dispatcher()
+
+    def synchronise(running: bool) -> None:
+        from openprogram.operations.worker.control_plane_daemons import mesh_transport_changed
+
+        mesh_transport_changed(running)
+
+    mesh = transport.MeshTransport(before_start=name_dispatcher, synchronise=synchronise)
+    transport.install(mesh)
+    return mesh
 
 
 def create_app(*, owner_auth=None, port: int = 18100):
@@ -766,51 +772,15 @@ def create_app(*, owner_auth=None, port: int = 18100):
         global _loop
         _loop = asyncio.get_running_loop()
 
-    async def _start_mesh_transport():
-        # Peers' WebSocket actions reach this Worker through relay RPC; its
-        # dispatcher is named before the relay starts. Here rather than in
-        # create_app: the mesh and its cryptography are about 130 modules,
-        # loaded with the mesh after the port is bound.
-        with contextlib.suppress(Exception):
-            from openprogram.interfaces.server.remote_machines.mesh_bridge import install_mesh_ws_action_dispatcher
+    async def _run_mesh_transport():
+        # A page's first screen needs none of the mesh, so the conversations it is waiting for go first.
+        from openprogram.interfaces.server.server_runtime import first_page
 
-            await asyncio.to_thread(install_mesh_ws_action_dispatcher)
-        await asyncio.to_thread(_bootstrap_mesh_relay_rpc)
-        try:
-            from openprogram.operations.mesh.coordinator import get_mesh_coordinator
-
-            coord = get_mesh_coordinator()
-            relay_chan = coord.get_relay_rpc()
-            if relay_chan is not None and hasattr(relay_chan, "start"):
-                await asyncio.to_thread(relay_chan.sync_peer_keys_from_broker)
-                relay_chan.start(_loop)
-            if os.environ.get("OPENPROGRAM_DISABLE_P2P_AUTOSTART") != "1":
-                from openprogram.interfaces.server.remote_machines.mesh_bridge import active_mesh_store
-
-                if active_mesh_store() is not None:
-                    from openprogram.operations.mesh.lan_discovery import get_mesh_lan_discovery
-                    from openprogram.operations.mesh.p2p_tcp import P2PTCPTransport
-                    from openprogram.operations.mesh.p2p_udp import P2PUDPTransport
-
-                    if relay_chan is not None and hasattr(relay_chan, "get_p2p_transport"):
-                        p2p = relay_chan.get_p2p_transport()
-                        if p2p is None:
-                            p2p = P2PUDPTransport(relay_chan)
-                            relay_chan.attach_p2p_transport(p2p)
-                        await p2p.start()
-                        await asyncio.to_thread(p2p.sync_peer_endpoints_from_crdt)
-                    if relay_chan is not None and hasattr(relay_chan, "get_p2p_tcp_transport"):
-                        p2p_tcp = relay_chan.get_p2p_tcp_transport()
-                        if p2p_tcp is None:
-                            from openprogram.operations.mesh.p2p_tcp import build_p2p_tcp_transport
-
-                            p2p_tcp = build_p2p_tcp_transport(relay_chan)
-                            relay_chan.attach_p2p_tcp_transport(p2p_tcp)
-                        await p2p_tcp.start()
-                        await asyncio.to_thread(p2p_tcp.sync_peer_endpoints_from_crdt)
-                    await get_mesh_lan_discovery().start(coord)
-        except Exception:
-            logger.debug("mesh relay RPC startup pump skipped", exc_info=True)
+        mesh = await asyncio.to_thread(_mesh_transport)
+        deadline = time.monotonic() + first_page.UNOPENED_SECONDS
+        while not first_page.served() and time.monotonic() < deadline:  # noqa: ASYNC110 - a threading.Event set from any thread
+            await asyncio.sleep(0.1)
+        await mesh.run()
 
     bus_subscriptions: list[Any] = []
 
@@ -1070,18 +1040,28 @@ def create_app(*, owner_auth=None, port: int = 18100):
         except Exception:
             return False
 
+    # Set as this server stops: the keeper ends with the server it was started for.
+    gateway_agents_kept = [threading.Event()]
+    wake_gateway_keeper: list[Callable[[], None]] = [lambda: None]
+
+    async def _stop_keeping_gateway_agents():
+        gateway_agents_kept[0].set()
+        wake_gateway_keeper[0]()
+
     async def _rewire_gateway_agents():
         # Outside agents connected to the model gateway name its address in
         # their own configs; one the profile's port has moved from is
         # written again (models/gateway/agents/lifecycle.py). From here on a
         # change to the enabled models keeps their model lists and picks in
         # step; only the Worker does, never a CLI command or a migration.
+        stopped = gateway_agents_kept[0]
+
         def _setup_gateway_rewire() -> None:
             from openprogram.operations.worker.runner import trial_mode
             if trial_mode():
                 return
             from openprogram.models import part_ports
-            from openprogram.models.gateway.agents.lifecycle import catalog_changed, keep_running
+            from openprogram.models.gateway.agents.lifecycle import catalog_changed, keep_running, wake_keeper
             part_ports.fill("openprogram.models.providers.catalog.enabled_models", catalog_changed=catalog_changed)
 
             def run():
@@ -1101,7 +1081,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
             threading.Thread(target=run, daemon=True, name="gateway-rewire").start()
             # connected agents whose wiring lives outside a file: Claude
             # Science's daemon, OpenMausBot's list it writes back over
-            threading.Thread(target=keep_running, args=(threading.Event(),), daemon=True,
+            wake_gateway_keeper[0] = wake_keeper
+            threading.Thread(target=keep_running, args=(stopped,), daemon=True,
                              name="gateway-agents-keep").start()
 
         await asyncio.to_thread(_setup_gateway_rewire)
@@ -1109,7 +1090,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
     _STARTUP = (
         _capture_loop,
         _subscribe_event_bus,
-        _start_mesh_transport,
+        _run_mesh_transport,
         _install_builtin_agents,
         _rewire_gateway_agents,
         _recover_execution_control,
@@ -1127,21 +1108,12 @@ def create_app(*, owner_auth=None, port: int = 18100):
             return  # never loaded, so no window was taken in: stopping need not load the Programs
         await asyncio.to_thread(sys.modules[embedding].release_all)
 
-    async def _stop_mesh_relay_rpc():
-        try:
-            from openprogram.operations.mesh.coordinator import get_mesh_coordinator
-            from openprogram.operations.mesh.lan_discovery import get_mesh_lan_discovery
-
-            relay_chan = get_mesh_coordinator().get_relay_rpc()
-            if relay_chan is not None and hasattr(relay_chan, "get_p2p_transport"):
-                p2p = relay_chan.get_p2p_transport()
-                if p2p is not None and hasattr(p2p, "stop"):
-                    await p2p.stop()
-            if relay_chan is not None and hasattr(relay_chan, "stop"):
-                await relay_chan.stop()
-            get_mesh_lan_discovery().stop()
-        except Exception:
-            logger.debug("mesh relay RPC shutdown skipped", exc_info=True)
+    async def _stop_mesh_transport():
+        transport = sys.modules.get("openprogram.operations.mesh.transport")
+        running = transport.current() if transport is not None else None
+        if running is not None:
+            transport.install(None)
+            await running.stop()
 
     _app_loop_ref: list[asyncio.AbstractEventLoop | None] = [None]
 
@@ -1164,14 +1136,39 @@ def create_app(*, owner_auth=None, port: int = 18100):
             bus_subscriptions.pop()()
         await asyncio.to_thread(stop_async_writer, 1.0)
 
+    async def _stop_index_refresh():
+        from openprogram.operations.utility_host.index_refresh import uninstall
+        await asyncio.to_thread(uninstall)
+
+    def _keep_prepared_process(keep: bool) -> None:
+        """A Program call leaves a process ready for the next one; there is none before the first."""
+        from openprogram.runtime.conversation import prepared_process
+        prepared_process.allow() if keep else prepared_process.stop()
+
+    async def _stop_prepared_process():
+        await asyncio.to_thread(_keep_prepared_process, False)
+
     _SHUTDOWN = (
         _unsubscribe_event_bus,
+        _stop_keeping_gateway_agents,
+        _stop_index_refresh,
+        _stop_prepared_process,
         _stop_mcp_servers,
         _stop_execution_event_effects,
         _release_embedded_windows,
-        _stop_mesh_relay_rpc,
+        _stop_mesh_transport,
         _stop_distributed_wait_bridge,
     )
+
+    def _install_index_refresh():
+        """The Utility host indexes for the searches of this process, from the first one on."""
+        from openprogram.operations.utility_host import index_refresh
+
+        def running() -> set[str]:
+            with _running_tasks_lock:
+                return set(_running_tasks) | {key[0] for key in _branch_running_tasks}
+
+        return index_refresh.install(running)
 
     async def _timed_hook(hook):
         hook_began = time.monotonic()
@@ -1183,25 +1180,29 @@ def create_app(*, owner_auth=None, port: int = 18100):
     @asynccontextmanager
     async def _lifespan(_app):
         _app_loop_ref[0] = asyncio.get_running_loop()
-        from openprogram.interfaces.server.server_runtime.loop_stall import watch_running_loop
-        stall_watch = watch_running_loop()
-        from openprogram.operations.diagnostics import performance_log as _perf_log
+        gateway_agents_kept[0] = threading.Event()
         from openprogram.interfaces.server.server_runtime import loop_lag
-        from openprogram.interfaces.server.server_runtime.thread_sample import watch_sample_requests
-        sample_requests, _ = await asyncio.gather(
-            asyncio.to_thread(watch_sample_requests),
-            asyncio.to_thread(_perf_log.shared),
-        )
         lag_watch = loop_lag.watch_running_loop()
+
+        def _open_records():
+            from openprogram.interfaces.server.server_runtime.thread_sample import watch_sample_requests
+            from openprogram.operations.diagnostics import background_passes, performance_log
+            return watch_sample_requests(), background_passes, performance_log, performance_log.shared()
+
+        stop_sample_requests, background_passes, _perf_log, performance_lines = await asyncio.to_thread(_open_records)
+        lag_watch.record_to(_perf_log.record)
         from openprogram.interfaces.server.server_runtime import collection_pauses
         collection_watch = collection_pauses.watch()
         full_collections = collection_pauses.schedule()
+        background_passes.write_regularly(performance_lines)
         from openprogram.host._platform.timer_resolution import use_fine_timer
         use_fine_timer()
         # Requests wait for these, so the log says what a slow start waited on.
         began = time.monotonic()
         await _timed_hook(_capture_loop)
         await _timed_hook(_subscribe_event_bus)
+        index_refresh = await asyncio.to_thread(_install_index_refresh)
+        await asyncio.to_thread(_keep_prepared_process, True)
         # Independent thread-offloaded startup hooks run concurrently so
         # startup waits for the max rather than the sum of their delays.
         # A fresh install waits for its built-in Agents, so the first page
@@ -1223,14 +1224,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
         threading.Thread(target=load_encoding, name="openprogram-tokenizer-load", daemon=True).start()
         from openprogram.interfaces.server.server_runtime import first_page
 
-        def _warm_functions() -> None:
-            # The function list reads every Program, which loads the whole
-            # Programs layer: after the first page, so binding and that page
-            # do not wait on it. A page that asks sooner builds it then.
-            first_page.wait()
-            _discover_functions()
-
-        threading.Thread(target=_warm_functions, name="openprogram-functions-warm", daemon=True).start()
         checkpoint_stop = asyncio.Event()
 
         async def _stopping(within: float) -> bool:
@@ -1253,6 +1246,15 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     return False
             return not await _stopping(settle if first_page.served() else 0.0)
 
+        async def _warm_functions() -> None:
+            # The function list reads every Program, which loads the whole
+            # Programs layer: after the first page, so binding and that page
+            # do not wait on it. A page that asks sooner builds it then.
+            if await _after_first_page(first_page.FALLBACK_SECONDS, first_page.SETTLE_SECONDS):
+                await asyncio.to_thread(_discover_functions)
+                if full_collections is not None:
+                    full_collections.set_aside()
+
         async def _deferred_warm():
             if not await _after_first_page(first_page.FALLBACK_SECONDS, first_page.WARM_SETTLE_SECONDS):
                 return
@@ -1268,7 +1270,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 logger.debug("attribution root_paths warm-up failed", exc_info=True)
             try:
                 from openprogram.interfaces.server.routes.files.office_assets import office_editor
-                _office = office_editor()
+                # Finding the service waits for the Programs while they load.
+                _office = await asyncio.to_thread(office_editor)
                 if _office is not None:
                     # Verify the installed Office pack once after startup settles:
                     # it hashes every file, and any earlier request needing the
@@ -1278,8 +1281,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     ).start()
             except Exception:  # noqa: BLE001 - best-effort warm-up
                 logger.debug("office pack verification warm-up failed", exc_info=True)
-            from openprogram.models.usage.harnesses import start_warm_scan
-            start_warm_scan()
+            from openprogram.operations.utility_host.service import first_page_served
+            await asyncio.to_thread(first_page_served)
             try:
                 from openprogram.runtime.harnesses.claude_code.client import _login_dirs
                 await asyncio.to_thread(_login_dirs)
@@ -1290,15 +1293,18 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.interfaces.server.optional_features import update_outdated_later
             update_outdated_later()
 
-        mesh_task = asyncio.create_task(_timed_hook(_start_mesh_transport))
+        mesh_task = asyncio.create_task(_run_mesh_transport())
         rewire_task = asyncio.create_task(_timed_hook(_rewire_gateway_agents))
         reconcile_task = asyncio.create_task(_timed_hook(_reconcile_interrupted_runs))
         warm_task = asyncio.create_task(_deferred_warm())
-        bg_tasks: list[asyncio.Task[Any]] = [mesh_task, rewire_task, reconcile_task, warm_task]
+        functions_task = asyncio.create_task(_warm_functions())
+        bg_tasks: list[asyncio.Task[Any]] = [mesh_task, rewire_task, reconcile_task, warm_task, functions_task]
         started_listeners: dict[str, Any] = {}
 
         async def _start_listeners() -> None:
-            """The other ways to reach this Worker, and the machines it reaches, as soon as it answers."""
+            """The other ways to reach this Worker, and the machines it reaches, after the first page."""
+            if not await _after_first_page(first_page.UNOPENED_SECONDS, first_page.SETTLE_SECONDS):
+                return
 
             def load():
                 from openprogram.interfaces.server import lan_listener, wsl_listener
@@ -1329,8 +1335,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.runtime.jobs.notices import run_job_notices
             from openprogram.state.memory.checkpoints import run_checkpoints
             from openprogram.state.store.project.discovery import run_discovery
-            from openprogram.state.store.session.external_import.live import run as follow_app_conversations
-            from openprogram.state.store.session.reading.search_index import run_search_index_backfill_loop
+            from openprogram.host._platform.background_passes import follow
+            from openprogram.operations.utility_host.service import follow as follow_in_utility_host
+            from openprogram.state.store.session.external_import.live import run as follow_app_conversations, use_process
+
+            use_process(follow_in_utility_host)
 
             archive_sync.install(
                 on_result=lambda sid, state: _broadcast(json.dumps({
@@ -1343,18 +1352,18 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 _broadcast(json.dumps({"type": "projects_changed", "data": {}}))
 
             return [
-                lambda: run_exit_notices(checkpoint_stop),
-                lambda: run_job_notices(checkpoint_stop),
-                lambda: run_checkpoints(checkpoint_stop),
-                lambda: run_discovery(checkpoint_stop, projects_changed),
-                lambda: watch_frontend(
+                lambda: follow("process-exit-notices", run_exit_notices(checkpoint_stop)),
+                lambda: follow("job-notices", run_job_notices(checkpoint_stop)),
+                lambda: follow("memory-checkpoints", run_checkpoints(checkpoint_stop)),
+                lambda: follow("project-discovery", run_discovery(checkpoint_stop, projects_changed)),
+                lambda: follow("frontend-watch", watch_frontend(
                     checkpoint_stop,
-                    lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}}))),
-                lambda: follow_app_conversations(
+                    lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}})))),
+                lambda: follow("app-conversations", follow_app_conversations(
                     checkpoint_stop, broadcast_external_changes, publish_app_activity,
-                    on_projects_changed=projects_changed),
-                lambda: run_auto_archive_loop(checkpoint_stop),
-                lambda: run_search_index_backfill_loop(checkpoint_stop),
+                    on_projects_changed=projects_changed), "answer"),
+                lambda: follow("auto-archive", run_auto_archive_loop(checkpoint_stop)),
+                lambda: follow("index-refresh", index_refresh.run(checkpoint_stop)),
             ]
 
         async def _start_background_loops() -> None:
@@ -1390,12 +1399,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     await lan_listener.stop(_app.state.owner_auth)
                 if wsl_listener is not None:
                     await wsl_listener.stop(_app.state.owner_auth)
-            stall_watch.stop()
             lag_watch.stop()
             collection_watch.stop()
             if full_collections is not None:
                 full_collections.stop()
-            sample_requests.stop()
+            stop_sample_requests()
             with _ws_lock:
                 active_ws = list(_ws_connections)
             if active_ws:
@@ -1474,6 +1482,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
         exempt_paths=("/healthz", "/readyz", "/api/metrics", "/metrics"),
         trust_tenant_header=trust_tenant_header_from_env(),
     )
+    # A page's scripts and styles are answered as soon as the owner check has
+    # let them through: no rate limit, forwarding or route applies to them.
+    from openprogram.interfaces.server.frontend import PageFileMiddleware
+    app.add_middleware(PageFileMiddleware)
     app.add_middleware(
         OwnerAuthMiddleware,
         auth_state=owner_auth,
@@ -1533,7 +1545,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     async def _files_raw(project_id: str = "", path: str = ""):
         import mimetypes
         from openprogram.interfaces.server.websocket_actions.files import _resolve
-        target, error = _resolve(project_id, path)
+        # In a thread: a project whose folder is gone waits for a search of the disk.
+        target, error = await asyncio.to_thread(_resolve, project_id, path)
         if target is None:
             status = 403 if error == "path escapes project root" else 404
             return _PlainResponse(error, status_code=status, media_type="text/plain")
@@ -1912,6 +1925,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
     from openprogram.interfaces.server.frontend import mount_frontend
     mount_frontend(app)
 
+    from openprogram.interfaces.server import route_table
+    route_table.install(app)
+
     return app
 
 
@@ -1978,7 +1994,7 @@ def start_server(port: int = 18100, open_browser: bool = False) -> threading.Thr
     def _run():
         global _loop, _uvicorn_server
         try:
-            import uvicorn
+            import uvicorn  # noqa: F401 - missing in an incomplete installation
         except ImportError:
             raise ImportError(
                 "uvicorn is required for the web UI. "
@@ -1988,22 +2004,13 @@ def start_server(port: int = 18100, open_browser: bool = False) -> threading.Thr
         try:
             app = create_app(owner_auth=_owner_auth_state, port=port)
             _host = _owner_auth_state.bind_host
-            config = uvicorn.Config(
-                app, host=_host, port=port,
-                log_level="warning",
-                access_log=False,
-                # Up to 64 MiB of saved attachments plus 20 MiB of image
-                # send versions, base64 encoded; the chat handler enforces
-                # the decoded per-file and per-turn budgets.
-                ws_max_size=128 * 1024 * 1024,
-                proxy_headers=False,
-                timeout_graceful_shutdown=1.0,
-            )
-            server = uvicorn.Server(config)
+            from openprogram.interfaces.server.ws_protocol import listener, listener_config
+            server = listener(listener_config(app, _host, port))
             _uvicorn_server = server
             if _server_stopping.is_set():
                 server.should_exit = True
-            _loop = asyncio.new_event_loop()
+            from openprogram.interfaces.server.event_loop import new_event_loop
+            _loop = new_event_loop()
             # ``changed`` frames go out from this loop, a few at once.
             from openprogram.host._platform import changes as _changes
             loop_for_changes = _loop

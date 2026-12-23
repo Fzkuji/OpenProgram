@@ -333,7 +333,6 @@ def test_provider_failover_clients_do_not_share_pool_or_credentials(local_server
 
     async def exercise():
         from openprogram.models.providers.http_transport.http_client import (
-            aclose_current_loop_clients,
             get_shared_async_client,
         )
 
@@ -363,7 +362,6 @@ def test_provider_failover_clients_do_not_share_pool_or_credentials(local_server
         )
         assert first is not second_client
         assert first._transport is not second_client._transport
-        await aclose_current_loop_clients()
         return raised.value
 
     try:

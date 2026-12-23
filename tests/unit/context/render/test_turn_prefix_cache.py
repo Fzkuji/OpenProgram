@@ -19,7 +19,7 @@ import json
 
 import pytest
 
-from openprogram.models.providers.types import AgentToolResult, TextContent, ToolCall
+from openprogram.models.providers.types import AgentToolResult, TextContent, ToolCall, ToolResultMessage
 from openprogram.models.usage import prefix_fingerprint
 from openprogram.models.usage.context import UsageContext
 from openprogram.models.usage.ledger import UsageLedger
@@ -260,8 +260,11 @@ def test_a_turn_resumed_from_its_journal_renders_as_it_was_sent(bench):
             if isinstance(block, ToolCall):
                 apply_journal_record(journal, {"type": TOOL_RESULT, "data": {
                     "position": 2 * n, "tool_call_id": block.id, "is_error": False,
-                    "result": {"content": [{"type": "text",
-                                            "text": f"value of {block.arguments['key']} is 42"}]}}})
+                    "result": ToolResultMessage(
+                        tool_call_id=block.id, tool_name=block.name, timestamp=answer.timestamp,
+                        content=[TextContent(text=f"value of {block.arguments['key']} is 42")],
+                    ).model_dump(mode="json"),
+                }})
     display = journal.display_blocks()
     assert [bool(block.get("round_start")) for block in display] == [True, False, True, False, True]
 
@@ -671,3 +674,19 @@ def test_a_forked_sub_agent_shares_its_callers_cached_prefix(bench, tmp_path):
                   None, ledger=ledger)
               for n, request in enumerate(bench.requests[:caller_last + 2])]
     assert checks[-1].break_cause is None
+
+
+@pytest.mark.parametrize("receipt", [{}, {"tool_call_id": "other"}])
+def test_a_replayed_tool_receipt_must_identify_the_same_call(receipt):
+    from openprogram.runtime.execution.agent_journal import DECISION, TOOL_RESULT, JournalState, apply_journal_record
+
+    journal = JournalState(execution_id="run-1")
+    call_block = ToolCall(id="requested", name="lookup", arguments={"key": "a"})
+    apply_journal_record(journal, {"type": DECISION, "data": {
+        "position": 1, "action_id": "a1", "message": {"content": [call_block.model_dump(mode="json")]},
+    }})
+    with pytest.raises(ValueError, match="tool receipt does not match the call"):
+        apply_journal_record(journal, {"type": TOOL_RESULT, "data": {
+            "position": 2, "tool_call_id": "requested", "result": {**receipt, "content": []},
+        }})
+    assert journal.position == 1 and journal.tool_results() == []

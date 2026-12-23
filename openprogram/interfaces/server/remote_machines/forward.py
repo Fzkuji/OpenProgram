@@ -1,10 +1,10 @@
 """Forward a page's actions on another machine's conversations to that machine.
 
 An action that names a conversation living on a remote OpenProgram machine
-(``links.owner_of``), or a project from one (``@<machine>/<id>``), goes to
-that computer's Worker unchanged but for the project id, which loses its
-prefix. Each page that does so gets its own connection to that Worker, so
-every reply and every frame of the conversations it opened there reach that
+(``links.owner_of``), an execution seen there (``links.execution_owner``), or
+a project from one (``@<machine>/<id>``), goes to that computer's Worker
+unchanged but for the project id, which loses its prefix. Each page that does
+so gets its own connection to that Worker, so every reply and every frame of the conversations it opened there reach that
 page and no other, as if the page were open on that computer.
 
 What comes back is passed to the page as it is, except frames about the
@@ -64,6 +64,10 @@ def target(cmd: dict) -> tuple[str, dict] | None:
     if project is not None:
         if machine_id not in (None, project[0]):
             return None
+        if machine_id is None and action == "move_session_to_project":
+            # A conversation kept here cannot move there; claiming it for that
+            # machine would send its next turns to an OpenProgram without it.
+            return None
         machine_id = machine_id or project[0]
         sent["project_id"] = project[1]
     ids = cmd.get("session_ids")
@@ -71,11 +75,47 @@ def target(cmd: dict) -> tuple[str, dict] | None:
         owners = {links.owner_of(sid) or mesh_bridge.mesh_owner_of(sid) for sid in ids}
         if len(owners) == 1 and None not in owners:
             machine_id = owners.pop()
+    if machine_id is None and not ids and not cmd.get("session_id") and action.startswith("execution."):
+        # An answer, a stop or a pause may name only its execution.
+        machine_id = links.execution_owner(cmd.get("execution_id"))
     if machine_id is None:
         return None
     if isinstance(cmd.get("session_id"), str) and cmd["session_id"]:
         links.claim(cmd["session_id"], machine_id)
     return machine_id, sent
+
+
+def _limited(page: Any) -> bool:
+    """Whether ``page`` signed in with less than the owner's access (an API key, one conversation)."""
+    from openprogram.interfaces.server.rbac import limited_access
+
+    scope = getattr(page, "scope", None)
+    return isinstance(scope, dict) and limited_access(scope)
+
+
+def _on_another_computer(session_id: str) -> bool:
+    known = links.owner_of(session_id) or links.ambiguous(session_id) or mesh_bridge.mesh_owner_of(session_id)
+    return bool(known) and not _is_local(session_id)
+
+
+async def refusal(page: Any, cmd: dict) -> str | None:
+    """Why ``cmd`` of a connection with limited access may not run, or None.
+
+    Such a connection's commands are answered here (``forward``). A read
+    answers as for a conversation this computer does not have. A write would
+    start a conversation here under the other one's id, which would then hide
+    that one from the owner: it is refused as another workspace's is.
+    """
+    from openprogram.interfaces.server.rbac import WS_READ_ACTIONS, named_session_ids
+
+    if not _limited(page) or str(cmd.get("action") or "") in WS_READ_ACTIONS:
+        return None
+    ids = named_session_ids(cmd)
+    if ids and await asyncio.to_thread(lambda: any(_on_another_computer(sid) for sid in ids)):
+        return "forbidden: cross-tenant session"
+    if links.split_project_key(cmd.get("project_id")) is not None:
+        return "forbidden: cross-tenant project"
+    return None
 
 
 def _claim_execution_refs(frame: dict, machine_id: str) -> None:
@@ -95,6 +135,11 @@ def _claim_execution_refs(frame: dict, machine_id: str) -> None:
             links.claim_command(cid, machine_id)
 
 
+#: What became of a command written to another computer. ``LOST``: its
+#: connection ended during the write, so the command may have arrived.
+SENT, NOT_SENT, LOST = "sent", "not_sent", "lost"
+
+
 class Upstream:
     """One page's connection to one remote machine's Worker."""
 
@@ -105,17 +150,19 @@ class Upstream:
         self.reader: asyncio.Task | None = None
         self.opening = asyncio.Lock()
 
-    async def send(self, text: str) -> bool:
+    async def send(self, text: str) -> str:
         async with self.opening:
-            if self.socket is None:
-                if not await self._open():
-                    return False
+            if self.socket is None and not await self._open():
+                return NOT_SENT
+            socket = self.socket
         try:
-            await self.socket.send(text)
-            return True
+            await socket.send(text)
+            return SENT
         except Exception:
-            await self.close()
-            return False
+            # Another command may have opened the next connection since.
+            if self.socket is socket:
+                await self.close()
+            return LOST
 
     async def _open(self) -> bool:
         from openprogram.host.machines import get_machine
@@ -203,6 +250,14 @@ def _is_local(session_id: str) -> bool:
         return False
 
 
+def _is_local_execution(execution_id: Any) -> bool:
+    try:
+        from openprogram.runtime.execution import default_store
+        return default_store().get_execution(str(execution_id)) is not None
+    except Exception:
+        return False
+
+
 def _upstreams(page: Any) -> dict[str, Upstream]:
     found = getattr(page, "_remote_upstreams", None)
     if found is None:
@@ -214,8 +269,24 @@ def _upstreams(page: Any) -> dict[str, Upstream]:
     return found
 
 
+def _only_in_the_mesh(machine_id: str) -> bool:
+    """Whether the computer is reached through the mesh and is not paired with this one."""
+    from openprogram.host.machines import get_machine
+    from openprogram.host.machines.peer import is_paired
+
+    machine = get_machine(machine_id)
+    return (machine is None or not machine.enabled or not is_paired(machine)) and mesh_bridge.is_mesh_peer(machine_id)
+
+
 async def forward(page: Any, cmd: dict) -> bool:
-    """Send ``cmd`` to the machine it acts on; True when it went there (or nowhere: that machine is out of reach)."""
+    """Send ``cmd`` to the machine it acts on; True when it went there (or nowhere: that machine is out of reach).
+
+    The other computer takes every command as its owner's, and its conversations
+    and projects belong to no workspace known here, so only a page with the
+    owner's access has its commands sent there.
+    """
+    if _limited(page):
+        return False
     session_id = cmd.get("session_id")
     ids = [session_id] if isinstance(session_id, str) and session_id else []
     if isinstance(cmd.get("session_ids"), list):
@@ -228,22 +299,20 @@ async def forward(page: Any, cmd: dict) -> bool:
         await _s._send_operation_error(page, cmd, code="machine_unreachable", scope="system")
         return True
 
-    found = target(cmd)
+    found = await mesh_bridge.find_owner(target, cmd) if ids else target(cmd)
     if found is None:
         return False
     machine_id, sent = found
+    if not ids and links.split_project_key(cmd.get("project_id")) is None:
+        # Only the execution is named. One of this computer is answered here,
+        # whatever another computer's frame said.
+        if await asyncio.to_thread(_is_local_execution, cmd.get("execution_id")):
+            return False
     if links.split_project_key(cmd.get("project_id")) is None:
         # Legacy callers pass bare IDs. Match the list's local-first policy.
         if ids and await asyncio.to_thread(lambda: any(_is_local(sid) for sid in ids)):
             return False
-    from openprogram.host.machines import get_machine
-    from openprogram.host.machines.peer import is_paired
-
-    machine = get_machine(machine_id)
-    if (machine is None or not machine.enabled or not is_paired(machine)) and await asyncio.to_thread(
-        mesh_bridge.is_mesh_peer,
-        machine_id,
-    ):
+    if await asyncio.to_thread(_only_in_the_mesh, machine_id):
         handled = await mesh_bridge.forward_ws_action_via_mesh(page, machine_id, sent)
         if not handled:
             from openprogram.interfaces.server import server as _s
@@ -255,12 +324,16 @@ async def forward(page: Any, cmd: dict) -> bool:
     upstream = upstreams.get(machine_id)
     if upstream is None:
         upstream = upstreams[machine_id] = Upstream(page, machine_id)
-    if not await upstream.send(json.dumps(sent)):
-        if await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
-            if await mesh_bridge.forward_ws_action_via_mesh(page, machine_id, sent):
-                return True
-        from openprogram.interfaces.server import server as _s
-        await _s._send_operation_error(page, cmd, code="machine_unreachable", scope="system")
+    outcome = await upstream.send(json.dumps(sent))
+    if outcome == SENT:
+        return True
+    # A command that may have arrived does not go there a second way.
+    if outcome == NOT_SENT and await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
+        if await mesh_bridge.forward_ws_action_via_mesh(page, machine_id, sent):
+            return True
+    from openprogram.interfaces.server import server as _s
+    await _s._send_operation_error(
+        page, cmd, code="machine_connection_lost" if outcome == LOST else "machine_unreachable", scope="system")
     return True
 
 
@@ -272,4 +345,4 @@ async def release(page: Any) -> None:
     upstreams.clear()
 
 
-__all__ = ["ANSWERED_HERE", "WORKER_FRAMES", "Upstream", "forward", "release", "target"]
+__all__ = ["ANSWERED_HERE", "WORKER_FRAMES", "Upstream", "forward", "refusal", "release", "target"]

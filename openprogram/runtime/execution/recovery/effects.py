@@ -22,6 +22,11 @@ class EffectClassification(str, Enum):
     NONREPEATABLE = "nonrepeatable"
     UNKNOWN = "unknown"
 
+    @property
+    def repeatable(self) -> bool:
+        """A dispatch without a receipt may run again only under a positive declaration."""
+        return self in {EffectClassification.PURE, EffectClassification.IDEMPOTENT}
+
 
 class EffectStatus(str, Enum):
     PLANNED = "planned"
@@ -343,8 +348,13 @@ class EffectStore:
                     return self._record(row)
         return None
 
-    def list_committed_for_execution(self, execution_id: str) -> list[EffectRecord]:
-        """Return all COMMITTED effects for ``execution_id`` ordered by creation time."""
+    def list_committed_for_execution(
+        self, execution_id: str, *, include_compensated: bool = False,
+    ) -> list[EffectRecord]:
+        """Return commits in creation order, optionally including commits subsequently compensated."""
+        statuses = {EffectStatus.COMMITTED.value}
+        if include_compensated:
+            statuses.add(EffectStatus.COMPENSATED.value)
         with closing(self.executions._connect()) as connection:
             return [
                 self._record(row)
@@ -353,7 +363,7 @@ class EffectStore:
                     order=("created_at", "effect_id"),
                     execution_id=execution_id,
                 )
-                if row.get("status") == EffectStatus.COMMITTED.value
+                if row.get("status") in statuses
             ]
 
     def compensate(

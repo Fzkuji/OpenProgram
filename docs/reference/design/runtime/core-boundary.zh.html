@@ -21,7 +21,7 @@
 <thead><tr><th scope="col">部分</th><th scope="col">接口</th><th scope="col">由谁选择</th></tr></thead>
 <tbody>
 <tr><th scope="row">上下文引擎</th><td><code translate="no">openprogram/runtime/context/engine.py</code> 里的 <code translate="no">ContextEngine</code>：<code translate="no">prepare</code>、<code translate="no">should_auto_compact</code>、<code translate="no">compact</code>、<code translate="no">after_turn</code></td><td>配置文件里的 <code translate="no">context.engine</code></td></tr>
-<tr><th scope="row">外部 Agent</th><td><code translate="no">openprogram/runtime/harnesses/__init__.py</code> 里的 <code translate="no">HarnessEngine.run_turn</code></td><td>对话所用的模型 provider（<code translate="no">codex-harness</code>、<code translate="no">claude-code-harness</code> 等）</td></tr>
+<tr><th scope="row">外部 Agent</th><td><code translate="no">openprogram/runtime/harnesses/execution.py</code> 中的 <code translate="no">ExternalTurn.run_turn</code> 检查要求后派发给引擎</td><td>对话所选的提供方及<a href="../integrations/harness-engines.zh.html#capabilities">引擎支持的执行能力</a></td></tr>
 <tr><th scope="row">模型</th><td>provider 流的事件</td><td>模型设置、<code translate="no">stream_fn</code> 或 <code translate="no">Runtime(call=fn)</code></td></tr>
 <tr><th scope="row">工具与 Program</th><td><code translate="no">AgentTool</code>：名称、参数 schema、<code translate="no">execute</code></td><td>Agent 的工具</td></tr>
 <tr><th scope="row">Agent 循环</th><td>下面是 <code translate="no">GuardedToolCall</code>，上面是<a href="#loop-contract">循环必须保持的行为</a></td><td>只有一个实现，见<a href="#implementation-status">实现状态</a></td></tr>
@@ -117,11 +117,16 @@
 <p class="note">轮到这个调用时，它先经过 <code translate="no">ask</code> 和 <code translate="no">admit</code>，再取用提前读到的结果。观察者在这时听到它，只有一次，次序不变；<code translate="no">tool.after</code> 里的 <code translate="no">ran_early</code> 是工具实际运行的时间。</p>
 <p class="note">文件也从这时起才算读过，之后的编辑以此为准。消息重发或被门拒绝时，结果没有人取用，不进入任何事件和记录。</p>
 
+<h3>文件访问</h3>
+<p>每个 Worker 内的原生调用、推测性读取和程序化工具调用共用调度器。调度器读取工具在 <code translate="no">path_params</code> 中声明的读写路径和配置中的 <code translate="no">written_paths</code>，按当前工作树解析路径，并检查目录包含关系、符号链接和文件身份。</p>
+<p>调用在参数改写和审批后一次申请全部文件。读取可以并行，冲突的请求按提交顺序等待。程序化调用等待文件时不占用执行名额。若外层调用持有文件且内层调用需要等待文件，内层调用会直接失败。</p>
+<p>取消会移除等待中的调用。已经运行的阻塞操作会保留访问权直到执行线程结束。复用提前读取的结果前会重新核实文件状态。远程文件、未声明路径的命令和其他进程需要另行协调。</p>
+
 <h3 id="callers">调用方</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">调用方</th><th scope="col">归它自己决定的</th></tr></thead>
 <tbody>
-<tr><th scope="row">Agent 循环，<code translate="no">openprogram/runtime/agent/loop/tool_dispatch.py</code></th><td>一条消息里哪些调用并行、读缓存、提前读、重试、重复失败、暂停点</td></tr>
+<tr><th scope="row">Agent 循环，<code translate="no">openprogram/runtime/agent/loop/tool_dispatch.py</code></th><td>一条消息里哪些调用并行、读缓存、提前读、重试、重复失败、暂停点。读取最多八个同时运行；结果按调用顺序存下并显示，前面的都有了就立即处理。不只是读取的工具通过 <code translate="no">ToolProfile.runs_beside_others</code> 加入，最多四个调用同时运行（<code translate="no">web_fetch</code>、<code translate="no">web_search</code>）；权限、提前读和读缓存不看它。</td></tr>
 <tr><th scope="row">代码，<code translate="no">openprogram/runtime/ptc/broker.py</code></th><td><a href="#code">代码发起的调用</a></td></tr>
 </tbody>
 </table>
@@ -146,7 +151,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">运行</th><th scope="col">由什么约束</th></tr></thead>
 <tbody>
-<tr><th scope="row">外部 Agent 自己的工具</th><td>该 Agent 的引擎，按 OpenProgram 的权限模式和规则执行（<code translate="no">openprogram/runtime/harnesses/permissions.py</code>）。不询问 <code translate="no">tool.before</code>。</td></tr>
+<tr><th scope="row">外部 Agent 自己的工具</th><td>引擎负责执行。OpenProgram 只处理引擎发来的审批请求。任务能否派发由<a href="../integrations/harness-engines.zh.html#capabilities">引擎能力约定</a>决定。外部引擎的工具不经过 <code translate="no">tool.before</code>。</td></tr>
 <tr><th scope="row">外部 MCP 客户端调用的工具</th><td>白名单、等级和审批（<a href="../integrations/extensions/mcp-server.zh.html">MCP 服务器</a>）</td></tr>
 <tr><th scope="row">用户从表单启动的 Program</th><td>用户自己的操作。它内部的调用遵循该对话的权限。</td></tr>
 </tbody>

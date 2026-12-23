@@ -1,0 +1,127 @@
+"""A step of a long turn counts the messages it added, not its whole history."""
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+import threading
+
+import pytest
+
+from openprogram.models.providers.shared.list_values import CHECK_ENV
+from openprogram.models.providers.types import (
+    AgentTool, AgentToolResult, AssistantMessage, EventDone, EventStart, EventToolCallEnd,
+    Model, TextContent, ToolCall, UserMessage,
+)
+from openprogram.runtime.agent.loop import agent_loop
+from openprogram.runtime.agent.loop.driver import _default_convert_to_llm
+from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
+from openprogram.runtime.context import request_history
+from openprogram.runtime.context.token_accounting import tokens
+from tests.support.histories import Story
+from tests.support.request_bytes import WIRES, sent, wire_model
+
+STEPS = 6
+
+
+def _reply(content, stop):
+    return AssistantMessage(content=content, api="completion", provider="openai", model="m",
+                            stop_reason=stop, timestamp=1)
+
+
+def _run(history, model_stream):
+    async def read(_call_id, args, _cancel, _update):
+        return AgentToolResult(content=[TextContent(text=args["file_path"])])
+
+    tool = AgentTool(name="read", label="read", description="read", parameters={"type": "object"}, execute=read)
+    model = Model(id="m", name="m", api="completion", provider="openai", base_url="https://api.openai.com/v1",
+                  context_window=10_000_000, max_tokens=1_000)
+
+    async def run():
+        stream = agent_loop(
+            [UserMessage(content="go", timestamp=1)],
+            AgentContext(messages=history, tools=[tool], memory_prefetch="recalled for this turn"),
+            AgentLoopConfig(model=model, convert_to_llm=_default_convert_to_llm), stream_fn=model_stream,
+        )
+        return [event async for event in stream]
+
+    asyncio.run(run())
+
+
+def _stream(at_request):
+    asked = []
+
+    async def model_stream(_model, context, _options):
+        asked.append(1)
+        at_request(len(asked), context)
+        call = ToolCall(id=f"c{len(asked)}", name="read", arguments={"file_path": f"/{len(asked)}"})
+        done = len(asked) > STEPS
+        message = _reply([TextContent(text="done")] if done else [call], "stop" if done else "toolUse")
+        yield EventStart(partial=_reply([], "stop"))
+        if not done:
+            yield EventToolCallEnd(content_index=0, tool_call=call, partial=message)
+        yield EventDone(reason=message.stop_reason, message=message)
+
+    return model_stream
+
+
+@pytest.fixture(autouse=True)
+def _kept_values_are_not_worked_out_again(monkeypatch):
+    monkeypatch.delenv(CHECK_ENV, raising=False)
+    request_history.forget()
+    yield
+    request_history.forget()
+
+
+def test_a_message_is_counted_once_in_a_whole_turn(monkeypatch):
+    counted = Counter()
+    estimate = tokens.estimate_message_tokens
+
+    def count(message):
+        if not isinstance(message, dict):
+            counted[id(message)] += 1
+        return estimate(message)
+
+    monkeypatch.setattr(tokens, "estimate_message_tokens", count)
+    history = Story(1, images=False).grow(600).messages
+    sizes = []
+    _run(list(history), _stream(lambda _number, context: sizes.append(len(context.messages))))
+    assert sizes == [len(history) + 1 + 2 * step for step in range(STEPS + 1)]
+    assert {counted[id(message)] for message in history} == {1}
+    # The turn's own message is sent with what was recalled for it, so what
+    # follows it is counted once as stored and once as sent.
+    assert max(counted.values()) <= 2 and len(counted) <= sizes[-1] + 2
+
+
+def _calls_of_one_step(messages, wire=None):
+    """Python and C calls between two requests of a turn, the body of the
+    second one, made by the adapter of ``wire``, among them."""
+    calls = [0]
+    adapter = wire and wire_model(wire)
+    history = Story(1, images=False, **({"api": adapter.api, "provider": adapter.provider, "model": adapter.id}
+                                        if adapter else {})).grow(messages).messages
+
+    def count(_frame, event, _arg):
+        calls[0] += event in ("call", "c_call")
+
+    def at_request(number, context):
+        if number == 5 and not adapter:
+            threading.setprofile_all_threads(None)
+        if adapter and number <= 5:
+            sent(adapter, context)
+        if number == 5:
+            threading.setprofile_all_threads(None)
+        elif number == 4:
+            threading.setprofile_all_threads(count)
+
+    try:
+        _run(history, _stream(at_request))
+    finally:
+        threading.setprofile_all_threads(None)
+    return calls[0]
+
+
+@pytest.mark.parametrize("wire", [None, *WIRES])
+def test_a_step_does_not_cost_more_in_a_longer_conversation(wire):
+    short, long = _calls_of_one_step(300, wire), _calls_of_one_step(2_400, wire)
+    # A loop over the messages adds 2,100 calls or more.
+    assert long <= short + 450, (short, long)

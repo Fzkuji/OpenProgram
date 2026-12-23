@@ -5,7 +5,7 @@ from openprogram.programs.applications.browser import prompt as browser_prompt
 import asyncio
 import pytest
 import threading
-from ._support import REPO_ROOT, _WS
+from ._support import _WS
 
 
 def test_disabled_surface_is_visible_to_model_but_has_no_preview_or_binding():
@@ -468,14 +468,51 @@ def test_page_inventory_cannot_recreate_binding_after_disconnect(monkeypatch):
 
 
 
-def test_chat_run_thread_always_releases_captured_surface_bindings():
-    source = (
-        REPO_ROOT
-        / "openprogram/interfaces/server/websocket_actions/chat/turn_launch.py"
-    ).read_text(encoding="utf-8")
-    runner_at = source.index("def _canonical_runner")
-    finally_at = source.index("finally:", runner_at)
-    release_at = source.index("turn.release_surface_bindings(turn.surface_context)", finally_at)
-    finish_at = source.index("_s._take_owned_run", finally_at)
+@pytest.mark.parametrize("fails", [False, True])
+def test_chat_run_thread_always_releases_captured_surface_bindings(fails):
+    from types import SimpleNamespace
 
-    assert runner_at < finally_at < release_at < finish_at
+    from openprogram.interfaces.server.websocket_actions import webtab
+    from openprogram.interfaces.server.websocket_actions.chat.turn_launch import (
+        _AdmittedTurn, _canonical_runner,
+    )
+    from openprogram.runtime.conversation import surface_context
+
+    owner = _WS()
+    binding = webtab.register_binding(owner, "window-1", "tab-1", "target-1")
+    other = webtab.register_binding(owner, "window-1", "tab-2", "target-2")
+    events = []
+
+    class Adapter:
+        async def activate(self, admission, on_activated):
+            events.append(("activate", binding in webtab._bindings))
+            if fails:
+                raise RuntimeError("activation failed")
+
+        def fail_admission(self, admission, *, reason_code, failure_text):
+            events.append(("failed", reason_code))
+            return True
+
+    def take_owned_run(session_id, msg_id):
+        events.append(("release_slot", session_id, msg_id, binding in webtab._bindings))
+
+    server = SimpleNamespace(
+        _take_owned_run=take_owned_run,
+        _emit_running_task_event=lambda *a, **kw: None,
+    )
+    turn = _AdmittedTurn(
+        session_id="session", msg_id="message", conv={}, adapter=Adapter(), admission=object(),
+        surface_context={"surfaces": [{"binding_id": binding}]},
+        release_surface_bindings=surface_context.release_bindings,
+        response_format=None, execution_id="execution",
+    )
+    try:
+        _canonical_runner(server, turn)()
+        expected = [("activate", True)]
+        if fails:
+            expected.append(("failed", "chat_activation_failed"))
+        assert events == [*expected, ("release_slot", "session", "message", False)]
+        assert binding not in webtab._bindings
+        assert other in webtab._bindings
+    finally:
+        webtab.release_connection(owner)

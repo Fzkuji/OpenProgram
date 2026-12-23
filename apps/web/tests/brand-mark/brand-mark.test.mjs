@@ -205,7 +205,7 @@ describe("one drawer", () => {
     ["components/sidebar/sessions/conv-item.tsx", ["<ChannelLogo channel={conv.channel} size={14} />"]],
     ["components/command-palette.tsx", ["<ChannelLogo channel={conv.channel} size={16} />", "<ChannelLogo channel={hit.channel} size={16} />"]],
     ["components/chats/chats-page.tsx", ["<ChannelLogo channel={conv.channel} size={16} />"]],
-    ["components/settings/providers/routing-overview.tsx", ["<ProviderIcon id={g.provider} size={16} />"]],
+    ["components/settings/providers/routing-overview.tsx", ["<ProviderIcon id={iconId} size={16} />"]],
     ["components/settings/providers/detail.tsx", ["<ProviderIcon id={provider.id} size={32} />"]],
     ["components/settings/providers/status/provider-card.tsx", ["<ProviderIcon id={companyIcon(group)} size={20} />"]],
     ["components/settings/providers/status/provider-rows.tsx", ["<ProviderIcon id={p.id} size={20} />", "<ProviderIcon id={companyIcon(group)} size={20} />"]],

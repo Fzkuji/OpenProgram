@@ -7,27 +7,31 @@
     ci-sign-macos.py adhoc     no credentials: an ad-hoc signature and -unsigned names
 
 The keychain lives in a directory of its own under RUNNER_TEMP, so that seed
-signing and App signing in one job share it and cleanup finds it.
+signing and App signing in one job share it and cleanup finds it. It is on the
+keychain search list only while something is signed with it
+(openprogram/operations/self_update/delivery/signing_keychain.py).
 """
 import argparse
 import base64
-import json
+from contextlib import suppress
 import os
 from pathlib import Path
 import plistlib
 import runpy
 import secrets
-import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
 REQUIRED = ('MAC_CSC_LINK', 'MAC_CSC_KEY_PASSWORD', 'APPLE_ID',
             'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID')
 PROFILE = 'OpenProgram-CI'
 SIGNER = Path(__file__).with_name('sign-macos-release.py')
+signing_keychain = SimpleNamespace(**runpy.run_path(str(
+    Path(__file__).resolve().parents[2] / 'openprogram/operations/self_update/delivery/signing_keychain.py')))
 
 
 def redacted(text):
@@ -67,28 +71,27 @@ def setup():
     work = state_directory()
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, mode=0o700)
-    original = shlex.split(run('security', 'list-keychains', '-d', 'user'))
-    (work / 'original-keychains.json').write_text(json.dumps(original), encoding="utf-8")
     keychain = str(work / 'signing.keychain-db')
-    password = secrets.token_hex(16)
     p12 = work / 'identity.p12'
-    try:
-        p12.write_bytes(base64.b64decode(os.environ['MAC_CSC_LINK'], validate=True))
-        p12.chmod(0o600)
-        run('security', 'create-keychain', '-p', password, keychain)
-        run('security', 'set-keychain-settings', '-lut', '21600', keychain)
-        run('security', 'unlock-keychain', '-p', password, keychain)
-        run('security', 'import', str(p12), '-k', keychain,
-            '-P', os.environ['MAC_CSC_KEY_PASSWORD'], '-T', '/usr/bin/codesign')
-        run('security', 'set-key-partition-list', '-S', 'apple-tool:,apple:', '-s', '-k', password, keychain)
-        run('security', 'list-keychains', '-d', 'user', '-s', *original, keychain)
-        # The runner's Xcode installation provides Apple's certificate chain.
-        run('xcrun', 'notarytool', 'store-credentials', PROFILE,
-            '--apple-id', os.environ['APPLE_ID'], '--team-id', os.environ['APPLE_TEAM_ID'],
-            '--password', os.environ['APPLE_APP_SPECIFIC_PASSWORD'], '--keychain', keychain,
-            attempts=3)
-    finally:
-        p12.unlink(missing_ok=True)
+    with signing_keychain.ended_by_signals():
+        try:
+            try:
+                p12.write_bytes(base64.b64decode(os.environ['MAC_CSC_LINK'], validate=True))
+                p12.chmod(0o600)
+                signing_keychain.create(keychain, secrets.token_hex(16), p12, os.environ['MAC_CSC_KEY_PASSWORD'],
+                                        partitions='apple-tool:,apple:')
+            finally:
+                p12.unlink(missing_ok=True)
+            # The runner's Xcode installation provides Apple's certificate chain.
+            run('xcrun', 'notarytool', 'store-credentials', PROFILE,
+                '--apple-id', os.environ['APPLE_ID'], '--team-id', os.environ['APPLE_TEAM_ID'],
+                '--password', os.environ['APPLE_APP_SPECIFIC_PASSWORD'], '--keychain', keychain,
+                attempts=3)
+        except BaseException:
+            # The job may end here, before its cleanup step. The first error is the one to report.
+            with suppress(RuntimeError):
+                cleanup()
+            raise
 
 
 def sign(arguments):
@@ -105,13 +108,16 @@ def sign(arguments):
 
 def cleanup():
     work = state_directory()
-    original_file = work / 'original-keychains.json'
-    if original_file.exists():
-        run('security', 'list-keychains', '-d', 'user', '-s', *json.loads(original_file.read_text(encoding="utf-8")))
-    keychain = work / 'signing.keychain-db'
-    if keychain.exists():
-        run('security', 'delete-keychain', str(keychain))
-    shutil.rmtree(work, ignore_errors=True)
+    if not work.exists():
+        return
+    try:
+        # A killed step's entry. The list is never put back from an earlier copy.
+        signing_keychain.clear()
+        keychain = work / 'signing.keychain-db'
+        if keychain.exists():
+            signing_keychain.delete(keychain)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def adhoc(options):
@@ -184,4 +190,4 @@ if __name__ == '__main__':
     try:
         main()
     except Exception as error:
-        raise SystemExit(str(error) if isinstance(error, RuntimeError) else 'CI signing setup failed') from None
+        raise SystemExit(redacted(str(error)) if isinstance(error, RuntimeError) else 'CI signing setup failed') from None

@@ -25,7 +25,7 @@ CURRENT = "/s/current"
 # Roles whose words are the conversation. Tool calls and results are a
 # turn's machinery; runtime-scheduled turns are nobody's words.
 _ROLES = ("user", "assistant")
-RUNTIME_SOURCES = frozenset({"job_followup", "merge_turn", "process_exit"})
+RUNTIME_SOURCES = frozenset({"job_followup", "merge_turn", "process_exit", "scheduler"})
 
 
 def ref(session_id: str, message_id: str) -> str:
@@ -82,12 +82,17 @@ def is_runtime_turn(message: dict[str, Any]) -> bool:
     user-role rows so the model has something to answer, and the chat
     marks them ``display="runtime"``. The reply carries the same
     ``source`` as the trigger, so this covers both halves of the turn.
-    A posted always-on report is the runtime's too: it is routine output,
-    and what the owner says back to it is what memory learns from.
+    An automated wake can have web transport and owner permissions. The
+    automation and delivery fields identify its origin independently of
+    the authority to act. The person's own reply or steer remains eligible,
+    even when it repeats exactly the same words.
     """
     return (
         message.get("display") == "runtime"
         or message.get("source") in RUNTIME_SOURCES
+        or bool(message.get("automation"))
+        or message.get("origin") in ("agent", "agent_delivery")
+        or message.get("message_origin") == "agent_delivery"
         or bool(message.get("always_on_report"))
     )
 

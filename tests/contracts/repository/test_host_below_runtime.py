@@ -20,11 +20,11 @@ list only shrinks.
 """
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 
+from scripts.testing.source_facts import Facts, module_name, package_modules
+
 ROOT = Path(__file__).resolve().parents[3]
-PACKAGE = ROOT / "openprogram"
 HOST = "openprogram/host"
 UPPER = ("openprogram.runtime", "openprogram.programs", "openprogram.extensions")
 
@@ -38,54 +38,20 @@ def _within(name: str, prefixes: tuple[str, ...]) -> bool:
     return any(name == prefix or name.startswith(prefix + ".") for prefix in prefixes)
 
 
-def _module_name(path: Path) -> str:
-    parts = path.relative_to(ROOT).with_suffix("").parts
-    if parts[-1] == "__init__":
-        parts = parts[:-1]
-    return ".".join(parts)
-
-
-def _imported_modules(path: Path) -> set[str]:
-    """Every module ``path`` imports, resolved to absolute names."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    module = _module_name(path)
-    package = module if path.name == "__init__.py" else module.rpartition(".")[0]
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = package.split(".")[: len(package.split(".")) - (node.level - 1)]
-                source = ".".join(base + ([node.module] if node.module else []))
-            else:
-                source = node.module or ""
-            found.add(source)
-            # ``from openprogram.runtime import interface_link`` imports a module.
-            found.update(f"{source}.{alias.name}" for alias in node.names)
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            callee = (
-                func.id if isinstance(func, ast.Name)
-                else func.attr if isinstance(func, ast.Attribute) else ""
-            )
-            first = node.args[0]
-            if callee in {"import_module", "__import__"} and isinstance(first, ast.Constant):
-                if isinstance(first.value, str):
-                    found.add(first.value)
-    return found
+def _imported_modules(facts: Facts) -> set[str]:
+    """Every module a file imports, resolved to absolute names."""
+    return {name for found in facts.imports for name in found.modules()}
 
 
 def _scan() -> dict[tuple[str, str], str]:
-    paths = [p for p in sorted(PACKAGE.rglob("*.py")) if "__pycache__" not in p.parts]
-    modules = {_module_name(p) for p in paths}
+    package = package_modules(ROOT)
+    modules = set(map(module_name, package))
     violations: dict[tuple[str, str], str] = {}
-    for path in sorted((ROOT / HOST).rglob("*.py")):
-        if "__pycache__" in path.parts:
+    for relative, facts in package.items():
+        if not relative.startswith(f"{HOST}/"):
             continue
-        relative = path.relative_to(ROOT).as_posix()
         # Keep the names that are modules (drop ``package.attribute`` guesses).
-        for name in sorted(_imported_modules(path) & modules):
+        for name in sorted(_imported_modules(facts) & modules):
             if _within(name, UPPER):
                 violations[(relative, name)] = HOST
     return violations

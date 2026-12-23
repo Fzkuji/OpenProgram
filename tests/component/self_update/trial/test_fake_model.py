@@ -49,3 +49,12 @@ def test_any_other_request_gets_a_short_text(model):
 def test_it_streams(model):
     body = _post(model, [{"role": "user", "content": TURN_MARKER}], TOOLS, stream=True)
     assert '"tool_calls"' in body and body.rstrip().endswith("data: [DONE]")
+
+
+def test_an_answer_can_come_in_pieces(monkeypatch):
+    with FakeModel() as model:
+        monkeypatch.setattr(model, "_reply", lambda _request: {"role": "assistant", "pieces": ["one ", "two"], "pause": 0.01})
+        body = _post(model, [{"role": "user", "content": "hello"}], stream=True)
+    deltas = [json.loads(line[6:])["choices"][0]["delta"].get("content") for line in body.splitlines()
+              if line.startswith("data: {")]
+    assert [text for text in deltas if text] == ["one ", "two"]

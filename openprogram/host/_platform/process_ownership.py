@@ -18,6 +18,31 @@ def no_window_creation_flags() -> int:
     return int(getattr(_subprocess, "CREATE_NO_WINDOW", 0))
 
 
+def low_priority_creation_flags(*, idle: bool = False) -> int:
+    """Windows creation flags that start a windowless process below normal priority.
+
+    ``idle`` gives it processor time only when nothing else wants any. For
+    Windows only: POSIX lowers a process that has started (:func:`lower_priority`).
+    """
+    name, value = ("IDLE_PRIORITY_CLASS", 0x00000040) if idle else ("BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+    return int(getattr(_subprocess, name, value)) | int(getattr(_subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def lower_priority(process: _subprocess.Popen, nice: int) -> None:
+    """Put a started POSIX process ``nice`` steps below this one; Windows sets its class at creation.
+
+    Relative, because this process can itself run at low priority: a plain
+    ``nice`` would then be a raise, which the system refuses, and the child
+    would compete with its parent as an equal. The system caps the result.
+    """
+    if _os.name == "nt":
+        return
+    try:
+        _os.setpriority(_os.PRIO_PROCESS, process.pid, _os.getpriority(_os.PRIO_PROCESS, 0) + nice)
+    except (OSError, AttributeError):
+        pass  # it ended already
+
+
 def process_tree_popen_kwargs() -> dict[str, object]:
     """Creation options for a child that may need whole-tree termination.
 

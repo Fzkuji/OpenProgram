@@ -10,7 +10,7 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SecretInput } from "@/components/ui/secret-input";
 import { SimpleSelect } from "@/components/ui/select";
@@ -97,39 +97,46 @@ export function ManualDeviceDialog({ machine, onClose }: { machine: MachineInfo 
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[640px]">
-        <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
-          <DialogHeader>
+      <DialogContent className="flex max-h-[86vh] flex-col overflow-hidden sm:max-w-[640px]">
+        <form onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col gap-4">
+          <DialogHeader className="shrink-0">
             <DialogTitle>
               {draft.editing ? text(`Edit "${editingName}"`, `编辑“${editingName}”`) : text("Set up a device by hand", "手动设置设备")}
             </DialogTitle>
+            <DialogDescription>
+              {draft.editing
+                ? text("Update the device name or connection parameters.", "更新设备名称或连接参数。")
+                : text("Configure a device ID, name, and connection method directly.", "直接配置设备 ID、名称与连接方式。")}
+            </DialogDescription>
           </DialogHeader>
-          <div className="grid grid-cols-2 max-[760px]:grid-cols-1 gap-3 p-4">
-            <label className={styles.authField}>
-              {draft.editing ? text("ID", "ID") : text("ID (optional)", "ID（可选）")}
-              <HoverTip label={draft.editing
-                ? text("A device's ID never changes.", "设备的 ID 不能修改。")
-                : text("Left blank, it is made from the name.", "留空时根据名称生成。")}>
-                <div className="min-w-0">
-                  <Input
-                    placeholder="devbox"
-                    spellCheck={false}
-                    value={draft.id}
-                    disabled={draft.editing}
-                    aria-invalid={invalid("id")}
-                    onChange={(e) => setDraft((d) => ({ ...d, id: e.target.value }))}
-                  />
-                </div>
-              </HoverTip>
-            </label>
-            <label className={styles.authField}>
-              {text("Name (optional)", "名称（可选）")}
-              <Input value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} />
-            </label>
-            <ConnectionFields draft={draft} invalid={invalid} onPick={pickKind} onValue={setValue} />
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="grid grid-cols-2 gap-3 max-[760px]:grid-cols-1">
+              <label className={styles.authField}>
+                {draft.editing ? text("ID", "ID") : text("ID (optional)", "ID（可选）")}
+                <HoverTip label={draft.editing
+                  ? text("A device's ID never changes.", "设备的 ID 不能修改。")
+                  : text("Left blank, it is made from the name.", "留空时根据名称生成。")}>
+                  <div className="min-w-0">
+                    <Input
+                      placeholder="devbox"
+                      spellCheck={false}
+                      value={draft.id}
+                      disabled={draft.editing}
+                      aria-invalid={invalid("id")}
+                      onChange={(e) => setDraft((d) => ({ ...d, id: e.target.value }))}
+                    />
+                  </div>
+                </HoverTip>
+              </label>
+              <label className={styles.authField}>
+                {text("Name (optional)", "名称（可选）")}
+                <Input value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} />
+              </label>
+              <ConnectionFields draft={draft} invalid={invalid} onPick={pickKind} onValue={setValue} />
+            </div>
           </div>
-          {formError ? <p className={styles.rowStatusError}>{formError}</p> : null}
-          <DialogFooter>
+          {formError ? <p role="alert" className={styles.rowStatusError}>{formError}</p> : null}
+          <DialogFooter className="shrink-0">
             <Button type="button" variant="elevated" onClick={onClose}>{text("Cancel", "取消")}</Button>
             <Button type="submit" disabled={busy}>{draft.editing ? text("Save", "保存") : text("Add", "添加")}</Button>
           </DialogFooter>

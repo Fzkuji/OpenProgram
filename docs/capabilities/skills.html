@@ -12,7 +12,7 @@ The body is free-form markdown: procedures, rule checklists, examples...</code><
 <h2 id="how-it-works">How it loads</h2>
 <ol>
 <li>At startup each skill directory is scanned for <code translate="no">&lt;slug&gt;/SKILL.md</code>.</li>
-<li>Every name and description goes into a skills block in the system prompt; the agentic runtime's <code translate="no">&lt;available_skills&gt;</code> also carries each file's absolute path.</li>
+<li>Every name and description goes into a skills block in the system prompt; the agentic runtime's <code translate="no">&lt;available_skills&gt;</code> also carries each file's absolute path. The block is at most 16,000 characters: with many skills long descriptions are shortened, then the paths left out; every name stays.</li>
 <li>When a task matches, the model loads the full file with the <code translate="no">skill</code> tool. The text is never injected automatically.</li>
 </ol>
 <p class="note">A skill executes nothing itself. Scripts, references and data beside it run through <code translate="no">bash</code> or <code translate="no">execute_code</code>.</p>

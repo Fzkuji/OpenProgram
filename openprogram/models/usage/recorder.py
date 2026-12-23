@@ -57,7 +57,7 @@ def _cost_from_model(model, usage, *, cost_multiplier: float = 1.0) -> tuple[dic
             "cost_input": 0.0, "cost_output": 0.0, "cost_cache_read": 0.0,
             "cost_cache_write": 0.0, "cost_total": 0.0,
         }, "unknown")
-    cost = getattr(model, "cost", None)
+    cost = getattr(model, "cost", None) if usage is not None else None
     if cost is None or not getattr(cost, "is_known", lambda: False)():
         return ({
             "cost_input": 0.0, "cost_output": 0.0, "cost_cache_read": 0.0,
@@ -90,26 +90,28 @@ def build_message_event(
     model, message, *, session_id: Optional[str] = None,
     token_source: str = "provider_usage",
     context=None, request_id: str | None = None, timestamp: float | None = None,
-    prefix=None,
+    prefix=None, observed: bool = False,
 ) -> Optional[UsageEvent]:
     """Assemble the UsageEvent for one finished LLM call without storing it.
 
     Budgeted calls need the event and its append to happen inside the
     governor's settle transaction, so building is separate from appending.
-    Legacy callers skip absent/zero counters. A request identity preserves
-    known zero and separate token/cost availability. Raises on malformed
+    An observed ordinary request can report tokens and price separately,
+    including an explicit zero. Without that evidence or a Goal receipt,
+    keep the original component requirement for Job settlement and legacy
+    callers. A request identity preserves known zero. Raises on malformed
     request counters rather than silently under-billing. ``prefix`` is the
     request's prompt-cache check (``prefix_fingerprint.PrefixCheck``).
     """
     usage = getattr(message, "usage", None)
-    if usage is None:
+    if usage is None and not observed:
         return None
     inp = int(getattr(usage, "input", 0) or 0)
     out = int(getattr(usage, "output", 0) or 0)
     cr = int(getattr(usage, "cache_read", 0) or 0)
     cw = int(getattr(usage, "cache_write", 0) or 0)
-    if not (inp or out or cr or cw) and request_id is None:
-        return None  # no tokens — nothing happened worth recording
+    if not observed and request_id is None and not (inp or out or cr or cw):
+        return None
 
     ctx = context or call_context()
     reported_total = int(getattr(usage, "total_tokens", 0) or 0)
@@ -132,8 +134,9 @@ def build_message_event(
     raw_cost, cost_source = _cost_from_model(model, usage, cost_multiplier=1.0)
     base_cost_total = float(raw_cost.get("cost_total") or 0.0)
     cost = _scale_cost_dict(raw_cost, eff_multiplier)
-    if request_id is not None and getattr(usage, "provider_cost_usd", None) is None and (
-            not getattr(usage, "tokens_reported", False) or reported_total > inp + out + cr + cw):
+    if (observed or request_id is not None) and getattr(usage, "provider_cost_usd", None) is None and (
+            (request_id is not None and not getattr(usage, "tokens_reported", False))
+            or reported_total > inp + out + cr + cw):
         # A total without its billable components proves tokens, not price.
         cost_source = "unknown"
     if not known and getattr(usage, "provider_cost_usd", None) is None:
@@ -212,7 +215,7 @@ def run_usage_hooks(event: UsageEvent) -> None:
 
 
 def record_message(model, message, *, session_id: Optional[str] = None,
-                   token_source: str = "provider_usage", prefix=None) -> Optional[UsageEvent]:
+                   token_source: str = "provider_usage", prefix=None, observed: bool = False) -> Optional[UsageEvent]:
     """Record one finished LLM call. ``model`` is the provider Model,
     ``message`` the final AssistantMessage. Returns the event (for callers
     that want a summary) or None if there was nothing to record.
@@ -221,7 +224,7 @@ def record_message(model, message, *, session_id: Optional[str] = None,
     """
     try:
         event = build_message_event(
-            model, message, session_id=session_id, token_source=token_source, prefix=prefix,
+            model, message, session_id=session_id, token_source=token_source, prefix=prefix, observed=observed,
         )
         if event is None:
             return None
@@ -229,6 +232,7 @@ def record_message(model, message, *, session_id: Optional[str] = None,
         run_usage_hooks(event)
         return event
     except Exception:
+        _log.warning("usage not recorded for %s", getattr(model, "id", model), exc_info=True)
         return None
 
 
@@ -236,37 +240,10 @@ def record_failed_request(model, partial=None, *, session_id: Optional[str] = No
     """Record a request that reached the provider and ended without a final message.
 
     A reply that stalled or whose connection dropped may still be billed.
-    ``partial`` is the last partial message the reply streamed, if any: the
-    tokens it reported are recorded as they are. With none reported the
-    request is still counted, as one event whose tokens and cost are
-    unknown, so a summary shows the request and says its cost is not known
-    instead of leaving it out. Never raises.
+    ``partial`` holds any observed token or cost report. Without either,
+    record one request with both values unknown. Never raises.
     """
-    try:
-        usage = getattr(partial, "usage", None)
-        if usage is not None and (usage.input or usage.output or usage.cache_read or usage.cache_write):
-            return record_message(model, partial, session_id=session_id)
-        ctx = call_context()
-        event = UsageEvent(
-            ts=time.time(), tokens_known=False, cost_source="unknown",
-            session_id=ctx.session_id or session_id,
-            parent_session_id=ctx.parent_session_id, agent_id=ctx.agent_id,
-            goal_id=ctx.goal_id, goal_revision=ctx.goal_revision,
-            goal_session_id=ctx.goal_session_id, execution_id=ctx.execution_id,
-            call_kind=ctx.call_kind or CALL_KIND_DIRECT, call_label=ctx.call_label,
-            provider=getattr(model, "provider", "") or "", api=getattr(model, "api", None),
-            model_id=getattr(model, "id", "") or "",
-            principal_id=ctx.principal_id, tenant_id=ctx.tenant_id, org_id=getattr(ctx, "org_id", None),
-            workspace_id=ctx.workspace_id,
-            billing_mode=str(getattr(ctx, "billing_mode", None) or "platform"),
-            base_cost_total=0.0,
-        )
-        default_ledger.append(event)
-        run_usage_hooks(event)
-        return event
-    except Exception:
-        _log.warning("failed request not recorded for %s", getattr(model, "id", model), exc_info=True)
-        return None
+    return record_message(model, partial, session_id=session_id, observed=True)
 
 
 def record_route_switch(*, from_provider: str, from_model: str, to_provider: str,

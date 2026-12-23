@@ -108,6 +108,7 @@ function NextRoute() {
   const [heldBack, setHeldBack] = useState(back);
   if (!holding && heldBack !== back) setHeldBack(back);
   const shownBack = holding ? heldBack : back;
+  const isSettingsIndex = !shownBack && Boolean(pathname?.startsWith("/settings"));
   return (
     <Page
       pageContent={false}
@@ -127,7 +128,13 @@ function NextRoute() {
         <Navbar {...backTo(text("Projects", "项目"))} />
       )}
       <PhoneRouteContext.Provider value={setBack}>
-        <div className="phone-route-body" data-not-f7 ref={body} onClickCapture={onClick}>{children}</div>
+        <div
+          className="phone-route-body"
+          data-not-f7
+          data-phone-settings-index={isSettingsIndex ? "" : undefined}
+          ref={body}
+          onClickCapture={onClick}
+        >{children}</div>
       </PhoneRouteContext.Provider>
     </Page>
   );

@@ -39,6 +39,7 @@ _FUNCTION_BODY_CONTROL_KEYS = {
     "window_id",
     "surface_ref",
     "client_request_id",
+    "fork_of_node",
 }
 
 
@@ -484,7 +485,12 @@ def register(app):
         if is_scoped_principal(actor) and "*" not in ((actor or {}).get("scopes") or ()):
             return JSONResponse(content={"error": "forbidden"}, status_code=403)
         agents = [agent] if agent in _ext.AGENTS else list(_ext.AGENTS)
-        rows = await asyncio.to_thread(_ext.list_candidates, agents, since=since)
+        from openprogram.operations.utility_host.service import JobFailed, import_summaries
+        try:
+            rows = await asyncio.to_thread(_ext.list_candidates, agents, since=since,
+                                           read_summaries=import_summaries)
+        except JobFailed as exc:
+            return JSONResponse(content={"error": str(exc)}, status_code=503)
         return JSONResponse(content={"candidates": rows})
 
     @app.post("/api/sessions/import")
@@ -512,9 +518,17 @@ def register(app):
         paths = body.get("paths")
         if paths is not None and not isinstance(paths, list):
             return JSONResponse(content={"error": "paths must be a list"}, status_code=400)
-        results = await asyncio.to_thread(
-            _ext.import_transcripts, agents, paths=paths, since=body.get("since"),
-        )
+        from openprogram.operations.utility_host.service import JobFailed, bulk, import_summaries, import_transcript
+        try:
+            results = await asyncio.to_thread(
+                _ext.import_transcripts, agents, paths=paths, since=body.get("since"),
+                read_summaries=import_summaries, read_transcript=import_transcript,
+            )
+        except JobFailed as exc:
+            return JSONResponse(content={"error": str(exc)}, status_code=503)
+        finally:
+            # A listing that began before this import would show it as not imported.
+            bulk.raise_generation()
         changed = [r["session_id"] for r in results if r["status"] in ("created", "appended") or r.get("moved")]
         if changed:
             broadcast_sessions_changed(changed)
@@ -559,6 +573,12 @@ def register(app):
             )
             if not ok_sess:
                 return JSONResponse(content={"error": "forbidden"}, status_code=403)
+        if name == "goal":
+            from openprogram.interfaces.server.routes.execution.goal import goal_turn_actor
+
+            goal_actor = goal_turn_actor(actor, req_sid)
+            if goal_actor is None:
+                return JSONResponse(content={"error": "forbidden"}, status_code=403)
         req_pid = body.get("project_id")
         if isinstance(req_pid, str) and req_pid.strip():
             eff_ws = resolve_project_workspace_id(req_pid.strip())
@@ -582,6 +602,10 @@ def register(app):
                     },
                 )
         session_id = body.get("session_id") or body.get("_session_id")
+        if name == "goal" and "kwargs" in body and (
+            not isinstance(body["kwargs"], dict) or body.keys() - _FUNCTION_BODY_CONTROL_KEYS
+        ):
+            return JSONResponse(status_code=400, content={"error": "Put all Goal arguments in kwargs"})
         if isinstance(body.get("kwargs"), dict):
             kwargs = dict(body.get("kwargs") or {})
         else:
@@ -616,6 +640,8 @@ def register(app):
             "anchor_msg_id": anchor,
             "response_format": response_format,
         }
+        if name == "goal":
+            dispatch_options["goal_actor"] = goal_actor
         if isinstance(project_id, str) and project_id:
             dispatch_options["project_id"] = project_id
         surface_ref = (
@@ -650,20 +676,20 @@ def register(app):
             dispatch_options["surface_ref"] = surface_ref
         from openprogram.interfaces.server.websocket_actions.chat.turn_request import client_request_id_of
         request_id = client_request_id_of(body)
+        if name == "goal" and "client_request_id" in body and not (request_id or "").strip():
+            return JSONResponse(status_code=400, content={"error": "Invalid Goal client_request_id"})
         if request_id:
             dispatch_options["client_request_id"] = request_id
+            if fork_of:
+                # The original fork target survives changes to the DAG.
+                dispatch_options["fork_of_node"] = fork_of
         # Session creation, the run slot and the call's records all take the
         # conversation's lock (the slot waits up to the store's budget):
         # off the event loop, so a held conversation delays this call only.
-        from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import one_attempt_at_a_time
-        async with one_attempt_at_a_time(session_id, request_id):
-            result = await asyncio.to_thread(
-                run_agent_method_call,
-                name,
-                kwargs,
-                session_id,
-                **dispatch_options,
-            )
+        from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import run_one_attempt
+        result = await run_one_attempt(
+            session_id, request_id, run_agent_method_call, name, kwargs, session_id, **dispatch_options,
+        )
         if "error" in result:
             return JSONResponse(status_code=result.pop("status_code", 400),
                                 content=result)
@@ -675,10 +701,14 @@ _SESSION_DELETED = {
 }
 
 
-def _repeated_call(refusal: dict, session_id: str) -> dict:
-    """The answer to a function run whose ``client_request_id`` was used before."""
+def _function_refusal(refusal: dict, session_id: str) -> dict:
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import request_receipt_fields
+
     return {
-        **{key: refusal[key] for key in ("error", "code", "kind", "execution_id") if refusal.get(key)},
+        "error": refusal["error"],
+        "code": refusal.get("code") or "run_active",
+        "kind": refusal.get("kind"),
+        **request_receipt_fields(refusal),
         "session_id": session_id,
         "status_code": 409,
     }
@@ -695,6 +725,10 @@ def run_agent_method_call(
     surface_ref: dict | None = None,
     retry_of: str | None = None,
     client_request_id: str | None = None,
+    fork_of_node: str | None = None,
+    chat_request_fingerprint: str | None = None,
+    goal_actor: dict | None = None,
+    lookup_only: bool = False,
 ) -> dict:
     """Dispatch an Agent method via the forced tool-call path and
     return ``{"session_id", "msg_id", "execution_id", "node_id"}`` (or
@@ -728,6 +762,44 @@ def run_agent_method_call(
     becomes the active branch and only it renders in the transcript.
     """
     from openprogram.interfaces.server import server as _s
+
+    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import repeated_send
+
+    if session_id and _s._session_deleted(session_id):
+        return dict(_SESSION_DELETED)
+    # The caller has authorized the session and project. A receipt describes
+    # a prior command even if the model or tool is no longer available.
+    kwargs = dict(kwargs or {})
+    fingerprint = None
+    if client_request_id:
+        from openprogram.interfaces.server.websocket_actions.chat.turn_request import request_fingerprint
+
+        # A local slash command dispatches a function on behalf of the
+        # original chat send. This value is supplied by that handler only.
+        fingerprint = chat_request_fingerprint or request_fingerprint("function", {
+            "name": name, "kwargs": kwargs, "response_format": response_format,
+            "project_id": project_id or None, "window_id": origin_window_id or None,
+            "surface_ref": surface_ref or None, "retry_of": retry_of or None,
+            "fork_of_node": fork_of_node or None,
+            "anchor": None if fork_of_node else (anchor_msg_id or None),
+            **({"goal_actor": goal_actor} if goal_actor and goal_actor["authority_tier"] == "paired" else {}),
+        })
+        if session_id:
+            repeat = repeated_send(session_id, client_request_id, fingerprint, lookup_only)
+            if repeat:
+                return _function_refusal(repeat, session_id)
+
+    if name == "goal":
+        from openprogram.interfaces.server.routes.execution.goal import goal_limits
+
+        if not isinstance(kwargs.get("prompt"), str) or not kwargs["prompt"].strip():
+            return {"error": "Goal objective is required", "status_code": 400}
+        try:
+            goal_options = goal_limits({k: v for k, v in kwargs.items() if k != "prompt"})
+            if "max_tokens" in goal_options:
+                goal_options["token_budget"] = goal_options.pop("max_tokens")
+        except (ValueError, OverflowError) as exc:
+            return {"error": str(exc), "status_code": 400}
 
     # Synchronously validate the tool exists AND is Agent method
     # BEFORE we create a session / write a user msg / spawn the
@@ -775,13 +847,6 @@ def run_agent_method_call(
             "status_code": 409,
         }
 
-    kwargs = dict(kwargs or {})
-    if session_id and _s._session_deleted(session_id):
-        return dict(_SESSION_DELETED)
-    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import repeated_send
-    repeated = repeated_send(session_id, client_request_id)
-    if repeated:
-        return _repeated_call(repeated, session_id)
     conv = _s._get_or_create_session(session_id)
     session_id = conv["id"]
     if project_id:
@@ -807,30 +872,52 @@ def run_agent_method_call(
             "status_code": 409,
         }
     msg_id = uuid.uuid4().hex
-    if name == "goal":
-        # The Programs form starts a chat Goal and its first turn here.
-        from openprogram.programs.tools.planning.goal import chat
-        try:
-            chat.create(session_id, str(kwargs.get("prompt") or ""))
-            return chat.start_from_controls(session_id)
-        except ValueError as exc:
-            return {"error": str(exc), "status_code": 409}
     # Claim the same atomic session occupancy used by chat before mutating
     # the DAG. The reservation covers parent-side node creation; activation
     # below hands ownership to the direct function worker.
-    refusal = _s.reserve_operation(
-        session_id, "function", msg_id, on_repeat="refuse",
-        key=f"send:{client_request_id}" if client_request_id else None,
-    )
+    from openprogram.runtime.conversation.run_control.priority import sending
+
+    with sending(session_id):
+        refusal = _s.reserve_operation(
+            session_id, "function", msg_id, on_repeat="refuse",
+            key=f"send:{client_request_id}" if client_request_id else None,
+            fingerprint=fingerprint,
+        )
     if refusal is not None:
-        if refusal.get("code") == "request_admitted":
-            return _repeated_call(refusal, session_id)
-        return {
-            "error": refusal["error"],
-            "code": refusal.get("code") or "run_active",
-            "kind": refusal.get("kind"),
-            "status_code": 409,
-        }
+        return _function_refusal(refusal, session_id)
+    # Waiting for the previous turn can outlast the deletion's scan of
+    # active executions. Do not start a Goal or write a call node afterward.
+    if _s._session_deleted(session_id):
+        _s._release_run_reservation(session_id, msg_id)
+        return dict(_SESSION_DELETED)
+    if name == "goal":
+        # A Goal starts with a chat turn, but its form submission shares the
+        # function request key. Reserve before creating or changing the Goal.
+        from openprogram.programs.tools.planning.goal import chat
+        from openprogram.runtime.execution.store import ExecutionConflict
+
+        try:
+            goal = chat.create(session_id, kwargs["prompt"], **goal_options)
+            if _s._session_deleted(session_id):
+                return dict(_SESSION_DELETED)
+            options = {
+                "msg_id": msg_id, "client_request_id": client_request_id,
+                "client_request_fingerprint": fingerprint,
+            } if client_request_id else {}
+            if goal_actor is not None:
+                options["trusted_actor"] = goal_actor
+            return chat.start_from_controls(session_id, expected=chat.identity(goal), **options)
+        except ExecutionConflict as exc:
+            if exc.code != "request_admitted" or not client_request_id:
+                raise
+            repeat = repeated_send(session_id, client_request_id, fingerprint, True)
+            return _function_refusal(repeat, session_id)
+        except ValueError as exc:
+            return {"error": str(exc), "status_code": 409}
+        finally:
+            # The durable admission now protects this branch. Its Goal
+            # runner adopts the slot when this provisional holder lets go.
+            _s._release_run_reservation(session_id, msg_id)
     try:
         provider, model = _s.runtime_management._resolve_session_provider_model(conv)
     except BaseException as exc:
@@ -1054,12 +1141,15 @@ def run_agent_method_call(
             # A stop sent before this response arrives names the run by
             # the id its caller made (stop by request id).
             client_request_id=client_request_id,
+            client_request_fingerprint=fingerprint,
         )
     except BaseException as exc:
         _s._release_run_reservation(session_id, msg_id)
-        if getattr(exc, "code", None) == "request_admitted":
-            # The first attempt was admitted after the look above.
-            return _repeated_call(repeated_send(session_id, client_request_id), session_id)
+        from openprogram.runtime.execution.store import ExecutionConflict
+
+        if client_request_id and isinstance(exc, ExecutionConflict) and exc.code == "request_admitted":
+            repeat = repeated_send(session_id, client_request_id, fingerprint, True)
+            return _function_refusal(repeat, session_id)
         return {
             "error": f"failed to persist the execution record: {type(exc).__name__}: {exc}",
             "code": "execution_record_failed",

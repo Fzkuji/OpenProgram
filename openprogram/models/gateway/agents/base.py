@@ -53,6 +53,10 @@ class Field:
     OpenProgram's, not in their place (magpie's ``Direct`` options: DeepSeek
     Harness's DeepSeek models): its pick is either, and a reseat moves only a
     pick of OpenProgram's."""
+    keychain: bool = False
+    """A kept choice that is the person's permission to use macOS' keychain for
+    this agent (``host/_platform/keychain.py``): there it is turned on only by
+    an act of theirs, and the row says what the keychain is used for."""
 
 
 #: The ``Write.members`` key of a file that is itself one JSON list.

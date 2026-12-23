@@ -2,7 +2,8 @@
 
 Every ``[worker]`` line reads ``[worker +12.3s] execution store: ready``, so
 a slow start can be read from the worker log: the gap between two lines is
-the step between them.
+the step between them. In the log its date stands in front
+(``process_logging.date_every_line``).
 """
 from __future__ import annotations
 

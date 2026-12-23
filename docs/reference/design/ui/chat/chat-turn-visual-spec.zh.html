@@ -19,9 +19,9 @@
 <tbody>
 <tr><th scope="row">用户气泡</th><td><code translate="no">--user-msg-bg</code>（<code translate="no">--bg-input</code>），16px 圆角，内边距 10px 16px，静态 <code translate="no">--composer-shadow</code>（悬停加深），按内容收缩、最高 75% 靠右对齐。采用默认系统无衬线字体（<code translate="no">-apple-system</code> / <code translate="no">SF Pro Text</code> + <code translate="no">PingFang SC</code>）与 <code translate="no">--bg-primary</code> 行内代码底色，与输入框保持一致、不做改动。</td><td>窄屏下 <code translate="no">max-width: 88%</code>；内部代码块与折叠粘贴用 <code translate="no">--bg-primary</code> / <code translate="no">--bg-tertiary</code> 内嵌。设定 Goal 的那条消息（<code translate="no">startsGoal</code>）在文字第一行开头放靶心图标（16）和“目标”，<code translate="no">--accent-blue</code>，字重 500。</td></tr>
 <tr><th scope="row">助手回复</th><td>平铺在页面上，保持紧凑 15px / 1.5 行高（<code translate="no">--reply-gap: 14px</code>），默认系统无衬线字体（<code translate="no">-apple-system</code> / <code translate="no">SF Pro Text</code> + <code translate="no">PingFang SC</code>）配与 Codex 对齐的 <code translate="no">font-weight: 430</code> 统一正文与行内代码，可选 <code translate="no">Google Sans Flex</code>（<code translate="no">wdth: 92, ROND: 0</code>），克制标题 <code translate="no">18/16/15px</code>（字重 600）。正文与表格统一 15px 同色系蓝：<code translate="no">--md-code-ink</code> 胶囊（<code translate="no">--md-code-bg</code>）与 <code translate="no">--md-link</code> 链接；实心圆点、10px <code translate="no">Google Sans Code</code> 代码卡（<code translate="no">--fs-chat</code>）、3px 蓝竖线引用与横线表格（<code translate="no">--fs-chat</code>）。</td><td>没有 token 或服务等级页脚。</td></tr>
-<tr><th scope="row">排队行</th><td>气泡表面，10px 圆角，位于输入框上方</td><td>尚未发送的用户消息</td></tr>
-<tr><th scope="row">发送中</th><td>气泡 60% 不透明度</td><td>未送达服务器的发送在气泡下一行说明。</td></tr>
-<tr><th scope="row">编辑框</th><td>占满整列，<code translate="no">--bg-input</code>，23px 圆角，输入框阴影，悬停和聚焦时加深</td><td>保留的附件（可逐个移除）、新附件条、带 @ 文件提及的输入行。底行：回形针（ghost 圆形 <code translate="no">icon-sm</code>，“添加图片或文件”），然后取消（elevated sm）和保存并重发（primary sm）。Esc 取消，⌘/Ctrl+Enter 保存，可拖入文件。动作行隐藏。</td></tr>
+<tr><th scope="row">排队行</th><td>输入框上方一张卡片中的一行：气泡表面，16px 圆角</td><td>尚未发送的用户消息</td></tr>
+<tr><th scope="row">发送中</th><td>气泡 60% 不透明度</td><td>气泡下方区分明确拒绝和未收到回执。请求 ID 冲突时说明拒绝原因。超时或断线时显示“发送结果待确认”。</td></tr>
+<tr><th scope="row">编辑框</th><td>占满整列，<code translate="no">--bg-input</code>，16px 圆角，输入框阴影，悬停和聚焦时加深</td><td>保留的附件（可逐个移除）、新附件条、带 @ 文件提及的输入行。底行：回形针（ghost <code translate="no">icon-xs</code>，“添加图片或文件”），然后取消（elevated xs）和保存并重发（primary xs）。Esc 取消，⌘/Ctrl+Enter 保存，可拖入文件。动作行隐藏。</td></tr>
 </tbody>
 </table>
 <p class="note">有两个标记不是头像：多代理会话里非 main 的具名代理回复上方 18px 的身份行，以及手动函数运行的 ƒ 标记。</p>
@@ -32,11 +32,11 @@
 <tbody>
 <tr><th scope="row">位置</th><td>每条消息下方：用户气泡下靠右对齐、助手回复下靠左对齐，间距 <code translate="no">--reply-gap</code> − 3px。高度固定 24px。同一串连发消息之间没有这块空间，操作条浮在自己的气泡正下方。</td></tr>
 <tr><th scope="row">运行中发送的消息</th><td>画在回复里，气泡、动作行和间距与其他用户消息相同，普通回复和任务块里都一样。只有悬停的那条消息显示动作行；悬停它外面的回复不会显示。</td></tr>
-<tr><th scope="row">顺序</th><td>时间戳、复制、重新生成和钉为章节（助手）、编辑（用户）、回退到这里（用户，之后的回复改过文件时）、同级版本的 ‹ N / M ›</td></tr>
-<tr><th scope="row">按钮</th><td>Ghost 圆形 <code translate="no">icon-xs</code>（24px），16px 动画线性图标，静止时弱色，悬停时主色加圆形弱填充。悬停和键盘聚焦驱动图标动画。</td></tr>
+<tr><th scope="row">顺序</th><td>时间戳、复制、重新生成和钉为章节（助手）、编辑、回退到这里和从这里分叉（用户）、同级版本的 ‹ N / M ›</td></tr>
+<tr><th scope="row">按钮</th><td>Ghost <code translate="no">icon-xs</code>（24px，8px 圆角），16px 动画线性图标，静止时弱色，悬停时主色加弱填充。悬停和键盘聚焦驱动图标动画。</td></tr>
 <tr><th scope="row">标签</th><td>1.5 秒后显示 <code translate="no">HoverTip</code> + <code translate="no">TipBody</code>，绝不用原生 title；文字同 <code translate="no">aria-label</code></td></tr>
 <tr><th scope="row">可见性</th><td>消息悬停或含焦点前透明。触屏和已钉章节始终可见。</td></tr>
-<tr><th scope="row">忙碌、已复制</th><td>禁用时 40% 不透明度。复制后显示绿色对勾 1.2 秒。</td></tr>
+<tr><th scope="row">忙碌、已复制</th><td>禁用时 40% 不透明度。对话运行时重新生成和编辑被禁用，提示写明原因；重新生成失败时弹出提示。复制后显示绿色对勾 1.2 秒。</td></tr>
 </tbody>
 </table>
 
@@ -393,12 +393,12 @@
 <thead class="sr"><tr><th scope="col">情形</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">发送准备</th><td>按草稿所有者跨输入框预留。相同待处理签名的重复提交被忽略；改动过的草稿保持可编辑并提示未发送；其他对话独立准备。</td></tr>
-<tr><th scope="row">签名</th><td>草稿文本，附件 id、顺序和 <code translate="no">sourcePath</code>，以及 <code translate="no">thinking</code>、<code translate="no">toolsEnabled</code>、<code translate="no">toolsProfile</code>、<code translate="no">webSearchEnabled</code>、<code translate="no">fastEnabled</code>、<code translate="no">fastSupported</code>。不含附件 base64 和聚焦/绑定呈现。权限、模型、项目和频道仍在 <code translate="no">sendChatMessage</code> 中后绑定。</td></tr>
+<tr><th scope="row">签名</th><td>草稿文本，附件 id、顺序和 <code translate="no">sourcePath</code>，以及 <code translate="no">thinking</code>、<code translate="no">webSearchEnabled</code>、<code translate="no">fastEnabled</code>、<code translate="no">fastSupported</code>。不含附件 base64 和聚焦/绑定呈现。权限、模型、项目和频道仍在 <code translate="no">sendChatMessage</code> 中后绑定。</td></tr>
 <tr><th scope="row">文件提及</th><td>一个 15 秒批次期限，包括响应体；未解析的提及保留原文</td></tr>
 <tr><th scope="row">释放</th><td>传输交接或失败后。完成时只清除未变的捕获草稿。</td></tr>
-<tr><th scope="row">排队</th><td>当前回合后按序分发。会话队列和编辑顺序相互独立；附件走普通队列投递。</td></tr>
+<tr><th scope="row">排队</th><td>每个分支按顺序发送符合条件的草稿。切换到其他分支时，原消息和附件<a href="../turn-lifecycle/send-queue-reliability.zh.html#branch-destination">暂停发送</a>。</td></tr>
 <tr><th scope="row">已消费的引导输入</th><td>显示在前后回复内容之间。其用户节点独立；回复保存有序边界，流式、取消和历史共用。旧记录用前驱边，绝不猜测文本偏移。</td></tr>
-<tr><th scope="row">投递</th><td>同一命令在它的执行或会话的运行变化、或连接重新打开时再问一次，不改变等待标签，且在 provider 静默时也工作。待定或不确定的项不能重发、编辑或移除。明确拒绝保留排队草稿；传输失败保持不确定，绝不重发。</td></tr>
+<tr><th scope="row">投递</th><td>同一命令在它的执行或会话的运行变化、或连接重新打开时再问一次，不改变等待标签，且在 provider 静默时也工作。等待中的项只有在命令被撤回后才能编辑或移除，在安全点取走它之前都能撤回；结果不确定的项不会作为普通消息发出。明确拒绝保留排队草稿。</td></tr>
 <tr><th scope="row">流式引导</th><td>接受的文本中断进行中的文字或推理，保留已输出内容，关闭请求，在下一次模型请求前应用持久化命令。工具调用参数、运行中的工具和结构化输出等到安全点；不重放或取消工具。</td></tr>
 <tr><th scope="row">待引导时停止</th><td>保留部分回复及其历史位置。被取消拒绝的命令保持为带发送按钮的未发送草稿，绝不自动变成新回合。投影只能用比较并设置，把确切的顶层回合从其用户节点推进到其助手节点。</td></tr>
 </tbody>

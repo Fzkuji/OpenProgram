@@ -16,7 +16,7 @@ from .config import MemoryConfig
 from .guidance import repair_guidance
 from ..prompts import FEW_SHOT_INSTRUCTIONS, SYSTEM_PROMPT
 from .tools import management_tools
-from .transaction import TransactionError
+from .transaction import BatchCommit, TransactionError
 from .workspace import MemoryWorkspace
 from ..workspace_layout import runtime_dir
 
@@ -77,6 +77,13 @@ def _commit_turn(
     try:
         workspace.commit_edits(*baseline)
     except Exception as exc:
+        # A completed install, a superseded batch or revoked permission
+        # cannot be fixed by giving the model the same edits again.
+        from ..policy import MemoryPolicyError
+
+        if (workspace.committed or isinstance(exc, MemoryPolicyError)
+                or (isinstance(exc, TransactionError) and (exc.retryable or exc.code == "CONCURRENT_UPDATE"))):
+            raise
         message = f"{type(exc).__name__}: {exc}"
         audit.append({
             "tool": "commit", "status": "error", "output": message,
@@ -289,6 +296,7 @@ def _run_agent(
     history_dir: str | Path | None = None,
     stage: str | None = None,
     allowed_new_source_refs: set[str] | None = None,
+    batch_commit: BatchCommit | None = None,
     focus: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run one memory stage on a staged copy and install what it wrote.
@@ -308,6 +316,7 @@ def _run_agent(
         memory_dir,
         config=config,
         allowed_new_source_refs=allowed_new_source_refs,
+        batch_commit=batch_commit,
     )
     try:
         # A write is about its conversation; an organize pass already
@@ -342,6 +351,8 @@ def _run_agent(
         budget = StepBudget(config.max_turns)
 
         def run_turn(*, prompt: str, stage: str, max_turns: int) -> Any:
+            if batch_commit is not None:
+                batch_commit.validate()
             result = _turn(
                 agent, workspace, audit, prompt=prompt,
                 system_prompt=system_prompt, config=config,

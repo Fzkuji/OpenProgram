@@ -8,6 +8,7 @@ from openprogram.models.providers.adapters.google.google import _build_config
 from openprogram.models.providers.adapters.google_gemini_cli.google_gemini_cli import _build_request_body
 from openprogram.models.providers.adapters.openai_completions import openai_completions
 from openprogram.models.providers.types import Context, Model, SimpleStreamOptions
+from tests.support.request_wire import sdk_body
 
 
 def _model(api: str, provider: str, base_url: str, model_id: str = "m") -> Model:
@@ -33,7 +34,7 @@ def _completions_params(monkeypatch, base_url: str, stop) -> dict:
 
     class Completions:
         async def create(self, **params):
-            captured.update(params)
+            captured.update(sdk_body(params))
             return Empty()
 
     class Client:
@@ -63,7 +64,7 @@ def test_anthropic_sends_stop_sequences(monkeypatch) -> None:
         pass
 
     def on_payload(params, model):
-        captured.update(params)
+        captured.update(sdk_body(params))
         raise Captured
 
     monkeypatch.setattr(anthropic, "_build_client", lambda *args, **kwargs: (object(), False))

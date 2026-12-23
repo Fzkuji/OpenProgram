@@ -69,6 +69,41 @@ _opener = ThreadPoolExecutor(max_workers=1, thread_name_prefix="routing-overview
 _opening: dict[tuple, Future] = {}
 
 
+_OUTSIDE_HARNESSES = frozenset({
+    "codex",
+    "claude-code",
+    "deepseek-harness",
+    "gemini-cli",
+    "antigravity",
+    "hermes",
+    "cursor",
+})
+_HARNESS_ALIASES = {
+    "claude_code": "claude-code",
+    "gemini_cli": "gemini-cli",
+}
+
+
+def _harness_provider(session: dict, meta: dict | None = None) -> str:
+    """Resolve ``<harness>-harness`` for outside-harness sessions when no LLM provider is recorded."""
+    settings = session.get("settings")
+    raw = (
+        (meta or {}).get("harness")
+        or session.get("harness")
+        or (settings.get("harness") if isinstance(settings, dict) else None)
+        or session.get("source")
+    )
+    if not isinstance(raw, str):
+        return ""
+    norm = raw.strip().lower()
+    norm = _HARNESS_ALIASES.get(norm, norm)
+    if norm in _OUTSIDE_HARNESSES:
+        return norm if norm.endswith("-harness") else f"{norm}-harness"
+    if norm.endswith("-harness") and norm[:-8] in _OUTSIDE_HARNESSES:
+        return norm
+    return ""
+
+
 def _split_model(value: Any) -> tuple[str, str]:
     if isinstance(value, dict):
         return str(value.get("provider") or ""), str(value.get("id") or value.get("model") or "")
@@ -96,6 +131,7 @@ def _branch_lanes(db, session: dict) -> list[dict]:
     for tip in tips:
         head = tip["head_msg_id"]
         provider = model = ""
+        last_llm_meta: dict | None = None
         depth, spawned, seen, cursor = 0, False, set(), head
         while cursor and cursor not in seen:
             seen.add(cursor)
@@ -107,6 +143,7 @@ def _branch_lanes(db, session: dict) -> list[dict]:
             if not model and node.is_llm():
                 provider = str(meta.get("provider") or "")
                 model = str(meta.get("model") or node.name or "")
+                last_llm_meta = meta
             if is_spawn_branch_root(meta):
                 spawned = True
             cursor = node.predecessor
@@ -115,7 +152,7 @@ def _branch_lanes(db, session: dict) -> list[dict]:
         if not model:
             continue
         if not provider:
-            provider = session_provider
+            provider = session_provider or _harness_provider(session, last_llm_meta)
         lanes.append({
             "kind": "sub_agent" if spawned else "branch",
             "id": head,
@@ -184,6 +221,9 @@ def _accounts(providers: list[str]) -> dict[str, list[dict]]:
     now_ms = int(time.time() * 1000)
     out: dict[str, list[dict]] = {}
     for p in providers:
+        if not p or p.endswith("-harness"):
+            out[p] = []
+            continue
         rows = []
         for cred in store.get(resolve(p)).credentials:
             if not cred.enabled:

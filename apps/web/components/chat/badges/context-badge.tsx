@@ -17,7 +17,9 @@
  * vanishing from the controls row. Tooltip carries the
  * "Context used / window (pct)" breakdown.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/shallow";
 import { useSessionStore } from "@/lib/session-store";
 import { useSessionScope } from "@/lib/session-store/session-scope";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -29,7 +31,9 @@ import { buttonVariants } from "@/components/ui/button";
 import { Turning } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import {
+  type ContextBreakdown,
   hasContextBreakdown,
+  peekContextBreakdownCache,
   readContextBreakdownCache,
   readDraftContextBreakdown,
   subscribeContextBreakdownCache,
@@ -68,11 +72,7 @@ function useLaidOut(ref: RefObject<HTMLElement | null>, active: boolean): boolea
 }
 
 export function ContextBadge({ sessionId }: ContextBadgeProps) {
-  // Resolve session: caller may pass `sessionId` (legacy ChatView path)
-  // or omit it (Composer path) — in the latter case we fall back to the
-  // store's current conversation id.
-  const currentSessionId = useSessionStore((s) => s.currentSessionId);
-  const sid = sessionId ?? currentSessionId;
+  const sid = useSessionStore((s) => sessionId ?? s.currentSessionId);
 
   // 点 badge 弹出 /context 分类分解面板（随时看当前会话 context 构成）。
   // open 状态放本会话的 scope store —— /context slash 命令也能切它，而分屏
@@ -88,31 +88,41 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
   // 当前分支头：切分支时 store.heads 会更新，弹窗据此重取该分支的上下文。
   const headId = useSessionStore((s) => (sid ? s.heads[sid] : undefined));
 
-  const sessionUsage = useSessionStore((s) => (sid ? s.tokens[sid] : undefined));
+  const sessionUsage = useSessionStore((s) => (sid ? s.tokens[sid] : undefined), shallow);
   const sessionWindow = useSessionStore((s) => (sid ? s.contextWindow[sid] : undefined));
   const compacting = useSessionStore((s) =>
     Boolean(sid && isCompacting(s.runningTasks[sid])),
   );
 
-  // The messages bring the whole snapshot with them. Asked for beside them
-  // it holds the conversation on its computer, and they wait for it.
-  const reading = useSessionStore((s) => Boolean(sid && s.transcriptReadStatus?.[sid] === "loading"));
-
-  // Paint from the ring the moment this session is focused. GET /context
-  // only fills category detail, and never blocks the click.
+  // The transcript can carry the entire snapshot. Its read status controls
+  // fetching, never how the ring looks. A reread may start and finish without
+  // changing any value the badge displays.
   useEffect(() => {
-    if (!sid || reading) return;
-    const fromStats = statsSnapshot(sessionUsage, sessionWindow);
-    if (!readContextBreakdownCache(sid, headId ?? null) && fromStats) {
-      writeContextBreakdownCache(sid, headId ?? null, fromStats);
-    }
-    // Another branch's snapshot standing in (the session's latest) is
-    // counted against that branch's model: this branch reads its own.
-    if (!hasContextBreakdown(sid, headId ?? null)
-        || readContextBreakdownCache(sid, headId ?? null)?.tools == null) {
-      warmContextBreakdown(sid, headId ?? null, { focus: true });
-    }
-  }, [sid, headId, sessionUsage, sessionWindow, reading]);
+    if (!sid) return;
+    let live = true;
+    const warm = () => {
+      const state = useSessionStore.getState();
+      if (!live || state.transcriptReadStatus[sid] === "loading") return;
+      const head = state.heads[sid] ?? null;
+      const cached = readContextBreakdownCache(sid, head);
+      if (!cached) {
+        const snapshot = statsSnapshot(state.tokens[sid], state.contextWindow[sid]);
+        if (snapshot) writeContextBreakdownCache(sid, head, snapshot);
+      }
+      if (!hasContextBreakdown(sid, head) || cached?.tools == null) {
+        warmContextBreakdown(sid, head, { focus: true });
+      }
+    };
+    warm();
+    const unsubscribe = useSessionStore.subscribe((next, prev) => {
+      const status = next.transcriptReadStatus[sid];
+      if (prev.transcriptReadStatus[sid] !== "loading" || !status || status === "loading") return;
+      // acceptSessionLoad marks ready before applying the new head and
+      // breakdown. Inspect both after that operation, unless the pane left.
+      queueMicrotask(warm);
+    });
+    return () => { live = false; unsubscribe(); };
+  }, [sid, headId, sessionUsage, sessionWindow]);
 
   // The shared Popover owns placement (above the ring, right edges aligned,
   // lifted 9px: the row's 10px band gap minus the 1px ring, so it sits on
@@ -137,7 +147,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
   const fallbackProvider = useSessionStore((s) => s.agentSettings.chat?.provider);
   const fallbackModel = useSessionStore((s) => s.agentSettings.chat?.model);
   const draftProjectId = useSessionStore((s) =>
-    s.activeChatKey ? s.pendingProjectsByChat[s.activeChatKey] ?? null : null);
+    !sid && s.activeChatKey ? s.pendingProjectsByChat[s.activeChatKey] ?? null : null);
   // The ring, its tip and the /context card read one snapshot
   // (lib/chat/context-occupancy), so they always show the same number: the
   // session's last context_stats, and before the first one the card's
@@ -147,32 +157,27 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
   // estimate into the session's snapshot (adoptDraftContextBreakdown), so
   // the number and window hold until GET /context and context_stats
   // replace them.
-  const readSnapshot = () => sid
-    ? readContextBreakdownCache(sid, headId ?? null)
-    : readDraftContextBreakdown(fallbackProvider, fallbackModel, draftProjectId);
-  const [, setCacheTick] = useState(0);
-  const cached = readSnapshot();
-  const cachedRef = useRef(cached);
-  cachedRef.current = cached;
+  // The open panel subscribes to the full breakdown independently. Keep
+  // the ring snapshot stable when only categories or another chat change.
+  const selectRing = useShallow((cached: ContextBreakdown | null) => {
+    const snapshot = sid ? occupancySnapshot(cached, sessionUsage, sessionWindow) : cached;
+    return { ...occupancyOf(snapshot), model: sessionUsage?.model || snapshot?.model || fallbackModel || "" };
+  });
+  const readRing = () => selectRing(sid
+    ? peekContextBreakdownCache(sid, headId)
+    : readDraftContextBreakdown(fallbackProvider, fallbackModel, draftProjectId));
+  const occupancy = useSyncExternalStore(subscribeContextBreakdownCache, readRing, readRing);
   useEffect(() => {
-    if (!Object.is(cachedRef.current, readSnapshot())) {
-      setCacheTick((t) => t + 1);
-    }
     if (!sid && (fallbackProvider || fallbackModel)) {
       warmDraftContextBreakdown(fallbackProvider, fallbackModel, draftProjectId);
     }
-    return subscribeContextBreakdownCache(() => setCacheTick((t) => t + 1));
-    // readSnapshot reads only these.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sid, headId, fallbackProvider, fallbackModel, draftProjectId]);
-  const snapshot = sid ? occupancySnapshot(cached, sessionUsage, sessionWindow) : cached;
-  const occupancy = occupancyOf(snapshot);
+  }, [sid, fallbackProvider, fallbackModel, draftProjectId]);
 
   // 永远渲染圆环：还没有 usage 的会话（或还没有会话）显示 0 进度的空环，
   // 而不是整个消失（“圆环不见了”就是以前 return null 造成的）。
   // tooltip: 用量 + 模型/provider 元信息。context_stats 里的 model 比
   // agentSettings 更精确（单 turn 内可能切了 provider，agentSettings 是最终值）。
-  const modelLabel = sessionUsage?.model || snapshot?.model || fallbackModel || "";
+  const modelLabel = occupancy.model;
   const providerLabel = sessionUsage?.provider || fallbackProvider || "";
   const metaLine = [providerLabel, modelLabel].filter(Boolean).join(" · ");
 

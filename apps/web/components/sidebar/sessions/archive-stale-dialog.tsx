@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Dialog,
   DialogContent,
@@ -138,28 +139,25 @@ export function ArchiveStaleDialog({
         </DialogHeader>
 
         <div className="grid gap-3 py-1">
-          <div className="flex items-center gap-1.5">
-            <span className="text-fs-xs text-text-muted mr-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-fs-sm text-text-muted">
               {text("Inactive for", "无活动超过")}
             </span>
-            {DAY_CHOICES.map((d) => {
-              const active = days === d;
-              return (
-                <button
-                  key={d}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setDays(d)}
-                  className={`rounded-md px-2.5 py-1 text-fs-xs transition-colors cursor-pointer border ${
-                    active
-                      ? "bg-bg-selected text-text-bright border-border-active"
-                      : "bg-bg-tertiary text-text-secondary border-border hover:text-text-primary"
-                  }`}
-                >
+            <ToggleGroup
+              type="single"
+              variant="segmented"
+              value={String(days)}
+              onValueChange={(value) => {
+                if (!busy && value) setDays(Number(value));
+              }}
+              aria-label={text("Inactive duration", "无活动时长")}
+            >
+              {DAY_CHOICES.map((d) => (
+                <ToggleGroupItem key={d} value={String(d)} disabled={busy}>
                   {text(`${d} days`, `${d} 天`)}
-                </button>
-              );
-            })}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
           </div>
 
           <div className="rounded-md border border-border bg-bg-tertiary px-3 py-2.5 text-fs-xs">
@@ -168,7 +166,7 @@ export function ArchiveStaleDialog({
                 {text("Counting inactive chats…", "正在统计可归档会话…")}
               </span>
             ) : error ? (
-              <span className="text-status-error">{error}</span>
+              <span className="text-destructive" role="alert">{error}</span>
             ) : (
               <div className="grid gap-1">
                 <div className="text-text-primary font-medium">

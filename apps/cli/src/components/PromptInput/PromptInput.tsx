@@ -14,10 +14,10 @@ import {
   nextGraphemeBoundary,
   previousGraphemeBoundary,
 } from '../../runtime/utils/intl.js';
-import { clearDraft, getDraft, setDraft } from '../../utils/draftStore.js';
+import { clearDraft, getDraft, setDraft, type EditorDrafts } from '../../utils/draftStore.js';
 import { useKeybindings } from '../../keybindings/KeybindingsContext.js';
 import { QueuedMessages } from './QueuedMessages.js';
-import type { QueuedMessage } from '../../utils/messageQueue.js';
+import { beforeDraft, type QueuedMessage } from '../../utils/messageQueue.js';
 import {
   attachmentFromBytes,
   attachmentFromPath,
@@ -59,15 +59,18 @@ export interface PromptInputProps {
   /** Text injected by an external picker, then consumed into local input state. */
   initialDraft?: string;
   onDraftApplied?: () => void;
+  /** Messages that were not sent, oldest first: they go before what is typed. */
+  returned?: QueuedMessage[];
+  onReturnedApplied?: () => void;
+  /** Holds what is typed now: the stored draft follows it with a delay. */
+  typedText?: React.MutableRefObject<string>;
   /** Open cross-session context search. Receives the current draft. */
   onContextSearch?: (draft: string) => void;
   /** Empty prompt + `?` opens the keyboard shortcut reference. */
   onShowShortcuts?: () => void;
-  /** Session id used as the persistence key for per-session drafts.
-   *  ``null`` / ``undefined`` falls back to a "__new__" slot so the
-   *  draft typed before a session exists still persists. Match what
-   *  the web composer does in ``session-store.ts``. */
+  /** Conversation and branch. Text persists, attachment bytes stay in this REPL. */
   draftKey?: string | null;
+  drafts?: EditorDrafts;
   /** Vim keybindings (the `editor.vim_mode` setting, utils/vim.ts). */
   vim?: boolean;
 }
@@ -270,9 +273,13 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   history,
   initialDraft,
   onDraftApplied,
+  returned,
+  onReturnedApplied,
+  typedText,
   onContextSearch,
   onShowShortcuts,
   draftKey,
+  drafts,
   onQueue,
   queued = [],
   onTakeQueued,
@@ -296,14 +303,11 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       setQueueIndex(queued.length ? queued.length - 1 : null);
     }
   }, [queued.length, queueIndex]);
-  // A terminal can deliver several printable keys plus Enter in one stdin
-  // read (notably ConPTY and programmatic paste). React batches that read, so
-  // render-state alone is stale until every key has been dispatched. Keep the
-  // editing cursor synchronous as well as reactive so characters retain order
-  // and Enter submits the complete line.
-  const valueRef = useRef(value);
+  // The text and cursor also change between keys, by an image read from the
+  // clipboard or a returned message, so handlers read them from refs.
+  const ownText = useRef(value);
+  const valueRef = typedText ?? ownText;
   const inputCursorRef = useRef(cursor);
-  valueRef.current = value;
   inputCursorRef.current = cursor;
   const replaceInput = (next: string, nextCursor = next.length) => {
     valueRef.current = next;
@@ -385,13 +389,31 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   // value as if the user had just typed it.
   const hydratedRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    const loaded = getDraft(draftKey);
+    const draft = draftKey && drafts ? drafts.open(draftKey) : { text: getDraft(draftKey), files: [] };
     hydratedRef.current = draftKey;
-    replaceInput(loaded);
+    attachmentsRef.current = draft.files;
+    setAttachments(attachmentsRef.current);
+    replaceInput(initialDraft ?? draft.text);
     setHistoryIndex(-1);
     resetVim();
+    return () => {
+      // A checkout can unmount before the debounced write. Never persist file bytes.
+      if (draftKey) drafts?.save(draftKey, valueRef.current, attachmentsRef.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftKey]);
+  }, [draftKey, drafts]);
+  // After the stored draft was read, which would replace the message again.
+  useEffect(() => {
+    if (!returned?.length) return;
+    let draft = { text: valueRef.current, attachments: attachmentsRef.current };
+    for (const message of [...returned].reverse()) draft = beforeDraft(message, draft.text, draft.attachments);
+    attachmentsRef.current = draft.attachments;
+    setAttachments(draft.attachments);
+    replaceInput(draft.text);
+    setHistoryIndex(-1);
+    onReturnedApplied?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [returned]);
   useEffect(() => {
     // Don't write until hydration for the current key has settled —
     // the first render after a draftKey switch still has the old
@@ -643,8 +665,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       if (key.tab && !key.shift) {
         const cmd = matches[menuIndex]!;
         const next = `/${cmd.name} `;
-        setValue(next);
-        setCursor(next.length);
+        replaceInput(next);
         return;
       }
       if (key.return) {

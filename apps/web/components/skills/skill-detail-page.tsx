@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { Markdown } from "@/lib/format-utils/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { CAPSULE_GROOVE, CAPSULE_OPTION, CAPSULE_SCROLLER, CHOSEN_OPTION } from "@/components/ui/capsule";
 import { ManagePage, ManagePageHeader } from "@/components/ui/manage-page";
 import { SlidingThumb } from "@/components/ui/sliding-thumb";
@@ -96,11 +98,12 @@ export function SkillDetailPage({ name }: { name: string }) {
   // The kept detail draws at once; it is read again behind it.
   const [detail, setDetail] = useState<SkillDetail | null>(() => lastKept<SkillDetail>(detailKey(name)) ?? null);
   const [tab, setTab] = useState<Tab>("skill");
-  const [copied, setCopied] = useState(false);
   // Inline editor
   const [editing, setEditing] = useState(false);
+  const [loadingEdit, setLoadingEdit] = useState(false);
   const [editText, setEditText] = useState("");
   const [saving, setSaving] = useState(false);
+  const editRequestRef = useRef(0);
   // Files viewer
   const [openFile, setOpenFile] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string | null>(null);
@@ -115,6 +118,9 @@ export function SkillDetailPage({ name }: { name: string }) {
   routerRef.current = router;
   useEffect(() => {
     const controller = new AbortController();
+    editRequestRef.current += 1;
+    setEditing(false);
+    setLoadingEdit(false);
     setDetail(lastKept<SkillDetail>(detailKey(name)) ?? null);
     readUntilAnswered(detailKey(name), () => readDetail(name), controller.signal)
       .then(setDetail)
@@ -179,6 +185,9 @@ export function SkillDetailPage({ name }: { name: string }) {
     return (
       <ManagePage>
         <ManagePageHeader title={name} railToggle={backLink} />
+        <div className="px-6 py-4 max-[760px]:px-4">
+          <DelayedLoading rows={5} />
+        </div>
       </ManagePage>
     );
   }
@@ -189,39 +198,49 @@ export function SkillDetailPage({ name }: { name: string }) {
   // it came from a remote source; the prefix is the slug we'd reinstall from.
   const namespace = detail.name.includes("/") ? detail.name.split("/", 1)[0] : "";
 
-  const doCopy = () => {
-    navigator.clipboard.writeText(installCmd).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
-
   const doDelete = async () => {
     if (!(await confirmAction({
       title: text(`Delete skill "${detail.name}"?`, `删除技能“${detail.name}”？`),
       confirmLabel: text("Delete", "删除"),
       destructive: true,
     }))) return;
-    await fetch(`/api/skills/${encodePath(detail.name)}`, { method: "DELETE" });
-    router.push("/skills");
+    try {
+      const r = await fetch(`/api/skills/${encodePath(detail.name)}`, { method: "DELETE" });
+      if (!r.ok) {
+        const body = await r.text().catch(() => "");
+        throw new Error(`HTTP ${r.status}${body ? `: ${body.slice(0, 200)}` : ""}`);
+      }
+      router.push("/skills");
+    } catch (e) {
+      showToast(text(`Delete failed: ${e}`, `删除失败：${e}`), { tone: "error" });
+    }
   };
 
   const canEdit = ["project", "user", "remote-cache"].includes(detail.source);
 
-  const startEdit = () => {
-    // Reconstruct full file contents from frontmatter + body. The
-    // server returns ``body`` post-frontmatter and ``description`` etc.
-    // separately — to keep edits faithful we read the raw file via the
-    // file endpoint and let the user see the whole thing.
-    setEditText(detail.body); // pre-fill with body; user may extend frontmatter via raw text
-    setEditing(true);
-    // Lazy: also fetch the raw file so frontmatter survives a save.
-    fetch(`/api/skills/${encodePath(detail.name)}/file?path=SKILL.md`)
-      .then((r) => r.ok ? r.json() as Promise<{ content?: unknown }> : null)
-      .then((data) => {
-        if (typeof data?.content === "string" && data.content) setEditText(data.content);
-      })
-      .catch(() => { /* ignore */ });
+  const startEdit = async () => {
+    if (loadingEdit) return;
+    // Fetch the raw SKILL.md first so frontmatter survives a save and async
+    // resolution can never clobber early user keystrokes.
+    const requestId = ++editRequestRef.current;
+    setLoadingEdit(true);
+    setTab("skill");
+    let nextText = detail.body;
+    try {
+      const r = await fetch(`/api/skills/${encodePath(detail.name)}/file?path=SKILL.md`);
+      if (r.ok) {
+        const data = await r.json() as { content?: unknown };
+        if (typeof data?.content === "string" && data.content) nextText = data.content;
+      }
+    } catch {
+      /* fall back to detail.body */
+    } finally {
+      if (editRequestRef.current === requestId) {
+        setEditText(nextText);
+        setEditing(true);
+        setLoadingEdit(false);
+      }
+    }
   };
 
   const saveEdit = async () => {
@@ -249,6 +268,7 @@ export function SkillDetailPage({ name }: { name: string }) {
 
   const tabOrder: Tab[] = ["skill", "files", "versions"];
   const moveTab = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (editing) return;
     let next = index;
     if (event.key === "ArrowRight") next = (index + 1) % tabOrder.length;
     else if (event.key === "ArrowLeft") next = (index - 1 + tabOrder.length) % tabOrder.length;
@@ -278,7 +298,9 @@ export function SkillDetailPage({ name }: { name: string }) {
               }}>{text("Use in chat", "在对话中使用")} →</Button>
             )}
             {canEdit && !editing && (
-              <Button variant="elevated" size="default" onClick={startEdit}>{text("Edit", "编辑")}</Button>
+              <Button variant="elevated" size="default" onClick={() => void startEdit()} disabled={loadingEdit}>
+                {loadingEdit ? text("Loading...", "加载中...") : text("Edit", "编辑")}
+              </Button>
             )}
             {editing && (
               <>
@@ -310,22 +332,24 @@ export function SkillDetailPage({ name }: { name: string }) {
           )}
 
           {/* install command card */}
-          <div className="mb-4 overflow-hidden rounded-xl border border-border">
+          <div className="mb-4 overflow-hidden rounded-xl border border-border bg-bg-primary">
             <div className="flex items-center justify-between border-b border-border bg-bg-secondary px-3 py-1.5">
               <span className="text-fs-2xs font-semibold uppercase tracking-wide text-text-secondary">{text("Install", "安装")}</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={doCopy}
+              <CopyButton
+                value={installCmd}
+                label={text("Copy install command", "复制安装命令")}
                 className="text-text-secondary hover:text-text-bright"
-              >
-                {copied ? text("Copied", "已复制") : text("Copy", "复制")}
-              </Button>
+              />
             </div>
-            <pre className="overflow-x-auto px-3 py-2 font-mono text-fs-2xs text-text-bright">
-              {installCmd}
-            </pre>
+            <div className="relative">
+              <pre className="overflow-x-auto whitespace-pre px-3 py-2 pr-6 font-mono text-fs-2xs text-text-bright">
+                {installCmd}
+              </pre>
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-linear-to-l from-bg-primary to-transparent"
+              />
+            </div>
           </div>
 
           {/* tabs: SKILL.md / Files / Versions */}
@@ -338,7 +362,8 @@ export function SkillDetailPage({ name }: { name: string }) {
                   role="tab"
                   aria-selected={tabId === tab}
                   tabIndex={tabId === tab ? 0 : -1}
-                  onClick={() => setTab(tabId)}
+                  disabled={editing && tabId !== "skill"}
+                  onClick={() => { if (!editing) setTab(tabId); }}
                   onKeyDown={(event) => moveTab(event, index)}
                   className={CAPSULE_OPTION}
                 >
@@ -373,26 +398,26 @@ export function SkillDetailPage({ name }: { name: string }) {
             )
           )}
           {tab === "files" && (
-            <div className="flex min-h-[40vh] gap-4 max-[760px]:flex-col">
-              <ul className="w-[260px] shrink-0 space-y-1 text-fs-2xs max-[760px]:w-full">
+            <div className="flex min-h-[40vh] gap-4 max-[1100px]:flex-col">
+              <ul className="w-[240px] shrink-0 space-y-1 text-fs-sm max-[1100px]:max-h-[200px] max-[1100px]:w-full max-[1100px]:overflow-y-auto">
                 {["SKILL.md", ...detail.resources].map((file) => (
                   <li key={file}>
                     <FileButton name={file} active={openFile === file} onOpen={setOpenFile} />
                   </li>
                 ))}
                 {detail.resources.length === 0 && (
-                  <li className="px-2 py-1 text-text-secondary">{text("(no companion files)", "（没有附属文件）")}</li>
+                  <li className="px-2 py-1 text-fs-xs text-text-secondary">{text("(no companion files)", "（没有附属文件）")}</li>
                 )}
               </ul>
-              <div className="min-w-0 flex-1 overflow-auto rounded-md border border-border bg-bg-input p-3">
+              <div className="flex min-w-0 flex-1 overflow-auto rounded-md border border-border bg-bg-input p-3">
                 {!openFile && (
-                  <div className="text-fs-2xs text-text-secondary">{text("Select a file to preview.", "选择一个文件进行预览。")}</div>
+                  <div className="text-fs-xs text-text-secondary">{text("Select a file to preview.", "选择一个文件进行预览。")}</div>
                 )}
                 {openFile && fileError && (
-                  <div className="text-fs-2xs text-accent-red">{fileError}</div>
+                  <div className="text-fs-xs text-accent-red">{fileError}</div>
                 )}
                 {openFile && fileContent !== null && (
-                  <pre className="whitespace-pre-wrap font-mono text-fs-2xs text-text-primary">{fileContent}</pre>
+                  <pre className="min-w-0 flex-1 overflow-x-auto whitespace-pre font-mono text-fs-xs text-text-primary">{fileContent}</pre>
                 )}
               </div>
             </div>
@@ -473,7 +498,7 @@ export function SkillDetailPage({ name }: { name: string }) {
                   {trace.length === 100 ? "+" : ""} {text(trace.length === 1 ? "call" : "calls", "次调用")}
                 </div>
                 <div className="mt-1 text-fs-2xs text-text-secondary">
-                  {text("last", "最近")}: {relTime(trace[0].ts * 1000, locale)}
+                  {text(`last: ${relTime(trace[0].ts * 1000, locale)}`, `最近：${relTime(trace[0].ts * 1000, locale)}`)}
                 </div>
               </>
             )}
@@ -490,7 +515,7 @@ function FileButton({ name, active, onOpen }: { name: string; active: boolean; o
       type="button"
       onClick={() => onOpen(name)}
       className={cn(
-        "block w-full truncate rounded-xs px-2 py-1 text-left",
+        "block w-full truncate rounded-md px-2.5 py-1.5 text-left text-fs-sm",
         active ? "bg-bg-hover text-nav-color-hover" : "text-text-secondary hover:bg-bg-hover hover:text-nav-color-hover",
       )}
     >

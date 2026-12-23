@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ManageEmptyState, ManagePageHeader, managePageStyles } from "@/components/ui/manage-page";
@@ -634,8 +635,8 @@ export function ProgramsPage({
   ) : null;
 
   const renderCallLogic = (logic: LogicResponse, { hideHeading = false }: { hideHeading?: boolean } = {}) => <>
-                {logic.analysis_kind === "function_calls" ? <div className={styles.noCalls}>{text("Current source · possible function calls, not execution order · refreshes automatically. External libraries and object methods are not expanded.", "当前源码 · 展示可能的函数调用，不代表执行顺序 · 自动刷新。外部库与对象方法不展开。")}</div> : null}
-                {logic.analysis_complete === false ? <div className={styles.analysisWarning} role="status">{text("Incomplete analysis", "分析不完整")}: {logic.analysis_warnings?.join(", ")}</div> : null}
+                {logic.analysis_kind === "function_calls" ? <div className={styles.logicDisclaimer}>{text("Current source · possible function calls, not execution order · refreshes automatically. External libraries and object methods are not expanded.", "当前源码 · 展示可能的函数调用，不代表执行顺序 · 自动刷新。外部库与对象方法不展开。")}</div> : null}
+                {logic.analysis_complete === false ? <div className={styles.analysisWarning} role="status">{text(`Incomplete analysis: ${logic.analysis_warnings?.join(", ")}`, `分析不完整：${logic.analysis_warnings?.join("、")}`)}</div> : null}
                 <div className={styles.logicToolbar}>
                   <div>
                     {!hideHeading && <strong>{text("Call logic", "调用逻辑")}</strong>}
@@ -759,9 +760,22 @@ export function ProgramsPage({
               <div className={`${styles.logicContent} w-[min(100%,_1040px)] m-[0_auto] p-[24px_30px_60px]`}>
                 <div className={styles.breadcrumb}>{selectedNode.path}</div>
                 {selectedNode.entity_kind === "harness" && <div className={styles.harnessNote}>
-                  <p>{text("Source", "来源")}: {selectedNode.source_path}</p>
+                  <p>{text(`Source: ${selectedNode.source_path}`, `来源：${selectedNode.source_path}`)}</p>
                   <p>{text("Manage this application from the CLI environment that owns its dependencies. Packaged Desktop dependencies are read-only.", "在拥有此应用依赖的 CLI 环境中管理。打包桌面版的依赖环境只读。")}</p>
-                  <pre>{selectedNode.management_commands?.join("\n")}</pre>
+                  {selectedNode.management_commands && selectedNode.management_commands.length > 0 && (
+                    <div className="mt-2 overflow-hidden rounded-md border border-border bg-bg-secondary">
+                      <div className="flex items-center justify-between border-b border-border px-2.5 py-1">
+                        <span className="text-fs-2xs font-medium text-text-muted">{text("Commands", "命令")}</span>
+                        <CopyButton
+                          value={selectedNode.management_commands.join("\n")}
+                          label={text("Copy commands", "复制命令")}
+                        />
+                      </div>
+                      <pre className="m-0 overflow-x-auto px-2.5 py-2 font-mono text-fs-xs text-text-primary">
+                        {selectedNode.management_commands.join("\n")}
+                      </pre>
+                    </div>
+                  )}
                 </div>}
                 {launcher.dialog}
                 {detailEntry ? (

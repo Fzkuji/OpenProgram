@@ -34,18 +34,33 @@ def _remove_conversation_instances(*session_ids: str) -> None:
 
 async def handle_delete_session(ws, cmd: dict):
     from openprogram.interfaces.server import server as _s
+    from openprogram.interfaces.server.ws_errors import OperationError, safe_operation_metadata
 
     session_id = cmd.get("session_id")
-    if not session_id:
-        return
-    try:
-        await delete_session_now(session_id)
-    except Exception as e:
-        _s._log(f"[delete_session] {session_id}: {e}")
-        # The sender already dropped the row; hand it the real list so a
-        # session that is still on disk comes back instead of reappearing
-        # only after a reload.
-        await handle_list_sessions(ws, {})
+    request_id = safe_operation_metadata(cmd.get("request_id"))
+    if "request_id" in cmd and not (request_id or "").strip():
+        raise OperationError("invalid_request", scope="session")
+    status = "failed"
+    if isinstance(session_id, str) and session_id.strip():
+        try:
+            await delete_session_now(session_id)
+        except Exception as exc:
+            _s._log(f"[delete_session] {session_id}: {type(exc).__name__}")
+            if not request_id:
+                # Callers without receipts can only reconcile from the list.
+                await handle_list_sessions(ws, {})
+        else:
+            status = "deleted"
+    if request_id:
+        try:
+            await ws.send_text(json.dumps({
+                "type": "session_delete_result",
+                "data": {"action": "delete_session", "request_id": request_id,
+                         "session_id": session_id if isinstance(session_id, str) else None,
+                         "status": status},
+            }))
+        except Exception:
+            _s._log("[delete_session] reply not delivered")
 
 
 async def delete_session_now(session_id: str) -> None:
@@ -64,7 +79,7 @@ async def delete_session_now(session_id: str) -> None:
         # the session; otherwise the turn keeps writing into a deleted repo and
         # its questions stay open in other tabs. Cancelling waits on the
         # execution owner, so it runs off the event loop.
-        await run_for_conversation(session_id, 
+        await run_for_conversation(session_id,
             _s._stop_session_work, session_id, reason="the target session was deleted",
         )
         with _s._sessions_lock:
@@ -74,14 +89,22 @@ async def delete_session_now(session_id: str) -> None:
                 conv["runtime"].close()
             _s._cleanup_session_resources(session_id, conv)
         await run_for_conversation(session_id, default_db().delete_session, session_id)
+    # The store has committed. Independent cleanup and notifications cannot
+    # turn a successful delete into a failure, even if the requester left.
     try:
         from openprogram.runtime.agent_registry import session_aliases as _sa
         _sa.detach_session(session_id)
     except Exception:
         _log.warning("channel aliases not cleared for deleted session %s", session_id, exc_info=True)
-    _close_browser_tabs(session_id)
-    _remove_conversation_instances(session_id)
-    _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
+    for cleanup in (_close_browser_tabs, _remove_conversation_instances):
+        try:
+            cleanup(session_id)
+        except Exception:
+            _log.warning("cleanup failed for deleted session %s", session_id, exc_info=True)
+    try:
+        _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
+    except Exception:
+        _log.warning("delete broadcast failed for session %s", session_id, exc_info=True)
 
 
 _rename_tasks: set[asyncio.Task] = set()

@@ -170,3 +170,30 @@ def test_a_copied_conversation_starts_from_its_checkpoint(tmp_path, monkeypatch)
     assert session_state_file.read_files(copy) == {"jobs.json": "first"}
     assert starts == []
     session_state_file.forget_directory(copy)
+
+
+def test_the_first_read_of_a_process_leaves_a_checkpoint_sooner(tmp_path, monkeypatch):
+    """A start reads every conversation's documents, and most logs are smaller
+    than the step the later reads of a running conversation keep."""
+    log = tmp_path / session_log.MAIN_LOG
+    record = session_log.encode_record(1, "file.put", {"name": "jobs.json", "content": "first"})
+    log.write_bytes(record + b"".join(
+        session_log.encode_record(2 + n, "node.put", {"id": f"n{n}", "content": "x" * 1000}) for n in range(40)))
+    starts = _counted_reads(monkeypatch)
+    written = []
+    write = session_state_file.write_records_checkpoint
+    monkeypatch.setattr(session_state_file, "write_records_checkpoint",
+                        lambda *args: written.append(args[1]) or write(*args))
+
+    assert session_state_file.read_files(tmp_path) == {"jobs.json": "first"}
+    session_state_file.forget_directory(tmp_path)
+    assert session_state_file.read_files(tmp_path) == {"jobs.json": "first"}
+    assert starts == [0], "the next process reads no log"
+    assert len(written) == 1
+
+    with open(log, "ab") as handle:
+        for n in range(40):
+            handle.write(session_log.encode_record(100 + n, "node.put", {"id": f"m{n}", "content": "x" * 1000}))
+    session_state_file.read_files(tmp_path)
+    assert len(written) == 1, "a later read of the same process keeps the larger step"
+    session_state_file.forget_directory(tmp_path)

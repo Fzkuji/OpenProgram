@@ -10,7 +10,14 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LayoutGroup } from "framer-motion";
 import { RefreshCw } from "lucide-react";
-import { ActivePill } from "@/components/ui/active-pill";
+import { ActivePill, HoverTrack } from "@/components/ui/active-pill";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
 import {
   type AnimatedNavIconHandle,
   type AnimatedNavIconProps,
@@ -48,6 +55,7 @@ function SidebarNavLink({
   className = "",
   action,
   trailingButton,
+  contextMenu,
   badge,
   prefetch,
   onPick,
@@ -62,6 +70,8 @@ function SidebarNavLink({
   action?: ReactNode;
   /** Interactive sibling button placed beside `<Link>` (never nested inside `<a>`). */
   trailingButton?: ReactNode;
+  /** Optional right-click menu items when the item collapses to an icon in wide mode. */
+  contextMenu?: ReactNode;
   /** A count on the icon's corner, where the row shows its icon alone. */
   badge?: string;
   /** The page whose first reads start when the pointer or focus arrives. */
@@ -98,7 +108,7 @@ function SidebarNavLink({
       onFocus={() => { if (prefetch) void prefetchPage(prefetch); }}
       onMouseLeave={() => iconRef.current?.stopAnimation?.()}
     >
-      {active ? <ActivePill layoutId="sidebar-nav-active" className="bg-bg-hover" /> : null}
+      {active ? <ActivePill layoutId="sidebar-nav-active" className="bg-bg-selected" /> : null}
       <span className={sidebarNavIconClass}>
         <Icon ref={iconRef} size={20} aria-hidden="true" />
       </span>
@@ -116,6 +126,14 @@ function SidebarNavLink({
       {badge ? <span aria-hidden="true" className={styles.navBadge + " hidden"}>{badge}</span> : null}
     </Link>
   );
+  if (line && contextMenu) {
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{link}</ContextMenuTrigger>
+        <ContextMenuContent>{contextMenu}</ContextMenuContent>
+      </ContextMenu>
+    );
+  }
   if (!trailingButton || line) return link;
   return (
     <div className="group/navrow relative flex items-center">
@@ -175,6 +193,7 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHre
   const { items: inbox } = usePendingInbox();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshDone, setRefreshDone] = useState(false);
+  const navGroupRef = useRef<HTMLDivElement>(null);
   const refreshSvgRef = useRef<SVGSVGElement>(null);
 
   // The Worker's `programs:changed` frame refreshes the function list
@@ -311,7 +330,15 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHre
 
   return (
     <LayoutGroup id="sidebar-primary-nav">
-      <div className={styles.navGroup + " relative isolate flex flex-col gap-px shrink-0 px-[8px] pt-px"}>
+      <div
+        ref={navGroupRef}
+        className={styles.navGroup + " relative isolate flex flex-col gap-px shrink-0 px-[8px] pt-px"}
+      >
+        <HoverTrack
+          containerRef={navGroupRef}
+          itemSelector="a.ui-list-item, div.ui-list-item"
+          isSuppressed={(row) => row.classList.contains(styles.hasPill)}
+        />
         {items.map((item) => (
           <SidebarNavLink
             line={line}
@@ -321,6 +348,11 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHre
             badge={item.id === "navTasks" && inbox.length ? (inbox.length > 99 ? "99+" : String(inbox.length)) : undefined}
             action={item.id === "navTasks" ? inboxCount : undefined}
             trailingButton={item.id === "navAbility" ? refreshAction : undefined}
+            contextMenu={item.id === "navAbility" ? (
+              <ContextMenuItem onSelect={() => doRefresh()} disabled={refreshing}>
+                <MenuRow glyph="refresh" label={t("sidebar.refresh")} />
+              </ContextMenuItem>
+            ) : undefined}
           />
         ))}
       </div>

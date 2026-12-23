@@ -24,10 +24,12 @@ const SLOP = 8;
 
 type Action = { label: string; icon: string; symbol?: string; disabled: boolean; button: HTMLButtonElement };
 
-/** The action bar's buttons of one message, in their order. */
-function actionsOf(message: HTMLElement): Action[] {
+/** The action bar's buttons of one message, in their order. Scans both the
+ *  assistant footer (`.message-actions-footer`) and user bubble action rows
+ *  (`.message-actions`, e.g. `.user-msg-actions`). */
+export function actionsOf(message: HTMLElement): Action[] {
   const buttons = message.querySelectorAll<HTMLButtonElement>(
-    ".message-actions-footer .message-action-btn, .message-actions-footer .message-nav-btn",
+    ".message-actions-footer .message-action-btn, .message-actions-footer .message-nav-btn, .message-actions .message-action-btn, .message-actions .message-nav-btn",
   );
   return [...buttons]
     .filter((button) => button.closest(".message, .bot-row") === message)

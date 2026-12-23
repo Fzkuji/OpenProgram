@@ -125,10 +125,13 @@ def subtree_jobs(job: Job) -> list[Job]:
 
 def subtree_usage(jobs: Iterable[Job], ledger: Any = None) -> Optional[dict[str, Any]]:
     """``{"tokens", "cost_usd"}`` of the Jobs together, the cost as USD text
-    and None when a price is unknown; None when nothing could be read."""
+    and None when a price is unknown. Distinguish durable incomplete
+    coverage from a failed read so a settled roster entry can be cached."""
     usage = _ledger_usage([job.id for job in jobs], ledger)
     if usage is None:
         return None
+    if usage.get("external_usage_unavailable"):
+        return {"tokens": None, "cost_usd": None, "external_usage_unavailable": True}
     cost = None
     if not usage.get("unknown_cost_events"):
         total = sum((Decimal(str(v or 0)) for v in usage.get("cost_values") or ()), Decimal(0))
@@ -147,6 +150,8 @@ def _ledger_usage(ids: list[str], ledger: Any = None) -> Optional[dict[str, Any]
                 return None
             ledger = runner._governor.ledger  # noqa: SLF001 — the runner's ledger
         rows = [ledger.job_resource_usage(job_id) for job_id in ids]
+        if any(row.get("external_usage_unavailable") for row in rows):
+            return {"external_usage_unavailable": True}
     except Exception:
         _log.debug("usage of jobs %s not read", ids, exc_info=True)
         return None

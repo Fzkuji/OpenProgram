@@ -16,12 +16,12 @@
   <text class="t-big mid" x="600" y="84">Right rail</text>
   <text class="t-soft t-cmd mid" translate="no" x="600" y="108">--bg-input</text>
   <text class="t-soft mid" x="340" y="200">Deep page behind the cards: --bg-secondary</text>
-  <text class="t-soft mid" x="340" y="220">Rails keep a 7px gutter; the centre card sits 7px off top and bottom</text>
+  <text class="t-soft mid" x="340" y="220">Rails keep an 8px gutter; the centre card sits 8px off top and bottom</text>
 </svg>
 <dl class="pairs fig-narrow">
 <dt>Deep page</dt><dd><code translate="no">--bg-secondary</code></dd>
-<dt>Left and right rails</dt><dd><code translate="no">--bg-input</code>, 7px gutter</dd>
-<dt>Centre column</dt><dd><code translate="no">--bg-primary</code>, 7px off top and bottom</dd>
+<dt>Left and right rails</dt><dd><code translate="no">--bg-input</code>, 8px gutter</dd>
+<dt>Centre column</dt><dd><code translate="no">--bg-primary</code>, 8px off top and bottom</dd>
 </dl>
 
 <h2 id="the-two-surfaces">The two surfaces</h2>
@@ -30,7 +30,7 @@
 <tbody>
 <tr><th scope="row">Components</th><td>List rows: conversations, branches, favourites</td><td>Buttons, pills, cards</td></tr>
 <tr><th scope="row">Idle</th><td>No border, outline or fill</td><td>Variant face (<a href="#button-variants">below</a>)</td></tr>
-<tr><th scope="row">Hover, selected</th><td>Visible grey, <code translate="no">--bg-hover</code> or <code translate="no">--bg-selected</code>; text stays <code translate="no">--text-primary</code> or <code translate="no">--text-secondary</code></td><td>The variant's hover</td></tr>
+<tr><th scope="row">Hover, selected</th><td>Visible grey, <code translate="no">--bg-hover</code> or <code translate="no">--bg-selected</code>; text stays <code translate="no">--text-primary</code> or <code translate="no">--text-secondary</code>. In the left rail's links and conversations the hover fill is one surface, lighter than the selected one, that slides from row to row (<code translate="no">components/ui/active-pill.tsx</code>)</td><td>The variant's hover</td></tr>
 <tr><th scope="row">Brand colour</th><td>Only tiny <code translate="no">.indicator-dot</code> indicators: a dense, scanned list must stay calm</td><td>Primary action</td></tr>
 </tbody>
 </table>
@@ -41,7 +41,7 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Rails</th><td>shadcn Sidebar <code translate="no">floating</code> shell (<code translate="no">components/ui/sidebar.tsx</code>); centre takes its <code translate="no">inset</code> idea</td></tr>
-<tr><th scope="row">Card</th><td><code translate="no">rounded-lg</code> (12px), per-theme <code translate="no">--composer-shadow</code>, no border or ring. Split panes and the canvas overview share <code translate="no">--radius-lg</code>.</td></tr>
+<tr><th scope="row">Card</th><td><code translate="no">rounded-lg</code> (10px), per-theme <code translate="no">--composer-shadow</code>, no border or ring. Split panes and the canvas overview share <code translate="no">--radius-lg</code>.</td></tr>
 <tr><th scope="row">Why white rails</th><td>The rails share a material with the input box and user bubble; those stand out on the centre card</td></tr>
 <tr><th scope="row">Split layout</th><td><code translate="no">.center-col[data-split]</code>: the centre card dissolves, each pane is a card of the same material, 7px to rails and edges, 8px apart. Empty panes draw the card themselves.</td></tr>
 <tr><th scope="row">Collapsed rail</th><td><code translate="no">--rail-collapsed-w</code> 62px; <code translate="no">components/layout/use-resizable-rail.ts</code> carries the same number</td></tr>
@@ -59,7 +59,7 @@
 <dt>Idle</dt><dd>Transparent</dd>
 <dt>Hover, selected</dt><dd><code translate="no">--bg-hover</code>, never <code translate="no">--bg-input</code> (white on a white rail disappears)</dd>
 </dl>
-<p class="note">Source: <code translate="no">.ui-list-item</code> in <code translate="no">apps/web/app/styles/base/list-row.css</code>. Page list columns use <code translate="no">RailItem</code> (<a href="../sidebar/secondary-rail.html">secondary rail</a>); MCP <code translate="no">.serverItem</code> matches its metrics.</p>
+<p class="note">Source: <code translate="no">.ui-list-item</code> in <code translate="no">apps/web/app/styles/base/list-row.css</code>. Page list columns use <code translate="no">RailItem</code> (<a href="../sidebar/secondary-rail.html">secondary rail</a>).</p>
 
 <h2 id="buttons">Buttons</h2>
 <p><code translate="no">apps/web/components/ui/button.tsx</code> is the shadcn radix-nova Button from the official registry. Local changes: imports, a <code translate="no">forwardRef</code> for React 18, px-pinned sizes and one look: <code translate="no">rounded-md</code> (8px) at every size, no border, raised by the composer shadow pair (<code translate="no">shadow-raised</code>, <code translate="no">shadow-raised-hover</code>). Colour alone marks the role. Tier tables: <a href="design-tokens.html">Design tokens</a>.</p>
@@ -74,7 +74,7 @@
 <tr><th scope="row"><code translate="no">link</code></th><td>Primary text; underline</td><td>Inline</td></tr>
 </tbody>
 </table>
-<p class="note">All press 1px while active, show a 3px <code translate="no">ring/50</code> on keyboard focus, and go to 50% when disabled. Sidebar rows are not Buttons: use <code translate="no">.ui-list-item</code> or <code translate="no">nav-classes.ts</code>. <code translate="no">outline</code> and <code translate="no">secondary</code> are not offered. <code translate="no">Toggle</code> and <code translate="no">ToggleGroup</code> offer the same face as <code translate="no">elevated</code>, with a tint for on, and the <code translate="no">segmented</code> groove.</p>
+<p class="note">All press 1px while active, show the 1.5px <code translate="no">--focus-ring</code> on keyboard focus, and go to 50% when disabled. Sidebar rows are not Buttons: use <code translate="no">.ui-list-item</code> or <code translate="no">nav-classes.ts</code>. <code translate="no">outline</code> and <code translate="no">secondary</code> are not offered. <code translate="no">Toggle</code> and <code translate="no">ToggleGroup</code> offer the same face as <code translate="no">elevated</code>, with a tint for on, and the <code translate="no">segmented</code> groove.</p>
 <ul>
 <li>What cannot be a <code translate="no">&lt;Button&gt;</code> (a span hosting its own ✕, a Radix trigger span) uses <code translate="no">cn(buttonVariants({ variant, size }))</code>; the <code translate="no">cn()</code> merge resolves <code translate="no">border-transparent</code> against the variant's border.</li>
 <li>A 1 to 2px height mismatch inside a header row (search, pills, icon buttons) is a bug.</li>
@@ -96,7 +96,7 @@
 <tbody>
 <tr><th scope="row">View, filter or setting</th><td>A groove 32px tall (<code translate="no">--ui-choice-h</code> 26px options, 3px around), so it reads as large as the raised 30px controls beside it; the options are plain text and a face (<code translate="no">SlidingThumb</code>) slides under the chosen one, running past it by 8% of the distance (at most 8px), swinging back once and settling; the groove's walls stop it at the ends. <code translate="no">ToggleGroup variant="segmented"</code>, <code translate="no">Tabs</code>, or <code translate="no">CAPSULE_GROOVE</code> with <code translate="no">CAPSULE_OPTION</code> from <code translate="no">components/ui/capsule.ts</code> for a row a page builds itself.</td></tr>
 <tr><th scope="row">In a file window</th><td>No groove. A file window's modes (Preview, Split, Edit, and an HTML or SVG file's Source and Page preview) are icon buttons in its toolbar, the size of Refresh and Download beside them, the chosen one held pressed: a groove there made the group either a size larger than the buttons or its options a size smaller.</td></tr>
-<tr><th scope="row">Sizes</th><td>Every choice on a page is the default 32px, so choices side by side match. <code translate="no">sm</code> only in a compact tool palette (the image annotator), <code translate="no">xs</code> only inside a list row.</td></tr>
+<tr><th scope="row">Sizes</th><td>Every choice on a page is the default 32px, so choices side by side match. <code translate="no">sm</code> inside a card, a form or a small dialog and in the image annotator's tool palette, <code translate="no">xs</code> inside a list row or an overlay strip.</td></tr>
 <tr><th scope="row">Counts</th><td>A quiet number after the label, never a pill: a pill weighs the option's right side and pulls it off centre under the face.</td></tr>
 <tr><th scope="row">Drag</th><td>Like a finger: pressed anywhere in the groove, the face glides under the pointer at once and follows it while held (each frame closing a third of the gap); the option under the pointer on release is chosen.</td></tr>
 <tr><th scope="row">Page section</th><td>One size up (<code translate="no">TabsList variant="section"</code>, or <code translate="no">SECTION_GROOVE</code>, <code translate="no">SECTION_OPTION</code>), centred on the line between header and content (<code translate="no">SECTION_BAR</code>). The new content slides in from the side the switch moved towards (<code translate="no">SectionSlide</code>, or <code translate="no">TabsContent</code> by itself).</td></tr>
@@ -134,7 +134,7 @@
 
 <details>
 <summary>Menu frame and geometry</summary>
-<p>Tokens in <code translate="no">app/globals.css</code>, shared by menus, Select popup, <code translate="no">Popover</code>, command palette and page preview. Light themes: <code translate="no">--popover-ring</code> transparent, <code translate="no">--popover-shadow</code> is <code translate="no">--composer-shadow</code>, <code translate="no">--popover-shadow-hover</code> is <code translate="no">--composer-shadow-focus</code>. Dark themes lift the popup a step, keep a light hairline and soft deep shadow, with no hover change.</p>
+<p>Tokens in <code translate="no">app/styles/design/shadcn.css</code>, shared by menus, Select popup, <code translate="no">Popover</code>, command palette and page preview. Light themes: <code translate="no">--popover-ring</code> transparent, <code translate="no">--popover-shadow</code> is <code translate="no">--composer-shadow</code>, <code translate="no">--popover-shadow-hover</code> is <code translate="no">--composer-shadow-focus</code>. Dark themes lift the popup a step, keep a light hairline and soft deep shadow, with no hover change.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Nova, at the docs' scale</th></tr></thead>
 <tbody>
@@ -177,7 +177,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">SettingsPage</code></th><td>Title (with optional actions at the end of its row), description, scrolling body</td></tr>
 <tr><th scope="row"><code translate="no">SettingsSection</code></th><td>Titled group on one <code translate="no">Card</code>, hairline dividers</td></tr>
-<tr><th scope="row"><code translate="no">SettingsRow</code></th><td>Horizontal <code translate="no">Field</code>: name and description left, control right (a lone Select is 12rem). <code translate="no">stacked</code> puts a wide control under the name.</td></tr>
+<tr><th scope="row"><code translate="no">SettingsRow</code></th><td>Horizontal <code translate="no">Field</code>: name and description left, control right (a lone Select is 12rem). <code translate="no">stacked</code> puts a wide control under the name; <code translate="no">action</code> then holds a button at the end of the name's line.</td></tr>
 </tbody>
 </table>
 <p class="note">In <code translate="no">components/settings/settings-ui.tsx</code>. Controls: <code translate="no">Switch</code>, <code translate="no">Input</code>, <code translate="no">Textarea</code>, <code translate="no">Slider</code>, <code translate="no">RadioGroup</code>, <code translate="no">ToggleGroup</code>, <code translate="no">Checkbox</code>, <code translate="no">Button</code>, <code translate="no">SimpleSelect</code>. A tab has no row, label or card CSS of its own.</p>
@@ -204,9 +204,9 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Preview frame</th><td><code translate="no">components/center-tabs/pip/web-tab-pip.tsx</code>: <code translate="no">bg-popover</code> in the menu frame, 10px corners, stage clipped alike. Pinned to the native view's corner radius in <code translate="no">apps/desktop/main/web-views/web-views.js</code>, which the DOM cannot clip; the two change together.</td></tr>
-<tr><th scope="row">32px header</th><td>Title <code translate="no">text-fs-base font-medium text-text-primary</code>, status <code translate="no">text-fs-xs text-text-muted</code>, <code translate="no">ghost</code> <code translate="no">icon-sm</code> buttons, 14px icons, <code translate="no">HoverTip</code> + <code translate="no">TipBody</code> (<a href="../composer/hover-tips.html">hover tips</a>). A resume error is one line of <code translate="no">text-fs-xs text-destructive</code>.</td></tr>
+<tr><th scope="row">30px header</th><td>Title <code translate="no">text-fs-xs font-medium text-text-primary</code>, status <code translate="no">text-fs-2xs text-text-muted</code>, <code translate="no">ghost</code> <code translate="no">icon-xs</code> buttons, 14px icons, <code translate="no">HoverTip</code> + <code translate="no">TipBody</code> (<a href="../composer/hover-tips.html">hover tips</a>). A resume error is one line of <code translate="no">text-fs-2xs text-destructive</code>.</td></tr>
 <tr><th scope="row">CSS module</th><td>Geometry only: unlayered module rules would beat the utilities</td></tr>
-<tr><th scope="row">Browser toolbar</th><td><code translate="no">webToolbarButton()</code> (<code translate="no">components/center-tabs/browser/toolbar/toolbar-button.ts</code>): <code translate="no">ghost</code> <code translate="no">icon-sm</code>, held at 26px by <code translate="no">.webToolbarBtn</code> in the 40px row</td></tr>
+<tr><th scope="row">Browser toolbar</th><td><code translate="no">webToolbarButton()</code> (<code translate="no">components/center-tabs/browser/toolbar/toolbar-button.ts</code>): <code translate="no">ghost</code> <code translate="no">icon-sm</code>, held at 28px by <code translate="no">.webToolbarBtn</code> in the 40px row</td></tr>
 </tbody>
 </table>
 
@@ -252,7 +252,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td>Every part in <code translate="no">components/ui</code> is radix-nova, every former <code translate="no">&lt;select&gt;</code> and dropdown included: <code translate="no">Command</code>, <code translate="no">Popover</code>, <code translate="no">Tooltip</code> (<code translate="no">--surface-tooltip</code>, <code translate="no">--text-on-tooltip</code> alias <code translate="no">--foreground</code>, <code translate="no">--background</code>), <code translate="no">Tabs</code> (the capsule groove), <code translate="no">Kbd</code>, <code translate="no">ScrollArea</code>, <code translate="no">Sidebar</code>. Every modal and confirmation. Menu panels and rows, Settings General, desktop attention, composer parts, preview, browser toolbar.</td></tr>
+<tr><th scope="row">Implemented</th><td>Every part in <code translate="no">components/ui</code> is radix-nova, every former <code translate="no">&lt;select&gt;</code> and dropdown included: <code translate="no">Command</code>, <code translate="no">Popover</code>, <code translate="no">Tooltip</code> (<code translate="no">--surface-tooltip</code>, <code translate="no">--text-on-tooltip</code> alias <code translate="no">--foreground</code>, <code translate="no">--background</code>), <code translate="no">Tabs</code> (the capsule groove), <code translate="no">Kbd</code>, <code translate="no">Sidebar</code>. Every modal and confirmation. Menu panels and rows, Settings General, desktop attention, composer parts, preview, browser toolbar.</td></tr>
 <tr><th scope="row">Exception</th><td>The attachment lightbox keeps its own full-screen viewer</td></tr>
 <tr><th scope="row">Not yet</th><td>Other Settings pages (<code translate="no">settings-page.module.css</code> rows); form inputs outside Settings keep the 1px rule until they move to the shadcn input</td></tr>
 </tbody>

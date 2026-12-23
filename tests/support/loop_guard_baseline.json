@@ -1,0 +1,362 @@
+{
+  "openprogram/extensions/mcp/registry.py": {
+    "load_mcp_servers file": 1,
+    "load_mcp_servers import": 1
+  },
+  "openprogram/interfaces/server/frontend.py": {
+    "mount_frontend.<locals>._get_proxy_client import": 1,
+    "mount_frontend.<locals>._proxy_http import": 1,
+    "mount_frontend.<locals>._proxy_next_ws import": 1,
+    "watch_frontend file": 1
+  },
+  "openprogram/interfaces/server/lan_listener.py": {
+    "apply file": 1,
+    "apply import": 1
+  },
+  "openprogram/interfaces/server/owner_auth.py": {
+    "OwnerAuthMiddleware.__call__ file": 1,
+    "OwnerAuthMiddleware.__call__ import": 1,
+    "OwnerAuthMiddleware._pair file": 1,
+    "OwnerAuthMiddleware._pair import": 1
+  },
+  "openprogram/interfaces/server/remote_machines/computer_use.py": {
+    "run_forwarded_call import": 1
+  },
+  "openprogram/interfaces/server/remote_machines/forward.py": {
+    "Upstream._open file": 1,
+    "Upstream._open import": 1
+  },
+  "openprogram/interfaces/server/remote_machines/mesh_bridge.py": {
+    "find_owner import": 1
+  },
+  "openprogram/interfaces/server/routes/catalog/applications.py": {
+    "register.<locals>.close_application.<locals>.apply database": 1,
+    "register.<locals>.close_application.<locals>.apply file": 1,
+    "register.<locals>.close_application.<locals>.apply import": 1,
+    "register.<locals>.configure.<locals>.apply file": 1,
+    "register.<locals>.configure.<locals>.apply folder": 1,
+    "register.<locals>.configure.<locals>.apply import": 1,
+    "register.<locals>.export_application.<locals>.apply import": 1,
+    "register.<locals>.install.<locals>.apply import": 1,
+    "register.<locals>.lifespan import": 1,
+    "register.<locals>.load_state.<locals>.apply database": 1,
+    "register.<locals>.load_state.<locals>.apply file": 1,
+    "register.<locals>.load_state.<locals>.apply import": 1,
+    "register.<locals>.open_application.<locals>.apply database": 1,
+    "register.<locals>.open_application.<locals>.apply file": 1,
+    "register.<locals>.open_application.<locals>.apply import": 1,
+    "register.<locals>.open_export.<locals>.apply import": 1,
+    "register.<locals>.remove.<locals>.apply file": 1,
+    "register.<locals>.remove.<locals>.apply import": 1,
+    "register.<locals>.resource database": 1,
+    "register.<locals>.resource file": 1,
+    "register.<locals>.resource import": 1,
+    "register.<locals>.save_state.<locals>.apply database": 1,
+    "register.<locals>.save_state.<locals>.apply file": 1,
+    "register.<locals>.save_state.<locals>.apply import": 1,
+    "register.<locals>.start import": 1
+  },
+  "openprogram/interfaces/server/routes/catalog/skills.py": {
+    "register.<locals>.create_skill_endpoint file": 1,
+    "register.<locals>.create_skill_endpoint folder": 1,
+    "register.<locals>.create_skill_endpoint import": 1
+  },
+  "openprogram/interfaces/server/routes/chat.py": {
+    "register.<locals>.post_function import": 1
+  },
+  "openprogram/interfaces/server/routes/chat_branches.py": {
+    "_fork_once import": 1,
+    "post_chat_rewind_points import": 1
+  },
+  "openprogram/interfaces/server/routes/control/commands.py": {
+    "invoke import": 1
+  },
+  "openprogram/interfaces/server/routes/control/resources.py": {
+    "invoke database": 1,
+    "invoke file": 1,
+    "invoke import": 1
+  },
+  "openprogram/interfaces/server/routes/execution/goal.py": {
+    "register.<locals>.goal_queue import": 1
+  },
+  "openprogram/interfaces/server/routes/execution/lifecycle.py": {
+    "register.<locals>._command import": 1
+  },
+  "openprogram/interfaces/server/routes/execution/questions.py": {
+    "register.<locals>.api_list_questions file": 1,
+    "register.<locals>.api_list_questions import": 1
+  },
+  "openprogram/interfaces/server/routes/files/export.py": {
+    "register.<locals>.export_session_file import": 1
+  },
+  "openprogram/interfaces/server/routes/files/file_search.py": {
+    "register.<locals>.file_search import": 1
+  },
+  "openprogram/interfaces/server/routes/files/upload.py": {
+    "register.<locals>.upload file": 1
+  },
+  "openprogram/interfaces/server/routes/identity/devices.py": {
+    "create_pairing import": 1
+  },
+  "openprogram/interfaces/server/routes/identity/providers.py": {
+    "register.<locals>.api_providers_status import": 1
+  },
+  "openprogram/interfaces/server/routes/identity/remote_access.py": {
+    "_lan_state import": 1
+  },
+  "openprogram/interfaces/server/routes/openai_compatible.py": {
+    "_chunks import": 1,
+    "apply_v1_guardrails_async import": 1,
+    "lookup_v1_response_cache_async import": 1,
+    "register.<locals>.chat_completions import": 1,
+    "register.<locals>.list_models import": 1,
+    "store_v1_response_cache_async import": 1
+  },
+  "openprogram/interfaces/server/routes/performance_frames.py": {
+    "register.<locals>._performance_frames import": 1
+  },
+  "openprogram/interfaces/server/routes/projects.py": {
+    "register.<locals>.delete_project_logo import": 1,
+    "register.<locals>.post_generate_all_logos import": 1,
+    "register.<locals>.post_generate_project_logo import": 1
+  },
+  "openprogram/interfaces/server/routes/settings/config.py": {
+    "register.<locals>.save_config file": 1,
+    "register.<locals>.save_config import": 1,
+    "register.<locals>.set_setting_api file": 1,
+    "register.<locals>.set_setting_api import": 1,
+    "register.<locals>.verify_key file": 1,
+    "register.<locals>.verify_key import": 1
+  },
+  "openprogram/interfaces/server/routes/settings/system.py": {
+    "register.<locals>._render_metrics_response import": 1,
+    "register.<locals>.guide_system_access_api import": 1
+  },
+  "openprogram/interfaces/server/routes/settings/voice.py": {
+    "register.<locals>.api_voice_status import": 1,
+    "register.<locals>.api_voice_transcribe import": 1
+  },
+  "openprogram/interfaces/server/server.py": {
+    "create_app.<locals>._builtin_agents_recorded import": 1,
+    "create_app.<locals>._files_raw import": 1,
+    "create_app.<locals>._install_builtin_agents import": 1,
+    "create_app.<locals>._lifespan import": 1,
+    "create_app.<locals>._lifespan.<locals>._start_listeners import": 1,
+    "create_app.<locals>._load_plugins import": 1,
+    "create_app.<locals>._release_embedded_windows import": 1,
+    "create_app.<locals>._stop_execution_event_effects import": 1,
+    "create_app.<locals>._stop_index_refresh import": 1,
+    "create_app.<locals>._stop_mcp_servers import": 1,
+    "create_app.<locals>._stop_mesh_relay_rpc import": 1,
+    "create_app.<locals>._subscribe_event_bus import": 1
+  },
+  "openprogram/interfaces/server/server_runtime/slow_replies.py": {
+    "SlowReplyMiddleware.__call__.<locals>.timed import": 1
+  },
+  "openprogram/interfaces/server/server_runtime/websocket_dispatch.py": {
+    "_handle_ws_command import": 1,
+    "_run_command import": 1,
+    "_send_operation_error file": 1,
+    "_send_operation_error import": 1,
+    "_websocket_handler database": 1,
+    "_websocket_handler file": 1,
+    "_websocket_handler import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/agent.py": {
+    "handle_add_agent import": 1,
+    "handle_delete_agent import": 1,
+    "handle_list_agents import": 1,
+    "handle_set_default_agent import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/branch.py": {
+    "handle_auto_name_branch import": 1,
+    "handle_delete_branch import": 1,
+    "handle_rename_branch import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/channel.py": {
+    "handle_add_binding import": 1,
+    "handle_add_channel_account import": 1,
+    "handle_attach_session import": 1,
+    "handle_detach_session file": 1,
+    "handle_detach_session folder": 1,
+    "handle_detach_session import": 1,
+    "handle_list_channel_accounts import": 1,
+    "handle_list_channel_bindings import": 1,
+    "handle_list_session_aliases import": 1,
+    "handle_remove_binding import": 1,
+    "handle_remove_channel_account file": 1,
+    "handle_remove_channel_account folder": 1,
+    "handle_remove_channel_account import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/commands.py": {
+    "_run_compaction import": 1,
+    "handle_compact import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/conversation_channel.py": {
+    "handle_set_conversation_channel import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/rewind.py": {
+    "handle_rewind import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/turn.py": {
+    "_handle_chat file": 1,
+    "_handle_chat import": 1,
+    "_join_and_read import": 1,
+    "_reserve_and_commit import": 1,
+    "_reserve_run import": 1,
+    "_resolve_side_branch import": 1,
+    "_send_chat_ack file": 1,
+    "_send_chat_ack import": 1,
+    "_send_repeat_refusal import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/turn_local_command.py": {
+    "_run_local_command folder": 1,
+    "_run_local_command import": 1,
+    "_run_local_invocation import": 1,
+    "_validate_local_surface import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/turn_request.py": {
+    "_parse_chat_command import": 1,
+    "_prepare_agent_and_environment import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/dag_nodes.py": {
+    "handle_delete_nodes import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/files/websocket.py": {
+    "handle_project_file_info import": 1,
+    "handle_project_file_operation_status file": 1,
+    "handle_project_file_operation_status import": 1,
+    "handle_project_folder_size import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/folder_git.py": {
+    "_mutation import": 1,
+    "handle_git_create_pr import": 1,
+    "handle_git_folder_pull_request import": 1,
+    "handle_git_folder_status import": 1,
+    "handle_git_switch_branch import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/merge.py": {
+    "handle_merge_branches file": 1,
+    "handle_merge_branches folder": 1,
+    "handle_merge_branches import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/project.py": {
+    "handle_create_project file": 1,
+    "handle_create_project folder": 1,
+    "handle_create_project import": 1,
+    "handle_move_session_to_project file": 1,
+    "handle_move_session_to_project folder": 1,
+    "handle_move_session_to_project import": 1,
+    "handle_project_operation file": 1,
+    "handle_project_operation import": 1,
+    "handle_relocate_project import": 1,
+    "handle_update_project import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/runtime.py": {
+    "_handle_execution_control import": 1,
+    "_send_command_update file": 1,
+    "_send_command_update import": 1,
+    "handle_execution_replay import": 1,
+    "handle_subscribe_execution_stream import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/batch.py": {
+    "batch_update_sessions import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/chapter.py": {
+    "handle_set_message_chapter import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/lifecycle.py": {
+    "_clear_unread import": 1,
+    "delete_session_now file": 1,
+    "delete_session_now import": 1,
+    "handle_clear_sessions file": 1,
+    "handle_clear_sessions import": 1,
+    "handle_delete_session import": 1,
+    "handle_rename_session import": 1,
+    "handle_update_session_flags import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/listing.py": {
+    "handle_list_sessions file": 1,
+    "handle_list_sessions folder": 1,
+    "handle_list_sessions import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/load.py": {
+    "_find_or_hydrate_session import": 1,
+    "_handle_load_session import": 1,
+    "_read_transcript_page import": 1,
+    "_serve_flat_rows import": 1,
+    "_serve_transcript import": 1,
+    "handle_load_session import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/run_config.py": {
+    "handle_set_sandbox import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/search.py": {
+    "handle_search_messages import": 1,
+    "handle_search_session import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/tool_output.py": {
+    "handle_get_full_tool_output import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/settings.py": {
+    "handle_set_setting file": 1,
+    "handle_set_setting import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/turn_files/history.py": {
+    "_review_agent import": 1,
+    "handle_reapply_turn import": 1,
+    "handle_revert_turn import": 1,
+    "handle_review_revert_hunk import": 1,
+    "handle_review_stage import": 1,
+    "handle_turn_operation_status file": 1,
+    "handle_turn_operation_status folder": 1,
+    "handle_turn_operation_status import": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/user_error.py": {
+    "handle_acknowledge_user_error file": 1,
+    "handle_acknowledge_user_error import": 1,
+    "handle_list_user_errors file": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/webtab.py": {
+    "handle_webtab_closed database": 1,
+    "handle_webtab_closed file": 1,
+    "handle_webtab_closed import": 1,
+    "handle_webtab_popup import": 1,
+    "handle_webtab_register import": 1
+  },
+  "openprogram/interfaces/server/ws_delivery.py": {
+    "QueuedWebSocket._enqueue import": 1,
+    "QueuedWebSocket._sender import": 1
+  },
+  "openprogram/operations/mesh/p2p_nat.py": {
+    "map_upnp_igd_async import": 1
+  },
+  "openprogram/operations/project_logo.py": {
+    "generate_project_logo import": 1
+  },
+  "openprogram/programs/_host/ui/service.py": {
+    "ApplicationService.revoke import": 1
+  },
+  "openprogram/runtime/conversation/production_driver/activation.py": {
+    "ActivationOperations.activate import": 1,
+    "ActivationOperations.request_cancel import": 1
+  },
+  "openprogram/runtime/conversation/production_driver/shared.py": {
+    "CanonicalAgentAdapter.activate folder": 1,
+    "CanonicalAgentAdapter.activate import": 1,
+    "CanonicalAgentEntry._stopped_by_mark file": 1,
+    "CanonicalAgentEntry.activate file": 1,
+    "CanonicalAgentEntry.activate import": 1
+  },
+  "openprogram/runtime/evals/live_hook.py": {
+    "LiveGuardrailRegistry.aevaluate_live database": 1,
+    "StreamingGuardrailFilter.afinish database": 1,
+    "StreamingGuardrailFilter.apush database": 1
+  },
+  "openprogram/runtime/execution/control/submission.py": {
+    "submit_execution_control import": 1
+  },
+  "openprogram/runtime/execution/run_control/cancellation.py": {
+    "stop_with_descendants import": 1
+  }
+}

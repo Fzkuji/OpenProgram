@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -1149,7 +1148,6 @@ class Build(
     assert result.active_unmanaged_transports == ("provider.openai.sdk",)
 
 
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 695 syntax")
 def test_class_root_flow_keeps_scanning_type_parameter_bounds(tmp_path):
     from openprogram.host.security.safe_http import SDKDisposition
 

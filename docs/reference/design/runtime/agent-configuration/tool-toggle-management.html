@@ -91,6 +91,7 @@
 <tr><th scope="row">Never store the Agent's tools on a session</th><td>The list would freeze: tools added to <code translate="no">DEFAULT_TOOLS</code> later would never arrive. <code translate="no">list[str]</code> means only a <code translate="no">/skill</code> allowlist.</td></tr>
 <tr><th scope="row">Never filter history</th><td>Historical <code translate="no">tool_use</code> and <code translate="no">tool_result</code> render from messages regardless of <code translate="no">context.tools</code>. Breaking the pairing causes a provider 400.</td></tr>
 <tr><th scope="row">Mid-turn array growth only through discovery</th><td>Anything else discards the cached prefix for the rest of the turn</td></tr>
+<tr><th scope="row">Code prefetch respects read access</th><td>Prefetch requires a bound project or its worktree and an enabled <code translate="no">read</code> tool. Skip prefetch when a tool call limit applies. Include only files that sandbox and tool rules allow the agent to read without approval.</td></tr>
 </tbody>
 </table>
 

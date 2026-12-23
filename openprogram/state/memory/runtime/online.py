@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from ..management import MemoryConfig, MemoryWorkspace
+from ..management import MemoryConfig
+from ..management.transaction import BatchCommit
 from .state import (
     RuntimeStateStore,
     ChatTurn,
@@ -79,6 +79,7 @@ class OnlineMemoryRuntime:
         *,
         marked_ids: set[str] | frozenset[str] = frozenset(),
         mark=None,
+        validate: Callable[[], None] | None = None,
         now: datetime | None = None,
         force: bool = False,
         history_message: str = "memory: incremental transaction",
@@ -111,28 +112,28 @@ class OnlineMemoryRuntime:
         ):
             return False
 
-        # The workspace stages a copy of memory under the temp directory,
-        # so it is closed however this batch ends.
-        with closing(MemoryWorkspace(
-            self.memory_dir,
-            config=self.memory_config,
-        )) as workspace:
-            # The turns stay in the chat history, which is what the writer
-            # cites. None: the batch was not handled. An empty list is a
-            # writer that handled it and found nothing worth keeping.
-            if writer(workspace, batch) is None:
-                return False
-        try:
-            if mark is not None:
-                mark(batch)
-            self.store.git_commit(f"{history_message} ({len(batch)} turns)")
-        finally:
-            # The write installed, so it is counted whatever happens next.
-            state = self.store.load()
-            state.local_batches += 1
-            state.local_tokens += token_count
-            state.write_commits_since_global += 1
-            self.store.save(state)
+        # Only the actual editing agent needs a staged copy. Extraction
+        # and verification may wait for models without a workspace lock.
+        def record_history() -> None:
+            try:
+                self.store.git_commit(f"{history_message} ({len(batch)} turns)")
+            finally:
+                # An accepted write counts even if its history commit fails.
+                state = self.store.load()
+                state.local_batches += 1
+                state.local_tokens += token_count
+                state.write_commits_since_global += 1
+                self.store.save(state)
+
+        commit = BatchCommit(
+            self.memory_dir, validate or (lambda: None), record_history,
+            mark=(lambda: mark(batch)) if mark is not None else None,
+        )
+        if writer(commit, batch) is None:
+            return False
+        # An installed edit finishes inside its workspace transaction. A
+        # clean decline ([]), which has no install, advances here instead.
+        commit.finish()
         return True
 
     def organize_due(self, now: datetime | None = None) -> bool:

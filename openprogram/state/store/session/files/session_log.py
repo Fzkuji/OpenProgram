@@ -15,6 +15,7 @@ Record types:
 
     node.put     {payload}                a node's full content
     node.patch   {id, set, metadata}      changed fields of a node
+                 or {batch: [patch, ...]} metadata patches sharing one checksum
     node.delete  {ids}                    nodes removed from the session
     node.stream  {id, from, blocks, text, stream_seq, output, output_tail}
                                           what a streaming reply added since
@@ -33,41 +34,20 @@ pieces and joined once there, so a reply costs its length to fold however
 many lines it streamed in.
 
 A fold that read a lot of log writes a checkpoint (``checkpoint/``): the
-folded state with the offset it covers in each file. Opening the session
-again reads the checkpoint and only the lines after those offsets, so a
-cold open costs what the conversation holds, not how long its log is.
+nodes without their large values, where in the logs those are
+(``node_index``), and the offset it covers in each file. Opening the session
+again reads the checkpoint and only the lines after those offsets; the texts
+are read from the logs when they are asked for. A cold open costs the number
+of nodes, not their size and not how long the log is.
 """
 from __future__ import annotations
 
 import base64
 import copy
+import itertools
 import json
 import logging
-
-try:
-    import orjson as _orjson
-except ImportError:
-    _orjson = None
-
-
-def _json_loads(raw: bytes | str) -> Any:
-    if _orjson is not None:
-        try:
-            return _orjson.loads(raw)
-        except ValueError:
-            pass
-    return json.loads(raw)
-
-
-def _json_dumps_bytes(value: Any) -> bytes:
-    if _orjson is not None:
-        try:
-            return _orjson.dumps(value, default=str, option=_orjson.OPT_NON_STR_KEYS)
-        except (TypeError, ValueError):
-            pass
-    return json.dumps(
-        value, ensure_ascii=False, default=str, separators=(",", ":"),
-    ).encode("utf-8")
+import operator
 import os
 import re
 import threading
@@ -75,11 +55,16 @@ import time
 import uuid
 import zlib
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 
 from openprogram.host._platform.filesystem import filesystem_path, remove_tree, replace_file
+from openprogram.host._platform.json_codec import dumps as _json_dumps_bytes, loads as _json_loads
+
+from . import node_index
+from .node_index import copied
 
 _log = logging.getLogger(__name__)
 
@@ -90,6 +75,10 @@ STATE_FILE_MARKER = b'"file.put"'
 MAIN_LOG = "main.jsonl"
 AGENT_LOG_DIRECTORY = "agents"
 CHECKPOINT_DIRECTORY = "checkpoint"
+#: The nodes and where their texts are (``node_index``).
+NODES_CHECKPOINT = "nodes.json"
+#: Earlier versions wrote the whole fold, texts included. Read while there is
+#: no ``nodes.json``; removed once that is written.
 FOLD_CHECKPOINT = "fold.json"
 RECORDS_CHECKPOINT = "records.json"
 META_CHECKPOINT = "meta.json"
@@ -98,8 +87,9 @@ META_PATCH_MARKER = b'"meta.patch"'
 NODE_RECORD_MARKER = b'"node.'
 #: A fold writes a checkpoint once it read at least this much log past the
 #: last one, and at least as much as that checkpoint weighs, so checkpoints
-#: never cost more than twice the log they cover.
-CHECKPOINT_MIN_BYTES = 4 * 1024 * 1024
+#: never cost more than twice the log they cover. What lies after the last one
+#: is read by every cold open.
+CHECKPOINT_MIN_BYTES = 1024 * 1024
 #: Write a tiny meta checkpoint once a cold meta scan read at least this much log.
 META_CHECKPOINT_MIN_BYTES = 16 * 1024
 _CHECKPOINT_VERSION = 1
@@ -112,6 +102,7 @@ LAST_PUT_READ_BYTES = 8 * 1024 * 1024
 _LINE_START_RE = re.compile(rb'\{"ts":(\d{1,20}),"type":"([^"]*)"')
 _NODE_ID_RE = re.compile(rb'"id":"([A-Za-z0-9_.:-]{1,80})"')
 _CRC_FIELD = ',"crc":"'
+_HEADER_CRC_FIELD = b',"crc":'
 _CRC_SUFFIX_LENGTH = len(_CRC_FIELD) + 8 + len('"}')
 _APPEND_FLAGS = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
 _META_CACHE_CAPACITY = 8192
@@ -126,7 +117,8 @@ def encode_record(timestamp: int, record_type: str, data: Any) -> bytes:
         metadata = data.get("metadata") or {}
         extra = metadata.get("extra")
         if isinstance(extra, str) and len(extra) >= 8192:
-            packed = base64.b64encode(zlib.compress(extra.encode("utf-8"), level=1)).decode("ascii")
+            # It is JSON text, where half a surrogate pair has this escape.
+            packed = base64.b64encode(zlib.compress(extra.encode("utf-8", "backslashreplace"), level=1)).decode("ascii")
             if len(packed) < len(extra):
                 data = {**data, "metadata": {k: v for k, v in metadata.items() if k != "extra"},
                         "extra_zlib": packed}
@@ -177,8 +169,9 @@ def _sets_trace(record: dict) -> bool:
 
 
 def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes, ...] | None = None,
-                  replaced_traces: bool = True) -> tuple[list[dict], int, int]:
-    """Whole records in ``path`` after byte ``start``.
+                  replaced_traces: bool = True, end: Optional[int] = None,
+                  located_as: Optional[str] = None) -> tuple[list[dict], int, int]:
+    """Whole records in ``path`` after byte ``start``, up to where the line at byte ``end`` begins.
 
     Returns the records, the offset to continue from, and how many damaged
     lines were passed over. Each line has its own CRC, so the lines after a
@@ -186,7 +179,8 @@ def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes
     in progress or cut short, and are never a record. ``containing`` skips,
     undecoded, every line without those bytes (any of them, for a tuple).
     A ``node.patch`` keeps a compressed ``extra_zlib`` as it is stored
-    (``unpack_extra``).
+    (``unpack_extra``). With ``located_as`` each record also has where its
+    line is, under ``at``: ``(located_as, first byte, end)``.
 
     With ``replaced_traces`` false, a ``node.patch`` whose reply trace a
     later line of this read sets again is handed back without it: a patch
@@ -208,7 +202,7 @@ def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes
         with open(filesystem_path(path), "rb") as handle:
             handle.seek(start)
             for line in handle:
-                if not line.endswith(b"\n"):
+                if not line.endswith(b"\n") or (end is not None and offset >= end):
                     break
                 line_start = offset
                 offset += len(line)
@@ -233,6 +227,8 @@ def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes
                     if earlier is not None:
                         records[earlier] = _without_trace(records[earlier])
                     traced[node_id] = len(records)
+                if located_as is not None:
+                    record["at"] = (located_as, line_start, offset)
                 records.append(record)
     except OSError:
         return [], start, 0
@@ -349,7 +345,12 @@ def join_text(current: Any, pieces: list[str]) -> str:
 
 def _settled_extra(current: Any, pending: _PendingExtra) -> Any:
     value = unpack_extra(pending.packed) if pending.packed is not None else current
-    if not pending.changes:
+    return with_stream_changes(value, pending.changes)
+
+
+def with_stream_changes(value: Any, changes: list) -> Any:
+    """A reply's ``extra``, as it is stored (JSON text or parsed), after its ``node.stream`` changes."""
+    if not changes:
         return value
     if isinstance(value, dict):
         extra = copy.deepcopy(value)
@@ -360,7 +361,7 @@ def _settled_extra(current: Any, pending: _PendingExtra) -> Any:
             extra = {}
         if not isinstance(extra, dict):
             extra = {}
-    apply_stream_changes(extra, pending.changes)
+    apply_stream_changes(extra, changes)
     return extra if isinstance(value, dict) else json.dumps(extra, default=str)
 
 
@@ -369,7 +370,8 @@ def settle(state: FoldedSession) -> FoldedSession:
     for node_id, pieces in state.tails.items():
         node = state.nodes.get(node_id)
         if node is not None:
-            state.nodes[node_id] = {**node, "output": join_text(node.get("output"), pieces)}
+            settled = state.nodes[node_id] = copied(node)
+            settled["output"] = join_text(node.get("output"), pieces)
     state.tails = {}
     for node_id, pending in state.pending.items():
         node = state.nodes.get(node_id)
@@ -382,7 +384,9 @@ def settle(state: FoldedSession) -> FoldedSession:
         except (ValueError, TypeError, zlib.error):
             _log.error("a stored reply trace of node %s cannot be read; it keeps its earlier one", node_id)
             continue
-        state.nodes[node_id] = {**node, "metadata": {**current, "extra": extra}}
+        settled = state.nodes[node_id] = copied(node)
+        settled["metadata"] = copied(current)
+        settled["metadata"]["extra"] = extra
     state.pending = {}
     return state
 
@@ -393,10 +397,12 @@ def _patched(state: FoldedSession, node_id: str, fields: dict, metadata: Any) ->
     node = state.nodes.get(node_id)
     if node is None:
         return None
-    node = {**node, **fields}
+    node = copied(node)
+    node.update(fields)
     if metadata:
         current = node.get("metadata")
-        node["metadata"] = {**(current if isinstance(current, dict) else {}), **metadata}
+        node["metadata"] = copied(current) if isinstance(current, dict) else {}
+        node["metadata"].update(metadata)
     state.nodes[node_id] = node
     return node
 
@@ -413,6 +419,10 @@ def apply_record(state: FoldedSession, record: dict) -> None:
             state.pending.pop(node_id, None)
             state.tails.pop(node_id, None)
     elif record_type == "node.patch":
+        if "batch" in data:
+            for patch in data["batch"]:
+                apply_record(state, {"type": "node.patch", "data": patch})
+            return
         node_id = data.get("id")
         metadata = data.get("metadata")
         fields = data.get("set") or {}
@@ -473,6 +483,54 @@ class _FoldProgress:
     checkpoint_size: int = 0
     #: Damaged lines among those folded.
     skipped_lines: int = 0
+    #: Which lines each node's fields come from; None when the fold started
+    #: from an earlier version's checkpoint, which does not tell.
+    tracked: Optional[node_index.Tracked] = field(default_factory=node_index.Tracked)
+    #: Whether ``files`` and ``run_rows`` are the session's: ``nodes.json`` has
+    #: none, the reader of the state files keeps its own checkpoint of them.
+    documents: bool = True
+
+
+#: What an index of the messages is made of.
+_INDEX_MARKERS = (NODE_RECORD_MARKER, META_PATCH_MARKER)
+
+
+@dataclass
+class _Indexed:
+    """How far the log is in this process's index, so that only what others appended since is read.
+
+    A file is named within the session's folder: the folder may move.
+    """
+
+    positions: dict[str, _LogPosition]
+    #: The time of the last line there was when the whole log was read.
+    newest: int
+    #: Bytes this object wrote after a position, not next to it: they are in the index too.
+    own: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    #: When each node changed since ``newest``.
+    changed_at: dict[str, int] = field(default_factory=dict)
+
+    def wrote(self, name: str, start: int, end: int, inode: int) -> None:
+        position = self.positions.get(name)
+        if position is None:
+            position = self.positions[name] = _LogPosition(inode=inode)
+        if position.offset == start:
+            position.offset = end
+            return
+        ranges = self.own.setdefault(name, [])
+        if ranges and ranges[-1][1] == start:
+            ranges[-1] = (ranges[-1][0], end)
+        else:
+            ranges.append((start, end))
+
+
+def changed_nodes(record_type: str, data: dict) -> list[str]:
+    """The nodes a ``node.*`` line is about."""
+    if record_type == "node.delete":
+        return [str(node_id) for node_id in data.get("ids") or []]
+    if "batch" in data:
+        return [str(patch.get("id")) for patch in data["batch"]]
+    return [str(((data.get("payload") or {}) if record_type == "node.put" else data).get("id"))]
 
 
 def fold_records(records: Iterable[dict]) -> FoldedSession:
@@ -538,11 +596,15 @@ def _restored_positions(directory: Path, stored: Any) -> Optional[dict[str, _Log
     return positions
 
 
-def _write_checkpoint(directory: Path, name: str, content: dict) -> int:
-    """Replace one checkpoint file whole; its size, or 0 when it was not written."""
+def _write_checkpoint(directory: Path, name: str, content: dict, *, header: Optional[dict] = None) -> int:
+    """Replace one checkpoint file whole; its size, or 0 when it was not written.
+    ``header`` goes on a line of its own before ``content``, with the CRC of both."""
     target = directory / CHECKPOINT_DIRECTORY / name
     temporary = target.with_name(f".{name}.{os.getpid()}.{threading.get_ident()}.tmp")
     body = _json_dumps_bytes(content)
+    if header is not None:
+        line = _json_dumps_bytes(header)[:-1]
+        body = b'%s%s%d}\n%s' % (line, _HEADER_CRC_FIELD, zlib.crc32(body, zlib.crc32(line)), body)
     try:
         target.parent.mkdir(exist_ok=True)
         with open(filesystem_path(temporary), "wb") as handle:
@@ -598,8 +660,19 @@ def write_records_checkpoint(directory: Path, offsets: dict[str, int], inodes: d
 
 
 def node_sort_key(payload: dict) -> tuple:
-    return (int(payload.get("seq", -1)), str(payload.get("role") or "x")[:1],
-            str(payload.get("id") or ""))
+    # None of the three is ever left unread, so the plain read serves an ``UnreadDict`` too.
+    read = dict.get
+    return (int(read(payload, "seq", -1)), str(read(payload, "role") or "x")[:1],
+            str(read(payload, "id") or ""))
+
+
+def in_order(nodes: dict[str, dict]) -> list[dict]:
+    """The nodes sorted by ``node_sort_key``. Most logs hold them in that order already."""
+    found = list(nodes.values())
+    seqs = [dict.get(payload, "seq") for payload in found]
+    if set(map(type, seqs)) <= {int} and all(map(operator.lt, seqs, seqs[1:])):
+        return found
+    return sorted(found, key=node_sort_key)
 
 
 # Process identity and clock
@@ -613,6 +686,11 @@ _last_timestamp = 0
 _append_locks = tuple(threading.Lock() for _ in range(64))
 # Files whose tail this process has already checked.
 _prepared_files: set[str] = set()
+# Staging applies only to this synchronous batch on its own log. A
+# concurrent append (including a quiet stream) still writes normally.
+_metadata_batch: ContextVar[tuple[SessionLog, list[dict]] | None] = ContextVar(
+    "session_metadata_batch", default=None,
+)
 _meta_cache: "OrderedDict[str, tuple[tuple, bytes]]" = OrderedDict()
 _meta_cache_lock = threading.Lock()
 # Told of each durable conversation write by this process, and nothing else.
@@ -650,7 +728,13 @@ def _observed_change(record_type: str, data: dict) -> tuple[tuple[str, ...], fro
         payload = data.get("payload") or {}
         return ((payload["id"],) if payload.get("id") else ()), frozenset(payload)
     if record_type == "node.patch":
-        return (str(data.get("id") or ""),), frozenset((data.get("set") or {})) | frozenset((data.get("metadata") or {}))
+        patches = data.get("batch") or [data]
+        ids = tuple(str(patch.get("id") or "") for patch in patches)
+        keys = frozenset(
+            key for patch in patches for field in ("set", "metadata")
+            for key in (patch.get(field) or {})
+        )
+        return ids, keys
     if record_type == "node.stream":
         changed = {"extra", *(data.get("metadata") or {})}
         if "output" in data or "output_tail" in data:
@@ -670,6 +754,24 @@ def claim_main_writer() -> None:
 def release_main_writer() -> None:
     global _main_writer_pid
     _main_writer_pid = None
+
+
+class ConversationWriteForbidden(RuntimeError):
+    """A conversation log was written in a process that only reads them."""
+
+
+_writes_forbidden = False
+
+
+def forbid_writes() -> None:
+    """From here on this process, and what it forks, writes no conversation log.
+
+    For a process that reads conversations to derive something from them.
+    What it derives stays writable: fold checkpoints and the files beside
+    them are not logs.
+    """
+    global _writes_forbidden
+    _writes_forbidden = True
 
 
 def is_main_writer() -> bool:
@@ -732,9 +834,12 @@ class SessionLog:
         self._folded: Optional[tuple[tuple, FoldedSession]] = None
         self._fold_progress = _FoldProgress()
         self._fold_lock = threading.Lock()
+        self._indexed: Optional[_Indexed] = None
         self._initialized = False
         #: Damaged lines the last fold passed over: nodes may be missing.
         self.skipped_lines = 0
+        #: Looks the session's folder up again, for a text read after a move.
+        self.find_path: Optional[Callable[[], Path]] = None
 
     # Layout
 
@@ -765,11 +870,18 @@ class SessionLog:
                 if name.endswith(".jsonl")]
 
     def _writer_path(self) -> Path:
+        """The one log file this process appends to; every log write asks for it first."""
+        if _writes_forbidden:
+            raise ConversationWriteForbidden(
+                f"this process reads conversations and must not write {self.path.name}")
         if is_main_writer():
             return self.main_path
         return self.agent_directory / _this_process_agent_log()
 
-    def exists(self) -> bool:
+    def exists(self, fingerprint: Optional[tuple] = None) -> bool:
+        """Whether there is a log. ``fingerprint``: ``stat_fingerprint``, when just taken."""
+        if fingerprint is not None:
+            return fingerprint[0] >= 0 or fingerprint[1] > 0
         return os.path.exists(filesystem_path(self._native(MAIN_LOG))) or bool(self._agent_files())
 
     def _ensure_init(self, target: Optional[Path] = None) -> None:
@@ -799,14 +911,84 @@ class SessionLog:
             pass
         return (main_size, agent_count, agent_size)
 
-    def mark_synced(self, fingerprint: tuple) -> None:
-        """The process has loaded what the files held at ``fingerprint``, taken before it read them."""
+    def mark_synced(self, fingerprint: tuple, *, from_fold: bool = False) -> None:
+        """The process has loaded what the files held at ``fingerprint``, taken before it read them.
+
+        ``from_fold``: the index was just made from ``list_history``."""
         self._synced_fingerprint = fingerprint
+        if from_fold:
+            progress = self._fold_progress
+            self._indexed = _Indexed(
+                positions={_log_name(self.path, Path(path)): _LogPosition(position.offset, position.inode)
+                           for path, position in progress.positions.items()},
+                newest=progress.newest)
         self._folded = None
 
-    def stale(self) -> bool:
-        """True when records appeared that this process has not loaded."""
-        return self._synced_fingerprint != self.stat_fingerprint()
+    def read_added(self) -> Optional[list[dict]]:
+        """The lines about messages and fields that others appended since the index was
+        last brought up to date, in time order.
+
+        None when the index has to be made from the whole log again: a file
+        was replaced, a line is damaged, a message was deleted, or a line is
+        older than one the same message already has. The caller works the
+        lines into the index at once, under the conversation's lock.
+        """
+        # Only a read that gets to the end vouches for the index again.
+        indexed, self._indexed = self._indexed, None
+        if indexed is None:
+            return None
+        records: list[dict] = []
+        seen = 0
+        for path in (self.main_path, *self._agent_files()):
+            try:
+                info = os.stat(filesystem_path(path))
+            except OSError:
+                continue
+            name = _log_name(self.path, path)
+            position = indexed.positions.get(name)
+            if position is None:
+                position = indexed.positions[name] = _LogPosition(inode=info.st_ino)
+            elif position.inode != info.st_ino or info.st_size < position.offset:
+                return None
+            seen += 1
+            for start, end in (*indexed.own.pop(name, ()), (None, None)):
+                if position.offset != (info.st_size if start is None else start):
+                    found, position.offset, damaged = read_appended(
+                        path, position.offset, containing=_INDEX_MARKERS, end=start)
+                    if damaged or (start is not None and position.offset != start):
+                        return None
+                    records.extend(found)
+                if end is not None:
+                    position.offset = end
+        if seen < len(indexed.positions):
+            return None
+        records = [record for record in records if str(record.get("type")).startswith(("node.", "meta.patch"))]
+        records.sort(key=lambda record: record.get("ts", 0))
+        for record in records:
+            if record.get("type") == "meta.patch":
+                continue
+            stamp = record.get("ts", 0)
+            if record["type"] == "node.delete":
+                return None
+            for node_id in changed_nodes(record["type"], record.get("data") or {}):
+                if stamp <= indexed.changed_at.get(node_id, indexed.newest):
+                    return None
+                indexed.changed_at[node_id] = stamp
+        self._indexed = indexed
+        return records
+
+    def forget_indexed(self) -> None:
+        """The index does not hold what ``read_added`` returned: read the whole log next time."""
+        self._indexed = None
+
+    def forget_synced(self) -> None:
+        """The files do not hold what the index was made from: the next open reads them again."""
+        self._synced_fingerprint = self._indexed = None
+
+    def stale(self, fingerprint: Optional[tuple] = None) -> bool:
+        """True when records appeared that this process has not loaded.
+        ``fingerprint``: ``stat_fingerprint``, when just taken."""
+        return self._synced_fingerprint != (self.stat_fingerprint() if fingerprint is None else fingerprint)
 
     def _count_own_write(self, target: Path, size: int, *, first: bool) -> None:
         """Move the synced stamp by what this process itself wrote, and by no more.
@@ -824,12 +1006,40 @@ class SessionLog:
             synced = (main_size, agent_count + first, agent_size + size)
         self._synced_fingerprint = synced
 
+    def _count_as_indexed(self, target: Path, records: Sequence[tuple[str, Any]], stamps: list[int],
+                          written: Optional[tuple[int, int]], inode: int) -> None:
+        """What this object writes is in the index already; ``read_added`` passes over it."""
+        indexed = self._indexed
+        if indexed is None:
+            return
+        if written is None:
+            self._indexed = None  # Written in pieces: another line may be between them.
+            return
+        indexed.wrote(_log_name(self.path, target), *written, inode)
+        for stamp, (record_type, data) in zip(stamps, records):
+            if record_type.startswith("node."):
+                for node_id in changed_nodes(record_type, data):
+                    indexed.changed_at[node_id] = stamp
+
     # Appending
 
     def _append(self, record_type: str, data: Any, *, durable: bool) -> None:
+        self.append_records([(record_type, data)], durable=durable)
+
+    def append_records(self, records: Sequence[tuple[str, Any]], *, durable: bool = True) -> None:
+        """Append one line per ``(type, data)``, in order, with one write and one fsync.
+
+        The lines are the ones separate appends would make. A process that
+        dies meanwhile leaves the whole lines before the cut; after a power
+        failure any of them can be missing or damaged, and each stands alone.
+        """
+        if not records:
+            return
         # One choice per append: the writer role can change while it runs.
         target = self._writer_path()
-        self._ensure_parent(target)
+        if not self._initialized:
+            self._ensure_init(target)
+            self._initialized = True
         key = str(target)
         with _append_locks[hash(key) % len(_append_locks)]:
             if key not in _prepared_files:
@@ -837,48 +1047,85 @@ class SessionLog:
                 if len(_prepared_files) > 8192:
                     _prepared_files.clear()
                 _prepared_files.add(key)
-            line = encode_record(_next_timestamp(), record_type, data)
-            descriptor = os.open(filesystem_path(target), _APPEND_FLAGS, 0o600)
+            stamps = [_next_timestamp() for _record in records]
+            lines = b"".join(encode_record(stamp, *record) for stamp, record in zip(stamps, records))
+            durable_patches = durable and all(kind == "node.patch" for kind, _ in records)
+            start = None
             try:
-                first = os.fstat(descriptor).st_size == 0
-                written = 0
-                while written < len(line):
-                    written += os.write(descriptor, line[written:])
+                descriptor = os.open(filesystem_path(target), _APPEND_FLAGS, 0o600)
+            except FileNotFoundError:
+                # The directory was moved or removed since.
+                target.parent.mkdir(parents=True, exist_ok=True)
+                descriptor = os.open(filesystem_path(target), _APPEND_FLAGS, 0o600)
+            try:
+                found = os.fstat(descriptor)
+                start = found.st_size
+                first = start == 0
+                written = writes = 0
+                while written < len(lines):
+                    count = os.write(descriptor, lines[written:])
+                    if not count:
+                        raise OSError("session log write made no progress")
+                    written += count
+                    writes += 1
+                end = os.lseek(descriptor, 0, os.SEEK_CUR)
                 if durable:
                     os.fsync(descriptor)
-            except BaseException:
-                # The next append must look at the tail again.
+            except BaseException as error:
                 _prepared_files.discard(key)
+                self._indexed = None
+                if start is not None and durable_patches:
+                    # A failed flush can leave even a *complete* receipt on
+                    # disk. Only this process writes this file, and its other
+                    # threads cannot append until this lock is released.
+                    try:
+                        os.ftruncate(descriptor, start)
+                        os.fsync(descriptor)
+                    except OSError as rollback:
+                        error.add_note(f"session patch rollback failed: {rollback}")
                 raise
             finally:
-                os.close(descriptor)
-            self._count_own_write(target, len(line), first=first)
-        self._notify_observer(record_type, data, durable)
-        if record_type in _OBSERVED_RECORDS and (durable or record_type not in ("node.patch", "node.stream")):
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    if not durable_patches:
+                        raise
+                    # fsync is the commit point. A close failure must not
+                    # roll back a topic whose source marks are durable, or
+                    # mask an earlier write failure. Never retry close.
+                    _log.warning("could not close session patch log", exc_info=True)
+            self._count_own_write(target, len(lines), first=first)
+            self._count_as_indexed(target, records, stamps, (end - len(lines), end) if writes == 1 else None,
+                                   found.st_ino)
+        self._notify_observer(records, durable)
+        if any(record_type in _OBSERVED_RECORDS and (durable or record_type not in ("node.patch", "node.stream"))
+               for record_type, _data in records):
             # What waits on this conversation's nodes (a run's live
             # Execution DAG) reads again; a reply's quiet streaming text is
             # not announced.
             from openprogram.host._platform import changes
             changes.signal(RECORDS_TOPIC, self.path.name)
 
-    def _notify_observer(self, record_type: str, data: Any, durable: bool) -> None:
-        """Only enqueues, on the writer's thread. A forked child never reaches it."""
-        observer = _record_observer
-        if observer is None or record_type not in _OBSERVED_RECORDS or os.getpid() != _record_observer_pid:
-            return
-        if record_type in ("node.patch", "node.stream") and not durable:
-            return  # the quiet path: a reply's streaming text
-        node_ids, keys = _observed_change(record_type, data)
-        # A stream line changes a node's fields as a patch does.
-        observer(self.path.name, "node.patch" if record_type == "node.stream" else record_type, node_ids, keys)
+    def _notify_observer(self, records: Sequence[tuple[str, Any]], durable: bool) -> None:
+        """Only enqueues, on the writer's thread. A forked child never reaches it.
 
-    def _ensure_parent(self, target: Path) -> None:
-        if not self._initialized:
-            self._ensure_init(target)
-            self._initialized = True
-        else:
-            # The directory may have been moved or removed since.
-            target.parent.mkdir(parents=True, exist_ok=True)
+        Neighbouring records of one type are one call that names every node."""
+        observer = _record_observer
+        if observer is None or os.getpid() != _record_observer_pid:
+            return
+        for record_type, group in itertools.groupby(records, key=lambda record: record[0]):
+            if record_type not in _OBSERVED_RECORDS:
+                continue
+            if record_type in ("node.patch", "node.stream") and not durable:
+                continue  # the quiet path: a reply's streaming text
+            try:
+                observed = [_observed_change(record_type, data) for _type, data in group]
+                # A stream line changes a node's fields as a patch does.
+                observer(self.path.name, "node.patch" if record_type == "node.stream" else record_type,
+                         tuple(node_id for node_ids, _keys in observed for node_id in node_ids),
+                         frozenset().union(*(keys for _node_ids, keys in observed)))
+            except Exception:  # noqa: BLE001 - the append is already durable
+                _log.exception("session record observer failed")
 
     def write_history(self, seq: int, role: str, node_id: str, payload: dict) -> None:
         """Record a node's full content, new or replacing an earlier version."""
@@ -895,7 +1142,27 @@ class SessionLog:
         data: dict[str, Any] = {"id": node_id, "set": fields}
         if metadata:
             data["metadata"] = metadata
+        batch = _metadata_batch.get()
+        if batch is not None and batch[0] is self and not fields and not quiet:
+            batch[1].append(data)
+            return
         self._append("node.patch", data, durable=not quiet)
+
+    def patch_metadata_batch(self, patches: dict[str, dict]) -> None:
+        """Stage every metadata change, then append one durable CRC-protected line."""
+        if not patches:
+            return
+        staged: list[dict] = []
+        token = _metadata_batch.set((self, staged))
+        try:
+            for node_id, metadata in patches.items():
+                self.patch_node(node_id, {}, metadata)
+        finally:
+            _metadata_batch.reset(token)
+        if len(staged) != len(patches):
+            raise OSError("incomplete session metadata batch")
+        data = staged[0] if len(staged) == 1 else {"batch": staged}
+        self._append("node.patch", data, durable=True)
 
     def stream_node(self, node_id: str, change: dict, *, quiet: bool = False) -> None:
         """Record what a streaming reply added since its last line
@@ -976,18 +1243,19 @@ class SessionLog:
         with self._fold_lock:
             fingerprint = self.stat_fingerprint()
             if self._folded is None or self._folded[0] != fingerprint:
+                self._indexed = None  # Until an index is made from this fold (``mark_synced``).
                 self._folded = (fingerprint, self._catch_up())
                 self.skipped_lines = self._fold_progress.skipped_lines
             return self._folded
 
-    def _catch_up(self) -> FoldedSession:
+    def _catch_up(self, *, from_checkpoint: bool = True) -> FoldedSession:
         """Apply what was appended since the last fold; start over only when
         a file was replaced or a new line sorts before one already applied.
         A first fold starts from the checkpoint when its files still hold
         what it covers."""
         progress = self._fold_progress
-        if not progress.positions:
-            progress = self._fold_progress = self._from_checkpoint() or progress
+        if not progress.positions and from_checkpoint:
+            progress = self._fold_progress = self._from_nodes() or self._from_checkpoint() or progress
         before = sum(position.offset for position in progress.positions.values())
         records = self._read_new(progress)
         if records is None or (records and records[0].get("ts", 0) <= progress.newest):
@@ -997,14 +1265,87 @@ class SessionLog:
         if not records:
             return progress.folded
         folded = progress.folded.copy()
+        tracked = progress.tracked
         for record in records:
+            if tracked is not None:
+                tracked.record(folded.nodes, record)
             apply_record(folded, record)
         progress.folded = settle(folded)
         progress.newest = records[-1].get("ts", 0)
         progress.uncovered += sum(position.offset for position in progress.positions.values()) - before
         if progress.uncovered >= max(CHECKPOINT_MIN_BYTES, progress.checkpoint_size):
+            if tracked is None:
+                # Only the whole log tells where each text is.
+                self._fold_progress = _FoldProgress()
+                return self._catch_up(from_checkpoint=False)
             self._checkpoint(progress)
         return progress.folded
+
+    def fold_whole(self) -> FoldedSession:
+        """The session as its logs alone give it, whatever checkpoint there is."""
+        with self._fold_lock:
+            self._folded = None
+            self._fold_progress = _FoldProgress()
+            return self._catch_up(from_checkpoint=False)
+
+    def current_path(self) -> Path:
+        """The session's folder now: another process can have moved it."""
+        return self.path if self.find_path is None else self.find_path()
+
+    def _from_nodes(self) -> Optional[_FoldProgress]:
+        """The fold as ``nodes.json`` has it, its large values unread."""
+        try:
+            with open(filesystem_path(self.path / CHECKPOINT_DIRECTORY / NODES_CHECKPOINT), "rb") as handle:
+                line = handle.readline()
+                header = _json_loads(line)
+                positions = (_restored_positions(self.path, header.get("positions"))
+                             if header.get("version") == _CHECKPOINT_VERSION else None)
+                if positions is None:
+                    return None
+                body = handle.read()
+            if zlib.crc32(body, zlib.crc32(line.rpartition(_HEADER_CRC_FIELD)[0])) != header["crc"]:
+                raise ValueError("CRC")
+            nodes, sources = node_index.decode(_json_loads(body), self)
+            return _FoldProgress(
+                positions=positions, folded=FoldedSession(nodes=nodes, meta=header.get("meta") or {}),
+                newest=int(header["newest"]), checkpoint_size=len(body), skipped_lines=int(header["skipped_lines"]),
+                tracked=node_index.Tracked(sources), documents=False)
+        except OSError:
+            return None
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            _log.warning("the node index of %s is damaged and is made again", self.path.name)
+            return None
+
+    def nodes_due(self) -> bool:
+        """Whether a cold open reads more of the logs than it needs to: there is
+        no ``nodes.json``, or much was appended since."""
+        main_size, _agents, agent_size = self.stat_fingerprint()
+        size = max(main_size, 0) + agent_size
+        if size < CHECKPOINT_MIN_BYTES:
+            return False
+        target = self.path / CHECKPOINT_DIRECTORY / NODES_CHECKPOINT
+        try:
+            with open(filesystem_path(target), "rb") as handle:
+                header = _json_loads(handle.readline())
+                weight = os.fstat(handle.fileno()).st_size
+            if header.get("version") != _CHECKPOINT_VERSION:
+                return True
+            covered = sum(entry[0] for entry in header["positions"].values())
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+            return True
+        return size < covered or size - covered >= max(CHECKPOINT_MIN_BYTES, weight)
+
+    def from_old_checkpoint(self) -> bool:
+        """Whether the fold just read came from an earlier version's checkpoint."""
+        return self._fold_progress.tracked is None
+
+    def write_nodes(self) -> None:
+        """Bring ``nodes.json`` up to date from the logs (``nodes_due``)."""
+        with self._fold_lock:
+            self._folded = None
+            self._fold_progress = self._from_nodes() or _FoldProgress()
+            self._catch_up(from_checkpoint=False)
+        self.release_fold_cache()
 
     def _from_checkpoint(self) -> Optional[_FoldProgress]:
         found = _read_checkpoint(self.path, FOLD_CHECKPOINT)
@@ -1014,7 +1355,8 @@ class SessionLog:
         folded = FoldedSession(nodes=content.get("nodes") or {}, meta=content.get("meta") or {},
                                files=content.get("files") or {}, run_rows=content.get("run_rows") or [])
         return _FoldProgress(positions=positions, folded=folded, newest=int(content.get("newest") or 0),
-                             checkpoint_size=size, skipped_lines=int(content.get("skipped_lines") or 0))
+                             checkpoint_size=size, skipped_lines=int(content.get("skipped_lines") or 0),
+                             tracked=None)
 
     def _checkpoint(self, progress: _FoldProgress) -> None:
         """Record the fold so the next cold open reads it and the lines after it."""
@@ -1023,14 +1365,17 @@ class SessionLog:
             return
         folded = progress.folded
         common = {"version": _CHECKPOINT_VERSION, "positions": positions, "newest": progress.newest}
-        size = _write_checkpoint(self.path, FOLD_CHECKPOINT, {
-            **common, "skipped_lines": progress.skipped_lines, "nodes": folded.nodes, "meta": folded.meta,
-            "files": folded.files, "run_rows": folded.run_rows,
-        })
+        size = _write_checkpoint(self.path, NODES_CHECKPOINT, node_index.encode(in_order(folded.nodes), progress.tracked),
+                                 header={**common, "skipped_lines": progress.skipped_lines, "meta": folded.meta})
         if size:
-            _write_checkpoint(self.path, RECORDS_CHECKPOINT, {
-                **common, "files": folded.files, "run_rows": folded.run_rows,
-            })
+            try:
+                os.unlink(filesystem_path(self.path / CHECKPOINT_DIRECTORY / FOLD_CHECKPOINT))
+            except OSError:
+                pass  # None there, or another process has it open: it is not read any more.
+            if progress.documents:
+                _write_checkpoint(self.path, RECORDS_CHECKPOINT, {
+                    **common, "files": folded.files, "run_rows": folded.run_rows,
+                })
             _write_checkpoint(self.path, META_CHECKPOINT, {
                 **common, "meta": folded.meta,
             })
@@ -1055,7 +1400,7 @@ class SessionLog:
             if info.st_size == position.offset:
                 continue
             found, position.offset, skipped = read_appended(
-                path, position.offset, replaced_traces=False)
+                path, position.offset, replaced_traces=False, located_as=_log_name(self.path, path))
             progress.skipped_lines += skipped
             records.extend(found)
         if seen < len(progress.positions):
@@ -1170,7 +1515,7 @@ class SessionLog:
     def list_history(self) -> list[dict]:
         """Current node payloads in seq order."""
         _fingerprint, folded = self._fold()
-        return sorted(folded.nodes.values(), key=node_sort_key)
+        return in_order(folded.nodes)
 
     def has_nodes(self) -> bool:
         """Whether the session holds a message.

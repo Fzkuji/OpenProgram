@@ -16,11 +16,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
+      - name: Read the Python the release ships
+        id: product
+        run: jq -r '"python=" + .python' scripts/release/product-runtime.json >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.13.17"
+          python-version: ${{ steps.product.outputs.python }}
           enable-cache: true
       - name: Install locked Python dependencies
         run: uv sync --locked --extra dev
@@ -67,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -85,13 +87,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
+      - name: Read the Python the release ships
+        id: product
+        run: jq -r '"python=" + .python' scripts/release/product-runtime.json >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v7
         with:
           # The base-build tests run the release's own uv (product-runtime.json).
-          version: "0.11.16"
+          version: "0.13.17"
+          python-version: ${{ steps.product.outputs.python }}
           enable-cache: true
       - name: Install and enable bubblewrap
         run: |
@@ -119,7 +122,7 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v7
         with:
-          version: "0.11.16"
+          version: "0.13.17"
           enable-cache: true
       - name: Install Xvfb, GTK, AT-SPI and xdotool
         run: |
@@ -184,6 +187,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
+      - name: Typecheck the generated wire types of the iOS app
+        run: swiftc -typecheck -swift-version 5 apps/mobile/ios/OpenProgram/Backend/Wire.generated.swift
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -198,6 +203,8 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci --ignore-scripts
+      - name: Messages, waits and reconnects of the iOS app's own client code
+        run: uv run --locked --extra dev python -m pytest -q tests/integration/mobile
       - name: Exercise the actual sandbox-exec verifier backend
         run: uv run --locked --extra dev python -m pytest -q tests/component/self_update tests/integration/runtime/test_self_update_native_processes.py
 
@@ -270,7 +277,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           # The base-build tests run the release's own uv (product-runtime.json).
-          version: "0.11.16"
+          version: "0.13.17"
           enable-cache: true
       - name: Prepare native ARM64 OpenSSL
         if: matrix.arch == 'arm64'
@@ -309,6 +316,23 @@ jobs:
           tests/component/config/test_upgrade_cmd.py
           tests/component/store/test_backup_command.py
           tests/component/store/test_backup_staged_restore.py
+          tests/component/store/file_history/test_long_windows_paths.py
+          tests/component/programs/tools/test_command_sessions_windows.py
+          tests/component/agent/security/test_find_delete_windows.py
+          tests/component/providers/gateway/test_codex_without_a_shell_profile.py
+          tests/unit/store/record
+          tests/component/store/record/test_costs.py
+          tests/component/store/record/test_damage.py
+          tests/component/store/record/test_database.py
+          tests/component/store/record/test_removal.py
+          tests/component/store/record/test_write_and_read.py
+          tests/integration/store/record/test_processes.py
+          tests/unit/store/catalog
+          tests/component/store/catalog/test_catalog.py
+          tests/component/store/catalog/test_removal_everywhere.py
+          tests/component/store/catalog/test_search.py
+          tests/integration/store/catalog
+          tests/component/cli/test_conversation_record_command.py
       - name: Windows whole-screen test
         run: >-
           uv run --locked --extra dev python -m pytest -q

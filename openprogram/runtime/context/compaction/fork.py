@@ -16,7 +16,8 @@ A fork is used only when:
 
 - the conversation's last request is known for this chain (a turn's own
   request, recorded by ``remember_request``; its message is on the chain
-  being compacted);
+  being compacted), and it showed the whole conversation: one cut to fit the
+  window is not recorded, so a summary never covers what it did not read;
 - the summary is written with the model that request went to;
 - that request, the prompt and the summary's output cap fit the window;
 - the compaction is not recovering from an overflow (that request is what
@@ -24,6 +25,15 @@ A fork is used only when:
 
 Otherwise the summary reads the conversation as text
 (``Summarizer._llm_summary``).
+
+What is remembered is a whole request with its images and the credential it
+was sent with (another one would miss the cache), so it is bounded: a
+branch's latest request only, and while its turn runs also the last one of
+the turn before, which a compaction between the turn's steps forks (that
+turn's own message is not on the chain it covers); :data:`_MAX_BYTES` in all
+with the least recently sent dropped first; and :data:`_MAX_AGE_S` of age. A
+deleted conversation, and a chain that was just compacted, drop theirs at
+once.
 """
 from __future__ import annotations
 
@@ -33,10 +43,18 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
-#: Requests remembered per conversation (one per branch that ran lately).
+from openprogram.runtime.context import request_history
+
+#: Requests remembered per conversation, its latest branches' first.
 _PER_SESSION = 4
-#: Conversations remembered at once.
-_SESSIONS = 64
+#: Requests remembered at once.
+_ENTRIES = 64
+#: Text and media remembered at once. The latest request is kept whatever its
+#: size: it is the one a compaction asks for next.
+_MAX_BYTES = 128 * 1024 * 1024
+#: Twice the longest prompt-cache lifetime (Anthropic's 1h): past it a fork
+#: reads nothing from the cache.
+_MAX_AGE_S = 2 * 60 * 60.0
 
 
 @dataclass(frozen=True)
@@ -49,10 +67,32 @@ class ForkSource:
     session_id: Optional[str]
     recorded_at: float
     options: Any = None
+    size: int = 0
 
 
 _lock = threading.Lock()
-_requests: "OrderedDict[str, OrderedDict[str, ForkSource]]" = OrderedDict()
+#: By conversation, branch and turn, least recently sent first.
+_requests: "OrderedDict[tuple[str, str, str], ForkSource]" = OrderedDict()
+
+
+def _request_bytes(context: Any) -> int:
+    """About what a request's text and media hold in memory."""
+    return (len(getattr(context, "system_prompt", None) or "")
+            + request_history.history_bytes(getattr(context, "messages", None) or []))
+
+
+def drop_expired(now: Optional[float] = None) -> int:
+    """Drop the requests past :data:`_MAX_AGE_S`; how many were dropped.
+
+    Every use does it, and the Worker's idle reaper for one that is idle.
+    """
+    oldest = (time.time() if now is None else now) - _MAX_AGE_S
+    with _lock:
+        expired = [key for key, source in _requests.items() if source.recorded_at < oldest]
+        for key in expired:
+            del _requests[key]
+    request_history.drop_unused()
+    return len(expired)
 
 
 def model_key(model: Any) -> str:
@@ -79,8 +119,13 @@ def remember_request(
     model: Any,
     context: Any,
     options: Any = None,
+    *,
+    branch_id: Optional[str] = None,
+    ended: bool = False,
 ) -> None:
-    """Record the request a conversation turn (its message ``anchor_id``) just sent."""
+    """Record the request a conversation turn (its message ``anchor_id``) just
+    sent, in place of the turn's earlier one. ``ended``: the reply ended the
+    turn, and what its branch sent before goes too."""
     if not session_id or not anchor_id or context is None:
         return
     source = ForkSource(
@@ -90,25 +135,34 @@ def remember_request(
         session_id,
         time.time(),
         options=_fork_option_snapshot(options),
+        size=_request_bytes(context),
     )
+    drop_expired()
+    branch = (session_id, branch_id or "")
     with _lock:
-        per = _requests.pop(session_id, None) or OrderedDict()
-        per.pop(anchor_id, None)
-        per[anchor_id] = source
-        while len(per) > _PER_SESSION:
-            per.popitem(last=False)
-        _requests[session_id] = per
-        while len(_requests) > _SESSIONS:
-            _requests.popitem(last=False)
+        _requests.pop((*branch, anchor_id), None)
+        before = [other for other in _requests if other[:2] == branch]
+        for other in before if ended else before[:-1]:
+            del _requests[other]
+        _requests[(*branch, anchor_id)] = source
+        mine = [other for other in _requests if other[0] == session_id]
+        for other in mine[:-_PER_SESSION]:
+            del _requests[other]
+        held = sum(kept.size for kept in _requests.values())
+        while len(_requests) > 1 and (len(_requests) > _ENTRIES or held > _MAX_BYTES):
+            _, dropped = _requests.popitem(last=False)
+            held -= dropped.size
 
 
-def forget(session_id: Optional[str] = None) -> None:
-    """Drop what is remembered (one conversation, or all)."""
+def forget(session_id: Optional[str] = None, *, anchor_ids: Optional[Iterable[str]] = None) -> None:
+    """Drop what is remembered: all, one conversation's, or of that one only
+    the requests of the turns ``anchor_ids`` (a chain that was compacted)."""
+    chain = None if anchor_ids is None else set(anchor_ids)
     with _lock:
-        if session_id is None:
-            _requests.clear()
-        else:
-            _requests.pop(session_id, None)
+        dropped = [_requests.pop(key) for key, source in list(_requests.items())
+                   if session_id in (None, key[0]) and (chain is None or source.anchor_id in chain)]
+    for source in dropped:
+        request_history.forget(getattr(source.context, "messages", None) or [])
 
 
 def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
@@ -128,8 +182,9 @@ def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
         covered_positions = [pos[cid] for cid in covered_ids if cid in pos]
         if covered_positions:
             min_pos = max(covered_positions)
+    drop_expired()
     with _lock:
-        per = list((_requests.get(session_id) or {}).values())
+        per = [source for key, source in _requests.items() if key[0] == session_id]
     candidates = [
         s for s in per
         if s.anchor_id in chain
@@ -143,11 +198,13 @@ def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
     from openprogram.runtime.context.token_accounting.budget import BudgetAllocator
     from openprogram.runtime.context.token_accounting.tokens import _text_tokens, real_context_window
     window = real_context_window(model)
+    messages = getattr(source.context, "messages", None) or []
     used = BudgetAllocator().allocate(
         context_window=window,
         system_prompt=getattr(source.context, "system_prompt", None) or "",
-        history=list(getattr(source.context, "messages", None) or []),
+        history=messages,
         tools=list(getattr(source.context, "tools", None) or []),
+        history_tokens=request_history.history_tokens(messages),
     ).input_used
     used = measure.request_size(used, measure.latest(session_id, model))
     if used + _text_tokens(prompt) + output_tokens > window - max(256, window // 20):
@@ -206,4 +263,4 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
     raise SummaryIncomplete("Summary is missing sections after a reminder")
 
 
-__all__ = ["ForkSource", "remember_request", "forget", "fork_source", "summarize_by_fork", "model_key"]
+__all__ = ["ForkSource", "remember_request", "forget", "drop_expired", "fork_source", "summarize_by_fork", "model_key"]

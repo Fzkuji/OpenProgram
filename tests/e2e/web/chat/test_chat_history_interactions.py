@@ -11,6 +11,7 @@ pytestmark = pytest.mark.browser
 
 def test_history_jump_failure_cancellation_and_restore(tmp_path):
     from playwright.sync_api import sync_playwright, expect
+    from openprogram.interfaces.server.ws_errors import operation_error_frame
     entry = history_wire_script() + r'''
 import React from 'react';import {createRoot} from 'react-dom/client';
 import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-stick';
@@ -27,13 +28,25 @@ import {TranscriptReadStatus} from './components/chat/messages/list/transcript-r
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 const queryClient=new QueryClient({defaultOptions:{queries:{retry:false}}});
 function result(id,start=200){let end=start+50;return {messages:Array.from({length:50},(_,i)=>({id:`${id}-${start+i}`,role:'user',rowKind:'user',content:`Message ${start+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-499`,before:`${id}-${start}`,after:end<500?`${id}-${end-1}`:null,start,end,total:500}};}
-class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){let req=JSON.parse(wire);if(req.action==='load_session')window.requests.push(req);}}
+class Socket extends EventTarget {
+  static OPEN=1; readyState=1;
+  send(wire) {
+    const req=JSON.parse(wire);
+    if(req.action!=='load_session')return;
+    window.requests.push(req);
+    // The failed opening also leaves the reader at a prefetch edge. Answer
+    // those adjacent reads so they cannot hold the next Jump until timeout.
+    if(window.failPrefetch && (req.history_before||req.history_after)){
+      queueMicrotask(()=>window.reply(req,true));
+    }
+  }
+}
+window.failPrefetch=true;
 window.requests=[];window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
 window.seed=(id,start)=>{const r=result(id,start);runtimeState.conversations[id]={id,messages:r.messages};seedWire(id,r);useSessionStore.getState().applyRead(id,r.messages);};
 window.reply=(req,fail=false)=>{let start=req.history_latest?450:req.history_around?Number(req.history_around.split('-').at(-1))-25:req.history_before?Number(req.history_before.split('-').at(-1))-50:Number(req.history_after.split('-').at(-1))+1;socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session_history_page',data:{id:fail?'wrong':req.session_id,action:'load_session',request_id:req.request_id,...asWire(result(req.session_id,start))}})}));};
 window.loadHistory=loadSessionHistoryWindow;
-window.expire=req=>socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'operation_error',data:{action:'load_session',request_id:req.request_id,code:'invalid_request',message:'Expired history'}})}));
-window.moveBranch=req=>socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'operation_error',data:{action:'load_session',request_id:req.request_id,code:'cursor_not_on_branch',message:'Branch moved'}})}));
+window.emit=frame=>socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(frame)}));
 window.acceptFresh=(req,id,start)=>acceptSessionLoad(socket,{id,request_id:req.request_id,...asWire(result(id,start))},loadSessionData);
 window.pageState=id=>useSessionHistory.getState().pages[id];
 runtimeState.currentSessionId='main';useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});window.seed('main',200);
@@ -101,15 +114,26 @@ window.peers=()=>{root.unmount();window.seed('left',200);window.seed('right',300
             page.evaluate("window.requests.splice(0).forEach(r=>window.reply(r,r.session_id!=='left'))")
             page.wait_for_function("window.pageState('left').end===500")
             assert page.evaluate("window.pageState('right').end") == 350
+            expect(panes.nth(0).get_by_role('button',name='Jump to latest',exact=True)).to_have_count(0)
             # A branch that moved away from the cursor reads the chat again, once.
-            page.evaluate("window.requests=[];void window.loadHistory('left','older')")
+            page.evaluate("window.failPrefetch=false;window.requests=[];void window.loadHistory('left','older')")
             page.wait_for_function("window.requests.some(r=>r.history_before&&r.session_id==='left')")
-            page.evaluate("window.moveBranch(window.requests.splice(0).find(r=>r.history_before&&r.session_id==='left'))")
+            request = page.evaluate("window.requests.splice(0).find(r=>r.history_before&&r.session_id==='left')")
+            # A matching request ID with no session or a different pane cannot retire this read.
+            for session_id in (None, "right"):
+                mismatch = operation_error_frame(
+                    {**request, "session_id": session_id}, code="cursor_not_on_branch", scope="session", retryable=True,
+                )
+                page.evaluate("frame=>window.emit(frame)", mismatch)
+                assert page.evaluate("window.pageState('left').loadingDirection") == "older"
+                assert page.evaluate("window.requests.some(r=>r.session_id==='left')") is False
+            error = operation_error_frame(request, code="cursor_not_on_branch", scope="session", retryable=True)
+            page.evaluate("frame=>window.emit(frame)", error)
             page.wait_for_function("window.requests.some(r=>r.session_id==='left')")
             assert page.evaluate("window.requests.filter(r=>r.session_id==='left').length") == 1
-            assert page.evaluate("['history_before','history_after','history_around','history_latest'].some(k=>k in window.requests.find(r=>r.session_id==='left'))") is False
+            assert page.evaluate("['history_before','history_after','history_around','history_latest','history_turn'].some(k=>k in window.requests.find(r=>r.session_id==='left'))") is False
             page.wait_for_function("!window.pageState('left').loading")
-            page.evaluate("window.acceptFresh(window.requests.splice(0).find(r=>r.session_id==='left'),'left',450)")
+            assert page.evaluate("window.acceptFresh(window.requests.splice(0).find(r=>r.session_id==='left'),'left',450)") is True
             page.wait_for_function("window.pageState('left').end===500 && !window.pageState('left').error")
             # A failed read says nothing and is asked again by itself; live progress during it is kept.
             page.evaluate("window.readFixture();window.requests=[];window.read();window.read()")

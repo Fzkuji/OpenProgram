@@ -394,7 +394,7 @@
   --menu-key-bg: color-mix(in oklab, var(--text-bright) 12%, var(--popover));
 }
 .menu-row-key [data-slot="kbd"] {
-  color: color-mix(in oklab, var(--muted-foreground) 80%, var(--text-primary));
+  color: color-mix(in oklab, var(--text-muted) 80%, var(--text-primary));
 }
 .menu-row .menu-row-key :is(svg, [data-slot="kbd"]),
 .menu-row .menu-row-chevron {

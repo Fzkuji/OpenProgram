@@ -63,7 +63,6 @@ def _clean_wave24b(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     monkeypatch.setattr(_ss_shared, "_default_store", None)
@@ -229,11 +228,10 @@ def test_wave24b_nat_isolated_nodes_communicate_e2ee_over_outbound_ws_relay_and_
         assert await cli_b.wait_ready(timeout_s=3.0)
         # Node A queries peer directory via outbound relay to discover Node B's X25519 key
         await cli_a.request_peers()
-        for _ in range(100):
-            if cli_a.peer_is_online(nid_b):
-                break
-            await asyncio.sleep(0)
-        assert cli_a.peer_is_online(nid_b)
+        # The answer passes through threads (the stores), so a number of turns of the loop is no measure.
+        async with asyncio.timeout(30.0):
+            while not cli_a.peer_is_online(nid_b):
+                await asyncio.sleep(0.005)
         assert coord_a.transport_mode(nid_b) == "relay"
 
         # 1. Encrypted RPC call over remote WS relay streams frames back with ZERO plaintext on wire

@@ -1,11 +1,11 @@
-.reader { color: var(--text-primary); background: var(--bg-primary); font-size: var(--fs-sm); }
-.sidebar li button { min-height: var(--ui-button-h-xs); padding: 3px 7px; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); border: 1px solid transparent; white-space: nowrap; flex-shrink: 0; font-size: var(--fs-xs); cursor: pointer; }
+.reader { container-type: inline-size; color: var(--text-primary); background: var(--bg-primary); font-size: var(--fs-sm); }
+.sidebar li button { min-height: var(--ui-button-h-xs); padding: 3px 7px; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); border: 1px solid transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; font-size: var(--fs-xs); cursor: pointer; text-align: left; width: 100%; }
 .sidebar li button:hover { background: var(--bg-hover); color: var(--text-primary); }
 .viewport { background: var(--pdf-viewport-bg); }
 .inverted :global(.pdfViewer .page) { filter: invert(0.88) hue-rotate(180deg); }
-.sidebar { width: 180px; flex: 0 0 180px; overflow: auto; border-right: 1px solid var(--border-subtle); padding: 8px; }
+.sidebar { width: 180px; flex: 0 0 180px; overflow: auto; border-right: 1px solid var(--border-light); padding: 8px; background: var(--bg-primary); }
 .sidebar ul { list-style: none; padding-left: 10px; }
-.sidebar li button { text-align: left; width: 100%; }
+.alert { padding: 8px 12px; border-bottom: 1px solid var(--border-light); background: var(--bg-secondary); color: var(--accent-red); font-size: var(--fs-xs); }
 .thumbnail canvas { background: var(--document-paper); box-shadow: 0 1px 4px var(--pdf-thumb-shadow); }
 .thumbnail[aria-current=page] { outline: 2px solid var(--pdf-thumb-current); outline-offset: -2px; }
 .hint {
@@ -13,8 +13,17 @@
   padding: 6px 12px;
   border-radius: var(--radius-full);
   background: var(--surface-tooltip);
-  color: var(--text-bright);
+  color: var(--text-on-tooltip);
   font-size: var(--fs-xs);
   white-space: nowrap;
   box-shadow: var(--shadow-raised);
+}
+@container (max-width: 600px) {
+  .sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: var(--z-floating);
+    width: min(220px, 80%);
+    box-shadow: var(--shadow-popover);
+  }
 }

@@ -79,7 +79,18 @@ with OpenProgram() as op:
 <pre translate="no" tabindex="0"><code>turn = session.send("Rewrite every test")
 ...
 turn.cancel()
-assert turn.result().status == "cancelled"   # result.text: what was written before the stop</code></pre>
+result = turn.result()
+print(result.status, result.text)</code></pre>
+<p>停止操作针对本次发送，即使 Worker 尚未确认收到消息也可以请求停止。回合可能先一步完成。通过 <code translate="no">result.status</code> 区分已取消的 <code translate="no">cancelled</code> 和已完成的 <code translate="no">completed</code>。</p>
+<h2 id="request-id">标识一次发送</h2>
+<pre translate="no" tabindex="0"><code>from uuid import uuid4
+
+request_id = uuid4().hex
+turn = session.send("Summarize the tests", client_request_id=request_id, timeout=90)
+result = turn.result()</code></pre>
+<p><code translate="no">send()</code> 和 <code translate="no">run()</code> 默认生成请求标识。也可以通过 <code translate="no">client_request_id</code> 或 <code translate="no">idempotency_key</code> 指定 1 到 128 个字符的字符串。同一会话中每次独立发送使用不同标识。回合仍在运行时，保留原来的回合对象。</p>
+<p>只有 Worker 明确返回等待接收的回执，SDK 才会在原连接上重发一次同样的帧。Worker 已经接收请求时，SDK 跟踪原来的执行。等待接收确认的上限是 30 秒。可选的 <code translate="no">timeout</code> 以秒为单位，也限制等待事件和最终结果的时长。</p>
+<p>断线或超时后，Worker 可能仍在执行。继续提交任务前，先用 <code translate="no">session.messages()</code> 核对会话历史。如果已知执行标识，可在已连接的客户端调用 <code translate="no">op.attach_turn(session.id, execution_id)</code>，跟踪后续事件。</p>
 <h2 id="conversations">对话、Agent、模型</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">调用</th><th scope="col">返回</th></tr></thead>
@@ -120,10 +131,11 @@ assert turn.result().status == "cancelled"   # result.text: what was written bef
 <tbody>
 <tr><th scope="row"><code translate="no">WorkerNotFound</code></th><td>没有 Worker，且 <code translate="no">start=False</code> 或没能启动</td></tr>
 <tr><th scope="row"><code translate="no">AuthenticationError</code></th><td>令牌被拒：来自上一个 Worker 的令牌，或者令牌不对</td></tr>
-<tr><th scope="row"><code translate="no">TurnRefused</code></th><td>消息没被收下，例如对话正忙；<code translate="no">code</code> 说明原因</td></tr>
+<tr><th scope="row"><code translate="no">TurnRefused</code></th><td>请求被拒绝，例如会话正忙，或你的访问权限不允许发送。本次调用没有运行任何内容，但此前使用相同 <code translate="no">client_request_id</code> 的调用可能已经运行。错误码为 <code translate="no">request_conflict</code> 时，同一请求标识对应不同的输入，请核对原始请求。</td></tr>
 <tr><th scope="row"><code translate="no">TurnFailed</code></th><td>这一轮运行了但失败，多半是模型；带 <code translate="no">retryable</code> 和 <code translate="no">kind</code></td></tr>
 <tr><th scope="row"><code translate="no">ProgramNotFound</code>、<code translate="no">ProgramFailed</code></th><td>没有这个 Program 入口；运行以错误结束</td></tr>
-<tr><th scope="row"><code translate="no">ConnectionLost</code></th><td>Worker 断开了；这一轮在 Worker 上继续，用 <code translate="no">messages()</code> 读取</td></tr>
+<tr><th scope="row"><code translate="no">ConnectionLost</code></th><td>连接已断开。如果已知执行标识，可通过 <code translate="no">execution_id</code> 继续跟踪。</td></tr>
+<tr><th scope="row"><code translate="no">RequestError</code></th><td><code translate="no">timeout</code>（超时）和 <code translate="no">admission_unknown</code> 表示结果未知。用相同的输入和 <code translate="no">client_request_id</code> 再次发送，即可跟踪原来的轮次。<code translate="no">result_unavailable</code> 表示执行已完成，SDK 未收到回复，可从会话历史中查阅。<code translate="no">request_pending</code> 表示当前客户端已在跟踪同一请求。</td></tr>
 </tbody></table>
 <p class="note">它们都是 <code translate="no">OpenProgramError</code>，都带 <code translate="no">code</code>。</p>
 <h2 id="another-computer">另一台电脑的 Worker</h2>

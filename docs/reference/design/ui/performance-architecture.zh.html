@@ -1,6 +1,6 @@
 <title>性能体系</title>
 <meta name="description" content="为什么 App 每开发几周就变慢、快路径遵守的规则，以及让违反规则的改动失败的关卡：确定性计数、两种数据规模的场景、只减不增的 lint、日常使用中的日志。">
-<meta name="covers" content="apps/web/next.config.mjs apps/web/eslint.config.mjs apps/web/package.json scripts/testing/affected_tests.py apps/web/scripts/runtime/check-static-resource-budget.mjs apps/web/scripts/lint/plugin.mjs apps/web/scripts/lint/ratchet.mjs apps/web/lib/storage/local-storage.ts scripts/checks/async_blocking.py apps/web/lib/performance/frame-watch.ts apps/web/scripts/runtime/move-source-maps.mjs openprogram/operations/diagnostics/performance_log.py openprogram/operations/diagnostics/performance_report.py openprogram/interfaces/server/server_runtime/loop_lag.py openprogram/interfaces/server/server_runtime/collection_pauses.py openprogram/host/_platform/timer_resolution.py openprogram/interfaces/server/server_runtime/slow_replies.py scripts/testing/perf/__main__.py scripts/testing/perf/scenarios.py scripts/testing/perf/budgets.py apps/web/tests/perf/perf-budgets.json scripts/local-instances/refresh-dev-instance.sh apps/desktop/shell/loader.js apps/desktop/main/worker/startup-probe.js apps/desktop/main/windows/window-chrome.js apps/desktop/main/windows/view-layout.js apps/desktop/main/windows/web-corners.js apps/desktop/main/self-update/windows-signature.js apps/desktop/tests/check-desktop-performance-contracts.js">
+<meta name="covers" content="apps/web/next.config.mjs apps/web/eslint.config.mjs apps/web/package.json scripts/testing/affected_tests.py apps/web/scripts/runtime/check-static-resource-budget.mjs apps/web/scripts/lint/plugin.mjs apps/web/scripts/lint/ratchet.mjs apps/web/lib/storage/local-storage.ts scripts/checks/async_blocking.py apps/web/lib/performance/frame-watch.ts apps/web/scripts/runtime/move-source-maps.mjs openprogram/operations/diagnostics/performance_log.py openprogram/operations/diagnostics/performance_fields.py openprogram/operations/diagnostics/background_passes.py openprogram/host/_platform/background_passes.py openprogram/operations/diagnostics/performance_report.py openprogram/interfaces/server/server_runtime/loop_lag.py openprogram/interfaces/server/server_runtime/collection_pauses.py openprogram/host/_platform/timer_resolution.py openprogram/interfaces/server/server_runtime/slow_replies.py scripts/testing/perf/__main__.py scripts/testing/perf/scenarios.py scripts/testing/perf/budgets.py apps/web/tests/perf/perf-budgets.json scripts/local-instances/refresh-dev-instance.sh apps/desktop/shell/loader.js apps/desktop/main/worker/startup-probe.js apps/desktop/main/windows/window-chrome.js apps/desktop/main/windows/view-layout.js apps/desktop/main/windows/web-corners.js apps/desktop/main/self-update/windows-signature.js apps/desktop/tests/check-desktop-performance-contracts.js apps/web/lib/abilities/page-code.ts">
 <h1>性能体系</h1>
 
 <p>App 一直是开发几周就变慢、重构、再变慢。查到的每一项开销都是在许多组件里重复的小习惯，而加进来时什么都不会失败。这一页定下快路径遵守的规则，以及让违反规则的改动失败的关卡。</p>
@@ -55,27 +55,29 @@
 <tbody>
 <tr><th scope="row">预算</th><td>一次跳转画出新页面时，1&times; 下没有超过 50 ms 的任务，4&times; CPU 降速下在 200 ms 内。</td></tr>
 <tr><th scope="row">外壳不动</th><td>换路由时侧栏、标签栏、右侧栏不渲染，除非画的内容取决于路由。处理函数需要路径或 store 值时，运行时再读（<code translate="no">window.location</code>、<code translate="no">store.getState()</code>）。它们从 <code translate="no">useAppRouter()</code> 取路由器：Next 的 <code translate="no">useRouter()</code> 还读布局路由上下文，每次导航都会变。</td></tr>
+<tr><th scope="row">侧栏订阅</th><td>列表和详情在同一个 React 点击事件中更新，一次提交就能显示选中行及其详情。此前的打开请求返回、当前选择得到确认时，高亮都不变。确认后可以后退。悬停仍等待指针停稳。导航栏只关注搜索框能否放下。没有固定项时忽略程序目录变化。启动器只在打开项目级应用时读取项目。即使稍后才选定项目，启动操作仍归发起它的会话。</td></tr>
 <tr><th scope="row">静止时不画</th><td>没人操作的页面不画新内容。Agents 页的角色只在指针或焦点落在 always-on Agent 上时动；always-on 卡片的浪纹每秒漂 25 px，按每秒 30 帧步进，合成工作是逐帧绘制的一半。原先二十个角色一起动，每秒大部分时间占着主线程。</td></tr>
 <tr><th scope="row">隐藏时不干活</th><td>在隐藏祖先下的面板保持 props 和状态不变、不绘制，重新显示时补一次。</td></tr>
 <tr><th scope="row">每帧一次</th><td>一起到达的值每帧合并处理一次，不是每个值各重画一遍。</td></tr>
 <tr><th scope="row">先亮再换</th><td>点选某样东西（标签、侧栏里的对话、菜单项）时，在点击的那一帧里就把它点亮；换成它要显示的内容，放到这一帧画出之后（<code translate="no">apps/web/lib/nav/after-paint.ts</code> 的 <code translate="no">afterNextPaint</code>），页面再重也不拖慢高亮。</td></tr>
 <tr><th scope="row">先画最新一屏</th><td>打开对话时，从末尾起只画填满视口的几行；这一帧画完后，上面的行在一次可被点击打断的 transition 里补齐，画出前用淡色线条占住位置；不论对话多长都只分两步（<code translate="no">use-transcript-opening.ts</code>）。在屏外等待的行，按放开时量到的高度占位，与窗口排布它所用的高度相同。</td></tr>
-<tr><th scope="row">先框架后内容</th><td>还没到的内容先显示占位，不显示错误的空状态：服务端的对话列表到达前，侧栏显示占位行；读取对话时显示对话骨架。</td></tr>
+<tr><th scope="row">先框架后内容</th><td>还没到的内容先显示占位，不显示错误的空状态：服务端的对话列表到达前，侧栏显示占位行；读取对话时显示对话骨架。占位只在读取期间明暗变化：列表末尾代表更早对话的占位行，在开始读取它们之前保持静止。</td></tr>
 <tr><th scope="row">不写覆盖全体的 <code translate="no">:has()</code></th><td>主体之外的 <code translate="no">:has()</code>，Chrome 合用一份失效集合：在这类规则查看的元素下面新增一个节点，任何一条规则可能影响的元素都要重算样式。设置页一条写着“单选框”的规则，加上手机端一条写在对话上的规则，在 300 轮的对话里让每个流式片段花 17 ms。状态由知道它的组件用属性标在规则起点的元素上。</td></tr>
 <tr><th scope="row">构建时拒绝</th><td><code translate="no">apps/web/scripts/postcss-has-ancestor.cjs</code> 把 Tailwind 的 <code translate="no">group-has-*</code> 改成以类名为主体，遇到下列写法构建失败：主体没有类名或 id；<code translate="no">:has()</code> 要对每个元素求值；里面查找 <code translate="no">*</code>；放在还要走向别的元素的 <code translate="no">:is()</code> 里；写在对话外层的元素上，又查看子元素以下。</td></tr>
 <tr><th scope="row">隐藏而不重建</th><td>暂时收起、回来时不变的部分保持挂载，只隐藏且不工作（<code translate="no">content-visibility: hidden</code>，子元素不继承）。刚打开的对话还在解析所属项目时，右侧栏这样保留文件树；拿掉再放回，每次切换都会把整棵树重建一遍（<code translate="no">right-sidebar.tsx</code>）。</td></tr>
 <tr><th scope="row">每个宿主一套监听</th><td>React 19 在替换带 key 的实例时可能丢掉副作用的清理，留下挂在 document 上的监听。选中引用只让宿主里最新的实例监听；旧实例的监听在下一次事件时自行移除（<code translate="no">quote-to-chat.tsx</code>）。不处理时，每次点击会为每个残留监听产生一次空提交。</td></tr>
-<tr><th scope="row">持续动画交给合成器</th><td>静止的东西不动。随任务一直播放的动画只改 <code translate="no">transform</code> 和 <code translate="no">opacity</code>：改其他属性每帧都要占用主线程，其他正在播放的动画也会跟着重算样式。改了其他属性，<code translate="no">apps/web/tests/ui/endless-animations.test.mjs</code> 就失败。</td></tr>
-<tr><th scope="row">进行中的动画共用一个模块</th><td>转圈标记、运行中标签上的扫光、运行中步骤的光边、侧栏当前对话那一行的流光都由 <code translate="no">lib/motion/while-seen.ts</code> 驱动。它们踩在同一个网格上，从页面打开算起每秒 30 步，所以一起动的标记画在同一帧里。只在标记可见、窗口显示时才动；开启减少动态时没有动画。不用定时器：每一步都要占用主线程一帧，40 轮时 1 ms，500 轮时 4 ms。</td></tr>
-<tr><th scope="row">用盒子裁，不用遮罩</th><td>移动的东西外面有遮罩、混合或滤镜时，合成器每帧都要先把它单独画一遍。标签上的扫光是同一段文字切成 24 片，每片是一个溢出裁剪的盒子，光经过时淡入淡出（<code translate="no">shimmer-text.tsx</code>）。步骤的光边是一块转动的渐变，上面盖着图标底色的方块（<code translate="no">step-orbit.tsx</code>）。等待回复时，带遮罩的文字副本占一个核的 2.6%（页面）和 8.4%（GPU 进程），现在是 1.4% 和 2.3%。</td></tr>
+<tr><th scope="row">持续动画交给合成器</th><td>静止的东西不动。随任务一直播放的动画只改 <code translate="no">transform</code> 和 <code translate="no">opacity</code>：改其他属性每帧都要占用主线程，其他正在播放的动画也会跟着重算样式。改了其他属性，<code translate="no">apps/web/tests/ui/endless-animations.test.mjs</code> 就失败；把持续动画加在 <code translate="no">svg</code> 内部的元素上也会失败，因为每一步都要由页面重新排版和绘制。内部有部件在动的图形，把每个位置各画一次、并排放好，再让这一条在一格宽的窗口后面移动（<code translate="no">components/machines/system-logo.tsx</code>）。</td></tr>
+<tr><th scope="row">进行中的动画共用一个模块</th><td>转圈标记、运行中标签上的扫光、运行中步骤的光边、侧栏当前对话那一行的流光、侧栏收起时正在运行的电脑的标志，都由 <code translate="no">lib/motion/while-seen.ts</code> 驱动。它们踩在同一个网格上，从页面打开算起每秒 30 步，所以一起动的标记画在同一帧里。只在标记可见、窗口显示时才动；开启减少动态时没有动画。不用定时器：每一步都要占用主线程一帧，40 轮时 1 ms，500 轮时 4 ms。</td></tr>
+<tr><th scope="row">逐片裁剪</th><td>移动内容外的遮罩、混合或滤镜会增加一次合成。<code translate="no">shimmer-text.tsx</code> 用 24 个溢出裁剪的盒子分别显示亮色文字的一部分。解析 <code translate="no">::before</code> 动画目标可能读取布局。先准备全部目标，再启动动画。每片对生成的文字做淡入淡出，浏览器不支持时改用裁剪盒。步骤的光边用一块旋转的渐变，上面盖着图标底色的方块（<code translate="no">step-orbit.tsx</code>）。</td></tr>
 <tr><th scope="row">排版之后再读尺寸</th><td>尺寸和滚动位置在页面已经排好版的地方读取：<code translate="no">ResizeObserver</code> 的回调里，或者引起滚动的那次滚动事件里。在提交过程中或帧回调里读取，页面会再排一次版。文件树这样读取视野（<code translate="no">pierre-file-tree.tsx</code>）。绘制前必须做的读取（比如把对话记录钉在末尾）保留：第一次排一次版，之后的不再花费。</td></tr>
-<tr><th scope="row">分步写在时间函数上</th><td>动画用自己的时间函数 <code translate="no">steps(n)</code> 分步，关键帧列出每一步的值。两步之间进度不变，所以页面为别的事画一帧时，只有动了的标记重算样式。分步写在关键帧里、时间函数是线性时，每一帧都要重算每个标记：一个标签 48 个元素，而不是 12 个。</td></tr>
+<tr><th scope="row">分步写在时间函数上</th><td>每个动画效果用 <code translate="no">steps(n)</code> 分步，关键帧列出每一步的值。两步之间的进度保持不变。标签的 24 个切片在同一段 900 毫秒内走完 27 步，最亮的位置从左向右移动。</td></tr>
 <tr><th scope="row">第一次算样式就带着动画</th><td>标记在把它放进页面的 layout effect 里拿到动画，看不见时暂停，不取消。给已经排过版的元素加上或去掉动画，会加上或去掉一个 transform 或 opacity，下一次读尺寸时页面就得重新排版。侧栏那一行的流光在 50 次切换里有 25 次这样。暂停和重新开始只改变数值。</td></tr>
-<tr><th scope="row">不唤醒页面</th><td>React 监听 <code translate="no">animationiteration</code>，所以 CSS 动画每循环一轮都会唤醒主线程。Web Animation 不发这个事件：等待回复第一个字的页面完全不重算样式。</td></tr>
+<tr><th scope="row">循环时无需回调</th><td>React 监听 CSS 动画发出的 <code translate="no">animationiteration</code>。Web Animations 省去这个回调。等待回复第一个字时，页面中的其他工作仍可能触发浏览器重算样式。</td></tr>
 <tr><th scope="row">对话卡片自己画圆角</th><td>圆角裁剪包着对话记录时，里面任何东西动一下，整张卡片都要先单独画出来再裁，每帧一次。现在卡片不裁剪，由 <code translate="no">.center-col::after</code> 用页面底色盖住四个角（<code translate="no">styles/base/layout.css</code>）。</td></tr>
 <tr><th scope="row">过渡只跟状态走</th><td>过渡列表里只放由状态改变的属性。每来一轮，消息刻度条上每条刻度的位置都变，颜色也跟着变；<code translate="no">background</code> 在列表里时，每条刻度都播一次过渡，每轮重算 12,000 个元素的样式。现在刻度过渡的是 <code translate="no">--tick-lit</code>，只有指针和当前可见的轮次会改它：220 个。</td></tr>
 <tr><th scope="row">写完的回复保持原样</th><td>回复在书写时按顶层分块绘制（<code translate="no">streaming-blocks.ts</code>），这些分块拼起来就是整段文字画出来的样子，所以回复结束、或后面多出一步时，都不重画（<code translate="no">markdown-text.tsx</code>）。以后再打开时整段渲染。一组步骤只有在某一步或概括句变了时才重画（<code translate="no">WorkStrip</code>）。</td></tr>
-<tr><th scope="row">先读后写</th><td>先读布局再写 DOM，每帧读一次；观察器用它回报的尺寸（<a href="https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing">布局抖动</a>）。</td></tr>
+<tr><th scope="row">先读后写</th><td>同一帧先读布局再写 DOM，观察器直接使用收到的尺寸，减少<a href="https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing">布局抖动</a>。<a href="visual-system/web-styles.html#scrollbars">浮动滚动条</a>会先测量两个方向，再通过变换移动滑块、调整长度。</td></tr>
+<tr><th scope="row">空白草稿</th><td>切换会话时，只有两个草稿都为空、编辑器仍处于初始状态且未聚焦，也没有待处理的输入或选区时，才省去 CodeMirror 重建和测量空行的操作。其余情况会清空编辑历史。输入回调在 React 提交切换时才更换归属，目标会话加载期间的编辑仍写入可见的草稿。</td></tr>
 <tr><th scope="row">存储小</th><td>持久化的界面状态不放原尺寸图片，内容没变不重写。</td></tr>
 <tr><th scope="row">规模</th><td>随使用增长的列表超过约一百行就只画视野附近的。变化只花变化的代价：一个变了的对话在线路上是一行，在 store 的变更日志里是一条，在保持好的顺序里是一次移动（<a href="sidebar/session-list-scale.zh.html#change">会话列表</a>），不会再把整个列表过一遍。</td></tr>
 <tr><th scope="row">开着的对话大小不变</th><td>一个词、一个回合、一次滚动，在一千个回合之后和四十个回合之后开销相同。实时到达的内容和读来的内容填进同一个有上限的窗口（<a href="transcript-model/reads.zh.html#window-limit">它的上限</a>），一行在视野接近时才画出，流出的一个词只到达它自己的块（<a href="transcript-model/live.zh.html">实时更新</a>）。</td></tr>
@@ -90,12 +92,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">做法</th></tr></thead>
 <tbody>
-<tr><th scope="row">只有一份</th><td>Webpack 按导入代码的块来切代码。根布局（每个窗口都载入）和应用外壳（<code translate="no">app/(shell)</code> 下的每个页面都画在里面）先于页面载入，却不由页面导入，所以页面过去自带一份与它们共用的按钮和 store。两层持有、别的块也用的模块，现在各在自己的一个文件里（<code translate="no">everywhere</code>、<code translate="no">shell-shared</code>）。几个页面或面板共用、外壳不用的代码，按用它的是哪几个切出来，从 8 KB 起（<code translate="no">apps/web/scripts/runtime/shared-layers.mjs</code>）。</td></tr>
-<tr><th scope="row">样式表</th><td>留在原来的块里：它们的顺序就是所在块的顺序。每个页面的样式表与之前逐字节相同。</td></tr>
-<tr><th scope="row">浮层窗口</th><td>menu-overlay 窗口没有外壳。它们共用根布局的文件，其余的自带一份，打开一个浮层窗口从不载入外壳。</td></tr>
+<tr><th scope="row">共用的代码</th><td>页面与应用外壳共用组件和 store；外壳先于页面显示，却不由页面导入。Turbopack 把一个页面的模块放在它自己的文件里，并为一组共用的模块另外生成一个只含它们的文件（<code translate="no">apps/web/next.config.mjs</code> 里的 <code translate="no">generateComponentChunks</code>）。页面需要的一部分已经载入时，浏览器只取缺少的小文件。空闲的页面载有 6.9 MB 脚本，其中 0.35 MB 是第二份；不开这个设置时是 8.4 MB 和 2 MB。</td></tr>
+<tr><th scope="row">每个页面只有一处 import</th><td>页面的代码只在 <code translate="no">lib/abilities/page-code.ts</code> 里请求，路由和点击前的预读都用它。Turbopack 按 <code translate="no">import()</code> 所在的模块确定已有什么，来选它的文件。在两个模块里请求时，一个页面就有两组文件：预读取来一组，点击时再取另一组，这段时间页面是空的。</td></tr>
+<tr><th scope="row">输入框的编辑器</th><td>与外壳同时请求（<code translate="no">app/(shell)/layout.tsx</code>），所以 CodeMirror 是单独一个文件，两者并行到达。放在一个文件里时，大小已到单个脚本的上限。</td></tr>
+<tr><th scope="row">样式表</th><td>按我们写的内容交给浏览器，并加上 Safari 需要的前缀。Turbopack 为旧浏览器做的改写已关闭（<code translate="no">lightningCssFeatures</code>）：它把 <code translate="no">light-dark()</code> 换成变量，这些变量只跟随样式表里设置的 <code translate="no">color-scheme</code>。</td></tr>
+<tr><th scope="row">浮层窗口</th><td>menu-overlay 窗口没有外壳，各自只载入自己导入的模块。</td></tr>
 <tr><th scope="row">第一屏</th><td>外壳自己的代码；右侧面板打开在运行记录或资源上时，还有这个视图：<code translate="no">loadAppShell</code> 在外壳绘制前先读它，所以它和外壳一起出现，不会晚到。</td></tr>
 <tr><th scope="row">提前读</th><td>标签页面板、右侧面板的运行记录和资源视图、回退对话框和选择器、分屏里的第二个对话是外壳部件（<code translate="no">apps/web/components/shell-part.tsx</code>）。</td></tr>
-<tr><th scope="row">顺序</th><td>启动稳定后，部件在空闲时每次读两个，间隔 150 ms；从 600 ms 后起，外壳的路由也每次预取两个，与部件并行。左侧导航在空闲时一次性读各页的首批数据与代码（<code translate="no">lib/abilities/page-prefetch.ts</code>）。</td></tr>
+<tr><th scope="row">顺序</th><td>首屏不显示的内容要等对话列表到达；页面打开着一个对话时，还要等这个对话到达（<code translate="no">lib/net/startup-ready.ts</code>，最多等十秒）。这些内容是：斜杠菜单的命令和 Skill、回退标记、对话的资源、实时控制一行、原生窗口的状态。输入斜杠时立即读取命令。之后，部件在空闲时每次读两个，间隔 150 ms；从 600 ms 后起，外壳的路由也每次预取两个，与部件并行。左侧导航在空闲时一次性读各页的首批数据与代码（<code translate="no">lib/abilities/page-prefetch.ts</code>）。</td></tr>
 <tr><th scope="row">第一次打开</th><td>读过的部件在打开它的那一帧画出。<code translate="no">next/dynamic</code> 和 <code translate="no">React.lazy</code> 即使代码已到也先画替身：每次第一次打开都有一两帧空面板。轮到之前就被打开的部件立刻读，替身先占位；挂在看不见处的（<code translate="no">active={false}</code>）等轮到它；读失败的在下次打开时再读。</td></tr>
 <tr><th scope="row">留在启动时</th><td>带 KaTeX 和 highlight.js 的 Markdown、输入框的 CodeMirror 和 Solar 图标的图形（<code translate="no">components/solar-icons/bodies.ts</code>，158 KB）。第一屏画它们，或者第一屏的某个菜单在打开的那一帧画它们；晚到的话，消息或菜单显示之后还会变。142 个图标里 107 个由外壳自己的代码用到；只有页面用到的 34 KB 留在一起。</td></tr>
 </tbody>
@@ -116,14 +120,14 @@
 
 <h2 id="gates">关卡</h2>
 <p>关卡按计数失败，不按时间。时间受机器上其他工作影响（这里同时有多个会话在构建和测试），所以时间只对照留足余量的绝对上限，趋势只报告。</p>
-<p>计数接近固定。各次运行之间多数只差几次，因为 React 按回放帧到达的时机合批，所以每个预算取六次运行里的最大计数，再加一个记录在案的容差。</p>
+<p>计数接近固定。各次运行之间多数只差几次，因为 React 按回放帧到达的时机合批，所以场景的每个预算取六次运行里的最大计数，再加一个记录在案的容差。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">关卡</th><th scope="col">什么情况失败</th><th scope="col">在哪运行</th></tr></thead>
 <tbody>
-<tr><th scope="row">lint 规则</th><td>ESLint（<code translate="no">apps/web/scripts/lint/plugin.mjs</code>）：跨路由常驻的部分（侧栏、中间标签、右侧栏、文件浏览器和文件树、<code translate="no">app-shell.tsx</code>）不用路由 hook，除非写了 <code translate="no">shell-route:</code> 原因；组件和 hook 里不 <code translate="no">new Intl.*</code>，不调用带参数的 <code translate="no">toLocale*</code>；<code translate="no">useLayoutEffect</code> 里读尺寸要写 <code translate="no">layout-read:</code> 原因；<code translate="no">lib/storage/local-storage.ts</code> 之外不写 <code translate="no">localStorage</code>；React Compiler 的五条规则。Python（<code translate="no">scripts/checks/async_blocking.py</code>）：<code translate="no">openprogram/</code> 里的 <code translate="no">async def</code> 不直接做阻塞调用（<code translate="no">time.sleep</code>、<code translate="no">requests.*</code>、<code translate="no">subprocess.run</code>、<code translate="no">webbrowser.open</code>&hellip;），除非写了 <code translate="no">blocking-ok:</code> 原因。</td><td><code translate="no">affected_tests</code>，只查改动的文件</td></tr>
+<tr><th scope="row">lint 规则</th><td>ESLint（<code translate="no">apps/web/scripts/lint/plugin.mjs</code>）：跨路由常驻的部分（侧栏、中间标签、右侧栏、文件浏览器和文件树、<code translate="no">app-shell.tsx</code>）不用路由 hook，除非写了 <code translate="no">shell-route:</code> 原因；组件和 hook 里不 <code translate="no">new Intl.*</code>，不调用带参数的 <code translate="no">toLocale*</code>；<code translate="no">useLayoutEffect</code> 里读尺寸要写 <code translate="no">layout-read:</code> 原因；<code translate="no">lib/storage/local-storage.ts</code> 之外不写 <code translate="no">localStorage</code>；React Compiler 的五条规则。Python（<code translate="no">scripts/checks/async_blocking.py</code>）：<code translate="no">openprogram/</code> 里的 <code translate="no">async def</code> 不直接做阻塞调用（文件、SQL、存储、首次导入、<code translate="no">time.sleep</code>、<code translate="no">requests.*</code>、<code translate="no">subprocess.run</code>、<code translate="no">webbrowser.open</code>&hellip;），除非写了 <code translate="no">blocking-ok:</code> 原因。</td><td><code translate="no">affected_tests</code>，只查改动的文件</td></tr>
 <tr><th scope="row">交互场景</th><td>外壳各部分的渲染次数、发出的请求数、存储写入、强制排版和样式重算、DOM 节点数超过预算，或应当不变的计数从 N 到 10N 变大；时间或堆超过绝对上限；回放答不上的请求。</td><td>开发版部署，构建之后、切换之前</td></tr>
 <tr><th scope="row">包体预算</th><td>首屏 JavaScript 或某个路由的代码块超过大小。</td><td>开发版部署，和场景一起</td></tr>
-<tr><th scope="row">Worker 预算</th><td>每个请求的昂贵操作次数（目录测试已经在数凭据枚举次数）。</td><td><code translate="no">affected_tests</code></td></tr>
+<tr><th scope="row"><a href="#work">工作量计数</a></th><td>某条主要路径的文件、字节、SQL 语句、进程、导入、帧、渲染或代码字节超过预算，或提高预算却没有写新的原因。</td><td><code translate="no">affected_tests</code> 和进入 <code translate="no">dev</code> 前的测试</td></tr>
 <tr><th scope="row">覆盖</th><td><code translate="no">apps/web/app/(shell)</code> 下有路由没有场景。</td><td><code translate="no">affected_tests</code></td></tr>
 <tr><th scope="row">桌面端与 Windows 不变量</th><td><code translate="no">apps/desktop/tests/check-desktop-performance-contracts.js</code>（<code translate="no">check:desktop-perf</code>）：禁止启动期调用 PowerShell、要求单次连接探测、Windows <code translate="no">titleBarOverlay</code> 缩放同步、标签流连续 <code translate="no">no-drag</code>、保留失焦未拖动的点击、禁止按下态 <code translate="no">backdrop-filter</code>，以及禁止观察 <code translate="no">document.body</code> 变更或失焦采集 GPU 缩略图。</td><td><code translate="no">desktop</code> 与 <code translate="no">windows-desktop</code> CI 任务</td></tr>
 </tbody>
@@ -133,7 +137,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">选择</th></tr></thead>
 <tbody>
-<tr><th scope="row">命令</th><td><code translate="no">python -m scripts.testing.perf</code>：profiling 构建、包体预算、两种规模下的全部场景（四个浏览器并行）、对照预算。约三分钟。<code translate="no">--no-build</code> 复用上次构建，<code translate="no">--flows chat</code> 只跑一组，<code translate="no">--runs 3</code> 列出各次之间变动的计数，<code translate="no">--update-budgets</code> 写入今天的计数。</td></tr>
+<tr><th scope="row">命令</th><td><code translate="no">python -m scripts.testing.perf</code> 生成性能分析构建，检查包体大小，并将两种数据规模的结果与对应预算比较。默认并发运行一至四个浏览器。<code translate="no">--jobs</code> 设置并发上限。<code translate="no">--no-build</code> 复用上次构建。<code translate="no">--flows chat</code> 只运行一组。<code translate="no">--runs 3</code> 列出多次运行间有变化的计数。<code translate="no">--update-budgets</code> 用实测计数替换预算。</td></tr>
 <tr><th scope="row">驱动</th><td>Playwright 在无头 Chromium 里以 4&times; CPU 降速驱动 profiling 导出，通过请求路由从一个虚构的源提供，不开端口。</td></tr>
 <tr><th scope="row">后端</th><td><code translate="no">scripts/testing/perf/replay.py</code> 在浏览器里应答 <code translate="no">/api</code> 和 <code translate="no">/ws</code>。页面自己的慢帧上报（<code translate="no">/api/performance/</code>）随机器快慢而变，不随步骤，不计入请求数。列表、对话、历史分页、文件树分页和流式回复由生成器给出；其余回复从开发版录过一次（只放行读，写被丢弃），存下时所有文字、路径、名称和密钥都已替换（<code translate="no">apps/web/tests/perf/fixtures/traffic.json</code>，含本机用户名、主目录或主机名就拒绝写入）。</td></tr>
 <tr><th scope="row">数据</th><td>N 是 6 个项目里的 60 个对话、30 个打开的标签、40 轮的对话和 2 层的目录树；10N 各乘十（目录树 20 层）。一直开着的那个对话在测量前先增长，N 时 200 个回合，10N 时 2,000 个；很长的回复分别有 80 步和 800 步，长文字分别有 400 段和 4,000 段。运行记录显示的对话分别有 100 和 1,000 次运行，每五次有一次带子代理。</td></tr>
@@ -142,31 +146,41 @@
 <tr><th scope="row">函数调用次数</th><td>列表和运行记录的场景还统计页面的全部函数调用（V8 的精确覆盖率，<code translate="no">js_calls</code>）和列表的元素数（<code translate="no">list_nodes</code>）：把整个列表过一遍的工作什么都不渲染，别的计数看不出来。</td></tr>
 <tr><th scope="row">渲染次数</th><td>profiling 构建（<code translate="no">OPENPROGRAM_WEB_PROFILING=1</code>，导出到 <code translate="no">apps/web/out-profiling</code>）换上 <code translate="no">react-dom/profiling</code>，并用 <a href="https://react.dev/reference/react/Profiler"><code translate="no">&lt;Profiler&gt;</code></a> 包住侧栏、标签条、对话、输入框、右侧栏和文件树（<code translate="no">apps/web/lib/perf/profiled.tsx</code>）。生产构建里这层包装被编译掉。提交次数和每次渲染的组件数从 React 的 DevTools 钩子统计。</td></tr>
 <tr><th scope="row">内存</th><td>切换对话五十次并回收三次垃圾后的堆，上限 400 MB；目前 N 为 41 MB，10N 为 49 MB。</td></tr>
-<tr><th scope="row">覆盖</th><td><code translate="no">python -m scripts.testing.perf coverage</code> 列出 <code translate="no">apps/web/app/(shell)</code> 下没有场景的 <code translate="no">page.tsx</code>；<code translate="no">apps/web/app/</code> 下有改动时 <code translate="no">affected_tests</code> 会运行它。29 个路由都已覆盖。</td></tr>
+<tr><th scope="row">覆盖</th><td><code translate="no">python -m scripts.testing.perf coverage</code> 检查 <code translate="no">apps/web/app/(shell)</code> 下的每个 <code translate="no">page.tsx</code>，列出缺少场景的路由。全部覆盖时输出路由总数。<code translate="no">apps/web/app/</code> 下的改动会通过 <code translate="no">affected_tests</code> 触发此检查。</td></tr>
 </tbody>
 </table>
 
+<h3 id="conversation-reads">打开与切换对话</h3>
+<p>切换后首次提交时，分支提示与返回操作由当前视图决定。关闭视图时取消其在当前连接上的整页和分页请求，其他视图继续读取。当前页返回后，只执行最后一次等待中的导航。变更通知持续连通时，活动面板可以复用列表。迟到的响应不能发起后续读取或覆盖更新的检查记录。</p>
+<p>整页读取在等待分支设置保存前就归属当前视图和连接，等待计入 15 秒的读取时限。实际发送时才分配请求标识。删除会话或更换连接后，都不能重新发出旧请求。</p>
+<p>对话的消息和设置应用完毕后，界面才会收到就绪通知。权限和沙箱控件优先使用该响应中的设置，缺少时由已绑定当前分支的控件补读。打开历史图时需要包含图数据的完整分支列表。其他视图只在响应未包含本对话的分支时补读精简列表。</p>
+<p>文件链接、文件面板和工作目录控件共用按会话保存的项目快照。有有效快照时，首次渲染即可读取当前项目。刷新尚未完成或读取失败时，文件相关组件将项目视为未知。快照失效后，已挂载的文件组件在当前连接上按会话共享一次刷新请求。</p>
+<p>每次进入对话，先显示能填满视图的最新消息和固定行，再补上视图之外的相邻消息。经过空会话返回同一对话时，仍按这两步显示。打开时若视图位于底部，无须逐行读取较早页面的高度。</p>
+<p>消息窗口、导航刻度和聊天模式的时间标记订阅各自对话的结构变化。行顺序、消息替换和本地覆盖改动会使结果失效。文本块继续增长时只通知读取这段文本的组件。回归测试连续应用另一个对话的 100 次执行状态更新，要求这些更新不读取屏幕外消息的任何字段。</p>
+<p>在仓库根目录运行 <code translate="no">node --experimental-strip-types scripts/testing/perf/conversation-reads.mjs --samples 100 --warmup 6</code>。离线场景分别挂载 20 行和 200 行的消息列表，首次读取相同的最近六个回合。分片间隔 8 毫秒和两个独立客户端同时开始读取的场景也会执行。</p>
+<p>JSON 分别记录最新回复首次显示在 DOM 中、完整历史读取、相邻行挂载完成、经空会话回访、文字增量和其他对话更新的耗时。保留原始样本，在同一台机器上比较中位数和第 95 百分位数。第 95 百分位数上升超过 10% 时复核原因。浏览器布局、绘制和实际网络延迟需另行采集。</p>
+
 <h3 id="budgets">预算</h3>
-<p><code translate="no">apps/web/tests/perf/perf-budgets.json</code> 按场景和规模记下每个计数。</p>
+<p><code translate="no">apps/web/tests/perf/perf-budgets.json</code> 按场景和规模记下每个计数；其中 <code translate="no">work</code> 一节见<a href="#work">下文</a>。</p>
 <ul>
-<li>计数超过预算加上它那一类的容差就失败：普通计数 10% 或 2，强制排版和样式重算 25% 或 12，渲染的组件数 25% 或 50，存储字节 10% 或 1 KB，DOM 节点 1% 或 5，离开本源的请求不留容差。</li>
+<li>计数超过预算加上它那一类的容差就失败：普通计数 10% 或 2，强制排版和样式重算 25% 或 12，渲染的组件数 25% 或 50，存储字节 10% 或 1 KB，DOM 节点（脚本和 link 除外）1% 或 5，离开本源的请求不留容差。</li>
 <li><code translate="no">flat</code> 列出从 N 到 10N 不许变大的计数；<code translate="no">grows</code> 逐条写明例外和原因；<code translate="no">unsteady</code> 列出只报告、不卡的计数。</li>
 <li>没有预算的场景、新出现的部分或指标，在给出预算之前都算失败。</li>
-<li>有关长对话的场景还计两个数：放进对话记录的元素（一段文字重画一遍就全算），以及重算样式的元素；等待的场景计合成器画了多少个面。它们管住渲染次数看不出来的开销。</li>
+<li>长对话场景中，<code translate="no">transcript_added</code> 统计插入对话记录的元素，包括替换时新插入的元素。<code translate="no">restyled</code> 累计整页每次更新时重算样式的元素，包括等待页面稳定期间的动画。等待回复的场景还统计合成器的渲染次数。即使 React 没有提交，这些开销也可能变化。</li>
 <li>请求、socket 或存储超出预算的步骤，会按每次运行列出它发了哪些请求、写了哪些键，偶发的超标也能看出原因。</li>
 </ul>
 <p>今天的部分预算，除 DOM 节点外都是 N 规模：</p>
 <table class="stack">
 <thead><tr><th scope="col">场景</th><th scope="col">渲染</th><th scope="col">请求</th><th scope="col">存储写入</th><th scope="col">DOM 节点 N / 10N</th></tr></thead>
 <tbody>
-<tr><th scope="row">冷启动</th><td>侧栏 10、标签条 4、对话 12、输入框 15</td><td>HTTP 32、socket 16</td><td>11</td><td>2,621 / 6,055</td></tr>
-<tr><th scope="row">打开设置</th><td>侧栏 2、对话 2、输入框 2</td><td>HTTP 16、socket 4</td><td>1</td><td>2,719 / 6,147</td></tr>
-<tr><th scope="row">回到对话</th><td>侧栏 3、对话 6、输入框 4</td><td>HTTP 7、socket 6</td><td>1</td><td>2,634 / 6,062</td></tr>
-<tr><th scope="row">切换对话</th><td>侧栏 3、对话 5、输入框 5</td><td>HTTP 9、socket 9</td><td>2</td><td>2,318 / 5,746</td></tr>
-<tr><th scope="row">输入 48 个字符</th><td>只有输入框 48</td><td>无</td><td>1 到 3（不到 4 KB）</td><td>2,625 / 6,053</td></tr>
-<tr><th scope="row">流式输出 300 段</th><td>对话 78、输入框 2</td><td>HTTP 6、socket 1</td><td>0</td><td>2,663 / 6,121</td></tr>
+<tr><th scope="row">冷启动</th><td>侧栏 10、标签条 4、对话 12、输入框 15</td><td>HTTP 32、socket 16</td><td>11</td><td>2,618 / 5,991</td></tr>
+<tr><th scope="row">打开设置</th><td>侧栏 2、对话 2、输入框 2</td><td>HTTP 16、socket 4</td><td>1</td><td>2,681 / 6,081</td></tr>
+<tr><th scope="row">回到对话</th><td>侧栏 3、对话 6、输入框 4</td><td>HTTP 7、socket 6</td><td>1</td><td>2,594 / 5,992</td></tr>
+<tr><th scope="row">切换对话</th><td>侧栏 3、对话 5、输入框 5</td><td>HTTP 9、socket 9</td><td>2</td><td>2,309 / 5,681</td></tr>
+<tr><th scope="row">输入 48 个字符</th><td>只有输入框 48</td><td>无</td><td>1 到 3（不到 4 KB）</td><td>2,590 / 5,988</td></tr>
+<tr><th scope="row">流式输出 300 段</th><td>对话 78、输入框 2</td><td>HTTP 6、socket 1</td><td>0</td><td>2,654 / 6,056</td></tr>
 <tr><th scope="row">实时来了 200 / 2,000 个回合之后的 100 段</th><td>对话 102</td><td>无</td><td>0</td><td>对话内 1,002 / 1,002</td></tr>
-<tr><th scope="row">打开文件树</th><td>对话 1</td><td>socket 8</td><td>4</td><td>2,318 / 5,746</td></tr>
+<tr><th scope="row">打开文件树</th><td>对话 1</td><td>socket 8</td><td>4</td><td>2,309 / 5,681</td></tr>
 </tbody>
 </table>
 <p>例外就是目前已知的开销：</p>
@@ -177,44 +191,77 @@
 <li>展开目录树和滚动对话会变大，因为 10N 的数据有更多层和更多页可走。</li>
 <li>较旧一页的行在视野到达时才画，而不是在这一页到来时画，所以向上滚动的提交更多、每次更短（10N 时 78 次，最长的一帧变短）。</li>
 <li>很长的回复把全部文字留在文档里，供查找、选择和复制，所以它的 DOM 随文字增长，而一段文字引起的渲染不增长。</li>
-<li>打字时，每个窗口的草稿状态（<code translate="no">session-draft-persistence.ts</code>）在输入框停 300 ms 后写一次，一直在打字时至少每秒写一次。读取这份状态、其他草稿写入、清空输入框（发送）、页面隐藏、窗口转到后台和退出都会立刻写入，所以崩溃最多丢最后一秒的输入。</li>
+<li>每个窗口在停止输入 300 毫秒后保存草稿，连续输入时至少每秒保存一次（<code translate="no">session-draft-persistence.ts</code>）。读取或替换状态、清空输入框、隐藏页面或退出时立即保存待写入的编辑。每次都保存本地控件设置。Worker 返回的分支解析结果中仅保存网页搜索的当前值、来源和继承值。</li>
 <li>切换五十次时，侧栏在 N 和 10N 下都提交 150 次。悬停不会让一行重新渲染：长标题的跑马灯直接改 DOM，不经过 React 状态。</li>
 </ul>
+
+<h3 id="work">工作量计数</h3>
+<p>场景要先构建并打开浏览器，所以在部署时运行，而那里可以把它关掉。因此主要路径的工作量在改动<a href="counted-work.zh.html">进入 <code translate="no">dev</code> 之前就数出来</a>。</p>
 
 <h3 id="ratchet">只减不增和预算调整</h3>
 <p>每条规则上线时按文件记下现有违规数，做法同文档的 <code translate="no">scripts/docs_site/governance/baseline.json</code>：数字只能减少。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">基线</th><td>ESLint 记在 <code translate="no">apps/web/scripts/lint/baseline.json</code>，Worker 记在 <code translate="no">scripts/checks/async_blocking_baseline.json</code>。</td></tr>
+<tr><th scope="row">基线</th><td>ESLint 记在 <code translate="no">apps/web/scripts/lint/baseline.json</code>，Worker 记在 <code translate="no">scripts/checks/async_blocking_baseline.json</code>，它的测试经辅助函数触及的位置记在 <code translate="no">tests/support/loop_guard_baseline.json</code>。</td></tr>
 <tr><th scope="row">失败条件</th><td>某个文件某条规则的数超过记录，或出现没有记录的文件或规则。</td></tr>
 <tr><th scope="row">数减少了</th><td>提示，并给出降低记录的命令（<code translate="no">--lower</code>）。</td></tr>
 <tr><th scope="row">范围</th><td>只查改动的文件，几个文件不到一秒。改了规则、ESLint 配置或基线时查全部文件：ESLint 约 35 秒，Worker 4 秒。</td></tr>
 <tr><th scope="row">新规则</th><td>用 <code translate="no">ratchet.mjs --all --record &lt;rule&gt;</code> 记下起点。</td></tr>
 </tbody>
 </table>
-<p>提高基线或预算只能改它的文件，并在提交里写原因。每周汇总用 <code translate="no">npm run lint:raises -- --since "1 week ago"</code>（在 <code translate="no">apps/web</code> 下）和 <code translate="no">python -m scripts.checks.async_blocking --raises --since "1 week ago"</code> 列出每次提高：逐个提交和它的父提交比较这个文件。</p>
+<p>提高基线或预算只能改它的文件，并在提交里写原因；工作量计数的原因写在文件里。</p>
+<p>每周汇总用 <code translate="no">npm run lint:raises -- --since "1 week ago"</code>（在 <code translate="no">apps/web</code> 下）和 <code translate="no">python -m scripts.checks.async_blocking --raises --since "1 week ago"</code> 列出每次提高：逐个提交和它的父提交比较这个文件。</p>
 
 <h2 id="watch">观测</h2>
-<p>两个已安装的 App 都在本地记录（不上界面）：超过 50 ms 的<a href="https://developer.chrome.com/docs/web-platform/long-animation-frames">长动画帧</a>及其脚本、超过 50 ms 的 Worker 事件循环延迟、超过 100 ms 的回复，每条一行 JSON，写在该 profile 数据目录（<code translate="no">~/.openprogram</code> 或 <code translate="no">~/.openprogram-dev</code>）的 <code translate="no">logs/performance.jsonl</code>。</p>
+<p>两个已安装的 App 都在本地记录（不上界面）：超过 50 ms 的<a href="https://developer.chrome.com/docs/web-platform/long-animation-frames">长动画帧</a>及其脚本、超过 50 ms 的 Worker 事件循环延迟、超过 100 ms 的回复，<a href="../runtime/operations/worker-processes.html#utility-host">辅助主机</a>每次任务的 CPU 时间和内存峰值，以及每十分钟一次 Worker 自行做了什么。</p>
+<p>每条是一行 JSON，写在该 profile 数据目录（<code translate="no">~/.openprogram</code> 或 <code translate="no">~/.openprogram-dev</code>）的 <code translate="no">logs/performance.jsonl</code>。</p>
 <p>侧栏从完整索引中筛选项目、归档状态与优先项，再限制单页条数。即使索引超过一万条，游标也能访问较早的记录。同一分支的读取者共享恢复任务，首个调用方取消后，任务仍在结束时清理。</p>
 <p><code translate="no">ws_load</code> 的 <code translate="no">snapshot_sent_ms</code> 计时到 Worker 发出初始快照为止，历史翻页和未发送快照的请求记为空值。内容可见与输入框可用时间在浏览器中单独测量。</p>
 <p><code translate="no">openprogram performance report</code>（开发版加 <code translate="no">--profile dev</code>）列出最近七天最严重的几项，每一项变成一个场景或一条规则。</p>
+<p>对开发版，它先把正在运行的部署和之前几天作比较：每使用一小时有多少秒的慢操作、每一类的 p50 和 p95，以及变慢和变快最多的几项。<code translate="no">--since-deploy</code> 只打印这一部分，每次部署也会为即将被替换的版本打印一次。</p>
+<p>这个比较只报告，从不阻断，因为同样的工作在繁忙的机器上更慢。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">做法</th></tr></thead>
 <tbody>
-<tr><th scope="row">长帧</th><td><code translate="no">PerformanceObserver</code> 观察 <code translate="no">long-animation-frame</code>（不支持时用 <code translate="no">longtask</code>），每帧记下时长、阻塞时间、折叠了 id 的路由，以及最长的三个脚本：URL、函数名、字符位置、调用方。每分钟最多 30 帧；页面空闲时一起发给 <code translate="no">POST /api/performance/frames</code>，最多每 10 秒一次，页面隐藏时立即发。</td></tr>
-<tr><th scope="row">循环延迟</th><td>Worker 循环上的一个任务每次睡 100 ms，记下醒来晚了多久。晚着的时候，一个线程在 50 ms、250 ms、1 s 各看一次循环线程的调用栈；循环线程停在 selector 里等待时，改记占着解释器的其他线程。</td></tr>
+<tr><th scope="row">长帧</th><td><code translate="no">PerformanceObserver</code> 观察 <code translate="no">long-animation-frame</code>（不支持时用 <code translate="no">longtask</code>），每帧记下时长和阻塞时间，折叠了 id 的路由，帧里用到的控件（<code translate="no">data-control</code>，没有时用组件的 <code translate="no">data-slot</code>），以及最长的三个脚本：URL、函数名、字符位置、调用方。每分钟最多 30 帧；页面空闲时一起发给 <code translate="no">POST /api/performance/frames</code>，最多每 10 秒一次，页面隐藏时立即发。</td></tr>
+<tr><th scope="row">帧的各部分</th><td>全部脚本、脚本强制的样式与布局、帧自身的样式与布局、绘制各用了多久。帧自身的样式与布局取渲染阶段减去其中脚本的时间，因为 Chromium 的 <code translate="no">styleAndLayoutStart</code> 晚于第一次布局。开发构建会标记自己的帧。</td></tr>
+<tr><th scope="row">循环延迟</th><td>Worker 循环上的一个任务（心跳）每次睡 100 ms，循环空闲后每次 250 ms，记下醒来晚了多久。一秒以上的卡顿记录用的也是这个心跳。晚着的时候，一个线程在 50 ms、250 ms、1 s 各看一次循环线程的调用栈；循环线程停在 selector 里等待时，改记占着解释器的其他线程。</td></tr>
 <tr><th scope="row">垃圾回收</th><td>一次垃圾回收会停住所有线程，包括负责观察的那个，所以它造成的延迟记不到任何代码。每次超过 20 ms 的回收记为一行 <code translate="no">gc</code>，带上回收的代和释放的对象数。</td></tr>
 <tr><th scope="row">慢回复</th><td>一个 ASGI 中间件给每个 HTTP 请求计时到响应头，按路由模式记录；WebSocket 分发把超过 100 ms 的动作按名字记录。</td></tr>
-<tr><th scope="row">日志</th><td>每行先进队列，由一个线程写盘，被测的代码从不等磁盘。每种记录每分钟有上限（帧、延迟和垃圾回收 60，回复 120），下一行写上被上限丢掉的条数。文件到 4 MB 轮转，保留三个旧文件，最多 16 MB。</td></tr>
-<tr><th scope="row">Source map</th><td>浏览器包用隐藏 source map 构建（没有 <code translate="no">sourceMappingURL</code>，浏览器从不请求）。导出后 <code translate="no">apps/web/scripts/runtime/move-source-maps.mjs</code> 把它们从对外提供的 <code translate="no">out/</code> 移到 <code translate="no">out-maps/</code>，附上每个 chunk 的副本（map 约 45 MB，chunk 约 16 MB），保留 30 天。开发版部署把它们复制到 <code translate="no">~/.openprogram-dev/runtime/source-maps/</code>；发布包不带，所以正式版的帧显示压缩后的位置。</td></tr>
-<tr><th scope="row">汇总</th><td>帧按最长的脚本分组，找到 map 时显示为 <em>函数（文件:行）</em>，也按路由分组；延迟按循环所在的最内层产品调用分组；回复按路由和动作分组。每组列出次数、p50、p95、最大值，按总耗时排序。</td></tr>
-<tr><th scope="row">全量回收</th><td>全量回收要走一遍 Worker 持有的所有容器对象：内存里有几个长会话后每次 0.2 到 0.6 秒，而回收器自己的规则在读取会话时每隔几秒就做一次，每次只释放几百个对象。Worker 接管全量回收（<code translate="no">collection_pauses.schedule</code>）：启动时已有的对象用 <code translate="no">gc.freeze</code> 放到一边，年轻代照常回收，全量回收每 5 分钟做一次，选在进程占用不到十分之一个核的时刻（再等 2 分钟仍不空闲就直接做）；中间代回收累计 300 次还没做过全量回收时立即做一次。Python 3.14 起回收器是增量的，不做处理。</td></tr>
+<tr><th scope="row">Worker 自行做的工作</th><td>不由请求触发的每个循环都经过 <code translate="no">host/_platform/background_passes.py</code> 并带上所有者的名字：事件循环上用 <code translate="no">follow</code>，线程里用 <code translate="no">wait</code> 或 <code translate="no">changes.wait_for</code> 等待。记下执行次数、每次开始的原因（到了间隔或收到信号），以及它自己的步骤和它交给线程的工作所用的处理器时间，在各线程内部读取。服务端的循环没有所有者时，测试不通过。</td></tr>
+<tr><th scope="row">它写的行</th><td>每个所有者一行 <code translate="no">background</code>，每个线程一行，写它在执行之外的用量，再加一行 <code translate="no">background_total</code>，给出整个进程的时间和无法解释的部分。这些行相加等于整个进程，由写日志的线程产生。</td></tr>
+<tr><th scope="row">一行可以写什么</th><td><code translate="no">diagnostics/performance_fields.py</code> 用一张表列出每种记录和它的字段：数值、是或否、摘要、代码里的名字。每行在写入和读取时都经过这张表。路径中不是代码单词的一段变成 <code translate="no">:id</code>，页面之下的程序、技能或会话的名字也一样；线程名去掉后面的会话名或程序名，表里没有的记录不写。测试把一个标题放进每种记录的每个字段。</td></tr>
+<tr><th scope="row">日志</th><td>每行先进队列，由一个线程写盘，被测的代码从不等磁盘。每种记录每分钟有上限（帧、延迟和垃圾回收 60，回复 120，所有者 300），下一行写上被上限丢掉的条数。文件到 4 MB 轮转，保留三个旧文件，最多 16 MB。</td></tr>
+<tr><th scope="row">Source map</th><td>导出后 <code translate="no">apps/web/scripts/runtime/move-source-maps.mjs</code> 删掉脚本里指明 map 的那一行，浏览器因此从不请求它，再把 map 从对外提供的 <code translate="no">out/</code> 移到 <code translate="no">out-maps/</code>，附上每个脚本的副本，保留 30 天。开发版部署把它们复制到 <code translate="no">~/.openprogram-dev/runtime/source-maps/</code>；发布包不带，所以正式版的帧显示压缩后的位置。</td></tr>
+<tr><th scope="row">对应到我们的源码</th><td>模块在包里各自独立（<code translate="no">turbopackScopeHoisting</code> 关闭）。合并之后，被 React Compiler 改过的模块会对应到编译器的输出，帧会指向错误的行。</td></tr>
+<tr><th scope="row">汇总</th><td>帧按最长的脚本分组，找到 map 时显示为 <em>函数（文件:行）</em>，也按路由和控件分组；延迟按循环所在的最内层产品调用分组；回复按路由和动作分组；Worker 自行做的工作按所有者分组，写成占一个核的比例。每组列出次数、p50、p95、最大值，按总耗时排序。</td></tr>
+<tr><th scope="row">帧的顺序</th><td>按阻塞时间排序：没有让输入等待的帧不会排在有阻塞的帧前面。开发构建的帧只计数，不列出。帧还没有各部分时长时写下的旧行照常读取，只缺这些部分。</td></tr>
+<tr><th scope="row">全量回收</th><td>全量回收要走一遍 Worker 持有的所有容器对象：内存里有几个长会话后每次 0.2 到 0.6 秒，而回收器自己的规则在读取会话时每隔几秒就做一次，每次只释放几百个对象。</td></tr>
+<tr><th scope="row">何时做全量回收</th><td>Worker 接管全量回收（<code translate="no">collection_pauses.schedule</code>）：启动时已有的对象，以及网关和 Program 加载完后的对象，用 <code translate="no">gc.freeze</code> 放到一边，年轻代照常回收，全量回收每 5 分钟做一次，选在进程占用不到十分之一个核的时刻（再等 2 分钟仍不空闲就直接做）；中间代回收累计 300 次还没做过全量回收时立即做一次。距上次不到 10 次时，几乎没有对象进入最老的一代，到时间也不做。回收器是增量的就不做处理；这一点问回收器本身，不看 Python 版本。</td></tr>
 <tr><th scope="row">Windows 定时器</th><td>Windows 上的 Worker 申请 1 ms 的系统定时器（<code translate="no">timeBeginPeriod</code>）。默认定时器是 15.6 ms，Python 线程交接解释器用的 5 ms 等待会被拉长到最多三倍，于是只要有别的线程在计算，循环的每一步都要多等这么久。Worker 自己设的交接间隔是 0.5 ms，Windows 上是 1 ms（<code translate="no">runner.thread_switch_interval</code>）：Windows 只能按整毫秒等待，0.5 ms 实际是等 0 毫秒，这时每个等待的线程都在一个核上空转，并在循环的每一步把解释器抢走。</td></tr>
-<tr><th scope="row">开销</th><td>循环监测任务和它的线程每秒约用 3 ms 处理器时间；一个长帧只占内存里一条记录和一次空闲请求的一部分。</td></tr>
+<tr><th scope="row">开销</th><td>循环忙时，监测任务和它的线程每秒约用 3 ms 处理器时间，空闲时每秒只醒四次（<a href="../runtime/operations/idle-work.zh.html">空闲时的工作</a>）；一个长帧只占内存里一条记录和一次空闲请求的一部分。循环上每个计数的步骤用 3 µs 处理器时间，线程每次计数的等待用 6 µs。</td></tr>
 </tbody>
 </table>
+
+<h3 id="turn-timing">对话在等哪一步</h3>
+<p>本地日志能定位 Worker 停顿或浏览器长帧，单凭这两项无法判断哪一步拖慢了回复。Worker 将现有执行记录、原生 Agent 事件与 WebSocket 终帧的计时写入同一份有容量限制的日志。<a href="../runtime/operations/opentelemetry-export.zh.html">OpenTelemetry</a> 保持自己的导出策略。这项诊断无需导出器，也不读取提示词预览、轨迹正文或工具载荷。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">测量项</th><th scope="col">起止位置与解读</th></tr></thead>
+<tbody>
+<tr><th scope="row">排队与执行尝试</th><td>排队时间从执行创建并持久化到首次激活。恢复时不把暂停时间算作排队。执行尝试从通过所有权校验到驱动返回，包括取消与终态处理。终态取自已保存的执行记录，移交执行权单列。</td></tr>
+<tr><th scope="row">一个回合的一行</th><td>不论有多少步，一个回合结束时只写一行 <code translate="no">turn_attempt</code>，汇总：消息到达至确认（<code translate="no">ack_ms</code>），确认至第一个请求发出（<code translate="no">request_ms</code>），首个内容至第一帧交给客户端（<code translate="no">frame_ms</code>），至少有一个工具在运行的时间（<code translate="no">tool_ms</code>），以及压缩（<code translate="no">compaction_ms</code>）。</td></tr>
+<tr><th scope="row">时长之外</th><td>回复所在线程和整个进程的处理器时间，步数，工具数，第一个请求是否用了已打开的连接，以及电脑的负载。没有得到的部分留空。</td></tr>
+<tr><th scope="row">上下文与模型</th><td>原生上下文准备包含解析工具、模型和提示词，组装历史以及配置执行循环。每次模型响应对应独立请求标识。首个内容可能是推理或工具调用，只有出现可见文本增量才计入首字时间。缺失的时长和未上报的令牌数留空，明确上报的零仍算一个样本。</td></tr>
+<tr><th scope="row">结构化输出</th><td>每次结构化响应在模型返回时记录一次，包括校验失败的候选结果。同一事件流观测到修复响应时计入一次重试。校验通过后提交消息不会重复记录用量。</td></tr>
+<tr><th scope="row">工具与收尾</th><td>每次工具调用从开始事件计到结束事件，包括其中的等待。并行调用的耗时会重叠。收尾从回复循环返回或抛出异常算到执行尝试结束。后台记忆写入独立运行。外部引擎只记录 Worker 能观测到的阶段。</td></tr>
+<tr><th scope="row">传输与显示</th><td>对每个接收端的每个对话终帧，分别测量队列等待和发送已编码帧的调用时间。每帧只计算一次 UTF-8 字节数，发送失败时记录尝试发送的字节数和结果。浏览器长帧保留各自的样本量与阈值。发送完成无法证明内容已显示。</td></tr>
+</tbody>
+</table>
+<p><code translate="no">openprogram performance report</code> 报告样本量、按最近秩计算的 p50 和 p95、可观测的重试、已上报的令牌总数、传输字节和停止原因。加 <code translate="no">--execution ID</code> 可按执行标识或报告显示的摘要查看单次执行。</p>
+<p>任务运行、回合、执行、尝试、模型、请求、工具和调用标识都转换成定长摘要。这些记录只接收有界数值、摘要和枚举结果。终帧缺少归属时只保留回合摘要，报告不根据时间推断归属。</p>
+<p>每次执行尝试、模型响应、工具调用和终帧传输各自最多写一条对应记录。采集端限制计数器和未完成调用的数量，不读取磁盘，也不等待日志写入。沿用现有的速率限制与轮转规则。日志不可用时回复仍能完成。</p>
+<p>验收从 WebSocket 对话处理入口调用原生模型和工具，再读取报告，同时验证中断、恢复执行、慢接收端、用量缺失和隐私字段过滤。</p>
 
 <h2 id="stack">技术栈</h2>
 <p>不换框架：实测到的原因都是习惯，用别的框架重写 1078 个文件，习惯会原样带过去。</p>
@@ -238,10 +285,11 @@
 <thead><tr><th scope="col">阶段</th><th scope="col">内容</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">0</th><td>修掉实测到的开销（侧栏、文件树、设置、回到对话、标签存储、启动接口）</td><td>完成</td></tr>
-<tr><th scope="row">1</th><td>两个 App 的观测；只减不增的 lint 规则接进 <code translate="no">affected_tests</code>；现有包体预算接进部署</td><td>完成。首屏 JavaScript 为 237,516 字节，预算 665,600；对话页到第一屏共有 1.5 MB 脚本（gzip），预热结束时 2.1 MB。应用外壳的按需代码切成原始大小不超过 700 KB 的文件（<code translate="no">splitChunks.maxAsyncSize</code>），并行获取；最大的文件为 134,719 字节，上限 358,400</td></tr>
+<tr><th scope="row">1</th><td>两个 App 的观测；只减不增的 lint 规则接进 <code translate="no">affected_tests</code>；现有包体预算接进部署</td><td>完成。首屏 JavaScript 为 237,516 字节，预算 665,600；对话页到第一屏共有 1.5 MB 脚本（gzip），预热结束时 2.1 MB。第一屏或页面载入的最大脚本低于 358,400 的上限</td></tr>
 <tr><th scope="row">2</th><td>流量录制回放、两种规模的场景、带渲染次数的 profiling 构建、路由覆盖检查；以今天的计数作为预算</td><td>完成</td></tr>
 <tr><th scope="row">3</th><td>统一 React 版本、React Compiler 走只减不增、过渡、侧栏列表虚拟化</td><td>完成</td></tr>
 <tr><th scope="row">4</th><td>Electron：去掉同步 IPC，主进程阻塞调用改为异步，记录启动到首帧的各步，每个窗口最多八个运行中的网页（桌面端检查打开三十个标签并计数）</td><td>已完成</td></tr>
+<tr><th scope="row">5</th><td>进入 <code translate="no">dev</code> 前对 Worker 和页面主要路径的工作量计数；部署前后的日志对比</td><td>完成。Worker 检查需要 Python 3.12 或更新版本</td></tr>
 </tbody>
 </table>
 <p class="note">关卡只守住场景和规则覆盖到的部分；扩大覆盖靠覆盖检查和每周汇总。</p>

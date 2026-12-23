@@ -37,9 +37,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram dev deploy</code><span class="arg"><code translate="no">[ref]</code> default <code translate="no">dev</code></span></th><td>Builds into <code translate="no">~/.openprogram-dev/runtime</code>; on macOS also updates <code translate="no">/Applications/OpenProgram Dev.app</code>. The stable App keeps running.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram dev deploy</code><span class="arg"><code translate="no">[ref]</code> default <code translate="no">dev</code></span></th><td>Builds into <code translate="no">~/.openprogram-dev/runtime</code>; on macOS also updates <code translate="no">/Applications/OpenProgram Dev.app</code>. Restarts <a href="../reference/design/distribution/dev-instance.html#what-a-deploy-restarts">only what changed</a>. The stable App keeps running.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev checks</code><span class="arg"><code translate="no">[name] [on|off]</code></span></th><td>Lists what a deploy checks, or switches one check for every later deploy on this machine.</td></tr>
-<tr><th scope="row"><code translate="no">openprogram dev open</code></th><td>Opens it in the default browser, signed in. Each deploy signs browsers out again; OpenProgram Dev signs itself back in.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram dev open</code></th><td>Opens it in the default browser, signed in. A deploy that restarts the worker signs browsers out again; OpenProgram Dev signs itself back in.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev copy-models</code></th><td>Copies stable provider settings, API keys and CLI-delegated logins. OAuth logins are signed in separately.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev status</code></th><td>The stable App's release, the development instance's commit, and the <code translate="no">dev</code> commits not deployed yet</td></tr>
 </tbody>
@@ -61,7 +61,7 @@ openprogram upgrade</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Mode</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">Development App</th><td><code translate="no">scripts/local-instances/install-dev-app.sh</code> signs <code translate="no">OpenProgram Dev.app</code> with a persistent local certificate and sends nothing to Apple. Keep its signing state outside the repository; do not delete it to fix a permission prompt.</td></tr>
+<tr><th scope="row">Development App</th><td><code translate="no">scripts/local-instances/install-dev-app.sh</code> signs <code translate="no">OpenProgram Dev.app</code> with a persistent local certificate and sends nothing to Apple. Keep its signing state outside the repository; do not delete it to fix a permission prompt. A <a href="../capabilities/permissions.html#password-prompts">prompt for the keychain "signing"</a> can be cancelled.</td></tr>
 <tr><th scope="row">Public release</th><td>The <code translate="no">Release</code> workflow runs for a <code translate="no">v*</code> tag or manually for an existing immutable tag. It signs the App and native components with Developer ID, waits for notarization, staples and validates tickets, runs the packaged-runtime checks, then publishes checksummed artifacts. Branch pushes do not trigger it.</td></tr>
 </tbody>
 </table>

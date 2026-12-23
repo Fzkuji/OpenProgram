@@ -13,7 +13,7 @@ import re
 import tempfile
 from typing import Any, Literal
 
-from openprogram.runtime.execution.trajectory import TrajectoryBundle, TrajectoryStep
+from openprogram.runtime.execution.trajectory import TrajectoryBundle, TrajectoryStep, measurement
 
 _ISO_TS_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b")
 _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
@@ -214,17 +214,21 @@ class AgentVCRCassette:
             for idx, s in enumerate(raw.get("steps") or ())
             if isinstance(s, dict)
         )
+        cost = measurement(raw.get("total_cost_usd"))
+        metadata = dict(raw.get("metadata") or {})
+        if cost is None:
+            metadata["cost_observed"] = False
         return TrajectoryBundle(
             execution_id=str(raw.get("execution_id") or execution_id),
             session_id=str(raw.get("session_id") or ""),
-            status=str(raw.get("status") or "completed"),
+            status=str(raw.get("status") or "unknown"),
             created_at=float(raw.get("created_at") or 0.0),
             steps=steps,
             total_tokens_in=int(raw.get("total_tokens_in") or 0),
             total_tokens_out=int(raw.get("total_tokens_out") or 0),
-            total_cost_usd=float(raw.get("total_cost_usd") or 0.0),
+            total_cost_usd=cost or 0.0,
             checkpoints=tuple(c for c in (raw.get("checkpoints") or ()) if isinstance(c, dict)),
-            metadata=dict(raw.get("metadata") or {}),
+            metadata=metadata,
             schema_version=str(raw.get("schema_version") or "openprogram.trajectory.v1"),
         )
 

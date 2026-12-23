@@ -5,7 +5,9 @@ from contextlib import closing
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import re
+import sys
 from typing import Any, Mapping
 
 
@@ -224,6 +226,15 @@ def _decode_json_field(raw: Any, default: Any) -> Any:
     return default
 
 
+def measurement(value: Any) -> float | None:
+    """Return a finite non-negative observation, never coerce missing data to zero."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not 0 <= value <= sys.float_info.max:
+        return None
+    return float(value)
+
+
 def export_execution_trajectory(
     store: Any,
     execution_id: str,
@@ -258,6 +269,19 @@ def export_execution_trajectory(
         )
 
     raw_items: list[tuple[float, int, dict[str, Any]]] = []
+    cost_observed = False
+    unpriced_usage = False
+
+    def charge(record: Mapping[str, Any]) -> float:
+        nonlocal cost_observed, unpriced_usage
+        value = measurement(record.get("cost_usd"))
+        if value is not None:
+            cost_observed = True
+            return value
+        if "cost_usd" in record or record.get("tokens_in") or record.get("tokens_out"):
+            unpriced_usage = True
+        return 0.0
+
     order_seq = 0
     for row in effect_rows:
         raw_meta = _decode_json_field(row.get("metadata_json"), {})
@@ -277,7 +301,7 @@ def export_execution_trajectory(
                 "status": str(row.get("status") or "planned"),
                 "tokens_in": int(meta.get("tokens_in") or 0),
                 "tokens_out": int(meta.get("tokens_out") or 0),
-                "cost_usd": float(meta.get("cost_usd") or 0.0),
+                "cost_usd": charge(meta),
                 "metadata": redact_secrets({
                     "effect_id": row.get("effect_id"),
                     "classification": row.get("classification"),
@@ -302,7 +326,7 @@ def export_execution_trajectory(
                 "status": "completed",
                 "tokens_in": int(payload.get("tokens_in") or 0),
                 "tokens_out": int(payload.get("tokens_out") or 0),
-                "cost_usd": float(payload.get("cost_usd") or 0.0),
+                "cost_usd": charge(payload),
                 "metadata": {"sequence": ev.sequence, "execution_sequence": ev.execution_sequence},
             },
         ))
@@ -357,6 +381,16 @@ def export_execution_trajectory(
         for row in checkpoint_rows
     )
     exec_dict = execution.to_dict() if hasattr(execution, "to_dict") else dict(execution)
+    metadata = {
+        "revision_id": exec_dict.get("revision_id"),
+        "cost_observed": cost_observed and not unpriced_usage,
+    }
+    created = exec_dict.get("created_at")
+    terminal = exec_dict.get("terminal_at")
+    if created is not None and terminal is not None:
+        elapsed = (float(terminal) - float(created)) * 1000
+        if math.isfinite(elapsed) and elapsed >= 0:
+            metadata["duration_ms"] = elapsed
     return TrajectoryBundle(
         execution_id=execution_id,
         session_id=str(exec_dict.get("session_id") or ""),
@@ -367,7 +401,7 @@ def export_execution_trajectory(
         total_tokens_out=tot_out,
         total_cost_usd=round(tot_cost, 8),
         checkpoints=checkpoints,
-        metadata={"revision_id": exec_dict.get("revision_id")},
+        metadata=metadata,
     )
 
 

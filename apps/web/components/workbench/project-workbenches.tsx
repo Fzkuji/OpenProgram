@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { LayoutDashboard, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { Input } from "@/components/ui/input";
+import { ManageEmptyState } from "@/components/ui/manage-page";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { useTranslation } from "@/lib/i18n";
@@ -59,25 +62,41 @@ export function ProjectWorkbenches({ projectId, query = "" }: { projectId: strin
         </div>
       )}
       {!shown && (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4" aria-busy="true">
-          {[0, 1, 2].map((key) => <div key={key} className={styles.skeleton} />)}
-        </div>
+        <DelayedLoading loading rows={4} className="max-w-2xl py-4" />
       )}
       {shown && shown.items.length === 0 && (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
-          <span className={styles.heroTile}><LayoutDashboard size={24} aria-hidden="true" /></span>
-          <h3 className={styles.emptyTitle}>{shown.failed
+        <ManageEmptyState
+          icon={<LayoutDashboard size={24} aria-hidden="true" />}
+          title={shown.failed
             ? text("Workbenches could not be listed", "没能列出工作台")
             : shown.truncated
               ? text("The project is too large to look through in full", "项目太大，没能全部找一遍")
-              : text("No workbenches in this project yet", "这个项目还没有工作台")}</h3>
-          <p className={styles.emptyText}>{text(
+              : text("No workbenches in this project yet", "这个项目还没有工作台")}
+          description={text(
             "A workbench is an open board: put images, PDFs, webpages, tables, videos, 3D models and notes on it, move them and resize them.",
-            "工作台是一块开放的台面：图片、PDF、网页、表格、视频、3D 模型、便签都能放上去，随意拖动、缩放。")}</p>
-          <NewWorkbench projectId={projectId} onCreated={created} prominent />
-        </div>
+            "工作台是一块开放的台面：图片、PDF、网页、表格、视频、3D 模型、便签都能放上去，随意拖动、缩放。",
+          )}
+          action={(
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {shown.failed && (
+                <Button type="button" variant="elevated" size="sm" onClick={() => load()}>
+                  {text("Retry", "重试")}
+                </Button>
+              )}
+              <NewWorkbench projectId={projectId} onCreated={created} prominent />
+            </div>
+          )}
+        />
       )}
-      {shown && shown.items.length > 0 && (
+      {shown && shown.items.length > 0 && items.length === 0 && (
+        <ManageEmptyState
+          compact
+          dense
+          title={text("No workbench matches the search.", "没有匹配的工作台。")}
+          description={text("Try another workbench name or path.", "换一个工作台名称或路径试试。")}
+        />
+      )}
+      {shown && items.length > 0 && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           {items.map((item) => (
             <button key={item.path} type="button" className={styles.card} onClick={() => open(item.path)}>
@@ -92,7 +111,6 @@ export function ProjectWorkbenches({ projectId, query = "" }: { projectId: strin
               </span>
             </button>
           ))}
-          {!items.length && <p className={styles.summary}>{text("No workbench matches the search.", "没有匹配的工作台。")}</p>}
         </div>
       )}
     </div>
@@ -143,8 +161,15 @@ export function NewWorkbench({ projectId, onCreated, prominent = false }: { proj
         <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!busy) void create(); }}>
           <label className={styles.formLabel} htmlFor="new-workbench-name">{text("Name", "名称")}</label>
           <div className="flex items-center gap-2">
-            <input id="new-workbench-name" autoFocus className={styles.input} value={name} disabled={busy}
-              onChange={(event) => setName(event.target.value)} onFocus={(event) => event.currentTarget.select()} />
+            <Input
+              id="new-workbench-name"
+              autoFocus
+              className="h-(--ui-button-h-sm) min-w-0 flex-1 text-fs-sm"
+              value={name}
+              disabled={busy}
+              onChange={(event) => setName(event.target.value)}
+              onFocus={(event) => event.currentTarget.select()}
+            />
             <Button type="submit" size="sm" disabled={busy}>{text("Create", "新建")}</Button>
           </div>
           <p className={styles.formHint}>{text(`Saved as ${WORKBENCH_FOLDER}/${workbenchFileName(name)}`, `保存为 ${WORKBENCH_FOLDER}/${workbenchFileName(name)}`)}</p>

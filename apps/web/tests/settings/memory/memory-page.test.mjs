@@ -88,6 +88,22 @@ test("a failed background write is announced with its reason, and a healthy writ
   await view.unmount();
 });
 
+test("the number of waiting turns is a lower bound while some conversations are not counted", async () => {
+  const detail = async (writer) => {
+    memoryFetch({
+      "/api/memory/status": () => reply({ writer: { last_outcome: "failure", last_success_at: null, last_failure: { at: "x", reason_code: "MODEL_TIMEOUT", retryable: true }, ...writer } }),
+    });
+    const view = await renderPage();
+    const shown = view.container.querySelector(".writerBannerDetail").textContent;
+    await view.unmount();
+    return shown;
+  };
+  assert.equal(await detail({ pending_turns: 3, pending_turns_unknown: 2 }), "nothing written yet · at least 3 turns waiting");
+  assert.equal(await detail({ pending_turns: 3, pending_turns_unknown: 0 }), "nothing written yet · 3 turns waiting");
+  assert.equal(await detail({ pending_turns: null }), "nothing written yet");
+  assert.equal(await detail({ pending_turns: 0, pending_turns_unknown: 2 }), "nothing written yet");
+});
+
 test("Topic files that are not text are named in one row", async () => {
   memoryFetch({
     "/api/memory/status": () => reply({ writer: { last_outcome: "success", last_success_at: null, last_failure: null, not_text: ["topics/career/a.md", "topics/career/b.md", "topics/career/c.md", "topics/career/d.md"] } }),

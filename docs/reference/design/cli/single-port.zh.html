@@ -18,9 +18,9 @@
 
 <h2 id="invariants">不变量</h2>
 <ul>
-<li><strong>后端是唯一来源。</strong>没有代理、第二个服务器或构建时固定的端口。<code translate="no">/ws</code> 天然正确：就是页面加载的来源。</li>
-<li><strong>API 路由优先于静态。</strong>前端挂载最后注册。</li>
-<li><strong>Node 只在构建时需要。</strong>运行时只要 Python 和 worker。</li>
+<li><strong>客户端只访问 Worker 这一个源。</strong>页面用相对路径访问 <code translate="no">/ws</code> 和 API。构建产物不固定端口。</li>
+<li><strong>API 路由优先于静态。</strong>前端挂载最后注册。只有 <code translate="no">/_next/static/</code> 在它们之前应答，位于所有者检查之后；没有 API 路由使用这个前缀（<a href="../runtime/reliability/web-runtime-reliability.html#answering">应答一个请求</a>）。</li>
+<li><strong>部署后的界面不需要 Node。</strong>由 Python 和 Worker 提供。</li>
 </ul>
 
 <h2 id="why">为什么不用 Next 服务器</h2>
@@ -28,7 +28,7 @@
 <thead><tr><th scope="col">worker 旁边跑 Next 服务器的代价</th><th scope="col">这里</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">/ws</code> 代理目标在构建时固定；profile 环境不对的构建让所有客户端断开</th><td>相对路径 <code translate="no">/ws</code>、<code translate="no">/api/...</code>；没有 <code translate="no">rewrites()</code></td></tr>
-<tr><th scope="row">worker 里要有回收端口、清孤儿、监视构建、监视父进程的代码</th><td>worker 不启动 Node 进程</td></tr>
+<tr><th scope="row">worker 里要有回收端口、清孤儿、监视构建、监视父进程的代码</th><td>worker 不运行 Node 服务器</td></tr>
 <tr><th scope="row">全客户端的 UI 运行时也要 Node</th><td>静态导出</td></tr>
 </tbody>
 </table>
@@ -43,7 +43,7 @@
 <tr><th scope="row">根地址</th><td><code translate="no">/</code> 以 307 转到 <code translate="no">/chat</code>，带上查询串；浏览器保留片段，登录用的 <code translate="no">#token=…</code> 直接随聊天页到达，不再先加载一个空页再跳转。</td></tr>
 <tr><th scope="row">API route handler</th><td>没有；这些路径由 worker 提供</td></tr>
 <tr><th scope="row">提供</th><td><code translate="no">openprogram/interfaces/server/frontend.py</code>，在 <code translate="no">create_app()</code> 中最后挂载</td></tr>
-<tr><th scope="row">构建门</th><td><code translate="no">ensure_frontend_built</code>：<code translate="no">out/index.html</code> 缺失或早于最新源码时，启动时跑一次 <code translate="no">npm run build</code>。打包版本自带 <code translate="no">out/</code>，从不调用 Node。</td></tr>
+<tr><th scope="row">构建门</th><td><code translate="no">ensure_frontend_built</code>：<code translate="no">out/index.html</code> 缺失或早于最新源码时，启动时安装 npm 工作区依赖并构建一次。没有 npm 时，继续提供已有的导出。打包版本自带 <code translate="no">out/</code>，从不调用 Node。</td></tr>
 </tbody>
 </table>
 
@@ -52,9 +52,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">原本会变的部分</th><th scope="col">取决于什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">模块编号</th><td>模块在仓库里的路径（<code translate="no">apps/web/scripts/runtime/stable-module-ids.mjs</code>）。Next 把页面的文件以编码后的查询串交给入口模块，里面是绝对路径，webpack 不会把它改成相对路径；用它自己的编号，编号就会随检出目录变化。编号取自一千万的范围，新增模块很少会占用别的模块的编号。</td></tr>
+<tr><th scope="row">脚本和模块的名字</th><td>脚本及其源码映射的内容，以及模块在仓库里的路径。只移动行号的改动（例如加一行注释）会让脚本换名字，字节不变。Turbopack 的 <code translate="no">root</code> 是仓库；我们用来替换软件包文件的那一个模块（<code translate="no">apps/web/scripts/runtime/bot-frame-clock.cjs</code>）用相对路径指定，所以没有文件带着检出目录。</td></tr>
+<tr><th scope="row">工具类</th><td><code translate="no">app/</code>、<code translate="no">components/</code> 和 <code translate="no">lib/</code>，写在 <code translate="no">app/styles/design/tailwind.css</code> 里。Tailwind 自己的搜索会读 Git 没有忽略的每个文件，测试和构建产物也在内。</td></tr>
+<tr><th scope="row">打包缓存</th><td>不取决于它：从缓存开始的构建和从零开始的构建给出相同的文件。<a href="#bundler-cache">Turbopack 不检查的内容</a>在它运行前检查。</td></tr>
 <tr><th scope="row">构建标识</th><td><code translate="no">_next/static/</code> 的哈希，在导出后替换 Next 的随机标识（同目录的 <code translate="no">name-build-by-content.mjs</code>）。它是那里一个文件夹的名字，也写在每个页面和载荷里。如果 Next 不再把它写在这一步查找的位置，构建会失败。</td></tr>
-<tr><th scope="row">源码映射</th><td>仍然会变：里面有绝对路径，以及 PostCSS 给没有文件的样式起的随机名字。它们留在 <code translate="no">out-maps/</code>，不进任何安装包。</td></tr>
+<tr><th scope="row">源码映射</th><td>与脚本一样。它们留在 <code translate="no">out-maps/</code>，不进任何安装包。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -68,12 +70,25 @@
 <thead><tr><th scope="col">换一个目录重新构建，其间</th><th scope="col">变化的脚本</th><th scope="col">变化的页面</th><th scope="col">大小（zstd 19）</th></tr></thead>
 <tbody>
 <tr><th scope="row">没有改动</th><td>0</td><td>0</td><td>0</td></tr>
-<tr><th scope="row">改 Agents 页的一个词</th><td>1</td><td>253</td><td>3.87 MB（0.92 MB）</td></tr>
-<tr><th scope="row">改输入框的一个词</th><td>2</td><td>253</td><td>3.81 MB（0.91 MB）</td></tr>
-<tr><th scope="row">改 <code translate="no">lib/utils.ts</code> 的一行</th><td>16</td><td>253</td><td>4.71 MB（1.19 MB）</td></tr>
+<tr><th scope="row">改 Agents 页的一个词</th><td>1</td><td>265</td><td>7.39 MB（1.74 MB）</td></tr>
+<tr><th scope="row">改输入框的一个词</th><td>3</td><td>265</td><td>7.97 MB（1.92 MB）</td></tr>
+<tr><th scope="row">改 <code translate="no">lib/utils.ts</code> 的一行</th><td>2</td><td>265</td><td>7.36 MB（1.73 MB）</td></tr>
 </tbody>
 </table>
-<p class="note">页面指带有标识的 <code translate="no">.html</code> 和 <code translate="no">.txt</code> 文件。用 Next 的标识和 webpack 的编号时，同样四次构建会改变 47 到 50 个脚本、5.75 到 6.00 MB（1.54 到 1.60 MB）。</p>
+<p class="note">页面指带有标识的 <code translate="no">.html</code> 和 <code translate="no">.txt</code> 文件。<code translate="no">apps/web/tests/runtime/bundle.test.mjs</code> 用这些设置在两个目录里构建一个小应用，一次有缓存、一次没有，并比较每个文件。</p>
+
+<h3 id="bundler-cache">打包缓存</h3>
+<p>打包由 Turbopack 完成，算过的结果留在 <code translate="no">apps/web/.next/cache/turbopack</code>，约 400 MB。改一个组件后构建用 10 到 25 秒；第一次构建用 45 到 100 秒，取决于电脑有多忙。<code translate="no">apps/web/scripts/runtime/bundler-cache.mjs</code> 在每次构建前运行，在三种情况下删除缓存。</p>
+<p>检查期间它持有 <code translate="no">next build</code> 的锁，所以同一目录里启动的第二次构建会报错结束，第一次构建的缓存保留。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">情况</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">工具或设置不同</th><td>Turbopack 检查它读过的源文件，不检查 loader 的代码，也不检查 loader 所用软件包的版本。比较的是锁文件、Next 和 PostCSS 的设置、我们的插件和 Node 版本。</td></tr>
+<tr><th scope="row">上一次打包失败</th><td>Turbopack 会保留失败的结果。它不知道 PostCSS 读过哪些样式表，所以样式表改正后，同样的错误还会出现。类型错误发生在打包之后，缓存保留。缓存损坏也归入这种情况：有一次构建因它失败，下一次从零开始。</td></tr>
+<tr><th scope="row">超过 1.5 GB</th><td>Turbopack 自己没有上限。</td></tr>
+</tbody>
+</table>
+<p><a href="../ui/performance-architecture.zh.html#scenarios">profiling 构建</a>有自己的缓存，因为在同一个目录里用别的设置构建，会让下一次构建重新开始。只有开发版部署在两次构建之间保留缓存；发布构建和自更新构建从零开始。</p>
 
 <h2 id="process">进程和端口</h2>
 <table class="stack fixed">
@@ -89,15 +104,15 @@
 
 <h2 id="trade-offs">取舍</h2>
 <ul>
-<li>对合并后的来源没有 <code translate="no">next dev</code> 热更新。</li>
+<li>开发版运行 <code translate="no">openprogram dev live start</code> 后，Next.js 在本机回环地址启动。Worker 代理前端请求和热更新连接，<code translate="no">/ws</code> 和 API 仍与页面同源，端口为 18200。运行 <code translate="no">openprogram dev live stop</code> 恢复静态导出。</li>
 <li>真正渲染内容的动态段，页面文件删除后会失去深链接。SPA 回退覆盖这种情况。</li>
-<li>拉取后 <code translate="no">out/</code> 可能过期。启动门覆盖；<code translate="no">git pull</code> 后运行 <code translate="no">openprogram restart</code>。</li>
+<li>源码检出目录中的 <code translate="no">out/</code> 可能过期，下次启动时由构建门重新构建。更新开发版时，先把修改提交到 <code translate="no">dev</code>，再运行 <code translate="no">openprogram dev deploy</code>。</li>
 </ul>
 
 <details>
 <summary>验收标准</summary>
 <ol>
-<li><code translate="no">openprogram</code>（dev profile）只起一个监听端口；<code translate="no">lsof</code> 看不到 <code translate="no">next-server</code>。</li>
+<li>未开启热更新时，<code translate="no">openprogram</code> 使用 dev profile 只监听一个端口。<code translate="no">lsof</code> 看不到 <code translate="no">next-server</code>。</li>
 <li>首次加载 <code translate="no">/chat</code>、<code translate="no">/s/&lt;id&gt;</code>、<code translate="no">/settings/providers/&lt;id&gt;</code>、<code translate="no">/skills/&lt;name&gt;</code> 都能渲染；<code translate="no">/ws</code> 连上；<code translate="no">/api/pick-folder</code> 可用。</li>
 <li>杀掉 worker，已加载页面显示断开；重启后重连。无孤儿进程。</li>
 <li>没有 profile 环境的构建也能产出可用实例。</li>

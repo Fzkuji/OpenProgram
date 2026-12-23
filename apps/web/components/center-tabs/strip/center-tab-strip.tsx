@@ -33,6 +33,7 @@ import { PhoneDrawerButton } from "../../layout/phone-drawer-button";
 import { PhoneTitleMenu } from "../../layout/phone-title-menu";
 import { dismissOverview, useCanvasOverview } from "@/lib/tabs/canvas/canvas-overview";
 import { SplitViewPicker } from "../canvas/split-view-picker";
+import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import styles from "./tab-strip.module.css";
 import {
@@ -571,16 +572,18 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
       {/* Window overview, like Safari's tab overview: every window as a
          card that keeps its split. Pinching in on the center area opens
          it too. */}
-      <button
-        type="button"
-        className={styles.overviewBtn}
-        data-overview-toggle=""
-        aria-label={text("Show all windows", "显示所有窗口")}
-        aria-pressed={overviewMode === "browse"}
-        onClick={() => (overviewMode === "browse" ? dismissOverview() : onOpenOverview())}
-      >
-        <LayoutGrid size={16} />
-      </button>
+      <HoverTip label={text("Show all windows", "显示所有窗口")} side="bottom">
+        <button
+          type="button"
+          className={styles.overviewBtn}
+          data-overview-toggle=""
+          aria-label={text("Show all windows", "显示所有窗口")}
+          aria-pressed={overviewMode === "browse"}
+          onClick={() => (overviewMode === "browse" ? dismissOverview() : onOpenOverview())}
+        >
+          <LayoutGrid size={16} />
+        </button>
+      </HoverTip>
       {/* Main menu (Chrome's ⋮) owns the reserved column at the right
          end of the strip; the ＋ above is therefore free to sit
          naturally after the last tab. */}

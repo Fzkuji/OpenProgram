@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from time import time
+from time import monotonic, time
 
 from ..model import RESTART_NOT_CONTINUED, TERMINAL_EXECUTION_STATUSES, CommandStatus, ExecutionStatus
 from ..process_owner import owned_by_another_process, process_owner_may_be_alive
@@ -17,6 +17,13 @@ _SHUTDOWN_PAUSE = "worker-restart:pause:"
 _CHECK_IN_SPEAKER = "runtime/always_on"
 _AUTOMATIC_SPEAKERS = frozenset({_CHECK_IN_SPEAKER, "runtime/scheduler"})
 _PAUSED_BY_RESTART = frozenset({"restart_recoverable", "restart_pending"})
+#: How long an open intent counts as undecided after it was first asked about
+#: or after a pass last found it waiting for another run. Passes are at most
+#: a minute apart; past this nothing is known to be deciding it.
+_DECISION_SECS = 120.0
+#: When each open intent, ``(execution_id, sequence)``, stops counting as
+#: undecided in this process (``monotonic``).
+_undecided_until: dict[tuple[str, int], float] = {}
 
 
 def _request_sequence(row) -> object:
@@ -61,7 +68,12 @@ def record_intent(
 
 
 def journal_head(service, connection, execution):
-    """(state, pointer) of everything the execution's turn has recorded, or None."""
+    """(state, pointer) of where the execution's turn can go on from, or None.
+
+    That is everything it has recorded, short of a failed response at the
+    end: taken for the turn's answer, it would end the turn with an empty
+    reply, so the model is asked again.
+    """
     if not execution.session_id:
         return None
     from ..agent_journal import latest_pointer, load_journal
@@ -72,7 +84,12 @@ def journal_head(service, connection, execution):
     pointer = latest_pointer(execution.session_id, execution.execution_id, base)
     if pointer is None:
         return None
-    return load_journal(execution.session_id, pointer), pointer
+    state = load_journal(execution.session_id, pointer)
+    last = state.last
+    if last is not None and last.failed and last.execution_id == pointer["execution_id"]:
+        pointer = {**pointer, "position": last.position - 1}
+        state = load_journal(execution.session_id, pointer)
+    return state, pointer
 
 
 def publish_position(service, connection, execution, journal, seconds) -> bool:
@@ -227,15 +244,75 @@ def _conversation_is_busy(store, execution) -> bool:
 
 
 def conversation_settling(store, session_id) -> bool:
-    """A restart has not yet decided what becomes of this conversation's turns."""
+    """A restart has still to decide whether an interrupted turn of this conversation goes on.
+
+    Until then a message sent to the conversation supersedes that turn. Not
+    counted: a turn that runs again, automatic work (a message does not
+    supersede it), and an intent that a pass left open for something the
+    restart does not decide, such as an effect the user has to reconcile.
+
+    Reads what is in memory: a session with an open intent is loaded at start
+    and stays, so no other conversation is read for this answer.
+    """
+    if not session_id:
+        return False
     from contextlib import closing
     with closing(store._connect()) as connection:
-        own = {row["execution_id"] for row in connection.rows("executions", session_id=session_id)}
-        answered = {(row["execution_id"], _request_sequence(row))
-                    for row in connection.rows("execution_events", kind=_SETTLED)}
-        open_intent = any(row["execution_id"] in own and (row["execution_id"], row["sequence"]) not in answered
-                          for row in connection.rows("execution_events", kind=_REQUEST))
-    return open_intent or any(other.status in _LIVE for other in store.list_nonterminal(session_id=session_id))
+        own = [row["execution_id"] for row in connection.rows("executions", session_id=session_id)]
+        asked = {row["execution_id"] for row in connection.rows("execution_events", execution_id=own, kind=_REQUEST)}
+    return any(_undecided(store, store.get_execution(execution_id)) for execution_id in asked)
+
+
+def _undecided(store, execution) -> bool:
+    if execution is None or execution.current_attempt_id:
+        return False
+    intents = _open_intents(store, execution)
+    if not intents:
+        return False
+    event = intents[-1]
+    if event.payload.get("mode") != "new_turn":
+        if execution.status is not ExecutionStatus.PAUSED:
+            return False
+        command = store.get_command(_continue_command_id(execution, event))
+        if command is not None and command.status is CommandStatus.APPLIED:
+            return False  # Continued, and paused again since.
+    if _part_of_automatic_work(store, execution.execution_id):
+        return False
+    now = monotonic()
+    return now < _undecided_until.setdefault((execution.execution_id, event.sequence), now + _DECISION_SECS)
+
+
+def _continue_command_id(execution, event) -> str:
+    return f"worker-restart:continue:{execution.execution_id}:{event.sequence}"
+
+
+def _left_open(execution, event, *, waits: bool) -> None:
+    """A pass did not decide this intent: it waits for another run to end, or for the user."""
+    _undecided_until[execution.execution_id, event.sequence] = monotonic() + _DECISION_SECS if waits else 0.0
+
+
+def _announce_decided(store, session_ids) -> set:
+    """Tell the clients of each conversation that settled; the ones still undecided."""
+    from openprogram.runtime import interface_link
+
+    undecided = set()
+    for session_id in session_ids:
+        try:
+            if conversation_settling(store, session_id):
+                undecided.add(session_id)
+            else:
+                interface_link.run_state_changed(session_id)
+        except Exception:  # noqa: BLE001 - a client that waits asks again itself
+            _log.exception("could not report the restart's decision for %s", session_id)
+    return undecided
+
+
+def report_recovered(runner, session_ids) -> None:
+    """Report the run state of conversations whose runs startup recovery found
+    cut off. One a restart has still to decide is reported with the decision,
+    also when the user or the time limit decides before the first pass."""
+    runner._restart_undecided_sessions = _announce_decided(
+        runner._execution_store, {session_id for session_id in session_ids if session_id})
 
 
 def not_continued(store, execution) -> None:
@@ -455,11 +532,28 @@ def reconcile(runner) -> None:
             (row["execution_id"], _request_sequence(row))
             for row in connection.rows("execution_events", kind=_SETTLED)
         }
-        ids = list(dict.fromkeys(
-            row["execution_id"]
+        open_intents = [
+            (row["execution_id"], row["sequence"])
             for row in connection.rows("execution_events", kind=_REQUEST, order="sequence")
             if (row["execution_id"], row["sequence"]) not in settled
-        ))
+        ]
+    for key in set(_undecided_until) - set(open_intents):
+        _undecided_until.pop(key, None)
+    ids = list(dict.fromkeys(execution_id for execution_id, _sequence in open_intents))
+    # A session stays here from the pass that first saw it undecided to the
+    # one that finds it decided, whoever decided it in between.
+    waiting = set(getattr(runner, "_restart_undecided_sessions", ()))
+    for execution_id in ids:
+        execution = store.get_execution(execution_id)
+        if _undecided(store, execution):
+            waiting.add(execution.session_id)
+    try:
+        _decide(runner, store, ids)
+    finally:
+        runner._restart_undecided_sessions = _announce_decided(store, waiting)
+
+
+def _decide(runner, store, ids) -> None:
     for execution_id in ids:
         execution = store.get_execution(execution_id)
         if (
@@ -496,6 +590,8 @@ def reconcile(runner) -> None:
                     if outcome != "new_turn_admitted":
                         not_continued(store, store.get_execution(execution.execution_id))
                     _settle(store, store.get_execution(execution.execution_id), event, outcome)
+                else:
+                    _left_open(execution, event, waits=_conversation_is_busy(store, execution))
             except Exception:
                 _log.exception("new-turn recovery failed for %s", execution.execution_id)
             continue
@@ -504,9 +600,7 @@ def reconcile(runner) -> None:
             continue
         if execution.status is not ExecutionStatus.PAUSED:
             continue
-        command_id = (
-            f"worker-restart:continue:{execution.execution_id}:{event.sequence}"
-        )
+        command_id = _continue_command_id(execution, event)
         existing = store.get_command(command_id)
         if existing is not None:
             if (existing.status is CommandStatus.REJECTED
@@ -550,8 +644,10 @@ def reconcile(runner) -> None:
             continue
         service = _service(runner, execution.execution_id)
         if service.effects.list_unresolved(execution.execution_id):
+            _left_open(execution, event, waits=False)
             continue
         if _conversation_is_busy(store, execution):
+            _left_open(execution, event, waits=True)
             continue
         try:
             kwargs = dict(

@@ -14,6 +14,8 @@ yields head=None (empty session), never a rewound node.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from openprogram.state.store.session.session_store import SessionStore
@@ -60,6 +62,18 @@ def _head_is_rewound(store: SessionStore, sid: str) -> bool:
         return False
     node = idx.nodes_by_id.get(hid)
     return bool((node.metadata or {}).get("rewound")) if node else False
+
+
+@pytest.mark.parametrize("on_the_message", [True, False])
+def test_a_rewound_prompt_gets_its_attachments_back(store, on_the_message):
+    """A prompt sent on a branch that is not selected once kept them inside ``extra``."""
+    from openprogram.runtime.conversation.rewinds.rewind import list_rewind_points, plan_rewind
+
+    _build_two_turns(store, "s1")
+    held = {"attachments": [{"type": "image", "media_type": "image/png", "size_b64": 4}]}
+    store.update_node("s1", "u2", metadata=held if on_the_message else {"extra": json.dumps(held)})
+    assert [p["attachments"] for p in list_rewind_points("s1") if p["msg_id"] == "u2"] == [held["attachments"]]
+    assert plan_rewind("s1", "u2")["attachments"] == held["attachments"]
 
 
 def test_root_not_offered_as_rewind_point(store):

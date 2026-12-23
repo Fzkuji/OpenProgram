@@ -32,6 +32,7 @@ export function ProjectGroupHeader({
   name, parent,
   path,
   machineId,
+  machineName,
   collapsed,
   onToggle,
   onNewSession,
@@ -47,6 +48,8 @@ export function ProjectGroupHeader({
   path: string;
   /** The machine the folder is on; nothing is shown for this computer. */
   machineId?: string;
+  /** What to call it where Settings does not list it. */
+  machineName?: string;
   collapsed: boolean;
   onToggle: () => void;
   onNewSession: () => void;
@@ -134,11 +137,11 @@ export function ProjectGroupHeader({
             "--project-actions-w": "calc(2 * var(--ui-list-action-size) + 6px)",
             ...(menuOpen ? { marginRight: "var(--project-actions-w)" } : null),
           } as React.CSSProperties}
-          data-tip={machine?.name ?? machineId}
+          data-tip={machine?.name ?? machineName ?? machineId}
           data-project-machine={machineId}
         >
           <MachineIcon machine={machine} size={14} />
-          <span className="truncate">{machine?.name ?? machineId}</span>
+          <span className="truncate">{machine?.name ?? machineName ?? machineId}</span>
         </span>
       ) : null}
       {showFigures ? (

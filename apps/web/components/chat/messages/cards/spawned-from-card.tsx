@@ -18,36 +18,36 @@ import { useRef } from "react";
 import type { ChatMsg } from "@/lib/session-store";
 
 import { selectRow, useSessionStore } from "@/lib/session-store";
-import { HoverTip, TipBody } from "@/components/ui/tooltip";
+import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
-import { platformKeyCaps } from "@/lib/shortcut-keys";
+import { hasPrimaryModifier } from "@/lib/shortcut-keys";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
 import {
   type AnimatedNavIconHandle,
   ArrowUpRightIcon,
 } from "@/components/animated-icons";
+import { useSpawnedBranch } from "./agent-branch-banner";
 import { useRowSessionId } from "../list/transcript-view-scope";
+import { ConversationOpenTip } from "./conversation-open-tip";
 
 export function SpawnedFromCard({ msg }: { msg: ChatMsg }) {
   const sessionId = useRowSessionId();
   const { text } = useTranslation();
   const switchIconRef = useRef<AnimatedNavIconHandle>(null);
+  const branch = useSpawnedBranch(sessionId);
   const sf = msg.spawnedFrom;
   const callerSessionId = sf?.sessionId && sf.sessionId !== sessionId ? sf.sessionId : undefined;
   const callerSessionTitle = useSessionStore(
     (s) => (callerSessionId ? s.conversations[callerSessionId]?.title : undefined) || "",
   );
   if (!sf || !sf.callerId || sf.callerId === "ROOT") return null;
-  const onBranch = sessionId && (runtimeState.conversations[sessionId] as
-    | { spawned_branch?: { root_id?: string } | null }
-    | undefined)?.spawned_branch?.root_id === msg.id;
-  if (onBranch) return null;
+  if (branch?.root_id === msg.id) return null;
 
   const crossSession = Boolean(callerSessionId);
   const label = sf.label || callerSessionTitle || sf.callerId.slice(0, 8);
 
-  function switchBack(e?: React.MouseEvent) {
+  function switchBack(e: React.MouseEvent) {
     if (!sf || !sf.callerId || sf.callerId === "ROOT") return;
     const targetSid = callerSessionId || sessionId;
     if (!targetSid) return;
@@ -63,17 +63,9 @@ export function SpawnedFromCard({ msg }: { msg: ChatMsg }) {
         };
       }
     }
-    const spawned = !crossSession && sessionId
-      ? (runtimeState.conversations[sessionId] as
-        | { spawned_branch?: { root_id?: string; back_target?: string } | null }
-        | undefined)?.spawned_branch
-      : null;
-    const target = spawned?.root_id === msg.id && spawned.back_target
-      ? spawned.back_target
-      : sf.callerId;
-    void openSessionAtBranch(targetSid, target, {
+    void openSessionAtBranch(targetSid, sf.callerId, {
       currentSessionId: sessionId,
-      split: Boolean(e?.metaKey || e?.ctrlKey),
+      split: hasPrimaryModifier(e),
     });
   }
 
@@ -108,10 +100,7 @@ export function SpawnedFromCard({ msg }: { msg: ChatMsg }) {
           <HoverTip
             label={
               crossSession ? (
-                <TipBody
-                  title={text("Open source conversation", "打开源会话")}
-                  detail={text(`${platformKeyCaps("⌘")}-click to open in split view`, `按住 ${platformKeyCaps("⌘")} 点击以分屏打开`)}
-                />
+                <ConversationOpenTip title={text("Open source conversation", "打开源会话")} />
               ) : (
                 text("Switch back to the calling turn", "切回调用它的回合")
               )

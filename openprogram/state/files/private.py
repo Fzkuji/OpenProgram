@@ -16,8 +16,8 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Callable, Iterator
-from openprogram.host._platform.filesystem import replace_file, sync_directory
+from typing import Any, BinaryIO, Callable, Iterator
+from openprogram.host._platform.filesystem import O_BINARY, replace_file, sync_directory
 
 
 class PrivateAtomicWriteError(OSError):
@@ -300,8 +300,9 @@ def _atomic_write(
             ) from exc
         try:
             # O_RDWR, not O_RDONLY: Windows _commit/fsync requires a writable
-            # handle and raises EBADF on a read-only descriptor.
-            descriptor = os.open(temporary, os.O_RDWR)
+            # handle and raises EBADF on a read-only descriptor. O_BINARY: a
+            # text-mode open for writing drops a Ctrl-Z at the end of a file.
+            descriptor = os.open(temporary, os.O_RDWR | O_BINARY)
             try:
                 os.fsync(descriptor)
             finally:

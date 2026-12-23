@@ -106,11 +106,8 @@ export function PhoneComputerSwitcher({ status, online }: { status: string; onli
       <span className="phone-computer-dot" data-online={online ? "" : undefined} aria-hidden="true" />
     </>
   );
-  if (!here && !linked.length) {
-    return <span className="phone-computer-button" role="img" aria-label={label}>{mark}</span>;
-  }
-
   const pairedList = here ? (paired.length ? paired : [{ id: here.id ?? "", name: here.name }]) : [];
+  const statusOnly = !here && !linked.length;
   const isCurrent = (computer: { id: string; name: string }) =>
     !!here && computer.name === here.name && (!here.id || computer.id === here.id);
   const pickPaired = (computer: { id: string; name: string }) => {
@@ -146,6 +143,15 @@ export function PhoneComputerSwitcher({ status, online }: { status: string; onli
       <PhonePortal>
         {target ? <ButtonMorph open={open} from={target} mark={mark} onClose={() => setOpen(false)}>
           <List>
+            {statusOnly ? (
+              <ListItem
+                noChevron
+                title={text("This computer", "这台电脑")}
+                footer={status}
+              >
+                <span slot="media"><Laptop size={22} aria-hidden="true" /></span>
+              </ListItem>
+            ) : null}
             {pairedList.map((computer) => (
               <ListItem
                 key={computer.id || computer.name}

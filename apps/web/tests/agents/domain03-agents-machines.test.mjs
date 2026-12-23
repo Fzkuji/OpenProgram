@@ -206,7 +206,12 @@ test("TASK-04..08, TASK-11..12, TASK-16, TASK-20, TASK-21: agents CSS and TSX co
   assert.match(overview, /onClick=\{\(\) => openFull\("overview"\)\}>\{text\("All settings"/, "TASK-04 All settings button");
   assert.match(overview, /<div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">\s*<fieldset\b[^>]*disabled=\{busy\}/, "TASK-04 scrolls div wrapper instead of Chromium-non-clipping fieldset");
   assert.match(css, /\.quickFoot\{[^}]*flex-shrink:0;[^}]*background:var\(--bg-input\)/, "TASK-04 quickFoot has opaque surface and never shrinks");
-  assert.match(overview, /max-\[760px\]:hidden/, "TASK-16 hides redundant AgentChips at <=760px");
+  assert.match(overview, /max-\[1200px\]:hidden/, "TASK-16/PROD-04 hides redundant AgentChips at <=1200px");
+
+  const panels = read("components/agents/agent-panels.tsx");
+  assert.match(panels, /max-\[560px\]:data-with-content:items-stretch/, "PROD-04 matches SettingsRow data-with-content specificity below 560px");
+  assert.match(panels, /id="agent-name" className="w-64 max-\[560px\]:w-full"/, "PROD-04 avoids bare w-full so SettingsRow [&>[data-slot=input].w-full]:w-48 does not lock input to 192px");
+  assert.match(panels, /id="agent-id" className="w-64 font-mono max-\[560px\]:w-full"/, "PROD-04 Agent ID input widens cleanly to w-64 on desktop and full width <=560px");
 
   const rfp = read("components/machines/remote-folder-picker.tsx");
   assert.match(rfp, /import \{ Input \} from "@\/components\/ui\/input"/, "TASK-13 uses shared Input");

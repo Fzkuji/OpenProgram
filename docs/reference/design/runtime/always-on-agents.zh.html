@@ -211,7 +211,11 @@
 <tr><th scope="row">运行打开的页面</th><td>定时运行或检查结束时，这次运行打开的标签页关闭：<code translate="no">browser_tabs_opened</code> 在 <code translate="no">opened_in</code> 里记下执行，<code translate="no">runtime/scheduler/run_finish.py</code> 的 <code translate="no">close_run_tabs</code> 在执行结算时（不论怎么结束）以及后台服务得知定时运行结束时调用，它再调用 <code translate="no">tabs.close_run_tabs_soon</code>。一个对话最多保留 <code translate="no">TABS_PER_CONVERSATION</code>（8）个由它的 Agent 打开的标签页；多开出一个之后，关掉最久没用的（<code translate="no">Driver._keep_within_limit</code>），用户面前的那个不关。<a href="../integrations/browser/tab-driver.html">浏览器标签页驱动</a></td></tr>
 <tr><th scope="row">在自己进程里的运行的页面</th><td>进程在退出前亲自关闭并等它完成（<code translate="no">scheduler/worker.py</code>），因为交给线程的关闭会被进程退出打断</td></tr>
 <tr><th scope="row">上一次运行还没结束</th><td>记录为 <code translate="no">skipped</code>：不影响失败计数，连续跳过共用一行。Webhook 返回 409 <code translate="no">previous_run_active</code>；监视把这次变化留给下一次检查。执行存储里未结束的运行，只要进程还在或处于暂停，也算，所以 Worker 重启后保护依然有效，子进程死掉也不会挡住之后的触发</td></tr>
+<tr><th scope="row">上一次命令还没结束</th><td>遵循同一规则：<code translate="no">running-commands.json</code> 中记录的上一次命令，只要该进程（启动时间一致）仍在运行就算未结束</td></tr>
+<tr><th scope="row">工作流任务</th><td>在单独的线程中运行，同一分钟到期的其他任务按时启动。工作流结束时才记录这次运行；超过 2 小时上限则取消并记为失败。被 Worker 重启打断的工作流由工作流引擎在启动时结束</td></tr>
 <tr><th scope="row">会话已归档</th><td>不启动轮次，也不动任务分支。记录为 <code translate="no">skipped</code>，这次触发算用掉。唤醒提醒只发通知，不启动轮次</td></tr>
+<tr><th scope="row">回合创建的一次性提醒</th><td>签名的唤醒请求记录发起执行。若原执行已被取消，或无法在本会话核实其身份，仍送达提醒，但不启动回合。周期性任务和独立创建的提醒保留各自的调度周期。</td></tr>
+<tr><th scope="row">等待中的提醒</th><td>提醒等待期间，如果用户停止前台回合、已有用户消息排队，或提交了新消息，本次提醒只通知。准入前再次核对。下一次定时触发独立判断。</td></tr>
 <tr><th scope="row">单次任务</th><td>只触发一次。改了时间就清除触发记录，到新时间再触发。进程死掉时留下的 <code translate="no">starting</code> 认领，在下一次检查时触发</td></tr>
 <tr><th scope="row">其他回复</th><td><code translate="no">report_scheduled()</code>：接在 head 后面的主链消息，对话里只有任务分支时作为第一条从 ROOT 开始；未读圆点、通知、<code translate="no">notify.finding.channels</code> 开启时发往聊天绑定的渠道，不发往选中的渠道；在<a href="#pending-inbox">收件箱</a>里留一条标明任务的条目，直到打开该对话</td></tr>
 <tr><th scope="row">运行结束</th><td><code translate="no">runtime/scheduler/run_finish.py</code>。只有执行进入终态才算结束：暂停、副作用待核对、版本切换期间被保存的轮次都不记录、不发消息。一次执行只算一次。</td></tr>
@@ -352,6 +356,7 @@
 <h3 id="pending-inbox">收件箱</h3>
 <dl class="pairs">
 <dt>来源</dt><dd><code translate="no">always_on/pending.py</code>：已启用或有常驻状态的 Agent 的每个对话，关闭后不清空（每 Agent 500 个），再加上定时任务汇报进去的每个对话；各取最近 20 条汇报</dd>
+<dt>已答复</dt><dd>看有人在该对话、或汇报复制到的对话里最后一次发言的时间，取自它们<a href="session/storage-consistency.zh.html#conversation-facts">存下的值</a>，不打开任何对话。还不知道时继续列出这个决定，除非本 Worker 看到了那次发言</dd>
 <dt>定时结果</dt><dd>带 <code translate="no">task_id</code> 的汇报和发现一样算新消息；条目带 <code translate="no">task_id</code> 和任务标题，收件箱用日历图标代替 Agent 头像</dd>
 <dt>显示位置</dt><dd><a href="../scheduler/tasks-page.zh.html">任务页</a>的收件箱标签、侧栏任务一行的数字、每个运行记录面板顶部的<strong>等你处理</strong></dd>
 <dt>顺序</dt><dd>由新到旧；超过七天不再列出</dd>

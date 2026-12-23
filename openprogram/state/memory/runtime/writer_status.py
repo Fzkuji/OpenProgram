@@ -5,16 +5,23 @@ import json
 import logging
 import re
 import threading
+import time
+from concurrent.futures import Future
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
+from weakref import WeakKeyDictionary
 
 from openprogram.host._platform import locking
 from openprogram.state.memory.backend import MemoryWriteFailureCode
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 
 from ..workspace_layout import runtime_dir
+
+if TYPE_CHECKING:
+    from ..markdown.parser import TopicTree
 
 logger = logging.getLogger(__name__)
 
@@ -223,43 +230,102 @@ def _existing_workspace_id(memory_dir: Path) -> str | None:
     return value if _WORKSPACE_ID.fullmatch(value) else None
 
 
-def pending_turn_count(memory_dir: Path, session_store: Any | None = None) -> int:
-    """Citable chat turns without this workspace's marker.
+@dataclass(eq=False)
+class _Reading:
+    """What this process knows about reading the waiting turns of one store."""
 
-    The current branch and every non-archived branch tip are considered,
-    matching forced idle writing. Shared prefixes are counted once. Tool,
-    runtime, and authority-denied rows are removed by the writer's own
-    ``_records`` boundary. This read-only count does not create an agent
-    or change node markers.
+    #: The reading in progress. Whoever asks meanwhile is given its result.
+    running: Future | None = None
+    #: Whether every conversation has been worked out once.
+    complete: bool = False
+    #: The conversations worked out so far. One whose facts are behind again,
+    #: as while its turn runs, stays here.
+    known: set[str] = field(default_factory=set)
+    #: The others, each with the time since when none of them was worked out.
+    missing: dict[str, float] = field(default_factory=dict)
+
+
+_readings: WeakKeyDictionary[Any, _Reading] = WeakKeyDictionary()
+_readings_lock = threading.Lock()
+
+#: How long a status waits for facts that must be worked out. Below the limit of
+#: ``facts_for``, because the rest of the status is made while that work goes on.
+_FACTS_WAIT_SECONDS = 0.75
+
+#: When none of the missing conversations was worked out for this long, they are
+#: ones that cannot be read, and not ones still to come: the number is given
+#: without them.
+_MISSING_SETTLED_SECONDS = 60.0
+
+
+def _read_waiting_groups(
+    session_store: Any, reading: _Reading,
+) -> tuple[dict[str, list | None], bool]:
+    ids = [
+        session_id for session in session_store.list_sessions(limit=10**9, include_archived=True)
+        if (session_id := str(session.get("id") or "").strip())
+    ]
+    facts = session_store.facts_for(ids, wait=_FACTS_WAIT_SECONDS)
+    if not reading.complete:
+        now = time.monotonic()
+        found = {session_id for session_id, known in facts.items() if known is not None}
+        # While one after the other is worked out, the rest is still to come.
+        since = {} if found & reading.missing.keys() else reading.missing
+        reading.known |= found
+        reading.missing = {session_id: since.get(session_id, now)
+                           for session_id in facts if session_id not in reading.known}
+        reading.complete = all(now - at >= _MISSING_SETTLED_SECONDS for at in reading.missing.values())
+    return {session_id: known and known["memory"] for session_id, known in facts.items()}, reading.complete
+
+
+def _waiting_groups(session_store: Any) -> tuple[dict[str, list | None], bool]:
+    """The waiting turns of every conversation by their stored groups, and
+    whether every conversation has been worked out once.
+
+    Callers at the same time share one reading: each of them would ask for the
+    same conversations and wait for them.
+    """
+    with _readings_lock:
+        reading = _readings.setdefault(session_store, _Reading())
+        running = reading.running
+        if running is None:
+            mine = reading.running = Future()
+    if running is not None:
+        return running.result()
+    try:
+        mine.set_result(_read_waiting_groups(session_store, reading))
+    except BaseException as exc:
+        mine.set_exception(exc)
+        raise
+    finally:
+        with _readings_lock:
+            reading.running = None
+    return mine.result()
+
+
+def pending_turn_count(
+    memory_dir: Path, session_store: Any | None = None,
+) -> tuple[int | None, int]:
+    """Citable chat turns without this workspace's marker, and how many
+    conversations the number leaves out because theirs is not known.
+
+    The current branch and every branch that is not archived are considered,
+    as in forced idle writing; a turn on several counts once. The number comes
+    from the facts stored beside each conversation, so none is opened here;
+    the settings are applied now and in the caller's execution
+    (``waiting_turns.waiting_counts``). None until every conversation has been
+    worked out once: a number that grows while they are read says nothing.
     """
     if session_store is None:
         from openprogram.state.store.current import current_store
 
         session_store = current_store()
-    from .. import writing
+    from ..waiting_turns import waiting_counts
 
-    workspace_id = _existing_workspace_id(Path(memory_dir))
-    total = 0
-    for session in session_store.list_sessions(limit=10**9, include_archived=True):
-        session_id = str(session.get("id") or "").strip()
-        if not session_id:
-            continue
-        messages = session_store.get_messages(session_id) or []
-        marked = {
-            str(row.get("id"))
-            for row in messages
-            if workspace_id and row.get(writing.WRITTEN_NODE_MARKER) == workspace_id
-        }
-        pending_ids = {
-            record.message_id
-            for _head, branch in writing._eligible_session_branches(
-                session_store, session_id, messages,
-            )
-            for record in writing._records(session_id, branch)
-            if record.message_id not in marked
-        }
-        total += len(pending_ids)
-    return total
+    groups, complete = _waiting_groups(session_store)
+    counts = waiting_counts(groups, _existing_workspace_id(Path(memory_dir))).values()
+    unknown = sum(count is None for count in counts)
+    return (sum(filter(None, counts)) if complete else None), unknown
 
 
 def retry_summary(memory_dir: Path) -> dict[str, Any]:
@@ -298,13 +364,18 @@ def retry_summary(memory_dir: Path) -> dict[str, Any]:
     }
 
 
-def status(memory_dir: Path) -> dict[str, Any]:
+def status(memory_dir: Path, *, topics: TopicTree | None = None) -> dict[str, Any]:
+    """The writer's health. ``topics`` is the memory's Topic tree when the
+    caller has just read it."""
     result = _WriterStatusStore(memory_dir).load()
     try:
-        result["pending_turns"] = pending_turn_count(memory_dir)
+        result["pending_turns"], unknown = pending_turn_count(memory_dir)
     except Exception as exc:  # noqa: BLE001 - status remains queryable
         logger.debug("memory pending count unavailable: %s", exc)
-        result["pending_turns"] = None
+        result["pending_turns"], unknown = None, 0
+    if unknown and result["pending_turns"] is not None:
+        # The number is then a lower bound.
+        result["pending_turns_unknown"] = unknown
     # Both appear only while there is something to say, so a healthy
     # writer reads the same as it always has.
     try:
@@ -316,7 +387,7 @@ def status(memory_dir: Path) -> dict[str, Any]:
         result["retries"] = retries
     # Topic files that are not text: the one thing a file can hold that
     # memory cannot read. Each stays out of memory on its own.
-    not_text = unreadable_topics(memory_dir)
+    not_text = unreadable_topics(memory_dir, topics)
     if not_text:
         result["not_text"] = not_text
     paused = writing_paused(memory_dir)
@@ -325,12 +396,12 @@ def status(memory_dir: Path) -> dict[str, Any]:
     return result
 
 
-def unreadable_topics(memory_dir: Path) -> list[str]:
+def unreadable_topics(memory_dir: Path, topics: TopicTree | None = None) -> list[str]:
     """Topic files (``topics/...``) whose bytes do not decode as text."""
     from ..markdown.parser import NOT_TEXT, read_topic_tree
 
     try:
-        problems = read_topic_tree(Path(memory_dir) / "topics").problems
+        problems = (topics or read_topic_tree(Path(memory_dir) / "topics")).problems
     except Exception:  # noqa: BLE001 - status remains queryable
         return []
     return sorted(

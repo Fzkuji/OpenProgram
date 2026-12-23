@@ -2,11 +2,11 @@
 or at its deadline, instead of looking on a short timer."""
 from __future__ import annotations
 
+import os
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 
-from openprogram.host._platform import changes
+from openprogram.host._platform import changes, file_events
 
 
 # -- a conversation going quiet ---------------------------------------------
@@ -177,7 +177,7 @@ def test_the_self_update_store_is_watched_once(tmp_path):
     watchdog.watch_store(SimpleNamespace(root=tmp_path))
     watchdog.watch_store(SimpleNamespace(root=tmp_path))
     try:
-        entries = [w for w in changes._watched if w.path == changes._real(Path(tmp_path))]
+        entries = [w for w in file_events._watched if w.path == os.path.realpath(tmp_path)]
         assert [(w.topic, w.recursive) for w in entries] == [(watchdog.SELF_UPDATE_TOPIC, True)]
     finally:
         changes.unwatch(tmp_path, watchdog.SELF_UPDATE_TOPIC)

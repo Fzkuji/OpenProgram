@@ -44,7 +44,7 @@ Design notes:
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import asyncio
 import atexit
 import contextvars
@@ -64,7 +64,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from openprogram.host._platform.process_ownership import no_window_creation_flags
-from openprogram.host._platform.processes import kill_process_tree, process_start_token
+from openprogram.host._platform.processes import kill_process_tree, process_start_token, same_start
 
 from openprogram.host.backend.local import _invocation
 from openprogram.host import sandbox as _sandbox
@@ -196,12 +196,43 @@ def _read_commands() -> list[dict[str, Any]]:
     return data if isinstance(data, list) else []
 
 
-def _remember_command(entry: dict[str, Any], proc: Any, log_path: str) -> None:
+@contextmanager
+def _commands_file():
+    """Hold the list of running commands: webhook calls, watch checks and
+    another process's scheduler change it too."""
+    with _COMMANDS_LOCK, _store_lock(_commands_path()):
+        yield
+
+
+def _add_command(entry: dict[str, Any], proc: Any, log_path: str) -> None:
+    """Record a started command. The caller holds ``_commands_file``."""
     row = {"pid": proc.pid, "started": process_start_token(proc.pid), "at": time.time(),
            "task_id": str(entry.get("id") or ""), "log": log_path}
-    with _COMMANDS_LOCK:
-        _COMMANDS[proc.pid] = proc
-        write_json_atomic(_commands_path(), [*_read_commands(), row], ensure_ascii=False, trailing_newline=True, durable=True, mode=0o600)
+    _COMMANDS[proc.pid] = proc
+    write_json_atomic(_commands_path(), [*_read_commands(), row], ensure_ascii=False, trailing_newline=True, durable=True, mode=0o600)
+
+
+def _remember_command(entry: dict[str, Any], proc: Any, log_path: str) -> None:
+    with _commands_file():
+        _add_command(entry, proc, log_path)
+
+
+def _command_active(entry_id: str) -> bool:
+    """Whether a command of this task runs, even one an earlier Worker
+    started. The caller holds ``_commands_file``."""
+    return any(row.get("task_id") == entry_id and _command_is_running(row) for row in _read_commands())
+
+
+def _start_command(entry: dict[str, Any], log_path: str, start: Callable[[], Any]) -> Any | None:
+    """Start and record a task's command; ``None`` while its previous one runs.
+
+    Both happen under one lock, so a webhook call and a tick cannot start two."""
+    with _commands_file():
+        if _command_active(str(entry.get("id") or "")):
+            return None
+        proc = start()
+        _add_command(entry, proc, log_path)
+        return proc
 
 
 def _command_is_running(row: dict[str, Any]) -> bool:
@@ -211,7 +242,7 @@ def _command_is_running(row: dict[str, Any]) -> bool:
             return True
         _COMMANDS.pop(row["pid"], None)
         return False
-    return bool(row.get("started")) and process_start_token(row["pid"]) == row["started"]
+    return same_start(row.get("started"), process_start_token(row["pid"]))
 
 
 def _note_command_stopped(row: dict[str, Any]) -> None:
@@ -230,7 +261,7 @@ def _note_command_stopped(row: dict[str, Any]) -> None:
 def _stop_overdue_commands(now: float) -> None:
     from openprogram.runtime.scheduler.time_limits import COMMAND_LIMIT_S
 
-    with _COMMANDS_LOCK:
+    with _commands_file():
         rows = _read_commands()
         running = [row for row in rows if _command_is_running(row)]
         overdue = [row for row in running if now - row["at"] >= COMMAND_LIMIT_S]
@@ -450,6 +481,9 @@ def _run_prompt_job(spec: dict[str, Any], log_path: str, event: dict[str, Any] |
     outside the Worker has no such lock to offer; this process then stands in
     for an absent Worker as a command-line run does.
     """
+    from openprogram.host._platform import process_launcher
+
+    process_launcher.install()  # a new interpreter: the turn's commands start here
     calls = None
     if in_worker and answers is not None:
         from openprogram.runtime.execution.worker_calls import SubprocessWorkerCalls, use_worker_calls
@@ -827,6 +861,59 @@ def _record_command_exit(entry: dict[str, Any], spec: dict[str, Any], proc: Any,
     threading.Thread(target=wait, name="openprogram-sched-cmd-wait", daemon=True).start()
 
 
+async def _run_workflow(engine: Any, name: str, input_data: dict[str, Any], session_id: str) -> tuple[Any, bool]:
+    """Run a workflow to its end or its time limit: (run record, stopped at the limit)."""
+    from openprogram.runtime.scheduler import time_limits
+
+    execution_id = f"wf_{uuid.uuid4().hex[:16]}"
+    run = asyncio.ensure_future(engine.start(
+        name, input_data=input_data, session_id=session_id, execution_id=execution_id))
+    done, _pending = await asyncio.wait({run}, timeout=time_limits.SCHEDULED_RUN_LIMIT_S)
+    if not done:
+        await engine.cancel_run(execution_id, reason=time_limits.SCHEDULED_RUN_STOPPED)
+    return await run, not done
+
+
+def _start_workflow(
+    entry: dict[str, Any], spec: dict[str, Any], engine: Any, input_data: dict[str, Any], session_id: str,
+    log_path: str,
+) -> bool:
+    """Run a task's workflow in a thread of its own, so the tasks after it are
+    not held up; ``False`` while the task's previous one runs.
+
+    A run the Worker leaves behind is ended by the engine's
+    ``reconcile_startup``, so only this process's threads need asking."""
+    from openprogram.runtime.scheduler import task_runs, time_limits
+
+    entry_id, name = str(entry.get("id")), spec["workflow"]
+
+    def run() -> None:
+        try:
+            record, stopped = asyncio.run(_run_workflow(engine, name, input_data, session_id))
+            line = f"# workflow {name!r} -> {record.execution_id} ({record.status})"
+            status = task_runs.RESULT if record.status == "completed" else task_runs.FAILED
+            text = time_limits.SCHEDULED_RUN_STOPPED if stopped else record.last_error or f"status={record.status}"
+        except Exception as exc:  # noqa: BLE001 - the run's outcome, recorded below
+            _LOG.warning("scheduled workflow %s failed: %s: %s", entry_id, type(exc).__name__, exc, exc_info=True)
+            status, text = task_runs.FAILED, f"{type(exc).__name__}: {exc}"
+            line = f"# workflow {name!r} failed: {text}"
+        try:
+            with open(log_path, "a", encoding="utf-8") as handle:
+                handle.write(f"{line}\n")
+        except OSError:
+            _LOG.warning("log of scheduled workflow not written: %s", log_path)
+        _record_run(entry, spec, status, text)
+
+    thread = threading.Thread(target=run, name=f"openprogram-sched-workflow-{entry_id}", daemon=True)
+    with _RUNNING_LOCK:
+        previous = _RUNNING.get(entry_id)
+        if previous is not None and previous.is_alive():
+            return False
+        thread.start()
+        _RUNNING[entry_id] = thread
+    return True
+
+
 def _previous_run_active(entry_id: str, session_id: str) -> bool:
     """Whether a run of this task is unfinished, even one an earlier Worker started."""
     with _RUNNING_LOCK:
@@ -850,6 +937,15 @@ def _previous_run_active(entry_id: str, session_id: str) -> bool:
         if execution.current_attempt_id is None or process_owner_may_be_alive(execution.owner_lease):
             return True
     return False
+
+
+def _skip_firing(entry: dict[str, Any], spec: dict[str, Any], log_fh: Any) -> Any:
+    """A task has one run at a time: use this firing up without starting one."""
+    from openprogram.runtime.scheduler import task_runs
+
+    log_fh.write("# skipped: the previous run has not finished\n")
+    _record_run(entry, spec, task_runs.SKIPPED, "the previous run had not finished")
+    return PREVIOUS_RUN_ACTIVE
 
 
 def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = None) -> Any | None:
@@ -921,6 +1017,11 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
             log_fh.write(f"# reminder fired (wake={spec['wake']})\n")
             proc = SimpleNamespace(pid=os.getpid())
         elif kind == "command":
+            with _commands_file():
+                active = _command_active(str(entry.get("id") or ""))
+            if active:
+                report_refusal(str(entry.get("id")), None)
+                return _skip_firing(entry, spec, log_fh)
             log_fh.flush()
             output_at = os.path.getsize(log_path)
             try:
@@ -934,7 +1035,7 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
             if event:
                 env = {**(env or os.environ), "OPENPROGRAM_EVENT_SOURCE": str(event.get("source") or ""),
                        "OPENPROGRAM_EVENT": str(event.get("text") or "")}
-            proc: Any = subprocess.Popen(
+            proc: Any = _start_command(entry, log_path, lambda: subprocess.Popen(
                 args,
                 shell=use_shell,
                 cwd=spec["cwd"],
@@ -944,11 +1045,11 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
                 creationflags=no_window_creation_flags(),
-            )
-            _remember_command(entry, proc, log_path)
+            ))
+            if proc is None:
+                return _skip_firing(entry, spec, log_fh)
             _record_command_exit(entry, spec, proc, log_path, output_at)
         elif kind == "workflow":
-            from concurrent.futures import ThreadPoolExecutor
             from openprogram.runtime.execution.workflow_engine import get_workflow_engine
             from openprogram.state.backend_adapter import distributed_coordination_enabled
 
@@ -968,26 +1069,14 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
                 log_fh.write(f"# workflow {body!r} -> enqueued job_id={job_id}\n")
                 _record_run(entry, spec, task_runs.RESULT, f"enqueued job_id={job_id}")
                 proc = SimpleNamespace(pid=os.getpid())
+            elif not _start_workflow(entry, spec, engine, wf_input, wf_session, log_path):
+                return _skip_firing(entry, spec, log_fh)
             else:
-                coro = engine.start(body, input_data=wf_input, session_id=wf_session)
-                try:
-                    asyncio.get_running_loop()
-                except RuntimeError:
-                    wf_rec = asyncio.run(coro)
-                else:
-                    with ThreadPoolExecutor(max_workers=1) as pool:
-                        wf_rec = pool.submit(asyncio.run, coro).result()
-                log_fh.write(f"# workflow {body!r} -> {wf_rec.execution_id} ({wf_rec.status})\n")
-                run_status = task_runs.RESULT if wf_rec.status == "completed" else task_runs.FAILED
-                _record_run(entry, spec, run_status, wf_rec.last_error or f"status={wf_rec.status}")
                 proc = SimpleNamespace(pid=os.getpid())
         else:
             log_fh.flush()
             if _previous_run_active(str(entry.get("id")), spec.get("session_id") or ""):
-                # One run at a time: this one's turn is skipped.
-                log_fh.write("# skipped: the previous run has not finished\n")
-                _record_run(entry, spec, task_runs.SKIPPED, "the previous run had not finished")
-                return PREVIOUS_RUN_ACTIVE
+                return _skip_firing(entry, spec, log_fh)
             from openprogram.runtime.conversation.process_runner import _link_registration_modules
             from openprogram.state.store.session.files.session_log import is_main_writer
             notices = multiprocessing.Queue()
@@ -1621,6 +1710,10 @@ def run_once(*, lock_adapter: Any = None, worker_id: str | None = None) -> int:
     """One-shot tick. Useful for testing / external schedulers."""
     state = _load_state()
     fired = _tick(state, lock_adapter=lock_adapter, worker_id=worker_id)
+    with _RUNNING_LOCK:
+        workflows = [run for run in _RUNNING.values() if isinstance(run, threading.Thread)]
+    for thread in workflows:  # They run in this process, which ends after the tick.
+        thread.join()
     return fired
 
 

@@ -448,6 +448,7 @@ def reconcile_orphans(
         return 0
     count = 0
     linked_updates: list[tuple[str, Job]] = []
+    from openprogram.state.store.session.files import document_names
     from openprogram.state.store.session.files.placement import iter_session_dirs
     for sid, sdir in iter_session_dirs(store.root_path):
         path = store.state_file_at(sdir, "jobs.json")
@@ -484,6 +485,9 @@ def reconcile_orphans(
                 if mutated:
                     _write_raw(path, rows)
                     _runs_changed(sid)
+    # Every conversation was asked for its documents: the next start asks
+    # the names kept here instead of reading each one's records.
+    document_names.keep(store.root_path)
     for sid, job in linked_updates:
         # A cross-session linked job is also stored as a caller-side mirror
         # under caller_session_id. Notify and re-mirror only from the

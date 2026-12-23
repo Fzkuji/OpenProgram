@@ -49,9 +49,9 @@ from typing import Any, Awaitable, Callable, Optional
 
 from openprogram.models.providers.failures.errors import (
     ExecInterrupt,
-    # One shared list, so the retry layer and the reason classifier can
+    # One shared rule, so the retry layer and the reason classifier can
     # never disagree about what a spent quota looks like.
-    _PERMANENT_MARKERS_QUOTA as _QUOTA_MARKERS,
+    is_quota_spent,
 )
 from openprogram.models.providers.http_transport.deadline import expired as _dl_expired, remaining as _dl_remaining
 import logging
@@ -104,6 +104,7 @@ _TRANSPORT_EXC_NAMES = frozenset({
     # SSE-layer
     "StreamIdleTimeout",
     "StreamTotalTimeout",
+    "StreamTruncated",
     # Python builtins
     "ConnectionError",
     "ConnectionResetError",
@@ -124,16 +125,6 @@ _RETRYABLE_BODY_PATTERN = re.compile(
     r"temporarily.?unavailable",
     re.IGNORECASE,
 )
-
-# A 429 means two very different things. Per-minute throttling clears in
-# seconds and is worth retrying; a spent subscription quota does not —
-# codex returns ``usage_limit_reached`` with ``resets_in_seconds`` in the
-# hundreds of thousands, so the backoff ladder just turns an instant
-# failure into a 40-second one and reports the wrong cause. These bodies
-# are terminal: fail immediately and let the caller say why.
-def _is_quota_exhausted(error_text: str) -> bool:
-    lowered = error_text.lower()
-    return any(m in lowered for m in _QUOTA_MARKERS)
 
 
 class ProviderStreamError(Exception):
@@ -179,6 +170,50 @@ class ProviderStreamError(Exception):
         self.error_text = error_text
         self.retryable = retryable
         self.provider = provider
+        self.replay_blocked = False
+
+    @classmethod
+    def block_replay(cls, exc: Exception) -> ProviderStreamError:
+        """Keep diagnostic fields while vetoing all outer attempts and failover."""
+        blocked = cls(
+            str(exc), http_status=getattr(exc, "http_status", None),
+            retry_after_s=getattr(exc, "retry_after_s", None),
+            error_text=getattr(exc, "error_text", "") or "",
+            provider=getattr(exc, "provider", None), retryable=False,
+        )
+        blocked.replay_blocked = True
+        blocked.transport_exhausted = True
+        blocked.__cause__ = exc
+        return blocked
+
+
+class StreamTruncated(ProviderStreamError):
+    """A reply whose connection closed before the event that ends it.
+
+    A proxy or gateway that closes the response cleanly mid-reply raises
+    nothing by itself, so without this the part received would be taken for
+    the whole answer. Its name is in the transport lists here and in
+    ``failures/errors.py``: the same request is sent again
+    (``streaming/resend.py``).
+    """
+
+    def __init__(self, message: str, *, provider: Optional[str] = None) -> None:
+        super().__init__(message, retryable=True, provider=provider)
+
+
+class ReportedStreamError(ProviderStreamError, RuntimeError):
+    """A failure the provider reported as an event of a stream it had opened.
+
+    The response's own status is 200, so ``http_status`` is the one the
+    provider gives the same failure when it refuses a request. A
+    ``RuntimeError`` as well, which the readers of these events raised for it.
+    """
+
+    def __init__(self, message: str, http_status: int, *, provider: Optional[str] = None) -> None:
+        super().__init__(
+            message, http_status=http_status, error_text=message,
+            retryable=is_retryable_status(http_status, message), provider=provider,
+        )
 
 
 def is_retryable_status(status: int, error_text: str = "") -> bool:
@@ -197,7 +232,7 @@ def is_retryable_status(status: int, error_text: str = "") -> bool:
     inside an attempt — pass the status and decoded body, get a
     boolean to feed ``ProviderStreamError(retryable=...)``.
     """
-    if error_text and _is_quota_exhausted(error_text):
+    if error_text and is_quota_spent(error_text):
         return False
     if status in (429, 500, 502, 503, 504, 529):
         return True
@@ -259,18 +294,34 @@ def read_retry_after(headers: Any) -> Optional[float]:
 
 
 
+def _check_abort(abort_check: Callable[[], bool] | None) -> None:
+    from ..failures.recovery import current_recovery, raise_if_run_stopped
+
+    state = current_recovery.get()
+    if (abort_check is not None and abort_check()) or (state is not None and state.phase == "cancelled"):
+        raise ExecInterrupt("cancelled")
+    if (raise_if_stopped := raise_if_run_stopped.get()) is not None:
+        raise_if_stopped()
+
+
+def check_dispatch(signal: Any = None) -> None:
+    """Check the caller's stop and absolute deadline at each request boundary."""
+    _check_abort(getattr(signal, "is_set", None))
+    if _dl_expired():
+        raise ProviderStreamError("model stream deadline exceeded", retryable=False)
+
+
 async def _sleep_unless_aborted(sleep_s: float, abort_check: Callable[[], bool] | None) -> None:
     """Sleep in short slices so cancel mid-backoff does not start another attempt."""
-    if sleep_s <= 0:
+    from ..failures.recovery import current_recovery
+
+    if abort_check is None and current_recovery.get() is None:
+        if sleep_s > 0:
+            await asyncio.sleep(sleep_s)
         return
     end = asyncio.get_running_loop().time() + sleep_s
     while True:
-        if abort_check is not None and abort_check():
-            raise ExecInterrupt("cancelled")
-        from ..failures.recovery import current_recovery
-        state = current_recovery.get()
-        if state is not None and state.phase == "cancelled":
-            raise ExecInterrupt("cancelled")
+        _check_abort(abort_check)
         remaining = end - asyncio.get_running_loop().time()
         if remaining <= 0:
             return
@@ -382,7 +433,21 @@ def _notify(on_retry: RetryNotice | None, **event: Any) -> None:
         _log.debug("on_retry callback failed", exc_info=True)
 
 
-def _wrap_failure(exc: BaseException, provider: Optional[str], committed: bool) -> ProviderStreamError:
+def _wrap_failure(exc: Exception, provider: Optional[str], committed: bool) -> ProviderStreamError:
+    if isinstance(exc, ProviderStreamError):
+        if exc.provider is None:
+            exc.provider = provider
+        status = exc.http_status
+        if committed:
+            return ProviderStreamError.block_replay(exc)
+        # An adapter may optimistically mark every broken stream transient.
+        # A permanent response from the server overrides that hint.
+        if is_quota_spent(exc.error_text or str(exc)) or (
+            status is not None and 400 <= status < 500 and status not in (408, 409, 425)
+            and not is_retryable_status(status, exc.error_text)
+        ):
+            exc.retryable = False
+        return exc
     # Wrap arbitrary transport / SSE errors so the upstream layer always
     # sees the same exception shape with the retryable / retry_after
     # metadata it needs.
@@ -454,7 +519,8 @@ async def retry_stream(
             return
         except ProviderStreamError as exc:
             if (
-                not network_wait_allowed(max_attempts)
+                not exc.retryable
+                or not network_wait_allowed(max_attempts)
                 or not getattr(exc, "transport_exhausted", False)
                 or not is_network_unreachable(exc)
                 or is_committed_fn()
@@ -515,15 +581,16 @@ async def _wait_for_network(
                 delay_ms=round(sleep_s * 1000), error=retry_error_text(failure),
                 restart=restart)
         await _sleep_unless_aborted(sleep_s, abort_check)
+        if _dl_expired():
+            failure.transport_exhausted = True
+            raise failure
         try:
             await attempt_fn()
         except ExecInterrupt:
             raise
         except Exception as exc:
-            wrapped = exc if isinstance(exc, ProviderStreamError) else _wrap_failure(
-                exc, provider, is_committed_fn(),
-            )
-            if is_network_unreachable(wrapped) and not is_committed_fn():
+            wrapped = _wrap_failure(exc, provider, is_committed_fn())
+            if wrapped.retryable and is_network_unreachable(wrapped) and not is_committed_fn():
                 failure = wrapped
                 failure.transport_reserved = reserved  # type: ignore[attr-defined]
                 continue
@@ -567,6 +634,7 @@ async def _retry_attempts(
     last_exc: Optional[BaseException] = None
     transport_reserved = 0
     for attempt in range(max_attempts):
+        _check_abort(abort_check)
         # Caller's end-to-end deadline (published by runtime.exec). Don't
         # even start another attempt past it — the inner loop being blind
         # to the outer budget is the core defect this closes.
@@ -586,10 +654,6 @@ async def _retry_attempts(
             return
         except ExecInterrupt:
             raise  # caller hard-stop — never retry, never swallow
-        except ProviderStreamError as exc:
-            last_exc = exc
-            if exc.provider is None and provider is not None:
-                exc.provider = provider
         except Exception as exc:
             last_exc = _wrap_failure(exc, provider, is_committed_fn())
 
@@ -603,12 +667,8 @@ async def _retry_attempts(
                 _mark_exhausted(last_exc)
             raise last_exc
 
-        if abort_check is not None and abort_check():
-            raise ExecInterrupt("cancelled")
+        _check_abort(abort_check)
         from ..failures.recovery import reserve_recovery, current_recovery
-        state = current_recovery.get()
-        if state is not None and state.phase == "cancelled":
-            raise ExecInterrupt("cancelled")
         if retry_after_beyond_cap(getattr(last_exc, "retry_after_s", None)):
             raise _mark_exhausted(last_exc)
         if not reserve_recovery("transport"):
@@ -643,6 +703,8 @@ __all__ = [
     "retry_error_text",
     "PROVIDER_STREAM_MAX_ATTEMPTS",
     "ProviderStreamError",
+    "ReportedStreamError",
+    "StreamTruncated",
     "NETWORK_WAIT_MAX_S",
     "is_network_unreachable",
     "network_wait_allowed",

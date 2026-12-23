@@ -34,12 +34,13 @@
 <h2>送达</h2>
 <ol>
 <li><code translate="no">_run_loop</code> 打开视图（<code translate="no">guides.begin_loop</code>）。loop 之外指南不起作用：直接 Python 调用和测试看到的是普通结果。</li>
-<li>每次模型请求前，<code translate="no">_stream_assistant_response</code> 记录发送的文本（<code translate="no">guides.observe_request</code>）。</li>
+<li>每次模型请求前，<code translate="no">_prepare_llm_messages</code> 记录发送的文本，包括随本轮消息附带的内容（<code translate="no">guides.observe_request</code>）。</li>
 <li>调用判定前，<code translate="no">required_for</code> 指南未知时 <code translate="no">prechecks.call_problem</code> 返回 <code translate="no">GUIDE_REQUIRED</code>：普通工具错误，没有审批卡。模型读完附上的指南再调用。</li>
 <li>调用结束时，<code translate="no">_rewrite_tool_result</code>（<code translate="no">guides.attach</code>）把应送达的指南各包在 <code translate="no">&lt;guide name="…"&gt;</code> 里，写进 <code translate="no">details["attachment"]</code> 而不放进工具正文，随该组结果之后发出（<a href="../context/overview.zh.html#cross-turn-tool-context">工具输出</a>）。</li>
 <li>若送达了带 <code translate="no">autoload=True</code> 的指南（包括通过 <code translate="no">help</code>），<code translate="no">guides.attach</code> 在下一个非错误结果上把范围内延迟工具记入 <code translate="no">details["loads"]</code>，且即使原生延迟模式开启，<code translate="no">_note_tool_loaded</code> 也会触发 <code translate="no">expect_break(..., "tool_loaded")</code>。</li>
 </ol>
 <p>标记还在上一次请求文本里，或此后已送达，指南就算<strong>已知</strong>。没有台账：压缩、微压缩、worker 重启或新 agent 都会让标记消失，下一个需要它的调用会重新收到。提示词里已带标记指南的 agent 不再重复收到。</p>
+<p>界面为某一个调用发起的一轮会带上该调用要求的指南，第一次调用即可执行：设置里「版本」页的撤销与返回，把 <code translate="no">self_update.undo</code> 作为 <code translate="no">TurnRequest.guide_note</code> 传入，存放在消息旁（<code translate="no">tool_guide</code>，见<a href="../context/composition.zh.html">组成</a>）。</p>
 
 <h2><code translate="no">help</code></h2>
 <p><code translate="no">help(name)</code> 是常驻工具，按名返回指南；传工具名时返回其开场指南，标记方式与送达的指南相同。无需审批，属 <code translate="no">runtime.control</code> 权限。未知名称会列出现有指南。在 <code translate="no">computer_use</code> 代码里，Python 的 <code translate="no">help</code>、<code translate="no">dir</code> 可用于 <code translate="no">cu</code> 对象，即本次调用的目标：每个 docstring 就是家族指南里该动作的那一行。</p>
@@ -68,7 +69,7 @@
 <ul>
 <li><code translate="no">openprogram/programs/_authoring/guides.py</code>、<code translate="no">prechecks.py</code></li>
 <li><code translate="no">openprogram/programs/tools/runtime/help.py</code></li>
-<li><code translate="no">openprogram/runtime/agent/loop/</code>：<code translate="no">_run_loop</code>、<code translate="no">_stream_assistant_response</code>、<code translate="no">_rewrite_tool_result</code></li>
+<li><code translate="no">openprogram/runtime/agent/loop/</code>：<code translate="no">_run_loop</code>、<code translate="no">_prepare_llm_messages</code>、<code translate="no">_rewrite_tool_result</code></li>
 <li><code translate="no">openprogram/runtime/permissions/policy.py</code>：<code translate="no">permission_decision</code></li>
 <li><code translate="no">openprogram/programs/tools/system/self_update/__init__.py</code></li>
 <li><code translate="no">openprogram/programs/tools/computer_use/computer_use/type_guides.py</code>、<code translate="no">code_mode/calls.py</code></li>

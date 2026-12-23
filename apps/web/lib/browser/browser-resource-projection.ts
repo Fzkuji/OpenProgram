@@ -17,6 +17,8 @@ import {
   viewedBranchFor,
 } from "@/lib/chat/resources/session-resources";
 import { onChanged } from "@/lib/net/ws/changes";
+import { useStartupReady } from "@/lib/net/use-startup-ready";
+import { useSessionStore } from "@/lib/session-store";
 import { closedHiddenPageTabs } from "@/lib/browser/web-tab/web-page-management";
 import { desktopBridge, wakeShownWebViews } from "@/lib/desktop/desktop-bridge";
 import {
@@ -118,7 +120,8 @@ export function restorePagePreview(tabId: string, ownerTabId: string): void {
  *  closePagePreview. The page stays in the background for restorePagePreview. */
 export function hidePagePreview(): void {
   const pip = useWebTabPip.getState();
-  if (pip.motion) return;
+  if (pip.motion === "folding") return;
+  if (pip.motion === "unfolding") return closePagePreview();
   if (pip.tabId && pipMotionAllowed() && document.querySelector('[data-pip="true"]')) {
     const session = pip.ownerSessionId;
     const branchId = session ? viewedBranchFor(session) : null;
@@ -213,6 +216,11 @@ export function BrowserResourceProjection({ sessionId }: { sessionId: string | n
   const viewedBranch = useBrowserResourceStore(s => s.viewedBranch);
   const rows = useBrowserResourceStore(s => s.rows);
   const pendingCloses = useBrowserControlStore(s => s.pendingCloses);
+  // The first read of a start waits for the conversation, unless the right
+  // sidebar shows the resources.
+  const started = useStartupReady();
+  const panelShown = useSessionStore(s => s.rightDock.open && s.rightDock.view === "resources");
+  const settled = started || panelShown;
 
   const besideKey = useCenterTabs(s => besidePaneSessions(sessionId, s.tabs, s).join("\n"));
 
@@ -235,8 +243,11 @@ export function BrowserResourceProjection({ sessionId }: { sessionId: string | n
     // focused conversation goes last, so its snapshot is the freshest.
     const sessions = [...(besideKey ? besideKey.split("\n") : []), sessionId];
     setShownResourceSessions(sessions);
+    // Read once the conversation is there, one read covers its arrival, its
+    // branch list and what changed meanwhile.
+    if (!settled) return;
     return readShownResourcesOnChange(sessions);
-  }, [sessionId, besideKey]);
+  }, [settled, sessionId, besideKey]);
 
   // The pages of a conversation that has come on screen get their views
   // now, so each is loaded by the time it is opened. `rows` is here because
@@ -255,7 +266,7 @@ export function BrowserResourceProjection({ sessionId }: { sessionId: string | n
     // to `list_branches`; the resources are read once for the same list.
     let readFor: string | null = null;
     const onBranches = (event: Event) => {
-      if (!sessionId) return;
+      if (!sessionId || !settled) return;
       const detail = (event as CustomEvent<{ sessionId?: string | null; signature?: string | null }>).detail;
       if (detail?.sessionId === sessionId && typeof detail.signature === "string") {
         if (detail.signature === readFor) return;
@@ -271,7 +282,7 @@ export function BrowserResourceProjection({ sessionId }: { sessionId: string | n
       window.removeEventListener("op:browser-connection", onConnection);
       window.removeEventListener("branches-updated", onBranches);
     };
-  }, [sessionId]);
+  }, [settled, sessionId]);
 
   return null;
 }

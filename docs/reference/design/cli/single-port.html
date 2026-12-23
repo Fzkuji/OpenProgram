@@ -18,9 +18,9 @@
 
 <h2 id="invariants">Invariants</h2>
 <ul>
-<li><strong>The backend is the sole origin.</strong> Nothing proxies it and nothing bakes a port into the build. <code translate="no">/ws</code> is right by construction: it is the origin the page loaded from.</li>
-<li><strong>API routes beat static.</strong> The frontend mount registers last.</li>
-<li><strong>Node is build-time only.</strong> Runtime needs Python and the worker.</li>
+<li><strong>The Worker is the sole origin for the client.</strong> The page uses relative paths for <code translate="no">/ws</code> and the API. The build contains no fixed port.</li>
+<li><strong>API routes beat static.</strong> The frontend mount registers last. Only <code translate="no">/_next/static/</code>, which no API route shares, is answered before them, behind the owner check (<a href="../runtime/reliability/web-runtime-reliability.html#answering">answering a request</a>).</li>
+<li><strong>The deployed UI runs without Node.</strong> Python and the Worker serve it.</li>
 </ul>
 
 <h2 id="why">Why not a Next server</h2>
@@ -28,7 +28,7 @@
 <thead><tr><th scope="col">A Next server beside the worker would cost</th><th scope="col">Here</th></tr></thead>
 <tbody>
 <tr><th scope="row">The <code translate="no">/ws</code> proxy target fixed at build time; a build with the wrong profile env leaves every client disconnected</th><td>Relative <code translate="no">/ws</code>, <code translate="no">/api/...</code>; no <code translate="no">rewrites()</code></td></tr>
-<tr><th scope="row">Worker code for port reclaim, orphan killing, build watching, parent-PID watch</th><td>Worker starts no Node process</td></tr>
+<tr><th scope="row">Worker code for port reclaim, orphan killing, build watching, parent-PID watch</th><td>Worker runs no Node server</td></tr>
 <tr><th scope="row">Node at runtime for a UI that is all client-side</th><td>Static export</td></tr>
 </tbody>
 </table>
@@ -43,7 +43,7 @@
 <tr><th scope="row">Root address</th><td><code translate="no">/</code> answers with a 307 to <code translate="no">/chat</code> and its query; the browser keeps the fragment, so a sign-in <code translate="no">#token=…</code> arrives with the chat page instead of with an empty page that redirects again once loaded.</td></tr>
 <tr><th scope="row">API route handlers</th><td>None; the worker serves those paths</td></tr>
 <tr><th scope="row">Serving</th><td><code translate="no">openprogram/interfaces/server/frontend.py</code>, mounted last in <code translate="no">create_app()</code></td></tr>
-<tr><th scope="row">Build gate</th><td><code translate="no">ensure_frontend_built</code>: if <code translate="no">out/index.html</code> is missing or older than the newest source, run <code translate="no">npm run build</code> once at startup. A packaged release ships <code translate="no">out/</code> and never invokes Node.</td></tr>
+<tr><th scope="row">Build gate</th><td><code translate="no">ensure_frontend_built</code>: if <code translate="no">out/index.html</code> is missing or older than the newest source, install the npm workspace and run its build once at startup. Without npm, an existing export is served as it is. A packaged release ships <code translate="no">out/</code> and never invokes Node.</td></tr>
 </tbody>
 </table>
 
@@ -52,9 +52,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">What varied</th><th scope="col">What it depends on</th></tr></thead>
 <tbody>
-<tr><th scope="row">Module numbers</th><td>The module's path in the repository (<code translate="no">apps/web/scripts/runtime/stable-module-ids.mjs</code>). Next passes a page's files to its entry module as an encoded query with absolute paths, which webpack does not make relative; its own numbers would follow the checkout's folder. Numbers come from a range of ten million, so a new module rarely takes the number of another.</td></tr>
+<tr><th scope="row">Names of scripts and modules</th><td>The content of the script and its map, and the module's path below the repository. A change that only moves lines, such as a comment, gives a script another name and the same bytes. Turbopack's <code translate="no">root</code> is the repository, and the one module we put in place of a package's (<code translate="no">apps/web/scripts/runtime/bot-frame-clock.cjs</code>) is named by a relative path, so no file holds the checkout's folder.</td></tr>
+<tr><th scope="row">Utility classes</th><td><code translate="no">app/</code>, <code translate="no">components/</code> and <code translate="no">lib/</code>, named in <code translate="no">app/styles/design/tailwind.css</code>. Tailwind's own search reads every file Git does not ignore, tests and build output included.</td></tr>
+<tr><th scope="row">Bundler cache</th><td>Nothing: a build that starts from a cache gives the files of one that starts from nothing. <a href="#bundler-cache">What Turbopack does not check</a> is checked before it runs.</td></tr>
 <tr><th scope="row">Build id</th><td>A hash of <code translate="no">_next/static/</code>, put in place of Next's random id after the export (<code translate="no">name-build-by-content.mjs</code> in the same folder). It is the name of one folder there and part of every page and payload. If Next stops writing it where the step looks, the build fails.</td></tr>
-<tr><th scope="row">Source maps</th><td>Still vary: they hold absolute paths and random names PostCSS gives to styles without a file. They stay in <code translate="no">out-maps/</code>, outside every package.</td></tr>
+<tr><th scope="row">Source maps</th><td>The same as the scripts. They stay in <code translate="no">out-maps/</code>, outside every package.</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -68,12 +70,25 @@
 <thead><tr><th scope="col">Built again, in another folder, after</th><th scope="col">Scripts changed</th><th scope="col">Pages changed</th><th scope="col">Size (zstd 19)</th></tr></thead>
 <tbody>
 <tr><th scope="row">No change</th><td>0</td><td>0</td><td>0</td></tr>
-<tr><th scope="row">A word on the Agents page</th><td>1</td><td>253</td><td>3.87 MB (0.92 MB)</td></tr>
-<tr><th scope="row">A word in the composer</th><td>2</td><td>253</td><td>3.81 MB (0.91 MB)</td></tr>
-<tr><th scope="row">A line in <code translate="no">lib/utils.ts</code></th><td>16</td><td>253</td><td>4.71 MB (1.19 MB)</td></tr>
+<tr><th scope="row">A word on the Agents page</th><td>1</td><td>265</td><td>7.39 MB (1.74 MB)</td></tr>
+<tr><th scope="row">A word in the composer</th><td>3</td><td>265</td><td>7.97 MB (1.92 MB)</td></tr>
+<tr><th scope="row">A line in <code translate="no">lib/utils.ts</code></th><td>2</td><td>265</td><td>7.36 MB (1.73 MB)</td></tr>
 </tbody>
 </table>
-<p class="note">Pages are the <code translate="no">.html</code> and <code translate="no">.txt</code> files that carry the id. With Next's id and webpack's numbers the same four builds change 47 to 50 scripts and 5.75 to 6.00 MB (1.54 to 1.60 MB).</p>
+<p class="note">Pages are the <code translate="no">.html</code> and <code translate="no">.txt</code> files that carry the id. <code translate="no">apps/web/tests/runtime/bundle.test.mjs</code> builds a small app with these settings in two folders, once with a cache and once without, and compares every file.</p>
+
+<h3 id="bundler-cache">Bundler cache</h3>
+<p>Turbopack makes the bundle and keeps what it computed in <code translate="no">apps/web/.next/cache/turbopack</code>, about 400 MB. A change to one component then builds in 10 to 25 s; a first build takes 45 to 100 s, by how busy the computer is. <code translate="no">apps/web/scripts/runtime/bundler-cache.mjs</code> runs before each build and removes the cache in three cases.</p>
+<p>It holds the lock of <code translate="no">next build</code> while it checks, so a second build started in the same folder ends with an error and the first one keeps its cache.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Case</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Other tools or settings</th><td>Turbopack checks the sources it read, not the code of a loader or another version of a package behind one. The lockfile, the Next and PostCSS settings, our plugins and the Node version are compared.</td></tr>
+<tr><th scope="row">The last bundle failed</th><td>Turbopack keeps the failure. It does not know which style sheets PostCSS had read, so the same error comes back after the sheet is corrected. A type error comes after the bundle and keeps the cache. A damaged cache also ends here: one build fails on it, and the next starts from nothing.</td></tr>
+<tr><th scope="row">More than 1.5 GB</th><td>Turbopack sets no limit of its own.</td></tr>
+</tbody>
+</table>
+<p>The <a href="../ui/performance-architecture.html#scenarios">profiling build</a> has a cache of its own, because a build with other settings in the same folder makes the next one start again. Only the development deploy keeps caches between builds; release and self-update builds start from nothing.</p>
 
 <h2 id="process">Process and port</h2>
 <table class="stack fixed">
@@ -89,15 +104,15 @@
 
 <h2 id="trade-offs">Trade-offs</h2>
 <ul>
-<li>No <code translate="no">next dev</code> hot reload against the merged origin.</li>
+<li>For hot reload in the development instance, <code translate="no">openprogram dev live start</code> runs Next.js on loopback. The Worker proxies frontend requests and the hot-reload socket, keeping <code translate="no">/ws</code> and the API on the same origin at port 18200. <code translate="no">openprogram dev live stop</code> restores the static export.</li>
 <li>A dynamic segment that really rendered content would lose its deep link once its page file is gone. The SPA fallback covers it.</li>
-<li><code translate="no">out/</code> can go stale after a pull. The startup gate covers it; run <code translate="no">openprogram restart</code> after <code translate="no">git pull</code>.</li>
+<li>In a source checkout <code translate="no">out/</code> can go stale. The build gate rebuilds it at the next startup. To update the development instance, commit the changes to <code translate="no">dev</code> and run <code translate="no">openprogram dev deploy</code>.</li>
 </ul>
 
 <details>
 <summary>Acceptance criteria</summary>
 <ol>
-<li><code translate="no">openprogram</code> (dev profile) starts exactly one listening port; <code translate="no">lsof</code> shows no <code translate="no">next-server</code>.</li>
+<li>With live mode off, <code translate="no">openprogram</code> in the dev profile starts exactly one listening port. <code translate="no">lsof</code> shows no <code translate="no">next-server</code>.</li>
 <li>Fresh loads on <code translate="no">/chat</code>, <code translate="no">/s/&lt;id&gt;</code>, <code translate="no">/settings/providers/&lt;id&gt;</code> and <code translate="no">/skills/&lt;name&gt;</code> render; <code translate="no">/ws</code> connects; <code translate="no">/api/pick-folder</code> works.</li>
 <li>Killing the worker leaves a loaded page showing disconnected; restarting reconnects. No orphan processes.</li>
 <li>A build with no profile env produces a working instance.</li>

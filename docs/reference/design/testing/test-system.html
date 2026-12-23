@@ -3,6 +3,37 @@
 <h1>Test system</h1>
 <p>Runtime dependencies decide the level; product domains follow module names in <code translate="no">openprogram/</code>. When a test fits several levels, the strongest dependency wins. Each production defect gets one regression test through the lowest public boundary.</p>
 
+<h2 id="harness">Harness checks</h2>
+<p>With Python and the locked Node dependencies installed, run <code translate="no">python -m scripts.testing.harness</code>. Development deployment runs it after staging the clients and before installing the runtime. A failed check leaves the running version in place.</p>
+<p>Python tests cover admission, context, provider streams, tools, budgets, cancellation, recovery, memory, external engines, diagnostics and the six offline tasks. The SDK, print CLI, interactive terminal and browser also have contract tests. The terminal, print CLI and browser replay the same Worker events, including a lost acknowledgement, Stop and reconnect.</p>
+<p>The Worker and SDK validate real messages against the wire definition, including repeated sends and refusals. Provider tests cover failures reported inside an open stream, cancellation and the final usage record. Terminal checks reload the selected conversation after a restart. Browser checks retry a returned draft with its attachments and keep a newer confirmation visible after an older action finishes.</p>
+<p>The check requires the Web and terminal dependencies. A missing client cannot silently skip the cross-client replay.</p>
+<p>Startup checks import <code translate="no">Agent</code> and <code translate="no">Context</code> in a fresh Python process. The execution module loads only when needed. Other tests check provider key ownership with fixed mappings, user preferences and catalogue snapshots.</p>
+<p>Python checks verify which Worker owns a request, branch selection, pending Stop requests, session deletion receipts, memory history and desktop window identity. The terminal suite exercises keyboard input, goal commands and their results over a simulated connection.</p>
+<p>Browser checks cover the message queue, session changes, branch settings, queued attachments, draft recovery across windows, live transcript updates, context statistics, preview controls and rendering long session lists.</p>
+<p>A missing test file, a skip, a failure or an empty selection fails the check. The summary identifies the revision and counts by area, and a client case that failed or was skipped is listed with its file, its name and the first line of its error, without credentials. Adapters use local fixtures. This does not measure model quality or replace live interoperability tests.</p>
+<p>The <a href="../framework-comparison/overview.html">framework comparison</a> describes published benchmarks. The local checks measure OpenProgram behaviour. The evaluation API scores recorded trajectories. Replaying a tool receipt or changing an override does not call another model. Keep these three sources of evidence separate.</p>
+<p>Each scored suite needs distinct case IDs and an assertion or rubric for every case. The runner reads one snapshot per execution. Failed, interrupted and cancelled executions cannot pass by matching partial output.</p>
+<p>Running snapshots remain available for assertion diagnostics. The regression gate requires terminal executions and comparable baselines. Removing a baseline case fails the gate even when the average improves.</p>
+<p>Report execution metrics separately from assertion pass rate. Count each source execution once. Success requires completion and all its cases passing. Duration uses creation and termination timestamps. The median and nearest-rank 95th percentile include failures with measured durations. Report the number of observations.</p>
+<p>Recorded cost per success includes spending on failed executions and is unavailable with missing costs or no successes. A missing measurement cannot satisfy a cost or latency cap. No messages, arguments or receipts are added to the metrics.</p>
+<h3 id="tasks">Offline task evaluation</h3>
+<p>Run all six tasks with <code translate="no">python -m scripts.testing.harness_scenarios --repeat 1</code>. Each trial uses a temporary home, generated project and local scripted provider. The native Agent runs the tools and receives their results. A separate evaluator checks the saved execution, reply and files. Any failed task makes the command fail.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Task</th><th scope="col">Required evidence</th></tr></thead>
+<tbody>
+<tr><th scope="row">Code repair</th><td>Read and edit a faulty Python function. Check the resulting source and run it against positive, negative and zero inputs.</td></tr>
+<tr><th scope="row">Cross-file lookup</th><td>Follow the symbol in one source file to the value in another. Check both reads and the value in the saved reply.</td></tr>
+<tr><th scope="row">Correction in a long conversation</th><td>Fill the session with earlier instructions, then correct one. Check the latest instruction, prohibition, file and unfinished work in the reply after context preparation.</td></tr>
+<tr><th scope="row">Multiple tools</th><td>Read two inputs, write their computed total and read the result back. Check the saved file and reply.</td></tr>
+<tr><th scope="row">Continuing work with approval</th><td>Observe the open approval before any write, answer it through execution control and check that only the authorized updates took place.</td></tr>
+<tr><th scope="row">Interrupted subtask</th><td>Pause a spawned branch after an edit. Continue the same execution from its checkpoint, verify the saved work, count edits and check that the parent branch kept its head.</td></tr>
+</tbody>
+</table>
+<p>Use <code translate="no">--source-root</code> for the runtime under test. Add <code translate="no">--baseline-root</code> to run the same cases and evaluator against a second trusted checkout. Python network connections are blocked during each task. Only run code you trust.</p>
+<p>One scheduled trial counts once, including timeouts, abandonment, missing records and worker errors. JSON reports show failure reasons and measurement coverage by category. With <code translate="no">--repeat 20</code> on the same machine, a P95 increase above 10% calls for review. A comparison with fewer than 20 timings or incomplete coverage is unknown.</p>
+<p>Use <code translate="no">--disable retrieval</code> or <code translate="no">--disable compaction</code> separately to compare the same runtime with prefetch or automatic history compaction turned off. Check observed prefetch, summary and model request counts before attributing a difference. The scripted provider has no response cache or alternate model route. <code translate="no">--disable cache</code> and <code translate="no">--disable routing</code> report that limitation.</p>
+
 <h2>Levels</h2>
 <table class="stack">
 <thead><tr><th scope="col">Level</th><th scope="col">May use</th><th scope="col">May not use</th></tr></thead>
@@ -76,34 +107,53 @@
 <tr><th scope="row"><code translate="no">gate -- &lt;paths&gt;</code></th><td>Tests HEAD plus these paths as they are on disk, then prints the commit command. Takes what <code translate="no">git commit -- &lt;paths&gt;</code> takes: in a named folder, only files Git knows; a new file is named itself</td></tr>
 <tr><th scope="row"><code translate="no">gate --merge &lt;branch&gt;</code></th><td>Builds the merge commit, tests it and fast-forwards <code translate="no">dev</code> to it. Stops, naming the files, on a conflict, on uncommitted changes in the branch's worktree, or when the main checkout has uncommitted changes to a file the merge changes. Unrelated changes stay as they are. If <code translate="no">dev</code> moved, the merge is rebuilt, at most three times</td></tr>
 <tr><th scope="row"><code translate="no">gate --unrecorded &lt;rev&gt;</code></th><td>Lists commits since a revision without a record. <code translate="no">post-merge</code> and <code translate="no">refresh-dev-instance.sh</code> run it; it never blocks</td></tr>
+<tr><th scope="row"><code translate="no">gate --status</code></th><td>Lists the ten slowest test files with the load they were measured under, and what fails on <code translate="no">dev</code> itself</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Test tree</th><td>One detached worktree for each repository, <code translate="no">~/.cache/openprogram-gate/&lt;hash&gt;/tree</code>. It holds only the change; <code translate="no">node_modules</code> stays until the lockfile or the main checkout's installed packages change</td></tr>
-<tr><th scope="row">One at a time</th><td>A lock for the whole machine; waiting runs print their position. The lock ends with its process, and the next gate ends tests a killed one left running. Priority 10, four workers</td></tr>
-<tr><th scope="row">Failure</th><td>What failed runs once more, without parallel workers; what fails again runs on the parent. A test that fails there too is reported and does not block. A pass on the second run is recorded as such</td></tr>
+<tr><th scope="row">One at a time</th><td>A lock for the whole machine; waiting runs print their position. The lock ends with its process, and the next gate ends tests a killed one left running. Priority 10; three to six test processes, two fewer than the processors that stand idle, measured for two seconds before each part. The load average is not used: it also counts what waits or gives way, and stood at 27 on a machine with half of its 14 processors idle</td></tr>
+<tr><th scope="row">Time limit</th><td>One rule for every run: a test that takes 120 s is hung (<code translate="no">timeout</code> in <code translate="no">pyproject.toml</code>); a longer one says so itself. Such a test ends the process it runs in, with every thread it left. pytest-xdist names it as failed and runs the others in a new process, in the second run too, which therefore uses one worker</td></tr>
+<tr><th scope="row">Two parts</th><td>First the contracts, changed tests, what failed in the last run of this change, lint, docs and type checks; then the rest. A failure in the first part that this change caused ends the run there. Each failure is named when it happens, and each part ends with the seconds each check took</td></tr>
+<tr><th scope="row">Failure</th><td>What failed runs once more, one test after the other; what fails again runs on the parent. A lint, type, docs or blocking-call check reads files only, so it is not run a second time, and the parent is asked only about the files named. A test that fails there too is reported and does not block; counted work that is over budget there too blocks when the change adds more. It is kept under the parent's tree, so the next branch neither repeats it nor asks the parent again. A pass on the second run is recorded as such</td></tr>
+<tr><th scope="row">After a correction</th><td>A finished run keeps, for a week, what passed and failed under the commit it tested. The next run leaves out a test file that passed there and that the difference between the two trees does not reach, by the rules that select tests for a change. The contracts always run. A pass needs every selected file to have passed, in this run or proven by an earlier one</td></tr>
+<tr><th scope="row">What makes everything run</th><td>A changed <code translate="no">conftest.py</code> or a module it loads, <code translate="no">pyproject.toml</code>, lockfile, package manifest, selector, Python or Node version, or installed package. An interrupted run keeps nothing</td></tr>
+<tr><th scope="row">Compiled files</th><td>Python's and the type check's lie beside the test tree and outlive it, one folder for each Python version</td></tr>
+<tr><th scope="row">Counted work</th><td>For a change to the package or the Web sources, the <a href="../ui/counted-work.html">work of the main paths</a> is held against its budgets, about a minute. A failure names the path, both numbers and what grew most</td></tr>
 <tr><th scope="row">Record</th><td><code translate="no">&lt;git-common-dir&gt;/openprogram-gate/passed.jsonl</code>, keyed by the modes, blobs and paths the change goes from and to. A commit to other files keeps it valid; a change to the same file does not</td></tr>
 <tr><th scope="row"><code translate="no">pre-commit</code></th><td>On <code translate="no">dev</code> in the main checkout: without a record it prints the gate command and lets the commit through. <code translate="no">git config openprogram-gate.refuse true</code> makes it refuse</td></tr>
 <tr><th scope="row">No record needed</th><td>Changes only under <code translate="no">docs/</code>, <code translate="no">drafts/</code>, <code translate="no">plans/</code> or <code translate="no">website/</code>; docs keep their own check</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_SKIP_GATE='&lt;reason&gt;'</code></th><td>Lets one commit through and writes the reason to <code translate="no">skipped.jsonl</code> beside the record</td></tr>
 </tbody>
 </table>
-<p class="note">Expect 1.5 minutes or more, and several for a widely imported module. Collect small commits on a branch and enter once. Not judged: <code translate="no">apps/desktop</code>, <code translate="no">apps/cli</code> and <code translate="no">apps/mobile</code>, which <code translate="no">affected_tests</code> has no rule for, and whether two changes that passed separately pass together.</p>
+<p class="note">Allow at least 1.5 minutes, and several minutes for a widely imported module. Collect small changes on a branch and test the merged result. Of the desktop and mobile applications only the tests that name their files run here; run their own checks separately. For the terminal, also exercise the installed client against the Worker.</p>
 
 <h2 id="full-run">Full run</h2>
 <p>Routine changes run <code translate="no">scripts/testing/affected_tests.py</code> only, without the tests marked <code translate="no">slow</code> (a real bundle, a cross-compile, many seconds of real processes) unless their own file changed; <code translate="no">--slow</code> adds them. The full suite, slow tests included, is the jobs below, in the <code translate="no">CI</code> workflow, started by hand before a release.</p>
 <table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Changed</th><th scope="col">Selects</th></tr></thead>
+<tbody>
+<tr><th scope="row">A Python module</th><td>Tests that import it within three steps, not through modules nearly every file imports; tests named after it</td></tr>
+<tr><th scope="row">A file nothing imports: an application's source, a workflow, a lockfile, a data file</th><td>Tests that name it, or a folder it is in, themselves or in a helper they use. <code translate="no">tests/contracts/repository/test_named_files_select_tests.py</code> holds this for every such file the tests name. A file no test names is printed as not covered</td></tr>
+<tr><th scope="row">Anything</th><td>The contracts and the docs check</td></tr>
+</tbody>
+</table>
+<p>The selector and the layer contracts read imports and paths from <code translate="no">scripts/testing/source_facts.py</code>, which parses a file once for all of them and all worktrees. A selection takes under a second of processor time; a new rule over the whole package starts from there, or skips files that cannot apply before parsing them.</p>
+<p>For local affected tests, pytest uses up to three worker processes. Node runs up to two Web test files at a time. These limits leave the selection unchanged.</p>
+<p>Changes to interactive CLI sources, tests, build settings, shared keyboard handling or workspace package files select the entire terminal suite. The selector runs Vitest with two workers and checks TypeScript using the local dependencies.</p>
+<p>Both commands use a temporary home. A missing CLI dependency returns status 2. Web tests are selected independently.</p>
+<table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Job</th><th scope="col">Runs</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">quality</code></th><td>Ruff, release shell syntax, contracts, docs</td></tr>
-<tr><th scope="row"><code translate="no">unit</code></th><td>Python 3.11, 3.12, 3.13, no fail-fast</td></tr>
+<tr><th scope="row"><code translate="no">unit</code></th><td>Python 3.12, 3.13, no fail-fast</td></tr>
 <tr><th scope="row"><code translate="no">component</code>, <code translate="no">integration</code></th><td>Python 3.12</td></tr>
 <tr><th scope="row"><code translate="no">e2e</code>, <code translate="no">browser</code></th><td>Non-browser e2e; built Web in a browser</td></tr>
 <tr><th scope="row"><code translate="no">coverage</code></th><td>Unit branch coverage, XML uploaded first, then a floor of 40 at six-digit precision. The floor is never above the measured baseline; raising it needs meaningful tests.</td></tr>
 <tr><th scope="row"><code translate="no">web</code>, <code translate="no">cli</code>, <code translate="no">desktop</code></th><td>Package scripts: Web check and build; CLI typecheck, Vitest, build; desktop <code translate="no">npm run check</code> (VM and fake Electron)</td></tr>
-<tr><th scope="row"><code translate="no">macos-desktop-install</code>, <code translate="no">macos-native-verification</code></th><td><code translate="no">-m macos</code> distribution tests; self-update native processes</td></tr>
+<tr><th scope="row"><code translate="no">macos-desktop-install</code>, <code translate="no">macos-native-verification</code></th><td><code translate="no">-m macos</code> distribution tests; self-update native processes; the iOS app's connection and message code, built for macOS (<code translate="no">tests/integration/mobile</code>)</td></tr>
 <tr><th scope="row"><code translate="no">windows-core</code>, <code translate="no">windows-desktop</code></th><td>Windows regressions and desktop</td></tr>
 </tbody>
 </table>

@@ -74,6 +74,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Feature</th><th scope="col">Rule</th></tr></thead>
 <tbody>
+<tr><th scope="row">Draft ownership</th><td>Edits stay with the visible conversation until React commits a switch. A focused editor finishes any active composition on the outgoing draft and restores focus after the switch. Undo, redo and pending selections never carry into the next draft.</td></tr>
 <tr><th scope="row">History recall</th><td>Keeps the exact draft; Down after the newest restores it. Editing recalled text starts a new cycle. State is scoped to the composer owner, so another split pane does not reset it. Selection, modifier arrows, IME, file and slash menus keep precedence.</td></tr>
 <tr><th scope="row">File mention results</th><td>Bound to the token location and query. A changed query invalidates them; a late response cannot restore them after Escape, replacement or unmount. Escape dismisses until the token changes.</td></tr>
 <tr><th scope="row">Mention pending</th><td>Enter and Tab keep the draft and neither select nor send. Escape works. IME and Shift+Enter keep editing. No timeout or retry.</td></tr>
@@ -92,7 +93,7 @@
 <tr><th scope="row">Clearing errors</th><td>Once recovery reaches running or completed, prior continuation error metadata is cleared. Replay repairs a completed message without rerunning.</td></tr>
 <tr><th scope="row">Cancellation</th><td>Cancellation and terminal events remove pending decisions, including after reconnect. Expired requests stay expired. Job recovery handles only Job admissions. An operation that paused again does not retry on its old answer.</td></tr>
 <tr><th scope="row">File approvals</th><td>File edit, write and patch approvals bind paths and contents, checked before dispatch and before mutation. Changed or missing targets are not written; the agent gets a non-executed result and must re-read. Opaque shell commands cannot claim this guarantee.</td></tr>
-<tr><th scope="row">Declined or expired</th><td>A terminal declined or expired wait projects an outcome into its assistant node through the durable DAG outbox, with no execution or new turn; replay does not duplicate it.</td></tr>
+<tr><th scope="row">Declined or expired</th><td>A terminal declined or expired wait writes its outcome into its assistant node when <a href="../../runtime/execution/control.html#owed-endings">the ending of its execution is applied</a>, without running the operation or a new turn; applying it again does not duplicate it.</td></tr>
 <tr><th scope="row">Terminal release</th><td>A terminal execution releases the active conversation's composer, unless a newer execution is active; the reply's terminal row arrives as a transcript update, with no reload. A continuation opening another approval publishes it on the shared WebSocket stream.</td></tr>
 <tr><th scope="row">Peers</th><td>Claude Agent SDK indefinite <code translate="no">canUseTool</code> waits, OpenCode <code translate="no">permission/next.ts</code>, Codex <code translate="no">tools/approvals.rs</code>.</td></tr>
 </tbody>

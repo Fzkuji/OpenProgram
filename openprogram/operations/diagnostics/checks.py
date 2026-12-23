@@ -8,6 +8,7 @@ HTTP, platform and system-access rows, into JSON-serialisable dicts.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -19,8 +20,8 @@ from openprogram.host._platform.filesystem import format_byte_size
 
 
 def _check_python_version() -> tuple[bool, str, str]:
-    ok = sys.version_info >= (3, 11)
-    return ok, "python ≥ 3.11", f"running {sys.version.split()[0]}"
+    ok = sys.version_info >= (3, 12)
+    return ok, "python ≥ 3.12", f"running {sys.version.split()[0]}"
 
 
 def _check_node() -> tuple[bool, str, str]:
@@ -191,6 +192,29 @@ def _check_command_shell() -> tuple[bool, str, str]:
     return ok, "command shell", "; ".join(parts)
 
 
+def _check_background_commands() -> tuple[bool, str, str]:
+    """Commands an earlier version left running without a record.
+
+    Each is named as the list of commands names it, never by its whole line:
+    arguments can hold credentials, and this report is pasted into bug
+    reports and read by the self-update verifier.
+    """
+    from openprogram.host.processes import ProcessStore
+    from openprogram.host.processes.presentation import command_display
+    from openprogram.host.processes.unlisted import unlisted_commands
+
+    left = unlisted_commands(ProcessStore())
+    if not left:
+        return True, "background commands", "every running one is listed"
+    stop = (lambda item: f"taskkill /F /T /PID {item.supervisor_pid}") if os.name == "nt" else (
+        lambda item: f"kill -TERM -- -{item.leader_pid}")
+    # ``bash -c`` in front of it is how it was started, not what runs.
+    name = (lambda item: command_display(re.sub(r"^\S*sh -l?c ", "", item.command))["name"] or "unknown command")
+    return False, "background commands", (
+        f"{len(left)} still running that no list shows; end one with the command after it: "
+        + "; ".join(f"{name(item)} ({stop(item)})" for item in left))
+
+
 def runtime_http_checks(
     *,
     config: dict | None = None,
@@ -353,10 +377,12 @@ def run_checks() -> list[dict]:
     # worker it verifies, and a worker from before this row has none. Advice,
     # like the system access rows: a failed round trip shows as INFO with its
     # reason and gates neither an upgrade nor a self-update.
-    try:
-        ok, label, detail = _check_command_shell()
-    except Exception as e:  # never let a buggy check kill /doctor
-        ok, label, detail = False, "command shell", f"{type(e).__name__}: {e}"
-    results.append({"id": "command_shell", "ok": True, "label": label, "detail": detail,
-                    "optional": True, "status": "granted" if ok else "failed"})
+    for row_id, check in (("command_shell", _check_command_shell),
+                          ("background_commands", _check_background_commands)):
+        try:
+            ok, label, detail = check()
+        except Exception as e:  # never let a buggy check kill /doctor
+            ok, label, detail = False, row_id.replace("_", " "), f"{type(e).__name__}: {e}"
+        results.append({"id": row_id, "ok": True, "label": label, "detail": detail,
+                        "optional": True, "status": "granted" if ok else "failed"})
     return results

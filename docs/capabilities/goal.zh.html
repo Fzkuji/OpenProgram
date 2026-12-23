@@ -25,7 +25,7 @@
 </ol>
 </figure>
 <h2 id="start-and-plan">开始与规划</h2>
-<p>输入 <code translate="no">/goal &lt;目标&gt;</code>，或使用<strong>能力 → Programs → Tools → planning → goal → Use</strong>，或直接要求 agent。目标显示为你的消息，带“目标”标签。Rich REPL 中 <code translate="no">/goal</code> 启动 canonical chat 并显示 execution ID。</p>
+<p>输入 <code translate="no">/goal --set &lt;目标&gt;</code>，或使用<strong>能力 → Programs → Tools → planning → goal → Use</strong>，或直接要求 agent。目标显示为你的消息，带“目标”标签。Rich REPL 中 <code translate="no">/goal</code> 启动 canonical chat 并显示 execution ID。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">环节</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -42,12 +42,15 @@
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">/goal</code> 或 <code translate="no">/goal status</code></th><td>读取当前状态</td></tr>
+<tr><th scope="row"><code translate="no">/goal help</code></th><td>列出控制命令和预算选项</td></tr>
+<tr><th scope="row"><code translate="no">/goal --set &lt;目标&gt;</code></th><td>启动 Goal，目标可以以控制词开头。交互式终端也接受 <code translate="no">/goal set &lt;目标&gt;</code>。终端要求明确指定启动命令，拼错控制词时只显示用法。网页聊天仍支持直接输入 <code translate="no">/goal &lt;目标&gt;</code>。</td></tr>
 <tr><th scope="row"><code translate="no">/goal pause</code></th><td>保存暂停并请求取消当前执行</td></tr>
 <tr><th scope="row"><code translate="no">/goal resume</code></th><td>用累计用量继续</td></tr>
 <tr><th scope="row"><code translate="no">/goal verify</code></th><td>独立验收最近完成的工作，不直接标记达成</td></tr>
 <tr><th scope="row"><code translate="no">/goal edit &lt;目标&gt;</code></th><td>保存新版本并暂停</td></tr>
-<tr><th scope="row"><code translate="no">/goal clear</code></th><td>取消 Goal</td></tr>
-<tr><th scope="row"><code translate="no">/goal budget max_tokens=10000 max_elapsed_s=3600 max_cost_usd=2</code></th><td>token、活动秒数和费用上限；0 移除上限</td></tr>
+<tr><th scope="row"><code translate="no">/goal cancel</code> 或 <code translate="no">/goal clear</code></th><td>取消 Goal 并请求停止执行</td></tr>
+<tr><th scope="row"><code translate="no">/goal stop</code></th><td>重试已保存的停止请求</td></tr>
+<tr><th scope="row"><code translate="no">/goal budget max_tokens=10000 max_elapsed_s=3600 max_cost_usd=2</code></th><td>按顺序设置 token、活动秒数和费用上限，对应的简写为 <code translate="no">tokens</code>、<code translate="no">elapsed</code>、<code translate="no">cost</code>。将某项设为 0 可移除该上限。设置无效或重复时，整条命令都不会保存。</td></tr>
 <tr><th scope="row"><code translate="no">/goal persistent [24h] &lt;目标&gt;</code></th><td>开始一个持续 Goal：在截止时间前自己工作、休息、继续（不写时间是 24 小时，也可以写 <code translate="no">90m</code>、<code translate="no">2d</code>，最长 30 天）</td></tr>
 <tr><th scope="row"><code translate="no">/goal deadline 24h</code>、<code translate="no">/goal deadline off</code></th><td>给当前 Goal 设置按真实时间算的截止时间，或移除它。休息的时间也算在内；到时间后 Goal 以预算耗尽结束</td></tr>
 <tr><th scope="row"><code translate="no">/goal wake</code></th><td>立刻结束休息</td></tr>
@@ -111,4 +114,13 @@
 </tbody>
 </table>
 </details>
+<h2 id="goal-cli">从命令行管理目标</h2>
+<p>请始终使用同一份配置和同一个会话 ID，并保持该配置的 Worker 运行。要在首轮开始前设定限额并为重试保留请求 ID，可以这样运行。</p>
+<pre translate="no" tabindex="0">openprogram goals start SESSION "Review the changes" --max-tokens 10000 --max-elapsed 600 --max-cost 2 --client-request-id review-1 --json
+openprogram goals show SESSION --json</pre>
+<ul>
+<li><code translate="no">start</code> 返回已接纳的执行 ID 和 <code translate="no">client_request_id</code>。执行是否完成要另查状态。若回执丢失，可用相同 ID 重复原命令。请求仍在处理中时请稍候。沿用同一个 ID 修改目标或限额会引发冲突。</li>
+<li><code translate="no">show</code> 显示目标、执行状态和可用操作。用 <code translate="no">budget</code> 配合相同的限额参数，只调整传入的项目。设为零可移除对应的目标限额。任务本身的限额仍然生效。</li>
+<li><code translate="no">pause</code> 暂停目标并保留进度。<code translate="no">edit</code> 保存新目标并暂停。<code translate="no">resume</code> 恢复满足条件的目标。<code translate="no">cancel</code> 和 <code translate="no">clear</code> 结束目标。若 Worker 已保存更改但无法确认执行停止，命令会报错退出。可用 <code translate="no">openprogram goals stop SESSION</code> 重试已保存的停止请求。</li>
+</ul>
 <p class="next"><a href="../reference/design/runtime/reliability/goal-and-recovery.zh.html">工程设计</a></p>

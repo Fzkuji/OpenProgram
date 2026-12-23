@@ -210,19 +210,27 @@ def _windows_ipconfig_text() -> str:
     return _decode_windows_output(reply.stdout)
 
 
+def own_address(peer: str) -> str | None:
+    """The address this computer now sends from to the numeric address ``peer``; None without a route.
+
+    Pointing a UDP socket at it asks the system for the route; nothing is sent.
+    """
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in peer else socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((peer, 9))
+            return str(sock.getsockname()[0])
+    except OSError:
+        return None
+
+
 def _socket_lan_candidates(*, include_hostname: bool = True) -> list[str]:
     candidates: list[str] = []
     # Probe public/default-route destinations before private-range probes so a
     # real Wi-Fi/Ethernet default route wins over secondary virtual/VPN subnets.
     for probe in ("223.5.5.5", "114.114.114.114", "8.8.8.8", "192.168.0.1", "10.0.0.1"):
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                sock.connect((probe, 9))
-                addr = sock.getsockname()[0]
-                if addr not in candidates:
-                    candidates.append(addr)
-        except OSError:
-            continue
+        addr = own_address(probe)
+        if addr is not None and addr not in candidates:
+            candidates.append(addr)
     if include_hostname:
         try:
             name = socket.gethostname()
@@ -380,14 +388,9 @@ def global_ipv6_addresses() -> list[str]:
     """Global unicast IPv6 addresses reachable without NAT or VPN."""
     found: list[str] = []
     for probe in ("2400:3200::1", "240c::6666", "2606:4700:4700::1111"):
-        try:
-            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
-                sock.connect((probe, 53))
-                addr = str(sock.getsockname()[0]).split("%", 1)[0]
-                if addr not in found and _global_v6(addr):
-                    found.append(addr)
-        except OSError:
-            continue
+        addr = (own_address(probe) or "").split("%", 1)[0]
+        if addr and addr not in found and _global_v6(addr):
+            found.append(addr)
     return found
 
 

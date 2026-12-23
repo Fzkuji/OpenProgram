@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -9,9 +11,11 @@ from scripts.testing import affected_tests
 
 from scripts.testing.affected_tests import (
     Selection,
+    adds_work,
     build_python_graph,
     commands,
     judge,
+    numbers_of,
     select,
 )
 
@@ -108,6 +112,53 @@ def test_data_files_select_tests_that_name_them(tmp_path: Path) -> None:
     assert "tests/unit/runtime/test_source_text.py" in selection.python_tests
 
 
+def test_files_outside_the_import_graph_select_the_tests_that_name_them(tmp_path: Path) -> None:
+    files = _repository(tmp_path, {
+        "tests/unit/config/test_release.py": (
+            "ROOT = Path(__file__).resolve().parents[3]\n"
+            "FLOW = ROOT / '.github' / 'workflows' / 'release.yml'\n"
+            "def test_x():\n    (ROOT / 'uv.lock').read_text()\n    read('apps/desktop/main/index.js')\n"
+        ),
+        "tests/unit/config/test_styles.py": "for one in (ROOT / 'apps/web/styles').glob('*.css'): pass\n",
+        "tests/unit/config/test_build.py": "run('npm test', cwd=ROOT / 'apps/web')\nlist(ROOT.glob('openprogram'))\n",
+        "tests/support/desktop.py": "MAIN = 'apps/desktop/main/index.js'\n",
+        "tests/unit/config/test_shell.py": "from tests.support.desktop import MAIN\n",
+    })
+
+    def picked(path: str) -> set[str]:
+        selection = select([path], tmp_path, files, include_contracts=False)
+        assert bool(selection.python_tests) != (path in selection.uncovered)
+        return {test.rpartition("/")[2] for test in selection.python_tests}
+
+    assert picked(".github/workflows/release.yml") == {"test_release.py"}
+    assert picked("uv.lock") == {"test_release.py"}
+    assert picked("apps/web/styles/base.css") == {"test_styles.py"}
+    # A helper's users count, and a file that is gone is still named.
+    assert picked("apps/desktop/main/index.js") == {"test_release.py", "test_shell.py"}
+    # An application's own folder is where a command runs, not something read.
+    assert picked("apps/desktop/main/other.js") == set()
+
+
+def test_a_fixture_of_the_tests_selects_the_tests_above_it(tmp_path: Path) -> None:
+    files = _repository(tmp_path, {"tests/unit/runtime/data/deep/one.json": "{}\n"})
+    selection = select(["tests/unit/runtime/data/deep/one.json"], tmp_path, files, include_contracts=False)
+    assert "tests/unit/runtime/test_planner.py" in selection.python_tests
+    assert not any(test.startswith("tests/unit/config/") for test in selection.python_tests)
+
+
+def test_web_tests_that_read_another_application_run_with_it(tmp_path: Path) -> None:
+    files = _write(tmp_path, {
+        "apps/web/lib/keys.ts": "import table from '../../../openprogram/state/keys.json';\n",
+        "apps/web/tests/keys.test.mjs": "import { keys } from '../lib/keys.ts';\n",
+        "apps/web/tests/shell.test.mjs": "await readFile(new URL('../../desktop/main/index.js', import.meta.url));\n",
+        "apps/web/tests/other.test.mjs": "import '../lib/other.ts';\n",
+    })
+    shell = select(["apps/desktop/main/index.js"], tmp_path, files)
+    assert set(shell.web_tests) == {"apps/web/tests/shell.test.mjs"} and not shell.uncovered
+    keys = select(["openprogram/state/keys.json"], tmp_path, files)
+    assert set(keys.web_tests) == {"apps/web/tests/keys.test.mjs"} and not keys.uncovered
+
+
 def test_changed_tests_always_run_and_docs_changes_run_docs_checks(tmp_path: Path) -> None:
     files = _repository(tmp_path)
 
@@ -147,6 +198,162 @@ def test_web_tests_follow_imports_and_source_paths(tmp_path: Path) -> None:
     assert untested.typecheck == ["apps/web/components/d.tsx"]
 
 
+CLI_TEST = ("apps/cli", ["node", "node_modules/vitest/vitest.mjs", "run", "--maxWorkers=2"])
+CLI_TYPES = ("apps/cli", ["node", "../../node_modules/typescript/bin/tsc", "--noEmit"])
+
+
+def test_cli_runs_the_full_locked_suite_and_typecheck_even_for_a_deleted_file(tmp_path):
+    files = _repository(tmp_path, {
+        "apps/cli/src/screens/REPL.tsx": "",
+        "apps/cli/tests/repl/turn.test.ts": "",
+        "apps/web/tests/other.test.mjs": "",
+    })
+    changes = [
+        "apps/cli/src/screens/REPL.tsx", "apps/cli/src/deleted.ts",
+        "apps/cli/tests/repl/turn.test.ts", "apps/cli/tests/keyHarness.tsx",
+        "apps/cli/package.json", "apps/cli/tsconfig.json", "apps/cli/vitest.config.ts",
+        "apps/cli/esbuild.config.mjs", "apps/cli/build.mjs", "package.json", "package-lock.json",
+    ]
+    for change in changes:
+        paths = [change]
+        selection = select(paths, tmp_path, files)
+        planned = commands(selection, tmp_path)
+        assert [item for item in planned if item[0] == "apps/cli"] == [CLI_TEST, CLI_TYPES], paths
+        assert not selection.uncovered and selection.docs_check == paths
+        assert "tests/contracts/repository/test_layout.py" in selection.python_tests
+        assert not any(directory == "apps/web" for directory, _ in planned)
+    mixed = select([*changes, "apps/web/tests/other.test.mjs", "apps/desktop/src/main.ts"], tmp_path, files)
+    planned = commands(mixed, tmp_path)
+    assert mixed.uncovered == ["apps/desktop/src/main.ts"]
+    assert planned.count(CLI_TEST) == planned.count(CLI_TYPES) == 1
+    assert any(directory == "apps/web" and command[-1] == "tests/other.test.mjs" for directory, command in planned)
+    unrelated = select(["apps/web/tests/other.test.mjs", "apps/cli/README.md"], tmp_path, files)
+    assert not any(directory == "apps/cli" for directory, _ in commands(unrelated, tmp_path))
+
+
+def test_cli_shared_sources_also_keep_their_existing_web_checks(tmp_path):
+    files = _write(tmp_path, {
+        "apps/web/lib/keybindings/core.ts": "",
+        "apps/web/lib/vim/vim.ts": "",
+        "apps/web/tests/keys.test.mjs": "import '../lib/keybindings/core.ts';",
+        "openprogram/state/user/keybinding_actions.json": "{}",
+    })
+    for change in ("apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts",
+                   "openprogram/state/user/keybinding_actions.json"):
+        selection = select([change], tmp_path, files)
+        assert CLI_TEST in commands(selection, tmp_path) and not selection.uncovered
+        if change.startswith("apps/web/"):
+            assert selection.typecheck == [change]
+        if change.endswith("core.ts"):
+            assert "apps/web/tests/keys.test.mjs" in selection.web_tests
+
+
+def test_cli_only_command_can_run_without_python_or_web_tests(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(affected_tests, "ROOT", tmp_path)
+    monkeypatch.setattr(affected_tests, "repository_files", lambda root: [])
+    monkeypatch.setattr(affected_tests, "is_linked_worktree", lambda root: False)
+    assert affected_tests.main(["--explain", "apps/cli/src/old.ts"]) == 0
+    output = capsys.readouterr().out
+    assert "CLI suite and typecheck selected by:\n  apps/cli/src/old.ts" in output
+    assert "not covered" not in output and "apps/web" not in output
+
+
+def _cli_install(root):
+    _write(root, {
+        "package-lock.json": '{"packages":{"apps/cli/node_modules/vitest":{"version":"4.1.12"},'
+                             '"node_modules/typescript":{"version":"5.9.3"}}}',
+        "apps/cli/node_modules/vitest/package.json": '{"version":"4.1.12"}',
+        "apps/cli/node_modules/vitest/vitest.mjs": "",
+        "node_modules/typescript/package.json": '{"version":"5.9.3"}',
+        "node_modules/typescript/bin/tsc": "",
+    })
+
+
+def test_cli_worktree_clones_only_its_dependencies_and_isolates_the_test_environment(tmp_path, monkeypatch):
+    checkout, tree = tmp_path / "main", tmp_path / "tree"
+    _cli_install(checkout)
+    _write(checkout, {"apps/web/node_modules/not-for-cli": ""})
+    _write(tree, {"package-lock.json": (checkout / "package-lock.json").read_text()})
+    monkeypatch.setattr(affected_tests, "main_checkout", lambda root: checkout)
+    monkeypatch.setattr(affected_tests.shutil, "which", lambda command: "/bin/node")
+    monkeypatch.setenv("OPENPROGRAM_PROFILE", "actual-profile")
+    monkeypatch.setenv("NODE_OPTIONS", "--require=/actual-profile/config.js")
+    calls = []
+
+    def run(command, directory, *, env):
+        assert directory == tree / "apps/cli"
+        assert Path(env["HOME"]).is_dir() and env["USERPROFILE"] == env["HOME"]
+        assert Path(env["OPENPROGRAM_STATE_DIR"]).is_relative_to(env["HOME"])
+        assert "OPENPROGRAM_PROFILE" not in env and "NODE_OPTIONS" not in env
+        assert env["npm_config_offline"] == "true"
+        calls.append((command, Path(env["HOME"])))
+        return 0, ["     Tests  3 passed (3)"]
+
+    monkeypatch.setattr(affected_tests, "_stream", run)
+    assert affected_tests.run_planned([CLI_TEST, CLI_TYPES], tree) == 0
+    assert [cmd for cmd, _ in calls] == [CLI_TEST[1], CLI_TYPES[1]]
+    assert all(not home.exists() for _, home in calls)
+    assert not (tree / "apps/web/node_modules").exists()
+    for directory, cmd in (CLI_TEST, CLI_TYPES):
+        tool = tree / directory / cmd[1]
+        assert tool.is_file() and not tool.samefile(checkout / directory / cmd[1])
+
+
+def test_missing_cli_dependencies_fail_independently_of_web(tmp_path, monkeypatch, capsys):
+    _cli_install(tmp_path)
+    monkeypatch.setattr(affected_tests, "main_checkout", lambda root: root)
+    monkeypatch.setattr(affected_tests.shutil, "which", lambda command: "/bin/node")
+    calls = []
+    web = ("apps/web", ["node", "--test", "tests/other.test.mjs"])
+
+    def run(command, directory, **kw):
+        calls.append(command)
+        return 0, ["# tests 2", "    Tests  2 passed (2)"]
+
+    monkeypatch.setattr(affected_tests, "_stream", run)
+    planned = [web, CLI_TEST, CLI_TYPES]
+    monkeypatch.setattr(affected_tests, "prepare_web", lambda root: "missing Web dependency")
+    assert affected_tests.run_planned(planned, tmp_path) == affected_tests.EXIT_UNAVAILABLE
+    assert calls == [CLI_TEST[1], CLI_TYPES[1]]
+    assert "missing Web dependency" in capsys.readouterr().err
+
+    monkeypatch.setattr(affected_tests, "prepare_web", lambda root: None)
+    for missing in ("apps/cli/node_modules/vitest/vitest.mjs", "node_modules/typescript/bin/tsc"):
+        calls.clear()
+        _cli_install(tmp_path)
+        (tmp_path / missing).unlink()
+        assert affected_tests.run_planned(planned, tmp_path) == affected_tests.EXIT_UNAVAILABLE
+        assert calls == [web[1]]
+        reason = capsys.readouterr().err
+        assert "CLI" in reason and Path(missing).name in reason
+
+
+def test_cli_rejects_stale_cloned_tools_before_running_them(tmp_path, monkeypatch):
+    _cli_install(tmp_path)
+    monkeypatch.setattr(affected_tests, "main_checkout", lambda root: root)
+    monkeypatch.setattr(affected_tests.shutil, "which", lambda command: "/bin/node")
+    (tmp_path / "node_modules/typescript/package.json").write_text('{"version":"1.0.0"}')
+    reason = affected_tests.prepare_cli(tmp_path)
+    assert reason and "typescript" in reason and "1.0.0" in reason and "5.9.3" in reason
+
+
+def test_cli_fails_on_test_or_typecheck_failure_and_rejects_empty_runs(tmp_path, monkeypatch, capsys):
+    _cli_install(tmp_path)
+    monkeypatch.setattr(affected_tests, "main_checkout", lambda root: root)
+    monkeypatch.setattr(affected_tests.shutil, "which", lambda command: "/bin/node")
+    for statuses, summary, label in [
+        ((1, 0), "Tests  1 failed (1)", "Vitest"),
+        ((0, 0), "Tests  0 passed (0)", "Vitest"),
+        ((0, 0), "Tests  1 skipped (1)", "Vitest"),
+        ((0, 1), "Tests  2 passed (2)", "tsc"),
+    ]:
+        answers = iter(statuses)
+        monkeypatch.setattr(affected_tests, "_stream", lambda *a, **k: (next(answers), [summary]))
+        assert affected_tests.run_planned([CLI_TEST, CLI_TYPES], tmp_path) == 1
+        assert label in capsys.readouterr().out.split("failed: ")[-1]
+        assert list(answers) == []
+
+
 def test_a_change_under_the_app_routes_runs_the_scenario_coverage_check(tmp_path: Path) -> None:
     files = _write(tmp_path, {
         "apps/web/app/(shell)/agents/page.tsx": "export default function Page() { return null; }\n",
@@ -158,10 +365,12 @@ def test_a_change_under_the_app_routes_runs_the_scenario_coverage_check(tmp_path
 
     assert routed.perf_coverage and not elsewhere.perf_coverage
     assert commands(routed, tmp_path)[-2][1][1:] == ["-m", "scripts.testing.perf", "coverage"]
-    assert not any("scripts.testing.perf" in command for _, command in commands(elsewhere, tmp_path))
+    assert not any(command[1:4] == ["-m", "scripts.testing.perf", "coverage"]
+                   for _, command in commands(elsewhere, tmp_path))
 
 
-def test_commands_cover_each_selected_kind(tmp_path: Path) -> None:
+def test_commands_cover_each_selected_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENPROGRAM_TEST_PROCESSES", raising=False)  # the gate's, when it runs this
     selection = Selection(
         python_tests={"tests/unit/a/test_a.py": "x"},
         web_tests={"apps/web/tests/a.test.mjs": "x"},
@@ -172,10 +381,12 @@ def test_commands_cover_each_selected_kind(tmp_path: Path) -> None:
     planned = commands(selection, tmp_path)
 
     assert planned[0][1][1:] == [
-        "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "auto", "--timeout=300",
+        "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "auto", "--maxprocesses=3", "--dist", "worksteal",
+        "--max-worker-restart=50",
         "-m", "not live and not browser and not slow", "tests/unit/a/test_a.py",
     ]
     assert planned[1][0] == "apps/web" and planned[1][1][-1] == "tests/a.test.mjs"
+    assert "--test-concurrency=2" in planned[1][1]
     assert planned[2] == ("apps/web", ["npx", "tsc", "--noEmit", "-p", "."])
     assert planned[3][1][1:] == ["-m", "scripts.docs_site.check", "docs/a.html"]
 
@@ -259,6 +470,50 @@ def test_performance_gates_check_changed_web_sources_and_worker_modules(tmp_path
                for _directory, argv in planned)
 
 
+def test_counted_work_is_held_for_what_can_change_it(tmp_path: Path) -> None:
+    files = {"openprogram/a.py": "", "openprogram/keys.json": "", "apps/web/components/a.tsx": "",
+             "apps/web/tests/perf/perf-budgets.json": "{}", "docs/a.html": "", "tests/unit/test_a.py": "",
+             "scripts/testing/perf/work_paths.py": "", "scripts/testing/perf/page_work.py": ""}
+    _write(tmp_path, files)
+
+    def held(path: str, base: str | None = None) -> list[list[str]]:
+        return [command[3:] for _directory, command in commands(select([path], tmp_path, sorted(files)), tmp_path, base=base)
+                if command[1:3] == ["-m", "scripts.testing.perf"]]
+
+    assert held("openprogram/a.py", "abc") == [["worker", "--base", "abc"]]
+    assert held("scripts/testing/perf/work_paths.py") == [["worker", "--base", "HEAD"]]
+    assert held("apps/web/components/a.tsx") == [["page", "--base", "HEAD"]]
+    assert held("scripts/testing/perf/page_work.py") == [["page", "--base", "HEAD"]]
+    assert held("openprogram/keys.json") == held("apps/web/tests/perf/perf-budgets.json") == [
+        ["worker", "--base", "HEAD"], ["page", "--base", "HEAD"]]
+    assert held("docs/a.html") == held("tests/unit/test_a.py") == []
+
+
+def test_counted_work_over_its_budget_is_named_without_its_numbers() -> None:
+    command = [sys.executable, "-m", "scripts.testing.perf", "worker", "--base", "abc"]
+    lines = ["worker: 15 paths counted in 40 s (run 1, load 3)\n",
+             "send: files_opened is over its budget\n", "    budget 155, now 196; grew most: x.py read: 41, was 0\n",
+             "send: fsyncs was raised under its old reason\n", "    budget 22, now 30\n"]
+    failed = judge(".", command, 1, lines)
+    assert failed is not None and failed.complete
+    assert failed.failures == ["send: files_opened is over its budget", "send: fsyncs was raised under its old reason"]
+    assert numbers_of(command, lines)["send: files_opened is over its budget"] == (
+        "budget 155, now 196; grew most: x.py read: 41, was 0")
+    stopped = judge(".", command, 1, ["RuntimeError: the Worker ended\n"])
+    assert stopped is not None and not stopped.complete
+    assert numbers_of(["node", "--test"], lines) == {}
+
+
+def test_a_count_over_budget_on_the_parent_excuses_no_further_growth() -> None:
+    def numbers(now: str, passes: str = " (up to 1,650 passes)") -> str:
+        return f"budget 1,500{passes}, now {now}; grew most: x.py read: 41, was 0"
+
+    assert adds_work(numbers("4,000"), numbers("2,000"))
+    assert not adds_work(numbers("2,150"), numbers("2,000")), "within the tolerance of the budget"
+    assert adds_work(numbers("2,001", passes=""), numbers("2,000", passes=""))
+    assert not adds_work("budget 1,500, now 2,000; say why in its reason", numbers("2,000"))
+
+
 def test_a_change_to_the_rules_or_baselines_checks_every_file(tmp_path: Path) -> None:
     files = _repository(tmp_path)
     selection = select(["apps/web/scripts/lint/baseline.json", "scripts/checks/async_blocking_baseline.json"],
@@ -338,6 +593,14 @@ def test_a_command_that_stopped_early_is_not_complete() -> None:
         "ERROR tests/a/test_a.py - ImportError while importing test module\n",
         "ERROR gw1 - Different tests were collected between gw0 and gw1. The difference...\n"])
 
+    # A test over its time limit ends its worker and is named. After too many of them pytest-xdist
+    # starts no new worker, says nothing and exits as if the others had passed.
+    ended = ["worker 'gw0' crashed while running 'tests/a/test_a.py::test_one'\n", "FAILED tests/a/test_a.py::test_one\n"]
+    judged = judge(".", PYTEST, 1, ended)
+    gave_up = judge(".", PYTEST, 1, ended * (affected_tests.WORKER_RESTARTS + 1))
+
+    assert judged is not None and judged.complete and judged.failures == ["tests/a/test_a.py::test_one"]
+    assert gave_up is not None and not gave_up.complete
     assert interrupted is not None and not interrupted.complete
     assert unnamed is not None and not unnamed.complete and unnamed.failures == []
     assert mismatch is not None and not mismatch.complete
@@ -363,8 +626,8 @@ def test_the_report_lists_what_failed(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(affected_tests, "repository_files", lambda root: files)
     files = _repository(tmp_path)
 
-    def stream(command, directory):
-        if "pytest" not in command:
+    def stream(command, directory, **_):
+        if "tests/unit/runtime/test_planner.py" not in command:
             return 0, []
         return 1, ["FAILED tests/unit/runtime/test_planner.py::test_x - assert 0\n"]
 
@@ -377,3 +640,184 @@ def test_the_report_lists_what_failed(tmp_path: Path, monkeypatch) -> None:
     assert report["uncovered"] == ["apps/cli/a.ts"] and report["unavailable"] is None
     (failed,) = report["failed"]
     assert failed["files"] == ["tests/unit/runtime/test_planner.py"] and failed["complete"]
+
+
+def test_a_web_test_that_never_ends_is_ended(tmp_path: Path) -> None:
+    selection = Selection(web_tests={"apps/web/tests/a.test.mjs": "changed test file"})
+    ((_directory, command),) = commands(selection, tmp_path)
+    assert f"--test-timeout={affected_tests.WEB_FILE_LIMIT_MS}" in command
+
+
+def test_a_gate_retry_cannot_run_the_terminal_with_the_callers_profile(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+
+    from scripts.testing import gate
+
+    tree = SimpleNamespace(path=tmp_path / "tree", main=tmp_path, place=lambda _: None, environment=lambda: {gate.PROCESSES: "3"},
+                           common=tmp_path / "git", fingerprint=lambda _: "same", content=lambda _: "parent tree")
+    tree.common.mkdir()
+    tree.path.mkdir()
+    workspace, command = CLI_TEST
+    failed = judge(workspace, command, 0, ["Tests 0 passed"])
+    assert failed and not failed.complete
+    attempts = []
+
+    def run(cmd, directory, *, env=None):
+        if "--report" in cmd:
+            Path(cmd[-1]).write_text(json.dumps({
+                "failed": [asdict(failed)], "uncovered": [], "unavailable": None, "durations": {}, "seconds": {},
+                "passed": {"python": {}, "web": [], "commands": []},
+            }))
+            return 1, []
+        assert directory == tree.path / workspace and cmd == command
+        assert env is not None and env["HOME"] != str(Path.home())
+        assert "NODE_OPTIONS" not in env and "OPENPROGRAM_PROFILE" not in env
+        attempts.append(Path(env["HOME"]))
+        assert attempts[0].is_dir()
+        return 0, ["Tests 0 passed"]
+
+    monkeypatch.setenv("OPENPROGRAM_PROFILE", "test-foreign-profile")
+    monkeypatch.setenv("NODE_OPTIONS", "--require=/test-foreign-profile/start.cjs")
+    monkeypatch.setattr(gate, "_run", run)
+    assert gate.judge_change(tree, "previous", "candidate") is None
+    assert len(attempts) == 1 and not attempts[0].exists()
+
+
+# ------------------------------------------------ what earlier runs proved
+
+ENGINE, PLANNER = "tests/unit/runtime/test_engine.py", "tests/unit/runtime/test_planner.py"
+LAYOUT = "tests/contracts/repository/test_layout.py"
+
+
+def _proven(tmp_path: Path, monkeypatch, since: list[str], passed: dict, extra: dict[str, str] | None = None):
+    files = _repository(tmp_path, extra)
+    monkeypatch.setattr(affected_tests, "changed_files", lambda root, commit: since)
+    run = {"commit": "abc", "passed": {"python": {}, "web": [], "commands": [], **passed}}
+    return affected_tests.proven_by([run], tmp_path, files, affected_tests.Graphs.of(tmp_path, files))
+
+
+def test_a_result_holds_until_a_change_reaches_the_test(tmp_path: Path, monkeypatch) -> None:
+    passed = {"python": {ENGINE: "fast", PLANNER: "fast", LAYOUT: "fast"}}
+    assert set(_proven(tmp_path, monkeypatch, ["openprogram/runtime/planner.py"], passed).python) == {LAYOUT}
+    assert set(_proven(tmp_path, monkeypatch, ["openprogram/other.py"], passed).python) == {ENGINE, PLANNER, LAYOUT}
+    assert set(_proven(tmp_path, monkeypatch, [PLANNER], passed).python) == {ENGINE, LAYOUT}
+
+
+@pytest.mark.parametrize("path", [
+    "tests/unit/conftest.py", "tests/unit/deep/er/conftest.py", "pyproject.toml", "uv.lock", "package-lock.json",
+    "apps/web/package.json", "scripts/testing/affected_tests.py", "tests/support/loaded.py",
+])
+def test_what_can_turn_any_result_voids_them_all(tmp_path: Path, monkeypatch, path: str) -> None:
+    passed = {"python": {ENGINE: "whole"}, "commands": ["tsc", "CLI tsc", "CLI Vitest"]}
+    proven = _proven(tmp_path, monkeypatch, [path], passed, {
+        "tests/conftest.py": "from tests.support import loaded\n", "tests/support/loaded.py": ""})
+    assert not proven.python and not proven.commands
+
+
+@pytest.mark.parametrize(("path", "reached"), [
+    ("tests/conftest.py", {ENGINE, PLANNER, LAYOUT}),
+    ("tests/support/loaded.py", {ENGINE, PLANNER, LAYOUT}),
+    ("tests/unit/conftest.py", {ENGINE, PLANNER}),
+])
+def test_what_acts_on_every_test_selects_every_test(tmp_path: Path, path: str, reached: set[str]) -> None:
+    """A guard that tests/conftest.py installs was changed and only the files that import it ran."""
+    files = _repository(tmp_path, {
+        "tests/conftest.py": "from tests.support import loaded\n", "tests/support/loaded.py": "",
+        "tests/unit/conftest.py": ""})
+    selected = affected_tests.select([path], tmp_path, files, include_contracts=False).python_tests
+    assert {ENGINE, PLANNER, LAYOUT} & set(selected) == reached
+
+
+def test_a_commit_git_no_longer_has_proves_nothing(tmp_path: Path, monkeypatch) -> None:
+    def gone(root, commit):
+        raise affected_tests.subprocess.CalledProcessError(128, "git diff")
+
+    files = _repository(tmp_path)
+    monkeypatch.setattr(affected_tests, "changed_files", gone)
+    run = {"commit": "abc", "passed": {"python": {ENGINE: "whole"}, "web": [], "commands": []}}
+    assert not affected_tests.proven_by([run], tmp_path, files, affected_tests.Graphs.of(tmp_path, files)).python
+
+
+@pytest.mark.parametrize(("since", "held"), [
+    ("openprogram/other.py", {"tsc", "CLI tsc", "CLI Vitest"}),
+    ("apps/web/lib/a.ts", {"CLI tsc", "CLI Vitest"}),
+    ("apps/web/lib/table.json", {"CLI tsc", "CLI Vitest"}),
+    ("apps/web/lib/plain.mjs", {"CLI tsc", "CLI Vitest"}),
+    ("apps/web/tests/a.test.mjs", {"tsc", "CLI tsc", "CLI Vitest"}),
+    ("openprogram/state/keys.json", {"CLI tsc", "CLI Vitest"}),
+    ("apps/cli/src/a.ts", {"tsc"}),
+])
+def test_a_check_of_a_whole_application_holds_while_it_is_unchanged(tmp_path, monkeypatch, since, held) -> None:
+    proven = _proven(tmp_path, monkeypatch, [since], {"commands": ["tsc", "CLI tsc", "CLI Vitest"]}, {
+        "apps/web/lib/keys.ts": "import table from '../../../openprogram/state/keys.json';\n"})
+    assert set(proven.commands) == held
+
+
+def test_only_a_whole_result_answers_for_a_changed_test_and_none_for_a_contract() -> None:
+    selection = Selection(
+        python_tests={ENGINE: affected_tests.CHANGED_TEST, PLANNER: "imports x", LAYOUT: "contracts always run"},
+        web_tests={"apps/web/tests/a.test.mjs": "changed test file"}, typecheck=["apps/web/a.ts"], cli_changes=["apps/cli/a.ts"])
+    fast = affected_tests.Proven(python=dict.fromkeys((ENGINE, PLANNER, LAYOUT), ("fast", "abc")),
+                                 web={"apps/web/tests/a.test.mjs": "abc"}, commands={"tsc": "abc", "CLI tsc": "abc"})
+    left, reused = affected_tests.without_proven(selection, fast)
+    assert set(left.python_tests) == {ENGINE, LAYOUT} and not left.web_tests and not left.typecheck
+    assert left.cli_changes, "the terminal's two checks are planned together"
+    assert reused == {"python": {PLANNER: "fast"}, "web": ["apps/web/tests/a.test.mjs"], "commands": ["tsc"]}
+    whole = affected_tests.Proven(python=dict.fromkeys((ENGINE, PLANNER, LAYOUT), ("whole", "abc")))
+    assert set(affected_tests.without_proven(selection, whole)[0].python_tests) == {LAYOUT}
+    assert set(affected_tests.without_proven(selection, fast, slow=True)[0].python_tests) == {ENGINE, PLANNER, LAYOUT}
+
+
+def test_the_two_parts_of_a_run_hold_the_whole_selection_once() -> None:
+    selection = Selection(
+        python_tests={ENGINE: affected_tests.CHANGED_TEST, PLANNER: "imports x", LAYOUT: "contracts always run",
+                      "tests/unit/runtime/test_patch.py": "imports x"},
+        web_tests={"apps/web/tests/a.test.mjs": "imports x", "apps/web/tests/b.test.mjs": "imports x"},
+        typecheck=["apps/web/a.ts"], cli_changes=["apps/cli/a.ts"], docs_check=["a"], lint_ratchet=["--all"],
+        async_blocking=["--all"], perf_coverage=True)
+    first, rest = affected_tests.stages(selection, [PLANNER, "apps/web/tests/b.test.mjs"])
+    assert set(first.python_tests) == {ENGINE, PLANNER, LAYOUT} and set(first.web_tests) == {"apps/web/tests/b.test.mjs"}
+
+    def pieces(part: Selection) -> list[tuple[str, str]]:
+        named = [(directory, argument) for directory, command in commands(part, Path("/nowhere")) for argument in command
+                 if argument.startswith("tests/") or argument.endswith(".test.mjs")]
+        return named + [(directory, affected_tests._label(command)) for directory, command in commands(part, Path("/nowhere"))
+                        if affected_tests._label(command) not in {"pytest", "node --test"}]
+
+    assert sorted(pieces(first) + pieces(rest)) == sorted(pieces(selection))
+
+
+def test_the_gate_takes_more_processes_only_from_an_idle_machine(monkeypatch) -> None:
+    from scripts.testing import gate
+
+    assert [gate.idle_workers(idle) for idle in (13.5, 7, 5, 0)] == [6, 5, 3, 3]
+    assert 0 <= gate.idle_processors(1) <= (os.cpu_count() or 1)
+    monkeypatch.setenv("OPENPROGRAM_TEST_PROCESSES", "6")
+    ((_directory, command),) = commands(Selection(python_tests={PLANNER: "imports x"}), Path("/nowhere"))
+    assert "--maxprocesses=6" in command
+
+
+def test_only_the_last_run_of_the_same_change_says_what_failed(tmp_path: Path) -> None:
+    from scripts.testing import gate
+
+    def keep(branch: str, failed: list[str], environment: str = "here", files: tuple[str, ...] = ()) -> None:
+        gate._keep_run(tmp_path, {"commit": branch, "environment": environment, "failed": failed,
+                                  "change": {"branch": branch, "files": list(files)}})
+
+    keep("side", ["old"])
+    keep("side", ["new"])
+    keep("side", ["elsewhere"], environment="another Python")
+    keep("", ["named"], files=("a.py",))
+    keep("other", ["theirs"])
+
+    def failed(branch: str, *files: str) -> list[str]:
+        runs = gate._earlier_runs(tmp_path, "here", {"branch": branch, "files": list(files)})
+        assert len(runs) == 4, "every run in this environment may prove something"
+        return [name for run in runs if run["same_change"] for name in run["failed"]]
+
+    assert failed("side") == ["new"]
+    assert failed("", "a.py", "b.py") == ["named"] and failed("", "b.py") == []
+    for _ in range(gate.RUNS_KEPT):
+        keep("side", [])
+    assert len(list((tmp_path / "openprogram-gate/runs").iterdir())) == gate.RUNS_KEPT

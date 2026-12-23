@@ -15,6 +15,7 @@ import sysconfig
 import tempfile
 
 from openprogram.host import sandbox
+from openprogram.host._platform import dev_releases
 
 
 def _enclosing_app_contents(*paths: Path) -> set[str]:
@@ -48,6 +49,7 @@ def _profile(scratch: Path) -> str:
         str(exec_prefix),
         str(base_exec_prefix),
         str(Path(sys.base_prefix, "lib").resolve()),
+        *dev_releases.read_by_children(),
         *_enclosing_app_contents(exe_raw, exe_resolved, base_prefix, exec_prefix),
         "/opt/homebrew/opt",
         "/usr/local/opt",

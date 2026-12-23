@@ -86,7 +86,7 @@
 <details>
 <summary>实时修改影响什么</summary>
 <ul>
-<li>界面已知确认版本时立即发送，确认后才显示为有效。模型正在推理、输出或生成参数时同样生效。</li>
+<li>界面取得当前分支的权限版本后会立即发送你的选择。服务器确认后，界面才显示新模式已生效。模型正在推理、输出或生成参数时同样生效。</li>
 <li>新模式进入后续模型请求，已在生成的文字不改写。已授权的工具保留授权。切到Plan阻止尚未获准的写入。</li>
 <li>不再需要的普通审批通过 execution 的持久等待自动处理，任务继续。显式 ask、提问、表单和 Sandbox 升级不因切换模式而回答。重复回答、取消、超时和恢复不会重复执行已完成的调用。</li>
 <li>只影响当前分支。显示该分支的其他窗口接收已确认的模式，分支或版本已过期的修改被拒绝。失败或断线的修改保持未确认：重新连接、检查模式后再试。未发送的草稿把模式存在本地，随首条消息发送。</li>
@@ -212,6 +212,14 @@ Restored 3f2a… to /work/app/build</code></pre>
 <tr><th scope="row"><strong>设置 → 设备 → 这台电脑</strong></th><td>列出可以打开的权限，每行显示已打开或<strong>打开</strong>；需要本机用户点击。屏幕录制和辅助功能会打开对应的系统设置页，并贴一个小窗口，把 OpenProgram 拖进列表即可；开关打开后小窗口自动关闭。</td></tr>
 <tr><th scope="row">绝不弹窗</th><td>重连、轮询、历史回放、模型输出、启动检查、普通重试</td></tr>
 <tr><th scope="row">缺少权限</th><td>只暂停声明它的操作；浏览器、其他机器、无桌面和普通聊天不受影响</td></tr>
+</tbody></table>
+<h3 id="password-prompts">macOS 要求输入钥匙串密码时</h3>
+<table class="stack">
+<thead><tr><th scope="col">弹窗写的是</th><th scope="col">密码</th><th scope="col">怎么做</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>登录</strong>（login）钥匙串，出现在你导入 Cookie 之后</th><td>登录这台 Mac 的密码</td><td>输入后导入 Cookie，OpenProgram 看不到它。取消的话，历史和书签仍可以不用密码导入</td></tr>
+<tr><th scope="row"><strong>登录</strong>（login）钥匙串，在其他时候出现</th><td>同上</td><td>取消，除非你刚让某个应用做一件需要已存密码的事</td></tr>
+<tr><th scope="row"><strong>signing</strong> 或 <strong>developer-id</strong></th><td>没有人知道的密码；Mac 的密码打不开它</td><td>取消。这是旧版 OpenProgram 把签名钥匙串留在了搜索列表上；OpenProgram 下次用它签名时会移除它</td></tr>
 </tbody></table>
 <details>
 <summary>macOS 在更新后再次询问权限</summary>

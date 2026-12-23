@@ -29,10 +29,15 @@ inside functions, relative imports, and string imports through
 """
 from __future__ import annotations
 
-import ast
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:  # started as a program, from its own folder
+    sys.path.insert(0, str(ROOT))
+
+from scripts.testing.source_facts import Facts, module_name, package_modules, read_facts  # noqa: E402
+
 PACKAGE = ROOT / "openprogram"
 
 # Bottom to top. The longest matching prefix decides a module's layer.
@@ -70,60 +75,31 @@ def _layer(name: str) -> int | None:
     return max(matches, key=lambda index: len(LAYERS[index]))
 
 
-def _module_name(path: Path) -> str:
-    parts = path.relative_to(ROOT).with_suffix("").parts
-    if parts[-1] == "__init__":
-        parts = parts[:-1]
-    return ".".join(parts)
+def _imported_modules(facts: Facts) -> set[tuple[str, int]]:
+    """Every module a file imports, as an absolute name with its line.
+
+    ``from openprogram.programs import tools`` imports a module too, so what
+    is named after ``import`` counts as one."""
+    return {(name, found.line) for found in facts.imports for name in found.modules()}
 
 
-def _imported_modules(path: Path, source: str | None = None) -> set[tuple[str, int]]:
-    """Every module ``path`` imports, resolved to absolute names, with its line;
-    read from ``source`` when given (the staged text, for the commit hook)."""
-    text = path.read_text(encoding="utf-8") if source is None else source
-    tree = ast.parse(text, filename=str(path))
-    module = _module_name(path)
-    package = module if path.name == "__init__.py" else module.rpartition(".")[0]
-    found: set[tuple[str, int]] = set()
-    for node in ast.walk(tree):
-        names: list[str] = []
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = package.split(".")[: len(package.split(".")) - (node.level - 1)]
-                source = ".".join(base + ([node.module] if node.module else []))
-            else:
-                source = node.module or ""
-            # ``from openprogram.programs import tools`` imports a module.
-            names = [source, *(f"{source}.{alias.name}" for alias in node.names)]
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            callee = (
-                func.id if isinstance(func, ast.Name)
-                else func.attr if isinstance(func, ast.Attribute) else ""
-            )
-            first = node.args[0]
-            if callee in {"import_module", "__import__"} and isinstance(first, ast.Constant):
-                if isinstance(first.value, str):
-                    names = [first.value]
-        found.update((name, node.lineno) for name in names)
-    return found
+def imported_in(relative: str, source: str) -> set[tuple[str, int]]:
+    """The same for text that is not on disk: the staged one, for the commit hook."""
+    return _imported_modules(read_facts(relative, source))
 
 
 def upward_imports() -> list[str]:
     """``file:line: imported`` for every import of a higher layer."""
-    paths = [p for p in sorted(PACKAGE.rglob("*.py")) if "__pycache__" not in p.parts]
-    modules = {_module_name(p) for p in paths}
+    package = package_modules(ROOT)
+    modules = set(map(module_name, package))
     found: list[str] = []
-    for path in paths:
-        relative = path.relative_to(ROOT).as_posix()
+    for relative, facts in package.items():
         if relative in COMPOSITION_ROOTS:
             continue
-        own = _layer(_module_name(path))
+        own = _layer(module_name(relative))
         if own is None:
             continue
-        for name, line in sorted(_imported_modules(path)):
+        for name, line in sorted(_imported_modules(facts)):
             if name not in modules:
                 continue  # ``package.attribute`` guesses
             target = _layer(name)
@@ -147,8 +123,6 @@ def test_the_composition_roots_exist():
 
 
 if __name__ == "__main__":  # ``python tests/contracts/repository/test_layer_order.py [prefix]``
-    import sys
-
     prefix = sys.argv[1] if len(sys.argv) > 1 else ""
     lines = [line for line in upward_imports() if line.startswith(prefix)]
     print("\n".join(lines))

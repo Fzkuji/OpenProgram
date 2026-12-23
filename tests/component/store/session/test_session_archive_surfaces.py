@@ -47,12 +47,18 @@ def test_cli_archive_of_an_unknown_session_exits_nonzero(store, capsys) -> None:
 
 
 def test_cli_archive_goes_through_a_running_worker(store, capsys, monkeypatch) -> None:
-    from openprogram.interfaces.cli.commands.conversations import execution
+    from openprogram.interfaces.cli.commands.conversations import sessions
     from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_archive
     calls = []
-    monkeypatch.setattr("openprogram.host.security.backend_endpoint.resolve_backend_endpoint", lambda: object())
-    monkeypatch.setattr(execution, "_worker_request",
-                        lambda method, path, body: calls.append((method, path, body)) or (200, {}))
+    verified = object()
+    monkeypatch.setattr("openprogram.host.security.backend_endpoint.resolve_backend_endpoint", lambda: verified)
+
+    def request(endpoint, method, path, body, *, timeout):
+        assert endpoint is verified
+        calls.append((method, path, body))
+        return 200, {"session_id": body["session_id"], "archived": True}
+
+    monkeypatch.setattr(sessions, "_worker_http", request)
 
     _cmd_session_archive("beta", True)
 

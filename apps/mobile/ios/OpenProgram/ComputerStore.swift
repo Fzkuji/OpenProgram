@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Security
+import UIKit
 
 /// A computer this phone is paired with. The credential is not here: it lives in the Keychain.
 struct Computer: Codable, Identifiable, Equatable, Sendable {
@@ -127,6 +128,10 @@ final class ComputerStore: ObservableObject {
             Task { @MainActor in self?.connect() }
         }
         monitor.start(queue: .global(qos: .utility))
+        // The network may have changed while the app was suspended.
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.connect() }
+        }
     }
 
     // MARK: Pairing

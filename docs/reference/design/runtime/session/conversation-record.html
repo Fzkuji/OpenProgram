@@ -1,0 +1,142 @@
+<title>Conversation record</title>
+<meta name="covers" content="openprogram/state/store/record/">
+<meta name="description" content="One SQLite file per conversation: tables, writing, several processes, reading, purging and the interface for extensions.">
+<h1 id="conversation-record">Conversation record</h1>
+<p>One SQLite file holds everything a conversation is, and nothing else has to be kept with it to rebuild a list, a search index or a view. The package is <code translate="no">openprogram/state/store/record/</code>. It is not in use yet: today's form is <a href="storage.html">Data model</a>.</p>
+
+<h2 id="files">Files</h2>
+<pre translate="no" tabindex="0"><code>&lt;state&gt;/conversations/
+├── &lt;id&gt;/
+│   ├── record.sqlite       the record; at rest the only file with content
+│   ├── record.sqlite-wal   its journal, while it is in use
+│   ├── record.lock         the lock, and how often the journal was folded
+│   └── files/&lt;sha256&gt;.&lt;ext&gt; attachments, pictures, texts over 1 MB packed
+├── .deleted/&lt;id&gt;           what an import must not bring back
+└── .trash/                 folders that are being emptied</code></pre>
+<p>In a folder name everything but <code translate="no">a-z 0-9 . _ -</code> is written <code translate="no">%xx</code>, capital letters too: on macOS and Windows <code translate="no">a</code> and <code translate="no">A</code> are one name. A name over 100 characters is shortened with its SHA-256.</p>
+
+<h2 id="tables">Tables</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Table</th><th scope="col">Holds</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">node</code></th><td>A message (<code translate="no">user</code>), a reply (<code translate="no">llm</code>), a call (<code translate="no">code</code>) or a summary. <code translate="no">n</code> is given inside the write: it is the order in time for all processes, and what edges and references hold</td></tr>
+<tr><th scope="row"><code translate="no">part</code></th><td>The ordered content of a message: <code translate="no">text</code>, <code translate="no">thinking</code>, <code translate="no">call</code>, <code translate="no">steer</code>, <code translate="no">file</code>, <code translate="no">round</code>, <code translate="no">view</code>, or a type of an extension</td></tr>
+<tr><th scope="row"><code translate="no">body</code></th><td>What went into a call and what came out, and what the model sent and read where that differs</td></tr>
+<tr><th scope="row"><code translate="no">stream</code></th><td>The pieces of a part that still arrives, and what a running call prints. Closing the part joins them into it</td></tr>
+<tr><th scope="row"><code translate="no">file</code></th><td>Which message names which file</td></tr>
+<tr><th scope="row"><code translate="no">item</code></th><td>Every small named value, by space and key: title, branches, run tables, operations of the owner. <code translate="no">node</code> is the message it was made from</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Once.</strong> Triggers refuse to change a body, a finished part, or the identity and edges of a node. Only state changes: status, <code translate="no">hidden</code>, <code translate="no">attrs</code>, items. An imported message is the exception: <code translate="no">correct()</code> replaces what its source has rewritten.</li>
+<li><strong>Text.</strong> A TEXT cell is the text; a BLOB is one zstd frame of it with its checksum. From 512 characters on a text is packed when that saves a tenth. Half a surrogate pair is always packed.</li>
+<li><strong>Stamp.</strong> Each transaction has one: the last one plus one, or the time in milliseconds when that is larger. Every node and item it touches carries it, so "what changed since" is an index lookup.</li>
+</ul>
+
+<h2 id="writing">Writing</h2>
+<p>One fact is one transaction: thread lock, <code translate="no">record.lock</code>, <code translate="no">BEGIN IMMEDIATE</code>, <code translate="no">COMMIT</code>, unlock, then the flush. Writers that wait together share a flush. A write that is not durable is on the disk within a second.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Failed <code translate="no">COMMIT</code>, full disk</th><td>Rolled back, or the connection is replaced. The caller gets the first error, and the next write works</td></tr>
+<tr><th scope="row">Failed flush</th><td><code translate="no">NotSaved</code>: it is not known whether it survives. A second flush that succeeds proves nothing; the next durable write waits for a complete fold</td></tr>
+<tr><th scope="row">Creation</th><td>The file is made as <code translate="no">record.sqlite.new</code>, flushed, renamed, and its name and folders are flushed, so one that is there has its tables and survives a power failure. Nothing else makes a file</td></tr>
+<tr><th scope="row">Head</th><td><code translate="no">advance(expected=…)</code> changes nothing when somebody moved the head meanwhile</td></tr>
+<tr><th scope="row">Deleted</th><td>Every write looks for <code translate="no">field.removed</code> and for the lock file at its path: a folder that went away does not come back</td></tr>
+<tr><th scope="row">Purged</th><td>A purged message takes no more content: a reply that still runs gets <code translate="no">Purged</code> at its next write. A summary is added as <code translate="no">running</code> before the messages are read, so that a purge meanwhile takes it along</td></tr>
+<tr><th scope="row">Newer version</th><td>Every write and read looks for rows of the space <code translate="no">format</code>. An unknown one makes the record read-only, or refuses it</td></tr>
+</tbody>
+</table>
+
+<h2 id="processes">Several processes</h2>
+<p>SQLite from 3.7.0 to 3.51.2 can damage a file when two connections write and checkpoint at the same instant (<a href="https://sqlite.org/wal.html">sqlite.org/wal.html</a>). Every commit and every fold is inside the lock. Three guards remain, because on POSIX any code of a process that opens and closes the file takes all its locks away:</p>
+<ol>
+<li>No connection folds or removes the journal when it closes. Needs Python 3.12.</li>
+<li>Before a write and around a read, the journal must still be the file that was opened.</li>
+<li>The lock file counts the folds, before and after each, because the journal may be written over once it is folded. A read during which the count changed runs again, the third time inside the lock.</li>
+</ol>
+<p>The journal is folded at 8 MB and never waits for a reader. After 30 s without use the record is folded into its one file and closed.</p>
+<p><code translate="no">watch(root, watcher)</code> has somebody told, inside the lock, before this process first writes a record and when it closes it at rest: that is how the <a href="conversation-catalog.html#open">catalog</a> knows which ones are in use. <code translate="no">visit()</code> looks at a record at rest and leaves no file beside it; with <code translate="no">hold=True</code> nobody writes it meanwhile, also when it is in use.</p>
+
+<h2 id="reading">Reading</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Read</th><th scope="col">Gives</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">screen</code></th><td>The last messages with about 60 parts, calls with their line and sizes. Its cost does not depend on the length of the conversation</td></tr>
+<tr><th scope="row"><code translate="no">request</code></th><td>What the model reads next: the seen sides, results as the last <code translate="no">view</code> shortens them, without a round that was asked again, but with what the user said during it</td></tr>
+<tr><th scope="row"><code translate="no">chain</code></th><td>The messages of a branch. The summary that reaches furthest along it stands for the messages it covers; its place counts withdrawn messages, so deleting one does not switch it off</td></tr>
+<tr><th scope="row"><code translate="no">changes</code></th><td>Every node and item changed after a stamp, as it is now, and the stamp to go on from</td></tr>
+<tr><th scope="row"><code translate="no">structure</code>, <code translate="no">walk</code></th><td>All nodes without content; all nodes with content, in pieces</td></tr>
+</tbody>
+</table>
+
+<h3 id="parts-of-a-message">The parts of a message</h3>
+<p>Code outside the store does not read rows or stored JSON. It asks <code translate="no">openprogram/state/store/session/reading/parts.py</code>, with a node or the message row made from it. The names are the ones of this record, so the same functions answer from either store.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Function</th><th scope="col">Gives</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">parts_of</code></th><td>The parts of a reply in order: <code translate="no">text</code>, <code translate="no">thinking</code>, <code translate="no">call</code>, <code translate="no">steer</code>, <code translate="no">round</code> at the end of each response, and an unknown type with its text and attributes</td></tr>
+<tr><th scope="row"><code translate="no">calls_of</code>, <code translate="no">call_of</code></th><td>The calls of a reply, or the one call of a call's own node. <code translate="no">input</code> and <code translate="no">output</code> are the tool's, <code translate="no">seen_input</code> and <code translate="no">seen_output</code> the model's; <code translate="no">status</code> is <code translate="no">running</code>, <code translate="no">done</code>, <code translate="no">failed</code>, <code translate="no">stopped</code> or <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row"><code translate="no">responses_of</code></th><td>The parts of each response, which a request sends as one assistant message. A response that failed and was asked again is left out; what the user said before it goes with the next one. A reply without rounds gives none</td></tr>
+<tr><th scope="row"><code translate="no">blocks_of</code>, <code translate="no">block_of</code></th><td>The parts in the form of the clients' frames</td></tr>
+<tr><th scope="row"><code translate="no">fact_of</code>, <code translate="no">attach_of</code></th><td>One fact beside the content, and the facts of a sub-agent's card</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Damage:</strong> a part that cannot be read is left out and the rest is read.</li>
+<li><strong>Cost:</strong> the content of one reply is parsed once inside <code translate="no">parsed_once()</code>. A question it cannot answer does not parse it: <code translate="no">responses_of</code> for a reply without rounds, or a fact it does not hold.</li>
+<li><strong>Test:</strong> <code translate="no">tests/contracts/core/test_reply_parts_readers.py</code> names every file that still handles the stored form. The list may only shrink. <code translate="no">tests/unit/store/record/test_reply_parts_fit.py</code> writes the same replies to this record and compares the parts and calls of both sides.</li>
+</ul>
+
+<h2 id="removing">Removing</h2>
+<p>A purge deletes the content of messages and of all they called, with everything made from them: summaries that cover one, shortened results, operations, items with their <code translate="no">node</code>, and the damaged file a repair kept. The empty rows stay, so the chain holds and no import brings them back.</p>
+<ul>
+<li><strong>Its second half can fail</strong>, because of an open reader, a kill or a full disk. The mark <code translate="no">clean</code> stands until no file holds the text; <code translate="no">purge()</code> returns <code translate="no">True</code> only then, and <code translate="no">clean()</code> goes on.</li>
+<li><strong>Copies in the pages.</strong> <code translate="no">secure_delete</code> overwrites a deleted row, but not the copies that stay in the unused part of a page when it is split. <code translate="no">scrub.py</code> overwrites the unused parts of all pages, in pieces of 8 MB: 0.1 s CPU for 50 MB.</li>
+<li><strong>Forks</strong> have their own copy. <code translate="no">copies_of()</code> names every conversation that still holds a message, also in a summary written from it or behind a deleted conversation, and the owner is asked about each. A purge during a fork ends the fork with <code translate="no">Purged</code>, and nothing of it stays.</li>
+<li><strong>Not searched:</strong> the working folder and the before-images of edited files. The question to the owner names them.</li>
+</ul>
+<p>Deleting a conversation stops all writers with <code translate="no">field.removed</code>, leaves a mark in <code translate="no">.deleted/</code>, and moves the folder away inside the lock. On Windows that waits until the others have closed it; <code translate="no">finish_deletions()</code> tries again.</p>
+
+<h2 id="damage">Damage</h2>
+<p>A torn journal leaves a whole beginning. For a damaged file <code translate="no">repair()</code> reads each page by itself, puts what it finds in a new file and keeps the damaged one. One lost page costs about three bodies; a lost node becomes an empty row, so the conversation stays connected.</p>
+<p>A text in <code translate="no">files/</code> that is missing or damaged is read as <code translate="no">[missing: files/…]</code>, and everything else stays readable.</p>
+
+<h2 id="extensions">For the author of an extension</h2>
+<pre translate="no" tabindex="0"><code>from openprogram.state.store.record import open_record
+
+record = open_record(session_id)
+with record.write() as w:                         # one fact, one transaction
+    node = w.find(message_id)
+    w.part(node, "x.poll", "Which one? A or B", attrs={"x.poll": {"options": ["A", "B"]}})
+    w.put("x.poll", message_id, {"A": 0, "B": 0}, node=node)
+
+for message in record.screen("main"):
+    print(message.node.role, message.text)
+changed = record.changes(stamp)                   # then keep changed.stamp</code></pre>
+<ul>
+<li>Name a space, a part type or an attribute <code translate="no">x.&lt;extension&gt;</code>. No tables of your own, nothing to declare.</li>
+<li>Give a part a <code translate="no">text</code> that says it in words: it is shown where the extension is not installed.</li>
+<li>Put a value made from a message with <code translate="no">node=</code>: a purge of the message takes it along, and refuses it afterwards.</li>
+<li>Inside <code translate="no">write()</code> only write. Pack a large value with <code translate="no">record.packed()</code> and bring a file to the disk with <code translate="no">record.keep()</code> before.</li>
+</ul>
+<p><code translate="no">openprogram conversations show</code>, <code translate="no">export</code> and <code translate="no">import</code> work on a record without the Worker. An export is <code translate="no">record.jsonl</code> with <code translate="no">files/</code>. An import that fails leaves nothing.</p>
+<p>An export is made to be passed on, so a message that was deleted or rewound is an empty row in it, with what it called, shortened results of it, and summaries that cover it, unless <code translate="no">--withdrawn</code> is given.</p>
+
+<h2 id="limits">Limits held by tests</h2>
+<p>SQLite counts its own work, so the numbers are the same on every machine. They may grow by at most 5% from 50 MB to 2,000 MB of text.</p>
+<table>
+<thead><tr><th scope="col">Operation</th><th scope="col">Steps</th><th scope="col">Statements</th></tr></thead>
+<tbody>
+<tr><th scope="row">Last screen in a reply of 1,200 calls</th><td>2,500</td><td>8</td></tr>
+<tr><th scope="row">One node with its bodies</th><td>150</td><td>10</td></tr>
+<tr><th scope="row">User message</th><td>350</td><td>14</td></tr>
+<tr><th scope="row">Call start, call end</th><td>300, 250</td><td>12, 10</td></tr>
+<tr><th scope="row">Streamed delta</th><td>100</td><td>5</td></tr>
+<tr><th scope="row">Changes, one node changed</th><td>60</td><td>5</td></tr>
+</tbody>
+</table>
+<p>Also: 5 KB of journal for a delta of 100 characters, 40 KB for a call, a file of at most 0.65 of its text, 5 MB of memory for a screen. The tests are <code translate="no">tests/component/store/record/</code> and, with real processes, <code translate="no">tests/integration/store/record/</code>. Their long form has the marker <code translate="no">slow</code>.</p>
+
+<h2 id="status">Implementation status</h2>
+<p>The package, its command and its tests exist, and every reader asks <code translate="no">reading/parts.py</code>, which answers from <code translate="no">metadata.extra</code> of today's nodes. The <a href="conversation-catalog.html">catalog and the search index</a> exist too. No conversation is stored in this form; the conversion and the move of <code translate="no">SessionStore</code> are not made.</p>

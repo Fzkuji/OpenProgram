@@ -96,6 +96,8 @@ def test_provider_options_follow_dispatch_candidate_capabilities(
     assert message.provider == ("fallback" if failover else "primary")
     assert len(before_payloads) == 1
     payload = before_payloads[0]
+    # No copy of the conversation: it is as large as the history, at every request.
+    assert payload.keys() == {"resolved_snapshot", "supports_idempotency_key", "dispatch_candidates"}
     expected_support = (
         primary_support and fallback_support if failover else primary_support
     )

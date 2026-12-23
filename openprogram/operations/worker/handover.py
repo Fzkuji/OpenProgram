@@ -67,14 +67,19 @@ def request(predecessor: int, *, job: str = "") -> None:
         {"predecessor": predecessor, "deadline": time.time() + LIFETIME_SECONDS, "job": job}) + "\n")
 
 
-def current() -> Request | None:
-    """The request in force, or None."""
+def on_disk() -> Request | None:
+    """The last request that was neither withdrawn nor fulfilled, in force or expired."""
     try:
         raw = json.loads(paths.handover_path().read_text(encoding="utf-8"))
-        found = Request(int(raw["predecessor"]), float(raw["deadline"]), str(raw.get("job") or ""))
+        return Request(int(raw["predecessor"]), float(raw["deadline"]), str(raw.get("job") or ""))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    return found if time.time() < found.deadline else None
+
+
+def current() -> Request | None:
+    """The request in force, or None."""
+    found = on_disk()
+    return found if found is not None and time.time() < found.deadline else None
 
 
 def withdraw() -> None:

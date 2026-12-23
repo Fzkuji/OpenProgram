@@ -1,5 +1,6 @@
 """The development instance builds from `dev`; the official App is only read."""
 import plistlib
+import re
 import subprocess
 
 import pytest
@@ -59,9 +60,9 @@ def test_deploy_takes_a_named_commit_and_refuses_an_unknown_one(world):
 
 
 def test_each_deploy_check_can_be_switched_and_stays_so(world):
-    assert instances.deploy_checks() == {"performance": True, "docs": True, "gate": True, "uncommitted": True}
+    assert instances.deploy_checks() == {"harness": True, "performance": True, "docs": True, "gate": True, "uncommitted": True}
     assert instances.set_deploy_check("performance", False)["performance"] is False
-    assert instances.deploy_checks() == {"performance": False, "docs": True, "gate": True, "uncommitted": True}
+    assert instances.deploy_checks() == {"harness": True, "performance": False, "docs": True, "gate": True, "uncommitted": True}
     assert not any(instances.set_deploy_check("all", False).values())
     assert all(instances.set_deploy_check("all", True).values())
     with pytest.raises(instances.InstanceError, match="unknown check"):
@@ -229,6 +230,15 @@ def test_open_dev_app_cold_and_warm_paths(tmp_path, monkeypatch):
     assert popens == [[str(app_bundle / "Contents" / "MacOS" / "OpenProgram"), "--open-session=local_abc-123"]]
 
 
+@pytest.mark.parametrize("arguments, is_the_app", [("", True), (" --open-session=a", True), (" /a/file", True), (" -e process", False)])
+def test_the_host_process_of_the_worker_is_not_the_open_app(monkeypatch, arguments, is_the_app):
+    """The Worker's launchd job runs the App's executable as Node."""
+    line = f"{instances.DEV_APP_PATH}/Contents/MacOS/OpenProgram{arguments}"
+    monkeypatch.setattr(instances.subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(
+        command, 0 if re.search(command[-1], line) else 1))
+    assert instances._dev_app_running() is is_the_app
+
+
 def test_cli_dev_parser_accepts_app_and_session():
     from openprogram.interfaces.cli.parser import build_parser
 
@@ -319,3 +329,89 @@ def test_live_ui_start_status_stop_and_port_guards(world, tmp_path, monkeypatch)
     assert not instances.dev_live_upstream_path().exists()
     assert instances.stop_live_ui() == {"stopped": False, "pid": None}
     assert signal.SIGTERM  # keep signal ref explicit
+
+
+def _take_the_lock_over(world_path):
+    script = world_path / "scripts/local-instances/refresh-dev-instance.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(f"# {instances.DEPLOY_LOCK_ENV}\n")
+
+
+def test_the_checkout_and_the_script_run_under_one_lock(world, monkeypatch):
+    _, shas, _, _, _ = world
+    lock = instances.dev_state_dir() / instances.DEPLOY_LOCK
+    _take_the_lock_over(instances.dev_state_dir() / "source")
+    held = []
+    monkeypatch.setattr(instances, "_managed_worktree", lambda _repo, path, _rev: held.append(lock.is_dir()) or path)
+    monkeypatch.setattr(instances, "_run", lambda *_a: held.append((lock / "pid").is_file()))
+    assert instances.deploy_dev() == shas[2]
+    assert held == [True, True] and not lock.exists()
+
+
+def test_the_script_of_an_older_commit_takes_the_lock_itself(world, monkeypatch):
+    """It would wait for this process, which waits for it."""
+    lock = instances.dev_state_dir() / instances.DEPLOY_LOCK
+    held = []
+    monkeypatch.setattr(instances, "_run", lambda *_a: held.append(lock.exists()))
+    instances.deploy_dev()
+    assert held == [False]
+
+
+def test_a_lock_the_script_has_taken_over_is_not_removed_here(world, monkeypatch):
+    lock = instances.dev_state_dir() / instances.DEPLOY_LOCK
+    _take_the_lock_over(instances.dev_state_dir() / "source")
+    monkeypatch.setattr(instances, "_run", lambda *_a: (lock / "pid").write_text("1\n"))
+    instances.deploy_dev()
+    assert lock.exists()
+
+
+def test_a_lock_left_by_a_deploy_that_ended_does_not_block_the_next(world):
+    lock = instances.dev_state_dir() / instances.DEPLOY_LOCK
+    lock.mkdir(parents=True)
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    (lock / "pid").write_text(f"{ended.pid}\n")
+    assert instances.deploy_dev() and not lock.exists()
+
+
+def test_the_command_says_what_a_deploy_restarted(world, monkeypatch, capsys):
+    import json
+
+    from openprogram.interfaces.cli.commands.updates.dev import _cmd_dev
+    from openprogram.interfaces.cli.parser import build_parser
+
+    _, shas, _, _, _ = world
+    result = {"revision": shas[2], "restarted": ["worker"], "reason": "changed: runtime", "seconds": 40.5,
+              "phases": [{"name": "Worker", "seconds": 5.0}], "summary": "restarted the Worker once (changed: runtime)"}
+
+    def run(_script, _cwd, on_line=None):
+        if on_line is not None:
+            on_line("[dev refresh 10:00:00] building Web assets")
+        (instances.dev_state_dir() / instances.DEPLOY_RESULT_FILE).write_text(json.dumps(result))
+
+    monkeypatch.setattr(instances, "_run", run)
+    parser = build_parser()
+    assert _cmd_dev(parser.parse_args(["dev", "deploy", "--json"])) == 0
+    assert json.loads(capsys.readouterr().out) == {"ok": True, **result}
+    assert _cmd_dev(parser.parse_args(["dev", "deploy"])) == 0
+    assert result["summary"] in capsys.readouterr().out
+
+    def broken(*_a):
+        raise instances.InstanceError("refresh-dev-instance.sh failed (exit 1)")
+
+    monkeypatch.setattr(instances, "_run", broken)
+    assert _cmd_dev(parser.parse_args(["dev", "deploy", "--json"])) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_every_step_shown_begins_with_a_line_the_deploy_prints():
+    from pathlib import Path
+
+    from openprogram.interfaces.cli.commands.updates import dev
+
+    root = Path(__file__).resolve().parents[3]
+    printed = "".join((root / name).read_text(encoding="utf-8") for name in (
+        "scripts/local-instances/refresh-dev-instance.sh", "openprogram/operations/self_update/control/dev_release.py"))
+    for start, step in dev._STARTS:
+        assert step in dev._STEPS
+        assert f'stamp "{start}' in printed or f'say("{start}' in printed or f'say(f"{start}' in printed, start

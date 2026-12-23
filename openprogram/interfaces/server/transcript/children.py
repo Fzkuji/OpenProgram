@@ -5,8 +5,7 @@ import json
 from typing import Any
 
 from openprogram.state.store.session.nodes import WITHIN_CALL
-
-from .legacy import provider_call_id
+from openprogram.state.store.session.reading.parts import call_id_of
 
 SPAWNING_TOOLS = ("agent", "task", "send_message")
 _AGENT_STARTING_TOOLS = {"agent", "task"}
@@ -141,7 +140,7 @@ def _under_their_calls(chain: list[dict], raw_rows: list[dict]) -> list[dict]:
     if not any(row.get(WITHIN_CALL) for row in raw_rows):
         return raw_rows
     replies = {row.get("id"): row for row in chain}
-    calls = {(row.get("caller"), provider_call_id(row)): row.get("id")
+    calls = {(row.get("caller"), call_id_of(row)): row.get("id")
              for row in raw_rows if row.get("role") == "tool" and not row.get(WITHIN_CALL)}
     rows: list[dict] = []
     for row in raw_rows:
@@ -153,7 +152,7 @@ def _under_their_calls(chain: list[dict], raw_rows: list[dict]) -> list[dict]:
                              if block.get("type") == "tool" and block.get("tool_call_id") == call[1]), None)
                 rows.append({
                     "id": calls[call], "role": "tool", "function": tool or "call", "status": "running",
-                    "caller": call[0], "extra": {"tool_use": {"tool_call_id": call[1]}},
+                    "caller": call[0], "tool_call_id": call[1],
                 })
             row = {**row, "caller": calls[call]}
         rows.append(row)

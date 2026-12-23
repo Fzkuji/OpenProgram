@@ -137,15 +137,20 @@ class WechatChannel(Channel):
                 stop.wait(3)
                 continue
 
+            for msg in data.get("msgs", []) or []:
+                # parse 在 loop 里 (纯 dict 访问); dispatch 的
+                # per-message 线程派发在 base.handle_inbound.
+                try:
+                    self._handle_message(msg)
+                except Exception:  # noqa: BLE001
+                    # 游标不动的话, 解析不了的这条会让每次重连都停在这里.
+                    _log.exception("[wechat:%s] message skipped", self.account_id)
+
+            # 游标一动 iLink 就不再发这些消息: 先由 handle_inbound 存好.
             new_cursor = data.get("get_updates_buf") or ""
             if new_cursor:
                 cursor = new_cursor
                 _save_cursor_for_account(self.account_id, cursor)
-
-            for msg in data.get("msgs", []) or []:
-                # parse 在 loop 里 (纯 dict 访问); dispatch 的
-                # per-message 线程派发在 base.handle_inbound.
-                self._handle_message(msg)
 
     # -------------------------------------------------------------------
 

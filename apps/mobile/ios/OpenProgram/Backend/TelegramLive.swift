@@ -282,7 +282,7 @@ extension TelegramServer {
                     self.ackAndDiscardTransient(text: text, chat: chat, named: named, randoms: randoms, reply: reply)
                     return
                 }
-                world.send(chat, side, text: text, files: files) { sent in
+                world.send(chat, side, text: text, files: files, random: randoms.first ?? 0) { sent in
                     let entries = sent.map { sent in world.messages(of: chat, side).filter({ sent.ids.contains($0.id) }) } ?? []
                     guard let sent, let place = world.place(chat, side), let last = entries.last else {
                         TelegramServerLog.write("deliver: MESSAGE_NOT_TAKEN side=\(side) chat=\(chat.id.suffix(6)) within=\(String(describing: within)) sent=\(sent != nil) entries=\(entries.count)")

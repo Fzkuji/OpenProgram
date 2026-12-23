@@ -1,52 +1,43 @@
 import WebSocket from 'ws';
 import { backendAuthHeaders, isBackendUrl } from '../utils/backend.js';
+import type {
+  CancelRequestCommand,
+  ChatAckFrame,
+  ChatCommand,
+  ChatRefusalFrame,
+  CommandUpdate,
+  EventCursor,
+  ExecutionCommand,
+  ExecutionCommandUpdatedFrame,
+  QuestionAskedFrame,
+  QuestionRejectedFrame,
+  QuestionRepliedFrame,
+  ServerIdentity,
+  TurnErrorFrame,
+  TurnResultFrame,
+} from './wire.generated.js';
 
-export type ChatRequest = {
-  action: 'chat';
-  session_id?: string;
-  /** Names this send, so a stop can reach its turn before the ack names the execution. */
-  client_request_id?: string;
-  agent_id?: string;
-  text: string;
-  thinking_effort?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
-  permission_mode?: 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass' | 'inherit';
-  tools?: boolean;
-  response_format?: JsonSchemaOutput | Record<string, unknown>;
-};
+/**
+ * The permission tiers — must match the backend VALID_PERMISSION
+ * (runtime/permissions/modes.py) and the web Mode menu (use-permission-mode.ts):
+ * 1 bypass (Bypass, the default) · 2 auto · 3 ask · 4 plan.
+ * acceptEdits is an unused option kept valid for stored conversations;
+ * the picker lists it only while it is the current mode.
+ */
+export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
 
-export type JsonSchemaOutput = {
-  type?: 'json_schema';
-  schema: Record<string, unknown>;
-  name?: string;
-  description?: string;
-  strict?: boolean;
-  fallback?: 'auto' | 'none' | 'prompt';
-  max_validation_retries?: 0 | 1;
-};
+/** What this client sends. The commands of the wire definition come from
+ *  `wire.generated.ts`; the others are typed here. */
+export type WsRequest = ChatCommand | (Command & { request_id?: string });
 
-export type WsRequest =
-  | ChatRequest
-  | { action: 'set_permission'; session_id: string; mode?: ChatRequest['permission_mode']; expected_version?: number; request_id?: string }
+type Command =
+  | ExecutionCommand
+  | CancelRequestCommand
+  // Without a mode it reads. A branch that is not named is the selected one.
+  | { action: 'set_permission'; session_id: string; request_id: string; branch_id?: string; mode?: never }
+  | ({ action: 'set_permission'; session_id: string; request_id: string; mode: PermissionMode; expected_version: number }
+    & ({ branch_id: string } | { expected_branch_id: null }))
   | { action: 'stats' }
-  | {
-      action: 'execution.pause' | 'execution.continue' | 'execution.step' | 'execution.steer' | 'execution.cancel' | 'execution.fork' | 'execution.retry' | 'execution.wait.answer' | 'execution.wait.decline';
-      type: 'execution.command';
-      command_id: string;
-      execution_id: string;
-      expected_version: number;
-      payload?: Record<string, unknown>;
-    }
-  | {
-      // A stop that names a send (its session and client_request_id) before
-      // the ack names the execution; only for a Worker that announces
-      // `cancel_by_request`.
-      action: 'execution.cancel';
-      type: 'execution.command';
-      command_id: string;
-      session_id: string;
-      client_request_id: string;
-      payload?: Record<string, unknown>;
-    }
   | { action: 'set_attended'; session_id: string; attended: boolean }
   | { action: 'list_models' }
   | { action: 'switch_model'; model: string; provider?: string; session_id?: string }
@@ -58,7 +49,7 @@ export type WsRequest =
   | { action: 'get_running_sessions' }
   | { action: 'list_jobs'; session_id?: string }
   | { action: 'get_job'; job_id: string }
-  | { action: 'load_session'; session_id: string }
+  | { action: 'load_session'; session_id: string; request_id?: string }
   | { action: 'delete_session'; session_id: string }
   | { action: 'search_messages'; query: string; limit?: number; agent_id?: string }
   | { action: 'list_channel_accounts' }
@@ -85,7 +76,7 @@ export type WsRequest =
   | { action: 'detach_session'; channel: string; account_id: string; peer: string }
   | { action: 'get_settings'; session_id?: string }
   | { action: 'set_setting'; key: string; value: unknown }
-  | { action: 'set_sandbox'; session_id: string; sandbox_enabled?: boolean | null; request_id?: string }
+  | { action: 'set_sandbox'; session_id: string; branch_id?: string; sandbox_enabled?: boolean | null; request_id?: string }
   | { action: 'rename_session'; session_id: string; title?: string }
   | { action: 'list_projects'; session_id?: string }
   | { action: 'list_machines' }
@@ -96,17 +87,14 @@ export type WsRequest =
   | { action: 'keep_worktree'; worktree_id: string }
   | { action: 'sandbox'; session_id?: string }
   | { action: 'compact'; session_id: string }
+  | { action: 'get_run_state'; session_id: string; request_id?: string }
   | { action: 'operation.cancel'; session_id: string; op_id: string }
-  // Branch surface — mirrors webui/websocket_actions/branch.py. handler.ts and
-  // pickerRouter drive these from /branch and the branch picker;
-  // head_msg_id omitted = the branch the session is checked out to.
-  | { action: 'list_branches'; session_id: string }
+  // An omitted head_msg_id refers to the checked-out branch.
+  | { action: 'list_branches'; session_id: string; include_graph?: boolean }
   | { action: 'checkout_branch'; session_id: string; head_msg_id: string }
-  | { action: 'rename_branch'; session_id: string; name: string; head_msg_id?: string }
-  | { action: 'auto_name_branch'; session_id: string; head_msg_id?: string }
-  | { action: 'delete_branch'; session_id: string; head_msg_id?: string }
-  | { action: 'list_jobs'; session_id: string }
-  | { action: 'get_job'; job_id: string }
+  | { action: 'rename_branch'; session_id: string; name: string; head_msg_id?: string; expected_branch_id?: string }
+  | { action: 'auto_name_branch'; session_id: string; head_msg_id?: string; expected_branch_id?: string }
+  | { action: 'delete_branch'; session_id: string; head_msg_id?: string; expected_branch_id?: string }
   | { action: 'execution.replay'; execution_id: string; after_sequence: number };
 
 export interface JobResource {
@@ -154,7 +142,7 @@ export interface JobResourceView {
     safe_point_kinds: string[]; state_schema_version: number | null;
   };
   checkpoint_head_id?: string | null;
-  event_cursor?: { execution_id: string; next_sequence: number; snapshot_status_version: number };
+  event_cursor?: EventCursor;
   execution?: Record<string, unknown>;
   resource?: JobResource | null;
   status: string;
@@ -171,35 +159,90 @@ export interface JobRow {
   [key: string]: unknown;
 }
 
-export interface ChatAck {
-  type: 'chat_ack';
-  data: {
-    session_id: string;
-    msg_id: string;
-    execution_id?: string;
-    status_version?: number;
+/** Which run a frame speaks of. Its fields are compared one by one, so a
+ *  frame that names only some of them still identifies its turn. */
+export interface RunIdentity {
+  session_id: string;
+  reply_id?: string;
+  assistant_msg_id?: string;
+  client_request_id?: string;
+  msg_id?: string;
+  execution_id?: string;
+  status_version?: number;
+  branch_id?: string;
+  run_seq?: number;
+}
+
+/** Which conversation and branch a frame of a running turn belongs to. */
+interface TurnFrame {
+  session_id?: string;
+  /** The branch the turn runs on. */
+  branch_id?: string;
+  /** The send it answers, when no `chat_ack` does. */
+  client_request_id?: string;
+  /** The computer the turn runs on, when it is another one. */
+  machine_id?: string;
+}
+
+/** A step of a turn's stream. */
+export interface StreamStep extends TurnFrame {
+  type: 'stream_event';
+  event?: {
+    type?: string;
+    text?: string;
+    /** text: the blank line the reply's flat text takes before this delta,
+     *  on the frame that opens a passage after a tool call. */
+    separator?: string;
+    tool?: string;
+    input?: string;
+    result?: string;
+    is_error?: boolean;
+    tool_call_id?: string | null;
+    full_output?: { total_lines?: number | null } | null;
+    /** structured_output_retry */
+    attempt?: number;
+    next_attempt?: number;
+    issues?: Array<Record<string, unknown>>;
   };
 }
 
-export interface ChatResponse {
-  type: 'chat_response';
-  data: {
-    type: 'status' | 'stream_event' | 'result' | 'error' | 'follow_up_question' | 'cancelled' | 'tree_update' | 'context_stats' | string;
-    content?: string;
-    structured_output?: unknown;
-    structured_output_mode?: 'native' | 'tool' | 'prompt';
-    attempt?: number;
-    code?: string;
-    attempts?: number;
-    issues?: Array<{ code: string; path?: string; schema_path?: string; message?: string }>;
-    session_id?: string;
-    execution_id?: string;
-    wait_generation?: number;
-    expected_version?: number;
-    msg_id?: string;
-    [k: string]: unknown;
-  };
+/** A slash command answered without a turn. */
+interface LocalCommandReply extends TurnFrame {
+  type: 'local_command';
+  command?: string;
+  content?: string;
 }
+
+export interface ContextStats extends TurnFrame {
+  type: 'context_stats';
+  chat?: { input_tokens?: number; output_tokens?: number };
+  context_window?: number | null;
+  model?: string;
+}
+
+export interface CompactionStep extends TurnFrame {
+  type: 'compaction_started' | 'compaction_finished' | 'compaction_failed';
+  code?: string;
+  error?: string | null;
+  no_op?: boolean;
+  user_initiated?: boolean;
+  cancelled?: boolean;
+  tokens_before?: number | null;
+  tokens_after?: number | null;
+  summarised_count?: number | null;
+  /** The foreground operation a /compact runs as (`operation.cancel`). */
+  op_id?: string;
+}
+
+/** The `chat_response` frames the wire definition does not have yet. */
+interface TurnProgressFrame {
+  type: 'chat_response';
+  data: StreamStep | LocalCommandReply | ContextStats | CompactionStep
+    | (TurnFrame & { type: 'status' | 'user_message'; content?: string });
+}
+
+export type ChatResponseFrame = TurnResultFrame | TurnErrorFrame | ChatRefusalFrame | TurnProgressFrame;
+export type ChatResponseData = ChatResponseFrame['data'];
 
 export interface EventEnvelope {
   type: 'event';
@@ -284,16 +327,18 @@ export interface SessionLoadedEnvelope {
   type: 'session_loaded';
   data: {
     id: string;
+    active_branch_id?: string | null;
     messages: Array<{ role: string; content: string; [k: string]: unknown }>;
     harness?: string;
     harness_agent?: string;
-    permission_mode?: 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
+    permission_mode?: PermissionMode;
     permission_version?: number;
     external_permission_preset?: string;
     settings?: {
       tools_override?: string[] | null;
       thinking_effort?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | null;
-      permission_mode?: 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass' | null;
+      permission_mode?: PermissionMode | null;
+      permission_version?: number;
     };
     [k: string]: unknown;
   };
@@ -341,6 +386,12 @@ export interface StatsEnvelope {
 
 export interface ErrorEnvelope {
   type: 'error';
+  action?: string;
+  error?: string;
+  detail?: string;
+  request_id?: string;
+  client_request_id?: string;
+  session_id?: string;
   data?: { message?: string };
 }
 
@@ -350,6 +401,7 @@ export interface OperationErrorEnvelope {
     action?: unknown;
     code?: unknown;
     request_id?: unknown;
+    client_request_id?: unknown;
     session_id?: unknown;
     retryable?: unknown;
     message?: unknown;
@@ -421,55 +473,56 @@ export interface SearchResultsEnvelope {
   };
 }
 
-/**
- * runtime.ask / confirm / tool-approval — the backend paused a function
- * and needs the user to decide. `question.asked` carries the request;
- * `question.replied` / `question.rejected` retract it (answered here,
- * elsewhere, or stopped). Same `data` shape as the web composer's
- * PendingDecision (apps/web/lib/session-store.ts) so the TUI reuses the
- * contract verbatim. Rendered in the input slot as a `question` picker.
- */
-export interface QuestionAskedEnvelope {
-  type: 'question.asked';
-  data: {
-    id: string;
-    kind?: 'ask' | 'confirm' | 'approval' | 'form' | 'ask_many';
-    prompt?: string;
-    options?: string[];
-    multi?: boolean;
-    allow_custom?: boolean;
-    detail?: string;
-    /** approval-only: the gated tool + its args, for the danger summary. */
-    tool?: string;
-    args?: Record<string, unknown>;
-    /** A foreground sub-agent's request names it. */
-    asked_by?: string;
-    /** form-only: flat-object field schema (field name → field def). */
-    schema?: Record<string, unknown>;
-    /** ask_many-only: a packed group of questions. */
-    questions?: unknown[];
-    session_id?: string;
-    [k: string]: unknown;
-  };
-}
-
-export interface QuestionClosedEnvelope {
-  type: 'question.replied' | 'question.rejected';
-  data: { id: string; [k: string]: unknown };
-}
-
 export type PermissionChangedEnvelope = {
   type: 'permission_changed';
-  data: { session_id: string; mode?: Exclude<NonNullable<ChatRequest['permission_mode']>, 'inherit'>; version?: number; error?: string; request_id?: string };
+  data: {
+    session_id: string; branch_id?: string | null; active_branch_id?: string | null;
+    mode?: PermissionMode; version?: number; error?: string; request_id?: string;
+  };
 };
+
+type BranchReply = { session_id: string; head_msg_id?: string; ok?: boolean };
+type WorktreeReply = { worktree_id?: string; status?: string };
+
+export interface ControlReplies {
+  session_rename_result: { session_id: string; title?: string; status: string };
+  session_delete_result: { session_id: string; status: 'deleted' | 'failed' };
+  session_moved: { session_id: string; project_id: string; ok: boolean };
+  sandbox_changed: {
+    session_id: string; branch_id?: string; sandbox?: boolean; sandbox_source?: string;
+    sandbox_available?: boolean; sandbox_unavailable_reason?: string;
+  };
+  branches_list: { session_id: string; branches?: unknown[]; active?: string };
+  branch_renamed: BranchReply & { name?: string };
+  branch_deleted: BranchReply & { deleted?: number; new_head?: string | null };
+  branch_checked_out: BranchReply & { active_branch_id?: string };
+  projects_list: { session_id?: string | null; projects?: unknown[]; current_project_id?: string | null; status?: string };
+  machines: { items?: Array<Record<string, unknown>> };
+  worktrees_list: { session_id?: string | null; worktrees?: unknown[] };
+  merge_worktree_result: WorktreeReply & { merge_sha?: string };
+  discard_worktree_result: WorktreeReply;
+  keep_worktree_result: WorktreeReply;
+}
+
+type ControlReply = {
+  [T in keyof ControlReplies]: {
+    type: T;
+    data: ControlReplies[T] & { request_id?: string; action?: string; error?: string | null };
+  };
+}[keyof ControlReplies];
 
 export type WsEnvelope =
   | PermissionChangedEnvelope
-  | ChatAck
-  | ChatResponse
+  | ChatAckFrame
+  | ChatResponseFrame
   | EventEnvelope
-  | QuestionAskedEnvelope
-  | QuestionClosedEnvelope
+  | ExecutionCommandUpdatedFrame
+  // The backend paused a function for the user's decision (runtime.ask,
+  // confirm, tool approval), or took the request back: answered here,
+  // elsewhere, or stopped. Rendered in the input slot as a `question` picker.
+  | QuestionAskedFrame
+  | QuestionRepliedFrame
+  | QuestionRejectedFrame
   | AgentsListEnvelope
   | SessionsListEnvelope
   | SessionLoadedEnvelope
@@ -504,7 +557,7 @@ export type WsEnvelope =
         execution_id: string;
         snapshot?: Record<string, unknown>;
         events?: Array<Record<string, unknown>>;
-        event_cursor?: { execution_id: string; next_sequence: number; snapshot_status_version: number };
+        event_cursor?: EventCursor;
         error?: string;
       };
     }
@@ -514,17 +567,19 @@ export type WsEnvelope =
       data: { key: string; applied?: string; value?: unknown; note?: string; error?: string };
     }
   | { type: 'attended_changed'; data: { session_id: string; attended: boolean } }
+  | { type: 'running_task'; data: RunIdentity & { func_name?: string } }
+  | { type: 'running_task_clear'; data: RunIdentity }
   | {
-      type: 'running_task';
-      data: {
-        session_id: string;
-        msg_id?: string;
-        func_name?: string;
-        execution_id?: string;
-        status_version?: number;
+      type: 'run_state';
+      data: RunIdentity & {
+        request_id?: string;
+        run_active: boolean;
+        run_task?: Partial<RunIdentity> | null;
+        /** A restarted Worker has not decided whether an interrupted turn goes on. */
+        restart_undecided?: boolean;
       };
     }
-  | { type: 'running_task_clear'; data: { session_id: string } }
+  | { type: 'worker_capabilities'; data?: Record<string, unknown>; server?: ServerIdentity }
   | {
       type: 'execution.updated';
       execution: {
@@ -535,42 +590,9 @@ export type WsEnvelope =
         status_version?: number;
       };
     }
-  | {
-      type: 'execution.command.updated';
-      command?: {
-        command_id?: string;
-        execution_id?: string;
-        status?: string;
-        latest_snapshot?: { execution_id?: string; status_version?: number };
-      };
-      execution?: Record<string, unknown>;
-      event_cursor?: { execution_id?: string; next_sequence?: number; snapshot_status_version?: number };
-      data?: {
-        command?: {
-          command_id?: string;
-          execution_id?: string;
-          status?: string;
-          latest_snapshot?: { execution_id?: string; status_version?: number };
-        };
-        execution?: Record<string, unknown>;
-        event_cursor?: { execution_id?: string; next_sequence?: number; snapshot_status_version?: number };
-      };
-    }
   | { type: 'spawn_job_result'; data: Record<string, unknown> }
-  // Branch frames (webui/websocket_actions/branch.py) — the list reply plus
-  // the structural-change broadcasts useWsEvents re-fetches on.
-  | { type: 'branches_list'; data: { session_id: string; branches?: unknown[]; active?: string } }
-  | { type: 'branch_renamed'; data: { session_id: string; head_msg_id?: string; name?: string } }
+  | ControlReply
   | { type: 'branch_name_deleted'; data: { session_id: string; head_msg_id?: string } }
-  | { type: 'branch_deleted'; data: { session_id: string; head_msg_id?: string; ok?: boolean;
-                                      deleted?: number; new_head?: string | null; error?: string | null } }
-  | { type: 'branch_checked_out'; data: { session_id: string; head_msg_id?: string } }
-  | { type: 'projects_list'; data: { projects?: unknown[]; current_project_id?: string | null } }
-  | { type: 'machines'; data: { items?: Array<Record<string, unknown>> } }
-  | { type: 'worktrees_list'; data: { session_id?: string | null; worktrees?: unknown[] } }
-  | { type: 'merge_worktree_result'; data: { worktree_id?: string; status?: string; merge_sha?: string; error?: string } }
-  | { type: 'discard_worktree_result'; data: { worktree_id?: string; status?: string; error?: string } }
-  | { type: 'keep_worktree_result'; data: { worktree_id?: string; status?: string; error?: string } }
   | { type: 'session_updated'; data: { id?: string; session_id?: string; title?: string; [k: string]: unknown } }
   | { type: 'session_deleted'; session_id?: string }
   | { type: 'running_sessions'; data: { sessions?: Array<{ session_id?: string }> } }
@@ -581,20 +603,36 @@ export type WsListener = (ev: WsEnvelope) => void;
 export type ConnectionState = 'connecting' | 'connected' | 'disconnected';
 export type StateListener = (state: ConnectionState) => void;
 
+/** How long an open connection may leave a ping unanswered (the web's wait
+ *  on this computer): a busy Worker answers it late. */
+const PING_ANSWER_MS = 25_000;
+
+/** How long a connection without a load has to last for the next one to be
+ *  made at once again. */
+const STEADY_MS = 2_000;
+
 export class BackendClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<WsListener>();
   private stateListeners = new Set<StateListener>();
   private url: string;
   private retry = 0;
+  // The current connection: when it opened, and whether the conversation it
+  // was asked for has come. One that is closed over that load opens like any
+  // other, so opening alone does not shorten the next wait.
+  private openedAt = 0;
+  private load: 'none' | 'awaited' | 'answered' = 'none';
   private state: ConnectionState = 'connecting';
-  private queue: WsRequest[] = [];
+  private queue: Exclude<WsRequest, ChatCommand>[] = [];
   private hasConnected = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private executionCursors = new Map<string, number>();
   // What the Worker on the current socket announced (`worker_capabilities`).
   private capabilities = new Set<string>();
+  // When the current connection was last heard, and last asked to answer.
+  private heardAt = 0;
+  private pingedAt = 0;
 
   constructor(url: string) {
     this.url = url;
@@ -611,41 +649,60 @@ export class BackendClient {
   }
 
   connect(): void {
+    // A manual replacement has the same delivery boundary as a wire close.
+    if (this.ws || this.reconnectTimer) this.close();
     this.closed = false;
     this.setState('connecting');
     // The owner token rides in the Authorization header, never in the URL
     // query, and only when the URL is our own backend.
-    this.ws = new WebSocket(
+    const socket = new WebSocket(
       this.url,
       isBackendUrl(this.url) ? { headers: backendAuthHeaders() } : undefined,
     );
-    this.ws.on('open', () => {
+    this.ws = socket;
+    const heard = () => { this.heardAt = Date.now(); };
+    socket.on('ping', heard);
+    socket.on('pong', heard);
+    socket.on('open', () => {
+      if (this.closed || this.ws !== socket) return;
+      heard();
+      this.pingedAt = 0;
+      this.load = 'none';
       // A new socket may reach another Worker; it announces itself again.
       this.capabilities.clear();
       this.setState('connected');
       this.hasConnected = true;
-      this.retry = 0;
+      this.openedAt = Date.now();
       const q = this.queue.splice(0);
       for (const a of q) this.send(a);
       for (const [execution_id, after_sequence] of this.executionCursors) {
         this.send({ action: 'execution.replay', execution_id, after_sequence });
       }
     });
-    this.ws.on('message', (raw) => {
+    socket.on('message', (raw) => {
+      if (this.closed || this.ws !== socket) return;
+      heard();
       try {
         const parsed = JSON.parse(String(raw));
         if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
           this.trackExecutionCursor(parsed as Record<string, unknown>);
-          if (parsed.type === 'worker_capabilities') this.noteCapabilities(parsed.data);
+          if (parsed.type === 'worker_capabilities') this.noteCapabilities(parsed);
+          if (parsed.type === 'session_loaded' || (parsed.data ?? parsed).action === 'load_session') this.load = 'answered';
           for (const l of this.listeners) l(parsed as WsEnvelope);
         }
       } catch {
         // ignore
       }
     });
-    this.ws.on('close', () => {
+    socket.on('close', () => {
+      if (this.closed || this.ws !== socket) return;
+      this.ws = null;
+      const steady = this.load === 'none' && this.openedAt > 0 && Date.now() - this.openedAt >= STEADY_MS;
+      if (this.load === 'answered' || steady) this.retry = 0;
+      this.openedAt = 0;
+      this.load = 'none';
       this.setState('disconnected');
-      if (this.closed) return;
+      if (this.closed || this.ws) return;
       const baseDelay = this.hasConnected ? 200 : 50;
       const delay = Math.min(5000, baseDelay * Math.pow(2, this.retry++));
       this.reconnectTimer = setTimeout(() => {
@@ -653,24 +710,55 @@ export class BackendClient {
         if (!this.closed) this.connect();
       }, delay);
     });
-    this.ws.on('error', () => {
+    socket.on('error', () => {
       // close handler will reconnect
     });
   }
 
-  send(req: WsRequest): void {
+  /** Chat admission and session controls never enter the transport reconnect queue. */
+  sendNow(req: WsRequest): boolean {
+    if (this.state !== 'connected' || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(JSON.stringify(req));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Called again and again while an answer is awaited: ping the connection,
+   * and replace it once a ping stays unanswered. A computer that slept or
+   * changed its network can leave a connection open on which nothing arrives.
+   * The Worker's WebSocket layer answers the ping, also while a command of
+   * this connection is still handled. Returns whether the connection was
+   * heard lately: right after a sleep nobody can tell yet.
+   */
+  checkConnection(): boolean {
+    if (this.state !== 'connected' || this.ws?.readyState !== WebSocket.OPEN) return false;
+    const heard = Date.now() - this.heardAt < PING_ANSWER_MS;
+    if (this.heardAt >= this.pingedAt) {
+      this.pingedAt = Date.now();
+      this.ws.ping();
+    } else if (Date.now() - this.pingedAt >= PING_ANSWER_MS) {
+      this.ws.terminate();
+    }
+    return heard;
+  }
+
+  send(req: Exclude<WsRequest, ChatCommand>): void {
     if (this.state !== 'connected' || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
       this.queue.push(req);
       return;
     }
+    if (req.action === 'load_session') this.load = 'awaited';
     this.ws.send(JSON.stringify(req));
   }
 
   private trackExecutionCursor(frame: Record<string, unknown>): void {
-    const data = (frame.data && typeof frame.data === 'object' ? frame.data : frame) as Record<string, unknown>;
-    const raw = data.event_cursor;
-    if (!raw || typeof raw !== 'object') return;
-    const cursor = raw as { execution_id?: unknown; next_sequence?: unknown };
+    const data = (frame.data && typeof frame.data === 'object' ? frame.data : frame) as Partial<CommandUpdate>;
+    const cursor: Partial<EventCursor> | undefined = data.event_cursor;
+    if (!cursor || typeof cursor !== 'object') return;
     if (typeof cursor.execution_id !== 'string' || !Number.isSafeInteger(cursor.next_sequence)) return;
     const next = Number(cursor.next_sequence);
     const previous = this.executionCursors.get(cursor.execution_id);
@@ -680,12 +768,16 @@ export class BackendClient {
     }
   }
 
-  private noteCapabilities(data: unknown): void {
+  /** `data` has the control capabilities as flags; `server.capabilities`
+   *  lists every capability, those added later among them. */
+  private noteCapabilities(frame: { data?: unknown; server?: Partial<ServerIdentity> }): void {
     this.capabilities.clear();
-    if (!data || typeof data !== 'object') return;
-    for (const [name, on] of Object.entries(data as Record<string, unknown>)) {
+    for (const [name, on] of Object.entries((frame.data ?? {}) as Record<string, unknown>)) {
       if (on === true) this.capabilities.add(name);
     }
+    const listed = frame.server?.capabilities;
+    if (!Array.isArray(listed)) return;
+    for (const name of listed) if (typeof name === 'string') this.capabilities.add(name);
   }
 
   /** Whether the Worker on the current socket announced `name`. */
@@ -713,5 +805,6 @@ export class BackendClient {
     this.ws?.removeAllListeners('close');
     this.ws?.close();
     this.ws = null;
+    this.setState('disconnected');
   }
 }

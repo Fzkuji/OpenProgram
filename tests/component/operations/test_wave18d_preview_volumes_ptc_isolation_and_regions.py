@@ -48,7 +48,6 @@ _OWNER_RAW = bytes.fromhex("ab" * 32)
 
 def _reset_wave18d_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "state"))
     reset_sandbox_manager()
     reset_sandbox_volume_store()
     reset_dlp_engine()
@@ -370,21 +369,31 @@ def test_file_watch_sse_and_manager_stream(
     assert rec is not None and rec["workdir"]
     workdir = Path(str(rec["workdir"]))
 
+    def _put(path: Path, text: str) -> None:
+        # Writing in place empties the file first, which a listing can see as a
+        # change of its own.
+        whole = tmp_path / "whole.txt"
+        whole.write_text(text, encoding="utf-8")
+        whole.replace(path)
+
     async def _collect_changes() -> list[dict[str, Any]]:
         gen = mgr.watch_files(sb_id, poll_interval_s=0.0, max_events=3, once=False)
         target = workdir / "src" / "main.py"
         new_f = workdir / "added.txt"
 
         t1 = asyncio.create_task(anext(gen))
-        for _ in range(10):
-            await asyncio.sleep(0)
-        target.write_text("print('updated')\n", encoding="utf-8")
+        # The first listing is made in a thread. A change made before it ends is
+        # part of it and never becomes an event.
+        while "prev" not in (gen.ag_frame.f_locals if gen.ag_frame else {}):
+            assert not t1.done()
+            await asyncio.sleep(0.001)
+        _put(target, "print('updated')\n")
         first = await t1
 
         t2 = asyncio.create_task(anext(gen))
         for _ in range(10):
             await asyncio.sleep(0)
-        new_f.write_text("added", encoding="utf-8")
+        _put(new_f, "added")
         second = await t2
 
         t3 = asyncio.create_task(anext(gen))

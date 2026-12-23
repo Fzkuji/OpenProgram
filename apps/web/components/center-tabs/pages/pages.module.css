@@ -9,7 +9,7 @@
   --bookmark-manager-row-h: 36px;
   container: bookmark-manager / inline-size;
   display: grid;
-  grid-template-rows: var(--bookmark-manager-header-h) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -20,10 +20,11 @@
 }
 .bookmarkManagerHeader {
   display: grid;
-  grid-template-columns: 216px minmax(220px, 720px) 28px;
+  grid-template-columns: 216px minmax(220px, 720px) var(--ui-button-h);
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-height: var(--bookmark-manager-header-h);
   padding: 0 16px 0 20px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-primary);
@@ -59,7 +60,7 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 8px 8px 16px 0;
+  padding: 8px 0 16px;
   border-right: 1px solid var(--border);
   background: var(--bg-primary);
 }
@@ -67,10 +68,11 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  height: var(--bookmark-manager-row-h);
+  height: var(--ui-button-h-lg);
   min-width: 0;
+  margin: 0 8px;
   padding-right: 10px;
-  border-radius: 0 var(--radius-full) var(--radius-full) 0;
+  border-radius: var(--radius-md);
   color: var(--text-secondary);
 }
 .bookmarkFolderRow:hover {
@@ -84,10 +86,10 @@
 }
 .bookmarkFolderSelected {
   color: var(--text-bright);
-  background: color-mix(in srgb, var(--accent-blue) 18%, var(--bg-primary));
+  background: var(--bg-selected);
 }
 .bookmarkFolderSelected:hover {
-  background: color-mix(in srgb, var(--accent-blue) 22%, var(--bg-primary));
+  background: var(--bg-selected);
 }
 .bookmarkFolderTwisty {
   display: inline-flex;
@@ -148,8 +150,7 @@
   border-bottom: 1px solid var(--border);
   color: var(--text-primary);
 }
-.bookmarkContentList > .bookmarkContentRow:last-child,
-.bookmarkContentList > .bookmarkContentRow:nth-last-child(2) {
+.bookmarkContentRow[data-last="true"] {
   border-bottom: 0;
 }
 .bookmarkContentRow:hover {
@@ -175,14 +176,11 @@
   border-radius: var(--radius-2xs);
   object-fit: contain;
 }
-.bookmarkContentTitle,
-.bookmarkContentTitleInput {
+.bookmarkContentTitle {
   min-width: 0;
   flex: 1;
   font: inherit;
   font-size: var(--fs-sm);
-}
-.bookmarkContentTitle {
   overflow: hidden;
   padding: 0;
   border: 0;
@@ -194,15 +192,6 @@
   cursor: pointer;
 }
 .bookmarkContentTitle:hover {
-  color: var(--text-bright);
-}
-.bookmarkContentTitleInput {
-  height: var(--ui-button-h-sm);
-  padding: 0 8px;
-  border: 1px solid var(--accent-blue);
-  border-radius: var(--radius-sm);
-  outline: none;
-  background: var(--bg-primary);
   color: var(--text-bright);
 }
 .bookmarkContentEditActions {
@@ -231,14 +220,18 @@
 
 @container bookmark-manager (max-width: 700px) {
   .bookmarkManagerHeader {
-    grid-template-columns: minmax(0, 1fr) 28px;
-    gap: 10px;
-    padding: 0 12px;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr) var(--ui-button-h);
+    gap: 8px;
+    padding: 8px 12px;
   }
   .bookmarkManagerBrand {
-    display: none;
+    grid-column: 1;
+    grid-row: 1;
   }
   .bookmarkManagerSearch {
+    grid-column: 1 / -1;
+    grid-row: 2;
     max-width: none;
   }
   .bookmarkManagerBody {
@@ -246,7 +239,7 @@
     grid-template-rows: minmax(108px, 30%) minmax(0, 1fr);
   }
   .bookmarkFolderTree {
-    padding: 6px 8px 8px 0;
+    padding: 6px 0 8px;
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
@@ -260,6 +253,7 @@
    reuse the global .bookmark-* vocabulary from right-dock.css — only
    this page chrome is new. */
 .builtinPane {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -341,6 +335,7 @@
 }
 
 .terminalPane {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -425,7 +420,7 @@
   place-items: center;
   color: var(--text-muted);
 }
-@media (max-width: 720px) {
+@container (max-width: 620px) {
   .terminalStatusText { display: none; }
   .terminalHeader { gap: 5px; }
 }

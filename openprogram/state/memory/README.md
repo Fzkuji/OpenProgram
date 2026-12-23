@@ -41,6 +41,7 @@ beside the personal one (`layers.*`), and a self-check after each write
 | `local_backend.py` | `LocalMemoryBackend` — the lifecycle hooks the agent runtime calls |
 | `policy.py` | Per-execution memory access: modes, spaces, the commit guard (a turn enters its policy through `openprogram/runtime/conversation/memory_execution.py`) |
 | `project_layer.py` | A project's own memory: which one, when it is read, routing writes to it |
+| `waiting_turns.py` | Which turns may become memory; how many wait |
 | `writing.py` | Accumulate, write, verify; the nightly reorganize |
 | `organizing.py` | Organize the Topics changed since the last pass, when enough writes have gathered |
 | `scheduler.py` | Daemon thread; the 03:00 reorganize of every space and project, and the threshold organize the idle watcher runs |

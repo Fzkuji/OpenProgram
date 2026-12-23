@@ -35,14 +35,16 @@ import {
 import { useSessionActions } from "@/components/chat/pane/session-actions-menu";
 
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { activityState, type ActivityState } from "@/components/sidebar/sessions/activity";
 import { displayTitle, wsSend, type LegacyConv } from "@/components/sidebar/sessions/helpers";
+import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
 import { LOCAL_ID, projectMachineId, useMachines } from "@/lib/machines/store";
 import { haptic, mobileBridge } from "@/lib/mobile/bridge";
 import { armNativePress, nativeMenus } from "@/lib/mobile/native-menu";
 import { navigate } from "@/lib/nav/navigate";
-import { duplicateNamePrefixes } from "@/lib/projects/duplicate-names";
+import { projectTitles } from "@/lib/projects/duplicate-names";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { projectGroups, type ProjectGroupSource } from "@/lib/projects/project-groups";
 import { useSessionStore } from "@/lib/session-store";
@@ -106,21 +108,27 @@ function sameProjectList(a: ProjectGroupSource[] | null, b: ProjectGroupSource[]
 
 /** The project registry, read again when chats come or go, a binding
  *  changes (`project-changed`) or the connection opens. */
-function useProjects(): ProjectGroupSource[] {
+function useProjectsState(): { projects: ProjectGroupSource[]; loaded: boolean } {
   const [projects, setProjects] = useState<ProjectGroupSource[]>(() => {
     knownProjects ??= cachedProjects<ProjectGroupSource>();
     return knownProjects ?? [];
   });
+  const [loaded, setLoaded] = useState<boolean>(() => knownProjects !== null);
   const membershipVersion = useSessionStore((s) => s.membershipVersion);
   const open = useSessionStore((s) => s.wsStatus === "open");
   const read = useCallback(() => {
     void listSessionProjects<{ projects: ProjectGroupSource[]; session_id?: string | null }>("")
       .then((data) => {
         const next = data?.projects;
-        if (!next) return;
-        if (!sameProjectList(knownProjects, next)) { knownProjects = next; cacheProjects(next); }
-        // The same registry again changes nothing on screen.
-        setProjects((shown) => sameProjectList(shown, next) ? shown : next);
+        if (next) {
+          if (!sameProjectList(knownProjects, next)) { knownProjects = next; cacheProjects(next); }
+          // The same registry again changes nothing on screen.
+          setProjects((shown) => sameProjectList(shown, next) ? shown : next);
+        }
+        setLoaded(true);
+      })
+      .catch(() => {
+        setLoaded(true);
       });
   }, []);
   useEffect(() => { if (open) read(); }, [open, membershipVersion, read]);
@@ -128,18 +136,18 @@ function useProjects(): ProjectGroupSource[] {
     window.addEventListener("project-changed", read);
     return () => window.removeEventListener("project-changed", read);
   }, [read]);
-  return projects;
+  return { projects, loaded };
 }
 
 /** Chats grouped by project, waiting ones first in each. */
-function useGroups(): Group[] {
+function useGroupsState(): { groups: Group[]; projects: ProjectGroupSource[]; projectsLoaded: boolean } {
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
   const runningTasks = useSessionStore((s) => s.runningTasks);
   const appActive = useAppActivity((s) => s.bySession);
-  const projects = useProjects();
+  const { projects, loaded: projectsLoaded } = useProjectsState();
   const machines = useMachines((s) => s.items);
   const view = useRecentsView();
-  return useMemo(() => {
+  const groups = useMemo(() => {
     // Pinned as in the sidebar; the default project, where a chat with no
     // project goes, is pinned until unpinned there.
     const pinned = new Set(pinnedProjectIds(view, projects.find((project) => project.is_default)?.id));
@@ -174,26 +182,11 @@ function useGroups(): Group[] {
     let groups: Group[];
     if (projects.length) {
       const byId = new Map(projects.map((project) => [project.id, project]));
-      const byMachine = new Map<string, ProjectGroupSource[]>();
-      for (const project of projects) {
-        const mid = projectMachineId(project);
-        const bucket = byMachine.get(mid);
-        if (bucket) bucket.push(project);
-        else byMachine.set(mid, [project]);
-      }
-      const prefixes = new Map<string, string>();
-      for (const bucket of byMachine.values()) {
-        for (const [id, prefix] of duplicateNamePrefixes(bucket)) prefixes.set(id, prefix);
-      }
+      const titles = projectTitles(projects, machines);
       groups = projectGroups(projects, convs, [], { sort: "recency" })
         .map((g) => {
           const proj = byId.get(g.key);
-          const machine = projectMachineId(proj);
-          const prefix = prefixes.get(g.key);
-          const machineLabel = machine !== LOCAL_ID ? machines.find((m) => m.id === machine)?.name : undefined;
-          const base = prefix ? `${prefix} / ${g.name}` : g.name;
-          const displayName = machineLabel ? `${base} · ${machineLabel}` : base;
-          return toGroup(g.key, g.name, displayName, g.items, true, machine, proj?.icon, proj?.logo_url);
+          return toGroup(g.key, g.name, titles.get(g.key) ?? g.name, g.items, true, projectMachineId(proj), proj?.icon, proj?.logo_url);
         });
     } else {
       // Before the registry answers, the chats' own project names.
@@ -203,6 +196,7 @@ function useGroups(): Group[] {
     }
     return groups.sort((a, b) => Number(b.waiting > 0) - Number(a.waiting > 0) || Number(b.pinned) - Number(a.pinned) || b.latest - a.latest);
   }, [conversations, runningTasks, appActive, projects, machines, view]);
+  return { groups, projects, projectsLoaded };
 }
 
 function stateWord(state: ActivityState | null, text: (en: string, zh: string) => string): string | null {
@@ -305,7 +299,8 @@ function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string, run?: RowActi
   const li = useRef<{ el: HTMLElement | null } | null>(null);
   const swallow = useLongPress(li, conv, onMenu);
   const word = stateWord(state, text);
-  const preview = conv.preview?.replace(/\[image\]\s*(?=\S)/g, `${text("Image", "图片")} · `).replace(/\[image\]/g, text("Image", "图片"));
+  const rawPreview = conv.preview?.replace(/\[image\]\s*(?=\S)/g, `${text("Image", "图片")} · `).replace(/\[image\]/g, text("Image", "图片"));
+  const preview = rawPreview ? stripPreviewMarkdown(decodeHtmlEntities(rawPreview)) : undefined;
   return (
     <ListItem
       ref={li as never}
@@ -661,7 +656,7 @@ function mergeSearchRows(local: Row[], remote: Row[]): Row[] {
 
 function PhoneProjects() {
   const { t, text, locale } = useTranslation();
-  const all = useGroups();
+  const { groups: all } = useGroupsState();
   const socket = useSessionStore((s) => s.wsStatus);
   const [query, setQuery] = useState("");
   const computer = mobileBridge()?.computer;
@@ -790,7 +785,7 @@ function useReadAhead(rows: Row[] | undefined) {
 
 function PhoneProject({ projectId }: { projectId: string }) {
   const { text } = useTranslation();
-  const groups = useGroups();
+  const { groups, projects, projectsLoaded } = useGroupsState();
   const group = groups.find((g) => g.id === projectId);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(30);
@@ -799,8 +794,9 @@ function PhoneProject({ projectId }: { projectId: string }) {
   const localRows = (group?.rows ?? []).filter((row) => matchesLocalQuery(row, q));
   const rows = q ? mergeSearchRows(localRows, serverHits) : localRows;
   const shown = q ? rows : rows.slice(0, limit);
-  const name = group?.displayName || text("Other", "其他");
-  const project = useProjects().find((source) => group?.registered && source.id === group.id) as
+  const loading = !projectsLoaded && !group;
+  const name = loading ? "" : (group?.displayName || text("Other", "其他"));
+  const project = projects.find((source) => group?.registered && source.id === group.id) as
     (ProjectGroupSource & { unarchived_session_count?: number }) | undefined;
   const searchAside = useSearchAside(rows.length > 0);
   useReadAhead(group && liveFirst(group.rows));
@@ -834,9 +830,18 @@ function PhoneProject({ projectId }: { projectId: string }) {
             </Block>
           ) : null}
         </>
-      ) : group ? (
+      ) : loading ? (
+        <Block className="phone-app-fill-loading">
+          <DelayedLoading
+            loading
+            delayMs={150}
+            rows={4}
+            label={text("Loading project chats…", "正在加载项目对话…")}
+          />
+        </Block>
+      ) : (
         <Block>{q ? text("No matching chats", "没有匹配的对话") : text("No chats yet", "还没有对话")}</Block>
-      ) : null}
+      )}
     </Page>
   );
 }

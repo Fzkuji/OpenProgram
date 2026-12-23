@@ -178,6 +178,11 @@ def register(app) -> None:
 
     @app.put("/api/harnesses/models")
     def api_set_harness_model(body: Any = Body(default=None)):
+        from openprogram.host._platform.keychain import explicit_act
+        with explicit_act():  # the person's own pick on the card
+            return _set_harness_model(body)
+
+    def _set_harness_model(body: Any) -> JSONResponse:
         from openprogram.models.gateway.agents import find
         from openprogram.models.gateway.agents.engine import AgentConfigError, connect, disconnect, set_kept
         agent = find(body.get("harness", "")) if isinstance(body, dict) and isinstance(body.get("harness"), str) else None

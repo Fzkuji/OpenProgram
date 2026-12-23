@@ -33,8 +33,8 @@ def process_start_identity(pid: int | None = None) -> str | None:
     return process_start_token(os.getpid() if pid is None else pid)
 
 
-# This process's own start token never changes, and reading it on macOS
-# spawns `ps`; every file operation records it, so read it once per PID.
+# This process's own start token never changes and every file operation
+# records it, so it is read once per PID.
 _current_process_start: tuple[int, str] | None = None
 
 

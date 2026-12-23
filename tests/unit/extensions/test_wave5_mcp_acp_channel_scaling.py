@@ -14,6 +14,7 @@ from openprogram.extensions.mcp.config import LOCAL, MCPServerConfig
 from openprogram.interfaces.acp.jsonrpc import Connection as ACPConnection
 from openprogram.interfaces.acp.server import ACPServer, _Session as ACPSession
 from openprogram.interfaces.channels.base import Channel
+from openprogram.interfaces.channels.inbound._message import ChannelMessage
 from openprogram.interfaces.channels.inbound import _conversation as ch_conv
 
 
@@ -167,7 +168,7 @@ def test_channel_command_verb_uses_isolated_control_pool():
         def run(self, stop: threading.Event) -> None:
             stop.wait(timeout=0.05)
 
-        def _dispatch_and_reply(self, ch_msg, ticket=None) -> None:
+        def _dispatch_and_reply(self, ch_msg, ticket=None, saved=None) -> None:
             tname = threading.current_thread().name
             if ch_msg.text.startswith("/answer"):
                 cmd_threads.append(tname)
@@ -179,10 +180,10 @@ def test_channel_command_verb_uses_isolated_control_pool():
 
     adapter = _TestCmdChannel("acc-cmd", max_dispatch_workers=1)
     try:
-        adapter.handle_inbound(SimpleNamespace(chat_id="c1", text="start turn"))
+        adapter.handle_inbound(ChannelMessage(chat_id="c1", text="start turn"))
         assert turn_started.wait(timeout=1.0)
         # Even while the sole turn worker is blocked, /answer runs on the isolated command pool.
-        adapter.handle_inbound(SimpleNamespace(chat_id="c1", text="/answer yes"))
+        adapter.handle_inbound(ChannelMessage(chat_id="c1", text="/answer yes"))
         assert cmd_done.wait(timeout=1.0)
         assert cmd_threads[0].startswith("channel-cmd-")
         assert turn_threads[0].startswith("channel-dispatch-")
@@ -207,6 +208,9 @@ def test_acp_follow_wakes_immediately_on_session_event():
                 return SimpleNamespace(status="running", status_version=1, reason_code=None)
             return None
 
+        def ending_owed(self, _execution_id: str):
+            return None
+
     store = _FakeStore()
     started = time.monotonic()
     rec, msg = srv._follow(sess, store, "exec-1")
@@ -227,7 +231,7 @@ def test_channel_bounded_executor_and_condition_slot_wakeup(monkeypatch):
         def run(self, stop: threading.Event) -> None:
             stop.wait(timeout=0.05)
 
-        def _dispatch_and_reply(self, ch_msg, ticket=None) -> None:
+        def _dispatch_and_reply(self, ch_msg, ticket=None, saved=None) -> None:
             with lock:
                 dispatched.append(ch_msg.text)
                 if len(dispatched) == 4:
@@ -237,7 +241,7 @@ def test_channel_bounded_executor_and_condition_slot_wakeup(monkeypatch):
     try:
         for idx in range(4):
             adapter.handle_inbound(
-                SimpleNamespace(chat_id=f"c{idx}", text=f"hello-{idx}"),
+                ChannelMessage(chat_id=f"c{idx}", text=f"hello-{idx}"),
             )
         assert done.wait(timeout=2.0)
         assert sorted(dispatched) == ["hello-0", "hello-1", "hello-2", "hello-3"]

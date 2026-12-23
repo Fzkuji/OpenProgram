@@ -14,7 +14,7 @@ Modules:
   * ``session_node_writer``  — SessionNodeWriter: the NodeStore over a
                            session's log.
   * ``_msg_adapter``     — message-dict ⇄ Call-node translation.
-  * ``search``           — cross-session message search (ripgrep).
+  * ``search``           — cross-session message search (the SQLite index).
 
 Importable straight from this sub-package, e.g.
 ``from openprogram.state.store.session import SessionStore``.

@@ -9,7 +9,9 @@ set -euo pipefail
 #     → OUTPUT_DIR/seed/            copied into the App as Resources/seed
 #     → OUTPUT_DIR/cli/seed/        packed by the release as the -seed- asset
 #
-# OPENPROGRAM_RELEASE_SIGN_IDENTITY signs the base's macOS binaries.
+# OPENPROGRAM_RELEASE_SIGN_IDENTITY signs the base's macOS binaries, from the
+# keychain OPENPROGRAM_NOTARY_KEYCHAIN names or the one of a local release, whose
+# password file OPENPROGRAM_SIGNING_KEYCHAIN_PASSWORD_FILE can name.
 # Needs Git history, so a CI checkout must set fetch-depth 0, plus uv, zstd and
 # a C compiler. Runs under Git Bash on Windows.
 
@@ -29,14 +31,14 @@ python="${OPENPROGRAM_LOCAL_PYTHON:-}"
 if test -z "$python"; then
   # Windows' python3 can be a Store stub that runs nothing.
   for candidate in python3 python; do
-    if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+    if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 12))' >/dev/null 2>&1; then
       python="$candidate"
       break
     fi
   done
 fi
 test -n "$python" || {
-  printf 'Python 3.11 or newer is required to build a seed; install it, or name it in OPENPROGRAM_LOCAL_PYTHON.\n' >&2
+  printf 'Python 3.12 or newer is required to build a seed; install it, or name it in OPENPROGRAM_LOCAL_PYTHON.\n' >&2
   exit 1
 }
 command -v zstd >/dev/null 2>&1 || {

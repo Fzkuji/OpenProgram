@@ -1,0 +1,73 @@
+"""The long forms of ``test_processes.py``, and a volume that is really full. For a nightly run."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from openprogram.state.store.record import close_all
+from tests.support.conversation_record import content, user
+from tests.support.record_processes import delete_beside_users, kill_for, new_record, visit_many
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(300)
+def test_two_writers_that_are_killed_for_a_minute(home: Path) -> None:
+    kill_for(home, 60)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(600)
+def test_forty_conversations_deleted_under_a_writer_and_a_reader(home: Path) -> None:
+    delete_beside_users(home, 40)
+
+
+@pytest.mark.slow
+@pytest.mark.macos
+@pytest.mark.skipif(sys.platform != "darwin", reason="makes a small volume with hdiutil")
+def test_a_volume_that_is_full(home: Path) -> None:
+    image, volume = home / "small.dmg", home / "volume"
+    subprocess.run(["hdiutil", "create", "-size", "12m", "-fs", "APFS", "-volname", "small", str(image)],
+                   check=True, capture_output=True)
+    subprocess.run(["hdiutil", "attach", str(image), "-mountpoint", str(volume), "-nobrowse"],
+                   check=True, capture_output=True)
+    try:
+        record = new_record(volume / "record")
+        acknowledged = []
+
+        def write(step: str, times: int) -> list[str]:
+            errors = []
+            for i in range(times):
+                try:
+                    user(record, f"{step}{i}", os.urandom(700).hex(), durable=True)
+                    acknowledged.append(f"{step}{i}")
+                except Exception as error:
+                    errors.append(str(error))
+            return errors
+        assert write("before", 100) == []
+        with open(volume / "fill", "wb", buffering=0) as fill:
+            for size in (65536, 4096, 512):
+                try:
+                    while True:
+                        fill.write(bytes(size))
+                except OSError:
+                    pass    # full
+        errors = write("full", 500)
+        assert errors and all("full" in error or "No space" in error or "disk I/O" in error for error in errors)
+        assert record.screen()
+        os.unlink(volume / "fill")
+        assert write("after", 50) == []
+        assert set(acknowledged) <= {row[1] for row in content(record)["node"]}
+        assert record.rest() is True
+    finally:
+        close_all()
+        subprocess.run(["hdiutil", "detach", str(volume), "-force"], check=True, capture_output=True)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(600)
+def test_a_look_at_ten_thousand_conversations(home: Path) -> None:
+    visit_many(home, 10_000)

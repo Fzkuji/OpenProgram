@@ -54,6 +54,11 @@ TABLES: dict[str, Table] = {
             'session_id': None,
             'job_id': None,
             'parent_scope_id': None,
+            'subagent_envelope_json': None,
+            'wall_deadline': None,
+            'turns_used': 0,
+            'tool_calls_used': 0,
+            'external_usage_unavailable': 0,
             'max_total_tokens': None,
             'max_cost_microusd': None,
             'max_runtime_seconds': None,
@@ -203,6 +208,10 @@ TABLES: dict[str, Table] = {
             # a stop can name the turn before it knows the execution id. Rows
             # admitted before the column existed hold None.
             'client_request_id': None,
+            'client_request_fingerprint': None,
+            # The admitted branch is immutable even when another view
+            # changes the selection before a reconnect.
+            'admitted_branch_id': None,
         },
         key=('execution_id',),
         required=('input_ref', 'input_hash', 'entrypoint', 'session_id', 'trusted_actor_json', 'config_snapshot_ref', 'created_at'),
@@ -507,6 +516,7 @@ TABLES: dict[str, Table] = {
         columns={
             'reservation_id': None,
             'job_id': None,
+            'lease_generation': None,
             'session_id': None,
             'budget_scope_id': None,
             'kind': None,

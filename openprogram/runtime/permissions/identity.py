@@ -23,12 +23,6 @@ WORKTREE_TOOLS = {
     "worktree_create", "worktree_merge", "worktree_discard", "worktree_keep",
 }
 WRITE_TOOLS = {"write", "write_file", "edit", "edit_file"}
-PATCH_PATH_PREFIXES = (
-    "*** Add File: ",
-    "*** Update File: ",
-    "*** Delete File: ",
-    "*** Move to: ",
-)
 SCHEDULED_MEMORY_TOOLS = {"memory_search", "memory_get", "memory_update"}
 # The speaker of an always-on check-in's turn, and the tools it reads paths with.
 CHECK_IN_SPEAKER = "runtime/always_on"
@@ -143,8 +137,8 @@ def destructive_delete(name: str, args: dict | None) -> bool:
     if not isinstance(args, dict):
         return False
     if name == "apply_patch":
-        return any(line.startswith("*** Delete File: ")
-                   for line in str(args.get("patch") or "").splitlines())
+        changes = tool_profiles.file_changes(name, args)
+        return any(change.kind == "delete" for change in changes or ())
     if name == "worktree_discard":
         return True
     if name not in RISKY_TOOLS:
@@ -226,14 +220,12 @@ def scope_violation(tool_name: str, args: dict, req: Any) -> str | None:
     if tool_name != "apply_patch":
         return None
 
-    patch = args.get("patch") if isinstance(args, dict) else None
-    if not isinstance(patch, str):
-        return None
-    for line in patch.splitlines():
-        prefix = next((p for p in PATCH_PATH_PREFIXES if line.startswith(p)), None)
-        if prefix is None:
-            continue
-        path = line[len(prefix):].strip()
+    changes = tool_profiles.file_changes(tool_name, args)
+    if changes is None:
+        audit_path(req, "apply_patch", "unreadable patch")
+        return "apply a patch whose target paths cannot be read"
+    targets = [path for change in changes for path in (change.path, change.moved_to) if path is not None]
+    for path in targets:
         if not path:
             audit_path(req, "apply_patch", "empty patch target")
             return "apply a patch with an empty target path"
@@ -271,6 +263,6 @@ def _denied(item: refusal.Refusal, authority: object | None = None) -> Decision:
 
 
 __all__ = [
-    "AUTOMATIC_GOAL_ORIGINS", "CHECK_IN_SPEAKER", "FROM_AUTOMATIC_GOAL", "SCHEDULER_SPEAKER", "automatic_goal_origin", "destructive_delete", "detached_from_window", "ends_with_its_run", "in_handoff_chain", "inherited_automation", "outside_text", "PATCH_PATH_PREFIXES", "READ_PATH_TOOLS", "RISKY_TOOLS", "SCHEDULED_MEMORY_TOOLS",
+    "AUTOMATIC_GOAL_ORIGINS", "CHECK_IN_SPEAKER", "FROM_AUTOMATIC_GOAL", "SCHEDULER_SPEAKER", "automatic_goal_origin", "destructive_delete", "detached_from_window", "ends_with_its_run", "in_handoff_chain", "inherited_automation", "outside_text", "READ_PATH_TOOLS", "RISKY_TOOLS", "SCHEDULED_MEMORY_TOOLS",
     "WORKTREE_TOOLS", "WRITE_TOOLS", "audit_path", "check_in", "check_in_read_refusal", "decide", "page_script", "path_is_safe", "scope_violation", "unattended",
 ]

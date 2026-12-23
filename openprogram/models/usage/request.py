@@ -9,6 +9,7 @@ import json
 import math
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
@@ -28,9 +29,10 @@ def _exposure(conn, goal, sid, *, excluding=None):
     limits = goal.get("budget") or {}
     tokens = int(legacy.get("total_tokens") or 0)
     cost = Decimal(str(legacy.get("cost_usd") or 0)) * 1_000_000
-    if limits.get("max_tokens") and not legacy.get("tokens_known", True):
+    incomplete = goal.get("external_usage_unavailable")
+    if limits.get("max_tokens") and (incomplete or not legacy.get("tokens_known", True)):
         raise QuotaExceeded("quota.accounting_unavailable")
-    if limits.get("max_cost_usd") is not None and not legacy.get("cost_known", True):
+    if limits.get("max_cost_usd") is not None and (incomplete or not legacy.get("cost_known", True)):
         raise QuotaExceeded("quota.cost_unavailable")
     for row in conn.execute("""SELECT * FROM usage_requests
             WHERE goal_session_id = ? AND goal_id = ? AND state != 'released'""", (sid, goal["goal_id"])):
@@ -178,6 +180,39 @@ def _goal_gate(sid):
         except goals.GoalBusy:
             _log.warning("Goal lock of %s stayed held; provider request checked without it", sid)
         yield
+
+
+def begin_external_work(session_id: str, *, admit_job: Callable[[], bool]) -> str | None:
+    """Return a blocking Goal limit, or mark opaque work before dispatch.
+
+    A Job can be owned by a Goal in another conversation. Only the trusted
+    request context establishes this attribution. A vendor agent cannot
+    provide host reservations or a complete set of provider receipts.
+    """
+    from openprogram.models.usage import goal_port as goals
+    from openprogram.models.usage.context import request_context
+
+    context = request_context(session_id)
+    if not context.goal_id:
+        admit_job()
+        return None
+    sid = context.goal_session_id
+    if not sid:
+        raise goals.GoalStateUnavailable("Goal request has no owning session")
+    identity = {"goal_id": context.goal_id, "revision": context.goal_revision, "run_id": context.goal_run_id}
+    with _goal_gate(sid):
+        goal = _admitted_goal(sid, identity, "external dispatch")
+        budget = goal.get("budget") or {}
+        for name in ("max_tokens", "max_cost_usd", "max_elapsed_s"):
+            if budget.get(name) is not None:
+                return name
+        # Check the Goal first, then authorize the Job before recording either
+        # owner's uncertainty. Refusals and pre-dispatch stops did no work.
+        if admit_job() and not goal.get("external_usage_unavailable"):
+            goal["external_usage_unavailable"] = True
+            goal["usage"] = dict(goal.get("usage") or {}, tokens_known=False, cost_known=False)
+            goals.publish(sid, goal)
+    return None
 
 
 class RequestReceipt:
@@ -389,7 +424,7 @@ def project(session_id: str, goal: dict) -> None:
     for key in ("total_tokens", "cost_usd"):
         usage[key] += legacy.get(key) or 0
     for key in ("tokens_known", "cost_known"):
-        usage[key] = current[key] and legacy.get(key, True)
+        usage[key] = current[key] and legacy.get(key, True) and not goal.get("external_usage_unavailable")
     usage.pop("accounting_pending", None)
     goal.update(usage=usage, usage_accounted_at=time.time())
     goal.pop("usage_pending_until", None)

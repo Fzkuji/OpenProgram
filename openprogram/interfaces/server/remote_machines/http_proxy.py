@@ -7,10 +7,15 @@ This module extends parity to HTTP REST endpoints (`/api/session/...`,
 from, or managing branches of a paired machine's conversation or project works
 without returning local 404s.
 
-Only requests already authenticated by ``OwnerAuthMiddleware`` reach this
-middleware; local authentication headers/cookies are stripped and replaced
-with the paired peer's device bearer token (`Authorization: Bearer <token>`)
-and a loop-guard header (`X-OpenProgram-Remote-Hop: 1`).
+``OwnerAuthMiddleware`` runs before this middleware and the routes, which check
+scopes and conversation access, run after it. Local authentication
+headers/cookies are stripped and replaced with the paired peer's device bearer
+token (`Authorization: Bearer <token>`) and a loop-guard header
+(`X-OpenProgram-Remote-Hop: 1`), so the other computer takes every forwarded
+request as its owner's. Only a request with the owner's access is therefore
+forwarded. Any other one is answered by this computer's routes: they refuse
+what the credential may not do and otherwise answer as for a conversation this
+computer does not have.
 """
 from __future__ import annotations
 
@@ -25,6 +30,7 @@ import anyio
 from starlette.responses import JSONResponse, Response
 
 from openprogram.interfaces.server.remote_machines import links, mesh_bridge
+from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
 from openprogram.host._platform.lean_imports import on_use
 
 # Imported where first used: binding the Worker's port does not load an HTTP client.
@@ -32,7 +38,6 @@ httpx = on_use("httpx")
 
 _log = logging.getLogger(__name__)
 
-REMOTE_HOP_HEADER = "x-openprogram-remote-hop"
 REMOTE_SESSION_HEADER = "x-openprogram-session-id"
 _MAX_BODY_PEEK_BYTES = 4 * 1024 * 1024
 
@@ -319,7 +324,7 @@ async def forward_http_request(
             if k.lower() not in _STRIPPED_RESPONSE_HEADERS
         }
         if upstream.status_code < 400 and (
-            path.startswith("/api/execution/") or path.startswith("/api/session/")
+            path.startswith(("/api/execution/", "/api/session/")) or path == "/api/questions"
         ):
             _claim_response_refs(upstream.content, machine_id)
         return Response(
@@ -364,6 +369,9 @@ def _claim_response_refs(content: bytes, machine_id: str) -> None:
                 candidates.append(item)
                 if isinstance(item.get("snapshot"), dict):
                     candidates.append(item["snapshot"])
+    # A question read after a reconnect: its answer names only the execution.
+    if isinstance(payload.get("questions"), list):
+        candidates.extend(item for item in payload["questions"] if isinstance(item, dict))
     for obj in candidates:
         links.claim_execution(obj.get("execution_id"), machine_id)
         links.claim_command(obj.get("command_id"), machine_id)
@@ -420,6 +428,14 @@ class RemoteMachineHttpProxyMiddleware:
             await self.app(scope, receive, send)
             return
 
+        from openprogram.interfaces.server.rbac import limited_access
+
+        # Before a target is looked for: looking for one also records which
+        # computer the executions and conversations the request names are on.
+        if limited_access(scope):
+            await self.app(scope, receive, send)
+            return
+
         query_items = parse_qsl(
             (scope.get("query_string") or b"").decode("latin-1"),
             keep_blank_values=True,
@@ -432,7 +448,8 @@ class RemoteMachineHttpProxyMiddleware:
             ),
             None,
         )
-        resolved = resolve_remote_http_target(path, query_items, session_header=session_header)
+        resolved = await mesh_bridge.find_owner(
+            resolve_remote_http_target, path, query_items, session_header=session_header)
 
         buffered_body: bytes | None = None
         if (
@@ -459,7 +476,8 @@ class RemoteMachineHttpProxyMiddleware:
                     except (UnicodeDecodeError, ValueError):
                         parsed = None
                     if isinstance(parsed, dict):
-                        resolved = resolve_remote_http_target(
+                        resolved = await mesh_bridge.find_owner(
+                            resolve_remote_http_target,
                             path,
                             query_items,
                             body_json=parsed,

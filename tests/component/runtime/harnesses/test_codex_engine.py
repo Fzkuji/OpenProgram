@@ -278,6 +278,7 @@ def test_stop_interrupts_the_turn(codex):
         req=req, history=[], on_event=on_event, cancel_event=cancel, assistant_msg_id="m1_reply",
         ordered_blocks_out=blocks, execution_context=None)
     assert codex.log("in", "turn/interrupt")[0]["params"]["turnId"] == "turn-0"
+    assert _usage["cancellation"] == "acknowledged"
     assert text == "Working"
     assert calls[0]["outcome"] == "cancelled"
 
@@ -441,3 +442,51 @@ def test_two_turns_keeping_their_ids_at_once_keep_both(tmp_path):
     handoff.write_record(store, "s1", "codex-harness", "main", {"thread_id": "t", "own_turns": ["x", "a"]})
     handoff.write_record(store, "s1", "codex-harness", "main", {"thread_id": "t", "own_turns": ["x", "b"]})
     assert handoff.read_records(store, "s1", "codex-harness")["main"]["own_turns"] == ["x", "a", "b"]
+
+
+def test_nested_helper_uses_its_own_thread_even_with_the_parent_history(codex):
+    from openprogram.runtime.conversation.turn_runtime.loop_runner import run_loop_blocking
+
+    codex.script([[], []])
+    parent = _request(msg="parent")
+    parent.source, parent.advance_head = "agent_spawn", False
+    _run(parent)
+    history = [{"id": "parent", "source": "agent_spawn", "role": "user", "content": "parent"},
+               {"id": "parent_reply", "role": "assistant", "content": "first"}]
+    child = _request(msg="child")
+    child.source, child.advance_head = "agent_spawn", False
+    run_loop_blocking(req=child, history=history, on_event=lambda _: None, cancel_event=threading.Event())
+    threads = codex.sessions.get_session("s1")["harness_threads"]["codex-harness"]
+    assert set(threads) == {"agent:parent", "agent:child"}
+    assert threads["agent:parent"]["seen"] == "parent_reply"
+    assert threads["agent:parent"]["thread_id"] != threads["agent:child"]["thread_id"]
+
+
+def test_a_repeated_cumulative_report_counts_once_and_equal_new_requests_still_count(codex):
+    import copy
+
+    first = next(item for item in STREAM if item["send"]["method"] == "thread/tokenUsage/updated")
+    second = copy.deepcopy(first)
+    total = second["send"]["params"]["tokenUsage"]["total"]
+    total.update({key: 2 * value for key, value in total.items()})
+    codex.script([[first, first, second]])
+    (_, usage, _), _, _ = _run(_request())
+    assert usage["provider_request_count"] == 2
+    assert usage["input_tokens"] == 800 and usage["output_tokens"] == 100
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_new_helper_cannot_take_a_conversation_thread_with_matching_input(codex, shared):
+    from openprogram.runtime.conversation.turn_runtime.loop_runner import run_loop_blocking
+    from openprogram.runtime.harnesses import handoff
+
+    codex.script([[]])
+    history = [{"id": "m1", "role": "user", "content": "history"}] if shared else []
+    held = {"shared": True, "seen": "m1"} if shared else handoff.held_record([], "m1", "same task")
+    handoff.write_record(codex.sessions, "s1", "codex-harness", "main", {"thread_id": "caller", **held})
+    req = _request("same task", msg="child")
+    req.source, req.advance_head = "agent_spawn", False
+    run_loop_blocking(req=req, history=history, on_event=lambda _: None, cancel_event=threading.Event())
+    threads = handoff.read_records(codex.sessions, "s1", "codex-harness")
+    assert threads["agent:child"]["thread_id"] != "caller"
+    assert not threads["main"].get("handed_over")

@@ -20,6 +20,8 @@ does.
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from openprogram.runtime.agent.scopes import state as _call_state
 from openprogram.host import cancellation as _cancellation
@@ -87,6 +89,25 @@ def reset_worker_shutdown() -> None:
 
 def is_worker_stopping() -> bool:
     return _worker_stopping.is_set()
+
+
+@contextmanager
+def woken_by_stop(cancel_event: threading.Event) -> Iterator[threading.Event]:
+    """An event set when the turn of ``cancel_event`` is stopped or the
+    Worker begins to stop, for a wait that either ends early."""
+    from openprogram.host._platform import changes
+    from openprogram.runtime.execution.run_control import wakeups
+    from openprogram.runtime.execution.run_control.tokens import TURN_ENDED_TOPIC
+
+    woken = threading.Event()
+    handle = wakeups.register(cancel_event, woken.set)
+    unsubscribe = changes.subscribe(
+        TURN_ENDED_TOPIC, lambda _keys: woken.set() if _worker_stopping.is_set() else None)
+    try:
+        yield woken
+    finally:
+        unsubscribe()
+        wakeups.unregister(handle)
 
 
 def raise_if_worker_stopping() -> None:
@@ -212,4 +233,5 @@ __all__ = [
     "set_worker_draining",
     "unregister_active_runtime",
     "unregister_cancel_event",
+    "woken_by_stop",
 ]

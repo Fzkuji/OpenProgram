@@ -414,7 +414,7 @@ export function CredentialsSection({
     <>
       {rows.length > 1 && !signIns && list ? (
         <HoverTip label={text("How requests are spread", "请求如何分配")}>
-          <ToggleGroup type="single" variant="segmented" size="xs" value={list.strategy}
+          <ToggleGroup type="single" variant="segmented" size="sm" value={list.strategy}
             aria-label={text("How requests are spread", "请求如何分配")}
             onValueChange={(v) => { if (v) void act("POST", `${credentialsUrl(provider.id)}/strategy`, { strategy: v as CredentialStrategy }); }}>
             {(list.strategies.length ? list.strategies : ["in_order", "evenly", "least_used"] as CredentialStrategy[]).map((s) => (

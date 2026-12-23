@@ -10,7 +10,7 @@ import { clearHeights, retainRowHeights } from '@/lib/chat/history/message-windo
 import { useSessionStore, type ChatMsg } from '@/lib/session-store';
 import { useCenterTabs } from '@/lib/tabs/center-tabs-store';
 import { flushTextFrames } from '@/lib/net/ws/text-frames';
-import { exclusiveSessionRead, requestSessionLoad } from './session-load';
+import { cancelViewReads, exclusiveSessionRead, requestSessionLoad } from './session-load';
 import { wsRequest } from '@/lib/net/ws/ws-request';
 import { getSocket, runtimeState } from '../state';
 import { isLive } from "../../chat/transcript/row-status.ts";
@@ -57,10 +57,8 @@ function trimHistoryWindows(protectedId?: string): void {
     if (windows.size <= (inTabs.has(id) ? MAX_TAB_SESSIONS : MAX_CACHED_SESSIONS)) continue;
     if (id===protectedId || viewports.has(id) || id===useSessionStore.getState().currentSessionId
         || useSessionHistory.getState().pages[id]?.loading) continue;
-    windows.delete(id);
+    dropHistoryWindow(id);
     sendCloseView(id);
-    // No window means the next open of this chat reads it again.
-    useSessionHistory.setState(s=>{const pages={...s.pages};delete pages[id];return {pages};});
     applyReadToView(id,storeRows(id).filter(m=>isLive(m.status)),false);
     clearHeights(id);clearHeights(`peer:${id}`);
   }
@@ -70,8 +68,8 @@ function trimHistoryWindows(protectedId?: string): void {
 useSessionStore.subscribe((state,previous)=>{
   for(const id of windows.keys()){
     if(previous.messageOrder[id] && !state.messageOrder[id]){
-      windows.delete(id);clearHeights(id);clearHeights(`peer:${id}`);
-      useSessionHistory.setState(s=>{const pages={...s.pages};delete pages[id];return {pages};});
+      dropHistoryWindow(id);
+      clearHeights(id);clearHeights(`peer:${id}`);
     }
   }
 });
@@ -91,9 +89,11 @@ export function isViewShown(id: string): boolean {
   return viewports.has(id) || useSessionStore.getState().currentSessionId === id;
 }
 
-/** The server stopped keeping this view: forget the window, keep the rows. */
+/** Retire this view's page reads before another visit can reuse its key. */
 export function dropHistoryWindow(id: string): void {
+  cancelViewReads(id);
   windows.delete(id);
+  if (!useSessionHistory.getState().pages[id]) return;
   useSessionHistory.setState(s=>{const pages={...s.pages};delete pages[id];return {pages};});
 }
 
@@ -150,33 +150,23 @@ export async function retrySessionHistory(id: string): Promise<boolean> {
 export async function loadSessionHistoryWindow(id: string, direction: HistoryDirection, around?: string, options?: { isCurrent: () => boolean }): Promise<boolean> {
   if (options && !options.isCurrent()) return false;
   const expected = useSessionHistory.getState().pages[id];
-  if (expected?.loading && (direction === 'latest' || direction === 'around')) {
-    await new Promise<void>(resolve => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        unsubscribe();
-        queueMicrotask(resolve);
-      };
-      const unsubscribe = useSessionHistory.subscribe((state) => {
-        if (!state.pages[id]?.loading || state.pages[id]?.generation !== expected.generation) {
-          finish();
-        }
-      });
-      const current = useSessionHistory.getState().pages[id];
-      if (!current?.loading || current.generation !== expected.generation) finish();
-    });
-    return loadSessionHistoryWindow(id, direction, around, options);
-  }
-  if (!expected || expected.loading || (direction === 'older' && !expected.before)
-      || (direction === 'newer' && !expected.after)) return false;
+  const navigating = direction === 'latest' || direction === 'around';
+  if (!expected || (expected.loading && !navigating)
+      || (direction === 'older' && !expected.before) || (direction === 'newer' && !expected.after)) return false;
   const socket = getSocket();
   if (!socket || socket.readyState !== WebSocket.OPEN) {
     updateSessionHistory(id, expected.generation, {error: true});
     return false;
   }
-  return exclusiveSessionRead(id, () => loadTurnPage(id, direction, around, options, expected, socket), false);
+  // Keep exactly one pending navigation with the connection that received it.
+  // Re-read the cursor at dispatch, but never cross a reload or a reconnect.
+  return exclusiveSessionRead(id, async (signal) => {
+    const current = useSessionHistory.getState().pages[id];
+    if (!current || current.generation !== expected.generation || current.loading
+      || socket !== getSocket() || socket.readyState !== WebSocket.OPEN
+      || (options && !options.isCurrent())) return false;
+    return loadTurnPage(id, direction, around, options, current, socket, signal);
+  }, false);
 }
 
 function restoreViewports(id: string, direction: HistoryDirection, around: string | undefined, captures: ReturnType<typeof captureAreaRestoreState>[], liveIds: Set<string>): void {
@@ -224,22 +214,31 @@ function restoreCaptures(id: string) {
  *  the reply is sent, so the page's rows are current; rows outside it stay. */
 async function loadTurnPage(
   id: string, direction: HistoryDirection, around: string | undefined, options: { isCurrent: () => boolean } | undefined,
-  expected: ReturnType<typeof useSessionHistory.getState>['pages'][string], socket: WebSocket,
+  expected: ReturnType<typeof useSessionHistory.getState>['pages'][string], socket: WebSocket, signal: AbortSignal,
 ): Promise<boolean> {
   updateSessionHistory(id, expected.generation, { loading: true, loadingDirection: direction, error: false });
   const field = direction === 'older' ? {history_before: expected.before}
     : direction === 'newer' ? {history_after: expected.after}
     : direction === 'around' ? {history_around: around} : {history_latest: true};
   type TurnReply = {id: string; turns?: WireTurn[]; window?: TurnWindow; error_code?: string};
-  const page = await wsRequest<TurnReply>('load_session', {session_id:id, ...field}, 'session_history_page', {requestId:true}, 15000);
+  const page = await wsRequest<TurnReply>('load_session', {session_id:id, ...field}, 'session_history_page', {requestId:true, signal}, 15000);
   if (useSessionHistory.getState().pages[id]?.generation !== expected.generation) return false;
-  if (page?.error_code === 'cursor_not_on_branch' && getSocket() === socket) {
+  if (signal.aborted) {
+    // Its view was closed or shows another branch: nothing failed.
+    updateSessionHistory(id, expected.generation, {loading:false, loadingDirection:null});
+    return false;
+  }
+  if (getSocket() !== socket) {
+    updateSessionHistory(id, expected.generation, {loading:false, loadingDirection:null, error:true});
+    return false;
+  }
+  if (page?.error_code === 'cursor_not_on_branch') {
     // The branch moved away from this cursor: read the chat again, once.
     updateSessionHistory(id, expected.generation, {loading:false, loadingDirection:null});
     requestSessionLoad({action:'load_session', session_id:id}, true);
     return false;
   }
-  if (getSocket() !== socket || !page || page.id !== id || !page.window || !Array.isArray(page.turns)) {
+  if (!page || page.id !== id || !page.window || !Array.isArray(page.turns)) {
     updateSessionHistory(id, expected.generation, {loading:false, loadingDirection:null, error:true});
     return false;
   }

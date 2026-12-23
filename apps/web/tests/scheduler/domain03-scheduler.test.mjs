@@ -22,7 +22,13 @@ installLoader({
       "export const DialogHeader = ({ children }) => h('div', null, children);",
       "export const DialogTitle = ({ children }) => h('h2', null, children);",
       "export const DialogDescription = ({ children }) => h('p', null, children);",
-      "export const DialogFooter = ({ children }) => h('div', { 'data-slot': 'dialog-footer' }, children);",
+      "export const DialogFooter = ({ className, children }) => h('div', { 'data-slot': 'dialog-footer', className }, children);",
+    ].join("\n"),
+    "/components/ui/confirm-dialog.tsx": [
+      "export const confirmAction = async (opts) => {",
+      "  (globalThis.__confirmCalls ??= []).push(opts);",
+      "  return globalThis.__confirmResult ?? true;",
+      "};",
     ].join("\n"),
     "/components/ui/select.tsx": [
       "import { createElement as h } from 'react';",
@@ -170,4 +176,108 @@ test("TASK-13 / TASK-17 / TASK-21: scheduler styles remove hand-rolled textarea,
   const calSrc = read("components/scheduler/scheduler-calendar.tsx");
   assert.match(calSrc, /DEFAULT_SCROLL_HOUR\s*=\s*8/);
   assert.match(calSrc, /\.sx__week-grid/);
+});
+
+test("PROD-07: calendarPausedCount excludes fired one-time tasks, Webhooks filter works, reminder/command edit round-trips, and detail footer uses 2-col mobile grid", async () => {
+  // Fired one-time tasks (ran / failed / missed) have enabled: false on the wire
+  // but cannot be resumed and must NOT inflate calendarPausedCount.
+  const mixed = [
+    { id: "a", type: "recurring", enabled: true },
+    { id: "b", type: "recurring", enabled: false },
+    { id: "c", type: "once", enabled: false, once_result: { status: "ran" } },
+    { id: "d", type: "once", enabled: false, once_result: { status: "failed" } },
+    { id: "e", type: "once", enabled: false, once_result: { status: "missed" } },
+    { id: "f", type: "once", enabled: false },
+    { id: "g", type: "webhook", enabled: true },
+  ];
+  assert.equal(calendarPausedCount(mixed), 2, "only resumable paused tasks are counted");
+  assert.equal(calendarWebhookCount(mixed), 1);
+
+  // Reminder and command round-trip through formFromTask & taskPayload.
+  const reminderTask = {
+    id: "r1",
+    title: "Stretch reminder",
+    type: "once",
+    enabled: false,
+    run_at: new Date(2026, 10, 12, 10, 0).toISOString(),
+    reminder: "Stand up and stretch",
+    once_result: { status: "ran" },
+    memory_refs: [],
+  };
+  const commandTask = {
+    id: "c1",
+    title: "Nightly backup",
+    type: "recurring",
+    enabled: true,
+    cron: "0 2 * * *",
+    command: "tar -czf backup.tgz /data",
+    memory_refs: [],
+  };
+  const webhookTask = {
+    id: "w1",
+    title: "Deploy hook",
+    type: "webhook",
+    enabled: true,
+    prompt: "Check release",
+    memory_refs: [],
+  };
+  const remForm = formFromTask(reminderTask);
+  assert.equal(remForm.reminder, "Stand up and stretch");
+  assert.equal(taskPayload({ ...remForm, reminder: "Hydrate" }, undefined, reminderTask).reminder, "Hydrate");
+  const cmdForm = formFromTask(commandTask);
+  assert.equal(cmdForm.command, "tar -czf backup.tgz /data");
+  assert.equal(taskPayload({ ...cmdForm, command: "rsync -a /data /bak" }, undefined, commandTask).command, "rsync -a /data /bak");
+
+  (globalThis.__confirmCalls ??= []).length = 0;
+  globalThis.__confirmResult = true;
+  const calls = stubFetch([
+    ["/api/scheduler/tasks/r1", (_url, init) => json(200, { ...reminderTask, ...JSON.parse(init.body) })],
+    ["/api/scheduler/tasks/c1", (_url, init) => init.method === "DELETE" ? json(200, {}) : json(200, { ...commandTask, ...JSON.parse(init.body) })],
+    ["/api/scheduler/tasks", () => json(200, [reminderTask, commandTask, webhookTask])],
+    ["/api/memory/refs", () => json(200, [])],
+  ]);
+
+  const view = await render(h(ScheduledTasks, { header }));
+  await view.act(settle);
+
+  // Webhooks filter tab appears when webhooks exist and filters down to webhook tasks.
+  const webhookTab = [...view.container.querySelectorAll('[role="tab"]')].find((el) => el.textContent.includes("Webhooks"));
+  assert.ok(webhookTab, "Webhooks filter tab is rendered");
+  await view.act(() => webhookTab.click());
+  assert.ok(view.container.textContent.includes("Deploy hook"));
+  assert.ok(!view.container.textContent.includes("Nightly backup"));
+  const allTab = [...view.container.querySelectorAll('[role="tab"]')].find((el) => el.textContent.includes("All tasks"));
+  await view.act(() => allTab.click());
+
+  // Open Reminder task -> Detail footer uses 2-col mobile grid, Edit dialog exposes Reminder textarea & PATCHes it.
+  const remRow = [...view.container.querySelectorAll("button")].find((el) => el.textContent.includes("Stretch reminder"));
+  await view.act(() => remRow.click());
+  const detailFooter = view.container.querySelector('[data-slot="dialog-footer"]');
+  assert.match(detailFooter.className, /grid-cols-2/);
+  assert.match(detailFooter.className, /sm:flex/);
+
+  await view.act(() => button(view.container, "Edit").click());
+  const editDialog = view.container.querySelector('[data-slot="dialog-content"]');
+  assert.match(editDialog.textContent, /Update the schedule to run it again/, "fired once task avoids misleading 'next run' copy");
+  const remTextarea = [...editDialog.querySelectorAll("textarea")].find((el) => el.value === "Stand up and stretch");
+  assert.ok(remTextarea, "Edit dialog exposes reminder textarea");
+  await view.act(async () => { button(editDialog, "Save").click(); await settle(); });
+  const patchRem = calls.find(([url, method]) => url === "/api/scheduler/tasks/r1" && method === "PATCH");
+  assert.equal(patchRem?.[2]?.reminder, "Stand up and stretch");
+
+  // Open Command task -> Edit exposes Command textarea; Delete delegates to shared confirmAction.
+  const cmdRow = [...view.container.querySelectorAll("button")].find((el) => el.textContent.includes("Nightly backup"));
+  await view.act(() => cmdRow.click());
+  await view.act(() => button(view.container, "Edit").click());
+  const cmdEditDialog = view.container.querySelector('[data-slot="dialog-content"]');
+  const cmdTextarea = [...cmdEditDialog.querySelectorAll("textarea")].find((el) => el.value === "tar -czf backup.tgz /data");
+  assert.ok(cmdTextarea, "Edit dialog exposes command textarea");
+  await view.act(() => button(cmdEditDialog, "Cancel").click());
+
+  await view.act(() => cmdRow.click());
+  await view.act(async () => { button(view.container, "Delete").click(); await settle(); });
+  assert.equal(globalThis.__confirmCalls.length, 1, "Delete uses shared confirmAction()");
+  assert.equal(globalThis.__confirmCalls[0].destructive, true);
+  assert.ok(calls.some(([url, method]) => url === "/api/scheduler/tasks/c1" && method === "DELETE"));
+  await view.unmount();
 });

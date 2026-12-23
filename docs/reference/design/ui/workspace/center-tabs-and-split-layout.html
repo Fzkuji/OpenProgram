@@ -48,7 +48,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">tabId</code> <code translate="no">ownerTabId</code></th><td>Active binding; both set or both null.</td></tr>
 <tr><th scope="row"><code translate="no">backgroundTabId</code> <code translate="no">backgroundOwnerTabId</code></th><td>Restore record left by <code translate="no">hide()</code>.</td></tr>
-<tr><th scope="row"><code translate="no">rect</code></th><td>Memory only, not cleared by <code translate="no">hide</code>/<code translate="no">end</code>. <code translate="no">clampPipRect</code> keeps it inside the pane, minimum 240×160. Default: upper right, under the session controls; a drag takes over.</td></tr>
+<tr><th scope="row"><code translate="no">rect</code></th><td>Memory only, not cleared by <code translate="no">hide</code>/<code translate="no">end</code>. <code translate="no">clampPipRect</code> keeps it inside the pane, above the message input and clear of the view controls and the graph's zoom column, minimum 240×160. Default: upper right, under the session controls; a drag takes over.</td></tr>
 <tr><th scope="row"><code translate="no">show(tabId, ownerTabId)</code></th><td>Registers the pairing, sets the binding, clears background. Replaces the old binding.</td></tr>
 <tr><th scope="row"><code translate="no">hide()</code></th><td>Clears binding, writes background: one-action restore.</td></tr>
 <tr><th scope="row"><code translate="no">end()</code></th><td>Clears binding and memory: no longer a preview.</td></tr>
@@ -77,6 +77,8 @@
 <tbody>
 <tr><th scope="row">Coming back to a conversation</th><td><code translate="no">applyFollowPreview</code> shows that conversation's own preview. With none, a preview of a pane still on the canvas stays, or one from a pane beside it comes up; otherwise it hides.</td></tr>
 <tr><th scope="row">After ✕</th><td>Not reopened on return; the chip brings it back. The chip names the page <code translate="no">surfaceRefForChat</code> reports and offers Close or Show only when that page is this chat's preview page. In a split it is a plain label. The preview folds into the on-screen chip naming its own page (<code translate="no">data-web-surface-chip</code>), its own pane first; with none it fades, and reopens from Preview in conversation.</td></tr>
+<tr><th scope="row">Closing during an animation</th><td>Closing an unfolding page hides it immediately. Repeat clicks during folding have no effect. The fold can hide the page only if its branch and selected target still match.</td></tr>
+<tr><th scope="row">Dragging and docking</th><td>The page and application previews share one controller. A gesture belongs to the conversation, branch and target where it began. A free drop saves the pointer destination, even while the animation is catching up. A docked preview uses the measured slot in its own pane and keeps its free position for later.</td></tr>
 <tr><th scope="row">Opening the bound page</th><td>Binding and follow preference stay. <code translate="no">.webFrame</code> measures the native bounds and fills the content area, with no reserved space.</td></tr>
 <tr><th scope="row">Collapse target</th><td>Original owner if still there, else the session in the group, else the pairing table. None: no button or menu item. Then: leave split or group, <code translate="no">setActive(owner)</code>, <code translate="no">show</code>, with no reload.</td></tr>
 </tbody>
@@ -229,7 +231,7 @@
 <tbody>
 <tr><th scope="row">Pairing, binding, coverage, fork, collapse</th><td><code translate="no">apps/web/lib/browser/web-tab/web-tab-pip-store.ts</code></td></tr>
 <tr><th scope="row">Preview follow, restore</th><td><code translate="no">apps/web/lib/browser/browser-resource-projection.ts</code></td></tr>
-<tr><th scope="row">Preview component</th><td><code translate="no">apps/web/components/center-tabs/pip/web-tab-pip.tsx</code>, mounted in <code translate="no">app-shell.tsx</code></td></tr>
+<tr><th scope="row">Preview component</th><td><code translate="no">apps/web/components/center-tabs/pip/preview-controller.ts</code> selects the visible preview and its dock. <code translate="no">web-tab-pip.tsx</code> and <code translate="no">app-preview-pip.tsx</code> render the page and application previews in <code translate="no">app-shell.tsx</code>.</td></tr>
 <tr><th scope="row">Agent ops, surfaces, inventory</th><td><code translate="no">apps/web/lib/desktop/bridge/bridge-menu.ts</code>, <code translate="no">bridge-surfaces.ts</code>, <code translate="no">bridge-state.ts</code></td></tr>
 <tr><th scope="row">Tabs and groups</th><td><code translate="no">apps/web/lib/tabs/center-tabs-store.ts</code>, <code translate="no">store/</code>, <code translate="no">center-tab-groups.ts</code>, <code translate="no">center-tab-ids.ts</code>, <code translate="no">center-tabs-persistence.ts</code></td></tr>
 <tr><th scope="row">Restore chip</th><td><code translate="no">apps/web/components/chat/composer/environment-row/chips/web-surface-chip.tsx</code></td></tr>

@@ -92,3 +92,79 @@ def test_overflow_collapses_a_sessions_updates_into_exactly_one_gap() -> None:
         ws._queue_bytes = 0
 
     asyncio.run(_drive(script))
+
+
+def test_read_parking_limits_merged_bytes_and_releases_capacity_across_sessions() -> None:
+    from openprogram.interfaces.server.ws_delivery import NORMAL_QUEUE_BYTES
+
+    async def script(ws) -> None:
+        half = "x" * (NORMAL_QUEUE_BYTES // 2 + 1)
+        first = ws.park_read("s")
+        await ws.send_text(_text("s", half, 0))
+        await ws.send_text(_text("s", half, len(half)))
+        first()
+        second, sibling = ws.park_read("other"), ws.park_read("sibling")
+        await ws.send_text(_text("other", half, 0))
+        await ws.send_text(_text("sibling", half, 0))
+        sibling()
+        second()
+        await ws.send_text('{"type":"end"}')
+
+    sent = asyncio.run(_drive(script))
+    assert _types(sent) == ["transcript_gap", "transcript_gap", "chat_response", "end"]
+    assert [frame["data"]["session_id"] for frame in sent[:-1]] == ["s", "sibling", "other"]
+
+
+def test_read_parking_merges_in_bounded_chunks_without_losing_offsets_or_text() -> None:
+    chunks = [chr(65 + index % 26) * 512 for index in range(1536)]
+
+    async def script(ws) -> None:
+        ws._history_protocol = 3
+        end = ws.park_read("s")
+        for index, text in enumerate(chunks):
+            await ws.send_text(_text("s", text, index * 512))
+        end()
+        await ws.send_text('{"type":"end"}')
+
+    sent = asyncio.run(_drive(script))
+    assert sent[-1]["type"] == "end"
+    assert 1 < len(sent) - 1 < len(chunks)
+    collected = ""
+    for frame in sent[:-1]:
+        data = frame["data"]
+        assert data["offset"] == len(collected)
+        assert len(data["event"]["text"].encode()) <= 32 * 1024
+        collected += data["event"]["text"]
+    assert collected == "".join(chunks)
+
+
+def test_flushing_a_large_parked_burst_recovers_v3_text_instead_of_dropping_the_tail() -> None:
+    async def script(ws) -> None:
+        ws._history_protocol = 3
+        end = ws.park_read("s")
+        for index in range(NORMAL_QUEUE_FRAMES + 8):
+            await ws.send_text(_text("s", "x", index * 2))
+        end()
+        await ws.send_text(_text("sibling", "ok", 0))
+        await ws.send_text('{"type":"end"}')
+
+    sent = asyncio.run(_drive(script))
+    assert _types(sent) == ["transcript_gap", "chat_response", "end"]
+    assert [frame["data"]["session_id"] for frame in sent[:-1]] == ["s", "sibling"]
+
+
+def test_parked_gap_suppresses_only_the_affected_conversation_until_it_leaves_the_queue() -> None:
+    async def script(ws) -> None:
+        ws._history_protocol = 3
+        end = ws.park_read("s")
+        for index in range(MAX_PARKED_FRAMES + 1):
+            await ws.send_text(_update("s", index + 2))
+        end()
+        await ws.send_text(_text("s", "stale", 0))
+        await ws.send_text(_update("s", 400))
+        await ws.send_text(_text("sibling", "ok", 0))
+        await ws.send_text(_text("s", "fresh", 0))
+
+    sent = asyncio.run(_drive(script))
+    assert _types(sent) == ["transcript_gap", "chat_response", "chat_response"]
+    assert [frame["data"]["event"]["text"] for frame in sent[1:]] == ["ok", "fresh"]

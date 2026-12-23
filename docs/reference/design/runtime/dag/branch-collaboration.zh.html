@@ -7,7 +7,7 @@
 <table class="stack">
 <thead><tr><th scope="col">方式</th><th scope="col">入口</th><th scope="col">写入内容</th><th scope="col">DAG 中</th></tr></thead>
 <tbody>
-<tr><th scope="row">消息：A 投递给 B</th><td><code translate="no">send_message(message, to)</code> 或 <code translate="no">sessions send</code></td><td>在 B 的活动末端运行一轮（在 <code translate="no">merged_heads</code> 前先将未合并延伸 <code translate="no">H1 -&gt; H2</code> 吸附到新末端）；目标忙时按 FIFO 串行运行（<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>）或中途引导（<code translate="no">steer=True</code>）</td><td>点线 <code translate="no">1 5</code>，目标分支颜色，悬停显示；不影响泳道和深度</td></tr>
+<tr><th scope="row">A 向 B 投递消息</th><td><code translate="no">send_message(message, to)</code> 或 <code translate="no">sessions send</code>（分支目标、<code translate="no">--from</code>、<code translate="no">--steer</code> 和 <code translate="no">--no-wait</code> 需使用验证通过的 Worker，且不支持独立模式和 stream-json 模式）</td><td>在 B 的活动末端运行一轮（在 <code translate="no">merged_heads</code> 前先将未合并延伸 <code translate="no">H1 -&gt; H2</code> 吸附到新末端）。目标忙时按 FIFO 串行运行（<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>）或中途引导（<code translate="no">steer=True</code>）</td><td>点线 <code translate="no">1 5</code>，目标分支颜色，悬停显示，不影响泳道和深度</td></tr>
 <tr><th scope="row">派发：B 替 A 做事并汇报</th><td><code translate="no">agent(prompt, ...)</code></td><td>子分支或独立会话 B，以及 A 中的 attach 指针；仅当 <code translate="no">card_session == target_session</code> 时运行 <code translate="no">mark_merged</code>，外部会话头部不进入 <code translate="no">merged_heads</code></td><td>spawn 边从任务节点到 B 的根；B 独立成道，从 A 最右列再右一列开始</td></tr>
 <tr><th scope="row">合并：多条分支汇合</th><td><code translate="no">/merge</code>、WebSocket <code translate="no">merge_branches</code> 或 <code translate="no">sessions merge</code></td><td>每个 peer 一个临时 <code translate="no">merge_temp</code> attach 指针（按 <code translate="no">attach_node_ids</code> 精确清理）、一个合并 assistant 节点、一个多父提交</td><td>双环，图中唯一的汇合形状，落在 base 分支泳道；画汇合线，不画 attach 指针</td></tr>
 </tbody>
@@ -17,7 +17,7 @@
 <h2 id="merge">合并</h2>
 <dl class="pairs">
 <dt>语法</dt><dd><code translate="no">/merge [*]&lt;sid&gt;[:&lt;head_id&gt;] ... [-- | :] &lt;message&gt;</code>；从左到右的词法扫描器匹配 peer 规格（<code translate="no">^\*?[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?$</code>），剥离末尾 peer 的尾随 <code translate="no">:</code>（或接受 <code translate="no">--</code>），使 <code translate="no">sid:head_id</code> 内部的冒号绝不会提前切分</dd>
-<dt>无头 CLI</dt><dd><code translate="no">sessions merge &lt;target&gt; &lt;peers...&gt; [-m &lt;message&gt;] [--base &lt;index_or_peer&gt;] [--json]</code> 与 <code translate="no">subagent merge</code>，经运行中的 Worker 执行，使打开的桌面版 App 窗口实时同步</dd>
+<dt>无头 CLI</dt><dd><code translate="no">sessions merge &lt;target&gt; &lt;peers...&gt; [-m &lt;message&gt;] [--base &lt;index_or_peer&gt;] [--json]</code> 与 <code translate="no">subagent merge</code>，经运行中的 Worker 执行，使打开的桌面版 App 窗口实时同步。CLI 仅在确认 Worker 已停止后才在本地合并。若 Worker 合并结果未确认，CLI 不会在本地重复执行。</dd>
 <dt>无 base</dt><dd>各 peer 平等，合并产生新末端</dd>
 <dt>有 base（<code translate="no">*</code>）</dt><dd>带标记的 peer 为 base（跳过前面的空 peer 时精确重映射 <code translate="no">base_idx</code>，若被标记的 peer 本身为空则置 <code translate="no">None</code>），回复延续该 base</dd>
 <dt>省略 <code translate="no">head_id</code> 与忙碌守卫</dt><dd>取该会话当前 HEAD；<code translate="no">/merge</code> 与 <code translate="no">merge_branches</code> 均拒绝任何有轮次正在运行的 peer 会话（<code translate="no">is_turn_running(peer_sid)</code>）</dd>

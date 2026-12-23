@@ -7,6 +7,7 @@
 import { Buffer } from 'buffer'
 import { StringDecoder } from 'string_decoder'
 
+import { getGraphemeSegmenter } from '../utils/intl.js'
 import { PASTE_END, PASTE_START } from './termio/csi.js'
 import { createTokenizer, type Tokenizer } from './termio/tokenize.js'
 
@@ -224,6 +225,26 @@ function parseTextKeypresses(value: string): ParsedInput[] {
   flushPrintable(value.length)
 
   return keys
+}
+
+/** The longest run of characters taken for keys typed one after another.
+ *  Nobody types this far ahead: a longer one is text a terminal without
+ *  bracketed paste handed over, and stays whole. */
+const TYPED_RUN_MAX = 64
+
+/**
+ * The keys of a run of text that one read returned. A key can mean something
+ * else than the text it makes (`e` on a selected row, a space on an option),
+ * so each one has to be an event of its own, however fast they were typed.
+ */
+export function typedKeys(key: ParsedKey): ParsedKey[] {
+  const text = key.sequence ?? ''
+  // A named key, a sequence, a paste, and a line break within text are not a run.
+  if (key.name || key.isPasted || text.length < 2 || text.length > TYPED_RUN_MAX * 4 || /[\p{Cc}]/u.test(text)) {
+    return [key]
+  }
+  const typed = Array.from(getGraphemeSegmenter().segment(text), ({ segment }) => segment)
+  return typed.length < 2 || typed.length > TYPED_RUN_MAX ? [key] : typed.map(parseKeypress)
 }
 
 export function parseMultipleKeypresses(

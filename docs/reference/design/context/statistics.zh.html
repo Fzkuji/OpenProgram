@@ -11,6 +11,10 @@
 <p class="note">每次 API 响应只计算一次分类。若在一次响应内重读动态工具注册表，分类与 <code translate="no">estimated</code> 可能描述不同时刻。</p>
 
 <h2 id="categories">互斥分类</h2>
+<p>原始估算包含 <code translate="no">history_by_role</code>。用户、助手、工具结果和其他四项之和等于本地估算的历史令牌数。它们由同一次分词计算，只保存数字。用户部分包含发给模型的输入块，按用户角色渲染的摘要也计在这里。</p>
+<p><code translate="no">history_by_turn</code> 以最后一条渲染出的用户消息为界，拆分同一个总数。它分别记录此前的历史、这条用户输入，以及之后的助手消息、工具结果和其他输入。由此可见最新请求和相关证据的开销。两种拆分均不从正文推断意图。</p>
+<p>显示时各项按比例缩放至校准后的历史令牌数。尚未记录角色的回合内新增令牌归入其他。</p>
+<p><code translate="no">output_reserve</code> 表示给回复预留的空间。实际输出用量以提供商上报为准。预留空间和分项估算均不重复计入输入总量。</p>
 <table class="stack">
 <thead><tr><th scope="col">分类</th><th scope="col">来源</th><th scope="col">边界</th></tr></thead>
 <tbody>

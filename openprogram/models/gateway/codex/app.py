@@ -42,7 +42,7 @@ what this module adds:
   they move with the switch and back (:func:`move_history`), and one held
   open or just written to is moved later, once it is let go
   (:func:`threads_later`). T3 Code's own threads on the gateway stay there.
-  As Codex leaves the gateway, and every ten minutes while it is off it,
+  As Codex leaves the gateway, and every ten minutes while it is off it (:func:`keep_portable`),
   its rollouts are written so OpenAI takes them (:func:`leave`).
 * **Its projects.** While the app is closed (between a restart's quit and
   open, :func:`app_quit_done`, or as the watcher finds it closed) every
@@ -1010,7 +1010,7 @@ def sessions_quiet(codex_home: Path, now: Optional[float] = None, quiet: float =
 # Restarting the app-server as where Codex sends its requests changes
 # (magpie codexAppStep)
 
-#: How often the watcher looks; how often one app-server is ended before the
+#: How often the watcher looks while it waits for an app-server; how often one app-server is ended before the
 #: row says it can't be; how long after the ended ones are gone a new one has
 #: to start (magpie ``codexAppEvery``, ``codexAppTries``, ``codexAppBackWait``).
 EVERY = 3.0
@@ -1808,28 +1808,87 @@ def _port_at_quit(home: Path) -> None:
     worker.join(PORT_AT_QUIT)
 
 
+_port_at: dict[str, float] = {}
+
+
+def keep_portable(home: Path, now: Optional[float] = None) -> float:
+    """A portable pass when one is due and Codex is off the gateway, and when
+    the next is (``time.time()``): :data:`PORT_AFTER` after the first call,
+    every :data:`PORT_EVERY` after, and one at quit (magpie
+    ``KeepCodexRolloutsPortable``). For the gateway agents' keeper: it is due
+    while no agent is connected and the watcher doesn't run."""
+    now = time.time() if now is None else now
+    key = str(home)
+    if key not in _port_at:
+        _port_at[key] = now + PORT_AFTER
+        atexit.register(_port_at_quit, home)
+    if now >= _port_at[key]:
+        _port_at[key] = now + PORT_EVERY
+        try:
+            if not routed(home):
+                leave(home)
+        except Exception:  # noqa: BLE001 - the next pass
+            _log.info("Codex rollouts not made portable", exc_info=True)
+    return _port_at[key]
+
+
 # The watcher
 
+#: Signalled as Codex's config, sign-in or the app's state is written, and
+#: with the key :data:`_ENDED` as one of the app's app-servers ends.
+TOPIC = "codex.app"
+_ENDED = "ended"
+#: A look even when nothing was announced.
+RESYNC = 300.0
 _watching: dict[str, threading.Thread] = {}
 _watching_lock = threading.Lock()
 
 
+def wanted() -> bool:
+    """Whether the Codex app is watched: a Codex of this instance is connected."""
+    from .. import stash
+    try:
+        return any(agent.partition("#")[0] in ("codex", "codex_cli") for agent in stash.agents())
+    except stash.StashUnreadable:
+        return False
+
+
+def _unsettled() -> bool:
+    """An app-server is to end or to come back, or the app's error page is
+    looked for: nothing announces those, so they are looked at again."""
+    with _watch_lock:
+        return bool(_watch.ended or _watch.crash_by or any(tries < TRIES for tries in _watch.stale.values()))
+
+
+def _tell_when_ended(pids: Iterable[int]) -> bool:
+    """Have the end of the app-servers ``pids`` announced; whether there is one."""
+    from openprogram.host._platform.process_exits import watch_process
+    from openprogram.host._platform.processes import process_start_token
+    pids = list(pids)
+    for pid in pids:
+        watch_process(pid, process_start_token(pid), TOPIC, _ENDED)
+    return bool(pids)
+
+
 def ensure_watching(home: Path) -> None:
-    """Start the watcher of ``home`` once: every :data:`EVERY` seconds a
-    :func:`step`; a portable pass :data:`PORT_AFTER` after it starts and
-    every :data:`PORT_EVERY` after, while Codex is off the gateway, and one
-    at quit (magpie ``KeepCodexAppOnItsProvider``, ``KeepCodexRolloutsPortable``)."""
+    """Start the watcher of ``home`` once: a :func:`step` as Codex's config
+    or sign-in is written or an app-server of the app ends, and every
+    :data:`EVERY` seconds while it waits for something nothing announces. It
+    ends once no Codex is connected and nothing is left to do (magpie
+    ``KeepCodexAppOnItsProvider``)."""
+    from openprogram.host._platform import changes
     key = str(home)
     with _watching_lock:
-        if key in _watching and _watching[key].is_alive():
+        if key not in _watching or not _watching[key].is_alive():
+            _watching[key] = threading.Thread(target=_watch_loop, args=(home,), daemon=True, name="codex-app-watch")
+            _watching[key].start()
             return
-        thread = threading.Thread(target=_watch_loop, args=(home,), daemon=True, name="codex-app-watch")
-        _watching[key] = thread
-        thread.start()
-    atexit.register(_port_at_quit, home)
+    changes.signal(TOPIC)
 
 
 def _watch_loop(home: Path) -> None:
+    from openprogram.host._platform import changes
+    from . import projects as codex_projects
     started_at = time.time()
 
     def held() -> tuple[int, float]:
@@ -1838,25 +1897,41 @@ def _watch_loop(home: Path) -> None:
         inflight, last = busy()
         return inflight, max(last, started_at)
 
-    next_port = time.monotonic() + PORT_AFTER
-    while True:
-        time.sleep(EVERY)
+    def told_when_closed() -> bool:
         try:
-            step(home, busy_=held)
-        except Exception:  # noqa: BLE001 - logged, looked at again
-            _log.exception("watching the Codex app failed")
-        try:
-            from . import projects as codex_projects
-            codex_projects.step(home, app_open)
-        except Exception:  # noqa: BLE001 - the next look
-            _log.info("the Codex app's projects not looked at", exc_info=True)
-        if time.monotonic() >= next_port:
-            next_port = time.monotonic() + PORT_EVERY
+            return _tell_when_ended(app_servers(home))
+        except OSError:
+            return False
+
+    files = changes.watch(home, TOPIC, names={"config.toml", "auth.json", codex_projects.state_path(home).name})
+    with changes.listen(TOPIC) as announced:
+        # what is there now is only noted, so the first look is at once
+        said: set[str] = set()
+        while True:
+            again = RESYNC
             try:
-                if not routed(home):
-                    leave(home)
-            except Exception:  # noqa: BLE001 - the next pass
-                _log.info("Codex rollouts not made portable", exc_info=True)
+                step(home, busy_=held)
+                if problem():  # it goes as the app-servers there now do
+                    again = RESYNC if told_when_closed() else EVERY
+            except Exception:  # noqa: BLE001 - logged, looked at again
+                _log.exception("watching the Codex app failed")
+                again = EVERY
+            try:
+                again = min(again, codex_projects.step(
+                    home, app_open, again=said != {TOPIC}, told_when_closed=told_when_closed))
+            except Exception:  # noqa: BLE001 - the next look
+                _log.info("the Codex app's projects not looked at", exc_info=True)
+            if _unsettled():
+                again = min(again, EVERY)
+            elif not wanted():
+                with _watching_lock:  # a change noted meanwhile keeps it running
+                    if not _unsettled():
+                        files.close()
+                        with _watch_lock:
+                            _watch.seen = False  # not seen from here on
+                        del _watching[str(home)]
+                        return
+            said = changes.wait_for(announced, resync=again, poll=EVERY)
 
 
 # Entry points the Codex agent uses
@@ -1898,10 +1973,9 @@ def keep_up(home: Path) -> None:
 
 def chatgpt_signed_in(home: Path) -> tuple[bool, bool]:
     """Whether Codex is signed in to ChatGPT, and whether that is known: its
-    sign-in, wherever its config keeps it (``codex_store``: ``auth.json`` or
-    the keychain item), holds an access token, and its config doesn't force
-    an API key. A store OpenProgram doesn't read (Codex's encrypted storage,
-    its memory) is unknown. Only whether there is one is read here; the token
+    sign-in in ``auth.json`` (``codex_store``) holds an access token, and its
+    config doesn't force an API key. One Codex keeps in the keychain, which
+    is never looked into, is unknown. Only whether there is one is read here; the token
     itself goes to OpenAI alone (``codex_beside.py``)."""
     import tomllib
     from . import store as codex_store

@@ -493,7 +493,7 @@ class ACPServer:
         return _stop(result, final, _last_failure(adapter.store, execution_id))
 
     def _follow(self, sess: _Session, store, execution_id: str):
-        """Wait for the execution to end.
+        """Wait for the execution to end and its turn to announce it.
 
         Returns its last record and, when the prompt must end while the
         execution has not, why. While the execution is suspended its open
@@ -505,6 +505,7 @@ class ACPServer:
             TERMINAL_EXECUTION_STATUSES,
             ExecutionStatus,
         )
+        from openprogram.runtime.execution.event_effects import wait_until_settled
         from openprogram.runtime.execution.waits import DurableWaitStore, question_frame_data
 
         waits = DurableWaitStore(store)
@@ -514,6 +515,9 @@ class ACPServer:
             sess.wake_event.clear()
             record = store.get_execution(execution_id)
             if record is None or record.status in TERMINAL_EXECUTION_STATUSES:
+                # The turn's last frames come after its end is recorded, and
+                # belong before the answer to this prompt.
+                wait_until_settled(store, execution_id)
                 return record, None
             with sess.lock:
                 if sess.execution_id == execution_id and not sess.cancel_in_flight:
@@ -523,6 +527,7 @@ class ACPServer:
                 if time.monotonic() >= stop_by:
                     return record, None
             elif record.status is ExecutionStatus.RECONCILIATION_REQUIRED:
+                wait_until_settled(store, execution_id)
                 return record, ("the turn stopped and needs reconciliation "
                                 f"({record.reason_code or 'unknown'}); open it in OpenProgram")
             elif record.status is ExecutionStatus.PAUSED:

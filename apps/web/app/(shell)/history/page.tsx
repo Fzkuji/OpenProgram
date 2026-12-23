@@ -1,11 +1,9 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { historyPage } from "@/lib/abilities/page-code";
 
-const HistoryPage = dynamic(
-  () => import("@/components/history/history-page").then((m) => m.HistoryPage),
-  { ssr: false },
-);
+const HistoryPage = dynamic(historyPage, { ssr: false });
 
 export default function Page() {
   return <HistoryPage />;

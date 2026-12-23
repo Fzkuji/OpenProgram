@@ -1,5 +1,5 @@
 import { hasPrimaryModifier } from "../../../../shortcut-keys";
-import { requestSessionLoad, sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
+import { switchBranch } from "@/lib/runtime-bridge/session/checkout";
 /**
  * Renderer: click / dblclick / contextmenu / chat-scroll glue.
  *
@@ -25,7 +25,7 @@ import { requestSessionLoad, sendRuntimeCommand } from "@/lib/runtime-bridge/ses
  
 
 import type { GNode } from "../../types";
-import { getSocket, runtimeState } from "../../../state";
+import { runtimeState } from "../../../state";
 import { useSessionStore, type DetailNode } from "../../../../session-store";
 import {
   _currentHead,
@@ -80,19 +80,8 @@ export async function _checkout(
   // back to the conversation head and the checkout would no-op.
   const target = opts?.exact ? msgId : _leafOfNode[msgId] || msgId;
   if (target === _currentHead) return;
-  const sock = getSocket();
-  if (sock && sock.readyState === WebSocket.OPEN) {
-    runtimeState._postCheckoutScrollTo = msgId;
-    sendRuntimeCommand({
-      action: "checkout_branch",
-      session_id: sessionId,
-      head_msg_id: target,
-    });
-    requestSessionLoad({
-      action: "load_session",
-      session_id: sessionId,
-    }, true);
-  }
+  runtimeState._postCheckoutScrollTo = msgId;
+  if (!(await switchBranch(sessionId, target))) runtimeState._postCheckoutScrollTo = null;
 }
 
 export function _onEdgeDblclick(targetId: string): void {

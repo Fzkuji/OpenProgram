@@ -31,7 +31,7 @@ def _run(events):
     output = SimpleNamespace(content=[])
     stream = _Stream()
     asyncio.run(process_responses_stream(
-        _feed(events), output, stream, model=SimpleNamespace(id="gpt-5.6-luna"),
+        _feed([*events, {"type": "response.completed"}]), output, stream, model=SimpleNamespace(id="gpt-5.6-luna"),
     ))
     return output, stream
 

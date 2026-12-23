@@ -10,17 +10,19 @@
 <tr><th scope="row">API key</th><td>HTTP</td><td>不压缩</td></tr>
 </tbody>
 </table>
-<p class="note">端点 <code translate="no">chatgpt.com/backend-api/codex/responses</code>。两条路都进同一个消费者 <code translate="no">openai_codex._consume</code>，受 <code translate="no">read_budget.ReadBudget</code> 约束：<code translate="no">STREAM_IDLE_TIMEOUT_S</code> 内没有字节、<code translate="no">STREAM_DATA_STALL_TIMEOUT_S</code> 内没有数据，调用方期限和停止按钮以 4 Hz 轮询。</p>
+<p class="note">端点 <code translate="no">chatgpt.com/backend-api/codex/responses</code>。两条路都进同一个消费者 <code translate="no">openai_codex._consume</code>，受 <code translate="no">read_budget.ReadBudget</code> 约束：<code translate="no">STREAM_IDLE_TIMEOUT_S</code> 内没有字节、<code translate="no">STREAM_DATA_STALL_TIMEOUT_S</code> 内没有数据，另有调用方期限，以及每 100 毫秒查询一次的停止信号。</p>
 <h2>WebSocket</h2>
 <p><code translate="no">open_turn</code> 带 HTTP 请求头和 <code translate="no">OpenAI-Beta: responses_websockets=2026-02-06</code> 拨号，发送一条 <code translate="no">{"type":"response.create", …body}</code>，读取的帧就是 SSE 事件的 JSON。<code translate="no">codex.rate_limits</code> 交给<a href="../provider-quota.html">额度存储</a>，不进回复；跳过 <code translate="no">codex.response.metadata</code>、<code translate="no">responsesapi.websocket_timing</code>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">增量规则</th><th scope="col">值</th></tr></thead>
 <tbody>
-<tr><th scope="row">Socket 键</th><td>事件循环、URL、authorization、账号、<code translate="no">prompt_cache_key</code></td></tr>
+<tr><th scope="row">Socket 键</th><td>URL、authorization、账号、代理、<code translate="no">prompt_cache_key</code></td></tr>
 <tr><th scope="row">记住的内容</th><td>形状（除 <code translate="no">input</code> 外全部）；每个输入项和回复输出项的摘要</td></tr>
 <tr><th scope="row">走增量的条件</th><td>形状相同，且输入开头正好是这些项</td></tr>
 <tr><th scope="row">摘要忽略</th><td>id、status、消息的 <code translate="no">phase</code>、空 annotations 和 logprobs；<code translate="no">arguments</code> 按解析后的 JSON 比较</td></tr>
-<tr><th scope="row">换新 socket 重发完整内容</th><td><code translate="no">previous_response_not_found</code>，或复用的 socket 在回复开始前失败</td></tr>
+<tr><th scope="row">换新 socket 重发完整内容</th><td><code translate="no">previous_response_not_found</code>，或后端在回复开始前关闭了保留的 socket</td></tr>
+<tr><th scope="row">写出本轮之前已知失效</th><td>后端已关闭、在电脑睡眠之前或另一个网络上打开、凭据已替换（<a href="request-build.zh.html#provider-loop">到提供方的连接</a>）：在新 socket 上发送完整内容</td></tr>
+<tr><th scope="row">写出本轮之后断开且没有回应</th><td>后端可能已接收：作为可重试的错误交给 <code translate="no">retry_stream</code>，不再发送第二次。如果断开的是新 socket，重试改走 HTTP，因为在有些网络上 socket 能打开却传不了数据</td></tr>
 </tbody>
 </table>
 <h2>缓存路由</h2>
@@ -81,15 +83,16 @@
 <li>隧道内 TLS 握手期间对端重置或关闭隧道，同样是握手失败；</li>
 <li>代理回答前放弃拨号（轮次被停止），代理连接立即关闭，别的不变。</li>
 </ul>
-<p>websockets 16 本身会让这条连接留着，迟到的回答到达时记录 <code translate="no">InvalidStateError</code>；代理不回答就关闭时，它还会把回答流结束两次，所以 <code translate="no">_install_proxy_protocol</code> 换掉了它的代理协议。</p>
-<p>websockets 还在 WebSocket 连接建立之前就在隧道里开始 TLS，而 asyncio 已把这条连接当作建立；此时隧道断开会对它调用 <code translate="no">connection_lost</code>，<code translate="no">_Connection</code> 因为什么都没建立而忽略这次调用。</p>
-<p class="note">回复开始后 socket 断开，按普通可重试的流中断处理。<code translate="no">OPENPROGRAM_CODEX_ZSTD=0</code> 关闭压缩。</p>
+<p>websockets 16 本身会让这条连接留着，迟到的回答到达时记录 <code translate="no">InvalidStateError</code>；代理不回答就关闭时，它还会把回答流结束两次，所以 <code translate="no">host/security/websocket_proxy.py</code> 换掉了它的代理协议。</p>
+<p>websockets 还在 WebSocket 连接建立之前就在隧道里开始 TLS，而 asyncio 已把这条连接当作建立；此时隧道断开会对它调用 <code translate="no">connection_lost</code>，同一文件的 <code translate="no">client_connection()</code> 因为什么都没建立而忽略这次调用。远程电脑连接、mesh 中继、网关的 Realtime 会话和 Responses WebSocket 也用它拨号。</p>
+<p>收到 401 后，可为遭拒的登录凭据刷新一次。HTTP 传输层在刷新前和使用新凭据发送请求前检查取消信号和调用方期限。刷新期间停止时，流以 <code translate="no">aborted</code> 结束。期限已过时，结束请求并停止重试。</p>
+<p class="note">连接中断后，只有尚未提交内容的请求可以自动重试。适配器可保留已收到的部分文本。提供商报告已启动服务端工具时，中断会作为错误返回，避免重复执行。<code translate="no">OPENPROGRAM_CODEX_ZSTD=0</code> 关闭压缩。</p>
 <dl class="pairs">
 <dt>空闲上限</dt><dd><code translate="no">KEEP_IDLE_S</code>，10 分钟</dd>
 <dt>存活上限</dt><dd><code translate="no">KEEP_AGE_S</code>，55 分钟</dd>
 <dt>最多保持</dt><dd><code translate="no">KEEP_MAX</code>，32 个</dd>
-<dt>关闭方式</dt><dd><code translate="no">drain()</code>，经 <code translate="no">http_client.register_loop_closer</code>，在轮次结束后于单独线程执行，回复和最终状态不等它</dd>
-<dt>回复中途被停止</dt><dd>直接关闭，不保留；关闭在同一线程里、循环关闭之前结束（<a href="../reliability/error-and-timeout-mechanism.zh.html#stopping">停止一次调用</a>）</dd>
+<dt>所在位置</dt><dd>进程的提供方循环（<code translate="no">http_transport/sockets.py</code>），不是该轮的循环，所以下一轮的第一个请求就走增量：1,000 条消息时不到完整内容的 10%</dd>
+<dt>回复中途被停止</dt><dd>在提供方循环上关闭，不保留；该轮不等它（<a href="../reliability/error-and-timeout-mechanism.zh.html#stopping">停止一次调用</a>）</dd>
 <dt>关闭结束</dt><dd>后端回应本端的 close 帧即结束；随后由本端断开 TCP，不再等后端约 2 秒后断开</dd>
 </dl>
 <details><summary>代码</summary>

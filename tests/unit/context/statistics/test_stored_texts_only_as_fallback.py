@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from openprogram.runtime.context.token_accounting import session_stats
+from openprogram.state.store.session.reading import parts
 
 
 def _branch() -> list[dict]:
@@ -27,7 +28,7 @@ def _parses(monkeypatch) -> list:
 
     counting = Counting()
     counting.loads = lambda text, *a, **k: (seen.append(text), real(text, *a, **k))[1]
-    monkeypatch.setattr(session_stats, "json", counting)
+    monkeypatch.setattr(parts, "json", counting)
     return seen
 
 

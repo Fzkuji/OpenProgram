@@ -2,7 +2,7 @@
    under it, no fill of its own) and its buttons' size and ink. */
 .bar {
   height: 40px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-light);
   background: var(--bg-primary);
   color: var(--text-secondary);
   font-size: var(--fs-xs);
@@ -56,8 +56,9 @@
 .pageField input:focus { outline: none; border-color: color-mix(in srgb, var(--text-primary) 40%, transparent); }
 
 .findBar {
-  height: 40px;
-  border-bottom: 1px solid var(--border-subtle);
+  min-height: 40px;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--border-light);
   background: var(--bg-primary);
 }
 .field {

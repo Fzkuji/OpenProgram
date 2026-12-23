@@ -242,3 +242,98 @@ test('a pull request without failures offers no fix', async () => {
   assert.doesNotMatch(host.textContent, /Fix failing checks/);
   await unmount();
 });
+
+/** A menu's own facts, which the pill's read leaves out. */
+const summary = ({ branches, worktrees, default_branch, has_remote, gh_available, ...rest }) => rest;
+
+test("the menu's facts and the pull request are read apart from the pill's", async () => {
+  const PR = { number: 9, url: 'https://github.com/o/r/pull/9', state: 'OPEN' };
+  let branch = 'feature'; let failing = false; let answerPr;
+  setup(() => STATUS);
+  const calls = [];
+  globalThis.gitRequest = (action, payload) => {
+    calls.push([action, payload]);
+    if (action === 'git_folder_pull_request') return new Promise((resolve) => { answerPr = () => resolve({ ...payload, pr: PR }); });
+    if (failing) return Promise.resolve({ path: '/apart', status: { path: '/apart', is_repo: true, root: '/apart', error: 'timed out' } });
+    const status = { ...STATUS, root: '/apart', branch, path: '/apart', changes: { files: 0, untracked: 0, conflicts: 0, insertions: 0, deletions: 0 } };
+    return Promise.resolve({ path: '/apart', status: payload.include_branches ? status : summary(status) });
+  };
+  const { host, unmount } = await mount([h(GitChip, { path: '/apart', order: 0 })]);
+  const seg = () => host.querySelector('button.git-seg');
+  const focus = async () => { await act(async () => window.dispatchEvent(new Event('focus'))); await act(async () => {}); };
+
+  assert.deepEqual(calls, [['git_folder_status', { path: '/apart', include_branches: false }]], 'the pill asks for no branch list and no pull request');
+  assert.match(host.textContent, /Reading the repository/, 'a remote that was not read is not "none"');
+  assert.doesNotMatch(host.textContent, /no origin remote|Install and sign in/);
+
+  const read = Object.keys(seg()).find((key) => key.startsWith('__reactProps'));
+  await act(async () => seg()[read].onPointerEnter()); await act(async () => {});
+  assert.deepEqual(calls[2], ['git_folder_pull_request', { path: '/apart', branch: 'feature' }]);
+  assert.equal(host.querySelectorAll('.git-menu-branches > div').length, 2, 'the branches show before GitHub answers');
+  assert.match(host.textContent, /Create pull request/);
+  await focus(); // a read of the pill while GitHub is still asked
+  await act(async () => answerPr());
+  assert.match(host.textContent, /View pull request #9/);
+
+  failing = true; await focus();
+  assert.match(seg().textContent, /feature/, 'a read git could not finish leaves what was shown');
+  failing = false; await focus();
+  assert.match(host.textContent, /View pull request #9/, "the pill's read keeps the menu's facts");
+  assert.equal(host.querySelectorAll('.git-menu-branches > div').length, 2);
+
+  branch = 'main'; await focus();
+  assert.match(seg().textContent, /main/);
+  assert.doesNotMatch(host.textContent, /View pull request/, "another branch does not show this one's pull request");
+  await unmount();
+});
+
+test("a switch shows the branch the checkout is on, whatever its reply says", async () => {
+  const CLEAN = { files: 0, untracked: 0, conflicts: 0, insertions: 0, deletions: 0 };
+  let branch = 'feature'; let reply;
+  setup(() => ({ ...STATUS, root: '/moved', branch, changes: CLEAN }));
+  const read = globalThis.gitRequest;
+  globalThis.gitRequest = async (action, payload) => {
+    if (action !== 'git_switch_branch') return read(action, payload);
+    branch = payload.branch;
+    return { path: payload.path, ...reply };
+  };
+  const { host, unmount } = await mount([h(GitChip, { path: '/moved', order: 0 })]);
+  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  const go = async (name) => { await act(async () => row(name).dispatchEvent(new Event('click', { bubbles: true }))); await act(async () => {}); };
+  const label = () => host.querySelector('.git-seg-label').textContent;
+
+  // The switch happened; only putting the changes back did not.
+  reply = { ok: false, error: 'kept in the stash', code: 'stash_conflict' };
+  await go('main');
+  assert.equal(label(), 'main');
+  assert.match(host.textContent, /latest stash/);
+
+  // The switch happened; the read after it did not finish.
+  reply = { ok: true, status: { path: '/moved', is_repo: true, error: 'git did not answer in time' } };
+  await go('feature');
+  assert.equal(label(), 'feature');
+  await unmount();
+});
+
+test("gh runs only as the person asks where it would read the macOS keychain", async () => {
+  const calls = [];
+  setup(() => STATUS);
+  globalThis.gitRequest = async (action, payload) => {
+    calls.push([action, payload]);
+    if (action === 'git_folder_pull_request') return { ...payload, pr: { number: 9, url: 'https://github.com/o/r/pull/9', state: 'OPEN' } };
+    const status = { ...STATUS, root: '/kept', path: '/kept', gh_asks_keychain: true };
+    return { path: '/kept', status: payload.include_branches ? status : summary(status) };
+  };
+  const { host, unmount } = await mount([h(GitChip, { path: '/kept', order: 0 })]);
+  const seg = host.querySelector('button.git-seg');
+  const props = Object.keys(seg).find((key) => key.startsWith('__reactProps'));
+  await act(async () => seg[props].onPointerEnter()); await act(async () => {});
+  await act(async () => window.dispatchEvent(new Event('focus'))); await act(async () => {});
+  assert.deepEqual([...new Set(calls.map(([action]) => action))], ['git_folder_status']);
+  assert.match(host.textContent, /reads its sign-in from the macOS keychain/);
+  const row = [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith('Look up this branch') && el.className.includes('cursor-pointer'));
+  await act(async () => row.dispatchEvent(new Event('click', { bubbles: true }))); await act(async () => {});
+  assert.deepEqual(calls.at(-1), ['git_folder_pull_request', { path: '/kept', branch: 'feature', asked: true }]);
+  assert.match(host.textContent, /View pull request #9/);
+  await unmount();
+});

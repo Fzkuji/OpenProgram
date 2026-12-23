@@ -458,15 +458,12 @@ def test_the_import_list_of_200_conversations_opens_none(root, tmp_path, folded)
     assert folded == [] and not store._sessions
 
 
-def test_a_pass_that_searches_the_logs_keeps_no_conversation(root):
-    from openprogram.state.store.session.reading import search
-
+def test_indexing_for_a_search_keeps_no_conversation(root):
     writer = SessionStore(root)
     for i in range(3):
         _turns(writer, f"s{i}", 1, agent_trial=False)
     store = SessionStore(root)
-    targets = [store._session_dir(f"s{i}") for i in range(3)]
-    assert len(search._scan_session_dirs(store, targets, "text 0")) == 6
+    assert len(store.search_messages("text 0")) == 6
     assert not store._sessions
 
 

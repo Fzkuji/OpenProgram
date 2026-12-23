@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import os
 import re
@@ -14,6 +13,9 @@ from typing import Any
 
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi import Request
+
+from openprogram.host._platform import runtime_layout, served_version
+from openprogram.host._platform.dev_releases import Releases
 
 _log = logging.getLogger(__name__)
 
@@ -57,8 +59,14 @@ def _installed_revision() -> str:
     the startup revision, names what users are served.
     """
     import openprogram
-    from openprogram.host._platform import served_version
 
+    runtime = served_version.serving()
+    if runtime is not None and isinstance(runtime.layout, Releases):
+        # A deploy of a commit that changed nothing installed names it here only.
+        try:
+            return str(runtime.layout.record(runtime.version)["revision"])
+        except (OSError, ValueError, KeyError):
+            pass
     root = Path(openprogram.__file__).resolve().parents[1]
     if (root / ".git").exists():
         return _head_sha()
@@ -67,22 +75,22 @@ def _installed_revision() -> str:
 
 def _runtime_version() -> str | None:
     """The sealed version this worker serves, when it runs from one."""
-    from openprogram.host._platform import served_version
-
-    runtime = served_version.serving()
-    return runtime.version if runtime is not None else None
+    return served_version.serving().version if runtime_layout.current_runtime() is not None else None
 
 
-@functools.lru_cache(maxsize=1)
-def _release_of(_version: str | None) -> str:
-    from openprogram.operations.self_update.github_release.availability import current_version
-
-    return current_version()
+#: (sealed version, its release number) of the last answer.
+_release: tuple[str | None, str] | None = None
 
 
-def _product_version() -> str:
+async def _product_version() -> str:
     """The release being served; it changes only when a version is taken over."""
-    return _release_of(_runtime_version())
+    global _release
+    version = _runtime_version()
+    if _release is None or _release[0] != version:
+        # The package's metadata is looked for in every folder of sys.path.
+        # Not through github_release.availability, which loads an HTTP client.
+        _release = version, await asyncio.to_thread(served_version.release)
+    return _release[1]
 
 
 def _subsystems() -> dict:
@@ -274,7 +282,7 @@ def register(app):
         The desktop shell compares the version with its own after an update.
         It names the product release only, nothing about this machine or user.
         """
-        return JSONResponse(content={"status": "ok", "version": _product_version()})
+        return JSONResponse(content={"status": "ok", "version": await _product_version()})
 
     @app.get("/healthz/live")
     async def healthz_live(request: Request):
@@ -282,7 +290,7 @@ def register(app):
         auth = request.scope.get("state", {}).get("authority") if isinstance(request.scope.get("state"), dict) else None
         payload: dict[str, Any] = {"status": "alive"}
         if isinstance(auth, dict) and auth:
-            payload["version"] = _product_version()
+            payload["version"] = await _product_version()
             payload["pid"] = os.getpid()
         return JSONResponse(
             content=payload,

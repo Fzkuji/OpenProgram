@@ -55,6 +55,22 @@ def test_a_child_that_exits_is_announced_promptly(following):
     assert process_exits.watched() == 0
 
 
+def test_a_start_that_cannot_be_read_does_not_end_the_watch(following):
+    def fails(_pid):
+        raise subprocess.TimeoutExpired("ps", 3)
+
+    child = _child(30)
+    try:
+        with changes.listen("exits") as listener:
+            process_exits.watch_process(child.pid, "birth", "exits", "child", identify=fails)
+            assert listener.wait(1.0) == set()
+            child.kill()
+            assert _wait(listener, time.monotonic() + 5.0) == {"exits:child"}
+    finally:
+        child.kill()
+        child.wait()
+
+
 def test_a_pid_now_owned_by_another_process_is_announced_at_once(following):
     child = _child(30)
     try:

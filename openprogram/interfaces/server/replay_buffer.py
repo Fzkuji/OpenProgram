@@ -4,13 +4,14 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass
-import json
 import logging
 import queue
 import threading
 import time
 from typing import Any, Callable, Collection
 import uuid
+
+from openprogram.host._platform import json_codec
 
 _log = logging.getLogger(__name__)
 
@@ -48,7 +49,7 @@ def extract_session_id(payload: str | dict | None) -> str | None:
         if not payload or "session_id" not in payload:
             return None
         try:
-            frame = json.loads(payload)
+            frame = json_codec.loads(payload)
         except (TypeError, ValueError):
             return None
         if not isinstance(frame, dict):
@@ -84,7 +85,7 @@ def extract_workspace_id(payload: str | dict | None) -> str | None:
         if not payload or "workspace_id" not in payload:
             return None
         try:
-            frame = json.loads(payload)
+            frame = json_codec.loads(payload)
         except (TypeError, ValueError):
             return None
         if not isinstance(frame, dict):
@@ -127,12 +128,12 @@ class _ReplaySubscriber:
 
 def _stamp_seq_if_missing(payload: str, seq: int) -> str:
     try:
-        parsed = json.loads(payload)
+        parsed = json_codec.loads(payload)
     except ValueError:
         return payload
     if isinstance(parsed, dict) and "seq" not in parsed:
         parsed["seq"] = seq
-        return json.dumps(parsed, default=str)
+        return json_codec.dumps_text(parsed)
     return payload
 
 
@@ -328,12 +329,12 @@ class FrameReplayBuffer:
                     self._next_seq = assigned_seq + 1
                 elif any(e.seq == assigned_seq for e in self._entries):
                     stamped_existing = envelope if "seq" in envelope else {**envelope, "seq": assigned_seq}
-                    return assigned_seq, json.dumps(stamped_existing, default=str), stamped_existing
+                    return assigned_seq, json_codec.dumps_text(stamped_existing), stamped_existing
             else:
                 assigned_seq = self._next_seq
                 self._next_seq += 1
             stamped = envelope if "seq" in envelope else {**envelope, "seq": assigned_seq}
-            payload = json.dumps(stamped, default=str)
+            payload = json_codec.dumps_text(stamped)
             entry, subs = self._append_entry_locked(
                 payload=payload,
                 seq=assigned_seq,
@@ -555,16 +556,13 @@ class CrossWorkerBroadcastBridge:
         principal_id: str | None = None,
         workspace_id: str | None = None,
     ) -> int:
-        encoded = json.dumps(
-            {
-                "origin_worker": self.worker_id,
-                "payload": str(payload),
-                "session_id": session_id,
-                "principal_id": principal_id,
-                "workspace_id": workspace_id,
-            },
-            separators=(",", ":"),
-        )
+        encoded = json_codec.dumps_text({
+            "origin_worker": self.worker_id,
+            "payload": str(payload),
+            "session_id": session_id,
+            "principal_id": principal_id,
+            "workspace_id": workspace_id,
+        })
         return int(self._adapter.publish(self._channel, encoded))
 
     def poll_once(self, *, limit: int = 200) -> int:
@@ -575,7 +573,7 @@ class CrossWorkerBroadcastBridge:
                 if int(seq) > self._cursor:
                     self._cursor = int(seq)
             try:
-                env = json.loads(raw)
+                env = json_codec.loads(raw)
             except (TypeError, ValueError):
                 continue
             if not isinstance(env, dict):
@@ -656,7 +654,7 @@ class CrossWorkerBroadcastBridge:
                 if c_seq > batch_cursor:
                     batch_cursor = c_seq
                 try:
-                    env = json.loads(raw_env)
+                    env = json_codec.loads(raw_env)
                 except (TypeError, ValueError):
                     continue
                 if not isinstance(env, dict):

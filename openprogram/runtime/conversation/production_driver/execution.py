@@ -5,6 +5,7 @@ from openprogram.runtime.conversation.checkpoint import AgentContinuation
 import inspect
 import time
 from openprogram.runtime.conversation.production_driver import shared
+from openprogram.runtime.events import turn_performance
 from openprogram.runtime.execution.attempts import AttemptRecord, AttemptStatus
 from openprogram.runtime.execution.model import CommandKind, CommandStatus
 from openprogram.runtime.execution.admission_input.runtime_contract import canonical_json_bytes
@@ -42,6 +43,8 @@ class ExecutionOperations:
                 if stamp:
                     frame = {**frame, "data": {**data, **stamp}}
             sink(frame)
+            if isinstance(frame, shared.Mapping):
+                turn_performance.frame_handed_over(frame)
 
         return emit
 
@@ -54,9 +57,22 @@ class ExecutionOperations:
         continuation: AgentContinuation | None = None,
         steer_inputs: tuple[shared.Mapping[str, shared.Any], ...] = (),
     ) -> shared.Any:
+        from openprogram.runtime.conversation.turn_runtime.completion import expect_close
+
+        close = expect_close()
+
+        # On a worker thread: the close delivers queued messages, which starts
+        # event loops of its own.
+        async def finish(result: shared.Any, **reason: shared.Any) -> None:
+            await shared.asyncio.to_thread(
+                self._finish_attempt, attempt, result, cancel_event, close=close, **reason)
+
+        async def owner_lost() -> None:
+            await shared.asyncio.to_thread(self._recover_owner_loss, attempt, cancel_event, close=close)
+
         try:
             result = await shared.asyncio.to_thread(
-                self._run_turn,
+                turn_performance.in_turn_thread, self._run_turn,
                 attempt,
                 request,
                 cancel_event,
@@ -65,27 +81,25 @@ class ExecutionOperations:
             )
         except shared.asyncio.CancelledError:
             if cancel_event.is_set():
-                self._finish_attempt(attempt, None, cancel_event)
+                await finish(None)
             else:
-                self._recover_owner_loss(attempt)
+                await owner_lost()
             return None
         except Exception as exc:
             from openprogram.runtime.conversation.run_control import is_worker_stopping
             if is_worker_stopping() and not cancel_event.is_set():
-                self._recover_owner_loss(attempt)
+                await owner_lost()
                 return None
             if cancel_event.is_set():
-                self._finish_attempt(attempt, None, cancel_event)
+                await finish(None)
             else:
                 shared._log.exception("Agent execution %s failed in its runner", attempt.execution_id)
                 failure = type(
                     "RunnerFailure", (),
                     {"failed": True, "error": f"{type(exc).__name__}: {exc}"},
                 )()
-                self._finish_attempt(
-                    attempt,
+                await finish(
                     failure,
-                    cancel_event,
                     failure_reason=("system_access_unavailable" if isinstance(exc, shared.AgentDriverError)
                                     and exc.code == "system_access_unavailable" else "agent_runner_error"),
                 )
@@ -95,9 +109,9 @@ class ExecutionOperations:
             # Process-level termination and other non-Exception failures do
             # not provide a trustworthy runner outcome. Let canonical owner
             # recovery decide the terminal state under the exact owner fence.
-            self._recover_owner_loss(attempt)
+            await owner_lost()
             return None
-        self._finish_attempt(attempt, result, cancel_event)
+        await finish(result)
         # A settings update may race wait publication. Recheck only after
         # _run_turn has released the old runtime and cancellation token.
         from openprogram.runtime.permissions import reconcile_permission_waits

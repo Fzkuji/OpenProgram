@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 
 import pytest
@@ -119,3 +120,26 @@ def test_a_hook_that_changes_its_copy_changes_nobody_elses(config_file):
     reloader.reload()
     assert told == [{"a": {"b": 1}}]
     assert reloader.reload().changed_keys == ()
+
+
+def test_the_watcher_sleeps_until_the_configuration_is_written(config_file, monkeypatch):
+    from openprogram.host._platform import changes
+    from openprogram.state import paths
+
+    monkeypatch.setattr(paths, "get_config_path", user_config.get_config_path)
+    monkeypatch.setattr(changes, "file_events_available", lambda: True)
+    config_file({"spend": {"global_cap_usd": 1}})
+    looked, told = threading.Event(), threading.Event()
+    reloader = ConfigReloader()
+    reloader.register_hook("hook", lambda cfg, _changed: cfg["spend"]["global_cap_usd"] == 2 and told.set())
+    reloader.check()
+    check = reloader.check
+    monkeypatch.setattr(reloader, "check", lambda: (looked.set(), check())[1])
+    reloader.start_watcher(interval_s=0.05)
+    try:
+        assert not looked.wait(0.4), "nothing was written, so nothing is looked at"
+        written = time.monotonic()
+        user_config.update_config(lambda cfg: cfg["spend"].update(global_cap_usd=2))
+        assert told.wait(5) and time.monotonic() - written < 0.2
+    finally:
+        reloader.stop_watcher()

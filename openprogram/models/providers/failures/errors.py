@@ -252,10 +252,39 @@ BILLING_MARKERS = (
 )
 
 
+# Google sends one sentence, "You exceeded your current quota", for a limit per
+# minute and for one per day; the details beside it say which. They are read
+# from the text, where an SDK puts them as JSON or as a Python repr.
+_QUOTA_ID = re.compile(r"""quotaId\\*['"]\s*:\s*\\*['"]([^'"\\]+)""", re.IGNORECASE)
+_RETRY_DELAY = re.compile(r"""retryDelay\\*['"]\s*:\s*\\*['"](\d+(?:\.\d+)?s)""", re.IGNORECASE)
+
+
+def _daily_quota(text: str) -> bool:
+    return any("perday" in quota.lower() for quota in _QUOTA_ID.findall(text or ""))
+
+
+# A longer ``retryDelay`` is the reset of a plan's allowance, not of a rate.
+_SHORT_LIMIT_S = 120.0
+
+
+def _short_limit(text: str) -> bool:
+    """Whether the structured details of a 429 name a limit that clears in seconds.
+
+    Any daily quota among them decides the other way: its ``retryDelay`` is
+    also a few seconds, and waiting that long cannot help.
+    """
+    if _daily_quota(text):
+        return False
+    if any("perminute" in quota.lower() for quota in _QUOTA_ID.findall(text or "")):
+        return True
+    delays = [float(delay[:-1]) for delay in _RETRY_DELAY.findall(text or "")]
+    return bool(delays) and max(delays) <= _SHORT_LIMIT_S
+
+
 def is_billing_exhausted(text: str) -> bool:
     """Whether an error body says the account has no credit or balance left."""
     low = (text or "").lower()
-    return any(m in low for m in BILLING_MARKERS)
+    return any(m in low for m in BILLING_MARKERS) and not _short_limit(low)
 
 
 # A spent quota arrives as 429 like ordinary throttling, but resets hours
@@ -268,6 +297,14 @@ _PERMANENT_MARKERS_QUOTA = (
     "quota exceeded",
     "用量上限",  # MiniMax Token Plan, sent as a 429 rate_limit_error (2056)
 ) + BILLING_MARKERS
+
+
+def is_quota_spent(text: str) -> bool:
+    """Whether an error body says a plan's quota or an account's credit is used up."""
+    low = (text or "").lower()
+    return _daily_quota(low) or (any(m in low for m in _PERMANENT_MARKERS_QUOTA) and not _short_limit(low))
+
+
 # Provider-internal generation failures that arrive WITHOUT an HTTP
 # status (e.g. xAI's mid-stream ``APIError: Internal error during token
 # generation``). Same recovery as a 5xx: retryable provider_internal.
@@ -312,9 +349,10 @@ _TRANSPORT_EXC_NAMES = frozenset({
     # openai / anthropic SDK wrappers around the httpx failures above
     "APIConnectionError",
     "APITimeoutError",
-    # SSE-layer (openai-codex)
+    # SSE-layer
     "StreamIdleTimeout",
     "StreamTotalTimeout",
+    "StreamTruncated",
     # Python builtins
     "ConnectionError",
     "ConnectionResetError",
@@ -377,7 +415,7 @@ def classify_error(
             # caller into a retry it can never win, and tells the user
             # "too many requests" when the real answer is "your plan is
             # out until <date>".
-            if any(m in msg for m in _PERMANENT_MARKERS_QUOTA):
+            if is_quota_spent(msg):
                 return ErrorReason.AUTHORIZATION, False
             return ErrorReason.RATE_LIMIT, True
         if http_status in (401, 402, 403) and is_billing_exhausted(msg):
@@ -619,12 +657,12 @@ def failure_cause(exc: BaseException, *, now: Optional[float] = None) -> Optiona
                 "limit": extra.get("limit"), "resets_at": extra.get("resets_at"),
                 "account": extra.get("account"), "other_limits": extra.get("other_limits") or []}
 
-    if status == 402 or any(m in lowered for m in _PERMANENT_MARKERS_QUOTA) \
+    if status == 402 or is_quota_spent(lowered) \
             or (status == 429 and "insufficient" in lowered):
         resets_at, _plan = _body_reset(text, now)
         retry_after = next((getattr(e, "retry_after_s", None) for e in chain
                             if isinstance(getattr(e, "retry_after_s", None), (int, float))), None)
-        if resets_at is None and retry_after:
+        if resets_at is None and retry_after and not _daily_quota(text):
             resets_at = now + float(retry_after)
         limit = account = None
         others: list[dict] = []
@@ -679,8 +717,23 @@ def _retry_after_date_seconds(value: str) -> Optional[float]:
         return None
 
 
+_TEXT_DELAY = re.compile(r"(?:\bretry in|\btry again in|\breset after)\s+(\d[\d.hms]*)", re.IGNORECASE)
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)", re.IGNORECASE)
+_UNIT_SECONDS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def _body_retry_after(text: str) -> Optional[float]:
+    """The wait an error body asks for: Google's ``retryDelay`` ("12s"),
+    "Please retry in 850.3ms", OpenAI's "Please try again in 6m0s"."""
+    waits = [sum(float(value) * _UNIT_SECONDS[unit.lower()] for value, unit in _DURATION_PART.findall(delay))
+             for delay in [*_RETRY_DELAY.findall(text), *_TEXT_DELAY.findall(text)]]
+    # The structured delay drops the fraction the sentence gives.
+    longest = max(waits, default=0.0)
+    return longest if longest > 0 else None
+
+
 def parse_retry_after(headers: Any | None, error_text: str = "") -> Optional[float]:
-    """Extract ``Retry-After`` seconds from response headers.
+    """Seconds the provider asks to wait, from its headers, else from its error body.
 
     Handles all three forms providers use (matching OpenClaw / OpenCode):
 
@@ -689,8 +742,13 @@ def parse_retry_after(headers: Any | None, error_text: str = "") -> Optional[flo
       * ``Retry-After: <HTTP-date>`` — absolute time → seconds-from-now
 
     ``headers`` accepts anything dict-like or httpx.Headers; ``None`` is OK.
-    ``error_text`` is reserved for future body-pattern parsing.
+    ``error_text`` is read when the headers say nothing (:func:`_body_retry_after`).
     """
+    waits = _header_retry_after(headers)
+    return _body_retry_after(error_text) if waits is None and error_text else waits
+
+
+def _header_retry_after(headers: Any | None) -> Optional[float]:
     if headers is None:
         return None
     try:
@@ -790,6 +848,7 @@ __all__ = [
     "error_kind",
     "failure_cause",
     "is_billing_exhausted",
+    "is_quota_spent",
     "parse_retry_after",
     "had_image",
 ]

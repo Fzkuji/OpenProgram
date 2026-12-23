@@ -228,6 +228,7 @@ def test_responses_stream_without_done_preserves_full_accumulated_tool_arguments
             "output_index": 0,
             "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read", "arguments": ""},
         }
+        yield {"type": "response.completed"}
 
     model = Model(id="gpt-5", name="gpt-5", api="openai-responses", provider="openai", base_url="https://api.openai.com/v1")
     output = AssistantMessage(role="assistant", content=[], api="openai-responses", provider="openai", model="gpt-5", timestamp=0)

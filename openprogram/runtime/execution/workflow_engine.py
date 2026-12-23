@@ -24,6 +24,7 @@ from openprogram.runtime.execution.workflows import (
     DurableWorkflowRuntime,
     StepDefinition,
 )
+from openprogram.state import work
 from openprogram.state.backend_adapter import get_state_backend_adapter
 from openprogram.state.relational import (
     RelationalStore,
@@ -142,6 +143,12 @@ class WorkflowRunRecord:
     workspace_id: str = "default"
     parent_execution_id: str | None = None
     traceparent: str | None = None
+    compensation_epoch: int = 0
+
+    @property
+    def step_namespace(self) -> str:
+        """Ordinary retries reuse the epoch. A retry after compensation begins a new one."""
+        return f"comp{self.compensation_epoch}" if self.compensation_epoch else ""
 
 
 @dataclass(frozen=True)
@@ -279,6 +286,15 @@ class WorkflowStateStore:
                             "ALTER TABLE workflow_dlq ADD COLUMN IF NOT EXISTS traceparent TEXT;"
                         ),
                     ),
+                    SchemaMigration(
+                        version=7,
+                        description="persist the current workflow compensation epoch",
+                        sql_sqlite="ALTER TABLE workflow_runs ADD COLUMN compensation_epoch INTEGER NOT NULL DEFAULT 0;",
+                        sql_postgres=(
+                            "ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS "
+                            "compensation_epoch INTEGER NOT NULL DEFAULT 0;"
+                        ),
+                    ),
                 ],
             )
             return
@@ -295,6 +311,10 @@ class WorkflowStateStore:
         with self._lock:
             self._conn.executescript(_WORKFLOW_SCHEMA_SQL + "\n" + _WORKFLOW_TIMERS_DDL)
             rcols = {r["name"] for r in self._conn.execute("PRAGMA table_info(workflow_runs)").fetchall()}
+            if "compensation_epoch" not in rcols:
+                self._conn.execute(
+                    "ALTER TABLE workflow_runs ADD COLUMN compensation_epoch INTEGER NOT NULL DEFAULT 0"
+                )
             if "workspace_id" not in rcols:
                 self._conn.execute(
                     "ALTER TABLE workflow_runs ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'"
@@ -364,6 +384,7 @@ class WorkflowStateStore:
             outputs=outputs if isinstance(outputs, dict) else {},
             suspended_signal=row["suspended_signal"],
             retry_count=int(row["retry_count"]),
+            compensation_epoch=int(row["compensation_epoch"]),
             max_retries=int(row["max_retries"]),
             last_error=row["last_error"],
             created_at=float(row["created_at"]),
@@ -417,9 +438,9 @@ class WorkflowStateStore:
                 """
                 INSERT INTO workflow_runs (
                     execution_id, attempt_id, workflow_name, session_id, status,
-                    input_json, outputs_json, suspended_signal, retry_count,
+                    input_json, outputs_json, suspended_signal, retry_count, compensation_epoch,
                     max_retries, last_error, created_at, updated_at, workspace_id, parent_execution_id, traceparent
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(execution_id) DO NOTHING
                 """,
                 (
@@ -432,6 +453,7 @@ class WorkflowStateStore:
                     json.dumps(rec.outputs, ensure_ascii=False, default=str),
                     rec.suspended_signal,
                     int(rec.retry_count),
+                    int(rec.compensation_epoch),
                     int(rec.max_retries),
                     rec.last_error,
                     float(rec.created_at),
@@ -495,15 +517,16 @@ class WorkflowStateStore:
                 f"""
                 INSERT INTO workflow_runs (
                     execution_id, attempt_id, workflow_name, session_id, status,
-                    input_json, outputs_json, suspended_signal, retry_count,
+                    input_json, outputs_json, suspended_signal, retry_count, compensation_epoch,
                     max_retries, last_error, created_at, updated_at, workspace_id, parent_execution_id, traceparent
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(execution_id) DO UPDATE SET
                     attempt_id = excluded.attempt_id,
                     status = excluded.status,
                     outputs_json = excluded.outputs_json,
                     suspended_signal = excluded.suspended_signal,
                     retry_count = excluded.retry_count,
+                    compensation_epoch = excluded.compensation_epoch,
                     max_retries = excluded.max_retries,
                     last_error = excluded.last_error,
                     updated_at = excluded.updated_at,
@@ -522,6 +545,7 @@ class WorkflowStateStore:
                     json.dumps(rec.outputs, ensure_ascii=False, default=str),
                     rec.suspended_signal,
                     int(rec.retry_count),
+                    int(rec.compensation_epoch),
                     int(rec.max_retries),
                     rec.last_error,
                     float(rec.created_at),
@@ -848,7 +872,16 @@ class WorkflowStateStore:
                 (tid,),
             ).fetchone()
             assert row is not None
-            return self._row_to_timer(row)
+        work.added(work.TIMERS)
+        return self._row_to_timer(row)
+
+    def next_due(self) -> float | None:
+        """When the next timer wakes, or the lease of one being fired runs out."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MIN(CASE status WHEN 'pending' THEN wake_at ELSE lease_expires_at END) AS due "
+                "FROM workflow_timers WHERE status IN ('pending', 'firing')").fetchone()
+        return float(row["due"]) if row is not None and row["due"] is not None else None
 
     def claim_due_timers(
         self,
@@ -956,7 +989,8 @@ class WorkflowStateStore:
                     (str(timer_id),),
                 )
             self._conn.commit()
-            return cur.rowcount == 1
+        work.added(work.TIMERS)
+        return cur.rowcount == 1
 
     def list_timers(
         self,
@@ -1153,7 +1187,6 @@ class WorkflowEngine:
         effects = EffectStore(exec_store)
         conc = max(1, int(max_concurrency or definition.default_max_concurrency))
         cur = run_rec
-        comp_epoch = 0
         task_now = asyncio.current_task()
         if task_now is not None:
             with self._active_lock:
@@ -1223,12 +1256,11 @@ class WorkflowEngine:
                 ):
                     return await _finish_cancelled()
 
-                ns = f"comp{comp_epoch}" if comp_epoch > 0 else ""
                 rt = DurableWorkflowRuntime(
                     effects,
                     execution_id=cur.execution_id,
                     attempt_id=cur.attempt_id,
-                    step_namespace=ns,
+                    step_namespace=cur.step_namespace,
                     timer_scheduler=lambda sig, wake_at, pl, _eid=cur.execution_id: state_store.schedule_timer(
                         _eid, sig, wake_at, payload=pl, now=float(self._clock())
                     ),
@@ -1343,17 +1375,18 @@ class WorkflowEngine:
                     await self._emit_workflow_event_async("workflow_suspended", updated)
                     return updated
 
-                if result.status == "compensated":
-                    comp_epoch += 1
-
+                new_namespace = result.status == "compensated"
                 err_text = result.error or f"workflow ended with status {result.status}"
-                if cur.retry_count < cur.max_retries:
+                if cur.retry_count < cur.max_retries and await asyncio.to_thread(
+                    rt.permits_retry, new_namespace=new_namespace,
+                ):
                     cur = replace(
                         cur,
                         status="running",
                         outputs=dict(result.outputs),
                         suspended_signal=None,
                         retry_count=cur.retry_count + 1,
+                        compensation_epoch=cur.compensation_epoch + int(new_namespace),
                         last_error=err_text,
                         updated_at=now,
                     )
@@ -1586,6 +1619,7 @@ class WorkflowEngine:
                     EffectStore(exec_store),
                     execution_id=rec.execution_id,
                     attempt_id=rec.attempt_id,
+                    step_namespace=rec.step_namespace,
                 )
                 await asyncio.to_thread(rt.deliver_signal, signal_key, payload=payload)
             return await self._run_with_retries(rec, definition)
@@ -1814,14 +1848,15 @@ class WorkflowEngine:
         params = list(inspect.signature(definition.steps_factory).parameters.values())
         if len(params) >= 2:
             exec_store, state_store = self._stores()
+            source = state_store.get_run(source_execution_id) if source_execution_id else None
             dummy_rt = DurableWorkflowRuntime(
                 EffectStore(exec_store),
                 execution_id=source_execution_id or "__inspect__",
                 attempt_id="__inspect__",
+                step_namespace=source.step_namespace if source else "",
                 clock=self._clock,
                 inspect_mode=True,
             )
-            _ = state_store
             raw_steps = list(definition.steps_factory(dict(input_data), dummy_rt))
         else:
             raw_steps = list(definition.steps_factory(dict(input_data)))
@@ -2300,6 +2335,10 @@ class WorkflowEngine:
                     "error": f"{type(exc).__name__}: {exc}",
                 })
         return outcomes
+
+    def next_timer_due(self) -> float | None:
+        """When :meth:`process_due_timers` has something to do next."""
+        return self._stores()[1].next_due()
 
     def _queue_adapter(self, queue_adapter: Any = None) -> Any:
         return queue_adapter if queue_adapter is not None else get_state_backend_adapter()

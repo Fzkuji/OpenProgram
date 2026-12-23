@@ -23,6 +23,7 @@ FILES = {
     FRONTEND + "_next/static/chunks/old.js": "old",
     FRONTEND + "docs/index.html": "docs",
     FRONTEND + "tui/index.js": "tui",
+    "openprogram/interfaces/cli/dist/index.mjs": "tui",
 }
 
 
@@ -59,6 +60,7 @@ def layout(tmp_path: Path) -> Layout:
     ({}, "pages", (), False),
     ({FRONTEND + "chat.html": "new"}, "pages", ("web",), False),
     ({FRONTEND + "docs/index.html": "new", FRONTEND + "tui/index.js": "new"}, "pages", ("docs", "terminal"), False),
+    ({"openprogram/interfaces/cli/dist/index.mjs": "new"}, "pages", ("terminal",), False),
     ({"openprogram/programs/tools/a.py": "new"}, "outer", ("programs",), True),
     ({"openprogram/interfaces/server/routes/a.py": "new", FRONTEND + "chat.html": "new"}, "outer", ("interfaces", "web"), True),
     ({"openprogram/runtime/loop.py": "new"}, "core", ("runtime",), True),

@@ -231,7 +231,24 @@ def _batch():
     )]
 
 
-def test_a_write_counts_itself_even_when_its_commit_fails(repo):
+def test_a_write_counts_itself_even_when_its_commit_fails(repo, monkeypatch):
+    from openprogram.state.memory.runtime.online import OnlineMemoryRuntime
+
+    runtime = OnlineMemoryRuntime(repo, token_counter=len)
+    accepted = []
+
+    def fail_history(message):
+        assert [turn.message_id for turn in accepted] == ["m1"]
+        raise RuntimeError("history unavailable")
+
+    monkeypatch.setattr(runtime.store, "git_commit", fail_history)
+    with pytest.raises(RuntimeError, match="history unavailable"):
+        runtime.process(_batch(), lambda space, batch: [], mark=accepted.extend, force=True)
+    state = runtime.store.load()
+    assert (state.local_batches, state.local_tokens) == (1, 50)
+
+
+def test_a_failed_source_mark_leaves_the_write_uncounted(repo):
     from openprogram.state.memory.runtime.online import OnlineMemoryRuntime
 
     runtime = OnlineMemoryRuntime(repo, token_counter=len)
@@ -239,10 +256,10 @@ def test_a_write_counts_itself_even_when_its_commit_fails(repo):
     def mark(batch):
         raise RuntimeError("store down")
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="store down"):
         runtime.process(_batch(), lambda space, batch: [], mark=mark, force=True)
     state = runtime.store.load()
-    assert (state.local_batches, state.local_tokens) == (1, 50)
+    assert (state.local_batches, state.local_tokens, state.write_commits_since_global) == (0, 0, 0)
 
 
 def test_an_unhandled_batch_is_not_counted(repo):

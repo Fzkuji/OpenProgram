@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import inspect
 from pathlib import Path
+import sys
 import threading
 import time
 
@@ -72,6 +73,10 @@ def reject_unit_background_threads(
         replaced_thread_class = threading.Thread is not original_thread
         if replaced_thread_class:
             threading.Thread = original_thread
+        # What a process does as it ends: its open databases are flushed and closed, which also ends their thread.
+        databases = sys.modules.get("openprogram.state.store.record.database")
+        if databases is not None:
+            databases.close_all()
 
         for thread in started_threads:
             cancel = getattr(thread, "cancel", None)

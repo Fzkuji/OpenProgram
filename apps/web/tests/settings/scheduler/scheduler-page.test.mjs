@@ -29,6 +29,7 @@ const { ManagePageHeader } = await import("../../../components/ui/manage-page.ts
 const header = (parts) => h(ManagePageHeader, { title: "Tasks", ...parts });
 const SchedulerPage = () => h(ScheduledTasks, { header });
 const { forgetKept } = await import("../../../lib/abilities/kept-read.ts");
+const { prefetchScheduler } = await import("../../../components/scheduler/scheduler-reads.ts");
 
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
@@ -68,6 +69,46 @@ test("a failed task load shows no notice and the list arrives on a quiet retry",
   assert.equal(view.container.querySelector('[role="alert"]'), null);
   assert.match(view.container.textContent, /Daily brief/);
   assert.equal(button(view.container, "New task").disabled, false);
+  await view.unmount();
+});
+
+test("a refused memory read is asked once, not again and again", async () => {
+  const calls = stubFetch([
+    ["/api/scheduler/tasks", () => json(200, [])],
+    ["/api/memory/refs", () => json(400, { error: "bad topic" })],
+  ]);
+  const view = await render(h(SchedulerPage));
+  await view.act(settle);
+  await view.act(() => button(view.container, "Use Daily brief").click());
+  // A read that failed for the moment is repeated after 0.5 s.
+  await view.act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+  assert.equal(calls.filter(([url]) => url.startsWith("/api/memory/refs")).length, 1);
+  await view.unmount();
+});
+
+test("memory is read when the form opens, and saving before it arrives keeps the task's reference", async () => {
+  let answerRefs;
+  const task = { id: "1", title: "Daily brief", type: "recurring", enabled: true, prompt: "p", cron: "0 8 * * 1-5", memory_refs: [{ workspace_id: "w-1", memory_id: "mem-a" }] };
+  let sent;
+  const calls = stubFetch([
+    ["/api/scheduler/tasks/1", (_url, init) => { sent = JSON.parse(init.body); return json(200, { ...task, ...sent }); }],
+    ["/api/scheduler/tasks", () => json(200, [task])],
+    ["/api/memory/refs", () => new Promise((resolve) => { answerRefs = resolve; })],
+  ]);
+  const refReads = () => calls.filter(([url]) => url.startsWith("/api/memory/refs")).length;
+  const view = await render(h(SchedulerPage));
+  await prefetchScheduler();
+  await view.act(settle);
+  assert.equal(refReads(), 0, "neither the prefetch nor the page reads memory");
+  await view.act(() => [...view.container.querySelectorAll("button")].find((el) => el.textContent.includes("Daily brief")).click());
+  await view.act(() => button(view.container, "Edit").click());
+  assert.equal(refReads(), 1);
+  const memory = () => view.container.querySelector('select[aria-label="Memory context"]');
+  assert.equal(memory().value, "mem-a");
+  await view.act(async () => { button(view.container, "Save").click(); await settle(); });
+  assert.deepEqual(sent.memory_refs, [{ workspace_id: "w-1", memory_id: "mem-a" }]);
+
+  await view.act(async () => { answerRefs(json(200, [{ workspace_id: "w-1", memory_id: "mem-a", topic_path: "a.md", content: "Fact" }])); await settle(); });
   await view.unmount();
 });
 

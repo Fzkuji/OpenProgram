@@ -48,7 +48,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">tabId</code> <code translate="no">ownerTabId</code></th><td>活动绑定，同时有值或同时为空。</td></tr>
 <tr><th scope="row"><code translate="no">backgroundTabId</code> <code translate="no">backgroundOwnerTabId</code></th><td><code translate="no">hide()</code> 留下的恢复记录。</td></tr>
-<tr><th scope="row"><code translate="no">rect</code></th><td>只在内存，<code translate="no">hide</code>/<code translate="no">end</code> 不清。<code translate="no">clampPipRect</code> 限在窗格内，最小 240×160。默认右上、会话控件下方，拖动后以拖动为准。</td></tr>
+<tr><th scope="row"><code translate="no">rect</code></th><td>只在内存，<code translate="no">hide</code>/<code translate="no">end</code> 不清。<code translate="no">clampPipRect</code> 限在窗格内、消息输入框上方并避开视图控件和图的缩放列，最小 240×160。默认右上、会话控件下方，拖动后以拖动为准。</td></tr>
 <tr><th scope="row"><code translate="no">show(tabId, ownerTabId)</code></th><td>登记配对、建立绑定、清后台记录。替换旧绑定。</td></tr>
 <tr><th scope="row"><code translate="no">hide()</code></th><td>清绑定、写后台，一步可恢复。</td></tr>
 <tr><th scope="row"><code translate="no">end()</code></th><td>清绑定和记录：不再是预览。</td></tr>
@@ -77,6 +77,8 @@
 <tbody>
 <tr><th scope="row">回到会话</th><td><code translate="no">applyFollowPreview</code> 显示该会话自己的预览。没有时，仍在画布上的窗格的预览保留，或换旁边窗格的预览；否则隐藏。</td></tr>
 <tr><th scope="row">点 ✕ 后</th><td>回来不会自动打开，由 chip 恢复。chip 显示 <code translate="no">surfaceRefForChat</code> 报告的页面，只有它是本聊天的预览页时才提供关闭或显示。分屏里只是标签。预览折叠进显示同一页面的 chip（<code translate="no">data-web-surface-chip</code>），优先本窗格；没有则原地淡出，从“在对话中预览”重开。</td></tr>
+<tr><th scope="row">动画中关闭</th><td>网页预览展开时点击关闭会立即隐藏。折叠过程中重复点击无效。折叠结束时，只有分支与选定目标仍一致才会隐藏网页预览。</td></tr>
+<tr><th scope="row">拖动与停靠</th><td>网页和应用预览共用一个控制器。手势归属开始拖动时的会话、分支和目标。自由拖动后松手，即使动画尚未结束，也按指针指定的落点保存位置。停靠时使用所属窗格中已测量的停靠位，同时保留之前的自由位置。</td></tr>
 <tr><th scope="row">打开已绑定页面</th><td>绑定和跟随偏好保留。<code translate="no">.webFrame</code> 测量原生边界并占满内容区，不留空位。</td></tr>
 <tr><th scope="row">收起目标</th><td>原 owner 还在就用它，否则组内的会话，否则配对表。都没有则不出按钮和菜单。之后：退出分屏或组、<code translate="no">setActive(owner)</code>、<code translate="no">show</code>，不重载。</td></tr>
 </tbody>
@@ -229,7 +231,7 @@
 <tbody>
 <tr><th scope="row">配对、绑定、覆盖、分叉、收起</th><td><code translate="no">apps/web/lib/browser/web-tab/web-tab-pip-store.ts</code></td></tr>
 <tr><th scope="row">预览跟随、恢复</th><td><code translate="no">apps/web/lib/browser/browser-resource-projection.ts</code></td></tr>
-<tr><th scope="row">预览组件</th><td><code translate="no">apps/web/components/center-tabs/pip/web-tab-pip.tsx</code>，挂载在 <code translate="no">app-shell.tsx</code></td></tr>
+<tr><th scope="row">预览组件</th><td><code translate="no">apps/web/components/center-tabs/pip/preview-controller.ts</code> 选择显示哪个预览及其停靠位。<code translate="no">web-tab-pip.tsx</code> 和 <code translate="no">app-preview-pip.tsx</code> 在 <code translate="no">app-shell.tsx</code> 中分别渲染网页和应用预览。</td></tr>
 <tr><th scope="row">Agent 操作、surface、清单</th><td><code translate="no">apps/web/lib/desktop/bridge/bridge-menu.ts</code>, <code translate="no">bridge-surfaces.ts</code>, <code translate="no">bridge-state.ts</code></td></tr>
 <tr><th scope="row">Tab 和组</th><td><code translate="no">apps/web/lib/tabs/center-tabs-store.ts</code>, <code translate="no">store/</code>, <code translate="no">center-tab-groups.ts</code>, <code translate="no">center-tab-ids.ts</code>, <code translate="no">center-tabs-persistence.ts</code></td></tr>
 <tr><th scope="row">恢复 chip</th><td><code translate="no">apps/web/components/chat/composer/environment-row/chips/web-surface-chip.tsx</code></td></tr>

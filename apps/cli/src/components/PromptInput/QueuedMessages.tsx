@@ -29,6 +29,10 @@ export const QueuedMessages: React.FC<{
             </Box>
             <Box flexShrink={1}>
               <Text color={active ? colors.text : colors.muted} backgroundColor={active ? colors.surface.selectionBg : undefined} bold={active} wrap="truncate-end">
+                {q.delivery === 'unconfirmed' ? 'Delivery unconfirmed · '
+                  : q.delivery === 'conflict' ? 'Request conflict · edit to send · '
+                  : q.delivery === 'unassigned' ? 'Original branch unknown · edit to send · '
+                  : q.delivery ? 'Not sent · ' : ''}
                 {line || ' '}
               </Text>
             </Box>

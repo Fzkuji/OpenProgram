@@ -25,9 +25,10 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import os
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import O_BINARY, deep_directory, replace_file
 import secrets
 import shutil
 import sqlite3
@@ -52,6 +53,8 @@ from openprogram.state.object_store import (
     pack_directory_tar_gz,
     unpack_directory_tar_gz,
 )
+
+_log = logging.getLogger(__name__)
 
 # Top-level entries worth preserving. Anything not listed is skipped.
 # Keep this list in sync with docs/server/backup.html when it changes.
@@ -99,6 +102,7 @@ INCLUDED: tuple[str, ...] = (
     "output-styles",
     "plugin-trust.json",
     "plugins-enabled.json",
+    "conversations",  # one record (SQLite) and its files for each conversation
     "project-file-history",  # earlier versions of project documents
     "imports",  # which external sessions were imported, so none is imported twice
     "AGENTS.md",  # the user's instructions for every project
@@ -148,6 +152,7 @@ REGENERATED: tuple[str, ...] = (
     "file_operations.jsonl", "file_operations.lock",  # retry receipts, seven days
     "processes.db", "session-resources.db", "session-resources.changed", "active",  # what is running now
     "state_adapter.db",  # pluggable local KV/lock/counter state cache
+    "catalog.sqlite", "catalog.lock", "search.sqlite", "search.lock",  # made from conversations/ again
     "release-source", "artifacts",
     "references",  # directory references' clones, cloned again from config.json
     # the installation itself
@@ -156,6 +161,7 @@ REGENERATED: tuple[str, ...] = (
     "runtime-bytecode.json",  # left by versions that kept this record here; it is in the base now
     "desktop-shell",  # the development App's shell, built again when it is missing
     "deploy-checks",  # which checks this machine's development deploys leave out
+    "deploy.json", ".refresh.lock",  # what the last development deploy did, and the one that runs
     # live process files and secrets that are issued again
     "web", "web.lock", "web.bootstrap.lock", "mcp_server_token", "browser-cdp-port", "browser-cdp.lock",
     "sandbox_hook_cwd",
@@ -173,9 +179,12 @@ REGENERATED: tuple[str, ...] = (
 _MANIFEST_NAME = "backup-manifest.json"
 
 # Never archived, even if nested inside an included entry.
-_SKIP_NAMES = frozenset({"node_modules", "__pycache__", ".DS_Store"})
+# ``.trash`` holds deleted conversations that are being emptied, and
+# ``topics.sqlite`` the words of the Topic files beside it.
+_SKIP_NAMES = frozenset({"node_modules", "__pycache__", ".DS_Store", ".trash", "topics.sqlite"})
 _SKIP_SUFFIXES = (".lock", ".pid", ".port", ".log", ".sock", "-wal", "-shm", "-journal")
 _SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+_RECORD_NAME = "record.sqlite"  # a conversation, see openprogram.state.store.record
 _RUN_STATE_PRESERVED = ("approval_escalations.db", "workflows.sqlite")
 
 # Hardened restore traversal uses POSIX ``dir_fd`` operations when the host
@@ -264,6 +273,17 @@ def _snapshot_sqlite_bytes(source: Path) -> bytes | None:
         return None
     with tempfile.TemporaryDirectory(prefix="op-sqlite-snap-") as tmp_dir:
         snap_path = Path(tmp_dir) / "snapshot.db"
+        if source.name == _RECORD_NAME:
+            # An ordinary connection would fold its journal on closing, outside the lock of the record.
+            from openprogram.state.store.record import Damaged, NeedsNewer, Record, copy
+
+            try:
+                copy(Record(source.parent), snap_path)
+                return snap_path.read_bytes()
+            except Damaged:
+                return None  # archived as it is: a repair can still read most of it
+            except NeedsNewer:
+                pass
         src_conn = sqlite3.connect(str(source), timeout=10.0)
         dst_conn = sqlite3.connect(str(snap_path), timeout=10.0)
         try:
@@ -408,7 +428,8 @@ def create_backup(
             return
         if info.isdir():
             tar.addfile(info)
-            for child in sorted(source.iterdir(), key=lambda item: item.name):
+            # A record comes before its files/, so that every file it names is archived too.
+            for child in sorted(source.iterdir(), key=lambda item: (item.name != _RECORD_NAME, item.name)):
                 _add_path(tar, child, f"{arcname}/{child.name}")
             return
         if not info.isfile():
@@ -450,7 +471,7 @@ def create_backup(
     def _write_archive(handle) -> None:
         with tarfile.open(fileobj=handle, mode="w:gz", compresslevel=COMPRESS_LEVEL) as tar:
             for name in _entries_to_archive(state, include_credentials):
-                _add_path(tar, state / name, name)
+                _add_path(tar, deep_directory(state / name), name)
             run_state_dir = state / "run-state"
             if run_state_dir.is_dir():
                 preserved = [
@@ -868,6 +889,8 @@ def recover_interrupted_restore(state: Path, *, _lock_held: bool = False) -> boo
             "restore journal cannot be safely read"
         ) from exc
 
+    # What it puts back can lie past Windows' 260 characters, as below.
+    state = deep_directory(state)
     validated = _validate_restore_journal(record)
     if validated is None:
         raise UnrecoverableRestoreJournalError("restore journal schema is invalid")
@@ -1264,6 +1287,9 @@ def restore_archive(
         with _restore_state_lock(state):
             return restore_archive(archive, state, _lock_held=True)
     recover_interrupted_restore(state, _lock_held=True)
+    # Document history and file recovery are archived from below 260
+    # characters on Windows, and the writers add to a name.
+    state = deep_directory(state)
 
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
@@ -1367,7 +1393,7 @@ def restore_archive(
             staged_file = staging / f"{index:08d}.payload"
             descriptor = _staging_open(
                 staged_file,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | O_BINARY,
                 0o600,
             )
             try:

@@ -7,35 +7,50 @@
 Callers import the module that owns the operation: ``filesystem`` (paths,
 owner-only permissions, directory handles), ``locking`` (``flock``),
 ``processes`` (liveness, kill trees, port owners), ``process_exits``
-(learning the moment a process ends), ``process_ownership``
+(learning the moment a process ends), ``changes`` and ``file_events``
+(learning that something changed), ``process_launcher`` (starting a
+command without copying this process), ``process_ownership``
 (process groups and Windows jobs), ``command_shell`` (which shell a
 command runs in), ``terminal`` (shell invocations, PTYs, bundled tools),
 ``environment`` (browser, WSL, release and service backends),
+``own_browser`` (the switches that keep a browser OpenProgram starts from asking
+for a password),
 ``screen_capture_audio`` (audio-only ScreenCaptureKit streams on macOS),
 ``system_sound`` (the computer's sound cut into chunks for an application's recording),
 ``architecture`` (the CPU architecture the interpreter runs as, which
 picks packages), ``front`` (giving the front back to the application the user is in),
-``power`` (holding the system awake during an execution),
+``power`` (holding the system awake during an execution), ``suspension``
+(how long the computer has slept),
+``keychain`` (the one way to macOS' keychain, by an act of the person),
 ``timer_resolution`` (the fine system timer a Windows Worker asks for),
-``clipboard`` (copying text) and ``asyncio``.
+``clipboard`` (copying text), ``json_codec`` (large JSON, with exact rules)
+and ``asyncio``.
 
 ## Files in this directory
 
 - **`architecture.py`** — The CPU architecture this Python runs as, in the release matrix's words
 - **`asyncio.py`** — Platform asyncio
+- **`background_passes.py`** — What a process does on its own: how often, why, and what processor time it takes
 - **`changes.py`** — How a Worker learns that something changed, instead of looking again
 - **`clipboard.py`** — Putting text on the system clipboard with the tool each platform ships
 - **`command_shell.py`** — Which shell a command runs in, decided in one place
+- **`dev_releases.py`** — The releases of the development runtime (``~/.openprogram-dev/runtime``)
 - **`environment.py`** — Platform environment
+- **`file_event_sources.py`** — How each platform tells of changed files: what :mod:`file_events` asks for its notices
+- **`file_events.py`** — Changes other processes make to files, told to a topic of :mod:`changes`
 - **`file_manager.py`** — Showing a file in the file manager of the computer the worker runs on
 - **`filesystem.py`** — Platform filesystem
 - **`front.py`** — What the user has in front stays in front while an agent operates something else
 - **`host_facts.py`** — What the layers above tell the platform layer
+- **`json_codec.py`** — JSON of the logs, sockets, imports and transcripts: ``orjson`` with exact rules
+- **`keychain.py`** — macOS' keychain: the one way to it, and when it may be taken
 - **`lean_imports.py`** — Leave out what third-party packages import for features OpenProgram never uses
 - **`locking.py`** — Advisory file locking with the POSIX ``fcntl.flock`` surface on every platform
+- **`own_browser.py`** — How a browser OpenProgram starts for itself is kept from the person's stored passwords
 - **`own_responsibility.py`** — Start a macOS process that answers for its own privacy grants
 - **`power.py`** — Optional idle-system-sleep assertion for active agent execution
 - **`process_exits.py`** — Learning that a process ended the moment it ends
+- **`process_launcher.py`** — Start an external command at a cost that does not depend on this process's memory
 - **`process_ownership.py`** — Platform process ownership
 - **`processes.py`** — Platform processes
 - **`runtime_layout.py`** — Where everything lives under ``<state>/runtime``, and whether we run from it
@@ -43,8 +58,10 @@ picks packages), ``front`` (giving the front back to the application the user is
 - **`screen_windows.py`** — The windows on screen, front to back, with their frames: what a screenshot snaps to
 - **`served_version.py`** — Which sealed version this process serves files from
 - **`stopping.py`** — The process is stopping: long passes end at their next item
+- **`suspension.py`** — How long the computer has been suspended, on every system
 - **`system_sound.py`** — The computer's sound, recorded in the worker and cut into chunks
 - **`terminal.py`** — Platform terminal
+- **`thread_times.py`** — The processor time each live thread of this process has used, asked from the system
 - **`timer_resolution.py`** — Ask Windows for a one-millisecond timer while the Worker runs
 - **`windows_ocr.py`** — Text in an image, read by the OCR engine Windows ships (``Windows.Media.Ocr``)
 

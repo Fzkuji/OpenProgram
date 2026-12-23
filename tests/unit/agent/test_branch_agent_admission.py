@@ -361,3 +361,32 @@ def test_a_model_pick_on_a_branch_that_is_not_selected_reports_that_branchs_mode
     assert store.get_session("s")["model_override"] == "selected-model"
     row = commit_model("s", {"branch_id": b}, "p", "other", conv)
     assert (row["branch_id"], row["model_override"]) == (b, "other")
+
+
+def test_an_approved_plan_ends_plan_on_the_branch_the_turn_runs_on(store, monkeypatch):
+    from openprogram.programs.tools.planning.plan_mode import exit as exit_plan
+    from openprogram.runtime.agent.turns import request
+    from openprogram.runtime.permissions import permission_state, update_permission
+    from openprogram.runtime.permissions.authority import local_owner_authority
+
+    a, b = two_branches(store)
+    owner = local_owner_authority()
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
+    update_permission("s", "plan", 1, owner, db=store, branch_id=a)
+    turn = request.TurnRequest(session_id="s", user_text="go", agent_id="alpha", source="web",
+                               permission_mode="plan", branch_id=a, **owner)
+    monkeypatch.setattr(request, "get_turn_request", lambda: turn)
+    monkeypatch.setattr(exit_plan._pm, "turn_session_id", lambda: "s")
+    monkeypatch.setattr(exit_plan._pm, "exit", lambda _sid: None)
+    frames = []
+    monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", frames.append)
+
+    asyncio.run(exit_plan.exit_plan_mode.execute("call", {"plan": "the plan"}, None, None))
+
+    assert permission_state("s", db=store, branch_id=a)["mode"] == "bypass"
+    selected = permission_state("s", db=store)
+    assert (selected["mode"], selected["version"]) == ("ask", 1)
+    # A client that shows the other branch has to see that this is not its own.
+    assert [frame["data"] for frame in frames] == [{
+        "session_id": "s", "action": "set_permission", "mode": "bypass", "version": 3,
+        "branch_id": a, "active_branch_id": b}]

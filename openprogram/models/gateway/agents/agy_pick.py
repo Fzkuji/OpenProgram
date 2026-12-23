@@ -500,6 +500,12 @@ def _around_app(user: str, quit_here: Callable[[], Callable[[], None]]
 
 
 def _hold(user: str, found: Running, turn: bool, still_open: bool) -> Pick:
+    from .agy_accounts import by_act
+    if by_act():
+        # made later it would reach macOS' keychain, and may put its prompt up, with nobody asking
+        what = (["the turn under way"] if turn else []) + found.names()
+        raise SwitchRefused(f"agy stays on the account it has while {', '.join(what) or 'agy runs'} goes on: pick "
+                            f"{user} again once that has finished")
     with _pending_lock:
         if not _pending["picked"] or _pending["to"].lower() != user.lower():
             what = (["the turn under way"] if turn else []) + found.names()

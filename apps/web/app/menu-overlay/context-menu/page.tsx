@@ -15,18 +15,34 @@
  * main-menu overlay page.
  */
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
-import { ChevronRight, Search, X } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 
 import { TabFavicon } from "@/components/center-tabs/strip/tab-favicon";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { CHECK_SLOT_PAD, GROUP_LABEL, itemCls, MENU_NOTE, MENU_PANEL, MENU_SEPARATOR, MENU_TAG } from "@/components/ui/menu/menu-styles";
+import { SearchInput } from "@/components/ui/search-input";
 import { SolarIcon, SOLAR_BODIES } from "@/components/solar-icons";
 import { ActionMenuKey, MenuIcon, MenuKey, type MenuGlyph, type MenuKeys } from "@/components/ui/menu/menu-parts";
 import { MenuOptionContent } from "@/components/ui/menu/option-content";
+import { useTranslation } from "@/lib/i18n";
 import { isThemeId } from "@/lib/prefs/appearance/theme-pref";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
+import { cn } from "@/lib/utils";
+import { themeModeForId } from "../_lib/theme-mode";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 interface ContextMenuItem {
   id: string;
@@ -39,6 +55,7 @@ interface ContextMenuItem {
   glyph?: MenuGlyph;
   keys?: MenuKeys | string;
   disabled?: boolean;
+  danger?: boolean;
   checked?: boolean;
   separatorBefore?: boolean;
   closeId?: string;
@@ -127,68 +144,90 @@ function ItemKeys({ item }: { item: ContextMenuItem }) {
   return item.keys && typeof item.keys.key === "string" ? <MenuKey keys={item.keys} /> : null;
 }
 
+const NESTED_HIGHLIGHT_DEFAULT =
+  "data-[highlighted]:bg-accent data-[highlighted]:text-text-bright data-[state=open]:bg-accent data-[state=open]:text-text-bright";
+const NESTED_HIGHLIGHT_DANGER =
+  "data-[highlighted]:bg-[color-mix(in_srgb,var(--accent-red)_15%,transparent)] data-[highlighted]:text-[var(--accent-red)] data-[state=open]:bg-[color-mix(in_srgb,var(--accent-red)_15%,transparent)] data-[state=open]:text-[var(--accent-red)]";
+const FLAT_ACTIVE_DANGER =
+  "menu-row-active bg-[color-mix(in_srgb,var(--accent-red)_15%,transparent)]";
+
 function NestedMenuItems({ items, persistent = false }: { items: ContextMenuItem[]; persistent?: boolean }) {
+  const hasAnyIcon = items.some(hasItemIcon);
   const choose = (item: ContextMenuItem) => {
     if (!item.disabled) mainMenuBridge()?.choose(item.id, { keepOpen: item.keepOpen });
   };
-  return items.map((item) => (
-    <div key={item.id}>
-      {item.separatorBefore ? <div className={MENU_SEPARATOR} /> : null}
-      {item.children?.length ? (
-        <DropdownMenuPrimitive.Sub>
-          <DropdownMenuPrimitive.SubTrigger
-            disabled={item.disabled}
-            className={`${itemCls(false)} w-full min-w-0 outline-none data-[highlighted]:bg-accent data-[highlighted]:text-text-bright data-[state=open]:bg-accent data-[state=open]:text-text-bright`}
-            title={item.label}
-          >
-            {hasItemIcon(item) ? (
-              <span className="inline-flex w-[16px] shrink-0 items-center justify-center">
-                <ItemIcon item={item} />
-              </span>
-            ) : null}
-            <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
-            <ChevronRight className="menu-row-chevron ml-auto size-4 shrink-0 text-text-muted" aria-hidden="true" />
-          </DropdownMenuPrimitive.SubTrigger>
-          <DropdownMenuPrimitive.Portal>
-            <DropdownMenuPrimitive.SubContent
+  return items.map((item) => {
+    const highlightCls = item.danger ? NESTED_HIGHLIGHT_DANGER : NESTED_HIGHLIGHT_DEFAULT;
+    return (
+      <div key={item.id}>
+        {item.separatorBefore ? <div className={MENU_SEPARATOR} /> : null}
+        {item.children?.length ? (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger
+              disabled={item.disabled}
+              className={`${itemCls(false, Boolean(item.danger))} w-full min-w-0 outline-none ${highlightCls}`}
+              title={item.label}
+            >
+              {hasAnyIcon ? (
+                <span
+                  className={cn(
+                    "inline-flex w-[16px] shrink-0 items-center justify-center",
+                    item.danger && "[&_.menu-row-icon]:text-[var(--accent-red)]",
+                  )}
+                  aria-hidden={!hasItemIcon(item) || undefined}
+                >
+                  {hasItemIcon(item) ? <ItemIcon item={item} /> : null}
+                </span>
+              ) : null}
+              <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
+              <ChevronRight className="menu-row-chevron ml-auto size-4 shrink-0 text-text-muted" aria-hidden="true" />
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent
               sideOffset={2}
               alignOffset={-6}
               collisionPadding={8}
+              hideWhenDetached={false}
               className={`${MENU_PANEL} w-[280px] max-w-[calc(100vw-16px)] outline-none`}
               onPointerEnter={cancelHoverClose}
               onPointerLeave={persistent ? undefined : scheduleHoverClose}
             >
               <NestedMenuItems items={item.children} persistent={persistent} />
-            </DropdownMenuPrimitive.SubContent>
-          </DropdownMenuPrimitive.Portal>
-        </DropdownMenuPrimitive.Sub>
-      ) : (
-        <DropdownMenuPrimitive.Item
-          disabled={item.disabled}
-          className={`${itemCls(false)} w-full min-w-0 outline-none data-[highlighted]:bg-accent data-[highlighted]:text-text-bright data-[disabled]:pointer-events-none data-[disabled]:opacity-55`}
-          role={typeof item.checked === "boolean" ? "menuitemcheckbox" : "menuitem"}
-          aria-checked={item.checked}
-          title={item.description ? undefined : item.label}
-          onSelect={event => {
-            if (item.keepOpen) event.preventDefault();
-            choose(item);
-          }}
-        >
-          {item.description ? <MenuOptionContent glyph={isMenuGlyph(item.glyph) ? item.glyph : undefined}
-            label={item.label} description={item.description} checked={item.checked} /> : <>
-          {hasItemIcon(item) ? (
-            <span className="inline-flex w-[16px] shrink-0 items-center justify-center">
-              <ItemIcon item={item} />
-            </span>
-          ) : null}
-          <span className="min-w-0 flex-1 truncate">{item.label}</span>
-          <ItemKeys item={item} />
-          <ItemCheck item={item} /></>}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        ) : (
+          <DropdownMenuItem
+            disabled={item.disabled}
+            className={`${itemCls(false, Boolean(item.danger))} w-full min-w-0 outline-none ${highlightCls} data-[disabled]:pointer-events-none data-[disabled]:opacity-55`}
+            role={typeof item.checked === "boolean" ? "menuitemcheckbox" : "menuitem"}
+            aria-checked={item.checked}
+            title={item.description ? undefined : item.label}
+            onSelect={(event) => {
+              if (item.keepOpen) event.preventDefault();
+              choose(item);
+            }}
+          >
+            {item.description ? <MenuOptionContent glyph={isMenuGlyph(item.glyph) ? item.glyph : undefined}
+              label={item.label} description={item.description} checked={item.checked} /> : <>
+            {hasAnyIcon ? (
+              <span
+                className={cn(
+                  "inline-flex w-[16px] shrink-0 items-center justify-center",
+                  item.danger && "[&_.menu-row-icon]:text-[var(--accent-red)]",
+                )}
+                aria-hidden={!hasItemIcon(item) || undefined}
+              >
+                {hasItemIcon(item) ? <ItemIcon item={item} /> : null}
+              </span>
+            ) : null}
+            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+            <ItemKeys item={item} />
+            <ItemCheck item={item} /></>}
 
-        </DropdownMenuPrimitive.Item>
-      )}
-    </div>
-  ));
+          </DropdownMenuItem>
+        )}
+      </div>
+    );
+  });
 }
 
 function NestedContextMenu({
@@ -204,40 +243,42 @@ function NestedContextMenu({
   reset?: boolean;
 }) {
   const close = () => mainMenuBridge()?.close();
-  const hoverClose = items.some(item => item.keepOpen) ? undefined : scheduleHoverClose;
+  const hoverClose = items.some((item) => item.keepOpen) ? undefined : scheduleHoverClose;
   return (
-    <DropdownMenuPrimitive.Root open modal={false} onOpenChange={(open) => { if (!open) close(); }}>
-      <DropdownMenuPrimitive.Trigger asChild>
+    <DropdownMenu open modal={false} onOpenChange={(open) => { if (!open) close(); }}>
+      <DropdownMenuTrigger asChild>
         <button
           type="button"
           tabIndex={-1}
           aria-hidden="true"
           style={{ position: "fixed", left: x, top: y, width: 1, height: 1, opacity: 0 }}
         />
-      </DropdownMenuPrimitive.Trigger>
-      <DropdownMenuPrimitive.Portal>
-        <DropdownMenuPrimitive.Content
-          side="bottom"
-          align="start"
-          sideOffset={0}
-          collisionPadding={8}
-          className={`${MENU_PANEL} w-[280px] max-w-[calc(100vw-16px)] outline-none`}
-          style={{ width: width || NESTED_MENU_WIDTH }}
-          onEscapeKeyDown={close}
-          onPointerDownOutside={close}
-          onPointerEnter={cancelHoverClose}
-          onPointerLeave={hoverClose}
-          onCloseAutoFocus={(event) => event.preventDefault()}
-        >
-          <NestedMenuItems items={items} persistent={!hoverClose} />
-        </DropdownMenuPrimitive.Content>
-      </DropdownMenuPrimitive.Portal>
-    </DropdownMenuPrimitive.Root>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="bottom"
+        align="start"
+        sideOffset={0}
+        collisionPadding={8}
+        hideWhenDetached={false}
+        className={`${MENU_PANEL} w-[280px] max-w-[calc(100vw-16px)] outline-none`}
+        style={{ width: width || NESTED_MENU_WIDTH }}
+        onEscapeKeyDown={close}
+        onPointerDownOutside={close}
+        onPointerEnter={cancelHoverClose}
+        onPointerLeave={hoverClose}
+        onCloseAutoFocus={(event) => event.preventDefault()}
+      >
+        <NestedMenuItems items={items} persistent={!hoverClose} />
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
+const contextRowDomId = (index: number) => `context-menu-item-${index}`;
+
 function ContextMenuOverlayPage() {
   const params = useSearchParams();
+  const { text } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -271,7 +312,13 @@ function ContextMenuOverlayPage() {
   }, [items, query, searchable]);
 
   const firstEnabled = visibleItems.findIndex((item) => !item.disabled);
-  const [active, setActive] = useState(firstEnabled < 0 ? 0 : firstEnabled);
+  const lastEnabled = useMemo(() => {
+    for (let i = visibleItems.length - 1; i >= 0; i -= 1) {
+      if (!visibleItems[i]?.disabled) return i;
+    }
+    return -1;
+  }, [visibleItems]);
+  const [active, setActive] = useState(firstEnabled < 0 ? -1 : firstEnabled);
   const nested = params.get("cascade") === "1"
     || items.some((item) => Boolean(item.children?.length));
   const requestedWidth = menuState.width || 0;
@@ -300,10 +347,10 @@ function ContextMenuOverlayPage() {
   useEffect(() => mainMenuBridge()?.onUpdate?.((state) => {
     updatedByPushRef.current = true;
     if (state.reset) {
-      setGeneration(value => value + 1);
+      setGeneration((value) => value + 1);
       setQuery("");
     }
-    setMenuState(previous => ({
+    setMenuState((previous) => ({
       ...previous,
       ...state,
       items: Array.isArray(state.items) ? state.items : previous.items,
@@ -312,9 +359,9 @@ function ContextMenuOverlayPage() {
 
   useEffect(() => {
     setActive((prev) => {
-      if (visibleItems.length === 0) return 0;
+      if (visibleItems.length === 0) return -1;
       if (prev >= 0 && prev < visibleItems.length && !visibleItems[prev]?.disabled) return prev;
-      return firstEnabled < 0 ? 0 : firstEnabled;
+      return firstEnabled < 0 ? -1 : firstEnabled;
     });
   }, [firstEnabled, visibleItems]);
 
@@ -323,12 +370,13 @@ function ContextMenuOverlayPage() {
     searchInputRef.current?.focus();
   }, [searchable]);
 
-  // Theme comes from the opener (query) — same contract as the
-  // main-menu overlay page.
-  useEffect(() => {
+  // Theme comes from the opener (query or live push) — sync both data-theme
+  // and data-theme-mode so dark/light popover lift, ring, and shadow tokens match.
+  useIsomorphicLayoutEffect(() => {
     const theme = menuState.theme;
     if (isThemeId(theme)) {
       document.documentElement.dataset.theme = theme;
+      document.documentElement.dataset.themeMode = themeModeForId(theme);
     }
     document.documentElement.style.background = "transparent";
     document.body.style.background = "transparent";
@@ -375,15 +423,18 @@ function ContextMenuOverlayPage() {
   useEffect(() => {
     if (nested) return;
     const step = (from: number, dir: 1 | -1) => {
-      if (visibleItems.length === 0) return 0;
+      if (visibleItems.length === 0) return -1;
+      const start = from < 0 ? (dir === 1 ? -1 : 0) : from;
       // Next enabled row, wrapping.
       for (let n = 1; n <= visibleItems.length; n += 1) {
-        const i = (from + dir * n + visibleItems.length * n) % visibleItems.length;
+        const i = (start + dir * n + visibleItems.length * n) % visibleItems.length;
         if (!visibleItems[i]?.disabled) return i;
       }
-      return from;
+      return -1;
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      const inSearch = document.activeElement === searchInputRef.current;
       if (e.key === "Escape") {
         e.preventDefault();
         close();
@@ -391,20 +442,36 @@ function ContextMenuOverlayPage() {
         e.preventDefault();
         setActive((i) => {
           const next = step(i, 1);
-          rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
+          if (next >= 0) rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
           return next;
         });
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setActive((i) => {
           const next = step(i, -1);
-          rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
+          if (next >= 0) rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
           return next;
         });
+      } else if (e.key === "Home" && !inSearch) {
+        if (firstEnabled >= 0) {
+          e.preventDefault();
+          setActive(firstEnabled);
+          rowRefs.current[firstEnabled]?.scrollIntoView?.({ block: "nearest" });
+        }
+      } else if (e.key === "End" && !inSearch) {
+        if (lastEnabled >= 0) {
+          e.preventDefault();
+          setActive(lastEnabled);
+          rowRefs.current[lastEnabled]?.scrollIntoView?.({ block: "nearest" });
+        }
       } else if (e.key === "Enter") {
-        e.preventDefault();
-        const item = visibleItems[active];
-        if (item) choose(item);
+        if (active >= 0) {
+          const item = visibleItems[active];
+          if (item && !item.disabled) {
+            e.preventDefault();
+            choose(item);
+          }
+        }
       }
     };
     // Double safety beside main.js's blur close: a pointerdown outside
@@ -420,7 +487,7 @@ function ContextMenuOverlayPage() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", onDown);
     };
-  }, [active, visibleItems, nested]);
+  }, [active, firstEnabled, lastEnabled, visibleItems, nested]);
 
   if (nested) {
     return (
@@ -434,15 +501,22 @@ function ContextMenuOverlayPage() {
     );
   }
 
+  const hasAnyIcon = visibleItems.some(hasItemIcon);
+  const closeFallback = text("Close", "关闭");
+  const emptyFallback = text("No matching tabs", "没有匹配的标签页");
+  const activeDescendant = active >= 0 && active < visibleItems.length ? contextRowDomId(active) : undefined;
+
   const rowsBody = (
     <>
       {searchable && visibleItems.length === 0 && !isHydrateStub ? (
-        <div className={MENU_NOTE} style={{ padding: "12px 8px", textAlign: "center" }}>
-          {emptyLabel ?? "No matching tabs"}
+        <div className={cn(MENU_NOTE, "w-full max-w-none px-2 py-3 text-center")}>
+          {emptyLabel ?? emptyFallback}
         </div>
       ) : null}
       {visibleItems.map((item, i) => {
         const showSection = Boolean(item.sectionTitle) && (!searchable || !query.trim());
+        const isActive = i === active && !item.disabled;
+        const closeText = item.closeLabel ?? closeFallback;
         return (
           <div key={item.id}>
             {item.separatorBefore ? <div className={MENU_SEPARATOR} /> : null}
@@ -450,12 +524,17 @@ function ContextMenuOverlayPage() {
               <div className={GROUP_LABEL}>{item.sectionTitle}</div>
             ) : null}
             <div
+              id={contextRowDomId(i)}
               ref={(node) => { rowRefs.current[i] = node; }}
               role={typeof item.checked === "boolean" ? "menuitemcheckbox" : "menuitem"}
               aria-checked={item.checked}
               aria-disabled={item.disabled || undefined}
+              data-highlighted={isActive ? "" : undefined}
               tabIndex={-1}
-              className={itemCls(i === active && !item.disabled)}
+              className={cn(
+                itemCls(isActive, Boolean(item.danger)),
+                isActive && item.danger && FLAT_ACTIVE_DANGER,
+              )}
               style={
                 item.disabled
                   ? { opacity: 0.55, cursor: "default", color: "var(--text-muted)" }
@@ -467,9 +546,15 @@ function ContextMenuOverlayPage() {
               onClick={() => choose(item)}
             >
               {item.description ? <MenuOptionContent glyph={isMenuGlyph(item.glyph) ? item.glyph : undefined} label={item.label} description={item.description} checked={item.checked} /> : <>
-              {hasItemIcon(item) ? (
-                <span className="inline-flex w-[16px] shrink-0 items-center justify-center">
-                  <ItemIcon item={item} />
+              {hasAnyIcon ? (
+                <span
+                  className={cn(
+                    "inline-flex w-[16px] shrink-0 items-center justify-center",
+                    item.danger && "[&_.menu-row-icon]:text-[var(--accent-red)]",
+                  )}
+                  aria-hidden={!hasItemIcon(item) || undefined}
+                >
+                  {hasItemIcon(item) ? <ItemIcon item={item} /> : null}
                 </span>
               ) : null}
               <span
@@ -483,18 +568,20 @@ function ContextMenuOverlayPage() {
               <ItemKeys item={item} />
               <ItemCheck item={item} />
               {item.closeId ? (
-                <button
+                <Button
                   type="button"
-                  aria-label={item.closeLabel ?? "Close"}
-                  title={item.closeLabel ?? "Close"}
-                  className="ml-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-text-muted hover:bg-bg-hover hover:text-text-bright"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={closeText}
+                  title={closeText}
+                  className="ml-0.5 size-(--ui-control-inline) shrink-0 rounded-sm text-text-muted hover:text-text-bright"
                   onClick={(event) => {
                     event.stopPropagation();
                     mainMenuBridge()?.choose(item.closeId!, { keepOpen: true });
                   }}
                 >
-                  <X size={14} />
-                </button>
+                  <X size={12} aria-hidden="true" />
+                </Button>
               ) : null}</>}
             </div>
           </div>
@@ -533,33 +620,19 @@ function ContextMenuOverlayPage() {
           overflowY: searchable ? "hidden" : "auto",
         }}
         role="menu"
+        aria-activedescendant={activeDescendant}
       >
         {searchable ? (
           <>
-            <div className="mb-1 flex items-center gap-1.5 border-b border-[var(--border)] px-1.5 pb-1.5 pt-1">
-              <Search size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
-              <input
+            <div className="mb-1 border-b border-[var(--border)] px-0.5 pb-1.5 pt-0.5">
+              <SearchInput
                 ref={searchInputRef}
-                type="text"
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={setQuery}
                 placeholder={searchPlaceholder}
                 aria-label={searchPlaceholder}
-                className="min-w-0 flex-1 bg-transparent text-fs-sm text-text-bright placeholder:text-text-muted outline-none"
+                className="h-(--ui-button-h-sm)"
               />
-              {query ? (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-text-muted hover:text-text-bright"
-                  onClick={() => {
-                    setQuery("");
-                    searchInputRef.current?.focus();
-                  }}
-                >
-                  <X size={12} />
-                </button>
-              ) : null}
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto" style={{ maxHeight: "340px" }}>
               {rowsBody}

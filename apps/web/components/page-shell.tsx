@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation";
 import { usePendingRunFunction } from "@/lib/execution/use-pending-run-function";
 import { useWS } from "@/lib/net/ws/use-ws";
 import { reopenActiveSessionRoute } from "@/lib/tabs/navigation/open-session";
-import { runtimeState, getSocket } from "@/lib/runtime-bridge/state";
+import { runtimeState } from "@/lib/runtime-bridge/state";
 import { holdsHistoryWindow, useSessionHistory } from "@/lib/chat/history/session-history";
 import { useSessionStore } from "@/lib/session-store";
 import {
@@ -24,24 +24,6 @@ type Page = "chat" | "settings" | "chats";
 export const PageShell = memo(function PageShell({ page }: { page: Page }) {
   const pathname = usePathname();
 
-  useEffect(() => {
-    return () => {
-      try {
-        const sock = getSocket();
-        if (sock) {
-          sock.onclose = null;
-          sock.close();
-        }
-      } catch {
-        // ignore
-      }
-      if (runtimeState.reconnectTimer) {
-        clearTimeout(runtimeState.reconnectTimer);
-        runtimeState.reconnectTimer = null;
-      }
-    };
-  }, [page]);
-
   // Lightweight path-change handler: on chat pages, when the URL's
   // conv id changes, we reuse the already-open WebSocket + keep the
   // DOM mounted. Two fast paths to avoid WS-roundtrip lag:
@@ -53,10 +35,7 @@ export const PageShell = memo(function PageShell({ page }: { page: Page }) {
   // see lib/execution/use-pending-run-function.ts.
   usePendingRunFunction(pathname, true);
 
-  // Own the chat WebSocket lifecycle (slice A of the WS-layer
-  // migration). PageShell is only ever instantiated as the chat shell,
-  // and mounted once for the session, so this opens exactly one
-  // socket. The legacy `init.js` no longer calls `connect()`.
+  // Page changes keep the connection. Only useWS can release its socket.
   useWS();
 
   useEffect(() => {

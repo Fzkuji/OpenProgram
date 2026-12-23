@@ -37,6 +37,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { CHECK_SLOT_PAD, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { MachineGroupLabel } from "@/components/machines/machine-group-label";
+import { useMachines } from "@/lib/machines/store";
+import { machineSections } from "@/lib/projects/machine-sections";
+import type { MoveTarget } from "./list-context";
+import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import { conversationTotals } from "@/lib/session-store/conversation-views";
@@ -71,11 +77,14 @@ const rowCls =
 
 export function RecentsFilter({
   projects = [],
+  parents,
   onCollapseAllProjects,
   onExpandRecentProjects,
   onArchiveOldChats,
 }: {
-  projects?: readonly { id: string; name: string }[];
+  projects?: readonly MoveTarget[];
+  /** The parent folder that tells a project from its like on the same computer. */
+  parents?: ReadonlyMap<string, string>;
   onCollapseAllProjects?: () => void;
   onExpandRecentProjects?: () => void;
   onArchiveOldChats?: () => void;
@@ -88,18 +97,29 @@ export function RecentsFilter({
   const loadedArchived = useSessionStore((s) => conversationTotals(s.conversations).archived);
   const storeArchivedCount = useSessionStore((s) => s.archivedCount);
   const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
-  const projectOptions = useMemo<[string, string][]>(() => [
-    ["all", t("sidebar.all_projects")],
-    ...projects.map(p=>[p.id,p.name] as [string,string]).sort((a,b)=>a[1].localeCompare(b[1])),
-  ], [projects, t]);
+  const machines = useMachines((s) => s.items);
+  const projectOptions = useMemo<Option<string>[]>(() => {
+    const parentOf = (id: string) => parents?.get(id) ?? "";
+    const sorted = [...projects].sort((a, b) => a.name.localeCompare(b.name) || parentOf(a.id).localeCompare(parentOf(b.id)));
+    const sections = machineSections(sorted, machines.map((machine) => machine.id));
+    return [
+      ["all", t("sidebar.all_projects")],
+      ...(sections ?? [{ machine: "", members: sorted }]).flatMap(({ machine, name, members }) => members.map(
+        ({ id, name: own }, index): Option<string> => [
+          id, parentOf(id) ? `${parentOf(id)} / ${own}` : own,
+          index || !machine ? undefined : <MachineGroupLabel id={machine} name={name} />,
+        ])),
+    ];
+  }, [projects, parents, machines, t]);
 
   const archivedCount = archivedLoaded ? loadedArchived : Math.max(storeArchivedCount, loadedArchived);
 
   // A filter that hides conversations lights the trigger so it is visible
   // without opening the menu. Grouping and sort order only arrange the list,
-  // so they leave it the same grey as the bell beside it.
+  // so they leave it the same grey as the bell beside it. Status is hidden
+  // and inactive in Project grouping mode, so ignore stale status values there.
   const active =
-    view.status !== DEFAULT_RECENTS_VIEW.status ||
+    (view.groupBy !== "project" && view.status !== DEFAULT_RECENTS_VIEW.status) ||
     view.project !== DEFAULT_RECENTS_VIEW.project ||
     view.source !== DEFAULT_RECENTS_VIEW.source ||
     view.lastActivity !== DEFAULT_RECENTS_VIEW.lastActivity ||
@@ -111,7 +131,7 @@ export function RecentsFilter({
         <button
           type="button"
           aria-label={t("sidebar.filter")}
-          title={t("sidebar.filter")}
+          data-tip={t("sidebar.filter")}
           onClick={(e) => e.stopPropagation()}
           onMouseEnter={() => iconRef.current?.startAnimation?.()}
           onMouseLeave={() => iconRef.current?.stopAnimation?.()}
@@ -200,7 +220,9 @@ export function RecentsFilter({
           ]}
           // "None" (flat) sits last, set off by a divider — like Claude.
           separateLast
-          onPick={(groupBy) => setRecentsView({ groupBy })}
+          onPick={(groupBy) =>
+            setRecentsView(groupBy === "project" ? { groupBy, status: DEFAULT_RECENTS_VIEW.status } : { groupBy })
+          }
         />
         <Row<RecentsSort>
           label={text("Chat order", "聊天排序")}
@@ -229,12 +251,12 @@ export function RecentsFilter({
             <DropdownMenuSeparator className={MENU_SEPARATOR} />
             {onExpandRecentProjects ? (
               <DropdownMenuItem onSelect={onExpandRecentProjects} className={rowCls}>
-                <span className="flex-1 text-left">{text("Expand recent projects", "仅展开近期活跃项目")}</span>
+                <MenuRow glyph="folder-open" label={text("Expand recent projects", "仅展开近期活跃项目")} />
               </DropdownMenuItem>
             ) : null}
             {onCollapseAllProjects ? (
               <DropdownMenuItem onSelect={onCollapseAllProjects} className={rowCls}>
-                <span className="flex-1 text-left">{text("Collapse all projects", "折叠全部项目")}</span>
+                <MenuRow glyph="folder" label={text("Collapse all projects", "折叠全部项目")} />
               </DropdownMenuItem>
             ) : null}
           </>
@@ -243,7 +265,7 @@ export function RecentsFilter({
           <>
             <DropdownMenuSeparator className={MENU_SEPARATOR} />
             <DropdownMenuItem onSelect={onArchiveOldChats} className={rowCls}>
-              <span className="flex-1 text-left">{text("Archive old chats…", "归档旧会话…")}</span>
+              <MenuRow glyph="archive" label={text("Archive old chats…", "归档旧会话…")} />
             </DropdownMenuItem>
           </>
         ) : null}
@@ -251,6 +273,9 @@ export function RecentsFilter({
     </DropdownMenu>
   );
 }
+
+/** A value, its label, and what stands over it as the first of a group. */
+type Option<T extends string> = [value: T, label: string, heading?: React.ReactNode];
 
 /** One cascading row: ``label   <currentValue> ›`` that opens a flyout
  *  of options with an amber check on the selected one. A single-option
@@ -267,7 +292,7 @@ function Row<T extends string>({
 }: {
   label: string;
   value: T;
-  options: [T, string][];
+  options: Option<T>[];
   onPick: (v: T) => void;
   /** Optional per-option count badge (e.g. how many archived sessions). */
   counts?: Partial<Record<T, number>>;
@@ -277,13 +302,13 @@ function Row<T extends string>({
   const current = options.find(([v]) => v === value)?.[1] ?? "";
   return (
     <DropdownMenuSub>
-      <DropdownMenuSubTrigger className={rowCls}>
-        <span className="flex-1 text-left">{label}</span>
-        <span className="text-text-muted">{current}</span>
+      <DropdownMenuSubTrigger className={cn(rowCls, "gap-3")}>
+        <span className="flex-1 whitespace-nowrap text-left">{label}</span>
+        <span className="max-w-[160px] truncate text-text-muted">{current}</span>
         <ChevronRight size={14} className="shrink-0 text-text-muted" />
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className={surface + " min-w-[160px]"} sideOffset={8} alignOffset={-4}>
-        {options.map(([val, optLabel], i) => {
+        {options.map(([val, optLabel, heading], i) => {
           const selected = val === value;
           const divider = separateLast && i === options.length - 1;
           return (
@@ -291,6 +316,7 @@ function Row<T extends string>({
               {divider ? (
                 <DropdownMenuSeparator className={MENU_SEPARATOR} />
               ) : null}
+              {heading}
               <DropdownMenuItem onSelect={() => onPick(val)} className={rowCls}>
                 <span className="flex-1 text-left">{optLabel}</span>
                 {counts?.[val] ? (

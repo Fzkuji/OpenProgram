@@ -69,24 +69,47 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Who waits</th><th scope="col">Woken by</th></tr></thead>
 <tbody>
-<tr><th scope="row">Supervisor's control loop</th><td>The command's end: <code translate="no">SIGCHLD</code> from its group leader through <code translate="no">signal.set_wakeup_fd</code> (POSIX); the job's I/O completion port, followed by one thread (Windows). A stop, interrupt or stdin row: its writer connects to the doorbell after inserting it. A stdin pipe with room again (POSIX) or the writer thread finishing (Windows). One deadline: a stop's 5 s grace before SIGKILL</td></tr>
-<tr><th scope="row"><code translate="no">collect</code></th><td>The supervisor's ring after each output chunk and status write; its connection closing (the supervisor ended: a record still live turns <code translate="no">unknown</code> and the call returns); a stop fired for the turn (<code translate="no">cancellation.on_cancel</code>); the yield time; a 10 s resync</td></tr>
+<tr><th scope="row">Supervisor's control loop</th><td>The command's end: one thread waiting for the shell and then for the last member of its group (<code translate="no">_ShellGroup</code>, POSIX), or with a terminal <code translate="no">SIGCHLD</code> from <code translate="no">group_guard</code> through <code translate="no">signal.set_wakeup_fd</code>; the job's I/O completion port, followed by one thread (Windows). A stop, interrupt or stdin row: its writer connects to the doorbell after inserting it. A stdin pipe with room again (POSIX). One deadline: a stop's 5 s grace before SIGKILL</td></tr>
+<tr><th scope="row"><code translate="no">collect</code></th><td>The supervisor's ring after each stored flush of output and status write; its connection closing (the supervisor ended: a record still live turns <code translate="no">unknown</code> and the call returns); a stop fired for the turn (<code translate="no">cancellation.on_cancel</code>); the yield time; a 10 s resync</td></tr>
 <tr><th scope="row"><code translate="no">control</code> waiting for an acknowledgement</th><td>The ring after the supervisor applies it; 8 s for a stop, 3 s otherwise</td></tr>
 <tr><th scope="row"><code translate="no">processes.start</code></th><td>The supervisor's <code translate="no">ready</code> line on its inherited stdout, or that pipe closing; at most 10 s</td></tr>
-<tr><th scope="row"><code translate="no">group_guard</code> after the command's shell ends</th><td>Every other member of its group held by the operating system (kqueue <code translate="no">NOTE_EXIT</code>, a pidfd) and waited on; then the group is listed again, since a member may have started another. Listed every 0.1 s only where neither exists</td></tr>
+<tr><th scope="row">The end of the group after the command's shell ended</th><td>Every other member of the group held by the operating system (kqueue <code translate="no">NOTE_EXIT</code>, a pidfd) and waited on; then the group is listed again, since a member may have started another. Listed every 0.1 s only where neither exists</td></tr>
 </tbody>
 </table>
 
 <p>The doorbell (<code translate="no">channel.py</code>) is a loopback TCP port each supervisor listens on, recorded with a random token in its private record. A connection without the token is dropped.</p>
+
+<p>Before a record turns <code translate="no">unknown</code> or is deleted past retention, its supervisor is looked for: by its PID and its start as the kernel numbers it, and through the doorbell, which answers with one byte. An identity that cannot be read is no sign that it ended.</p>
+
+<p>A supervisor that wakes and finds its record deleted stops its command and exits. <code translate="no">openprogram doctor</code> names commands left running without a record by an earlier version and how to stop each; it stops none itself.</p>
 
 <p>A waiter connects before it reads, sending the token; the supervisor sends it one byte after every write. A writer connects after inserting its row; its token line wakes the supervisor to read its commands.</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">Option</th><th scope="col">Why not</th></tr></thead>
 <tbody>
-<tr><th scope="row">File events on <code translate="no">processes.db</code></th><td>Reach only the Worker (not <code translate="no">--print</code> or a script) and arrive after <code translate="no">watchfiles</code>' debounce, about 0.7 s: every quick command would wait that long. They stay for windows and the exit-notice loop</td></tr>
+<tr><th scope="row">File events on <code translate="no">processes.db</code></th><td>Reach only the Worker (not <code translate="no">--print</code> or a script) and arrive after the hub has gathered them, about 0.7 s: every quick command would wait that long. They stay for windows and the exit-notice loop</td></tr>
 <tr><th scope="row">Unix socket or FIFO</th><td>No <code translate="no">AF_UNIX</code> in Python on Windows, a 104-byte path limit on macOS; a FIFO is POSIX only</td></tr>
-<tr><th scope="row">A thread in <code translate="no">waitpid</code></th><td><code translate="no">SIGCHLD</code> into the loop's own socket needs no thread; on Windows the completion port also counts members that outlive the leader, which a process handle does not</td></tr>
+<tr><th scope="row">Reaping the shell with <code translate="no">waitpid</code> when it ends</th><td>Its number, and with it the group's, could be given to another process while children of the command still run; a stop would then reach the wrong group. The thread waits without reaping (<code translate="no">waitid</code> with <code translate="no">WNOWAIT</code>, or <code translate="no">kqueue</code> where Python has no <code translate="no">waitid</code>); on Windows the completion port also counts members that outlive the leader, which a process handle does not</td></tr>
+</tbody>
+</table>
+
+<h2 id="output">Output</h2>
+
+<p><code translate="no">output.py</code> moves what a command prints into <code translate="no">process_output</code>: rows of at most 64 KiB, keyed by their position in the output. A flush inserts rows at the end and rewrites none, except the last one while it is shorter than 8 KiB or its line is unfinished.</p>
+
+<p>What a flush costs therefore depends on what is new, not on what was printed before.</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Rule</th><th scope="col">Value</th></tr></thead>
+<tbody>
+<tr><th scope="row">Kept</th><td>The first and the last 1 MiB. Between them stands <code translate="no">... N bytes omitted ...</code>, in the agent's reply and in the interface. No limit on lines</td></tr>
+<tr><th scope="row">Flush</th><td>The first output at once, then after 50 ms or at 256 KiB. One transaction each on the database every conversation shares</td></tr>
+<tr><th scope="row">Faster than the disk</th><td>With 1 MiB waiting, the pipe is read no further and the command waits; nothing is lost</td></tr>
+<tr><th scope="row">After the command ended</th><td>The pipe is read for 2 s more, since a process that left the group can hold it open; what was read is stored before the end is recorded, for up to 20 s when the database is locked. If either was not enough, the record says <code translate="no">truncated</code></td></tr>
+<tr><th scope="row">A failed write</th><td>Storing stops, the pipe is read to its end without keeping anything, and the record says <code translate="no">truncated</code></td></tr>
+<tr><th scope="row">Redrawn lines</th><td>Stored as a terminal shows them: the last frame. A line longer than 64 KiB is closed; later redraws change only what follows</td></tr>
+<tr><th scope="row">Progress</th><td>Read from the last 8 KiB of a flush, plus the last <code translate="no">##progress</code> line or OSC 9;4 sequence in it</td></tr>
 </tbody>
 </table>
 
@@ -121,11 +144,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">group_guard</code>, pipe</th><td>Runs the command with stdin <code translate="no">/dev/null</code></td></tr>
+<tr><th scope="row">Without a terminal</th><td>The command's shell leads its own process group, with stdin <code translate="no">/dev/null</code>; no second interpreter is started. SIGINT and SIGTERM reach it even when the worker was started with them ignored (a script's <code translate="no">&amp;</code>). The supervisor runs with <code translate="no">python -S</code> in the package's folder and loads only the standard library and what it uses, since every command pays for its start (with Postgres, without <code translate="no">-S</code>: the driver is an installed package; or with <code translate="no">PYTHONSAFEPATH</code>, which keeps the folder out of the search path)</td></tr>
+<tr><th scope="row">Windows</th><td>No <code translate="no">group_guard</code>: the supervisor starts the command in a Job Object with stdin on the null device, and runs in a console without a window itself</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>, tty</th><td>Opens a pty as the controlling terminal of its own session, foregrounds its group, sets 30×120 and pumps master and supervisor pipes. Stops reading once its group and every other group of its session (a <code translate="no">set -m</code> job, a setpgid child) are empty, at most two seconds after the group: on macOS no end of output arrives while it holds the terminal, and a fully closed pty drops unread output</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>, signals</th><td>Ignores SIGINT and SIGTERM, so an interrupt reaches the command</td></tr>
 <tr><th scope="row">Supervisor</th><td><code translate="no">write</code> adds no newline; <code translate="no">interrupt</code> sends SIGINT to the group (Windows: terminates the tree). Records its doorbell's port and token (never in <code translate="no">public_record</code>) with <code translate="no">running</code></td></tr>
-<tr><th scope="row"><code translate="no">ProcessStore</code></th><td>Records <code translate="no">tty</code>, <code translate="no">sandboxed</code>, <code translate="no">background</code>, <code translate="no">reported</code>, <code translate="no">last_used</code>. <code translate="no">take()</code> returns unread output and bytes dropped before reading.</td></tr>
+<tr><th scope="row"><code translate="no">ProcessStore</code></th><td>Records <code translate="no">tty</code>, <code translate="no">sandboxed</code>, <code translate="no">background</code>, <code translate="no">reported</code>, <code translate="no">last_used</code>. <code translate="no">take()</code> returns unread output, with the omission marked in it, and how many bytes were omitted.</td></tr>
 <tr><th scope="row">tty support</th><td>Local backend on macOS or Linux</td></tr>
 </tbody>
 </table>

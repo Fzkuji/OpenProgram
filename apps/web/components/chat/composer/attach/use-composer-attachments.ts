@@ -85,6 +85,9 @@ export interface UseComposerAttachmentsResult {
     ownerKey: string | null,
     captured: { imageIds: string[]; docIds: string[] },
   ) => SubmittedAttachments;
+  /** The items `ownerKey`'s composer holds now, outside a render. Null
+   *  while its stored items are still being read. */
+  attachmentIds: (ownerKey: string) => string[] | null;
 }
 
 export interface SubmittedAttachments {
@@ -107,6 +110,36 @@ function releaseAttachmentPreviews(data: StoredAttachments): StoredAttachments {
     ),
     docs: data.docs,
   };
+}
+
+/** Files of sends waiting for their ACK, by chat. The stored copy keeps them
+ *  until the send is settled: a page that closes first could not write them
+ *  back in time. A composer that reads the copy meanwhile leaves them out. */
+const inFlightFiles = new Map<string, Set<StoredAttachments>>();
+
+function inFlightOf(chatKey: string): StoredAttachments {
+  const held = [...inFlightFiles.get(chatKey) ?? []];
+  return { images: held.flatMap((data) => data.images), docs: held.flatMap((data) => data.docs) };
+}
+
+function endInFlight(chatKey: string, held: StoredAttachments): void {
+  const chat = inFlightFiles.get(chatKey);
+  chat?.delete(held);
+  if (!chat?.size) inFlightFiles.delete(chatKey);
+}
+
+function withoutItems(data: StoredAttachments, gone: StoredAttachments): StoredAttachments {
+  const ids = new Set([...gone.images, ...gone.docs].map(({ id }) => id));
+  if (!ids.size) return data;
+  revokeAttachmentPreviews({ images: data.images.filter((image) => ids.has(image.id)), docs: [] });
+  return { images: data.images.filter((image) => !ids.has(image.id)), docs: data.docs.filter((doc) => !ids.has(doc.id)) };
+}
+
+function withInFlight(chatKey: string, data: StoredAttachments): StoredAttachments {
+  const held = inFlightOf(chatKey);
+  const add = <T extends { id: string }>(items: T[], more: T[]) =>
+    [...items, ...more.filter(({ id }) => !items.some((item) => item.id === id))];
+  return { images: add(data.images, held.images), docs: add(data.docs, held.docs) };
 }
 
 /** A split-view pane: a file dragged over one goes to that pane's composer. */
@@ -192,7 +225,7 @@ export function useComposerAttachments(
       .catch(() => undefined)
       .then(() => {
         if (attachmentOwnerIsClosed(chatKey)) return;
-        return saveAttachments(chatKey, data);
+        return saveAttachments(chatKey, withInFlight(chatKey, data));
       });
     attachmentWriteChainsRef.current.set(chatKey, next);
     void next.finally(() => {
@@ -278,8 +311,11 @@ export function useComposerAttachments(
     if (cached && loadedAttachmentKeysRef.current.has(sid)) return;
     if (loadingAttachmentKeysRef.current.has(sid)) return;
     loadingAttachmentKeysRef.current.add(sid);
+    const sending = inFlightOf(sid);
     void loadAttachments(sid)
-      .then((data) => {
+      .then((stored) => {
+        // Sent before the read or during it, settled or not by now.
+        const data = withoutItems(withoutItems(stored, sending), inFlightOf(sid));
         if (attachmentOwnerIsClosed(sid)) {
           revokeAttachmentPreviews(data);
           const cachedForClosedOwner = attachmentsByChatRef.current.get(sid);
@@ -738,6 +774,12 @@ export function useComposerAttachments(
     });
   }, [noteAttachmentRemoval, publishAttachments]);
 
+  const attachmentIds = useCallback((ownerKey: string): string[] | null => {
+    if (!loadedAttachmentKeysRef.current.has(ownerKey)) return null;
+    const held = attachmentsByChatRef.current.get(ownerKey);
+    return [...held?.images ?? [], ...held?.docs ?? []].map(({ id }) => id);
+  }, []);
+
   const detachForSubmit = useCallback((
     ownerKey: string | null,
     captured: { imageIds: string[]; docIds: string[] },
@@ -763,6 +805,7 @@ export function useComposerAttachments(
         docs: attachments.docs.filter((doc) => docIds.has(doc.id)),
       };
       if (held.images.length > 0 || held.docs.length > 0) {
+        inFlightFiles.set(ownerKey, (inFlightFiles.get(ownerKey) ?? new Set()).add(held));
         for (const image of held.images) noteAttachmentRemoval(ownerKey, "image", image.id);
         for (const doc of held.docs) noteAttachmentRemoval(ownerKey, "doc", doc.id);
         publishAttachments(ownerKey, {
@@ -776,11 +819,20 @@ export function useComposerAttachments(
         if (settled) return;
         settled = true;
         revokeAttachmentPreviews(held);
+        if (!ownerKey || (held.images.length === 0 && held.docs.length === 0)) return;
+        endInFlight(ownerKey, held);
+        if (mountedRef.current && loadedAttachmentKeysRef.current.has(ownerKey)) {
+          persistAttachments(ownerKey, attachmentsByChatRef.current.get(ownerKey) ?? { images: [], docs: [] });
+          return;
+        }
+        // Another composer may have stored newer files of this chat.
+        void loadAttachments(ownerKey).then((stored) => saveAttachments(ownerKey, withInFlight(ownerKey, withoutItems(stored, held))));
       },
       restore: () => {
         if (settled) return;
         settled = true;
         if (held.images.length === 0 && held.docs.length === 0) return;
+        if (ownerKey) endInFlight(ownerKey, held);
         // Put the items back beside anything added since; their original
         // order values keep them where they were in the strip.
         if (!ownerKey) {
@@ -816,7 +868,7 @@ export function useComposerAttachments(
         });
       },
     };
-  }, [noteAttachmentRemoval, publishAttachments]);
+  }, [noteAttachmentRemoval, publishAttachments, persistAttachments]);
 
   // A rewind hands its message's attachments to this conversation's composer,
   // and its Undo or the next rewind takes those same items back out. The
@@ -859,5 +911,6 @@ export function useComposerAttachments(
     onDrop,
     clearAfterSubmit,
     detachForSubmit,
+    attachmentIds,
   };
 }

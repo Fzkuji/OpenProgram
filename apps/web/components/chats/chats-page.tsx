@@ -51,6 +51,7 @@ import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/compone
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { HoverTip } from "@/components/ui/tooltip";
 import { copyText } from "@/lib/clipboard";
+import { indexPendingText } from "@/lib/chat/search-index-pending";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { showToast } from "@/lib/format-utils/toast";
 import { runtimeState } from "@/lib/runtime-bridge/state";
@@ -132,6 +133,13 @@ interface ServerChatHit {
   match_kind?: "title" | "message" | "link";
 }
 
+interface ServerSearchAnswer {
+  results?: ServerChatHit[];
+  has_more?: boolean;
+  next_offset?: number | null;
+  index_pending?: number;
+}
+
 export function ChatsPage({
   embedded,
   query: queryProp,
@@ -173,6 +181,7 @@ export function ChatsPage({
     results: ServerChatHit[];
     hasMore: boolean;
     nextOffset: number | null;
+    indexPending?: number;
   }>({ query: "", results: [], hasMore: false, nextOffset: null });
   const [loadingMoreHits, setLoadingMoreHits] = useState(false);
   const phone = usePhoneViewport();
@@ -222,7 +231,7 @@ export function ChatsPage({
     if (q.length < 2) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void wsRequest<{ results?: ServerChatHit[]; has_more?: boolean; next_offset?: number | null }>(
+      void wsRequest<ServerSearchAnswer>(
         "search_messages",
         {
           query: q,
@@ -243,6 +252,7 @@ export function ChatsPage({
           results: Array.isArray(res?.results) ? res.results : [],
           hasMore: !!res?.has_more,
           nextOffset: typeof res?.next_offset === "number" ? res.next_offset : null,
+          indexPending: res?.index_pending,
         });
       }).catch(() => {
         if (!controller.signal.aborted) {
@@ -263,13 +273,17 @@ export function ChatsPage({
     && serverSearch.hasMore
     && serverSearch.nextOffset !== null;
 
+  const indexPending = activeSearchQuery.length >= 2 && !searchingServer
+    ? indexPendingText(text, serverSearch.indexPending)
+    : null;
+
   async function loadMoreServerHits() {
     if (!canLoadMoreHits || loadingMoreHits) return;
     const targetQuery = activeSearchQuery;
     const offset = serverSearch.nextOffset ?? serverSearch.results.length;
     setLoadingMoreHits(true);
     try {
-      const res = await wsRequest<{ results?: ServerChatHit[]; has_more?: boolean; next_offset?: number | null }>(
+      const res = await wsRequest<ServerSearchAnswer>(
         "search_messages",
         {
           query: targetQuery,
@@ -300,6 +314,7 @@ export function ChatsPage({
           results: merged,
           hasMore: !!res?.has_more,
           nextOffset: typeof res?.next_offset === "number" ? res.next_offset : null,
+          indexPending: res?.index_pending,
         };
       });
     } catch {
@@ -496,14 +511,20 @@ export function ChatsPage({
 
   async function runBulkMove(targetProjectId: string) {
     const ids = Array.from(selectedIds);
-    if (!ids.length || !targetProjectId) return;
-    for (const id of ids) {
-      await wsRequest("move_session_to_project", { session_id: id, project_id: targetProjectId }, "session_moved");
+    if (!ids.length || !targetProjectId) {
+      setMoveProjectId("");
+      return;
     }
-    window.dispatchEvent(new Event("project-changed"));
-    setSelectedIds(new Set());
-    setMoveProjectId("");
-    setOrganize(false);
+    try {
+      for (const id of ids) {
+        await wsRequest("move_session_to_project", { session_id: id, project_id: targetProjectId }, "session_moved");
+      }
+      window.dispatchEvent(new Event("project-changed"));
+      setSelectedIds(new Set());
+      setOrganize(false);
+    } finally {
+      setMoveProjectId("");
+    }
   }
 
   function runBulkDelete() {
@@ -680,6 +701,7 @@ export function ChatsPage({
         onClick={() => {
           setOrganize((v) => !v);
           setSelectedIds(new Set());
+          setMoveProjectId("");
         }}
       >
         {organize ? text("Done", "完成") : text("Organize", "批量整理")}
@@ -757,8 +779,10 @@ export function ChatsPage({
                 {selects}
               </div>
             )}
-            {organize ? (
-              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-bg-secondary p-2 text-fs-xs">
+            {organize ? (() => {
+              const allSelected = items.length > 0 && items.every((c) => selectedIds.has(c.id));
+              return (
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-bg-secondary p-2 text-fs-xs">
                 <span className="font-medium text-text-primary mr-auto pl-1">
                   {text(`${selectedIds.size} selected`, `已选 ${selectedIds.size} 个`)}
                 </span>
@@ -766,9 +790,10 @@ export function ChatsPage({
                   type="button"
                   variant="elevated"
                   size="sm"
-                  onClick={() => setSelectedIds(new Set(items.map((c) => c.id)))}
+                  disabled={items.length === 0}
+                  onClick={() => setSelectedIds(allSelected ? new Set() : new Set(items.map((c) => c.id)))}
                 >
-                  {text("Select all", "全选")}
+                  {allSelected ? text("Deselect all", "取消全选") : text("Select all", "全选")}
                 </Button>
                 <Button
                   type="button"
@@ -792,11 +817,16 @@ export function ChatsPage({
                   <SimpleSelect
                     size="sm"
                     className="w-fit"
+                    disabled={!selectedIds.size}
                     aria-label={text("Move to project", "移到项目")}
                     value={moveProjectId}
                     onValueChange={(pid) => {
+                      if (!pid || !selectedIds.size) {
+                        setMoveProjectId("");
+                        return;
+                      }
                       setMoveProjectId(pid);
-                      if (pid && selectedIds.size) void runBulkMove(pid);
+                      void runBulkMove(pid);
                     }}
                     options={[
                       { value: "", label: text("Move to project…", "移到项目…") },
@@ -814,7 +844,8 @@ export function ChatsPage({
                   {text("Delete", "删除")}
                 </Button>
               </div>
-            ) : null}
+              );
+            })() : null}
             {items.length === 0 ? (
               <ManageEmptyState
                 compact
@@ -931,6 +962,9 @@ export function ChatsPage({
                 ))}
               </ChatCard>
             )}
+            {indexPending ? (
+              <div className="px-1 text-fs-xs text-text-muted">{indexPending}</div>
+            ) : null}
             {searchingServer ? (
               <div className="px-1 text-fs-xs text-text-muted">
                 {text("Searching history & archives…", "正在搜索历史与已归档会话…")}

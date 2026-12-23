@@ -2,8 +2,9 @@
 
 A client that lost its connection before the ``chat_ack`` repeats the send
 with the same ``client_request_id``: it is answered ``request_admitted``
-with the first one's execution whether that is still being admitted, runs,
-has ended, or ended before a Worker restart. A Worker that stopped between
+with the first one's execution while it runs, after it ends, and after a
+restart. Until the first admission can be confirmed, the answer is
+``request_pending``. A Worker that stopped between
 the admission and the write of the message writes it when it starts again.
 A deleted conversation starts no turn, however the deletion and the send
 interleave.
@@ -13,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -30,22 +32,22 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
 from tests.component.providers.scripted_provider import ScriptedText
 
 
-async def _handle(h, text: str, request_id: str | None, **fields) -> dict:
+async def _handle(h, text: str, client_request_id: str | None, **fields) -> dict:
     """Handle one send and return the frame that answers it."""
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     ws = _WebSocket()
     await handle_chat(ws, {
         "text": text, "session_id": h.session_id, "permission_mode": "bypass",
-        **({"client_request_id": request_id} if request_id else {}), **fields,
+        **({"client_request_id": client_request_id} if client_request_id else {}), **fields,
     })
     return next(frame for frame in ws.frames
                 if frame["type"] == "chat_ack" or frame["data"].get("type") == "error")
 
 
-def _send(h, text: str, request_id: str | None, **fields) -> dict:
+def _send(h, text: str, client_request_id: str | None, **fields) -> dict:
     """Send, wait for the turn to end and return the frame that answers the send."""
-    frame = asyncio.run(_handle(h, text, request_id, **fields))
+    frame = asyncio.run(_handle(h, text, client_request_id, **fields))
     _wait(lambda: not h.server._is_run_active(h.session_id))
     return frame
 
@@ -65,11 +67,19 @@ def test_a_send_repeated_after_its_turn_ended_is_that_send(real_agent_chat, monk
         reopened = ExecutionStore(h.store.path)
         monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: reopened)
 
-    repeat = _send(h, "do it", "req-1")["data"]
+    repeat = _send(h, "do it", "req-1", request_id="new-connection")["data"]
     assert (repeat["code"], repeat["client_request_id"], repeat["execution_id"]) == (
         "request_admitted", "req-1", first["data"]["execution_id"])
-    # Without the text to send again, no client queues the repeat.
-    assert "retry_query" not in repeat
+    assert repeat["original_msg_id"] == first["data"]["msg_id"]
+    assert repeat["status"] == "completed" and repeat["status_version"] > 0
+    conflict = _send(h, "other input", "req-1")["data"]
+    assert (conflict["code"], conflict["execution_id"]) == ("request_conflict", repeat["execution_id"])
+    assert "admitted_branch_id" not in conflict
+    moved = _send(h, "do it", "req-1", request_id="another", expected_branch_id="elsewhere")["data"]
+    assert moved["code"] == "request_conflict" and "admitted_branch_id" not in moved
+    for reply in (repeat, conflict, moved):
+        assert "retry_query" not in reply and "client_request_fingerprint" not in reply
+        assert "other input" not in str(reply) and "do it" not in str(reply)
     assert (_user_texts(h), h.provider.call_count) == (["do it"], 1)
 
     # The same words under a new id are a second message.
@@ -123,6 +133,93 @@ def test_a_send_that_arrives_twice_at_once_is_one_send(real_agent_chat, monkeypa
     assert (_user_texts(h), h.provider.call_count) == (["do it"], 1)
 
 
+def test_an_id_stored_without_its_input_does_not_authorize_a_new_send(tmp_path, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import admitted_send
+    from tests.component.execution.control.test_stop_by_request import SESSION, _admit, _world
+
+    store, _ = _world(tmp_path, monkeypatch)
+    _admit(store, "old-request", execution_id="old-execution")
+    assert store.execution_for_request(SESSION, "old-request") == "old-execution"
+    refusal = admitted_send(SESSION, "old-request", "unverified")
+    assert refusal["code"] == "request_conflict" and set(refusal) == {"code", "error"}
+
+
+def test_a_timed_out_duplicate_can_only_read_a_receipt(real_agent_chat, monkeypatch):  # noqa: F811
+    from openprogram.interfaces.server.routes import chat_branches
+    from openprogram.interfaces.server.websocket_actions.chat import turn_repeat
+
+    h = real_agent_chat
+    h.provider.add_response(ScriptedText("done"))
+    first = _send(h, "original", "committed")["data"]
+    monkeypatch.setattr(turn_repeat, "FIRST_ATTEMPT_WAIT_SECONDS", 0)
+    monkeypatch.setattr(h.server, "_get_or_create_session", lambda *a, **kw: pytest.fail("session reopened"))
+
+    async def check():
+        # The owner still holds its key, but its admission already committed.
+        async with turn_repeat.one_attempt_at_a_time(h.session_id, "committed"):
+            replay = await _handle(h, "original", "committed")
+            conflict = await _handle(h, "changed", "committed")
+            assert replay["data"]["code"] == "request_admitted"
+            assert replay["data"]["execution_id"] == first["execution_id"]
+            assert conflict["data"]["code"] == "request_conflict"
+
+        # No durable receipt and no slot yet. Neither a duplicate chat send
+        # nor an edit can pass this point to open a session or fork the DAG.
+        async with turn_repeat.one_attempt_at_a_time(h.session_id, "inflight"):
+            pending = await _handle(h, "new message", "inflight")
+            edit = await chat_branches.post_chat_edit({
+                "session_id": h.session_id, "msg_id": first["msg_id"],
+                "content": "replacement", "client_request_id": "inflight",
+            })
+            assert edit.status_code == 409
+            for refusal in (pending["data"], json.loads(edit.body)):
+                assert refusal["code"] == "request_pending" and refusal["retry_after_ms"] == 1000
+                assert "execution_id" not in refusal and "retry_query" not in refusal
+
+    asyncio.run(check())
+    assert (_user_texts(h), h.provider.call_count) == (["original"], 1)
+
+
+def test_cancellation_only_releases_a_key_after_its_writer_finishes(monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.chat import turn_repeat
+
+    entered, release = threading.Event(), threading.Event()
+    key = ("test-session", "cancelled-writer")
+    calls = []
+
+    def writing(*, lookup_only=False):
+        calls.append(lookup_only)
+        if not lookup_only:
+            entered.set()
+            assert release.wait(10)
+        return lookup_only
+
+    async def check():
+        owner = asyncio.create_task(turn_repeat.run_one_attempt(*key, writing))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            waiter = asyncio.create_task(turn_repeat.run_one_attempt(*key, writing))
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            owner.cancel()
+            await asyncio.sleep(0)
+            assert not owner.done()
+            monkeypatch.setattr(turn_repeat, "FIRST_ATTEMPT_WAIT_SECONDS", 0)
+            # A second event loop must not steal a disconnected writer's key.
+            assert await asyncio.to_thread(asyncio.run, turn_repeat.run_one_attempt(*key, writing))
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await owner
+        async with turn_repeat.one_attempt_at_a_time(*key) as permitted:
+            assert permitted
+
+    asyncio.run(check())
+    assert calls == [False, True]
+
+
 def test_a_repeat_whose_first_attempt_is_refused_is_the_send_that_counts(real_agent_chat, monkeypatch):  # noqa: F811
     from openprogram.interfaces.server.websocket_actions.chat import turn
     from openprogram.runtime.conversation.production_driver import AgentDriverError
@@ -147,6 +244,41 @@ def test_a_repeat_whose_first_attempt_is_refused_is_the_send_that_counts(real_ag
     _wait(lambda: not h.server._is_run_active(h.session_id))
     assert [frame["data"].get("code") for frame in frames] == ["input_too_large", None]
     assert (_user_texts(h), h.provider.call_count) == (["do it"], 1)
+
+
+@pytest.mark.parametrize("still_admitting", [False, True])
+@pytest.mark.parametrize("lost", ["recording", "permission"])
+def test_a_repeat_is_recognised_before_its_content_is_read_again(real_agent_chat, monkeypatch, lost, still_admitting):  # noqa: F811
+    """What the first attempt used can be gone since: a refusal for that
+    would say that nothing ran, and the message would run a second time."""
+    from openprogram.interfaces.server.websocket_actions.chat import turn_repeat, turn_request
+    from openprogram.interfaces.server.websocket_actions.chat.message_input import MessageRefused
+
+    h = real_agent_chat
+    h.provider.add_response(ScriptedText("done"))
+    fields = {"recording": "abc"} if lost == "recording" else {"turn_permission_mode": "ask"}
+    monkeypatch.setattr(turn_request, "_with_recording", lambda text, _id: (text, {}, []))
+    first = _send(h, "do it", "req-1", **fields)
+    assert first["type"] == "chat_ack"
+
+    def gone(_text, _id):
+        raise MessageRefused("recording_unavailable", "The recording no longer exists")
+
+    monkeypatch.setattr(turn_request, "_with_recording", gone)
+    monkeypatch.setattr(turn_request, "_permitted_overrides", lambda _ws, overrides: (overrides, lost == "permission"))
+    refused = {"recording": "recording_unavailable", "permission": "permission_mode_forbidden"}[lost]
+
+    async def repeats():
+        if not still_admitting:
+            return [await _handle(h, "do it", request_id, **fields) for request_id in ("req-1", "req-2")]
+        monkeypatch.setattr(turn_repeat, "FIRST_ATTEMPT_WAIT_SECONDS", 0)
+        async with turn_repeat.one_attempt_at_a_time(h.session_id, "req-2"):
+            return [await _handle(h, "do it", request_id, **fields) for request_id in ("req-1", "req-2")]
+
+    repeat, other = asyncio.run(repeats())
+    assert _is_repeat_of(repeat, first)
+    assert other["data"]["code"] == ("request_pending" if still_admitting else refused)
+    assert h.provider.call_count == 1
 
 
 def test_sends_without_an_id_are_separate_sends(real_agent_chat):  # noqa: F811
@@ -410,7 +542,7 @@ def test_a_lost_message_of_a_deleted_conversation_is_not_written(real_agent_chat
 
 def _refusal_or_result(route, h, **body) -> dict:
     response = asyncio.run(route({"session_id": h.session_id, "client_request_id": "req-1", **body}))
-    return {"status": response.status_code, **json.loads(response.body)}
+    return {"http_status": response.status_code, **json.loads(response.body)}
 
 
 @pytest.mark.parametrize("content", [None, "edited"])
@@ -429,15 +561,25 @@ def test_a_repeated_retry_or_edit_starts_nothing(real_agent_chat, monkeypatch, c
     route, body = ((chat_branches.post_chat_retry, {}) if content is None
                    else (chat_branches.post_chat_edit, {"content": content}))
     first = _refusal_or_result(route, h, msg_id=original["id"], **body)
-    assert first["status"] == 200
+    assert first["http_status"] == 200
     assert h.provider.entered.wait(30)
     while_running = _refusal_or_result(route, h, msg_id=original["id"], **body)
     h.provider.release.set()
     _wait(lambda: not h.server._is_run_active(h.session_id))
     after = _refusal_or_result(route, h, msg_id=original["id"], **body)
     for repeat in (while_running, after):
-        assert (repeat["status"], repeat["code"], repeat["execution_id"]) == (
+        assert (repeat["http_status"], repeat["code"], repeat["execution_id"]) == (
             409, "request_admitted", first["execution_id"])
+        assert repeat["original_msg_id"] == first["msg_id"] and repeat["status_version"] > 0
+    for conflict in (
+        _refusal_or_result(route, h, msg_id="different-pivot", **body),
+        _refusal_or_result(chat_branches.post_chat_edit, h, msg_id=original["id"], content="new edit"),
+        _refusal_or_result(chat_branches.post_chat_edit, h, msg_id=original["id"],
+                           content=content or "do it", attachments=[{"name": "new", "type": "document", "data": "QQ=="}]),
+    ):
+        assert (conflict["http_status"], conflict["code"], conflict["execution_id"]) == (
+            409, "request_conflict", first["execution_id"])
+        assert "admitted_branch_id" not in conflict and "client_request_fingerprint" not in conflict
     assert (_user_texts(h), h.provider.call_count) == (["do it", content or "do it"], 2)
 
 
@@ -448,8 +590,8 @@ def _write(h):
     return append
 
 
-def test_a_repeated_function_run_starts_nothing(real_agent_chat, monkeypatch):  # noqa: F811
-    """The run ended, so no slot names it; its execution does."""
+def test_a_function_cannot_reuse_a_chat_send_id(real_agent_chat, monkeypatch):  # noqa: F811
+    """Same ID, different operation: reject before opening the conversation."""
     from openprogram.interfaces.server.routes import chat
     from openprogram.programs._host import runtime
 
@@ -462,7 +604,8 @@ def test_a_repeated_function_run_starts_nothing(real_agent_chat, monkeypatch):  
     monkeypatch.setattr(h.server, "_get_or_create_session", lambda *_a: pytest.fail("the call went on"))
     repeat = chat.run_agent_method_call("any", {}, h.session_id, client_request_id="req-1")
     assert (repeat["code"], repeat["execution_id"], repeat["status_code"]) == (
-        "request_admitted", execution_id, 409)
+        "request_conflict", execution_id, 409)
+    assert "admitted_branch_id" not in repeat and "client_request_fingerprint" not in repeat
 
 
 @pytest.mark.parametrize("admitted_meanwhile", [False, True])
@@ -517,7 +660,10 @@ def test_a_lost_message_whose_turn_is_stopped_is_sent_again(real_agent_chat, mon
         command_id="stop-1", execution_id=execution_id, actor={"surface": "web"},
         reason_code="cancel.user"))
     assert h.store.get_execution(execution_id).status is ExecutionStatus.CANCELLED
-    assert _send(h, "do it", "req-1")["data"]["code"] == "send_not_saved"
+    refusal = _send(h, "do it", "req-1")["data"]
+    assert refusal["code"] == "send_not_saved" and refusal["execution_id"] == execution_id
+    assert refusal["status"] == "cancelled" and refusal["status_version"] > 0
+    assert "retry_query" not in refusal
     h.provider.add_response(ScriptedText("done"))
     assert _send(h, "do it", "req-2")["type"] == "chat_ack"
     assert (_user_texts(h), h.provider.call_count) == (["do it"], 1)
@@ -529,6 +675,16 @@ def _refused_as_deleted(h, frame: dict) -> None:
     assert h.provider.call_count == 0
     assert h.store.list_nonterminal(session_id=h.session_id) == []
     assert h.session_id not in h.server._running_tasks
+
+
+def test_deletion_wins_over_an_existing_receipt(real_agent_chat):  # noqa: F811
+    h = real_agent_chat
+    h.provider.add_response(ScriptedText("done"))
+    assert _send(h, "do it", "req-1")["type"] == "chat_ack"
+    h.sessions.delete_session(h.session_id)
+    refusal = _send(h, "do it", "req-1")["data"]
+    assert refusal["code"] == "session_deleted" and "execution_id" not in refusal
+    assert h.provider.call_count == 1 and h.sessions.get_session(h.session_id) is None
 
 
 def test_a_deleted_conversation_starts_no_turn(real_agent_chat, monkeypatch):  # noqa: F811
@@ -549,6 +705,37 @@ def test_a_deleted_conversation_starts_no_turn(real_agent_chat, monkeypatch):  #
     monkeypatch.setattr(h.server.runtime_management, "_enabled_model_keys", lambda: ["a/b"])
     assert run_agent_method_call("any", {}, h.session_id)["code"] == "session_deleted"
     assert opened == []
+
+
+@pytest.mark.parametrize("name,phase", [("example", "reserved"), ("goal", "reserved"), ("goal", "created")])
+def test_a_deletion_during_a_function_reservation_starts_no_work(real_agent_chat, monkeypatch, name, phase):  # noqa: F811
+    from openprogram.interfaces.server.routes.chat import run_agent_method_call
+    from openprogram.programs._host import runtime
+    from openprogram.programs.tools.planning.goal import chat as goals
+
+    h = real_agent_chat
+    monkeypatch.setattr(runtime, "get", lambda _: SimpleNamespace(_is_agent_method=True))
+    monkeypatch.setattr(h.server.runtime_management, "_enabled_model_keys", lambda: ["a/b"])
+    reserve = h.server.reserve_operation
+
+    with contextlib.ExitStack() as deleting:
+        def claim(*args, **kwargs):
+            assert reserve(*args, **kwargs) is None
+            if phase == "reserved":
+                deleting.enter_context(h.server._deleting_sessions(h.session_id))
+
+        def create(*args, **kwargs):
+            assert phase == "created"
+            deleting.enter_context(h.server._deleting_sessions(h.session_id))
+            return {}
+
+        monkeypatch.setattr(h.server, "reserve_operation", claim)
+        monkeypatch.setattr(goals, "create", create)
+        monkeypatch.setattr(goals, "start_from_controls", lambda *a, **kw: pytest.fail("started a deleted goal"))
+        result = run_agent_method_call(name, {"prompt": "test"}, h.session_id, client_request_id="req-1")
+        assert result["status_code"] == 410 and result["code"] == "session_deleted"
+        assert h.session_id not in h.server._running_tasks
+        assert not h.store.execution_for_request(h.session_id, "req-1") and not h.provider.call_count
 
 
 @pytest.mark.parametrize("phase", ["before", "after"])
@@ -591,7 +778,7 @@ def test_an_edit_of_a_conversation_deleted_meanwhile_starts_nothing(real_agent_c
     monkeypatch.setattr(owner, phase, then_delete)
     answer = _refusal_or_result(chat_branches.post_chat_edit, h, msg_id=original["id"], content="edited",
                                 attachments=_PICTURE)
-    assert (answer["status"], answer.get("code")) == (410, "session_deleted")
+    assert (answer["http_status"], answer.get("code")) == (410, "session_deleted")
     assert h.provider.call_count == 1
     assert not h.server._is_run_active(h.session_id)
     assert h.store.list_nonterminal(session_id=h.session_id) == []

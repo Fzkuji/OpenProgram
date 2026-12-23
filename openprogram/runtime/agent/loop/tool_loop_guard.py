@@ -21,9 +21,9 @@ from __future__ import annotations
 from collections import deque
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
-from typing import Any
 
 from openprogram.models.providers.types import (
     AssistantMessage,
@@ -63,6 +63,7 @@ class ToolLoop:
     calls: tuple[ToolCall, ...]
     rounds: int
     recording: bool = False
+    period: int = 1
 
     def called(self) -> str:
         names = []
@@ -79,6 +80,11 @@ class ToolLoop:
                 f"Stopped after {self.rounds} repeated recording cycles on one application. "
                 "The last recording has ended. Check the intended source and duration "
                 "with the user before recording again."
+            )
+        if self.period > 1:
+            return (
+                f"Stopped after {self.rounds} repetitions of the same {self.period}-step sequence. "
+                "The tool calls, arguments and results repeated without progress."
             )
         return (
             f"Stopped: the agent made the same tool call {self.rounds} times in a row "
@@ -190,7 +196,7 @@ class ToolLoopGuard:
     def observe(
         self, message: AssistantMessage, results: list[ToolResultMessage]
     ) -> ToolLoop | None:
-        """Record one finished round; trip on period-1/2/3 repetition and emit mid-streak nudges."""
+        """Inspect complete rounds for exact repetition within the retained history."""
         self._pending_warning = None
         calls = [block for block in message.content if isinstance(block, ToolCall)]
         if stopped := self._observe_recording(calls, results):
@@ -208,15 +214,16 @@ class ToolLoopGuard:
         # Period-1 exact repeat (preserves TOOL_LOOP_REPEATS threshold).
         if n >= self._repeats and all(item == digest for item in hist[-self._repeats:]):
             return ToolLoop(calls=tuple(calls), rounds=self._repeats)
-        # Period-2 and Period-3 alternating cycles (A-B-A-B... / A-B-C-A-B-C...).
-        for period in (2, 3):
+        # A cycle can revisit a step (A-B-A-C). Require three complete
+        # sequences and compare arguments and results as well as operations.
+        for period in range(2, n // 3 + 1):
             cycles = max(3, (self._repeats + period - 1) // period)
             needed = period * cycles
             if n >= needed:
                 window = hist[-needed:]
                 pattern = window[:period]
-                if len(set(pattern)) == period and window == pattern * cycles:
-                    return ToolLoop(calls=tuple(calls), rounds=cycles)
+                if len(set(pattern)) > 1 and window == pattern * cycles:
+                    return ToolLoop(calls=tuple(calls), rounds=cycles, period=period)
 
         # Mid-streak exact-repeat / period-2 warning before hitting hard stop.
         matched_p2_warn = False
@@ -293,7 +300,7 @@ def _window_step(args: dict) -> tuple[str, str]:
 def _round_digest(calls: list[ToolCall], results: list[ToolResultMessage]) -> str:
     by_call: dict[str, list[str]] = {}
     for result in results:
-        by_call.setdefault(result.tool_call_id, []).append(_result_digest(result))
+        by_call.setdefault(result.tool_call_id, []).append(result_digest(result))
     keys = []
     for call in calls:
         got = by_call.pop(call.id, [])
@@ -306,7 +313,7 @@ def _round_digest(calls: list[ToolCall], results: list[ToolResultMessage]) -> st
     return hasher.hexdigest()
 
 
-def _result_digest(result: ToolResultMessage) -> str:
+def result_digest(result: ToolResultMessage) -> str:
     parts = ["error" if result.is_error else "ok"]
     for block in result.content:
         if isinstance(block, TextContent):
@@ -333,11 +340,17 @@ def _name_words(name: str) -> list[str]:
 
 
 def _is_wait(call: ToolCall) -> bool:
-    if any(word in _WAIT_WORDS for word in _name_words(call.name)):
-        return True
-    args: Any = call.arguments
-    return bool(args) and isinstance(args, dict) and all(
-        key.lower() in _DURATION_KEYS and isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        for key, value in args.items()
+    args = call.arguments
+    if not isinstance(args, dict):
+        return False
+    durations = [value for key, value in args.items() if key.lower() in _DURATION_KEYS]
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0
+        or (isinstance(value, float) and not math.isfinite(value))
+        for value in durations
+    ):
+        return False
+    return (
+        any(word in _WAIT_WORDS for word in _name_words(call.name))
+        or bool(durations) and len(durations) == len(args)
     )

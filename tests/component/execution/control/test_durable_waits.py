@@ -1063,3 +1063,20 @@ def test_an_open_system_access_wait_keeps_the_reconciler_probing(tmp_path):
     )
     due = waits.next_due()
     assert due is not None and due <= _time.time() + SYSTEM_ACCESS_PROBE_SECONDS
+
+
+def test_an_outside_agents_question_and_its_withdrawal_follow_the_wire_definition(tmp_path) -> None:
+    from openprogram.runtime.permissions.approvals.live import LiveOwner, ask_live_questions
+    from tests.support.wire_frames import check_frame
+
+    executions, _attempts, execution, attempt = _active_execution(tmp_path)
+    frames = []
+    owner = LiveOwner(
+        session_id=execution.session_id, execution_id=execution.execution_id, attempt_id=attempt.attempt_id,
+        generation=attempt.generation, producer_id="outside", store=executions,
+    )
+
+    answer = ask_live_questions(owner, [{"prompt": "Which one?"}], publish=frames.append, ended=lambda: True)
+
+    assert answer.outcome == "cancelled"
+    assert [check_frame(frame).__name__ for frame in frames] == ["QuestionAskedFrame", "QuestionRejectedFrame"]

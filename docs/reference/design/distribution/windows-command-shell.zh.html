@@ -66,6 +66,11 @@
 
 <h2 id="msys">MSYS 下的删除垫片</h2>
 <p>MSYS 把 <code translate="no">/usr/bin</code> 加到 PATH 前面之后，bash 再把删除垫片放回最前。垫片目录由 <code translate="no">cygpath</code> 按它所在的 bash 来写（Git Bash 和 MSYS2 写成 <code translate="no">/c/x</code>，Cygwin 写成 <code translate="no">/cygdrive/c/x</code>）；没有它的 bash 用 Python 拼好的 MSYS 写法。</p>
+<p>参数按原样到达每个命令：</p>
+<ul>
+<li>MSYS 会展开原生程序传给它的通配符，<code translate="no">! -name '*.py'</code> 会变成某一个文件名。辅助程序经旁边的 bash 启动真正的 <code translate="no">find</code>，参数放在环境变量里。</li>
+<li>MSYS 只为原生程序转换一部分 POSIX 路径。<code translate="no">find</code> 和 <code translate="no">rm</code> 垫片用 <code translate="no">MSYS2_ARG_CONV_EXCL</code> 关掉这种转换，<code translate="no">rm</code> 的操作数由辅助程序按 <code translate="no">mount</code> 列出的挂载点自己转换。找不到挂载点的路径报错，不做猜测。</li>
+</ul>
 
 <h2 id="hook-shell">钩子用哪种 shell</h2>
 <table class="stack fixed" id="hook-shells">

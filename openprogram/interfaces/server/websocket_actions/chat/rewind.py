@@ -84,11 +84,13 @@ async def handle_rewind(ws, cmd: dict):
                 return
             target_msg_id = points[idx - 1]["msg_id"]
         mode = (cmd.get("mode") or "code_and_conversation").strip()
+        restore_observed = [str(path) for path in cmd.get("restore_observed") or []]
         if phase == "plan":
             recover = not await asyncio.to_thread(_s._is_run_active, session_id)
             result = await loop.run_in_executor(
                 None, lambda: plan_rewind(
                     session_id, target_msg_id, mode=mode, recover=recover,
+                    restore_observed=restore_observed,
                 ),
             )
         elif phase == "apply":
@@ -111,6 +113,7 @@ async def handle_rewind(ws, cmd: dict):
                     idempotency_key=idempotency_key,
                     expected_plan_hash=plan_hash,
                     mode=mode,
+                    restore_observed=restore_observed,
                 ),
             )
         else:

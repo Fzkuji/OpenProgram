@@ -11,7 +11,7 @@
 
 import { useEffect, useMemo } from "react";
 import { applicationRows, type ApplicationRow } from "@/components/applications/application-rows";
-import { hasPinnedApps } from "@/lib/abilities/pinned-items";
+import { hasPinnedApps, isAppPin } from "@/lib/abilities/pinned-items";
 import { useFunctions } from "@/lib/abilities/functions-store";
 import { useTranslation } from "@/lib/i18n";
 import { refreshApplications, useApplicationList } from "@/lib/net/application-list";
@@ -33,9 +33,14 @@ interface WindowGlobalsState {
 const EMPTY_META: FunctionsMeta = { favorites: [], folders: {}, icons: {} };
 const EMPTY_APP_ROWS: ApplicationRow[] = [];
 
-export function useWindowGlobals(): WindowGlobalsState {
-  const functions = useFunctions((s) => s.functions);
-  const meta = useFunctions((s) => s.meta);
+const EMPTY_FUNCTIONS: AgenticFunction[] = [];
+
+export function useWindowGlobals(scope: "all" | "pinned" = "all"): WindowGlobalsState {
+  // The function form needs the catalogue. Navigation needs it only for
+  // pinned workflows, never for an empty list or application-only pins.
+  const meta = useFunctions((s) => scope === "pinned" && !s.meta?.favorites?.length ? EMPTY_META : s.meta);
+  const workflows = scope === "all" || meta?.favorites?.some((key) => !isAppPin(key));
+  const functions = useFunctions((s) => workflows ? s.functions : EMPTY_FUNCTIONS);
   const { locale } = useTranslation();
 
   const pinnedAppsPresent = hasPinnedApps(meta?.favorites);

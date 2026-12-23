@@ -91,6 +91,7 @@ export function AddProviderDialog({
   const [usingEnv, setUsingEnv] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [customFormState, setCustomFormState] = useState({ canSubmit: false, busy: false });
 
   const entryOf = useCallback((id: string) => catalogue.find((p) => p.id === id), [catalogue]);
 
@@ -216,8 +217,24 @@ export function AddProviderDialog({
       </DialogTitle>
     );
     body = (
-      <AddCustomProvider defaultOpen onCancel={() => setStep({ step: "pick" })}
-        onCreated={(id) => { changed(); onOpenChange(false); onOpenProvider(id); }} />
+      <AddCustomProvider
+        defaultOpen
+        embedded
+        formId="add-custom-provider-form"
+        onStateChange={setCustomFormState}
+        onCancel={() => setStep({ step: "pick" })}
+        onCreated={(id) => { changed(); onOpenChange(false); onOpenProvider(id); }}
+      />
+    );
+    foot = (
+      <>
+        <Button type="button" variant="elevated" disabled={customFormState.busy} onClick={() => setStep({ step: "pick" })}>
+          {text("Cancel", "取消")}
+        </Button>
+        <Button type="submit" form="add-custom-provider-form" disabled={!customFormState.canSubmit || customFormState.busy}>
+          {customFormState.busy ? text("Adding…", "添加中…") : text("Add", "添加")}
+        </Button>
+      </>
     );
   } else if (step.step === "connect" && choice) {
     head = (
@@ -234,17 +251,25 @@ export function AddProviderDialog({
     const envChecked = !!step.envVar && !!step.check;
     body = (
       <>
-        {variants.length > 1 ? (
+        {variants.length > 1 ? (() => {
+          const authMethodLabel = (auth: Choice["auth"]) =>
+            auth === "sign_in" ? text("Sign in", "登录") : auth === "local" ? text("Local", "本地") : text("API key", "API key");
+          const shareVendorLabel = variants.every((v) => v.label === variants[0]?.label)
+            && new Set(variants.map((v) => v.auth)).size === variants.length;
+          return (
           <Tabs value={choice.id} onValueChange={(id) => { const v = variants.find((c) => c.id === id); if (v) setStep(connectChoice(v, variants)); }}>
             <TabsList aria-label={text("How to connect", "接入方式")}>
               {variants.map((v) => (
                 <TabsTrigger key={v.id} value={v.id} className="px-3">
-                  {v.label} <span className="text-text-muted">· {v.auth === "sign_in" ? text("Sign in", "登录") : v.auth === "local" ? text("Local", "本地") : text("API key", "API key")}</span>
+                  {shareVendorLabel ? authMethodLabel(v.auth) : (
+                    <>{v.label} <span className="text-text-muted">· {authMethodLabel(v.auth)}</span></>
+                  )}
                 </TabsTrigger>
               ))}
             </TabsList>
           </Tabs>
-        ) : null}
+          );
+        })() : null}
         {step.busy && step.envVar ? (
           <FieldDescription role="status" className="flex items-center gap-2"><Spinner />{text("Checking the imported key…", "正在检查导入的密钥…")}</FieldDescription>
         ) : step.envVar && step.check && choice.auth !== "api_key" ? (
@@ -327,10 +352,10 @@ export function AddProviderDialog({
       </>
     );
     if (choice.auth === "local") {
-      foot = <Button size="sm" onClick={() => void connectLocal(choice)} disabled={step.busy}>{step.busy ? <Spinner /> : null}{text("Connect", "接入")}</Button>;
+      foot = <Button onClick={() => void connectLocal(choice)} disabled={step.busy}>{step.busy ? <Spinner /> : null}{text("Connect", "接入")}</Button>;
     } else if (choice.auth === "api_key" || step.envVar) {
       foot = (
-        <Button size="sm" disabled={!usable} onClick={() => step.check && toModelStep(choice, suggestionOf(step.check))}>
+        <Button disabled={!usable} onClick={() => step.check && toModelStep(choice, suggestionOf(step.check))}>
           {text("Continue", "继续")}
         </Button>
       );
@@ -372,23 +397,23 @@ export function AddProviderDialog({
       <FieldDescription>{text("No models listed yet", "还没有列出模型")}</FieldDescription>
     );
     foot = top.length ? (
-      <Button size="sm" onClick={() => void startChatting()} disabled={!model || starting}>
+      <Button onClick={() => void startChatting()} disabled={!model || starting}>
         {starting ? <Spinner /> : null}{text("Start chatting", "开始对话")}
       </Button>
     ) : (
-      <Button size="sm" onClick={() => { onOpenChange(false); onOpenProvider(step.choice.id); }}>{text("Open provider", "打开服务商")}</Button>
+      <Button onClick={() => { onOpenChange(false); onOpenProvider(step.choice.id); }}>{text("Open provider", "打开服务商")}</Button>
     );
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[480px]" data-step={step.step}>
-        <DialogHeader>
+      <DialogContent className="flex max-h-[86vh] flex-col overflow-hidden sm:max-w-[480px]" data-step={step.step}>
+        <DialogHeader className="shrink-0">
           {head}
           <DialogDescription className="sr-only">{text("Connect a model provider", "接入模型服务商")}</DialogDescription>
         </DialogHeader>
-        <div className="-mx-4 flex max-h-[min(70vh,640px)] min-w-0 flex-col gap-3 overflow-y-auto px-4">{body}</div>
-        {foot ? <DialogFooter>{foot}</DialogFooter> : null}
+        <div className="-mx-4 flex min-h-0 flex-1 min-w-0 flex-col gap-3 overflow-y-auto px-4">{body}</div>
+        {foot ? <DialogFooter className="shrink-0">{foot}</DialogFooter> : null}
       </DialogContent>
     </Dialog>
   );

@@ -20,6 +20,8 @@
   font-size: var(--fs-sm);
   margin-bottom: 8px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
 }
 
 .dialog {

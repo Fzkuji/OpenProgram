@@ -4,7 +4,7 @@ import { formatSequence } from "@/lib/keybindings/core";
 import { registerShortcut } from "@/lib/keybindings/registry";
 import { useKeybindings } from "@/lib/keybindings/use-keybindings";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Equal, FileText, Globe, LayoutGrid, Maximize2, MessageSquare, Minus, SquareDashed, Undo2, X, Save } from "lucide-react";
+import { ChevronRight, Equal, FileText, Globe, LayoutGrid, Maximize2, MessageSquare, Minus, SquareDashed, Undo2, X, Save } from "lucide-react";
 import { useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
 import { captureCanvasTransition } from "@/lib/tabs/canvas/canvas-transition";
 import { findCenterTabGroup } from "@/lib/tabs/center-tab-groups";
@@ -16,6 +16,8 @@ import { useTranslation } from "@/lib/i18n";
 import { PaneDragLabel } from "../strip/tab-items";
 import { labelOf } from "../strip/tab-label";
 import { Button } from "@/components/ui/button";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { Input } from "@/components/ui/input";
 import { GROUP_LABEL, MENU_SEPARATOR, SHORTCUT, itemCls } from "@/components/ui/menu/menu-styles";
 import { cn } from "@/lib/utils";
 import styles from "./canvas-controls.module.css";
@@ -260,24 +262,32 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
     <div className={cn(MENU_SEPARATOR, "-mx-[5px]")} />
     <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => { if (!restore()) setHint(text("No earlier layout", "没有更早的布局")); else closeMenu(); }}><Undo2 aria-hidden />{text("Return to previous layout", "还原上次布局")}{keysOf("split.restore") ? <span className={cn(SHORTCUT, "ms-auto ps-3")}>{keysOf("split.restore")}</span> : null}</button>
     <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => { captureCanvasTransition(); remember(); update({ ...layout, root: equalize(layout.root) }); closeMenu(); }}><Equal aria-hidden />{text("Equalize sizes", "均分大小")}</button>
-    <button type="button" role="menuitem" className={MENU_ITEM} aria-expanded={more} onClick={() => setMore(!more)}><LayoutGrid aria-hidden />{text("More layouts", "更多布局")}<span className={cn(SHORTCUT, "ms-auto inline-flex items-center ps-3 [&>svg]:size-[14px]")}>{more ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}</span></button>
-    {more && <div className="p-[2px_0_2px_8px]">
-      <div className="grid grid-cols-[repeat(3,_1fr)] gap-[2px] p-[2px_2px_4px]">
-        {MORE.map(p => <button key={p.id} type="button" role="menuitem" className={styles.preset} onClick={() => { arrange(p.id, paneId); closeMenu(); }}>
-          <Glyph cells={p.cells} />{text(p.en, p.zh)}
-        </button>)}
+    <button type="button" role="menuitem" className={MENU_ITEM} aria-expanded={more} onClick={() => setMore(!more)}>
+      <LayoutGrid aria-hidden />
+      {text("More layouts", "更多布局")}
+      <span className={cn(SHORTCUT, "ms-auto inline-flex items-center ps-3 [&>svg]:size-[14px]")}>
+        <ChevronRight className={cn("op-disclosure-chev", more && "rotate-90")} aria-hidden="true" />
+      </span>
+    </button>
+    <MotionDrawer open={more}>
+      <div className="p-[2px_0_2px_8px]">
+        <div className="grid grid-cols-2 gap-[2px] p-[2px_2px_4px]">
+          {MORE.map(p => <button key={p.id} type="button" role="menuitem" className={styles.preset} onClick={() => { arrange(p.id, paneId); closeMenu(); }}>
+            <Glyph cells={p.cells} />{text(p.en, p.zh)}
+          </button>)}
+        </div>
+        {saved.length > 0 && <>
+          <div className={GROUP_LABEL}>{text("Saved layouts", "已保存布局")}</div>
+          {saved.map((s, i) => <button key={i} type="button" role="menuitem" className={MENU_ITEM} onClick={() => { captureCanvasTransition(); remember(); update(s.layout); closeMenu(); }}><LayoutGrid aria-hidden />{s.name}</button>)}
+        </>}
+        {saveName === null
+          ? <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => setSaveName("")}><Save aria-hidden />{text("Save layout…", "保存布局…")}</button>
+          : <form className="flex items-center gap-[4px] p-[4px]" onSubmit={e => { e.preventDefault(); if (!saveName.trim()) return; const next=[...saved.filter(s => s.name !== saveName.trim()), { name:saveName.trim(),layout }]; setSaved(next); localStorage.setItem("centerCanvasPresets",JSON.stringify(next)); closeMenu(); }}>
+            <Input autoFocus className="h-(--ui-button-h-xs) min-w-0 flex-1 text-fs-xs" value={saveName} placeholder={text("Layout name", "布局名称")} aria-label={text("Layout name", "布局名称")} onChange={e => setSaveName(e.target.value)} />
+            <Button type="submit" size="xs">{text("Save", "保存")}</Button>
+          </form>}
       </div>
-      {saved.length > 0 && <>
-        <div className={GROUP_LABEL}>{text("Saved layouts", "已保存布局")}</div>
-        {saved.map((s, i) => <button key={i} type="button" role="menuitem" className={MENU_ITEM} onClick={() => { captureCanvasTransition(); remember(); update(s.layout); closeMenu(); }}><LayoutGrid aria-hidden />{s.name}</button>)}
-      </>}
-      {saveName === null
-        ? <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => setSaveName("")}><Save aria-hidden />{text("Save layout…", "保存布局…")}</button>
-        : <form className="flex gap-[4px] p-[4px]" onSubmit={e => { e.preventDefault(); if (!saveName.trim()) return; const next=[...saved.filter(s => s.name !== saveName.trim()), { name:saveName.trim(),layout }]; setSaved(next); localStorage.setItem("centerCanvasPresets",JSON.stringify(next)); closeMenu(); }}>
-          <input autoFocus className={styles.saveInput} value={saveName} placeholder={text("Layout name", "布局名称")} aria-label={text("Layout name", "布局名称")} onChange={e => setSaveName(e.target.value)} />
-          <Button size="xs">{text("Save", "保存")}</Button>
-        </form>}
-    </div>}
+    </MotionDrawer>
   </div></div>;
   return <>
     {all.map(p => {
@@ -290,7 +300,7 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
         {!p.content
           ? <div className={styles.empty}>
               <div className={styles.emptyCard}>
-                <div className={styles.emptyHint}>{dockable.length ? text("Choose a tab, or drag one here", "选一个 tab，或直接拖进来") : text("Drag a tab here", "把 tab 拖到这里")}</div>
+                <div className={styles.emptyHint}>{dockable.length ? text("Choose a tab, or drag one here", "选一个标签页，或直接拖进来") : text("Drag a tab here", "把标签页拖到这里")}</div>
                 {dockable.map(d => <button key={d.id} type="button" className={styles.emptyItem} onClick={() => useCenterTabs.getState().dockCanvas(d.id,targetId,p.id,"center")}><TabIcon tab={d} /><span>{titleOf(d)}</span></button>)}
               </div>
             </div>

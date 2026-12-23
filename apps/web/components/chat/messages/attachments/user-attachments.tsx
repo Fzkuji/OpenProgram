@@ -103,11 +103,16 @@ export function AttachmentChips({
     });
   };
 
+  const previewable = items.filter((item): item is ParsedAttachment & { path: string } => Boolean(item.path));
+  const openIndex = open ? Math.max(0, previewable.indexOf(open as ParsedAttachment & { path: string })) : 0;
+
   const previewModal = open ? (
     <AttachmentPreview
       sessionId={sessionId}
       path={open.path}
       filename={open.filename}
+      items={previewable.map((item) => ({ path: item.path, filename: item.filename }))}
+      initialIndex={openIndex}
       onClose={() => setOpen(null)}
     />
   ) : null;

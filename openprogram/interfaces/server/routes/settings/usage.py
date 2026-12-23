@@ -58,6 +58,13 @@ def _ledger():
     return default_ledger
 
 
+def _harness_files_changed() -> None:
+    """A report that began before must not answer the page's next request."""
+    from openprogram.operations.utility_host.service import bulk
+
+    bulk.raise_generation()
+
+
 def _included(provider: str) -> bool:
     from openprogram.models.listing.provider_status import is_subscription
     return is_subscription(provider or "")
@@ -194,8 +201,8 @@ def register(app):
         from openprogram.runtime.context.token_accounting.tuning import tune
         return JSONResponse(content=tune(days=days, ledger=_ledger()).to_dict())
 
-    # Sync: a scan of what Claude Code or Codex appended runs first, in
-    # FastAPI's threadpool (docs/reference/design/integrations/third-party-harnesses.html).
+    # Sync: waits in FastAPI's threadpool for the Utility host, which reads what
+    # Claude Code or Codex appended first (docs/reference/design/integrations/third-party-harnesses.html).
     @app.get("/api/usage/harnesses")
     def api_usage_harnesses(
         request: Request,
@@ -204,13 +211,16 @@ def register(app):
         until: float | None = QParam(None),
     ):
         from openprogram.interfaces.server.rbac import require_owner_route
-        from openprogram.models.usage.harnesses import report
+        from openprogram.operations.utility_host.service import JobFailed, harness_report
 
         _, auth_err = require_owner_route(request, "usage:read")
         if auth_err is not None:
             return auth_err
         days = max(1, min(int(days or 30), 92))
-        return JSONResponse(content=report(since=since, until=until, days=days))
+        try:
+            return JSONResponse(content=harness_report(since, until, days))
+        except JobFailed as exc:
+            return JSONResponse(content={"error": str(exc)}, status_code=503)
 
     @app.get("/api/usage/harnesses/session")
     def api_usage_harness_session(
@@ -240,7 +250,10 @@ def register(app):
         if agent not in DELETABLE or not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
             return JSONResponse(content={"error": "agent must be one of claude_code, codex, agy and ids a list"},
                                 status_code=400)
-        return JSONResponse(content=delete(agent, ids))
+        try:
+            return JSONResponse(content=delete(agent, ids))
+        finally:
+            _harness_files_changed()
 
     @app.post("/api/usage/harnesses/restore")
     def api_usage_harnesses_restore(request: Request, body: Any = Body(default=None)):
@@ -255,6 +268,8 @@ def register(app):
             return JSONResponse(content=restore(str(key or "")))
         except ManageError as exc:
             return JSONResponse(content={"error": str(exc)}, status_code=409)
+        finally:
+            _harness_files_changed()
 
     @app.post("/api/usage/harnesses/purge")
     def api_usage_harnesses_purge(request: Request, body: Any = Body(default=None)):
@@ -270,6 +285,8 @@ def register(app):
             return JSONResponse(content={"erased": purge(None if body.get("all") is True else body["key"])})
         except ManageError as exc:
             return JSONResponse(content={"error": str(exc)}, status_code=404)
+        finally:
+            _harness_files_changed()
 
     # Sync: six aggregates over the whole ledger take a second or more, so
     # FastAPI runs them in its threadpool, never on the event loop.

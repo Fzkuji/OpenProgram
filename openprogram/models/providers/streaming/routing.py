@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict, deque
+from contextlib import aclosing
 from dataclasses import dataclass, field
 import json
 import logging
@@ -83,15 +84,16 @@ async def routed(model: Any, send: Callable[[Any, Any], AsyncIterator[Any]]) -> 
     while True:
         shown = False
         try:
-            async for event in send(current, keys):
-                kind = _event_kind(event)
-                if kind == "start":
-                    if started:
-                        continue
-                    started = True
-                elif kind != "retry":
-                    shown = True
-                yield event
+            async with aclosing(send(current, keys)) as events:
+                async for event in events:
+                    kind = _event_kind(event)
+                    if kind == "start":
+                        if started:
+                            continue
+                        started = True
+                    elif kind != "retry":
+                        shown = True
+                    yield event
             return
         except Exception as exc:
             if shown or not _keys_refused(exc):

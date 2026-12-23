@@ -65,6 +65,15 @@ class NotAnswering(NotDispatched):
 class Report(str):
     """An action result that read something and changed nothing, so no new state follows it."""
 
+    # A window search reports text but can still identify the exact window it read.
+    window: Observation | None = None
+
+    @classmethod
+    def for_window(cls, text: str, app: str, state) -> Report:
+        report = cls(text)
+        report.window = Observation.from_window(text, None, app, state)
+        return report
+
 
 @dataclass
 class Observation:
@@ -76,6 +85,12 @@ class Observation:
     window_id: int = 0
     pid: int = 0
     window_title: str = ""
+
+    @classmethod
+    def from_window(cls, text: str, image: bytes | None, app: str, state) -> Observation:
+        """Copy the identity while the backend still holds its window lock."""
+        return cls(text=text, image=image, app=app, window_id=state.window_id,
+                   pid=state.pid, window_title=state.window_title)
 
 
 @dataclass

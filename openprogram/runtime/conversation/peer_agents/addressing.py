@@ -2,8 +2,19 @@
 resolve branch names into ``(session_id, head_id)`` targets."""
 from __future__ import annotations
 import logging
+import re
 
 _log = logging.getLogger(__name__)
+
+
+def literal_target(value: str) -> str | None:
+    """Classify a full generated ID before considering a title or branch alias."""
+    identifier = value.strip().partition(":")[0]
+    if re.fullmatch(r"(?:exec_(?:[0-9a-f]{32}|[0-9a-f]{64})|j_(?:[0-9a-f]{14}|[0-9a-f]{16}))", identifier):
+        return "execution"
+    if re.fullmatch(r"local_(?:[0-9a-f]{10}|[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", identifier):
+        return "session"
+    return None
 
 
 def _parse_to(to: str) -> tuple[str, str | None, str | None]:
@@ -106,7 +117,7 @@ def _absorbed_by_merge_or_parent(
                 ):
                     return False
         except Exception:
-            _log.debug("failed checking parent chain absorption for %s", run_session, exc_info=True)
+            _log.debug("failed checking parent chain absorption for %s", session_id, exc_info=True)
         return True
     return False
 

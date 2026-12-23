@@ -13,6 +13,8 @@ async def handle_get_run_state(ws, cmd: dict):
     # The durable run records are read under the conversation's lock: off
     # the event loop, so a held conversation delays only this answer.
     data = await run_for_conversation(session_id, run_state_data, _s, session_id)
+    if isinstance(cmd.get("request_id"), str):
+        data = {**data, "request_id": cmd["request_id"]}
     await ws.send_text(json.dumps({"type": "run_state", "data": data}))
 
 
@@ -24,6 +26,9 @@ def run_state_data(_s, session_id) -> dict:
     )
 
     run_seq = _s._next_run_seq()
+    # Before the run: a turn continued between the two is then reported
+    # running, never as neither undecided nor running.
+    undecided = restart_undecided_field(session_id)
     # ``run_active`` is the selected branch's turn, as it has always been;
     # ``running_branches`` lists every running turn with its branch.
     run_active = bool(session_id and _s._is_selected_run_active(session_id))
@@ -60,7 +65,24 @@ def run_state_data(_s, session_id) -> dict:
         "run_task": run_task,
         "running_branches": running_branches,
         "run_seq": run_seq,
+        **undecided,
     }
+
+
+def restart_undecided_field(session_id) -> dict:
+    """``restart_undecided``, only while a restart has still to decide whether
+    an interrupted turn of the conversation goes on.
+
+    No turn is reported running then, but a message would supersede the
+    interrupted one, so a client keeps what it has queued. The decision is
+    followed by a ``run_state`` frame without the field.
+    """
+    if not session_id:
+        return {}
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.recovery.restart import conversation_settling
+
+    return {"restart_undecided": True} if conversation_settling(default_store(), session_id) else {}
 
 
 async def handle_get_running_sessions(ws, cmd: dict):

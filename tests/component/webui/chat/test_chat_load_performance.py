@@ -148,7 +148,7 @@ def test_cancelled_mirror_owner_releases_task_after_shared_read(monkeypatch):
         started, finish = asyncio.Event(), asyncio.Event()
         conv = {"head_id": "h"}
         server = SimpleNamespace(_sessions_lock=threading.Lock(), _sessions={"s": conv})
-        db = SimpleNamespace(get_branch=object())
+        db = SimpleNamespace(get_branch_outline=object())
         reads = []
 
         async def read(*args):

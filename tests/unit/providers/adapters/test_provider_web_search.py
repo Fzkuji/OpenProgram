@@ -34,6 +34,7 @@ _TOOL = Tool(
     description="Read a file",
     parameters={"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
 )
+from tests.support.request_wire import sdk_body
 
 
 def _model(api, provider="p", model_id="m"):
@@ -134,7 +135,7 @@ def _run_anthropic(monkeypatch, context, opts, events=()):
     params = {}
 
     def stream(**kwargs):
-        params.update(kwargs)
+        params.update(sdk_body(kwargs))
         return _AnthropicStream(events)
 
     monkeypatch.setattr(anthropic, "_build_client", lambda *a, **k: (NS(messages=NS(stream=stream)), False))
@@ -269,6 +270,7 @@ def test_responses_stream_failed_search():
         {"type": "response.output_item.done", "output_index": 0,
          "item": {"type": "web_search_call", "id": "ws_2", "status": "failed",
                   "action": {"type": "search", "query": "q"}}},
+        {"type": "response.completed"},
     ]
     asyncio.run(process_responses_stream(_feed(events), output, stream, model))
     end = stream.events[-1]

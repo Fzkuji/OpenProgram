@@ -159,7 +159,7 @@ def test_search_index_does_not_unlink_on_locked_error_and_avoids_unconditional_s
     try:
         db.create_session("s1", "main")
         db.append_message("s1", {"id": "m1", "role": "user", "content": "alpha needle beta", "timestamp": 1.0, "predecessor": None})
-        idx.sync_pending(db, target_session_id=None, visible_extractor=_visible_extractor)
+        idx._reindex_one(db, "s1", visible_extractor=_visible_extractor)
         assert [h["id"] for h in idx.query_index(db, "needle")] == ["m1"]
         assert db_file.exists()
         idx.close()
@@ -187,7 +187,7 @@ def test_search_index_does_not_unlink_on_locked_error_and_avoids_unconditional_s
         db2.create_session("s1", "main")
         db2.append_message("s1", {"id": "m1", "role": "user", "content": "unique_fts_token", "timestamp": 1.0, "predecessor": None})
         idx3 = db2.get_search_index()
-        idx3.sync_pending(db2, target_session_id=None, visible_extractor=_visible_extractor)
+        idx3._reindex_one(db2, "s1", visible_extractor=_visible_extractor)
         assert [h["id"] for h in idx3.query_index(db2, "unique_fts_token", limit=50)] == ["m1"]
 
         executed_sql: list[str] = []
@@ -207,7 +207,7 @@ def test_search_index_does_not_unlink_on_locked_error_and_avoids_unconditional_s
         monkeypatch.setattr(idx3, "_connect", lambda: _SpyConn(orig_conn))
         hits = idx3.query_index(db2, "unique_fts_token", limit=50)
         assert [h["id"] for h in hits] == ["m1"]
-        assert not any("instr(lower(content)" in sql for sql in executed_sql)
+        assert executed_sql and not any("instr(lower(" in sql for sql in executed_sql)
     finally:
         db2.close()
 

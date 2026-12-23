@@ -64,7 +64,6 @@ from openprogram.state.org_hierarchy import get_org_hierarchy_store, reset_org_h
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     reset_oidc_verifier()
     reset_api_key_store()
     reset_audit_chain_store()

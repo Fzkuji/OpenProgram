@@ -79,7 +79,7 @@
 <li>请求之前的检查（webhook 和 A2A 推送地址、远端 A2A 代理、forge API、OAuth 客户端元数据）通过 <code translate="no">safe_http.proxy_resolves</code> 取托管客户端的路线，所以对 fake-IP 答案的判断和请求本身一致。</li>
 <li>走代理时 IP 字面量、本地名称和真实私有答案仍被拒绝；<code translate="no">NO_PROXY</code> 主机保留直连检查。</li>
 <li>由代理解析的决定绝不打开直连 socket。</li>
-<li><code translate="no">NO_PROXY</code> 和覆盖优先级成立；路由变化时共享客户端被替换。</li>
+<li><code translate="no">NO_PROXY</code> 和覆盖优先级成立；路由变化后从下一个请求起使用新路由，旧路由的空闲连接关闭。</li>
 <li>未授权的目标和代理地址在联网前被拒绝；服务凭据与代理凭据隔离；策略代理行为和清理保留。</li>
 </ul>
 </details>

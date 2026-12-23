@@ -11,10 +11,13 @@
    margin so the card lines up with the chat text column instead of
    the avatar column. */
 .attach-row {
-  /* Vertical gap matches the user / assistant bubble spacing (16px)
-     so the card flows with the chat rhythm instead of feeling
-     tighter than the surrounding turns. */
-  margin: 16px 60px;
+  /* Vertical gap matches the user / assistant bubble spacing (16px); horizontal
+     margin adapts to the active chat column gutter so narrow splits & mobile
+     never waste 120px of horizontal width. */
+  margin: 16px clamp(0px, calc(var(--chat-column-gutter, 60px) - 24px), 60px);
+}
+@media (max-width: 600px) {
+  .attach-row { margin: 12px 0; }
 }
 .attach-card {
   margin-top: 0;
@@ -81,29 +84,6 @@
   background: color-mix(in srgb, var(--text-muted) 18%, transparent);
   color: var(--text-muted);
 }
-/* Cancel button — only shown while the attach's job is still
-   running (or pending / queued). Subtle outlined pill that doesn't
-   compete with the running-status pill in the header. */
-.attach-card-cancel {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: var(--ui-button-h-xs);
-  padding: 0 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--fs-2xs);
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.attach-card-cancel:hover {
-  border-color: var(--accent-red);
-  color: var(--accent-red);
-}
 .attach-card-sub {
   font-size: var(--fs-2xs);
   color: var(--text-muted);
@@ -116,30 +96,10 @@
   color: var(--text-secondary);
 }
 .attach-card-open,
-.attach-card-split {
+.attach-card-split,
+.attach-card-cancel {
   flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: var(--ui-button-h-xs);
-  padding: 0 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-bright);
-  font-size: var(--fs-xs);
-  cursor: pointer;
 }
-.attach-card-split {
-  color: var(--text-secondary);
-}
-.attach-card-open:hover,
-.attach-card-split:hover {
-  background: var(--bg-hover);
-  color: var(--text-bright);
-}
-.attach-card-open svg,
-.attach-card-split svg { width: 12px; height: 12px; }
 /* Drop-in replacement when the chat is already on the branch this
    card points at — same slot as the Switch button, neutral colour
    so it reads as a passive tag, not an action. */

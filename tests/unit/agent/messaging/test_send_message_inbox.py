@@ -293,7 +293,7 @@ def test_notify_when_idle_sends_one_notice_when_the_target_goes_quiet(
     monkeypatch.setattr(notices, "_seeded", True)
     calls = _capture_async(monkeypatch)
     sent: list = []
-    runner = SimpleNamespace(_dispatch_followup=lambda *jobs: sent.append(jobs))
+    runner = SimpleNamespace(_dispatch_followup=lambda *jobs, **_options: sent.append(jobs))
     monkeypatch.setattr("openprogram.runtime.jobs.get_runner", lambda: runner)
 
     out = _send_message_impl("", to="t1:b1", notify_when_idle=True)

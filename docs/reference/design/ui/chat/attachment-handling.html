@@ -82,11 +82,11 @@
 <tbody>
 <tr><th scope="row">Row</th><td>One line: tag (“Next turn”, or why it was not sent), text, hover actions (add to this turn, retry, edit, remove). Clicking the text expands the message and attachments</td></tr>
 <tr><th scope="row">Card</th><td>Bounded height. The heading collapses it; <strong>Clear all</strong> removes rows not being edited. Drag or Alt+↑/↓ changes the send order</td></tr>
-<tr><th scope="row">Captured</th><td>Text, expanded paste content, attachment bytes or original paths, send settings. Attachments can be queued without starting another execution</td></tr>
+<tr><th scope="row">Captured</th><td>The queue captures the <a href="../turn-lifecycle/send-queue-reliability.html#branch-destination">original branch</a>, text, expanded paste content, attachment bytes or paths, and send settings. Files stay with the draft across branch switches.</td></tr>
 <tr><th scope="row">Edit</th><td>Text, file picking, file drop, previews, removing one attachment. Holds that row until <strong>Save</strong> (keeps position and original settings) or <strong>Cancel</strong> (keeps the previous payload), and blocks its drain</td></tr>
 <tr><th scope="row">Added to this turn</th><td>Attachments travel too: saved to the session and named by path, images kept for the model at the next safe point. Editing or removing a row with unconfirmed delivery first takes the message back; one the turn already has stays</td></tr>
 <tr><th scope="row">Drain</th><td>Ordinary chat sender and attachment envelope, in order, with the exact edited payload. Failure or rejection keeps the whole message; acceptance releases it</td></tr>
-<tr><th scope="row">Survives</th><td>Reload, closed window, App restart. Rows live in <code translate="no">localStorage</code>, bytes in IndexedDB; a window adopts unlocked rows under one exclusive lock. A drain removes its row before the socket write: a crash can lose that send, never repeat it</td></tr>
+<tr><th scope="row">Survives</th><td>Reload, closed window, App restart. Rows live in <code translate="no">localStorage</code>, bytes in IndexedDB; a window adopts unlocked rows under one exclusive lock. A drain removes its row before the socket write: a reload or a closed window puts the row back with its files, a crash can lose that send. Neither repeats it</td></tr>
 </tbody>
 </table>
 

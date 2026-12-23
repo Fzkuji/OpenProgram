@@ -18,6 +18,10 @@ Mirrors opencode's `packages/llm/src/cache-policy.ts` (sst/opencode):
 (opencode also marks the last *system* part; here `Context.system_prompt` is a
 single string handled inside each provider's `_build_system`, so the system
 breakpoint is left to that path — this pass covers tools + messages.)
+
+A Program's call has one more: the end of the function's docstring and the named
+content, which its next call sends again before another prompt
+(``TextContent.cache_boundary``).
 """
 from __future__ import annotations
 
@@ -98,6 +102,9 @@ def apply_cache_policy(
     if last_user_idx >= 0:
         msg = messages[last_user_idx]
         new_msg = _mark_message_last_block(msg, _take)
+        # The end of what a Program's next call sends again. Marked last, so a
+        # full budget keeps the breakpoints of the turn's own tool loop.
+        new_msg = _mark_boundary(new_msg or msg, _take) or new_msg
         if new_msg is not None:
             messages = list(messages)
             messages[last_user_idx] = new_msg
@@ -121,6 +128,21 @@ def _last_index(messages, cls) -> int:
         if isinstance(messages[i], cls):
             return i
     return -1
+
+
+def _mark_boundary(msg, take):
+    """Mark the text block a caller set ``cache_boundary`` on; a new message or None."""
+    if isinstance(msg.content, str):
+        return None
+    for i, block in enumerate(msg.content):
+        if getattr(block, "cache_boundary", False) and block.cache_control is None:
+            mark = take()
+            if mark is None:
+                return None
+            content = list(msg.content)
+            content[i] = block.model_copy(update={"cache_control": mark})
+            return msg.model_copy(update={"content": content})
+    return None
 
 
 def _mark_message_last_block(msg, take):

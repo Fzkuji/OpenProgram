@@ -14,11 +14,19 @@ export function adoptBranchIdentity(sessionId: string, expected: string | null, 
 export { branchTarget };
 
 /** Select the branch a checkout switched to at once, so frames of the
- *  branch left stop drawing before the transcript reloads. */
+ *  branch left stop drawing before the transcript reloads. Its permission,
+ *  the version of that permission and its sandbox stay behind: a branch
+ *  counts its versions by itself. */
 export function adoptCheckedOutBranch(sessionId: string, reply: unknown): void {
   const branch = (reply as { active_branch_id?: unknown } | null)?.active_branch_id;
   if (typeof branch === "string" && branch) {
-    useSessionStore.getState().setComposerSettings({active_branch_id: branch}, sessionId);
+    const store = useSessionStore.getState();
+    if (store.composerSettingsBySession[sessionId]?.active_branch_id !== branch) {
+      store.setComposerSettings({
+        active_branch_id: branch, branchSettingsPending: true,
+        permission_mode: "", effective_permission: undefined, permission_version: undefined, sandbox: undefined,
+      }, sessionId);
+    }
   }
 }
 

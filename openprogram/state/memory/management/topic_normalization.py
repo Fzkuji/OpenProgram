@@ -86,6 +86,35 @@ def holds_no_paragraph(text: str) -> bool:
     return next(paragraph_spans(text.splitlines()), None) is None
 
 
+_CITED = re.compile(r"[ \t]*" + CITATION.pattern)
+_BLOCK_IDS_AT_END = re.compile(r"[ \t]*((?:\^[A-Za-z0-9-]+\s*)*)$")
+
+
+def is_saved_form(submitted: str, current: str) -> bool:
+    """Whether ``current`` is what a save of ``submitted`` leaves.
+
+    A save gives a paragraph without an ID one of its own and a writer's
+    ``[^eN]`` its stable label; everything else has to be the same text.
+    """
+    before, after = submitted.rstrip().splitlines(), current.rstrip().splitlines()
+    if len(before) != len(after):
+        return False
+    labels: dict[str, str] = {}
+    for old, new in zip(before, after):
+        old_ids, new_ids = (_BLOCK_IDS_AT_END.search(line) for line in (old, new))
+        if old_ids.group(1).split() not in ([], new_ids.group(1).split()):
+            return False
+        old, new = old[:old_ids.start()], new[:new_ids.start()]
+        if _CITED.sub("[^]", old) != _CITED.sub("[^]", new):
+            return False
+        for label, stable in zip(CITATION.findall(old), CITATION.findall(new)):
+            if label != stable and not _is_local_label(label):
+                return False
+            if labels.setdefault(label, stable) != stable:
+                return False
+    return True
+
+
 def prune_empty_topic_file(path: Path) -> None:
     """Remove record-free sections and delete a Topic with no records.
 

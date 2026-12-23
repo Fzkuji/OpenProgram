@@ -19,6 +19,76 @@
 
 <p>工具参数允许任意 JSON 值或动态对象键时，保留原始 schema。Responses 和 Codex 对该工具发送 <code translate="no">strict: false</code>。例如，Claude Code 的可选参数 <code translate="no">Workflow.args</code> 可以接收对象、数组、标量和 null。同一请求中的其他工具仍可使用严格模式。</p>
 
+<h3 id="sending">把请求体交给 SDK</h3>
+<p>适配器只把请求写成一次提供方的线上格式。SDK 原样发送这些字段，不再读一遍对话：走类型化参数时，每次请求都要逐项转换，开销随对话增长。</p>
+<table class="stack">
+<thead><tr><th scope="col">SDK</th><th scope="col">写好的请求体怎样交给它</th></tr></thead>
+<tbody>
+<tr><th scope="row">Anthropic、OpenAI（Chat Completions、Responses、Azure）</th><td><code translate="no">shared/request_body.prebuilt</code> 把每个对象和列表移到 <code translate="no">extra_body</code>，SDK 不读取就把它合并到类型化字段之上。类型化字段里留一个同类型的空值，字段在请求体里的位置因此不变</td></tr>
+<tr><th scope="row">Gemini</th><td><code translate="no">google._open_stream</code> 通过 <code translate="no">HttpOptions.extra_body</code> 发送 <code translate="no">contents</code></td></tr>
+<tr><th scope="row">Bedrock</th><td><code translate="no">managed_client.converse_stream</code> 用空的 <code translate="no">messages</code> 调用 botocore，在签名之前把消息写进序列化好的请求体</td></tr>
+<tr><th scope="row">Codex、Gemini CLI、走 WebSocket 的 Responses</th><td>不经过 SDK，由适配器自己编码请求体</td></tr>
+</tbody>
+</table>
+<p><code translate="no">tests/contracts/providers/test_request_wire.py</code> 对每种内容比较 URL、请求头和请求体与类型化调用是否一致：除 Gemini 的键顺序不同外，逐字节相同。它还统计每个 SDK 内部的调用次数：4,800 条消息与 100 条相同。</p>
+
+<h3 id="kept-history">一次请求重新计算什么</h3>
+<p>一轮里相邻两个请求之间只增加几条消息，其余是同一批对象。为一条消息算出的结果随它保留，一次请求只计算它新增的部分：一个工具步骤的开销取决于这一步增加了什么，与对话已有多长无关。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">保留什么</th><th scope="col">用于</th><th scope="col">代码</th></tr></thead>
+<tbody>
+<tr><th scope="row">token 数、大小、已加载的工具和指南，按累计值保存</th><td>预算、占用量、压缩检查、让请求放得下、工具数组</td><td><code translate="no">shared/message_history.py</code>、<code translate="no">runtime/context/request_history.py</code></td></tr>
+<tr><th scope="row">线上形式的条目，每条回复一段</th><td>每个适配器</td><td><code translate="no">shared/wire_history.py</code></td></tr>
+<tr><th scope="row">线上条目的摘要值和编码后大小</th><td>前缀检查、请求记录、Codex 在 WebSocket 上的续接</td><td><code translate="no">wire_history.item_values</code></td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">细节</th></tr></thead>
+<tbody>
+<tr><th scope="row">不需要通知</th><td>一个列表按对象逐个与之前的列表对照（<code translate="no">shared/list_values.py</code>）。缩短的结果、去掉的媒体、压缩、重试或另一个分支，都是另一个对象或更短的列表，所以只重新计算变化之后的部分</td></tr>
+<tr><th scope="row">消息不在原处修改</th><td>从它进入过请求开始。还在流式输出的回复在历史之外另算，不进入历史</td></tr>
+<tr><th scope="row">一段独立成立</th><td>一段是一条回复、它的调用的结果（不管存在哪里）和下一条回复之前的内容。最后一段还可能增长，每次请求都转换；更早的一段在其中的消息变了、迟到的结果到了或大小上限去掉了图片时重新转换</td></tr>
+<tr><th scope="row">模型和设置</th><td>属于键的一部分（<code translate="no">WireForm</code>）：另一个模型有自己的条目</td></tr>
+<tr><th scope="row">上限</th><td>256 个列表，128 MiB 内存（文本和媒体，每条消息的对象另计 4 KiB），2 小时未读；删除对话时去掉它的列表</td></tr>
+<tr><th scope="row">检查</th><td><code translate="no">OPENPROGRAM_CHECK_KEPT_REQUESTS=1</code> 重新计算每个值，有差别就报错。测试套件带着它运行</td></tr>
+</tbody>
+</table>
+<p>仍随对话增长的是把请求体编码成 JSON 和对照列表：4,800 条消息、1 MB 请求体约 10 毫秒 CPU。<code translate="no">tests/unit/providers/test_wire_history.py</code> 在生成的对话上把每个适配器的请求体与从零生成的逐字节比较；<code translate="no">tests/unit/agent/execution/test_step_history_counts.py</code> 要求 2,400 条消息时一个步骤的调用次数与 300 条时相同。</p>
+
+<h3 id="provider-loop">到提供方的连接</h3>
+<p>连接属于打开它的事件循环。对话轮次、标题、压缩和程序的每次调用都有自己的循环，所以每个进程改由一个循环持有全部连接（<code translate="no">http_transport/provider_loop.py</code>，线程 <code translate="no">openprogram-provider-loop</code>）。</p>
+<p>程序的十次调用，或中间有十个工具步骤的三轮对话，只打开一条连接，只做一次 TLS 握手。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">在提供方循环上</th><td>只做输入输出：写出已准备好的请求，读取网络送来的数据并交出。这里不解析回复，也不运行调用方的代码，所以一个流不会延误另一个</td></tr>
+<tr><th scope="row">在调用方的循环上</th><td>其余全部：凭据、适配器和 SDK、重试、空闲上限、期限、用量记录、工具、嵌套的 <code translate="no">exec</code>。任何循环都可以发送请求，发送后随即结束的循环也可以</td></tr>
+<tr><th scope="row">交接</th><td><code translate="no">Inbox</code> 收集一次网络读取得到的全部内容，只唤醒读取方一次。落后超过 1 MiB 的读取方只会让自己的连接暂停</td></tr>
+<tr><th scope="row">哪些请求共用</th><td>服务器相同、账号相同（请求头中凭据的摘要）、到达方式相同（代理、TLS 和 socket 设置）。凡是用 <code translate="no">http_client.connection_options()</code> 创建的异步 HTTP 客户端都在内，包括网关</td></tr>
+<tr><th scope="row">同一主机</th><td>所有账号合计最多同时 100 个请求，下一个等待。最多保留 8 条空闲连接</td></tr>
+<tr><th scope="row">域名</th><td>在线程上解析，并且只在打开连接时解析</td></tr>
+<tr><th scope="row">回复结束</th><td>SDK 读到 <code translate="no">[DONE]</code> 就停止，但响应体仍会读到末尾，因为 HTTP/1.1 只有这样才保留连接。读取方提前离开时最多再读 100 毫秒，之后关闭连接</td></tr>
+<tr><th scope="row">停止</th><td>服务器在 250 毫秒内看到连接关闭，还没有发出响应头或第一个事件时也一样。每个连接同时只承载一个请求（HTTP/1.1），因此其他请求不受影响</td></tr>
+<tr><th scope="row">空闲连接何时关闭</th><td>300 秒后，或在服务器用 <code translate="no">Keep-Alive: timeout</code> 给出的时间之前；凭据被移除、替换或刷新时；代理或到达方式的其他设置改变时。此时正在读取的回复正常结束</td></tr>
+<tr><th scope="row">进程结束</th><td>在 3 秒内关闭未完成的请求和连接并等待线程结束。fork 出的子进程启动自己的循环</td></tr>
+</tbody>
+</table>
+<p>保留的连接在承载请求之前要先检查，所以请求会写到新连接，而不会写到已失效的连接：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">原因</th><th scope="col">如何发现</th></tr></thead>
+<tbody>
+<tr><th scope="row">服务器已关闭</th><td>可以从 socket 读到结束；WebSocket 则一直有人读取</td></tr>
+<tr><th scope="row">电脑睡眠过</th><td>两个只相差睡眠时间的系统时钟（<code translate="no">host/_platform/suspension.py</code>）；5 秒即算</td></tr>
+<tr><th scope="row">网络已改变</th><td>系统现在会用本机的另一个地址向该地址发送（<code translate="no">remote_access.own_address</code>）</td></tr>
+<tr><th scope="row">以上都没有发现</th><td>数据 20 秒未被确认就结束连接（<code translate="no">OPENPROGRAM_TCP_GIVE_UP_S</code>），不必等到读取超时</td></tr>
+</tbody>
+</table>
+<p>这一层不会把请求发送两次。已写出但没有回应的请求可能已被服务器接收，所以作为错误交给<a href="../reliability/error-and-timeout-mechanism.zh.html#resend">重试策略</a>。Codex 适配器的重试要求使用新连接。</p>
+<p>一个流式事件要用提供方循环 2 次、调用方循环 3 次；十个一起到达时每个约半次。停止、空闲上限和引导消息都可能结束等待，三者共用 <code translate="no">streams/waiting.py</code>，前两者不再为每个事件创建任务。</p>
+<p>Codex 和 Responses API 的 WebSocket 遵守相同的规则（<code translate="no">http_transport/sockets.py</code>，<a href="codex-transport.zh.html">Codex 传输</a>）。</p>
+<p class="note">不归它管理的有：Amazon Bedrock 的 Converse API，其 SDK 是阻塞的并自带连接池；以及同步的 Google 客户端。</p>
+<p>代码：<code translate="no">http_transport/connections.py</code>、<code translate="no">accounts.py</code>、<code translate="no">link.py</code>。<code translate="no">tests/component/providers/test_provider_connections.py</code> 对本地 TLS 服务器统计连接数、握手数、循环次数和停止所用的时间。</p>
+
 <h2 id="caching">缓存</h2>
 <table class="stack">
 <thead><tr><th scope="col">模式</th><th scope="col">机制</th><th scope="col">声明者</th></tr></thead>
@@ -42,11 +112,12 @@
 <tbody>
 <tr><th scope="row">调用方标记</th><td>内容块上的 <code translate="no">cache_control</code> 原样透传；<code translate="no">Tool.cache_control</code> 同样（<a href="../../plans/cache-control-passthrough.html">透传方案</a>）</td></tr>
 <tr><th scope="row">未标记</th><td><code translate="no">apply_cache_policy</code>（<code translate="no">settings/cache_policy.py</code>）标记最后一个不带 <code translate="no">defer_loading</code> 的工具和最新用户消息的最后文本块，否则其最后一块；调用方的标记保留</td></tr>
+<tr><th scope="row">程序重复发送的内容</th><td>再加一个，放在提示之前的函数文档字符串和具名内容的最后一块上（<code translate="no">TextContent.cache_boundary</code>）：程序的<a href="../../context/cache-prefix.zh.html#program-calls">下一次调用会再次发送这一部分</a>。预算用完时最先去掉它</td></tr>
 <tr><th scope="row">预算</th><td><code translate="no">max_breakpoints</code>（4），先给工具，再给消息</td></tr>
 <tr><th scope="row">TTL</th><td><code translate="no">≥ 3600 秒</code> 为 <code translate="no">1h</code>，否则提供商默认 5 分钟；<code translate="no">models.prompt_cache_ttl</code> 设为 <code translate="no">1h</code> 时普通缓存活一小时</td></tr>
 <tr><th scope="row">system</th><td>单个字符串，由各提供商的 <code translate="no">_build_system</code> 标记整块；策略只管工具和消息</td></tr>
 <tr><th scope="row">Anthropic</th><td><code translate="no">stream_simple</code> 构建前应用策略；<code translate="no">_get_cache_control</code> 读 TTL 映射和 <code translate="no">long_ttl_endpoints</code></td></tr>
-<tr><th scope="row">Bedrock</th><td><code translate="no">explicit</code>，但有自己的 <code translate="no">cachePoint</code> 块和最后消息逻辑，不走 <code translate="no">apply_cache_policy</code></td></tr>
+<tr><th scope="row">Bedrock</th><td><code translate="no">explicit</code>，但有自己的 <code translate="no">cachePoint</code> 块和最后消息逻辑，不走 <code translate="no">apply_cache_policy</code>。它放置同样的断点，包括 <code translate="no">cache_boundary</code></td></tr>
 </tbody>
 </table>
 <p class="note">策略来自 opencode 的 <code translate="no">cache-policy.ts</code> 和 <code translate="no">protocols/utils/cache.ts</code>。opencode 的 system 是数组，还能标记最后一段。这里不新增 Context 级结构。</p>

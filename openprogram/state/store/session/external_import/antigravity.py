@@ -69,6 +69,7 @@ from openprogram.state.files.unchanged import Unchanged
 from openprogram.state.store.appended_lines import FileMark, read_new
 
 from . import antigravity_db
+from .followed_files import FollowedFiles
 from .model import ANTIGRAVITY, Activity, ExternalSession, ToolBlock, Turn
 from .timeparse import parse_timestamp
 
@@ -602,6 +603,32 @@ def _apply_system_message(content: str, bg_tasks: dict[str, dict[str, Any]]) -> 
     return woke
 
 
+#: The most of a call's argument that is kept; what is shown of one is shorter.
+_ARGUMENT_CHARACTERS = 2000
+
+
+def _doing_step(step: dict[str, Any]) -> dict[str, Any]:
+    """``step`` with only what ``_Tail.activity`` reads. A subagent is mostly one turn, so
+    its whole transcript, each tool's output with it, would stay in memory."""
+    kept = {key: step[key] for key in ("type", "source", "status", "created_at") if key in step}
+    calls = step.get("tool_calls")
+    if isinstance(calls, list):
+        kept["tool_calls"] = [
+            {"name": call.get("name"), "args": {
+                key: _unquote(value)[:_ARGUMENT_CHARACTERS]
+                if isinstance(value, str) and len(value) > _ARGUMENT_CHARACTERS else value
+                for key, value in (call["args"].items() if isinstance(call.get("args"), dict) else ())
+                if isinstance(value, (str, int, float))}}
+            for call in calls if isinstance(call, dict)]
+    content = step.get("content")
+    if step.get("type") == "SYSTEM_MESSAGE":
+        kept["content"] = content
+    elif _is_tool_result(step) and (task := _BG_TASK_ID.search(str(content or ""))):
+        shown = _BG_TASK_DESC.search(str(content))
+        kept["content"] = "\n".join(found.group(0) for found in (task, shown) if found)
+    return kept
+
+
 class _Tail:
     """What a transcript's newest steps say of its turn, kept as it grows."""
 
@@ -680,13 +707,15 @@ class LiveTranscripts:
     """The transcripts followed, each read only as it grows."""
 
     def __init__(self) -> None:
-        self._tails: dict[str, _Tail] = {}
+        self._tails: FollowedFiles[_Tail] = FollowedFiles()
         self._lock = threading.Lock()
 
     def activity(self, path: Path, prompts: tuple[str, ...] = ("USER_EXPLICIT",)) -> Optional[Activity]:
         key = str(path)
         with self._lock:
-            tail = self._tails.get(key) or _Tail(prompts)
+            tail = self._tails.take(key) or _Tail(prompts)
+            if not path.exists():
+                return None  # ``read_new`` answers the same for a file that did not change
             read = read_new(key, tail.mark)
             if read is not None:
                 if read.restarted:
@@ -697,7 +726,7 @@ class LiveTranscripts:
                         continue
                     if index not in tail.steps:
                         tail.order.append(index)
-                    tail.steps[index] = steps[index]
+                    tail.steps[index] = _doing_step(steps[index])
                 # Only the last turn's steps say what it does.
                 starts = [k for k, i in enumerate(tail.order)
                           if tail.steps[i].get("type") == "USER_INPUT"]
@@ -711,7 +740,7 @@ class LiveTranscripts:
                     tail.written = path.stat().st_mtime
                 except OSError:
                     pass
-            self._tails[key] = tail
+            self._tails.keep(key, tail)
         now = time.time()
         doing = tail.activity(now=now)
         if doing is None:
@@ -722,7 +751,7 @@ class LiveTranscripts:
         return doing
 
 
-#: The transcripts followed by this Worker.
+#: The transcripts this process follows.
 transcripts = LiveTranscripts()
 
 

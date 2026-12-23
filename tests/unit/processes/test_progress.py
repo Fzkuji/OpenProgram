@@ -84,11 +84,17 @@ def test_agent_reads_each_frame_once_and_resumes_after_a_redraw(store):
     assert again == b" 50/100 [00:05<00:05, 10it/s]\r"
 
 
-def test_line_cap_counts_newlines_not_redraws(store, monkeypatch):
-    monkeypatch.setattr("openprogram.host.processes.store.MAX_OUTPUT_LINES", 3)
+def test_redraws_do_not_use_up_the_kept_size(store):
+    from openprogram.host.processes import output
+
     record = _record(store)
-    store.append_output(record["id"], b"a\nb\n" + b"".join(b"%d/50 [00:00<00:00, 1it/s]\r" % i for i in range(50)))
-    assert store.output(record["id"]).startswith("a\nb\n")
+    store.append_output(record["id"], b"a\nb\n")
+    frames = b"".join(b"%d/50 [00:00<00:00, 1it/s]\r" % i for i in range(50)) * 1000
+    for _ in range(3):
+        assert store.append_output(record["id"], frames)
+    assert 3 * len(frames) > output.HEAD_BYTES + output.TAIL_BYTES
+    assert store.output(record["id"]) == "a\nb\n49/50 [00:00<00:00, 1it/s]\r"
+    assert not store.get(record["id"])["truncated"]
 
 
 @pytest.mark.parametrize(("command", "name"), [

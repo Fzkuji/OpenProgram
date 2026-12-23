@@ -26,7 +26,7 @@ from openprogram.interfaces.server.routes.identity.mesh import (
     _require_operator,
     _require_peer_or_operator,
 )
-from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+from openprogram.operations.mesh.continuity import ask_listening_ports, get_mesh_continuity_hub
 from openprogram.operations.mesh.coordinator import (
     MESH_PATH_HEADER,
     MeshCoordinator,
@@ -40,6 +40,7 @@ from openprogram.operations.mesh.port_tunnel import (
 )
 from openprogram.operations.mesh.pty_bridge import get_mesh_pty_manager
 from openprogram.operations.mesh.remote_ops import _resolve_local_project_root, audit_denied_remote_op
+from openprogram.operations.mesh.transport import open_for_pairing
 from openprogram.operations.mesh.workspace_sync import (
     MeshSyncError,
     apply_remote_sync_items,
@@ -75,17 +76,26 @@ _log = logging.getLogger(__name__)
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _SAFE_CHUNK_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_CHUNK_UPLOAD_BYTES = 4 * 1024 * 1024
+#: The first look for computers waits this long: they answer the announcement it sends.
+_FIRST_ANSWERS_SECONDS = 1.0
 
 
 def _valid_safe_id(val: str) -> bool:
     return bool(val) and ".." not in val and _SAFE_ID_RE.fullmatch(val) is not None
 
 
-def _ensure_p2p(coord: MeshCoordinator, loop: asyncio.AbstractEventLoop):
-    """Ensure the coordinator has an initialized Relay RPC channel and P2P UDP transport."""
+def _load_p2p():
     from openprogram.operations.mesh.p2p_udp import P2PUDPTransport
     from openprogram.operations.mesh.relay_rpc import bootstrap_mesh_relay_rpc
 
+    return P2PUDPTransport, bootstrap_mesh_relay_rpc
+
+
+async def _ensure_p2p(coord: MeshCoordinator, loop: asyncio.AbstractEventLoop):
+    """The relay channel and the direct UDP transport, opened if the mesh was not in use yet."""
+    # Off the loop: the first caller loads the mesh's cryptography.
+    P2PUDPTransport, bootstrap_mesh_relay_rpc = await asyncio.to_thread(_load_p2p)
+    await open_for_pairing()
     rpc = coord.get_relay_rpc()
     if rpc is None:
         rpc = bootstrap_mesh_relay_rpc(coord, loop=loop, register_global_hook=True)
@@ -1361,15 +1371,11 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             return err
         if _is_scoped_key(actor):
             return JSONResponse({"error": "forbidden: scoped key cannot inspect host-wide mesh fabric"}, status_code=403)
-        from openprogram.operations.mesh.port_tunnel import discover_remote_dev_ports
+        from openprogram.operations.mesh.port_tunnel import discover_dev_ports
 
         if node_id is not None and not _valid_safe_id(node_id):
             return JSONResponse({"error": "invalid node_id"}, status_code=400)
-        ports = await asyncio.to_thread(
-            discover_remote_dev_ports,
-            _coord().store(),
-            node_id=node_id,
-        )
+        ports = await discover_dev_ports(_coord(), node_id=node_id)
         return JSONResponse({"ports": ports})
 
     @router.delete("/api/mesh/tunnels/{tunnel_id}")
@@ -1791,7 +1797,8 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             get_mesh_continuity_hub().list_runtime_snapshots,
             node_id=node_id,
         )
-        return JSONResponse({"snapshots": [s.to_dict() for s in snaps]})
+        ports = await ask_listening_ports(_coord(), node_id=node_id)
+        return JSONResponse({"snapshots": [{**s.to_dict(), "listening_ports": ports.get(s.node_id, [])} for s in snaps]})
 
     @router.post("/api/mesh/clipboard")
     async def post_mesh_clipboard(request: Request):
@@ -1940,7 +1947,14 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             eff_age = _parse_finite_float(max_age_s, 180.0, minimum=1.0, maximum=3600.0)
         except _BadMeshInput as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        peers = await asyncio.to_thread(get_mesh_lan_discovery().list_discovered_peers, max_age_s=eff_age)
+        # Asking is what makes this computer look, and answer the others that look, for a while.
+        first = await open_for_pairing()
+        discovery = get_mesh_lan_discovery()
+        peers = await asyncio.to_thread(discovery.list_discovered_peers, max_age_s=eff_age)
+        if first and not peers:
+            await asyncio.to_thread(discovery.announce_once, _coord())
+            await asyncio.sleep(_FIRST_ANSWERS_SECONDS)
+            peers = await asyncio.to_thread(discovery.list_discovered_peers, max_age_s=eff_age)
         return JSONResponse({"discovered": peers})
 
     @router.post("/api/mesh/discovery/lan/pair")
@@ -1961,6 +1975,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         from openprogram.operations.mesh.lan_discovery import get_mesh_lan_discovery
         from openprogram.operations.mesh.p2p_nat import is_rfc1918_ip
 
+        await open_for_pairing()
         coord = _coord()
         if await asyncio.to_thread(coord.store().is_revoked, node_id):
             return JSONResponse({"error": "peer_revoked"}, status_code=403)
@@ -2013,6 +2028,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         from openprogram.operations.mesh.relay_client import OutboundMeshRelayClient
         from openprogram.operations.mesh.relay_rpc import bootstrap_mesh_relay_rpc
 
+        await open_for_pairing()  # The connected relay then keeps the mesh running (mesh/use.py).
         async with _get_relay_lock():
             coord = _coord()
             rpc = coord.get_relay_rpc()
@@ -2110,7 +2126,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
 
         coord = _coord()
         loop = asyncio.get_running_loop()
-        _rpc, p2p = _ensure_p2p(coord, loop)
+        _rpc, p2p = await _ensure_p2p(coord, loop)
         await p2p.start()
         nat = await p2p.probe_nat_on_socket()
         notify = await p2p.notify_endpoint_change(nat)
@@ -2148,7 +2164,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
 
         coord = _coord()
         loop = asyncio.get_running_loop()
-        _rpc, p2p = _ensure_p2p(coord, loop)
+        _rpc, p2p = await _ensure_p2p(coord, loop)
         await p2p.start()
         await asyncio.to_thread(p2p.sync_peer_endpoints_from_crdt)
         route = await p2p.upgrade_peer_hop_to_direct(
@@ -2179,7 +2195,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
 
         coord = _coord()
         loop = asyncio.get_running_loop()
-        _rpc, p2p = _ensure_p2p(coord, loop)
+        _rpc, p2p = await _ensure_p2p(coord, loop)
         await p2p.start()
         nat = await p2p.probe_nat_on_socket(timeout_s=1.2) if bool(body.get("probe", False)) else None
         try:
@@ -2213,7 +2229,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
 
         coord = _coord()
         loop = asyncio.get_running_loop()
-        _rpc, p2p = _ensure_p2p(coord, loop)
+        _rpc, p2p = await _ensure_p2p(coord, loop)
         raw_perms = body.get("permissions")
         perms = [str(p) for p in raw_perms if isinstance(p, str)] if isinstance(raw_perms, list) else None
         try:
@@ -2249,7 +2265,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
 
         coord = _coord()
         loop = asyncio.get_running_loop()
-        _rpc, p2p = _ensure_p2p(coord, loop)
+        _rpc, p2p = await _ensure_p2p(coord, loop)
         await p2p.start()
         await asyncio.to_thread(p2p.sync_peer_endpoints_from_crdt)
         route = await p2p.punch_peer(node_id, candidates=explicit, timeout_s=3.0)
@@ -2291,7 +2307,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
 
         coord = _coord()
         loop = asyncio.get_running_loop()
-        _rpc, p2p = _ensure_p2p(coord, loop)
+        _rpc, p2p = await _ensure_p2p(coord, loop)
         await p2p.start()
         await asyncio.to_thread(p2p.sync_peer_endpoints_from_crdt)
 
@@ -2352,7 +2368,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             return JSONResponse({"error": "no valid endpoint candidates"}, status_code=400)
 
         loop = asyncio.get_running_loop()
-        _rpc, p2p = _ensure_p2p(coord, loop)
+        _rpc, p2p = await _ensure_p2p(coord, loop)
         await p2p.start()
         p2p.register_peer_candidates(from_nid, parsed_cands)
         route = await p2p.punch_peer(from_nid, candidates=parsed_cands, timeout_s=2.0, rounds=2)

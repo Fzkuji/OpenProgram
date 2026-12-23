@@ -10,11 +10,16 @@ def _short(value: str | None) -> str:
 
 
 #: The deploy's steps, and the line of refresh-dev-instance.sh each one starts with.
-_STEPS = ("Get the commit", "Check the docs", "Build", "Check the speed", "Install what changed",
-          "Put the App together", "Restart")
-_STARTS = (("building Web assets", "Build"), ("running the scenario gate", "Check the speed"),
-           ("wheel built", "Install what changed"), ("runtime installed", "Put the App together"),
-           ("restarting the dev worker", "Restart"))
+_STEPS = ("Get the commit", "Check the docs", "Build", "Check the behaviour", "Check the speed", "Install beside the running version",
+          "Put the App together", "Replace the App", "Take the new files over", "Restart the Worker")
+_STARTS = (("building Web assets", "Build"), ("running the offline Harness checks", "Check the behaviour"),
+           ("running the scenario gate", "Check the speed"),
+           ("wheel built", "Install beside the running version"), ("putting the App together", "Put the App together"),
+           ("installing the App", "Replace the App"),
+           ("the running dev worker takes over", "Take the new files over"),
+           ("restarting the dev worker", "Restart the Worker"))
+#: From these on, what runs is being replaced.
+_SWITCHING = _STEPS[_STEPS.index("Replace the App"):]
 
 
 def _deploy(instances, ref: str) -> int:
@@ -46,15 +51,33 @@ def _deploy(instances, ref: str) -> int:
             error = ""
     took = terminal.clock(time.monotonic() - steps.started)
     if error:
-        # Installing is where the running instance's files begin to change.
-        touched = "Install what changed" in steps.state
+        touched = any(name in steps.state for name in _SWITCHING)
         print("\n" + "\n".join(f"  {text}" for text in tail if text.strip()) + "\n")
         terminal.say("failed", error if touched or not tail
                      else f"{error}. The development instance was not switched.",
                      detail=f"Full log: {instances.deploy_log()}" if tail else "")
         return 1
     print()
-    terminal.say("done", f"The development instance runs {_short(revision)} at http://127.0.0.1:{instances.DEV_PORT}", detail=took)
+    terminal.say("done", f"The development instance runs {_short(revision)} at http://127.0.0.1:{instances.DEV_PORT}: "
+                 f"{_restarted(instances, revision)}", detail=took)
+    return 0
+
+
+def _restarted(instances, revision: str) -> str:
+    """What the deploy of ``revision`` restarted and why; the script of an older commit does not say."""
+    result = instances.last_deploy() or {}
+    return str(result.get("summary")) if result.get("revision") == revision else "its Worker restarted"
+
+
+def _deploy_json(instances, ref: str) -> int:
+    """``dev deploy --json``: the result alone on stdout, the build's output in the log."""
+    try:
+        revision = instances.deploy_dev(ref, on_line=lambda _line: None)
+    except instances.InstanceError as exc:
+        print(instances.as_json({"ok": False, "error": str(exc), "log": str(instances.deploy_log())}))
+        return 1
+    result = instances.last_deploy() or {}
+    print(instances.as_json({"ok": True, **(result if result.get("revision") == revision else {"revision": revision})}))
     return 0
 
 
@@ -65,11 +88,13 @@ def _cmd_dev(args) -> int:
         if args.dev_verb == "deploy":
             from openprogram.interfaces.cli import terminal
 
+            if args.json:
+                return _deploy_json(instances, args.ref)
             if terminal.can_animate(sys.stdout):
                 return _deploy(instances, args.ref)
             revision = instances.deploy_dev(args.ref)
             print(f"development instance now serves {_short(revision)} "
-                  f"at http://127.0.0.1:{instances.DEV_PORT}")
+                  f"at http://127.0.0.1:{instances.DEV_PORT}: {_restarted(instances, revision)}")
             return 0
         if args.dev_verb == "checks":
             checks = (instances.set_deploy_check(args.check, args.state == "on")

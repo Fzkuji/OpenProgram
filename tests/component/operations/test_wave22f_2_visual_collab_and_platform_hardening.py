@@ -25,7 +25,7 @@ def _iso_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from openprogram.state.session_collab import reset_session_collab_store
     from openprogram.state.sandbox.visual_sessions import reset_visual_session_store
 
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     for fn in (
         reset_collab_hub,

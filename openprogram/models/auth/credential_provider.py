@@ -387,6 +387,43 @@ _TRANSIENT_STATUS_RE = re.compile(r"\b(?:429|500|502|503|504|529)\b")
 _PERMANENT_STATUS_RE = re.compile(r"\b(?:400|401|403)\b")
 
 
+_TRANSIENT_REFRESH_WORDS = (
+    "timeout",
+    "timed out",
+    "connection",
+    "network",
+    "temporarily",
+    "rate limit",
+    "too many requests",
+    "overloaded",
+    "service unavailable",
+    "unreachable",
+    "name resolution",
+)
+
+
+def _reads_transient(text: str) -> bool:
+    return any(word in text for word in _TRANSIENT_REFRESH_WORDS) or _TRANSIENT_STATUS_RE.search(text) is not None
+
+
+def is_transient_refresh_failure(exc: BaseException) -> bool:
+    """Whether a refresh failed on the network or at a busy token endpoint, so
+    that the same refresh can succeed a moment later.
+
+    Not every :class:`AuthRefreshError` did: one is also raised for an answer
+    without a token, or for a provider with no refresh of its own."""
+    if isinstance(exc, (AuthNeedsReauthError, AuthReadOnlyError, AuthRotationConsumedError)):
+        return False
+    for e in (exc, exc.__cause__):
+        if e is None:
+            continue
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if isinstance(e, (TimeoutError, ConnectionError)) or type(e).__name__ in _TRANSIENT_REFRESH_EXC_NAMES \
+                or (isinstance(status, int) and (status == 429 or status >= 500)) or _reads_transient(str(e).lower()):
+            return True
+    return False
+
+
 def _is_permanent_refresh_failure(exc: Exception) -> bool:
     """Does this refresh exception mean the refresh_token is DEAD (re-auth
     required), as opposed to a transient hiccup we should retry?
@@ -438,22 +475,7 @@ def _is_permanent_refresh_failure(exc: Exception) -> bool:
             return True
 
     # Transport-level failures say nothing about token validity.
-    for transient in (
-        "timeout",
-        "timed out",
-        "connection",
-        "network",
-        "temporarily",
-        "rate limit",
-        "too many requests",
-        "overloaded",
-        "service unavailable",
-        "unreachable",
-        "name resolution",
-    ):
-        if transient in text:
-            return False
-    if _TRANSIENT_STATUS_RE.search(text):
+    if _reads_transient(text):
         return False
 
     for permanent in (

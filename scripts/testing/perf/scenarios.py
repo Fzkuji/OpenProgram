@@ -13,7 +13,8 @@ Per scenario the page reports:
     storage_writes     localStorage.setItem calls; storage_bytes their size
     forced_layouts     layouts run inside script (trace events), forced_styles likewise
     long_tasks         tasks over 50 ms
-    dom_nodes          elements in the document after the step settles
+    dom_nodes          elements in the document after the step settles, but
+                       scripts and links: how many of those there are is the bundler's doing
     transcript_nodes   the part of them in the open transcript (the flows about its length)
     list_nodes         the part of them in the sidebar's conversation list (the flows about its length)
     js_calls           function calls the page made (the flows about long lists): work that
@@ -178,7 +179,7 @@ class Page:
         after = self.snapshot()
         record = metrics(before, after, self.backend.counts_since(started))
         record.update(forced)
-        record["dom_nodes"] = self.page.evaluate("() => document.getElementsByTagName('*').length")
+        record["dom_nodes"] = self.page.evaluate("() => document.querySelectorAll('*:not(script, link)').length")
         record["wall_ms"] = round(wall)
         self.results[name] = record
         self.details[name] = dict(self.backend.requests_since(started), storage=self.page.evaluate(

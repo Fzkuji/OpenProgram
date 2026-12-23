@@ -22,6 +22,10 @@
  * Rows are the shared menu row (components/ui/menu/menu-parts.tsx).
  */
 
+import { MachineGroupLabel } from "@/components/machines/machine-group-label";
+import { useMachines } from "@/lib/machines/store";
+import { machineSections } from "@/lib/projects/machine-sections";
+import type { MoveTarget } from "./list-context";
 import { MenuRow, type MenuGlyph, type MenuKeys } from "@/components/ui/menu/menu-parts";
 
 import { useTranslation } from "@/lib/i18n";
@@ -50,16 +54,13 @@ export interface ConvMenuConv {
   group?: string;
 }
 
-/** A project the chat can be moved into. */
-export interface ConvMenuProject { id: string; name: string }
-
 export interface ConvMenuProps {
   conv: ConvMenuConv;
   /** Existing group names across all conversations (legacy optional prop). */
   groups?: string[];
   /** The other projects, for the "Move to project" sub-list; the chat's
    *  own project is left out. Absent until the registry has answered. */
-  projects?: ConvMenuProject[];
+  projects?: MoveTarget[];
   onMoveToProject?: (projectId: string) => void;
   onRename: () => void;
   onAutoRename: () => void;
@@ -145,9 +146,7 @@ export function ConvMenu({
         <>
           <DropdownMenuSeparator className={MENU_SEPARATOR} />
           <Submenu glyph="folder-with-files" label={t("sidebar.move_to_project")}>
-            {projects.map((project) => (
-              <MenuItem key={project.id} glyph="folder" folder label={project.name} onSelect={() => onMoveToProject(project.id)} />
-            ))}
+            <MoveTargets projects={projects} onMove={onMoveToProject} />
           </Submenu>
         </>
       )}
@@ -185,7 +184,7 @@ export function BulkConvMenu({
 }: {
   count: number;
   groups?: string[];
-  projects?: ConvMenuProject[];
+  projects?: MoveTarget[];
   onMoveToProject?: (projectId: string) => void;
   onMoveToGroup?: (group: string) => void;
   onArchive: () => void;
@@ -199,9 +198,7 @@ export function BulkConvMenu({
       <div className={GROUP_LABEL}>{text(`${count} chats selected`, `已选 ${count} 个聊天`)}</div>
       {projects && onMoveToProject && projects.length > 0 && (
         <Submenu glyph="folder-with-files" label={t("sidebar.move_to_project")}>
-          {projects.map((project) => (
-            <MenuItem key={project.id} glyph="folder" folder label={project.name} onSelect={() => onMoveToProject(project.id)} />
-          ))}
+          <MoveTargets projects={projects} onMove={onMoveToProject} />
         </Submenu>
       )}
       <DropdownMenuSeparator className={MENU_SEPARATOR} />
@@ -210,6 +207,32 @@ export function BulkConvMenu({
       <DropdownMenuSeparator className={MENU_SEPARATOR} />
       <MenuItem glyph="close-circle" label={text("Clear selection", "取消选择")} onSelect={onClear} />
     </MenuContent>
+  );
+}
+
+/** The projects of a move menu, under the computer each is on where any is not on this one. */
+function MoveTargets({ projects, onMove }: { projects: MoveTarget[]; onMove: (projectId: string) => void }) {
+  const machines = useMachines((s) => s.items);
+  const row = (project: MoveTarget) => (
+    <MenuItem
+      key={project.id}
+      glyph="folder"
+      folder
+      label={project.parent ? <><span className="text-text-muted">{project.parent} / </span>{project.name}</> : project.name}
+      onSelect={() => onMove(project.id)}
+    />
+  );
+  const sections = machineSections(projects, machines.map((machine) => machine.id));
+  if (!sections) return <>{projects.map(row)}</>;
+  return (
+    <>
+      {sections.map(({ machine, name, members }) => (
+        <div key={machine} data-project-machine={machine}>
+          <MachineGroupLabel id={machine} name={name} />
+          {members.map(row)}
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -243,7 +266,7 @@ function MenuItem({
   onSelect,
 }: {
   glyph: MenuGlyph;
-  label: string;
+  label: React.ReactNode;
   keys?: MenuKeys;
   danger?: boolean;
   /** A project row: its folder takes the folder colour. */

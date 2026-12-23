@@ -102,15 +102,66 @@ const BEHAVIORS: { key: Behavior; en: string; zh: string; dot: string; placehold
   },
 ];
 
-const TEST_TOOLS = [
-  { value: "bash", label: "bash" },
-  { value: "read_file", label: "read_file" },
-  { value: "write_file", label: "write_file" },
-  { value: "edit_file", label: "edit_file" },
-  { value: "apply_patch", label: "apply_patch" },
-  { value: "web_fetch", label: "web_fetch" },
-  { value: "custom", label: "Custom / MCP" },
-];
+const TEST_TOOL_VALUES = [
+  "bash",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "apply_patch",
+  "web_fetch",
+  "custom",
+] as const;
+
+function formatDecisionLabel(decision: Behavior, text: (en: string, zh: string) => string): string {
+  if (decision === "deny") return text("Deny", "拒绝");
+  if (decision === "ask") return text("Ask", "询问");
+  return text("Allow", "允许");
+}
+
+function formatAuditType(type: string, text: (en: string, zh: string) => string): string {
+  switch (type) {
+    case "security.permission_denied":
+    case "permission_denied":
+      return text("Permission denied", "权限拒绝");
+    case "security.path_violation":
+    case "path_violation":
+      return text("Path violation", "路径违规");
+    case "security.sandbox_violation":
+    case "sandbox.violation":
+    case "sandbox_violation":
+      return text("Sandbox block", "沙箱拦截");
+    case "security.delegated_approval":
+    case "delegated_approval":
+      return text("Delegated approval", "委托审批");
+    case "security.rule_blocked":
+    case "rule_blocked":
+      return text("Rule blocked", "规则拦截");
+    default:
+      return type;
+  }
+}
+
+function formatAuditReasonCode(code: string, text: (en: string, zh: string) => string): string {
+  switch (code) {
+    case "permission_denied":
+      return text("Permission denied", "权限拒绝");
+    case "path_outside_workspace":
+    case "path_violation":
+      return text("Outside workspace", "超出工作区");
+    case "sandbox_blocked":
+    case "sandbox_violation":
+      return text("Blocked by sandbox", "沙箱拦截");
+    case "rule_deny":
+    case "denied_by_rule":
+      return text("Denied by rule", "命中拒绝规则");
+    case "delegated_risky_call":
+      return text("Delegated risky call", "委托高风险调用");
+    case "sensitive_path":
+      return text("Sensitive path", "敏感路径");
+    default:
+      return code;
+  }
+}
 
 type RulesReply = Partial<Rules> & {
   scope?: Scope;
@@ -636,7 +687,10 @@ function PermissionRulesPanelInner({
                 value={testTool}
                 onValueChange={onToolSelect}
                 aria-label={text("Test tool", "测试工具")}
-                options={TEST_TOOLS}
+                options={TEST_TOOL_VALUES.map((value) => ({
+                  value,
+                  label: value === "custom" ? text("Custom / MCP", "自定义 / MCP") : value,
+                }))}
               />
               {testTool === "custom" && (
                 <Input
@@ -686,7 +740,7 @@ function PermissionRulesPanelInner({
                   <div className="flex flex-wrap gap-1.5">
                     {testResult.matches.map((m, idx) => (
                       <Badge key={`${m.decision}:${m.rule}:${idx}`} variant="outline">
-                        {m.decision}: {m.rule}
+                        {formatDecisionLabel(m.decision, text)}: {m.rule}
                         {m.source ? ` (${m.source === "global" ? text("Global", "全局") : m.source === "project" ? text("Project", "项目") : text("Both", "全局+项目")})` : ""}
                       </Badge>
                     ))}
@@ -700,19 +754,17 @@ function PermissionRulesPanelInner({
         {scope === "global" && (
           <SettingsRow
             stacked
-            label={
-              <span className="flex items-center justify-between gap-2">
-                <span>{text("Security Audit Log", "安全审计日志")}</span>
-                <Button
-                  variant="elevated"
-                  size="sm"
-                  disabled={auditLoading}
-                  onClick={() => void loadPostureAndAudit()}
-                >
-                  {auditLoading ? text("Refreshing…", "刷新中…") : text("Refresh", "刷新")}
-                </Button>
-              </span>
-            }
+            label={text("Security Audit Log", "安全审计日志")}
+            action={(
+              <Button
+                variant="elevated"
+                size="sm"
+                disabled={auditLoading}
+                onClick={() => void loadPostureAndAudit()}
+              >
+                {auditLoading ? text("Refreshing…", "刷新中…") : text("Refresh", "刷新")}
+              </Button>
+            )}
             description={text(
               "Recent metadata-only security events (denials, delegated risky calls, path violations, sandbox blocks; no sensitive arguments stored).",
               "近期仅含元数据的安全事件（拒绝、委托高风险调用、路径违规与沙箱拦截；不展示敏感参数原文）。",
@@ -730,9 +782,9 @@ function PermissionRulesPanelInner({
                     className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-1.5"
                   >
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <Badge variant={auditTypeVariant(ev.type)}>{ev.type}</Badge>
+                      <Badge variant={auditTypeVariant(ev.type)}>{formatAuditType(ev.type, text)}</Badge>
                       {ev.tool && <code className="font-mono text-fs-xs">{ev.tool}</code>}
-                      {ev.reason_code && <Badge variant="outline">{ev.reason_code}</Badge>}
+                      {ev.reason_code && <Badge variant="outline">{formatAuditReasonCode(ev.reason_code, text)}</Badge>}
                       {ev.reason && <span className="text-fs-xs text-text-muted">{ev.reason}</span>}
                     </div>
                     <span className="text-fs-xs text-text-muted">

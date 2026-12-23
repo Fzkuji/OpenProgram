@@ -17,8 +17,9 @@ relative imports that climb out of the package, and string imports through
 """
 from __future__ import annotations
 
-import ast
 from pathlib import Path
+
+from scripts.testing.source_facts import Facts, package_modules, read_facts
 
 ROOT = Path(__file__).resolve().parents[3]
 LOWER_LAYERS = ("openprogram/models", "openprogram/state")
@@ -29,70 +30,27 @@ def _names_runtime(name: object) -> bool:
     return isinstance(name, str) and (name == RUNTIME or name.startswith(RUNTIME + "."))
 
 
-def _absolute(package: list[str], node: ast.ImportFrom) -> str:
-    """The absolute module an import names, resolving ``from ..x import``."""
-    if node.level == 0:
-        return node.module or ""
-    base = package[: len(package) - (node.level - 1)]
-    return ".".join(base + ([node.module] if node.module else []))
-
-
-_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-
-
-def _nodes(tree: ast.AST, *, module_level_only: bool):
-    """Every node, or only those that run when the module is imported."""
-    stack = [tree]
-    while stack:
-        node = stack.pop()
-        yield node
-        for child in ast.iter_child_nodes(node):
-            if module_level_only and isinstance(child, _FUNCTIONS):
-                continue
-            stack.append(child)
-
-
-def _runtime_imports(
-    path: Path, root: Path = ROOT, *, module_level_only: bool = False,
-) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    package = list(path.relative_to(root).parent.parts)
+def _runtime_imports(facts: Facts, *, module_level_only: bool = False) -> list[str]:
+    """The imports of the runtime, or only those that run when the module is imported."""
     found: list[str] = []
-    for node in _nodes(tree, module_level_only=module_level_only):
-        if isinstance(node, ast.Import):
-            found += [f"import {a.name}" for a in node.names if _names_runtime(a.name)]
-        elif isinstance(node, ast.ImportFrom):
-            module = _absolute(package, node)
-            if _names_runtime(module):
-                found.append(f"from {module} import …")
-            elif module == "openprogram" and any(a.name == "runtime" for a in node.names):
-                found.append("from openprogram import runtime")
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            callee = (
-                func.id if isinstance(func, ast.Name)
-                else func.attr if isinstance(func, ast.Attribute) else ""
-            )
-            first = node.args[0]
-            if (
-                callee in {"import_module", "__import__"}
-                and isinstance(first, ast.Constant)
-                and _names_runtime(first.value)
-            ):
-                found.append(f"{callee}({first.value!r})")
+    for one in facts.imports:
+        if module_level_only and not one.loads:
+            continue
+        if one.call:
+            found += [f"{one.call}({one.module!r})"] * _names_runtime(one.module)
+        elif _names_runtime(one.module):
+            found.append(f"from {one.module} import …")
+        elif one.module == "openprogram" and "runtime" in one.names:
+            found.append("from openprogram import runtime")
+        elif not one.module:
+            found += [f"import {name}" for name in one.names if _names_runtime(name)]
     return found
 
 
 def _violations(*, module_level_only: bool = False) -> dict[str, frozenset[str]]:
-    violations: dict[str, frozenset[str]] = {}
-    for layer in LOWER_LAYERS:
-        for path in sorted((ROOT / layer).rglob("*.py")):
-            if "__pycache__" in path.parts:
-                continue
-            found = _runtime_imports(path, module_level_only=module_level_only)
-            if found:
-                violations[path.relative_to(ROOT).as_posix()] = frozenset(found)
-    return violations
+    return {relative: frozenset(found) for relative, facts in package_modules(ROOT).items()
+            if relative.startswith(tuple(f"{layer}/" for layer in LOWER_LAYERS))
+            and (found := _runtime_imports(facts, module_level_only=module_level_only))}
 
 
 def test_no_module_imports_the_runtime_when_it_loads():
@@ -117,11 +75,12 @@ def test_models_and_state_do_not_import_the_runtime():
     )
 
 
-def test_the_scan_sees_function_local_relative_and_string_imports(tmp_path):
-    package = tmp_path / "openprogram" / "state" / "sample"
-    package.mkdir(parents=True)
-    sample = package / "module.py"
-    sample.write_text(
+def _facts(source: str) -> Facts:
+    return read_facts("openprogram/state/sample/module.py", source)
+
+
+def test_the_scan_sees_function_local_relative_and_string_imports():
+    sample = _facts(
         "import importlib\n"
         "def f():\n"
         "    from openprogram.runtime.context.session_dag import render\n"
@@ -130,17 +89,15 @@ def test_the_scan_sees_function_local_relative_and_string_imports(tmp_path):
         "    import openprogram.runtime.agent\n"
         "    importlib.import_module('openprogram.runtime.agent')\n"
         "    __import__('openprogram.runtime')\n"
-        "    from ..store import session\n",
-        encoding="utf-8",
+        "    from ..store import session\n"
     )
-    assert len(_runtime_imports(sample, root=tmp_path)) == 6
-    assert _runtime_imports(sample, root=tmp_path, module_level_only=True) == []
+    assert len(_runtime_imports(sample)) == 6
+    assert _runtime_imports(sample, module_level_only=True) == []
 
-    sample.write_text(
+    sample = _facts(
         "try:\n"
         "    from openprogram.runtime.context.session_dag.render import render_dag_messages\n"
         "except ImportError:\n"
-        "    render_dag_messages = None\n",
-        encoding="utf-8",
+        "    render_dag_messages = None\n"
     )
-    assert len(_runtime_imports(sample, root=tmp_path, module_level_only=True)) == 1
+    assert len(_runtime_imports(sample, module_level_only=True)) == 1

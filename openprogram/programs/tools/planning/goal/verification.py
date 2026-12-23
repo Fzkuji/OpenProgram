@@ -8,6 +8,7 @@ import time
 import uuid
 
 import openprogram.programs.tools.planning.goal as goals
+from openprogram.state.store.session.reading.parts import written_form
 from . import chat
 
 
@@ -40,7 +41,7 @@ def _counted(plan: list) -> list:
 
 
 def message_snapshot(row) -> dict:
-    return {key: row.get(key) for key in ("id", "role", "content", "extra", "tool_calls")}
+    return {**{key: row.get(key) for key in ("id", "role", "content")}, **written_form(row)}
 
 
 def managed_work(store, sid, goal) -> list[dict]:

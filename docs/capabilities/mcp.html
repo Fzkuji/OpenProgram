@@ -8,7 +8,7 @@ openprogram mcp show drawio</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram mcp add NAME COMMAND…</code></th><td>Adds a stdio server, effective at once. <code translate="no">--env KEY=VALUE</code> (repeatable), <code translate="no">--timeout</code> (startup and per-call seconds), <code translate="no">--disabled</code> (write config, do not start).</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp add NAME COMMAND…</code></th><td>Adds a stdio server, effective at once. <code translate="no">--env KEY=VALUE</code> (repeatable), <code translate="no">--timeout</code> (seconds for the start and listings), <code translate="no">--disabled</code> (write config, do not start).</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp list</code></th><td>Status of every server</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp show NAME</code></th><td>Its tools and full schemas</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp rm NAME</code></th><td>Stops it and deletes its config</td></tr>
@@ -38,6 +38,7 @@ openprogram mcp show drawio</code></pre>
     }
   }
 }</code></pre>
+<p>A tool call may stay silent for 300 s, or for <code translate="no">tool_timeout_seconds</code> if the entry sets it; progress the server reports counts as a sign of life. A call that got no answer is not sent again unless the tool only reads.</p>
 <h2 id="transports-and-auth">Transports and auth</h2>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">type</code></th><th scope="col">Transport</th><th scope="col">Fields</th></tr></thead>

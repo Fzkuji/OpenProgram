@@ -3,7 +3,7 @@
  * each with a copy of its chunk; maps of builds a month old are removed.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -32,4 +32,27 @@ test("maps move out of the export with their chunks; old ones are pruned", () =>
   assert.equal(readFileSync(join(maps, "_next", "static", "chunks", "a.js.map"), "utf8"), "{}");
   assert.equal(readFileSync(join(maps, "_next", "static", "chunks", "a.js"), "utf8"), "a()");
   assert.equal(existsSync(stale), false);
+});
+
+test("a map is kept under the name of the file that names it, and nothing served names one", () => {
+  const root = mkdtempSync(join(tmpdir(), "maps-"));
+  const [out, maps] = [join(root, "out"), join(root, "out-maps")];
+  const chunks = join(out, "_next", "static", "chunks");
+  mkdirSync(chunks, { recursive: true });
+  const files = {
+    "a.js": "a()\n\n//# sourceMappingURL=0rs%5Fb.js.map", "0rs_b.js.map": "map of a",
+    "b.css": ".b{}\n/*# sourceMappingURL=other.css.map*/", "other.css.map": "map of b",
+    "c.js": 'c("//# sourceMappingURL=not-the-last.js.map");c()',
+    "polyfill.js": "p()", "polyfill.js.map": "map of p",
+    "gone.js": "g()\n//# sourceMappingURL=gone-elsewhere.js.map",
+  };
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(chunks, name), text);
+
+  assert.equal(moveSourceMaps(out, maps).moved, 3);
+  const read = (folder, name) => readFileSync(join(folder, "_next", "static", "chunks", name), "utf8");
+  assert.deepEqual(readdirSync(chunks).sort(), ["a.js", "b.css", "c.js", "gone.js", "polyfill.js"]);
+  assert.deepEqual([read(out, "a.js"), read(out, "b.css"), read(out, "gone.js")], ["a()\n", ".b{}", "g()"]);
+  assert.equal(read(out, "c.js"), files["c.js"]);
+  assert.deepEqual(["a.js", "b.css", "polyfill.js"].map((name) => read(maps, `${name}.map`)), ["map of a", "map of b", "map of p"]);
+  assert.equal(read(maps, "a.js"), read(out, "a.js"), "the copy has the positions of what was served");
 });

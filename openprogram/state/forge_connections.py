@@ -1,15 +1,17 @@
 """SQLite + PostgreSQL dual-dialect store for GitHub App, GitLab, Linear & Jira forge bindings."""
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 from pathlib import Path
 import secrets
 import threading
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 from urllib.parse import urlparse
 
+from openprogram.state import work
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
@@ -216,6 +218,13 @@ class ForgeConnectionStore:
             resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             self._store = open_relational_store("forge_connections", resolved)
         self._store.apply_migrations("forge_connections", _MIGRATIONS)
+
+    @contextlib.contextmanager
+    def _adding_work(self) -> Iterator[None]:
+        """A transaction that may leave work for the control plane, which is told once it is committed."""
+        with self._lock, self._store.transaction():
+            yield
+        work.added(work.FORGE)
 
     @staticmethod
     def _default_path() -> Path:
@@ -474,7 +483,7 @@ class ForgeConnectionStore:
             raise ValueError("pr_number must be a positive integer")
         ts = float(now if now is not None else time.time())
 
-        with self._lock, self._store.transaction():
+        with self._adding_work():
             existing = self.find_pr_binding_by_pr(installation_id, repo, int(pr_number), workspace_id=ws)
             if existing is not None:
                 updated = self._update_pr_binding_in_tx(
@@ -643,7 +652,7 @@ class ForgeConnectionStore:
         metadata: Mapping[str, Any] | None = None,
         now: float | None = None,
     ) -> dict[str, Any] | None:
-        with self._lock, self._store.transaction():
+        with self._adding_work():
             return self._update_pr_binding_in_tx(
                 binding_id,
                 workspace_id=workspace_id,
@@ -812,7 +821,7 @@ class ForgeConnectionStore:
             for k, v in (headers or {}).items()
             if str(k).lower() not in _SENSITIVE_WEBHOOK_HEADERS
         }
-        with self._lock, self._store.transaction():
+        with self._adding_work():
             self._store.execute(
                 "INSERT INTO forge_webhook_jobs ("
                 "job_id, delivery_key, workspace_id, installation_id, provider, event_type, "
@@ -837,6 +846,13 @@ class ForgeConnectionStore:
             doc = self.get_webhook_job(jid, workspace_id=ws)
             assert doc is not None
             return doc
+
+    def next_webhook_due(self) -> float | None:
+        """When the next webhook job may run, or the lease of a running one ends."""
+        row = self._store.fetchone(
+            "SELECT MIN(CASE status WHEN 'queued' THEN next_run_at ELSE lease_expires_at END) AS due "
+            "FROM forge_webhook_jobs WHERE status IN ('queued', 'running')")
+        return float(row["due"]) if row is not None and row["due"] is not None else None
 
     def get_webhook_job(self, job_id: str, *, workspace_id: str | None = None) -> dict[str, Any] | None:
         if workspace_id is not None:
@@ -963,7 +979,7 @@ class ForgeConnectionStore:
     ) -> dict[str, Any] | None:
         ts = float(now if now is not None else time.time())
         clean_err = str(remove_secret_values(remove_secrets(str(error or "webhook job failed"))))[:1024]
-        with self._lock, self._store.transaction():
+        with self._adding_work():
             existing = self.get_webhook_job(job_id)
             if existing is None or str(existing.get("status") or "") != "running":
                 return None

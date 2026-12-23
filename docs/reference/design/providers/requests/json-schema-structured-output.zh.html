@@ -43,8 +43,8 @@
 <tr><th scope="row">JSON 语法、违反 schema、缺失或混合提交</th><td class="run">已发送</td><td class="review">是，最多 <code translate="no">max_validation_retries</code> 次</td></tr>
 <tr><th scope="row">拒答、内容过滤</th><td class="run">已发送</td><td class="deny">否：<code translate="no">refusal</code></td></tr>
 <tr><th scope="row"><code translate="no">max_tokens</code>、不完整、上下文长度</th><td class="run">已发送</td><td class="deny">否：保留原因，不改上限</td></tr>
-<tr><th scope="row">传输、限流、供应商内部错误</th><td class="run">已发送</td><td class="review">现有重试，共用预算</td></tr>
-<tr><th scope="row">取消、超期</th><td class="run">已发送</td><td class="deny">否：直接传播</td></tr>
+<tr><th scope="row">传输、限流、供应商内部错误</th><td class="run">已发送</td><td class="review">不触发校验修复。瞬时错误可使用传输重试额度，流中一旦报告托管工具操作或发布结构化结果，就禁止重发</td></tr>
+<tr><th scope="row">取消、超期</th><td>发送前或请求进行中</td><td class="deny">不修复，向上传递取消或超时</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">max_validation_retries</code>（0、1 或 2；默认 2）限制修复次数；<code translate="no">max_retries</code> 限制 Runtime 边界的全部供应商调用，修复两者都要满足。只有真的要修复时才发重试事件。修复提示只含失败类型和有界问题列表，只在这次 exec 内有效。</p>
@@ -67,7 +67,7 @@
 <tbody>
 <tr><th scope="row">Python</th><td>返回 <code translate="no">JsonValue</code>；抛 <code translate="no">StructuredOutputError</code>，带 <code translate="no">code</code>、<code translate="no">provider</code>、<code translate="no">model</code>、<code translate="no">attempts</code>、<code translate="no">issues</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram --print --json-schema PATH</code>（<code translate="no">-</code> 读 stdin）</th><td>stdout 是一个紧凑 UTF-8 JSON 文档。退出码 2 非法，3 不支持，4 生成或校验失败；stderr 只有错误码。</td></tr>
-<tr><th scope="row">WebSocket 聊天、<code translate="no">POST /api/function/{name}</code></th><td><code translate="no">response_format?</code>；结果在 <code translate="no">chat_response</code>，带 <code translate="no">structured_output</code> 和 <code translate="no">structured_output_mode</code>；HTTP 路由仍只确认 <code translate="no">{session_id,msg_id}</code></td></tr>
+<tr><th scope="row">WebSocket 聊天、<code translate="no">POST /api/function/{name}</code></th><td><code translate="no">response_format?</code>；结果在 <code translate="no">chat_response</code>，带 <code translate="no">structured_output</code> 和 <code translate="no">structured_output_mode</code>；HTTP 路由仍只确认 <code translate="no">{session_id,msg_id,execution_id,node_id}</code></td></tr>
 <tr><th scope="row">网页聊天</th><td>默认不发 schema，没有 schema 编辑器；重试清空候选文本</td></tr>
 <tr><th scope="row">会话历史</th><td>规范 JSON 内容；模式、尝试次数、schema 哈希在 metadata；非法候选不进入</td></tr>
 </tbody>

@@ -8,9 +8,9 @@
 <thead><tr><th scope="col">维度</th><th scope="col">OpenProgram</th><th scope="col">参考集</th><th scope="col">位置</th></tr></thead>
 <tbody>
 <tr><th scope="row">产品形态</th><td>面向单个本地用户的 Python harness：常驻 worker、TUI、Web、Electron 桌面版、iPhone App、四个聊天渠道</td><td>14 个编程 CLI；四个带宿主进程、桌面和渠道的助手平台：Hermes Agent、Maka、Alma、Exo</td><td>最接近助手平台</td></tr>
-<tr><th scope="row">执行模型</th><td>一个 worker 服务所有界面；<code translate="no">openprogram -p</code> 跑单条提示</td><td>每次运行一个进程：Pi、mini-SWE-agent、Codex CLI <code translate="no">exec</code>。客户端接入的本地宿主：OpenCode、Maka、Alma、Cline CLI hub、DeepSeek Harness web</td><td>相当</td></tr>
+<tr><th scope="row">执行模型</th><td>同一配置下的 Web 和 Ink 共用一个 Worker。<code translate="no">openprogram -p</code> 通过该 Worker 运行单条提示。指定 <code translate="no">--standalone</code>、从消息创建新分支或确认 Worker 已停止时在当前进程中运行。</td><td>每次运行一个进程：Pi、mini-SWE-agent、Codex CLI <code translate="no">exec</code>。客户端接入的本地宿主：OpenCode、Maka、Alma、Cline CLI hub、DeepSeek Harness web</td><td>相当</td></tr>
 <tr><th scope="row">智能体循环</th><td>单循环；回复只有文字、没有工具调用时结束；长度截断或空回复后继续；<code translate="no">turn.stop</code> 钩子</td><td>全部是单循环。额外机制：必须调用的完成工具（Cline CLI）、最多 10 次自动续跑（Alma）、提示里检查最后一段（ZCode）</td><td>相当</td></tr>
-<tr><th scope="row">工具面</th><td>35 个默认工具：20 个以 schema 发送（含 <code translate="no">read_conversation</code>），约 7.7k token；16 个在 <code translate="no">tool_search</code> 后面</td><td>评测中发送的工具数：Pi 4、Cline CLI 4、Codex CLI 约 8、DeepSeek Harness Minimal 10、Oh My Pi 11、Hermes Agent 约 14、Alma 约 18、DeepSeek Harness Standard 23、KimiCode 31</td><td>偏重的一半</td></tr>
+<tr><th scope="row">工具面</th><td>Web 默认快照中有 20 个常驻工具的 schema，含 <code translate="no">read_conversation</code>，估计占 8,636 个 token。<code translate="no">tool_search</code> 按需加载延迟工具。</td><td>评测中发送的工具数：Pi 4、Cline CLI 4、Codex CLI 约 8、DeepSeek Harness Minimal 10、Oh My Pi 11、Hermes Agent 约 14、Alma 约 18、DeepSeek Harness Standard 23、KimiCode 31</td><td>偏重的一半</td></tr>
 <tr><th scope="row">编辑格式</th><td>精确 <code translate="no">str_replace</code>、Codex <code translate="no">apply_patch</code>、整文件写入；先读后改，过期文件拒绝</td><td>几乎都是 <code translate="no">str_replace</code>；GPT 系模型用 <code translate="no">apply_patch</code>；Hermes Agent、Maka、Alma、ZCode 有模糊匹配级联；Oh My Pi 默认 hashline</td><td>严格：没有模糊匹配</td></tr>
 <tr><th scope="row">Shell</th><td>Codex 式：每条命令一个新进程，30 秒后返回而命令继续运行，<code translate="no">write_stdin</code> 轮询</td><td>长命令存活：Codex CLI、KimiCode、DeepSeek Harness、Claude Code、Grok Build、MiniMax Code、Alma。30 秒杀掉：Cline CLI、mini-SWE-agent。没有超时：Exo</td><td>与最好的一致</td></tr>
 <tr><th scope="row">上下文组装</th><td>L0/L1/L2 组件注册表，最稳定的在前；日期随用户消息发送；AGENTS.md 从用户目录和 Git 根往下读</td><td>稳定到易变的排序很常见：OpenCode v2、Hermes Agent、KimiCode、Grok Build、Oh My Pi、GitHub Copilot CLI</td><td>相当</td></tr>
@@ -23,7 +23,7 @@
 <tr><th scope="row">扩展</th><td>MCP client 和 server、ACP、skills、插件、51 个事件、<code translate="no">/v1/chat/completions</code></td><td>MCP、skills、插件、钩子已是标配；DeepSeek Harness 一切由插件组成</td><td>相当</td></tr>
 <tr><th scope="row">界面</th><td>TUI、Web、Electron 桌面版、iPhone App、Discord、Slack、Telegram、WeChat；<code translate="no">-p</code> 输出 text、json、stream-json；Python SDK</td><td>渠道：Hermes Agent 约 25、Maka 8、Cline CLI 6、Alma 4。IDE 扩展：Claude Code、KimiCode、Cline CLI、OpenCode</td><td>渠道和 IDE 落后</td></tr>
 <tr><th scope="row">服务商</th><td>约 28 个适配器、六种线协议、跨服务商历史归一化。Chat Completions 把过往推理放回它来时的字段发回</td><td>Pi、KimiCode、Maka 在 Chat Completions 上把推理发回；Exo 丢掉</td><td>一致</td></tr>
-<tr><th scope="row">成本记录</th><td><code translate="no">usage.db</code>，含缓存读、缓存写和按部分计的美元</td><td>Pi、Hermes Agent、Maka 本地计价；Grok Build 只显示 xAI 盖章的成本且不含旁路调用；KimiCode 不显示金额</td><td>领先</td></tr>
+<tr><th scope="row">成本记录</th><td><code translate="no">usage.db</code> 记录缓存读写和可获得的分项美元费用。无法确定的费用标为未知。</td><td>Pi、Hermes Agent、Maka 本地计价；Grok Build 只显示 xAI 盖章的成本且不含旁路调用；KimiCode 不显示金额</td><td>领先</td></tr>
 </tbody>
 </table>
 <details><summary>OpenProgram 一列的代码路径</summary>
@@ -233,7 +233,7 @@
 <table class="stack">
 <thead><tr><th scope="col">机制</th><th scope="col">评测显示</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
-<tr><th scope="row">小的固定前缀</th><td>每题最便宜的四家发送的内容都少：Pi 4 个工具、约 1.5k token 提示；Codex CLI 约 8 个一行描述的工具；OpenCode v2 把提示从 8.5 KB 砍到 756 字节，通过率不变、便宜 13%；Oh My Pi 发 11 个 schema，其余只给名称。前缀最重的成本最高：Antigravity CLI 10–30k token、KimiCode 18–20k、Alma 11–13k</td><td><b>减轻了。</b>约 1.7k 的系统提示之前有 20 个常驻 schema，约 7.7k token；快照测试固定了两者。<code translate="no">programs/__init__.py</code></td></tr>
+<tr><th scope="row">小的固定前缀</th><td>每题最便宜的四家发送的内容都少：Pi 4 个工具、约 1.5k token 提示；Codex CLI 约 8 个一行描述的工具；OpenCode v2 把提示从 8.5 KB 砍到 756 字节，通过率不变、便宜 13%；Oh My Pi 发 11 个 schema，其余只给名称。前缀最重的成本最高：Antigravity CLI 10–30k token、KimiCode 18–20k、Alma 11–13k</td><td><b>Web 默认快照。</b>20 个常驻工具的 schema 估计占 8,636 个 token，系统提示占 1,864 个，合计 10,500 个。<code translate="no">programs/__init__.py</code></td></tr>
 <tr><th scope="row">工具少胜过工具多</th><td>DeepSeek Harness Minimal（10 个工具，没有子智能体、待办和目标）比 Standard（23 个）既便宜又更常做对：1.15 美元、57.4% 对 1.27 美元、55.0%</td><td><b>部分做到。</b>基础提示禁止没被要求的委派，目标工具和四个 MCP 元工具已延迟；<code translate="no">agent</code> 和 <code translate="no">computer_use</code> 仍常驻</td></tr>
 <tr><th scope="row">稳定前缀</th><td>命中率在 86.4–95.6% 之间。改写历史的最低：Cline CLI 改写过期读取（86.4%），GitHub Copilot CLI 按假定的 128K 窗口压缩（88.6%）。命中率高本身不等于便宜：Antigravity CLI 命中率最高，每次通过成本也最高</td><td><b>一致。</b>稳定组件在前、日期在用户消息里、请求放得下时不修剪、说出缓存失效原因。<code translate="no">runtime/context/compaction/request.py</code> · <code translate="no">models/usage/prefix_fingerprint.py</code></td></tr>
 <tr><th scope="row">上下文有界</th><td>Pi 在 112K、Codex CLI 在 245K 压缩，都在最便宜之列。mini-SWE-agent 从不压缩，提示最小，每题却比 Codex CLI 贵 32%。DeepSeek Harness 和 Hermes Agent 被给了约 1M 窗口，实际从不压缩</td><td><b>一致。</b>含预留的 80%、可在轮内、未知模型按 128K：比 Pi 还早。<code translate="no">runtime/context/engine.py</code></td></tr>

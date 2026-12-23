@@ -6,6 +6,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const {
   MAC_BROWSERS,
+  browserAnswerTimeout,
   browserDefinitions,
   listBrowserSources,
   readHistory,
@@ -221,6 +222,8 @@ historyDb.close();
       runBrowserImport({ browserId: "chrome", profileId: "Default", items: ["cookies"] }, { options }),
       (error) => error.code === "cookies_unavailable",
     );
+    // A person has the time to type a password where macOS can ask for one.
+    assert.ok(browserAnswerTimeout("darwin") >= 60_000 && browserAnswerTimeout("win32") <= 15_000);
     // History and Cookies run to hundreds of megabytes: never copied synchronously.
     assert.doesNotMatch(fs.readFileSync(require.resolve("../../main/web-views/browser-profile-import.js"), "utf8"), /copyFileSync|mkdtempSync|rmSync/);
     console.log("browser profile import self-check passed");

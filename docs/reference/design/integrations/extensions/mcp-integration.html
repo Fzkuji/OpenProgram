@@ -34,7 +34,7 @@
 </ol>
 </figure>
 <ul>
-<li>Awaited on the worker's event loop. A session-expired call reconnects and retries once.</li>
+<li>Awaited on the worker's event loop. A call without an answer: <a href="#unanswered">below</a>.</li>
 <li>Only the model starts these calls. <code translate="no">programs run</code> and the <code translate="no">/programs</code> page are for local functions.</li>
 </ul>
 
@@ -58,7 +58,8 @@
 <tr><th scope="row"><code translate="no">command</code></th><td>Subprocess command and arguments</td></tr>
 <tr><th scope="row"><code translate="no">env</code></th><td>Overrides and additions to the inherited environment</td></tr>
 <tr><th scope="row"><code translate="no">enabled</code></th><td><code translate="no">false</code> disables without deleting</td></tr>
-<tr><th scope="row"><code translate="no">timeout_seconds</code></th><td>Startup wait and per-call read timeout</td></tr>
+<tr><th scope="row"><code translate="no">timeout_seconds</code></th><td>Longest start, listing, resource or prompt read; 30 by default</td></tr>
+<tr><th scope="row"><code translate="no">tool_timeout_seconds</code></th><td>Longest silence of a running tool call; a progress notification counts as a sign. By default 300, or <code translate="no">timeout_seconds</code> when that is longer</td></tr>
 </tbody>
 </table>
 
@@ -90,7 +91,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col"><code translate="no">openprogram/extensions/mcp/</code></th><th scope="col">Role</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">__init__.py</code></th><td>Re-exports <code translate="no">load_mcp_servers</code>, <code translate="no">shutdown_mcp_servers</code>, <code translate="no">server_status</code></td></tr>
+<tr><th scope="row"><code translate="no">__init__.py</code></th><td>Re-exports <code translate="no">load_mcp_servers</code>, <code translate="no">shutdown_mcp_servers</code>; <code translate="no">server_status</code> answers with no server, and loads no SDK, until a registry is in use</td></tr>
 <tr><th scope="row"><code translate="no">config.py</code></th><td><code translate="no">MCPServerConfig</code>, <code translate="no">load_configs</code>, <code translate="no">save_configs</code></td></tr>
 <tr><th scope="row"><code translate="no">client.py</code></th><td><code translate="no">MCPClient</code>: one server's transport, <code translate="no">ClientSession</code>, supervisor task</td></tr>
 <tr><th scope="row"><code translate="no">adapter.py</code></th><td>Stateless translation between MCP types and <code translate="no">AgentTool</code></td></tr>
@@ -119,12 +120,28 @@
 <details>
 <summary>Rules behind this</summary>
 <ul>
-<li>The server lifespan runs <code translate="no">load_mcp_servers()</code> as a managed background task; servers connect in order with their configured timeouts.</li>
+<li>The server lifespan runs <code translate="no">load_mcp_servers()</code> as a managed background task; up to six servers connect at once, each within its own timeout.</li>
 <li>Each client is published in the registry before its connection is awaited: <code translate="no">ready=false</code>, no tools. The masked management API stays available.</li>
 <li>Each queued server reads the current persisted configuration when reached.</li>
 <li>Connecting lazily on first tool use is not done. Waiting for every connection is not done, since authentication may outlast the health deadline. Neither is another worker, changed owner timeouts, suppressed auth errors or a pending client marked ready.</li>
 </ul>
 </details>
+
+<h2 id="unanswered">Calls without an answer</h2>
+<p>A tool may write, send or pay. A call is therefore executed once: it is sent a second time only when the first surely did nothing.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">What is known</th><th scope="col">How it shows</th><th scope="col">Connection</th><th scope="col">Sent again</th></tr></thead>
+<tbody>
+<tr><th scope="row">Refused</th><td>Session unknown to the server (HTTP 404 after its restart), not connected, 401</td><td>Made again</td><td>Once</td></tr>
+<tr><th scope="row">Lost</th><td>The server ended or hung up before it answered</td><td>Made again</td><td>Once, if the tool declares <code translate="no">readOnlyHint</code> or <code translate="no">idempotentHint</code>; reads of resources and prompts always</td></tr>
+<tr><th scope="row">Silent</th><td>No answer or progress within the limit</td><td>Kept if the server answers a ping, else made again</td><td>Never</td></tr>
+<tr><th scope="row">Answered with an error</th><td>Any error the server sends, whatever its text says; a result that does not fit the schema the tool declares</td><td>Kept</td><td>Never</td></tr>
+</tbody>
+</table>
+<p>For a lost or silent call the model reads that it may have been carried out and was not sent again. Whenever a call is given up, on the limit or because the turn was stopped, the server gets <code translate="no">notifications/cancelled</code>.</p>
+<p>A server that ends is noticed from its closed connection, not from the next call: waiting calls return at once and the supervisor starts it again. A call made meanwhile waits up to 15 s for the new connection, and so does one that was still waiting for its place among the calls that run.</p>
+<p>A remote call has the same limits. The HTTP client sets none on a response: a server that works on a call sends nothing meanwhile, and with SSE one response is the whole connection.</p>
+<p>The SDK does not report that the stream of a running call broke off, so a remote server is pinged every 30 s while calls run; when it answers that it does not know the session (it was started again), the calls count as lost. A ping it does not answer means nothing then: the server may be busy with the call.</p>
 
 <h2 id="decisions">Mechanisms</h2>
 <h3 id="tool-namespace">Tool names</h3>
@@ -136,10 +153,14 @@
 <tbody>
 <tr><th scope="row"><code translate="no">TextContent</code></th><td><code translate="no">providers.types.TextContent</code></td></tr>
 <tr><th scope="row"><code translate="no">ImageContent</code></th><td><code translate="no">providers.types.ImageContent</code></td></tr>
-<tr><th scope="row"><code translate="no">EmbeddedResource</code></th><td>Text <code translate="no">[resource: &lt;uri&gt;]</code>; raw bytes stay out of chat</td></tr>
+<tr><th scope="row"><code translate="no">EmbeddedResource</code></th><td><code translate="no">[resource: &lt;uri&gt;]</code> and its text; an image as an image; other bytes are named with type and size</td></tr>
+<tr><th scope="row"><code translate="no">ResourceLink</code>, <code translate="no">AudioContent</code></th><td>One line naming it</td></tr>
 <tr><th scope="row">Unknown types</th><td><code translate="no">repr(block)</code> text</td></tr>
 </tbody>
 </table>
+<h3 id="instructions">Server instructions and tool order</h3>
+<p>The <code translate="no">instructions</code> a server returns from <code translate="no">initialize</code> reach the model with the first <code translate="no">tool_search</code> that loads one of its tools, up to 2,048 characters and named as the server's words. In the system prompt they would change the cached prefix each time a server connects.</p>
+<p>Servers connect in no fixed order, so their tools come last in the tool list, by name: a restart sends the same list.</p>
 <p class="note"><code translate="no">isError=True</code> sets <code translate="no">details["is_error"]</code>; the model sees the result text, as with local tools.</p>
 
 <details>
@@ -149,9 +170,9 @@
     async with stdio_client(params) as (r, w):
         async with ClientSession(r, w) as session:
             await session.initialize()
-            result = await session.list_tools()
+            tools = await _every_page(session.list_tools, "tools")
             self._session = session
-            self.tools = list(result.tools)
+            self.tools = tools
             self._ready.set()
             await self._shutdown.wait()</code></pre>
 <ul>
@@ -181,8 +202,8 @@
 <tr><th scope="row">Tools, resources, prompts, sampling</th><td>Implemented. Resource and prompt meta tools reuse the persistent client; MCP prompts synchronize with the slash-command registry. Sampling returns a structured error without a configured host model.</td></tr>
 <tr><th scope="row">MCP Apps</th><td>Tool views from <code translate="no">ui://</code> resources render in the Web tool card: <a href="mcp-apps.html">MCP Apps</a>.</td></tr>
 <tr><th scope="row">Management</th><td>Add, remove and restart act on the selected client with no worker restart. <code translate="no">server_status()</code> and server details give ready, error and auth status, tool count and masked credentials.</td></tr>
-<tr><th scope="row">Concurrency limit</th><td><code translate="no">MCPClient._call_lock</code> serializes calls to one server; one slow tool blocks the others on it.</td></tr>
-<tr><th scope="row">Tool list limit</th><td>Read once at startup; <code translate="no">tools/list_changed</code> is not handled.</td></tr>
+<tr><th scope="row">Concurrency limit</th><td>At most 2 calls at once to a local server, 4 to a remote one (<code translate="no">OPENPROGRAM_MCP_MAX_CONCURRENCY</code>); more wait.</td></tr>
+<tr><th scope="row">Tool list</th><td>All pages, at each connection and on <code translate="no">notifications/tools/list_changed</code>; the registry is brought in line.</td></tr>
 <tr><th scope="row"><code translate="no">_loaded</code></th><td>Module global; tests reset it through <code translate="no">tests/integration/programs/test_mcp_client.py::_reset_mcp_loader_flag</code>.</td></tr>
 </tbody>
 </table>

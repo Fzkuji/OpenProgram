@@ -115,9 +115,11 @@ def test_resolve_backend_endpoint_requires_a_verified_challenge(
     assert TOKEN not in repr(endpoint)
 
 
+@pytest.mark.parametrize("malformed", [False, True])
 def test_resolve_backend_endpoint_never_transmits_the_token(
     monkeypatch,
     tmp_path: Path,
+    malformed,
 ):
     """A stranger holding the port must never receive the owner credential.
 
@@ -141,6 +143,10 @@ def test_resolve_backend_endpoint_never_transmits_the_token(
                 assert TOKEN not in url
                 assert TOKEN not in params.values()
                 sent.append(url + "?" + urlencode(params))
+                if malformed:
+                    from types import SimpleNamespace
+
+                    return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"proof": "é"})
                 raise OSError("nothing is listening")
 
         def configured(consumer, origin, *, owner_exception):
@@ -430,3 +436,95 @@ def test_mcp_detail_never_prints_env_values():
         "command": [], "env": {}, "enabled": True,
         "timeout_seconds": 30, "tool_count": 0,
     }).count("(empty)") == 1
+
+
+@pytest.mark.parametrize("state", ["missing", "lock", "token", "partial", "malformed", "wrong_listener", "rotated", "verified"])
+def test_optional_endpoint_never_treats_failed_verification_as_no_worker(tmp_path, monkeypatch, state):
+    from openprogram.host.security import backend_endpoint as be
+    from openprogram.host.worker import ports
+    from openprogram.host.worker.lock import WorkerLock
+    from openprogram.state import paths
+
+    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path)
+    web = tmp_path / "web"
+    web.mkdir()
+    if state == "missing":
+        assert ports.resolve_optional_backend() is None
+        return
+    if state == "lock":
+        live = WorkerLock()
+        assert live.try_acquire(claim=False)
+        try:
+            with pytest.raises(OwnerAuthError):
+                ports.resolve_optional_backend()
+        finally:
+            live.release()
+        return
+    if state in ("token", "partial", "malformed"):
+        if state == "token":
+            (web / "token").write_text(TOKEN)
+        else:
+            (web / "access.json").write_text("{}" if state == "partial" else "{")
+        with pytest.raises(OwnerAuthError):
+            ports.resolve_optional_backend()
+        return
+    owner = _start_auth_state(tmp_path, allowed_origins=())
+    try:
+        def verify(port, *, origin):
+            assert port == EPHEMERAL_PORT and origin == f"http://127.0.0.1:{port}"
+            if state == "rotated":
+                (web / "access.json").unlink()
+                return True
+            return state == "verified"
+
+        monkeypatch.setattr(be, "backend_accepts_owner_challenge", verify)
+        if state == "verified":
+            live = WorkerLock()
+            assert live.try_acquire(claim=False)
+            try:
+                endpoint = ports.resolve_optional_backend()
+                assert endpoint is not None and endpoint.token == TOKEN
+            finally:
+                live.release()
+        else:
+            with pytest.raises(OwnerAuthError):
+                ports.resolve_optional_backend()
+    finally:
+        owner.close()
+
+
+@pytest.mark.parametrize("change", ["access.json", "token", "unreadable", "absent"])
+def test_optional_backend_holds_the_real_lock_during_the_final_file_checks(tmp_path, monkeypatch, change):
+    from openprogram.host.worker import ports
+    from openprogram.host.worker.lock import WorkerLock, held_in_this_process
+
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    web = tmp_path / "web"
+    web.mkdir()
+    checked = []
+    lstat = Path.lstat
+
+    def recheck(path):
+        if path.parent == web:
+            checked.append(path.name)
+            # A second real file handle must contend with the CLI probe.
+            contender = WorkerLock()
+            assert not contender.try_acquire(claim=False)
+            assert not held_in_this_process(contender.path)
+            if path.name == change:
+                path.write_text("appeared while resolving")
+            if change == "unreadable":
+                raise PermissionError("cannot check the Web files")
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", recheck)
+    if change == "absent":
+        assert ports.resolve_optional_backend() is None
+    else:
+        with pytest.raises(OwnerAuthError):
+            ports.resolve_optional_backend()
+    assert checked == (["access.json", "token"] if change in ("absent", "token") else ["access.json"])
+    # Both the success and the rejection paths must release the probe.
+    after = WorkerLock()
+    assert after.try_acquire(claim=False)
+    after.release()

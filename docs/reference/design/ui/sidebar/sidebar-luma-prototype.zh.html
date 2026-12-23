@@ -174,8 +174,9 @@
   </div>
 </div>
 
-<p class="note">三版都是官方 <code>Sidebar</code> 组件自带的 <code>variant</code>，行、分组标题、二级列表、页脚全部按官方度量在 14px 根字号下换算
-  （行高 31.5 / 二级 28 / 圆角 10.5 / 图标 16）。</p>
+<p class="note">各版都是官方 <code>Sidebar</code> 组件自带的 <code>variant</code>，行、分组标题、二级列表、页脚全部按官方度量在 14px 根字号下换算
+  （行高 31.5 / 二级 28 / 圆角 10.5 / 图标 16）。
+  <b>D</b>（已采用）把页面底换成深一层的颜色，三栏都做成浮起的卡片。</p>
 <p class="note"><b>B</b> 把左右栏做成和输入框同一种"无边框白色浮起卡片"（<code>--bg-input</code> + <code>shadow-raised</code>，7px 留白，14px 圆角）；
   <b>A</b> 保持现在的"深一层米色 + 发丝线"，只换行的度量；
   <b>C</b> 反过来让中间聊天区浮起、侧边栏沉底。切换主题和描边看效果。
@@ -282,20 +283,20 @@
   <div id="mocks"></div>
 
   <div class="legend">
-    <span>--bg-input 浮起面（输入框 / 气泡 / pills / B 的侧边栏）</span>
+    <span>--bg-input 浮起面（输入框 / 气泡 / pills / B、D 的侧边栏）</span>
     <span class="pri">--bg-primary 页面底</span>
-    <span class="sec">--bg-secondary 深一层（A、C 的侧边栏）</span>
+    <span class="sec">--bg-secondary 深一层（A、C 的侧边栏，D 的页面底）</span>
   </div>
 </div>
 
 <table class="spec">
-  <tr><th>元素</th><th>官方 Luma 度量（14px 根字号换算）</th><th>现状</th><th>替换对象</th></tr>
-  <tr><td>主导航行</td><td><code>SidebarMenuButton</code> h-9 = 31.5px，px-3 = 10.5，gap-2 = 7，rounded-xl = 10.5，图标 16；active = <code>bg-sidebar-accent</code> + font-medium</td><td>30px，6px 8px，gap 12，10px，图标 20，active 只换底色</td><td><code>nav-classes.ts</code> 的 5 组常量 + 全局 <code>.ui-list-item</code></td></tr>
+  <tr><th>元素</th><th>官方 Luma 度量（14px 根字号换算）</th><th>改动前</th><th>替换对象</th></tr>
+  <tr><td>主导航行</td><td><code>SidebarMenuButton</code> h-9 = 31.5px，px-3 = 10.5，gap-2 = 7，rounded-xl = 10.5，图标 16；active = <code>bg-sidebar-accent</code> + font-medium</td><td>30px，6px 8px，gap 12，10px，图标 20，active 只换底色</td><td><code>nav-classes.ts</code> 的常量（侧边栏的行不再使用全局 <code>.ui-list-item</code>）</td></tr>
   <tr><td>分组标题</td><td><code>SidebarGroupLabel</code> h-8 = 28，text-xs 12px，font-medium，前景 70%</td><td>14px / 400 / secondary 80%，pt 15 pb 6</td><td><code>section-header.tsx</code></td></tr>
   <tr><td>项目下的会话</td><td><code>SidebarMenuSub</code> + <code>SubButton</code>：左侧 1px 引导线，h-7 = 24.5（草稿按 28 画以容纳状态点），13px</td><td><code>.projectKids</code> 自画引导线，30px，13px</td><td><code>sidebar.module.css</code> + <code>sessions-list.tsx</code></td></tr>
   <tr><td>页脚用户</td><td><code>SidebarFooter</code> + <code>SidebarMenuButton size="lg"</code> h-14 = 49</td><td>64px 自定义 trigger，上边线</td><td><code>user-menu-footer.*</code></td></tr>
   <tr><td>壳子</td><td><code>variant="floating"</code>：p-2 = 7 留白，rounded-2xl = 14，shadow-sm；官方还带 ring-1，按输入框的既定做法去掉</td><td>bg-secondary + 1px 发丝线</td><td><code>sidebar.tsx</code> / <code>right-sidebar.tsx</code> 根节点 + <code>base.css</code> 的 .sidebar 规则</td></tr>
-  <tr><td>收起态</td><td><code>collapsible="icon"</code>：3rem = 42px 窄轨，行变 size-8 方块，label 隐藏，tooltip 自动在收起时出现</td><td>49px 窄轨，<code>.sidebar.collapsed</code> 级联</td><td>保留现有宽度 token，只把级联换成 <code>data-state</code></td></tr>
+  <tr><td>收起态</td><td><code>collapsible="icon"</code>：3rem = 42px 窄轨，加上留白共 58px，行变 size-8 方块，label 隐藏</td><td>49px 窄轨，<code>.sidebar.collapsed</code> 级联</td><td><code>--rail-collapsed-w</code>；级联保留</td></tr>
   <tr><td>拖宽</td><td>官方 <code>SidebarRail</code> 只负责点击开合，不拖宽</td><td><code>use-resizable-rail.ts</code> 16px 隐形把手</td><td>保留，挂在官方壳子上</td></tr>
 </table>
 

@@ -390,7 +390,7 @@ export function AvatarPicker({
                     aria-label={text(`Use the ${shapeEn} character`, `使用${shapeZh}角色`)}
                     className={`size-12 p-0 ${TILE_ACTIVE_RING}`}
                   >
-                    <Avatar size={34} name={shape} decorative config={{ kind: "bot", shape, color: botColor }} />
+                    <Avatar size={34} name={shape} decorative sample config={{ kind: "bot", shape, color: botColor }} />
                   </Toggle>
                 );
               })}

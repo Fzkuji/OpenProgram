@@ -22,6 +22,7 @@ import { useSidebarMenu } from "../use-sidebar-menu";
 
 import { SIDEBAR_ROW_ACTION_ICON, sidebarProjectActionClass } from "../nav-classes";
 import { SectionHeader } from "../sessions/section-header";
+import { HEADER_ACTION_BUTTON } from "../sessions/activity-header";
 import { Input } from "@/components/ui/input";
 import styles from "./project-settings.module.css";
 
@@ -154,7 +155,7 @@ export function ProjectSectionHeading({ section, collapsed, onToggle, actions }:
   const title = section === "__pinned__" ? text("Pinned", "置顶") : section || text("Projects", "项目");
   return <><SectionHeader name={title} collapsible collapsed={collapsed} onToggle={onToggle} actions={<>
     {actions}
-    {custom && <DropdownMenu><DropdownMenuTrigger asChild><button type="button" aria-label={text(`Options for section ${section}`, `分区 ${section} 的选项`)}><MoreHorizontal size={16}/></button></DropdownMenuTrigger>
+    {custom && <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className={HEADER_ACTION_BUTTON + " text-text-muted hover:text-text-primary"} data-tip={text("Section options", "分区选项")} aria-label={text(`Options for section ${section}`, `分区 ${section} 的选项`)}><MoreHorizontal size={16} aria-hidden="true"/></button></DropdownMenuTrigger>
       <DropdownMenuContent className={MENU_PANEL+" "+styles.menu+" min-w-[180px]"}>
         <DropdownMenuItem className={item} onSelect={()=>setRenaming(true)}><MenuRow glyph="pen" label={text("Rename section", "重命名分区")}/></DropdownMenuItem>
         <DropdownMenuItem className={item} onSelect={()=>setRecentsView({projectSectionNames:view.projectSectionNames.filter(value=>value!==section),projectSections:Object.fromEntries(Object.entries(view.projectSections).filter(([,value])=>value!==section))})}><MenuRow glyph="close-circle" label={text("Remove section", "移除分区")}/></DropdownMenuItem>

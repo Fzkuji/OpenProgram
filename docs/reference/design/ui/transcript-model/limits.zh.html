@@ -58,7 +58,7 @@
 <tr><th scope="row">跟随和滚动</th><td><code translate="no">use-chat-area-stick.ts</code> 不重写。喂给它的重新加载和窗口重置没有了，但它自身的复杂度（662 行，22 个定位调用）还在，所以滚动类缺陷只是收窄。</td></tr>
 <tr><th scope="row">推断显示</th><td><code translate="no">isGuiToolCall</code>（<code translate="no">gui-tool-view.ts</code>）仍按参数区分两个都叫 <code translate="no">computer_use</code> 的工具，因为没有写入方记录这个差别。<code translate="no">stripLegacySpeakerLabel</code> 仍从旧行中去掉频道发言者标签。</td></tr>
 <tr><th scope="row">错误的对话</th><td>会话记录帧按视图限定，但 <code translate="no">responseSessionId</code> 回退到活动对话的逻辑为剩余的运行级帧保留。</td></tr>
-<tr><th scope="row">运行槽</th><td>24 个 <code translate="no">setRunningTaskFor</code> 点保留。它们不再写行，但运行槽保持自己的生命周期。</td></tr>
+<tr><th scope="row">运行槽</th><td>多个处理函数仍通过 <code translate="no">setRunningTaskFor</code> 更新前台任务。前台任务有独立的生命周期，与会话记录写入分开处理。</td></tr>
 <tr><th scope="row">旧行启发式</th><td>F18：没有 prompt 匹配的旧 attach 行在服务端按回复内的顺序配对。F36：在旧行上，点名真实存在会话的文字仍被读作回执。</td></tr>
 <tr><th scope="row">工具结果长度（F19、F20）</th><td>实时、最终和重新加载显示同一个值和同一个截断标志。工具结果在存储前被截到 4000 字符（<code translate="no">event_parsing.shorten</code>），存更多会改变喂给模型上下文的内容，所以截断之后的文本不存在，无从加载。</td></tr>
 <tr><th scope="row">本地提示（F25）</th><td><code translate="no">local_command</code> 和无操作提示保持为临时的客户端行，页面重新加载后消失，因为没有写入记录。</td></tr>
@@ -75,14 +75,14 @@
 <tr><th scope="row">两个同类型块之间的空 provider 块</th><td>段编号可能在最终写入时移动；只有一个打开的步骤关闭。</td></tr>
 <tr><th scope="row">安静路径上断电</th><td>进行中回复的末尾可能丢失。</td></tr>
 <tr><th scope="row">cron 子进程的写入</th><td>在下一次读取该会话时出现。</td></tr>
-<tr><th scope="row">对话正在一个 socket 上被读取</th><td>它的文本在该 socket 上保持，直到读取结束。</td></tr>
+<tr><th scope="row">某个连接正在读取对话</th><td>该连接暂存行更新，直到这个对话的最后一次读取结束。若超过单个会话的帧数上限或该连接的暂存字节上限，一条 <code translate="no">transcript_gap</code> 会触发客户端重新读取受影响的视图。</td></tr>
 <tr><th scope="row">页在视图锁下投影</th><td>该会话的非文本更新等待。</td></tr>
 <tr><th scope="row">折叠的子代理行</th><td>显示运行状态，没有文本预览。</td></tr>
 </tbody>
 </table>
 <h3>已测量但未消除的风险</h3>
 <ul>
-<li>长时间的自主轮次不可分割，可能有许多兆字节。工具正文保持 32 KiB 内联上限。步骤 0 和 5 测量它，步骤 5 在切换前证明没有退化。</li>
+<li>长时间的自主轮次不可分割，可能有许多兆字节。工具正文保持 32 KiB 内联上限，一轮的全部工具结果共用 256 KiB（<code translate="no">TURN_RESULTS_MAX_BYTES</code>）。工具输入和每次调用的元数据没有上限。步骤 0 和 5 测量它，步骤 5 在切换前证明没有退化。</li>
 <li>300,000 节点时归属表的内存是每视图几十 MB，靠共享字符串和 LRU。在步骤 0 测量。</li>
 <li>黄金夹具覆盖具名的旧形状，比较工具当时只覆盖 dev profile，所以只存在于 stable 数据中的形状可能之后才暴露。未知形状画成普通行。</li>
 <li>偏移在 Python 和 JS 之间用 UTF-16 单位。计算错误会变成一次修复读取，而不是损坏；代理对夹具覆盖这一点。</li>
@@ -98,8 +98,8 @@
 <tr><th scope="row">对同步作业避开 <code translate="no">_update_attach_card</code> 的 <code translate="no">notices.queue</code> 路径</th><td><code translate="no">job.wait</code> 为 true 时 <code translate="no">notices.queue</code> 已返回 False，同步作业的 <code translate="no">wait=True</code>。</td></tr>
 <tr><th scope="row"><code translate="no">job_progress</code> 是步骤 7 交付的原因</th><td>它唯一的发送者原先在未被调用的轮询器内；实际的作业原因是 <code translate="no">job_attach</code>。</td></tr>
 <tr><th scope="row">在文本帧上放 <code translate="no">turn_id</code></th><td>运行时 tap 无法知道起始行（重启和插话行加入别的行的轮次），所以文本未命中时丢弃且不读取，由带编号的流找到缺失的行。</td></tr>
-<tr><th scope="row">暂存该会话的每一帧</th><td>运行级帧（<code translate="no">running_task</code>、<code translate="no">execution.updated</code>）按 <code translate="no">run_seq</code> 排序，现在就跟在读取之后，所以只暂存写行帧。旧 reducer 运行期间终态 <code translate="no">chat_response</code> 会写行，只在这段时间暂存。</td></tr>
-<tr><th scope="row">让 <code translate="no">client_request_id</code> 穿过 <code translate="no">TurnRequest</code></th><td>Web 聊天动作自己写 user 节点（<code translate="no">_build_user_msg</code>，带 <code translate="no">user_already_persisted=True</code>），所以运行时在 <code translate="no">preparation.py:130</code> 的 user 写入对它不运行，这个 id 不需要进入请求。例外是进程在准入和这次写入之间停止而丢失的消息：重启后的轮次写入它，并从执行存储取得这个 id。</td></tr>
+<tr><th scope="row">暂存该会话的每一帧</th><td>只有会话记录更新、缺失通知和流式事件会等待读取结束。客户端检查 <code translate="no">running_task</code> 的 <code translate="no">run_seq</code>，并核对 <code translate="no">execution.updated</code> 的执行标识和事件序号。终态 <code translate="no">chat_response</code> 可以结束运行，无需写入记录行。</td></tr>
+<tr><th scope="row">通过 <code translate="no">TurnRequest</code> 传递 <code translate="no">client_request_id</code></th><td>Web 聊天入口把请求 ID 写入用户节点，并设置 <code translate="no">user_already_persisted=True</code>。接纳请求时，执行记录会保存请求 ID 与请求指纹。同一会话内重试相同请求时，可以取回原回执，无需新增消息行。使用同一 ID 提交不同输入会返回 <code translate="no">request_conflict</code>。若 Worker 在受理后、保存用户消息前停止，恢复执行时会从执行存储中取回原请求 ID。</td></tr>
 <tr><th scope="row">把聊天动作的加入和 <code translate="no">first_read</code> 移到步骤 7</th><td><code translate="no">first_read</code> 按 <code translate="no">clientRequestId</code> 替换待发送的行，而本地行从步骤 8 起才带它，所以步骤 7 为无视图的 socket 保留 attach 重新加载。</td></tr>
 <tr><th scope="row">把 <code translate="no">settleDeliveredSteer</code> 留在 <code translate="no">handleUserMessage</code> 中</th><td>落定由插话行的 <code translate="no">clientRequestId</code> 触发，这也覆盖没有帧的读取。</td></tr>
 <tr><th scope="row">Stop 时从令牌退役处唤醒发布器</th><td>终态行绝不被扣留，所以没有东西在等标志清除。</td></tr>

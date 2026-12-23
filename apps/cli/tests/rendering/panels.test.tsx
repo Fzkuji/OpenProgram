@@ -645,10 +645,8 @@ describe('unified secondary panels', () => {
           (stdin as unknown as Stream.Readable).push('\x1b[B');
         }
         await new Promise((r) => setTimeout(r, 40));
-        const ink = instances.get(stdout);
-        ink?.pause();
-        ink?.repaint();
-        ink?.resume();
+        // Every cell again: a frame holds only the cells that changed.
+        instances.get(stdout)?.forceRedraw();
         const out = stripAnsi(frames.filter((f) => stripAnsi(f).trim()).at(-1) ?? '');
         expect(out).toContain('↑ ');
         expect(out).toContain('↓ ');

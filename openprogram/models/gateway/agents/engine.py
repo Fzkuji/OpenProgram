@@ -39,6 +39,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import logging
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -486,6 +487,7 @@ def connect(agent_id: str, values: dict[str, str], *, options: Optional[dict[str
     if kept_keys:
         # the user's own choices outlive disconnecting (magpie Field.Own)
         from ..kept_picks import keep
+        _own_word(agent, picks)
         keep(agent.id, {key: picks.get(key, "") for key in kept_keys})
     try:
         previous = stash.entry(agent.id)
@@ -531,6 +533,19 @@ def connect(agent_id: str, values: dict[str, str], *, options: Optional[dict[str
     return _with_linked(status(agent.id), linked)
 
 
+def _own_word(agent: Agent, picks: dict[str, str]) -> None:
+    """A permission to use macOS' keychain is given by the person alone: not
+    by an agent through the settings tool, nor by a re-apply."""
+    from openprogram.host._platform.keychain import in_act
+    if sys.platform != "darwin" or in_act():
+        return
+    from ..kept_picks import kept
+    for f in agent.fields:
+        if f.keychain and picks.get(f.key) and kept(agent.id).get(f.key) != picks[f.key]:
+            raise AgentConfigError(f"{agent.name}: only you can turn on {f.label}, which lets OpenProgram use macOS' "
+                                   "keychain: do it in Settings → Third-Party Harnesses")
+
+
 def set_kept(agent_id: str, picks: dict[str, str]) -> dict[str, Any]:
     """Set the agent's kept choices (``Field.kept``) among ``picks``, connected
     or not, and carry them out (magpie ``Field.Own``): fast tools turned off
@@ -540,6 +555,7 @@ def set_kept(agent_id: str, picks: dict[str, str]) -> dict[str, Any]:
     given = {key: str(picks[key] or "") for key in kept_keys if key in picks}
     if given:
         from ..kept_picks import keep, kept
+        _own_word(agent, given)
         keep(agent.id, given)
         if agent.apply_kept is not None:
             agent.apply_kept(kept(agent.id))
@@ -986,6 +1002,8 @@ def _field_row(f: Any) -> dict[str, Any]:
         row["multi"] = True
     if f.with_catalog:
         row["withCatalog"] = True
+    if f.keychain and sys.platform == "darwin":
+        row["keychain"] = True
     if f.options is not None:
         try:
             row["options"] = [{"value": option[0], "label": option[1], **({"note": option[2]} if len(option) > 2 and option[2] else {})}

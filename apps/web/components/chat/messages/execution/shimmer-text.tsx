@@ -32,7 +32,7 @@ export function ShimmerText({ className, text }: { className: string; text: stri
     const lit = light.current;
     if (!lit) return;
     return moveWhileSeen(lit, () => Array.from(lit.children, (target, slice) => (
-      { target, keyframes: PASSES[slice], steps: STEPS })));
+      { target, pseudoElement: "::before", keyframes: PASSES[slice], steps: STEPS })));
   }, []);
   return (
     <span className={className + " tl-label-shimmer"}>

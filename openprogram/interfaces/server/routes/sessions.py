@@ -329,6 +329,10 @@ def resolve_session_by_id_or_title(
     direct = _session_meta(db, sid_part)
     if direct is not None:
         return direct, None
+    from openprogram.runtime.conversation.peer_agents.addressing import literal_target
+
+    if literal_target(needle):
+        return None, f"Session {target!r} not found"
     listed = db.list_sessions(limit=10_000, include_archived=include_archived) or []
     folded = needle.casefold()
     matches = [
@@ -419,6 +423,7 @@ def list_branches_summary(
             "preview": preview,
         })
 
+    base_payload.update(_target_fields(target, sid))
     base_payload["branches"] = enriched_branches
     return base_payload, None
 
@@ -738,7 +743,7 @@ def update_configured_session(
             settings_changed=settings_changed,
             list_changed=("archived" in changes or "cwd" in changes or "title" in changes),
         )
-    return {"session_id": sid, "changes": changes, "session": updated}, None, 200
+    return {**_target_fields(target, sid), "changes": changes, "session": updated}, None, 200
 
 
 def resolve_cross_target(
@@ -753,6 +758,8 @@ def resolve_cross_target(
     from openprogram.runtime.conversation.peer_agents.addressing import (
         AddressRefused,
         _parse_to,
+        addressable_conversation,
+        literal_target,
         resolve_conversation,
         resolve_existing_target,
     )
@@ -764,16 +771,25 @@ def resolve_cross_target(
     if kind == "spawn_syntax":
         return None, None, f"Invalid target {to!r}; use `sessions new` to create a session"
 
+    literal = literal_target(clean)
+    if literal == "execution" or (literal == "session" and _session_meta(db, clean.partition(":")[0]) is None):
+        return None, None, f"Target {clean!r} not found"
     status, payload = resolve_existing_target(clean, caller_sid, allow_archived=allow_archived)
     if status == "ok":
         run_sid, branch_tip = payload  # type: ignore[misc]
         return str(run_sid), str(branch_tip or ""), None
+
+    if ":" in clean and _session_meta(db, clean.partition(":")[0]) is not None:
+        # An explicit session:head never falls through to a title, Agent or the main head.
+        return None, None, str(payload)
 
     if ":" not in clean:
         direct = _session_meta(db, clean)
         if direct is not None:
             if direct.get("archived") and not allow_archived:
                 return None, None, f"Session {clean!r} is archived; unarchive it first"
+            if not allow_archived and not addressable_conversation(direct):
+                return None, None, f"Session {clean!r} cannot accept messages"
             head = str(direct.get("head_id") or "")
             if not head:
                 return str(direct["id"]), "", None
@@ -783,7 +799,7 @@ def resolve_cross_target(
             if st2 == "ok":
                 r_sid, r_tip = pl2  # type: ignore[misc]
                 return str(r_sid), str(r_tip or ""), None
-            return str(direct["id"]), head, None
+            return None, None, str(pl2)
 
     try:
         target = resolve_conversation(caller_sid, clean)
@@ -809,7 +825,42 @@ def resolve_cross_target(
     if st3 == "ok":
         r_sid, r_tip = pl3  # type: ignore[misc]
         return str(r_sid), str(r_tip or ""), None
-    return target_sid, head, None
+    return None, None, str(pl3)
+
+
+def _target_fields(target: str, sid: str, key: str = "session_id") -> dict[str, str]:
+    """Echo a resolved name so a client can distinguish it from a different literal ID."""
+    return {key: sid, **({"resolved_alias": target} if target.partition(":")[0] != sid else {})}
+
+
+def _same_job(job, job_id: str, session_id: str | None = None) -> bool:
+    return bool(job and job.id == job_id and job.parent_session_id
+                and (session_id is None or job.parent_session_id == session_id))
+
+
+def _same_execution(record, execution_id: str, session_id: str | None = None) -> bool:
+    return bool(record and record.execution_id == execution_id and record.session_id
+                and (session_id is None or record.session_id == session_id))
+
+
+def _execution_reply(db, store, execution) -> tuple[str, str] | None:
+    """Only the assistant message reserved by this admission can answer it."""
+    from openprogram.state.messages.reply_text import reply_text
+
+    source = store.get_execution_input(execution.execution_id)
+    if not _same_execution(source, execution.execution_id, execution.session_id) or not source.assistant_message_id:
+        return None
+    mid = source.assistant_message_id
+    for row in db.get_messages_by_id(execution.session_id, [mid]):
+        if (row.get("id") == mid and row.get("role") == "assistant"
+                and row.get("execution_id") in (None, execution.execution_id)
+                and isinstance(row.get("content"), (str, list))):
+            return reply_text(row["content"]), mid
+    return None
+
+
+def _unconfirmed(action: str) -> tuple[dict[str, Any], int]:
+    return {"ok": False, "error": f"{action} outcome unconfirmed. Check the session before retrying."}, 503
 
 
 def read_target_summary(
@@ -837,10 +888,12 @@ def read_target_summary(
 
             job = get_runner().get_job(ident)
             if job is not None:
+                if not _same_job(job, ident):
+                    return None, "Cannot verify the requested Job", 503
                 done = is_terminal(job.status)
                 rendered = agent_result.render(job) if done else (job.result_text or "")
-                status_label, stop_reason = agent_result.status_of(job)
-                failed = job.status == JobStatus.ERRORED or status_label == "failed"
+                _, stop_reason = agent_result.status_of(job)
+                failed = done and job.status != JobStatus.COMPLETED
                 return {
                     "ok": True,
                     "kind": "execution",
@@ -862,6 +915,8 @@ def read_target_summary(
 
             execution = default_store().get_execution(ident)
             if execution is not None:
+                if not _same_execution(execution, ident):
+                    return None, "Cannot verify the requested execution", 503
                 return {
                     "ok": True,
                     "kind": "execution",
@@ -870,7 +925,7 @@ def read_target_summary(
                     "head_id": None,
                     "status": execution.status.value,
                     "terminal": execution.status in TERMINAL_EXECUTION_STATUSES,
-                    "failed": execution.status.value == "failed",
+                    "failed": execution.status.value in ("failed", "interrupted", "cancelled", "reconciliation_required"),
                     "error": execution.reason_code,
                     "output": f"[{execution.status.value}] execution_id={execution.execution_id} session={execution.session_id}",
                 }, None, 200
@@ -895,6 +950,8 @@ def read_target_summary(
     if violation:
         return None, violation, 403
 
+    if eff_head and not any(row.get("id") == eff_head for row in db.get_messages_by_id(run_sid, [eff_head])):
+        return None, "Requested head not found in this session", 404
     transcript = render_session_transcript(
         run_sid,
         head_id=chosen_head,
@@ -908,7 +965,7 @@ def read_target_summary(
     return {
         "ok": True,
         "kind": "transcript",
-        "session_id": run_sid,
+        **_target_fields(ident, run_sid),
         "head_id": chosen_head or (_session_meta(db, run_sid) or {}).get("head_id"),
         "status": "busy" if is_busy else "idle",
         "transcript": transcript,
@@ -943,7 +1000,9 @@ def latest_reply_for_session(db: Any, session_id: str, head_id: str | None = Non
         chain = db.get_branch(session_id, eff_head) if eff_head else db.get_branch(session_id)
         for msg in reversed(chain or ()):
             if isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("content"):
-                return str(msg["content"]), eff_head or msg.get("id")
+                from openprogram.state.messages.reply_text import reply_text
+
+                return reply_text(msg["content"]), eff_head or msg.get("id")
     except Exception:  # noqa: BLE001
         _log.debug("failed reading branch reply for %s", session_id, exc_info=True)
     return "", eff_head
@@ -995,18 +1054,99 @@ def _authorize_owner(request: Request, permission: str) -> tuple[dict[str, Any] 
     return actor, None
 
 
+def _wait_for_ending(store, execution_id: str, deadline: float) -> bool:
+    """Reading a reply requires both a terminal execution and its committed turn."""
+    from openprogram.runtime.execution.event_effects import wait_until_settled
+
+    remaining = max(0.0, deadline - time.monotonic())
+    return wait_until_settled(store, execution_id, timeout=min(remaining, 5.0))
+
+
+async def _watch_execution(db, target: str, timeout: float, until_asked: bool) -> JSONResponse | None:
+    """Keep one owner and one execution across every poll, including its durable waits."""
+    from openprogram.interfaces.server.websocket_actions.session.glance import _question
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES, ExecutionStatus
+    from openprogram.runtime.jobs import agent_result, get_runner
+    from openprogram.runtime.jobs.types import JobStatus, is_terminal
+
+    runner = get_runner()
+    job = await asyncio.to_thread(runner.get_job, target)
+    store = default_store()
+    execution = None if job else await asyncio.to_thread(store.get_execution, target)
+    if job is None and execution is None:
+        return None
+    is_job = job is not None
+    sid = job.parent_session_id if is_job else execution.session_id
+    deadline = time.monotonic() + timeout
+    question = ""
+    while True:
+        if is_job:
+            if not _same_job(job, target, sid):
+                return JSONResponse({"error": "Cannot verify the requested Job"}, status_code=503)
+            done = is_terminal(job.status)
+        else:
+            if (not _same_execution(execution, target, sid)
+                    or execution.status == ExecutionStatus.RECONCILIATION_REQUIRED):
+                return JSONResponse({"error": "Cannot verify the requested execution"}, status_code=503)
+            done = execution.status in TERMINAL_EXECUTION_STATUSES
+        if done or time.monotonic() >= deadline:
+            break
+        if until_asked:
+            question = await asyncio.to_thread(_question, sid, execution_id=target)
+            if question:
+                break
+        left = max(0.01, deadline - time.monotonic())
+        if is_job:
+            job = await asyncio.to_thread(runner.await_job, target, min(0.5, left) if until_asked else left)
+        else:
+            await asyncio.sleep(min(0.2, left))
+            execution = await asyncio.to_thread(store.get_execution, target)
+
+    if done and not is_job:
+        done = await asyncio.to_thread(_wait_for_ending, store, target, deadline)
+    payload = {
+        "ok": True,
+        "kind": "execution",
+        "execution_id": target,
+        "session_id": sid,
+        "head_id": None,
+        "status": "idle" if done else "needs_input" if question else "timeout",
+        "timed_out": not done and not question,
+        "reply": None,
+        **({"question": question} if question else {}),
+    }
+    if is_job:
+        failed = done and job.status != JobStatus.COMPLETED
+        payload.update(job_status=job.status.value, head_id=job.head_id, failed=failed,
+                       reason=agent_result.status_of(job)[1] or None)
+        if done and not failed:
+            payload["reply"] = job.result_text or await asyncio.to_thread(agent_result.render, job)
+    else:
+        failed = done and execution.status != ExecutionStatus.COMPLETED
+        payload.update(execution_status=execution.status.value, failed=failed)
+        if done and not failed:
+            result = await asyncio.to_thread(_execution_reply, db, store, execution)
+            if result is None:
+                return JSONResponse({"error": "Cannot verify the reply to this execution"}, status_code=503)
+            payload["reply"], payload["head_id"] = result
+    return JSONResponse(payload)
+
+
 def _cross_send_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    from openprogram.programs.tools.agents.send_message.send_message.send_message import (
-        _extract_execution_id,
-    )
     from openprogram.runtime.context.session_database import default_db
-    from openprogram.runtime.conversation.peer_agents.dispatch import deliver
+    from openprogram.runtime.conversation.peer_agents.dispatch import DeliveryAdmission, deliver
     from openprogram.runtime.jobs import agent_result, get_runner, notices
     from openprogram.runtime.jobs.types import JobStatus, is_terminal
     from openprogram.runtime.permissions.authority import local_owner_authority
     from openprogram.state.authority import runtime_authority
 
     db = default_db()
+    if (not isinstance(body.get("to"), str) or not isinstance(body.get("message"), str)
+            or (body.get("from_session") is not None and not isinstance(body.get("from_session"), str))
+            or not isinstance(body.get("wait", True), bool) or not isinstance(body.get("steer", False), bool)
+            or ("timeout" in body and type(body["timeout"]) is not int)):
+        return {"ok": False, "error": "Invalid session delivery arguments"}, 400
     to = str(body.get("to") or "").strip()
     message = str(body.get("message") or "")
     from_raw = str(body.get("from_session") or "").strip()
@@ -1023,6 +1163,8 @@ def _cross_send_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     caller_aid = _CLI_HEADLESS_TURN
     parent_agent: str | None = None
     if from_raw:
+        if ":" in from_raw and _session_meta(db, from_raw.partition(":")[0]) is not None:
+            return {"ok": False, "error": "The sender must be a session ID or title"}, 400
         caller_row, c_err = resolve_session_by_id_or_title(db, from_raw, include_archived=True)
         if c_err or caller_row is None:
             return {"ok": False, "error": c_err or f"Caller session {from_raw!r} not found"}, 404
@@ -1036,7 +1178,7 @@ def _cross_send_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     if t_err or not run_session:
         return {"ok": False, "error": t_err or f"Target {to!r} not found"}, 404
 
-    if from_raw and run_session == caller_sid and target_tip and target_tip == caller_aid:
+    if from_raw and run_session == caller_sid and (not target_tip or target_tip == caller_aid):
         return {
             "ok": False,
             "error": "Target resolves to the caller session's own active head; choose another session or branch",
@@ -1047,7 +1189,9 @@ def _cross_send_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     authority = runtime_authority(local_owner_authority(), "cli")
     ancestors = [caller_sid] if from_raw and caller_sid != run_session else None
 
+    admissions: list[DeliveryAdmission] = []
     out = deliver(
+        on_admitted=admissions.append,
         message=message,
         sid=caller_sid,
         aid=caller_aid,
@@ -1061,132 +1205,189 @@ def _cross_send_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         ancestors=ancestors,
         steer=steer,
     )
-    if out.startswith("[send_message error]"):
+    if not admissions and isinstance(out, str) and out.startswith("[send_message error]"):
         return {"ok": False, "error": out}, 400
-    if out.startswith("[send_message] duplicate"):
-        return {
-            "ok": True,
-            "status": "duplicate",
-            "execution_id": None,
-            "target_session_id": run_session,
-            "head_id": target_tip or None,
-            "output": out,
-            "reply": None,
-        }, 200
-
-    exec_id = _extract_execution_id(out)
-    kind = (
-        "steering"
-        if out.startswith("[steering]")
-        else "queued"
-        if out.startswith("[queued]")
-        else "delivered"
-    )
-    if not wait or not exec_id:
-        return {
-            "ok": True,
-            "status": kind,
-            "execution_id": exec_id,
-            "target_session_id": run_session,
-            "head_id": target_tip or None,
-            "output": out,
-            "reply": None,
-        }, 200
+    if not admissions and isinstance(out, str) and out.startswith("[send_message] duplicate"):
+        return {"ok": False, "status": "duplicate", "error": out}, 409
+    if len(admissions) != 1 or not isinstance(admissions[0], DeliveryAdmission):
+        return _unconfirmed("Delivery")
+    admission = admissions[0]
+    exec_id = admission.execution_id
+    if (admission.session_id != run_session or admission.target_tip != (target_tip or "")
+            or not isinstance(exec_id, str) or not exec_id.strip()
+            or admission.kind not in ("steering", "delivered", "queued")):
+        return _unconfirmed("Delivery")
+    receipt = {
+        "ok": True,
+        "status": admission.kind,
+        "execution_id": exec_id,
+        **_target_fields(to, run_session, "target_session_id"),
+        "head_id": target_tip or None,
+        "output": out,
+        "reply": None,
+    }
+    if admission.kind == "steering":
+        return _steered_reply(db, receipt, admission.command_id, wait, timeout)
 
     runner = get_runner()
-    if kind == "steering":
-        # Wait for the steered active execution to finish on the target session.
-        from openprogram.runtime.execution import default_store
-        from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES
-
-        store = default_store()
-        deadline = time.monotonic() + float(timeout)
-        while time.monotonic() < deadline:
-            rec = store.get_execution(exec_id)
-            if rec is None or rec.status in TERMINAL_EXECUTION_STATUSES:
-                break
-            time.sleep(0.2)
-        rec = store.get_execution(exec_id)
-        if rec is not None and rec.status not in TERMINAL_EXECUTION_STATUSES:
-            return {
-                "ok": True,
-                "status": "timeout",
-                "timed_out": True,
-                "execution_id": exec_id,
-                "target_session_id": run_session,
-                "head_id": target_tip or None,
-                "output": out,
-                "reply": None,
-            }, 200
-        reply_text, new_head = latest_reply_for_session(db, run_session, target_tip or None)
-        return {
-            "ok": True,
-            "status": "replied",
-            "steered": True,
-            "execution_id": exec_id,
-            "target_session_id": run_session,
-            "head_id": new_head,
-            "output": out,
-            "reply": reply_text,
-        }, 200
-
+    job = runner.get_job(exec_id)
+    if (not _same_job(job, exec_id, run_session)
+            or job.caller_session_id and job.caller_session_id != caller_sid):
+        return _unconfirmed("Delivery")
+    if not wait:
+        return receipt, 200
     job = runner.await_job(exec_id, timeout=float(timeout))
-    if job is None or not is_terminal(job.status):
-        return {
-            "ok": True,
-            "status": "timeout",
-            "timed_out": True,
-            "execution_id": exec_id,
-            "target_session_id": run_session,
-            "head_id": target_tip or None,
-            "output": out,
-            "reply": None,
-        }, 200
+    if (not _same_job(job, exec_id, run_session)
+            or job.caller_session_id and job.caller_session_id != caller_sid):
+        return _unconfirmed("Delivery")
+    if not is_terminal(job.status):
+        return {**receipt, "status": "timeout", "timed_out": True}, 200
 
     try:
         notices.consume(job)
     except Exception:  # noqa: BLE001
         _log.debug("notice consume skipped for %s", job.id, exc_info=True)
-    reply_text = job.result_text if job.result_text else agent_result.render(job)
     status_label, stop_reason = agent_result.status_of(job)
-    failed = job.status == JobStatus.ERRORED or status_label == "failed"
-    out_status = (
-        "failed"
-        if failed
-        else ("stopped" if (job.status == JobStatus.CANCELLED or status_label == "stopped") else "replied")
-    )
+    failed = job.status != JobStatus.COMPLETED
+    rendered = agent_result.render(job)
     return {
-        "ok": not failed,
-        "status": out_status,
+        **receipt,
+        "ok": status_label != "failed",
+        "status": status_label if failed else "replied",
         "reason": stop_reason or None,
         "failed": failed,
         "error": job.error if failed else None,
-        "execution_id": job.id,
-        "target_session_id": run_session,
-        "head_id": job.head_id or target_tip or (_session_meta(db, run_session) or {}).get("head_id"),
-        "output": agent_result.render(job),
-        "reply": reply_text,
+        "head_id": job.head_id or target_tip or None,
+        "output": rendered,
+        "reply": None if failed else (job.result_text or rendered),
     }, 200
 
 
+def _steered_reply(db, receipt: dict, command_id: str | None, wait: bool, timeout: int) -> tuple[dict, int]:
+    """A completed execution can answer a steer only after consuming this command."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.model import (
+        TERMINAL_EXECUTION_STATUSES,
+        CommandKind,
+        CommandStatus,
+        ExecutionStatus,
+    )
+
+    if not command_id:
+        return _unconfirmed("Steering")
+    store = default_store()
+    exec_id, sid = receipt["execution_id"], receipt["target_session_id"]
+    deadline = time.monotonic() + timeout
+    receipt = {**receipt, "command_id": command_id}
+    while True:
+        record = store.get_execution(exec_id)
+        if not _same_execution(record, exec_id, sid) or record.status == ExecutionStatus.RECONCILIATION_REQUIRED:
+            return _unconfirmed("Steering")
+        if not wait or record.status in TERMINAL_EXECUTION_STATUSES:
+            break
+        if time.monotonic() >= deadline:
+            return {**receipt, "status": "timeout", "timed_out": True}, 200
+        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+
+    if wait and not _wait_for_ending(store, exec_id, deadline):
+        return {**receipt, "status": "timeout", "timed_out": True}, 200
+    command = store.get_command(command_id)
+    if (command is None or command.command_id != command_id or command.execution_id != exec_id
+            or command.kind != CommandKind.STEER
+            or command.status not in (CommandStatus.ACCEPTED, CommandStatus.APPLYING, CommandStatus.APPLIED)):
+        return _unconfirmed("Steering")
+    if not wait:
+        return receipt, 200
+    if record.status != ExecutionStatus.COMPLETED:
+        return {**receipt, "status": record.status.value, "failed": True, "error": record.reason_code}, 200
+    if command.status != CommandStatus.APPLIED:
+        return _unconfirmed("Steering")
+    result = _execution_reply(db, store, record)
+    if result is None:
+        return _unconfirmed("Steering")
+    text, head = result
+    return {**receipt, "status": "replied", "steered": True, "head_id": head, "reply": text}, 200
+
+
+def _checked_cancellation(result: dict, sid: str, execution_id: str | None = None) -> bool:
+    if (not isinstance(result, dict) or result.get("session_id") != sid or not result.get("execution_id")
+            or (execution_id and result["execution_id"] != execution_id) or result.get("recovery_required")):
+        raise ValueError("Unconfirmed execution cancellation")
+    if result.get("issue_code") == "already_terminal":
+        return False
+    if result.get("issue_code") not in (None, "already_delivered") or result.get("status") not in ("cancelled", "cancelling"):
+        raise ValueError("Unconfirmed execution status")
+    return True
+
+
+def _stop_execution(execution) -> bool:
+    from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES
+    from openprogram.runtime.execution.run_control.cancellation import cancel_execution
+    from openprogram.runtime.execution.run_control.errors import ExecutionNotCancellable
+
+    if execution.status in TERMINAL_EXECUTION_STATUSES:
+        return False
+    try:
+        result = cancel_execution(execution.execution_id)
+    except ExecutionNotCancellable:
+        return False
+    return _checked_cancellation(result, execution.session_id, execution.execution_id)
+
+
+def _stop_job(runner, job, reason: str) -> bool:
+    from openprogram.runtime.conversation.peer_agents import inbox
+    from openprogram.runtime.jobs import notices
+    from openprogram.runtime.jobs.types import JobStatus, is_terminal
+
+    if is_terminal(job.status):
+        return False
+    result = runner._cancel_cascade(  # noqa: SLF001
+        job.id, reason=reason or "stopped from CLI", root_reason_code="cancel.user",
+    )
+    if not _same_job(result, job.id, job.parent_session_id):
+        raise ValueError("Unconfirmed Job cancellation")
+    if result.status != JobStatus.CANCELLED:
+        if is_terminal(result.status):
+            return False
+        if not result.cancel_requested_at:
+            raise ValueError("Unconfirmed Job cancellation intent")
+    inbox.discard_job(job.parent_session_id, job.id)
+    if is_terminal(result.status):
+        try:
+            notices.consume(result)
+        except Exception:  # noqa: BLE001
+            _log.debug("notices.consume failed while stopping job %s", job.id, exc_info=True)
+    return True
+
+
 def _cross_stop_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """A failed exact stop must never widen to a whole session, or archive it."""
+    try:
+        return _stop_target(body)
+    except Exception:  # noqa: BLE001 - a stop can have committed before the transport or projection failed
+        _log.warning("Session stop could not be confirmed", exc_info=True)
+        return _unconfirmed("Stop")
+
+
+def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     from openprogram.programs.tools.agents.send_message.archive_agent.archive_agent import (
         _archive_agent_impl,
     )
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.peer_agents import inbox
-    from openprogram.runtime.execution import default_control_service, default_store
-    from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES
+    from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.run_control.cancellation import (
         cancel_session_executions,
     )
-    from openprogram.runtime.jobs import get_runner, notices
+    from openprogram.runtime.jobs import get_runner
     from openprogram.runtime.jobs.runner.shared import _turn_head_id
     from openprogram.runtime.jobs.types import is_terminal
 
     db = default_db()
-    target = str(body.get("target") or "").strip()
-    archive = bool(body.get("archive", False))
+    if not isinstance(body.get("target"), str) or not isinstance(body.get("archive", False), bool):
+        return {"ok": False, "error": "Invalid stop target or archive flag"}, 400
+    target = body["target"].strip()
+    archive = body.get("archive", False)
     reason = str(body.get("reason") or "").strip()
     if not target:
         return {"ok": False, "error": "`target` is required"}, 400
@@ -1198,25 +1399,14 @@ def _cross_stop_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     if ":" not in target and _session_meta(db, target) is None:
         job = runner.get_job(target)
         if job is not None:
-            stopped = False
-            if not is_terminal(job.status):
-                runner._cancel_cascade(  # noqa: SLF001
-                    job.id,
-                    reason=reason or "stopped from CLI",
-                    root_reason_code="cancel.user",
-                )
-                inbox.discard_job(job.parent_session_id, job.id)
-                stopped = True
-                job = runner.get_job(job.id) or job
-            try:
-                notices.consume(job)
-            except Exception:  # noqa: BLE001
-                _log.debug("notices.consume failed while stopping job %s", job.id, exc_info=True)
+            if not _same_job(job, target):
+                return _unconfirmed("Stop")
+            stopped = _stop_job(runner, job, reason)
             archived_branch = False
             tip = job.head_id or _turn_head_id(getattr(runner, "_execution_store", None), job.id, None)
             if archive and tip:
                 out = _archive_agent_impl(f"{job.parent_session_id}:{tip}", reason)
-                archived_branch = not out.startswith("[archive_agent error]")
+                archived_branch = out.startswith("[archive_agent]")
             return {
                 "ok": True,
                 "kind": "execution",
@@ -1229,24 +1419,12 @@ def _cross_stop_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
         execution = exec_store.get_execution(target)
         if execution is not None:
-            stopped = False
-            if execution.status not in TERMINAL_EXECUTION_STATUSES:
-                try:
-                    asyncio.run(
-                        default_control_service().request_cancel(
-                            command_id=f"cli_stop_{uuid.uuid4().hex[:12]}",
-                            execution_id=execution.execution_id,
-                            expected_version=execution.status_version,
-                            actor={"speaker_kind": "owner", "surface": "cli"},
-                            reason_code="cancel.user",
-                        )
-                    )
-                    stopped = True
-                except Exception:  # noqa: BLE001
-                    res = cancel_session_executions(execution.session_id) or []
-                    stopped = len(res) > 0
+            if not _same_execution(execution, target):
+                return _unconfirmed("Stop")
+            stopped = _stop_execution(execution)
             if archive:
-                db.set_archived(execution.session_id, True)
+                if not db.set_archived(execution.session_id, True):
+                    return _unconfirmed("Archive")
                 _broadcast_session_events(
                     execution.session_id,
                     _session_meta(db, execution.session_id),
@@ -1267,10 +1445,12 @@ def _cross_stop_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         sess_row, _ = resolve_session_by_id_or_title(db, target, include_archived=True)
         if sess_row is not None:
             sid = str(sess_row["id"])
-            cancelled = cancel_session_executions(sid) or []
+            cancelled = cancel_session_executions(sid)
+            stopped_count = sum(_checked_cancellation(item, sid) for item in cancelled)
             discarded = inbox.clear(sid, reason=reason or "stopped from CLI")
             if archive and not sess_row.get("archived"):
-                db.set_archived(sid, True)
+                if not db.set_archived(sid, True):
+                    return _unconfirmed("Archive")
                 try:
                     from openprogram.runtime.conversation.always_on.runtime import archive_changed
                     from openprogram.runtime.harnesses.archive_sync import schedule_sync
@@ -1287,8 +1467,8 @@ def _cross_stop_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
             return {
                 "ok": True,
                 "kind": "session",
-                "session_id": sid,
-                "stopped_count": len(cancelled),
+                **_target_fields(target, sid),
+                "stopped_count": stopped_count,
                 "discarded_inbox": discarded,
                 "archived": bool(archive or sess_row.get("archived")),
             }, 200
@@ -1298,39 +1478,38 @@ def _cross_stop_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     if err or not run_sid:
         return {"ok": False, "error": err or f"Target {target!r} not found"}, 404
 
-    stopped_count = 0
-    if tip:
-        from openprogram.runtime.jobs.store import list_jobs
-        from openprogram.runtime.jobs.types import branch_nodes
+    if not tip:
+        return {"ok": False, "error": "A branch stop requires a branch head"}, 400
+    from openprogram.runtime.jobs.store import list_jobs
+    from openprogram.runtime.jobs.types import branch_nodes
 
-        for j in list_jobs(run_sid):
-            if not is_terminal(j.status) and tip in branch_nodes(j):
-                runner._cancel_cascade(  # noqa: SLF001
-                    j.id,
-                    reason=reason or "stopped from CLI",
-                    root_reason_code="cancel.user",
-                )
-                inbox.discard_job(run_sid, j.id)
-                stopped_count += 1
-    sess_head = str((_session_meta(db, run_sid) or {}).get("head_id") or "")
-    if not stopped_count and (not tip or tip == sess_head):
-        cancelled = cancel_session_executions(run_sid) or []
-        stopped_count = len(cancelled)
+    stopped_count = 0
+    known_jobs: set[str] = set()
+    for job in list_jobs(run_sid):
+        if job.parent_session_id != run_sid:
+            return _unconfirmed("Stop")
+        known_jobs.add(job.id)
+        if not is_terminal(job.status) and tip in branch_nodes(job):
+            stopped_count += _stop_job(runner, job, reason)
+    # A foreground turn can run alongside other branches of the same session.
+    # Match its immutable input, never the session's current selection.
+    for record in exec_store.list_nonterminal(session_id=run_sid):
+        if record.execution_id in known_jobs or record.session_id != run_sid:
+            continue
+        source = exec_store.get_execution_input(record.execution_id)
+        if _same_execution(source, record.execution_id, run_sid) and source.assistant_message_id == tip:
+            stopped_count += _stop_execution(record)
 
     archived_flag = False
     if archive:
-        if tip:
-            out = _archive_agent_impl(f"{run_sid}:{tip}", reason)
-            archived_flag = not out.startswith("[archive_agent error]")
-        else:
-            db.set_archived(run_sid, True)
-            archived_flag = True
+        out = _archive_agent_impl(f"{run_sid}:{tip}", reason)
+        archived_flag = out.startswith("[archive_agent]")
         _broadcast_session_events(run_sid, _session_meta(db, run_sid), list_changed=True)
 
     return {
         "ok": True,
         "kind": "branch",
-        "session_id": run_sid,
+        **_target_fields(target, run_sid),
         "head_id": tip or None,
         "stopped_count": stopped_count,
         "archived": archived_flag,
@@ -1490,69 +1669,9 @@ def register(app) -> None:
         db = default_db()
         # Check if target is an execution/job id first.
         if ":" not in target and _session_meta(db, target) is None:
-            from openprogram.runtime.jobs import agent_result, get_runner
-            from openprogram.runtime.jobs.types import JobStatus, is_terminal
-
-            runner = get_runner()
-            job = runner.get_job(target)
-            if job is not None:
-                job = await asyncio.to_thread(runner.await_job, target, timeout)
-                done = job is not None and is_terminal(job.status)
-                status_label, stop_reason = agent_result.status_of(job) if (job and done) else ("", "")
-                failed = bool(job and done and (job.status == JobStatus.ERRORED or status_label == "failed"))
-                return JSONResponse({
-                    "ok": True,
-                    "kind": "execution",
-                    "execution_id": target,
-                    "session_id": job.parent_session_id if job else None,
-                    "head_id": job.head_id if job else None,
-                    "status": "idle" if done else "timeout",
-                    "job_status": getattr(job.status, "value", str(job.status)) if job else "unknown",
-                    "reason": stop_reason or None,
-                    "failed": failed,
-                    "timed_out": not done,
-                    "reply": (job.result_text or agent_result.render(job)) if (job and done) else None,
-                })
-
-            from openprogram.runtime.execution import default_store
-            from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES
-
-            exec_store = default_store()
-            execution = await asyncio.to_thread(exec_store.get_execution, target)
-            if execution is not None:
-                deadline = time.monotonic() + timeout
-                rec = execution
-                question = ""
-                while time.monotonic() < deadline:
-                    if rec is None or rec.status in TERMINAL_EXECUTION_STATUSES:
-                        break
-                    question = await asked(execution.session_id)
-                    if question:
-                        break
-                    await asyncio.sleep(0.2)
-                    rec = await asyncio.to_thread(exec_store.get_execution, target)
-                done = rec is None or rec.status in TERMINAL_EXECUTION_STATUSES
-                reply_text: str | None = None
-                resolved_head: str | None = None
-                if done:
-                    reply_text, resolved_head = await asyncio.to_thread(
-                        latest_reply_for_session, db, execution.session_id, None
-                    )
-                exec_status = rec.status.value if rec is not None else execution.status.value
-                return JSONResponse({
-                    "ok": True,
-                    "kind": "execution",
-                    "execution_id": target,
-                    "session_id": execution.session_id,
-                    "head_id": resolved_head,
-                    "status": "idle" if done else "needs_input" if question else "timeout",
-                    "execution_status": exec_status,
-                    "failed": exec_status == "failed",
-                    "timed_out": not done and not question,
-                    "reply": reply_text,
-                    **({"question": question} if question and not done else {}),
-                    **({} if done else await doing(execution.session_id)),
-                })
+            response = await _watch_execution(db, target, timeout, until_asked)
+            if response is not None:
+                return response
 
         is_sid_head = ":" in target and _session_meta(db, target.partition(":")[0].strip()) is not None
         whole_session = not is_sid_head and (
@@ -1587,7 +1706,7 @@ def register(app) -> None:
         return JSONResponse({
             "ok": True,
             "kind": "session" if whole_session else "branch",
-            "session_id": run_sid,
+            **_target_fields(target, run_sid),
             "head_id": resolved_head,
             "status": "idle" if not still_busy else "needs_input" if question else "timeout",
             "timed_out": bool(still_busy) and not question,
@@ -1740,7 +1859,7 @@ def register(app) -> None:
             branch_id,
         )
         payload = {
-            "session_id": target_session_id,
+            **_target_fields(raw_target, target_session_id),
             **result,
             "base_branch": result.get("base_peer"),
         }

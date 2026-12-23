@@ -73,7 +73,7 @@
 <tbody>
 <tr><th scope="row">机制</th><td>扫目录 + 读文件尾部</td><td>SQL 查询</td><td>读 sessions.json</td><td>读 <code translate="no">.chats-index.json</code> 注册表</td></tr>
 <tr><th scope="row">索引</th><td>无</td><td>数据库索引</td><td>注册表本身</td><td>注册表（<code translate="no">.chats-index.json</code>）</td></tr>
-<tr><th scope="row">具体流程</th><td><code translate="no">readdir</code> → <code translate="no">stat</code> 取 mtime → 按 mtime 降序 → 批量（每批 32 个）读尾部内容 → 字符串搜索提取标题等字段</td><td><code translate="no">SELECT * FROM sessions WHERE parent_session_id IS NULL ORDER BY created_at DESC</code></td><td><code translate="no">fs.readFileSync</code> → <code translate="no">JSON.parse</code> → 返回整个 <code translate="no">Record&lt;string, SessionEntry&gt;</code></td><td>启动时把 <code translate="no">.chats-index.json</code> 读入内存 → <code translate="no">list_sessions()</code> 是纯内存遍历</td></tr>
+<tr><th scope="row">具体流程</th><td><code translate="no">readdir</code> → <code translate="no">stat</code> 取 mtime → 按 mtime 降序 → 批量（每批 32 个）读尾部内容 → 字符串搜索提取标题等字段</td><td><code translate="no">SELECT * FROM sessions WHERE parent_session_id IS NULL ORDER BY created_at DESC</code></td><td><code translate="no">fs.readFileSync</code> → <code translate="no">JSON.parse</code> → 返回整个 <code translate="no">Record&lt;string, SessionEntry&gt;</code></td><td>启动时把 <code translate="no">.chats-index.json</code> 读入内存 → <code translate="no">list_sessions()</code> 遍历内存，最多每秒检查一次文件是否变化</td></tr>
 <tr><th scope="row">读取量</th><td>每个文件读尾部内容（字符串搜索，不做 JSON.parse）</td><td>一条 SQL</td><td>一个文件</td><td>一个文件（启动时），之后纯内存</td></tr>
 <tr><th scope="row">过滤</th><td>只扫当前项目目录（隐式按项目过滤）</td><td><code translate="no">WHERE parent_session_id IS NULL</code>（过滤子 session）</td><td>无</td><td>默认隐藏归档行；可按字段过滤</td></tr>
 <tr><th scope="row">排序</th><td>按文件 mtime 降序</td><td><code translate="no">ORDER BY created_at DESC</code></td><td>调用方自行排序</td><td>内存中按 <code translate="no">updated_at</code> 降序</td></tr>
@@ -144,7 +144,7 @@
 <tbody>
 <tr><th scope="row">机制</th><td><code translate="no">~/.claude/sessions/&lt;pid&gt;.json</code> 独立文件</td><td>无（单进程 TUI）</td><td>SessionEntry 的 <code translate="no">status</code> 字段</td><td><code translate="no">status</code> 字段（session 元数据 + 注册表）</td></tr>
 <tr><th scope="row">字段</th><td>pid, sessionId, cwd, startedAt, version, kind（interactive）, entrypoint（cli）, status（idle/busy）, updatedAt, name, bridgeSessionId</td><td>—</td><td>status（running/done/failed/killed/timeout）, runtimeMs, abortedLastRun</td><td><code translate="no">status</code>（idle/running/needs_input/done/failed/interrupted/cancelled）</td></tr>
-<tr><th scope="row">崩溃恢复</th><td>进程退出后文件残留（需外部清理）</td><td>—</td><td>status 可能卡在 running（无自动恢复）</td><td>加载注册表时 <code translate="no">running</code> → <code translate="no">idle</code>；运行对账把仍为 running 的行标为 <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row">崩溃恢复</th><td>进程退出后文件残留（需外部清理）</td><td>—</td><td>status 可能卡在 running（无自动恢复）</td><td><code translate="no">running</code> 只为本进程的运行显示；运行对账把仍为 running 的行标为 <code translate="no">interrupted</code></td></tr>
 <tr><th scope="row">与 session 列举的关系</th><td>不参与列举</td><td>—</td><td>参与列举（status 是 SessionEntry 的一部分）</td><td>参与列举（<code translate="no">status</code> 在注册表中）</td></tr>
 </tbody>
 </table>

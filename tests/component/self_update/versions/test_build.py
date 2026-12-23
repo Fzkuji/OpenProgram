@@ -636,7 +636,7 @@ def _fake_tools(tmp_path, log):
     tools.mkdir()
     (tools / "uv").write_text(f"""#!/usr/bin/env bash
 echo "uv $*" >> "{log}"
-if [ "$1" = --version ]; then echo "uv 0.11.16"; exit 0; fi
+if [ "$1" = --version ]; then echo "uv 0.13.17"; exit 0; fi
 if [ "$1 $2" = "python install" ]; then
   dir="$UV_PYTHON_INSTALL_DIR/cpython-x"
   mkdir -p "$dir/bin"
@@ -736,7 +736,7 @@ def test_recipe_builds_a_complete_base(recipe, tmp_path):
     assert not (dest / "assets/playwright").exists() and "playwright install" not in log.read_text()
     pins = json.loads((dest / "base.json").read_text())
     assert "playwright" not in pins
-    assert (pins["node"], pins["npm"], pins["uv"]) == ("v22.0.0", "10.0.0", "0.11.16")
+    assert (pins["node"], pins["npm"], pins["uv"]) == ("v22.0.0", "10.0.0", "0.13.17")
     text = log.read_text()
     assert "pip install" in text and "--require-hashes" in text and "python install" in text
     assert (dest / "docs-requirements.txt").read_text().splitlines() == [
@@ -783,7 +783,7 @@ def test_recipe_reinstalls_a_layer_whose_pin_changed(recipe, tmp_path):
 def test_recipe_refuses_the_wrong_uv(recipe, tmp_path):
     root, _log, environment = recipe
     product = root / "scripts/release/product-runtime.json"
-    product.write_text(product.read_text().replace("0.11.16", "9.9.9"))
+    product.write_text(product.read_text().replace("0.13.17", "9.9.9"))
     done = run_recipe(root, environment, "--dest", str(tmp_path / "base"))
     assert done.returncode == 1 and "uv version mismatch" in done.stderr
 

@@ -1,4 +1,4 @@
-"""Unified port probing + ownership diagnostics.
+"""Worker endpoint selection, port probes and ownership diagnostics.
 
 One home for "is this port taken, and by whom?" — previously scattered
 across ``cli/commands/background_processes/web.py`` (``_port_in_use`` / ``_backend_is_ours`` /
@@ -26,6 +26,9 @@ from __future__ import annotations
 import socket
 from dataclasses import dataclass
 from typing import Optional
+
+from openprogram.host.security import backend_endpoint
+from openprogram.host.worker.lock import WorkerLock
 
 
 # liveness probe
@@ -84,6 +87,36 @@ def first_free_web_port(exclude: frozenset[int] = frozenset()) -> int:
 # identity probes (HTTP signature)
 
 
+def resolve_optional_backend() -> backend_endpoint.BackendEndpoint | None:
+    """Return None only for a stopped profile that has no Web credentials.
+
+    A missing snapshot can also mean that a Worker is starting or stopping.
+    Confirm the profile's lock is free and recheck both files while holding it.
+    Auth failures, partial state and unreadable files never select local execution.
+    """
+    try:
+        try:
+            return backend_endpoint.resolve_backend_endpoint()
+        except backend_endpoint.MissingAccessSnapshot:
+            pass
+
+        probe = WorkerLock()
+        if not probe.try_acquire(claim=False):
+            raise backend_endpoint.OwnerAuthError("the Worker has no active Web access snapshot")
+        try:
+            for name in ("access.json", "token"):
+                try:
+                    (probe.path.parent / "web" / name).lstat()
+                except FileNotFoundError:
+                    continue
+                raise backend_endpoint.OwnerAuthError("active Web state is incomplete or changed while resolving")
+            return None
+        finally:
+            probe.release()
+    except (OSError, ValueError) as exc:
+        raise backend_endpoint.OwnerAuthError("cannot verify the profile's Worker state") from exc
+
+
 def backend_is_ours(
     port: int,
     *,
@@ -106,8 +139,6 @@ def backend_is_ours(
         return None
     if worker_port != int(port):
         return False
-    from openprogram.host.security import backend_endpoint
-
     return backend_endpoint.backend_accepts_owner_challenge(
         port,
         expected_revision=expected_revision,

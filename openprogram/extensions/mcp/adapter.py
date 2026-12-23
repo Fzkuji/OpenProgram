@@ -25,9 +25,12 @@ import logging
 from typing import Any, Optional
 
 from mcp.types import (
+    AudioContent,
+    BlobResourceContents,
     CallToolResult,
     EmbeddedResource,
     ImageContent as MCPImageContent,
+    ResourceLink,
     TextContent as MCPTextContent,
     Tool,
 )
@@ -137,6 +140,10 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
     return agent_tool
 
 
+#: How much of a server's own instructions reaches the model.
+_MAX_INSTRUCTIONS = 2048
+
+
 def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     """Wrap one MCP tool as an AgentTool + register globally after supply-chain pinning verification.
 
@@ -205,6 +212,7 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     setattr(agent_tool, "_search_hint", getattr(built, "_search_hint", None))
     setattr(agent_tool, "_sends_on_behalf", getattr(built, "_sends_on_behalf", False))
     setattr(agent_tool, "_mcp_annotations", getattr(built, "_mcp_annotations", None))
+    setattr(agent_tool, "_mcp_instructions", getattr(client, "instructions", "")[:_MAX_INSTRUCTIONS])
     setattr(agent_tool, "_mcp_pin_sha256", verification.observed_sha256)
     if getattr(built, "output_schema", None) is not None:
         setattr(agent_tool, "output_schema", copy.deepcopy(built.output_schema))
@@ -324,15 +332,32 @@ def normalize_input_schema(schema: Optional[dict]) -> Optional[dict]:
     return out
 
 
+def _decoded_size(data: str) -> int:
+    return len(data) * 3 // 4 - data[-2:].count("=")
+
+
+def _resource_content(resource: Any) -> Any:
+    if isinstance(resource, BlobResourceContents):
+        mime = resource.mimeType or "application/octet-stream"
+        if mime in _SHOWN_IMAGES:
+            return ImageContent(data=resource.blob, mime_type=mime)
+        return TextContent(text=f"[resource: {resource.uri} ({mime}, {_decoded_size(resource.blob)} bytes, not shown)]")
+    return TextContent(text=f"[resource: {resource.uri}]\n{resource.text}")
+
+
+#: Image formats every provider with vision takes.
+_SHOWN_IMAGES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+
+
 def convert_call_result(result: CallToolResult,
                          *, server: str,
                          tool_name: str) -> AgentToolResult:
     """Translate MCP content blocks → AgentToolResult content.
 
     MCP supports ``text`` / ``image`` / ``resource`` content blocks
-    plus an ``isError`` flag. Map text and image straight through;
-    summarise resources as text (we don't ship the raw resource
-    bytes through the chat history).
+    plus an ``isError`` flag. Text and images go straight through, and so
+    does what an embedded resource holds: a server that returns a file or a
+    page puts it there. Bytes that are no image are named, not sent.
     """
     out_content: list[Any] = []
     for block in result.content:
@@ -344,10 +369,12 @@ def convert_call_result(result: CallToolResult,
                 mime_type=block.mimeType or "image/png",
             ))
         elif isinstance(block, EmbeddedResource):
-            ref = getattr(getattr(block, "resource", None), "uri", "?")
-            out_content.append(TextContent(
-                text=f"[resource: {ref}]"
-            ))
+            out_content.append(_resource_content(block.resource))
+        elif isinstance(block, ResourceLink):
+            about = ", ".join(part for part in (block.title or block.name, block.mimeType, block.description) if part)
+            out_content.append(TextContent(text=f"[resource link: {block.uri}{f' ({about})' if about else ''}]"))
+        elif isinstance(block, AudioContent):
+            out_content.append(TextContent(text=f"[audio: {block.mimeType}, {_decoded_size(block.data)} bytes, not shown]"))
         else:
             # Forward-compatible: any new MCP content type renders as
             # its repr so the LLM at least sees that something was

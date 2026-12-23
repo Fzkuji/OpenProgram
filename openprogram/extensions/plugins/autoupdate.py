@@ -15,6 +15,8 @@ import logging
 import threading
 from typing import Callable
 
+from openprogram.host._platform import background_passes
+
 _log = logging.getLogger(__name__)
 
 
@@ -133,7 +135,7 @@ def _run() -> None:
         except Exception:
             # Thread entry point: a failed scan retries on the next tick.
             _log.warning("plugin update scan failed", exc_info=True)
-        if _stop.wait(_INTERVAL_SECS):
+        if background_passes.wait(_stop, _INTERVAL_SECS):
             return
 
 

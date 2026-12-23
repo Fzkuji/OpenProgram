@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import importlib.util
 import math
@@ -12,7 +13,7 @@ import ssl
 import tempfile
 import threading
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -22,7 +23,7 @@ from http import HTTPStatus
 from pathlib import Path
 from time import monotonic
 from types import MappingProxyType
-from typing import Any, Iterator, NoReturn
+from typing import Any, Iterator, NoReturn, Protocol
 from urllib.parse import urljoin
 
 import httpcore
@@ -56,9 +57,13 @@ _ASCII_DECIMAL = re.compile(r"[0-9]+", re.ASCII)
 AUDIT_EVENT_CAPACITY = 256
 _HTTP2_AVAILABLE = importlib.util.find_spec("h2") is not None
 _MAX_CACHED_POOLS = 16
-_POOL_KEEPALIVE_EXPIRY = 30.0
-_MAX_POOL_CONNECTIONS = 16
-_MAX_POOL_KEEPALIVE = 8
+#: Requests at one host at a time. A model stream holds a connection over
+#: HTTP/1.1 for as long as its reply takes.
+MAX_CONNECTIONS_PER_HOST = 100
+#: The same for a direct connection and one through a proxy.
+_POOL_LIMITS: dict[str, Any] = {
+    "max_connections": MAX_CONNECTIONS_PER_HOST, "max_keepalive_connections": 8, "keepalive_expiry": 30.0,
+}
 
 
 class SDKDisposition(str, Enum):
@@ -1034,6 +1039,66 @@ def proxy_resolves(consumer: str, url: str) -> bool:
     return _proxy_resolves(consumer, security, url)
 
 
+#: A request's or a reply's headers as they are on the wire.
+OutboundHeaders = Sequence[tuple[bytes, bytes]]
+
+
+@dataclass(frozen=True)
+class ConnectionRoute:
+    """How one request reaches its server, as far as its connection goes.
+
+    ``way`` and ``origin`` say which connections can carry it; the addresses
+    its names resolved to do not, since a kept connection already has one.
+    """
+
+    origin: str
+    way: tuple
+    #: What the socket opens to: the server, or the proxy in front of it.
+    first_hop: URLDecision
+    proxied: bool
+    answers: Mapping[tuple[str, int], tuple[Any, ...]]
+    #: Whether the names were resolved for this request, not taken from an open connection's answers.
+    fresh: bool
+    build: Callable[[httpcore.AsyncNetworkBackend], httpcore.AsyncConnectionPool]
+    #: A backend that connects to the addresses of a decision and no others.
+    network: Callable[[URLDecision], httpcore.AsyncNetworkBackend]
+    #: The same decision with every name resolved anew. Blocks.
+    again: Callable[[], ConnectionRoute]
+
+
+class OwnedReply(Protocol):
+    status: int
+    headers: OutboundHeaders
+    extensions: Mapping[str, Any]
+
+    def __aiter__(self) -> AsyncIterator[bytes]: ...
+
+    async def aclose(self) -> None: ...
+
+
+class ConnectionOwner(Protocol):
+    """Keeps connections beyond the event loop that sends a request."""
+
+    def known(self, origin: str, way: tuple, headers: OutboundHeaders) -> Mapping[tuple[str, int], tuple[Any, ...]] | None: ...
+
+    async def send(self, route: ConnectionRoute, *, method: str, url: str, headers: OutboundHeaders,
+                   content: bytes, extensions: dict[str, Any]) -> Any: ...
+
+
+class _Lookups:
+    """The names resolved for one request, so that they are not resolved again
+    while the connection they led to is open."""
+
+    def __init__(self, resolver: Resolver, answers: Mapping[tuple[str, int], tuple[Any, ...]] | None) -> None:
+        self._resolver = resolver
+        self.answers = dict(answers or {})
+
+    def __call__(self, hostname: str, port: int) -> tuple[Any, ...]:
+        if (hostname, port) not in self.answers:
+            self.answers[hostname, port] = tuple(self._resolver(hostname, port))
+        return self.answers[hostname, port]
+
+
 class _ManagedTransportBase:
     def __init__(
         self,
@@ -1080,7 +1145,7 @@ class _ManagedTransportBase:
                 delegated_to_policy_proxy=event.delegated_to_policy_proxy,
             )
 
-    def _evaluate(self, method: str, url: str) -> URLDecision:
+    def _evaluate(self, method: str, url: str, resolver: Resolver | None = None) -> URLDecision:
         spec = CONSUMER_REGISTRY[self._consumer]
         exceptions = (
             tuple(
@@ -1107,7 +1172,7 @@ class _ManagedTransportBase:
                 configured_origin=self._configured_origin,
                 callback_origin=self._callback_origin,
                 exceptions=exceptions,
-                resolver=self._security.resolver,
+                resolver=resolver or self._security.resolver,
                 proxy_resolves=proxy_resolves,
             )
         except URLPolicyError as exc:
@@ -1118,7 +1183,7 @@ class _ManagedTransportBase:
         self._record("ALLOWED", decision.origin)
         return decision
 
-    def _evaluate_proxy(self) -> URLDecision:
+    def _evaluate_proxy(self, resolver: Resolver | None = None) -> URLDecision:
         proxy = self._security.policy_proxy
         if proxy is None:
             raise RuntimeError("policy proxy is not configured")
@@ -1138,7 +1203,7 @@ class _ManagedTransportBase:
                 allowed_ports=None,
                 configured_origin=proxy.url,
                 exceptions=exceptions,
-                resolver=self._security.resolver,
+                resolver=resolver or self._security.resolver,
                 enforce_egress_policy=False,
             )
         except URLPolicyError as exc:
@@ -1153,7 +1218,9 @@ class _ManagedTransportBase:
         """The user's ordinary proxy route for a target, or None for direct."""
         return _ambient_proxy_route(self._consumer, self._security, normalized_url)
 
-    def _service_proxy(self, target: URLDecision) -> tuple[httpx.Proxy, URLDecision] | None:
+    def _service_proxy(
+        self, target: URLDecision, resolver: Resolver | None = None
+    ) -> tuple[httpx.Proxy, URLDecision] | None:
         if self._security.policy_proxy is not None:
             return None
         if not uses_ambient_proxy(self._consumer):
@@ -1190,7 +1257,7 @@ class _ManagedTransportBase:
                 allowed_ports=None,
                 configured_origin=proxy_origin,
                 exceptions=(OwnerURLException(consumer="runtime.local_probe", origin=proxy_origin),),
-                resolver=self._security.resolver,
+                resolver=resolver or self._security.resolver,
                 enforce_egress_policy=False,
             )
         except URLPolicyError as exc:
@@ -1294,6 +1361,7 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
                 ssl_context=self._ssl_context,
                 retries=self._security.retries,
                 network_backend=DecisionNetworkBackend(proxy_decision),
+                **_POOL_LIMITS,
             )
             if proxy.url.scheme in {"socks5", "socks5h"}:
                 pool = httpcore.SOCKSProxy(**kwargs)
@@ -1318,9 +1386,7 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
                 socket_options=self._security.socket_options or None,
                 http1=True,
                 http2=_HTTP2_AVAILABLE,
-                max_connections=_MAX_POOL_CONNECTIONS,
-                max_keepalive_connections=_MAX_POOL_KEEPALIVE,
-                keepalive_expiry=_POOL_KEEPALIVE_EXPIRY,
+                **_POOL_LIMITS,
             )
         else:
             proxy = self._evaluate_proxy()
@@ -1345,6 +1411,7 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
                 network_backend=DecisionNetworkBackend(proxy),
                 local_address=self._security.local_address,
                 socket_options=self._security.socket_options or None,
+                **_POOL_LIMITS,
             )
         with self._pools_lock:
             self._active_pools.add(pool)
@@ -1505,6 +1572,7 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
         configured_origin: str | None = None,
         callback_origin: str | None = None,
         security: OutboundSecurityConfig | None = None,
+        connections: Callable[[], ConnectionOwner] | None = None,
     ):
         super().__init__(
             consumer,
@@ -1512,6 +1580,7 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
             callback_origin=callback_origin,
             security=security,
         )
+        self._connections = connections
         self._active_pools: set[httpcore.AsyncConnectionPool] = set()
         self._pool_cache: OrderedDict[tuple, httpcore.AsyncConnectionPool] = OrderedDict()
         self._pool_keys: dict[httpcore.AsyncConnectionPool, tuple] = {}
@@ -1530,9 +1599,13 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
             return cached
         return None
 
-    def _pool(self, decision: URLDecision) -> httpcore.AsyncConnectionPool:
-        service_proxy = self._service_proxy(decision)
-        cache_key: tuple | None = None
+    def _first_hop(
+        self, decision: URLDecision, resolver: Resolver | None = None
+    ) -> tuple[tuple, URLDecision, Callable[..., httpcore.AsyncConnectionPool]]:
+        """How ``decision``'s target is reached: the route's identity, the
+        decision about the address the socket opens to (the target's or its
+        proxy's), and what makes a pool of such connections."""
+        service_proxy = self._service_proxy(decision, resolver)
         if service_proxy is not None:
             proxy, proxy_decision = service_proxy
             cache_key = self._pool_cache_key(
@@ -1544,69 +1617,60 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
                     tuple(sorted(str(ip) for ip in proxy_decision.resolved_ips)),
                 ),
             )
-            if (cached := self._checkout_cached(cache_key)) is not None:
-                return cached
-            kwargs = dict(
+            options: dict[str, Any] = dict(
                 proxy_url=str(proxy.url),
                 proxy_auth=proxy.raw_auth,
                 ssl_context=self._ssl_context,
                 retries=self._security.retries,
-                network_backend=AsyncDecisionNetworkBackend(proxy_decision),
             )
             if proxy.url.scheme in {"socks5", "socks5h"}:
-                pool = httpcore.AsyncSOCKSProxy(**kwargs)
-            else:
-                pool = httpcore.AsyncHTTPProxy(
-                    **kwargs,
-                    proxy_ssl_context=self._ssl_context if proxy.url.scheme == "https" else None,
-                    local_address=self._security.local_address,
-                    socket_options=self._security.socket_options or None,
-                )
-        elif decision.requires_proxy:
+                return cache_key, proxy_decision, lambda **pool: httpcore.AsyncSOCKSProxy(**options, **pool)
+            return cache_key, proxy_decision, lambda **pool: httpcore.AsyncHTTPProxy(
+                **options,
+                proxy_ssl_context=self._ssl_context if proxy.url.scheme == "https" else None,
+                local_address=self._security.local_address,
+                socket_options=self._security.socket_options or None,
+                **pool,
+            )
+        if decision.requires_proxy:
             self._require_proxy_route(decision)
-        elif self._security.policy_proxy is None:
-            cache_key = self._pool_cache_key(decision, "direct")
-            if (cached := self._checkout_cached(cache_key)) is not None:
-                return cached
-            pool = httpcore.AsyncConnectionPool(
+        if self._security.policy_proxy is None:
+            return self._pool_cache_key(decision, "direct"), decision, lambda **pool: httpcore.AsyncConnectionPool(
                 ssl_context=self._ssl_context,
                 retries=self._security.retries,
-                network_backend=AsyncDecisionNetworkBackend(decision),
                 local_address=self._security.local_address,
                 socket_options=self._security.socket_options or None,
                 http1=True,
-                http2=_HTTP2_AVAILABLE,
-                max_connections=_MAX_POOL_CONNECTIONS,
-                max_keepalive_connections=_MAX_POOL_KEEPALIVE,
-                keepalive_expiry=_POOL_KEEPALIVE_EXPIRY,
+                **{"http2": _HTTP2_AVAILABLE, **pool},
             )
-        else:
-            proxy = self._evaluate_proxy()
-            cache_key = self._pool_cache_key(
-                decision,
-                "policy_proxy",
-                (
-                    proxy.normalized_url,
-                    proxy.origin,
-                    tuple(sorted(str(ip) for ip in proxy.resolved_ips)),
-                ),
-            )
-            if (cached := self._checkout_cached(cache_key)) is not None:
-                return cached
-            pool = httpcore.AsyncHTTPProxy(
-                proxy_url=proxy.normalized_url,
-                ssl_context=self._ssl_context,
-                proxy_ssl_context=(
-                    self._ssl_context if proxy.origin.startswith("https://") else None
-                ),
-                retries=self._security.retries,
-                network_backend=AsyncDecisionNetworkBackend(proxy),
-                local_address=self._security.local_address,
-                socket_options=self._security.socket_options or None,
-            )
+        policy_proxy = self._evaluate_proxy(resolver)
+        cache_key = self._pool_cache_key(
+            decision,
+            "policy_proxy",
+            (
+                policy_proxy.normalized_url,
+                policy_proxy.origin,
+                tuple(sorted(str(ip) for ip in policy_proxy.resolved_ips)),
+            ),
+        )
+        return cache_key, policy_proxy, lambda **pool: httpcore.AsyncHTTPProxy(
+            proxy_url=policy_proxy.normalized_url,
+            ssl_context=self._ssl_context,
+            proxy_ssl_context=self._ssl_context if policy_proxy.origin.startswith("https://") else None,
+            retries=self._security.retries,
+            local_address=self._security.local_address,
+            socket_options=self._security.socket_options or None,
+            **pool,
+        )
+
+    def _pool(self, decision: URLDecision) -> httpcore.AsyncConnectionPool:
+        cache_key, first_hop, build = self._first_hop(decision)
+        if (cached := self._checkout_cached(cache_key)) is not None:
+            return cached
+        pool = build(network_backend=AsyncDecisionNetworkBackend(first_hop), **_POOL_LIMITS)
         self._active_pools.add(pool)
         self._pool_leases[pool] = self._pool_leases.get(pool, 0) + 1
-        if self._reuse_pools and cache_key is not None:
+        if self._reuse_pools:
             self._pool_cache[cache_key] = pool
             self._pool_keys[pool] = cache_key
             self._pool_cache.move_to_end(cache_key)
@@ -1679,7 +1743,81 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
             _tell_network(net, clock)
         return response
 
+    async def _send_owned(
+        self, owner: ConnectionOwner, request: httpx.Request, clock: _NetClock | None
+    ) -> httpx.Response:
+        """Send ``request`` on a connection of ``owner``. What is decided about
+        it is decided here; name resolution, which may take seconds, on a thread."""
+        checked = monotonic()
+        url = str(request.url)
+        security = self._security
+        way = (
+            self._ambient_proxy_url(normalize_url(url).normalized_url),
+            security.policy_proxy, security.local_address, security.socket_options, security.ca_bundle,
+        )
+
+        def decide(answers: Mapping[tuple[str, int], tuple[Any, ...]] | None = None) -> tuple[URLDecision, ConnectionRoute]:
+            lookups = _Lookups(security.resolver, answers)
+            decision = self._evaluate(request.method, url, lookups)
+            _, first_hop, build = self._first_hop(decision, lookups)
+            return decision, ConnectionRoute(
+                origin=decision.origin,
+                way=way,
+                first_hop=first_hop,
+                proxied=first_hop is not decision,
+                answers=lookups.answers,
+                fresh=answers is None,
+                # One request at a time on a connection: over HTTP/2 the end of
+                # one would be a guess about the others on it.
+                build=lambda network: build(network_backend=network, http2=False,
+                                            **{**_POOL_LIMITS, "keepalive_expiry": None}),
+                network=AsyncDecisionNetworkBackend,
+                again=lambda: decide()[1],
+            )
+
+        known = owner.known(normalize_origin(url), way, request.headers.raw)
+        decision, route = await asyncio.to_thread(decide) if known is None else decide(known)
+        headers, extensions = self._request_metadata(request, decision)
+        if clock is not None:
+            clock.checked(request, decision, checked, security.policy_proxy)
+            if known is not None:
+                clock.dns = None  # an open connection was found: no name was resolved
+            clock.proxied = clock.proxied or route.proxied
+            extensions["trace"] = clock.atrace
+        content = b"".join([part async for part in request.stream])  # type: ignore[union-attr]
+        with _map_httpcore_exceptions():
+            reply = await owner.send(route, method=request.method, url=decision.normalized_url,
+                                     headers=headers, content=content, extensions=extensions)
+        try:
+            return self._limited(request, reply.status, reply.headers, reply, reply.extensions, decision)
+        except BaseException:
+            await reply.aclose()
+            raise
+
+    def _limited(self, request: httpx.Request, status: int, headers: OutboundHeaders,
+                 stream: httpx.AsyncByteStream, extensions: Mapping[str, Any],
+                 decision: URLDecision) -> _LimitedResponse:
+        """The response as its reader gets it, within the consumer's limits."""
+        spec = CONSUMER_REGISTRY[self._consumer]
+        try:
+            _validate_response_headers(headers, spec, decision.origin)
+        except URLPolicyError as exc:
+            self._record(exc.reason, exc.safe_url)
+            raise
+        return _LimitedResponse(
+            status_code=status,
+            headers=headers,
+            stream=stream,
+            extensions={**extensions, "url_decision": decision},
+            max_decoded_body_bytes=spec.max_decoded_body_bytes,
+            deadline=_body_deadline(request, spec),
+            safe_origin=decision.origin,
+            on_error=lambda error: self._record(error.reason, error.safe_url),
+        )
+
     async def _send(self, request: httpx.Request, clock: _NetClock | None = None) -> httpx.Response:
+        if self._connections is not None:
+            return await self._send_owned(self._connections(), request, clock)
         if self._retired_pools:
             drain: list[httpcore.AsyncConnectionPool] = []
             keep: list[httpcore.AsyncConnectionPool] = []
@@ -1713,27 +1851,13 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
         except BaseException:
             await self._release_on_error(pool)
             raise
-        extensions = dict(response.extensions)
-        extensions["url_decision"] = decision
-        spec = CONSUMER_REGISTRY[self._consumer]
         try:
-            _validate_response_headers(response.headers, spec, decision.origin)
-            deadline = _body_deadline(request, spec)
-            return _LimitedResponse(
-                status_code=response.status,
-                headers=response.headers,
-                stream=_AsyncResponseStream(
-                    response.stream, lambda: self._release_pool(pool)
-                ),
-                extensions=extensions,
-                max_decoded_body_bytes=spec.max_decoded_body_bytes,
-                deadline=deadline,
-                safe_origin=decision.origin,
-                on_error=lambda error: self._record(error.reason, error.safe_url),
+            return self._limited(
+                request, response.status, response.headers,
+                _AsyncResponseStream(response.stream, lambda: self._release_pool(pool)),
+                response.extensions, decision,
             )
-        except BaseException as exc:
-            if isinstance(exc, URLPolicyError):
-                self._record(exc.reason, exc.safe_url)
+        except BaseException:
             with _map_httpcore_exceptions():
                 await response.stream.aclose()
             await self._release_on_error(pool)
@@ -2137,7 +2261,11 @@ def safe_async_client(
     security: OutboundSecurityConfig | None = None,
     timeout: httpx.Timeout | float | None = None,
     overall_timeout: float = _OVERALL_TIMEOUT,
+    connections: Callable[[], ConnectionOwner] | None = None,
 ) -> SafeAsyncClient:
+    """An async managed client. With ``connections`` its requests go out on
+    connections that owner keeps; without, on the client's own, which belong
+    to the event loop it is used on and close with it."""
     if security is None:
         from openprogram.host.security.outbound_settings import load_outbound_security_config
 
@@ -2148,6 +2276,7 @@ def safe_async_client(
             configured_origin=configured_origin,
             callback_origin=callback_origin,
             security=security,
+            connections=connections,
         ),
         timeout=timeout,
         overall_timeout=overall_timeout,
@@ -2227,6 +2356,7 @@ def configured_safe_async_client(
     overall_timeout: float = _OVERALL_TIMEOUT,
     local_address: str | None = None,
     socket_options: tuple[tuple[int, int, int], ...] = (),
+    connections: Callable[[], ConnectionOwner] | None = None,
 ) -> SafeAsyncClient:
     """Async exact-origin counterpart to :func:`configured_safe_client`."""
     origin = normalize_origin(configured_url)
@@ -2242,6 +2372,7 @@ def configured_safe_async_client(
         ),
         timeout=timeout,
         overall_timeout=overall_timeout,
+        connections=connections,
     )
 
 

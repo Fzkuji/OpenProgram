@@ -298,13 +298,13 @@ export function ApplicationSection() {
                   <span className="text-text-primary">{statusText}</span>
                   {progressView && (
                     <span
-                      className="block h-1.5 w-48 max-w-full overflow-hidden rounded-full bg-bg-hover"
+                      className="block h-1.5 w-48 max-w-full overflow-hidden rounded-full bg-(--meter-track)"
                       aria-hidden="true"
                     >
                       <span
                         className={progressView.indeterminate
-                          ? "block h-full rounded-full bg-accent updateProgressIndeterminate"
-                          : "block h-full rounded-full bg-accent transition-[width] duration-200 ease-out"}
+                          ? "block h-full rounded-full bg-primary updateProgressIndeterminate"
+                          : "block h-full rounded-full bg-primary transition-[width] duration-200 ease-out"}
                         style={progressView.percent !== null ? { width: `${progressView.percent}%` } : undefined}
                       />
                     </span>

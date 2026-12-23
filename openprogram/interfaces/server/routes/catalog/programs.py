@@ -34,7 +34,9 @@ from pathlib import Path
 import openprogram
 from fastapi.responses import JSONResponse
 
-from .programs_cache import CatalogCache, parsed_source, request_memo, watch
+from openprogram.host import runtime_facts
+
+from .programs_cache import CatalogCache, StoredAnswers, parsed_source, request_memo, stamp, watch
 
 _log = logging.getLogger(__name__)
 
@@ -105,6 +107,7 @@ def _contained(path: Path, root: Path) -> bool:
 
 def _manifest(directory: Path) -> dict:
     """An ``application.json``, empty when absent or unreadable."""
+    watch(directory / "application.json")  # an edit in place leaves its directory as it was
     try:
         manifest = _json.loads((directory / "application.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -126,6 +129,7 @@ def _identity(directory: Path) -> dict:
 
     stamps = []
     for name in _IDENTITY_FILES:
+        watch(directory / name)
         try:
             stat = (directory / name).stat()
             stamps.append((stat.st_mtime_ns, stat.st_size))
@@ -1193,6 +1197,16 @@ def _python_sources(path: Path) -> tuple[list[Path], bool]:
     return sources, False
 
 
+@request_memo
+def _calls_and_imports(root: ast.AST) -> tuple[ast.AST, ...]:
+    """The calls and imports under ``root``, in ``ast.walk`` order.
+
+    Every question about a source is about these; one request asks several
+    of the same tree, and they are a tenth of its nodes.
+    """
+    return tuple(node for node in ast.walk(root) if isinstance(node, (ast.Call, ast.Import, ast.ImportFrom)))
+
+
 def _imported_modules(path: Path) -> tuple[set[str], set[str]]:
     modules: set[str] = set()
     warnings: set[str] = set()
@@ -1380,7 +1394,7 @@ def _direct_calls(
         called_names = {
             node.func.id
             for root in nodes
-            for node in ast.walk(root)
+            for node in _calls_and_imports(root)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
         }
         for target, target_source in entities.items():
@@ -1474,7 +1488,7 @@ def _analysis_nodes_cached(
             continue
         seen.add(id(node))
         reachable.append(node)
-        for call in ast.walk(node):
+        for call in _calls_and_imports(node):
             if not isinstance(call, ast.Call):
                 continue
             func = call.func
@@ -1552,7 +1566,7 @@ def _called_import_modules(
         for node in tree.body:
             record_import(node)
     for root in nodes:
-        for node in ast.walk(root):
+        for node in _calls_and_imports(root):
             record_import(node)
 
     def imported_name(expr: ast.expr) -> str | None:
@@ -1566,7 +1580,7 @@ def _called_import_modules(
     modules = {
         imported
         for root in nodes
-        for node in ast.walk(root)
+        for node in _calls_and_imports(root)
         if isinstance(node, ast.Call)
         if (imported := imported_name(node.func)) is not None
     }
@@ -1583,7 +1597,7 @@ def _called_agentic_primitives(
     direct: dict[str, str] = {}
     modules: dict[str, str] = {}
     for tree in trees:
-        for node in ast.walk(tree):
+        for node in _calls_and_imports(tree):
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
                 if module == "openprogram.runtime.agent":
@@ -1611,7 +1625,7 @@ def _called_agentic_primitives(
                     and isinstance(node.value.func, ast.Name) and node.value.func.id == "Agent"):
                 roles.update(target.id for target in node.targets if isinstance(target, ast.Name))
     for root in nodes:
-        for node in ast.walk(root):
+        for node in _calls_and_imports(root):
             if not isinstance(node, ast.Call):
                 continue
             if isinstance(node.func, ast.Name) and node.func.id in roles:
@@ -1759,6 +1773,7 @@ def _canonical_catalog_path(path: str) -> str:
 
 
 def _cache_identity() -> tuple:
+    runtime_facts.load_programs()
     from openprogram.programs._host.runtime import _registry as tools
     from openprogram.programs._host.sources import owner_controlled_program_sources
     from openprogram.programs._host.packages import package_statuses
@@ -1768,12 +1783,73 @@ def _cache_identity() -> tuple:
         repr(owner_controlled_program_sources()),
         repr(package_statuses()),
         repr(load_errors()),
+        _builtin_settings(),
         tuple((name, id(tool), getattr(tool, "description", "")) for name, tool in tools.copy().items()),
     )
 
 
+def _builtin_settings() -> tuple:
+    """Which built-in applications are on: a setting no analysed file holds."""
+    from openprogram.programs._host import registry
+
+    return tuple((name, registry.builtin_application_enabled(name))
+                 for name in registry.builtin_application_names())
+
+
+def _analysis_code() -> tuple:
+    """The code that builds an answer: another version may read the same sources differently."""
+    from openprogram.programs._host import identity, packages, registry, sources
+    from openprogram.programs._host.ui import catalog
+    from openprogram.state import program_directory
+
+    from ... import function_catalog
+    from ..execution import program_calls
+    from . import programs_cache
+
+    return (Path.home().as_posix(), *(
+        stamp(Path(file)) for file in (
+            __file__, programs_cache.__file__, program_calls.__file__, function_catalog.__file__,
+            identity.__file__, packages.__file__, registry.__file__, sources.__file__,
+            catalog.__file__, Path(catalog.__file__).with_name("loader.py"), program_directory.__file__,
+        )))
+
+
+def _stored_identity(kind: str, path: str) -> tuple | None:
+    """:func:`_cache_identity` in terms that hold after a restart.
+
+    A listing under ``tools/`` shows descriptions the tools give when asked
+    (their ``describe`` hook), so it is built anew by each Worker.
+    """
+    if kind == "explorer" and (path == "tools" or path.startswith("tools/")):
+        return None
+    from openprogram.programs._host.packages import package_statuses
+    from openprogram.programs._host.registry import load_errors
+    from openprogram.programs._host.runtime import _registry
+    from openprogram.programs._host.sources import owner_controlled_program_sources
+
+    tools = []
+    for name, tool in sorted(_registry.copy().items()):
+        fn = inspect.unwrap(getattr(tool, "_python_callable", None) or tool)
+        tools.append((
+            name, getattr(tool, "description", ""), str(getattr(tool, "_source_module", "")),
+            str(getattr(tool, "_package_owner", "")), str(getattr(tool, "_mcp_server", None) or ""),
+            bool(getattr(tool, "_is_agent_method", False)), str(getattr(fn, "__module__", "")),
+            getattr(getattr(fn, "__code__", None), "co_filename", ""),
+        ))
+    return (
+        str(PROGRAMS_ROOT), _analysis_code(), repr(owner_controlled_program_sources()),
+        repr(package_statuses()), repr(load_errors()), _builtin_settings(), tools,
+    )
+
+
+def _stored_answers_folder() -> Path:
+    from openprogram.state.paths import get_state_dir
+
+    return Path(get_state_dir()) / "cache" / "programs-catalog"
+
+
 def register(app) -> None:
-    cache = CatalogCache()
+    cache = CatalogCache(StoredAnswers(_stored_answers_folder, _stored_identity))
     @app.get("/api/programs/explorer")
     def programs_explorer(path: str = "", revision: str = ""):
         try:

@@ -78,27 +78,32 @@ def test_the_prompt_carries_the_last_result_that_said_something(tmp_path):
     assert placement.tip is not None
 
 
-def _rounds_run(db, sid, text, rounds):
+def _rounds_run(db, sid, text, rounds, *, written_by_a_turn=False):
     placement = task_branch.prepare(sid, TASK, db)
     db.append_message(sid, {"id": placement.msg_id, "role": "user", "content": "check", "source": "scheduler",
                             "predecessor": placement.parent, "timestamp": 1.0})
     reply = f"{placement.msg_id}_reply"
+    extra = json.dumps({"tool_calls": [], "blocks": [
+        {"type": "text", "text": said, "round_start": True} for said in rounds]})
     db.append_message(sid, {"id": reply, "role": "assistant", "content": text, "source": "scheduler",
                             "predecessor": placement.msg_id, "timestamp": 2.0,
-                            "extra": json.dumps({"tool_calls": [], "blocks": [
-                                {"type": "text", "text": said} for said in rounds]})})
+                            **({} if written_by_a_turn else {"extra": extra})})
+    if written_by_a_turn:
+        db.update_node(sid, reply, metadata={"extra": extra})
     db.set_head(sid, "a0")
     task_branch.finish(sid, TASK, placement, reply, db)
 
 
+@pytest.mark.parametrize("written_by_a_turn", [True, False])
 @pytest.mark.parametrize("always_on_agent, previous", [("butler", "In stock at $5"), (None, "Checking.[nothing new]")])
-def test_a_progress_line_before_the_quiet_mark_is_not_a_previous_result(tmp_path, monkeypatch, always_on_agent, previous):
+def test_a_progress_line_before_the_quiet_mark_is_not_a_previous_result(
+        tmp_path, monkeypatch, always_on_agent, previous, written_by_a_turn):
     from openprogram.runtime.conversation import always_on
 
     monkeypatch.setattr(always_on, "agent_for_session", lambda _sid: always_on_agent)
     db, sid = _world(tmp_path)
     _run(db, sid, "In stock at $5")
-    _rounds_run(db, sid, "Checking.[nothing new]", ["Checking.", "[nothing new]"])
+    _rounds_run(db, sid, "Checking.[nothing new]", ["Checking.", "[nothing new]"], written_by_a_turn=written_by_a_turn)
     assert task_branch.last_result(sid, task_branch.bound_tip(sid, "t1", db), db) == previous
 
 

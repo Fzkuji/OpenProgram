@@ -14,14 +14,14 @@ const web=dirname(fileURLToPath(new URL('../../../../package.json',import.meta.u
 const dir = scratchDir(web, "gui-entry");
 const file=join(dir,'entry.mjs');
 const mocks={
-  '@/lib/session-store': 'export const useSessionStore=s=>s(globalThis.guiEntryStore);useSessionStore.getState=()=>globalThis.guiEntryStore;',
+  '@/lib/session-store': 'export const useSessionStore=s=>s(globalThis.guiEntryStore);useSessionStore.getState=()=>globalThis.guiEntryStore;useSessionStore.subscribe=()=>()=>{};',
   '@/lib/i18n': 'export const useTranslation=()=>({text:(en)=>en}), translateText=(en)=>en;',
   '@/components/solar-icons': 'export const SolarIcon=()=>null;',
   '@/lib/execution-stream': 'export const useExecutionStreamStore=s=>s({byNodeId:{}}),streamPreviewForNode=()=>({});',
   '@/lib/net/tool-output': 'export const fetchFullToolOutput=(...args)=>globalThis.guiFetch(...args);',
-  '@/lib/runtime-bridge/state': 'export const getSocket=()=>null;',
   '@/lib/runtime-bridge/session/session-load': 'export const sendRuntimeCommand=()=>false;',
-  '@/lib/runtime-bridge/session/conversations': 'export const checkoutBranch=async()=>({ok:false});',
+  '@/lib/runtime-bridge/session/conversations': 'export const openSessionAtBranch=async()=>({ok:false,split:false});',
+  '@/lib/runtime-bridge/session/checkout': 'export const checkoutBranch=async()=>({ok:false}), switchBranch=async()=>({ok:false});',
   '@/lib/chat/transcript/sub-agent-transcripts': 'export const loadSubAgentTranscript=async()=>null;',
   '../cards/sub-agent-transcript': 'export const SubAgentTranscript=()=>null,subAgentKey=c=>c.id;',
   './llm-node-content': 'export const LlmNodeContent=()=>null;',
@@ -58,6 +58,9 @@ test('model-call entry supplies its tree, owner and subsequent result to selecte
   await act(async()=>root.render(createElement(FunctionStep,{block:{...block,result:'{"status":"infeasible","handoff_instruction":"Reopen app"}'},tree,running:false,sessionId:'owner'})));
   assert.equal(guiToolView(store.detailNode).handoff,'Reopen app');
   assert.equal(store.detailNode.status,'completed');
+  const selected=store.detailNode;
+  await act(async()=>root.render(createElement(FunctionStep,{block:{...block,result:'{"status":"succeeded"}'},tree,running:false,sessionId:'another-owner'})));
+  assert.equal(store.detailNode,selected,'the same call ID in another conversation cannot replace the selection');
   store.detailNode={path:'different'};
   await act(async()=>root.render(createElement(FunctionStep,{block:{...block,result:'{"status":"succeeded"}'},tree,running:false,sessionId:'owner'})));
   assert.equal(store.detailNode.path,'different');
@@ -82,6 +85,18 @@ test('full-output loading does not replace another selected call',async()=>mount
   store.detailNode={path:'different'};
   await act(async()=>resolve({result:'{"status":"succeeded"}'}));
   assert.equal(store.detailNode.path,'different');
+}));
+
+test('an open detail keeps the result that a later update sends cut',async()=>mount(async({root,document,store})=>{
+  const whole='line of output\n'.repeat(200);
+  const block={type:'tool',tool:'bash',tool_call_id:'b1',input:'{"command":"ls"}',result:whole};
+  await act(async()=>root.render(createElement(FunctionStep,{block,sessionId:'owner'})));
+  await act(async()=>document.querySelector('.tl-step-link').click());
+  assert.equal(store.detailNode.output,whole);
+  const cut={...block,result:whole.slice(0,256),truncated:true,message_id:'m-cut',node_id:'b1'};
+  await act(async()=>root.render(createElement(FunctionStep,{block:cut,sessionId:'owner'})));
+  assert.equal(store.detailNode.output,whole);
+  assert.equal(document.querySelector('.tl-step-note').textContent,'line of output');
 }));
 
 test('a failed full-output read keeps the head without a notice and a later click can retry',async()=>mount(async({root,document,store})=>{

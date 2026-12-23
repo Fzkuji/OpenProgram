@@ -66,8 +66,10 @@
 <tr><th scope="row">谁连 A</th><td>B 的 Worker，而不是 B 的页面。凭据留在 B 的凭据库，从不进浏览器存储；B 的每个页面，包括手机，不用各自和 A 配对就能看到 A。每台机器一条连接，负责列表和在线状态；B 上每个操作 A 的对话的页面各有一条转发连接，A 的回复只送到那个页面</td></tr>
 <tr><th scope="row">复制还是转发</th><td>转发。B 要时才从 A 取列表；打开对话时才从 A 取它的内容，按页读取，与在 A 上一样。B 不往磁盘写任何 A 的东西</td></tr>
 <tr><th scope="row">哪些操作转给 A</th><td>凡是指向归属 A 的对话的 WebSocket 操作，都原样转给 A：打开、翻页、发送、插话、停止、确认、分支。规则按对话判断，以后新增的操作自动跟随，不用逐个加转发项</td></tr>
+<tr><th scope="row">执行命令</th><td>执行命令（回答、停止、暂停）只写执行编号，转给帧或待答问题里出现过这个执行的那台电脑；本机自己的执行除外</td></tr>
 <tr><th scope="row">列表</th><td><code translate="no">list_projects</code> 和 <code translate="no">list_sessions</code> 返回 B 的条目加上每台已连接机器的条目，每条带 <code translate="no">machine_id</code>；A 的项目 id 变为 <code translate="no">@&lt;机器&gt;/&lt;id&gt;</code>。B 向 A 请求时带 <code translate="no">local_only</code>，所以两台互相配对的电脑不会把对方的列表再列回去。侧边栏像对 SSH 机器的项目那样分组，并显示机器的连接点</td></tr>
 <tr><th scope="row">新建对话</th><td>建在项目所在的机器上。选 A 的项目就在 A 上新建</td></tr>
+<tr><th scope="row">移动对话</th><td>只在对话所在机器的项目之间移动。B 的对话不能移到 A 的项目：页面不提供这样的目标，B 也不转发这个请求，而是自己回答</td></tr>
 <tr><th scope="row">文件、@ 搜索、终端</th><td>通过 A 自己的接口在 A 上读取，就像通过 SSH 主机的 shell 读它的文件。第二步</td></tr>
 <tr><th scope="row">A 离线</th><td>A 的项目仍在列表里，显示断开的连接点，打开时什么都不显示；没有报错页。B 不留副本，也就不会显示过时内容</td></tr>
 <tr><th scope="row">版本</th><td>Worker 在握手里声明 <code translate="no">remote_machine</code> 能力。没有声明的不连接：机器那一行显示需要更新，不转发任何东西，双方都不会读到看不懂的帧</td></tr>
@@ -76,6 +78,9 @@
 <tr><th scope="row">对话格式</th><td>页面只在 <code translate="no">list_sessions</code> 里说明自己按什么格式读对话，而这个请求由 B 自己回答，所以每条到 A 的连接都先把它重复一遍。否则 A 用旧格式回答，页面显示成空对话</td></tr>
 <tr><th scope="row">打开对话</th><td>鼠标停在对话上时就开始读，一次一个，点击时直接显示（<code translate="no">preload-session.ts</code>）。消息到达之前，页面写明正在从哪台电脑读，并显示列表里已有的那一句。分支信息和上下文用量随消息一起到，不另外问；A 上的 harness 在消息之后再问，分支图要用的内容只在图打开时问</td></tr>
 <tr><th scope="row">权限</th><td>B 以 A 的所有者身份操作 A，和任何配对设备一样。在 A 上吊销 B，连接立即关闭</td></tr>
+<tr><th scope="row">哪些请求会转发</th><td>只转发以所有者权限到达 B 的请求：所有者的 token 或页面、桌面 App、已配对的手机。B 转发的一切，A 都当作自己所有者的；A 的对话和项目又不属于 B 所知的任何 workspace，所以 B 无法据此检查 API key 或其他受限身份（OIDC、SAML、OAuth、mesh 节点），不论它有哪些 scope。只绑定一个对话的连接、走免登录路径的请求也一样</td></tr>
+<tr><th scope="row">其余请求得到什么</th><td>由 B 自己回答，时机在登录检查之后、查找目标电脑之前（<code translate="no">http_proxy.py</code>、<code translate="no">forward.py</code>）。凭据无权做的，B 的接口照常拒绝；其余的按一个哪里都不存在的 id 回答，所以从回答看不出 A 有没有这个对话。写入类 WebSocket 命令按另一个 workspace 的对话拒绝：如果执行，就会在 B 上用 A 的 id 新建一个对话，让所有者看不到 A 的那个</td></tr>
+<tr><th scope="row">mesh 的对话接口</th><td><code translate="no">/api/mesh</code> 下列出、读取、搜索、流式读取对话或向对话发送的接口，只接受所有者权限或已配对 mesh 节点的令牌。API key 或其他受限身份不论有哪些 scope 都得到 403：<code translate="no">mesh</code> 类 scope 不说明 workspace，而对方电脑把请求当作本节点发出的（<code translate="no">routes/identity/mesh.py</code>）</td></tr>
 </tbody>
 </table>
 
@@ -85,7 +90,7 @@
 <thead class="sr"><tr><th scope="col">一端</th><th scope="col">做什么</th></tr></thead>
 <tbody>
 <tr><th scope="row">B，发送</th><td>把整个调用（type、app、display、title、action、args、actions、code、timeout；从不带 <code translate="no">device</code>）带着 A 的设备凭据作为 Bearer 令牌发到 <code translate="no">POST /api/computer-use/call</code>，依次试每个配对地址，连接限时 6 秒。在 A 的回答前加上 <code translate="no">[device=..., type=...]</code>。每个目标问自己的用户一次，规则键里带 A 的名字（<code translate="no">studio window safari</code>、<code translate="no">studio screen</code>、<code translate="no">studio browser chrome</code>）；只列出的调用不问</td></tr>
-<tr><th scope="row">A，接收</th><td>只在 A 上运行 <code translate="no">computer_use</code>，不会再转到 A 能够到的别的设备，回答 <code translate="no">{text, images, is_error}</code>，图片为 base64。A 自己的设置照样生效：整屏除非在那边打开否则关闭，用 A 的操作系统权限，A 上 <code translate="no">computer_use</code> 的 <code translate="no">tools.permission_rules</code> 也生效：拒绝规则会拒绝，询问规则同样拒绝，因为 A 上没人被问</td></tr>
+<tr><th scope="row">A，接收</th><td>只接受自己的所有者或已配对设备的调用；API key 或其他受限身份得到 403。只在 A 上运行 <code translate="no">computer_use</code>，不会再转到 A 能够到的别的设备，回答 <code translate="no">{text, images, is_error}</code>，图片为 base64。A 自己的设置照样生效：整屏除非在那边打开否则关闭，用 A 的操作系统权限，A 上 <code translate="no">computer_use</code> 的 <code translate="no">tools.permission_rules</code> 也生效：拒绝规则会拒绝，询问规则同样拒绝，因为 A 上没人被问</td></tr>
 <tr><th scope="row">开关</th><td>允许已配对设备操作这台电脑（<code translate="no">computer_use.paired_devices</code>），默认关闭，在 A 的 设置 → 设备 → 这台电脑。关闭时 A 回答 403 <code translate="no">paired_devices_off</code>，B 的调用失败，并写明去哪里打开</td></tr>
 <tr><th scope="row">错误</th><td>检查已连续失败 45 秒的 A：立刻回答，什么都不发，并再查一次；刚失败一次的 A 照样去试。B 的 <code translate="no">&lt;devices&gt;</code> 会说 A 什么时候连不上、什么时候恢复。401：B 在 A 上被吊销，重新配对。404：A 上的 OpenProgram 较旧，去更新</td></tr>
 <tr><th scope="row">列出</th><td>只要 A 启用着，B 就列出 A 的 window、screen 和 browser，不在每一轮去问 A：那样每一轮都要和每台配对的电脑往返一次，常常是睡着的那台；而 A 会准确拒绝，并附上它确实有的目标</td></tr>

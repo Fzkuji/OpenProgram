@@ -325,6 +325,24 @@ final class TelegramWaitItem {
 }
 
 extension TelegramServer {
+    /// "Show more" under a tool call's result: `opr:<turn>:<row>:<block>`.
+    private func handleShowMoreCallback(request: TelegramRequest, payload: String, reply: @escaping Reply) {
+        let answer = { (message: String?) in
+            reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: message == nil ? 0 : bits(0), message: message, url: nil, cacheTime: 0)))))
+        }
+        let place = payload.split(separator: ":").dropFirst().compactMap { Int($0) }
+        guard place.count == 3, let chat = self.world.chat(self.world.named(request["peer"]), message: request.int32("msg_id")) else {
+            answer("Expired")
+            return
+        }
+        self.world.showMore(chat, turn: place[0], row: place[1], block: place[2]) { [weak self] refusal in
+            if refusal == nil {
+                self?.sync(chat)
+            }
+            answer(refusal)
+        }
+    }
+
     func registerWaits() {
         let world = self.world
 
@@ -336,6 +354,10 @@ extension TelegramServer {
             }
             if payload.hasPrefix("opt:") {
                 self?.handleThinkingTranslationCallback(request: request, payload: payload, reply: reply)
+                return
+            }
+            if payload.hasPrefix("opr:") {
+                self?.handleShowMoreCallback(request: request, payload: payload, reply: reply)
                 return
             }
             guard payload.hasPrefix("opw:") else {

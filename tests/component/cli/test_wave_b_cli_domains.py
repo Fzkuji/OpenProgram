@@ -37,7 +37,7 @@ def test_wave_b_bare_commands_exit_2_and_skip_tui_redirect(capsys):
 
 
 def test_cli_sessions_crud_settings_and_branches(monkeypatch, tmp_path: Path, capsys):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     from openprogram.runtime.context.session_database import SessionStore, default_db
     from openprogram.state.store.project import project_store as ps
 
@@ -166,7 +166,7 @@ def test_cli_sessions_crud_settings_and_branches(monkeypatch, tmp_path: Path, ca
 
 
 def test_cli_agents_update_duplicate_and_json(monkeypatch, tmp_path: Path, capsys):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     prompt_file = tmp_path / "sys.txt"
     prompt_file.write_text("Follow safety.", encoding="utf-8")
 
@@ -335,7 +335,7 @@ def test_cli_gateway_commands(monkeypatch, capsys):
 
 
 def test_cli_worktrees_real_git_repo(monkeypatch, tmp_path: Path, capsys):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
@@ -345,7 +345,7 @@ def test_cli_worktrees_real_git_repo(monkeypatch, tmp_path: Path, capsys):
     subprocess.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
 
-    # Reset singleton so OPENPROGRAM_STATE_DIR takes effect cleanly
+    # Reset singleton so OPENPROGRAM_DATA_DIR takes effect cleanly
     monkeypatch.setattr("openprogram.state.worktree.manager._manager", None)
 
     code, out, _ = _run_cli(
@@ -376,29 +376,28 @@ def test_cli_worktrees_real_git_repo(monkeypatch, tmp_path: Path, capsys):
 
 
 def test_cli_goals_commands(monkeypatch, tmp_path: Path, capsys):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
-    from openprogram.host.security.backend_endpoint import OwnerAuthError
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
+    endpoint = object()
+    monkeypatch.setattr("openprogram.host.security.backend_endpoint.resolve_backend_endpoint", lambda: endpoint)
+    admission = {"session_id": "local_g1", "msg_id": "message", "execution_id": "execution"}
+    goal = {"text": "Ship CLI", "status": "active", "goal_id": "g", "revision": 1, "run_id": "r", "version": 2}
+    actions = []
 
-    goal_state = {
-        "session_id": "local_g1",
-        "text": "Ship CLI",
-        "status": "running",
-        "phase": "executing",
-        "budget": {"max_tokens": 1000, "max_elapsed_s": 60.0, "max_cost_usd": 1.0},
-    }
-    monkeypatch.setattr(
-        "openprogram.host.security.backend_endpoint.resolve_backend_endpoint",
-        lambda: (_ for _ in ()).throw(OwnerAuthError("offline")),
-    )
-    monkeypatch.setattr("openprogram.programs.tools.planning.goal.load_goal", lambda sid: goal_state if sid == "local_g1" else None)
-    monkeypatch.setattr("openprogram.programs.tools.planning.goal.goal_projection", lambda g, sid: {**g, "session_id": sid})
-    monkeypatch.setattr("openprogram.programs.tools.planning.goal.chat.create", lambda sid, obj, **kw: {**goal_state, "text": obj})
-    monkeypatch.setattr("openprogram.programs.tools.planning.goal.chat.resume", lambda sid: {**goal_state, "status": "running"})
+    def request(owner, method, path, body, **_options):
+        assert owner is endpoint
+        if path == "/api/function/goal":
+            assert method == "POST" and body["session_id"] == "local_g1"
+            assert body["kwargs"] == {"prompt": "Finish Wave B", "max_tokens": 5000}
+            return 200, admission
+        assert path in ("/api/sessions/local_g1/goal", "/api/sessions/local_g1/goal?recover=false")
+        view = {"goal": goal, "execution": {"status": "running"}, "controls": {}}
+        if method == "POST":
+            actions.append(body["action"])
+            if body["action"] == "resume":
+                view["admission"] = admission
+        return 200, view
 
-    def fake_apply(sid, action, **values):
-        return {**goal_state, "status": action, **({"text": values["prompt"]} if "prompt" in values else {})}
-
-    monkeypatch.setattr("openprogram.programs.tools.planning.goal.apply_goal_action", fake_apply)
+    monkeypatch.setattr("openprogram.interfaces.cli.worker_client.request", request)
 
     for argv in (
         ["goals", "start", "local_g1", "Finish Wave B", "--max-tokens", "5000", "--json"],
@@ -408,14 +407,17 @@ def test_cli_goals_commands(monkeypatch, tmp_path: Path, capsys):
         ["goals", "edit", "local_g1", "Updated goal", "--json"],
         ["goals", "budget", "local_g1", "--max-cost", "2.5", "--json"],
         ["goals", "cancel", "local_g1", "--json"],
+        ["goals", "stop", "local_g1", "--json"],
+        ["goals", "clear", "local_g1", "--json"],
     ):
         code, out, _ = _run_cli(argv, capsys)
         assert code == 0, f"{argv} failed: {out}"
         assert json.loads(out)["session_id"] == "local_g1"
+    assert actions == ["pause", "resume", "edit", "budget", "cancel", "stop", "clear"]
 
 
 def test_cli_remote_access_and_voice_and_completion(monkeypatch, tmp_path: Path, capsys):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     from openprogram.host.security.backend_endpoint import OwnerAuthError
 
     monkeypatch.setattr(

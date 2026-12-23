@@ -71,13 +71,18 @@ async def handle_retry_function(ws, cmd: dict):
     if not session_id or not func_name:
         return
 
-    def _fail(message: str, **fields: str) -> None:
+    from .turn_request import client_request_id_of, request_receipt_fields
+
+    request_id = client_request_id_of(cmd)
+
+    def _fail(message: str, **fields: object) -> None:
         _s._broadcast_chat_response(session_id, uuid.uuid4().hex, {
             "type": "error",
             "content": f"Retry failed: {message}",
             "function": func_name,
             "display": "runtime",
             "retry_request_id": cmd.get("retry_request_id"),
+            **({"client_request_id": request_id} if request_id else {}),
             **fields,
         })
 
@@ -168,21 +173,25 @@ async def handle_retry_function(ws, cmd: dict):
         options["origin_window_id"] = origin_window_id
     if surface_ref:
         options["surface_ref"] = surface_ref
-    from .turn_repeat import one_attempt_at_a_time
-    from .turn_request import client_request_id_of
-    request_id = client_request_id_of(cmd)
+    from .turn_repeat import run_one_attempt
+
     if request_id:
         options["client_request_id"] = request_id
-    async with one_attempt_at_a_time(session_id, request_id):
-        result = await asyncio.to_thread(
-            run_agent_method_call, func_name, kwargs, session_id, **options,
-        )
+    result = await run_one_attempt(
+        session_id, request_id, run_agent_method_call, func_name, kwargs, session_id, **options,
+    )
     if "error" in result:
-        _fail(result["error"], **{key: result[key] for key in ("code", "execution_id")
-                                  if request_id and result.get(key)})
+        fields = request_receipt_fields(result) if request_id else {}
+        if request_id and result.get("code"):
+            fields["code"] = result["code"]
+        _fail(result["error"], **fields)
+        return
+    if (result.get("session_id") != session_id or not result.get("msg_id")
+            or not result.get("execution_id")):
+        _fail("Could not confirm the function execution.", code="execution_admission_failed")
         return
     from .turn import _join_and_read
-    ack_session = result.get("session_id", session_id)
+    ack_session = session_id
     first_read, end_parking = await _join_and_read(ws, ack_session)
     ack_extra = {**first_read, **({"client_request_id": request_id} if request_id else {})}
     try:
@@ -195,12 +204,8 @@ async def handle_retry_function(ws, cmd: dict):
             # after the spawned child's import finishes). See wsHandleChatAck.
             "data": {**ack_extra,
                      "session_id": ack_session,
-                     "msg_id": result.get("msg_id", ""),
-                     "execution_id": (
-                         result.get("execution_id")
-                         or result.get("msg_id")
-                         or ""
-                     ),
+                     "msg_id": result["msg_id"],
+                     "execution_id": result["execution_id"],
                      "retry_request_id": cmd.get("retry_request_id"),
                      "function_run": True},
         }))

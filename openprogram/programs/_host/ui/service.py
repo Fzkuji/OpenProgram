@@ -14,7 +14,7 @@ import uuid
 from openprogram.host._platform.changes import signal
 from openprogram.runtime.execution.model import ExecutionStatus as Status, TERMINAL_EXECUTION_STATUSES
 from openprogram.runtime.execution.store import default_store
-from . import catalog, state
+from . import catalog, state, windows
 
 _log = logging.getLogger(__name__)
 
@@ -44,7 +44,11 @@ class ApplicationService:
         self.tasks: dict[str, asyncio.Task] = {}
         self.processes: dict[str, subprocess.Popen] = {}
         # Runners started ahead per application: (key, process, owner).
+        # The application used longest ago comes first.
         self.ready: dict[str, list[tuple[tuple, subprocess.Popen, object]]] = {}
+        # When each of these applications was last used, and the timer that ends what nobody uses.
+        self.used: dict[str, float] = {}
+        self.unused_timer: asyncio.TimerHandle | None = None
         self.background: set[asyncio.Task] = set()
         self.lock = asyncio.Lock()
         self.attempts = {}
@@ -162,6 +166,7 @@ class ApplicationService:
             else:
                 process = owner.popen(**self._runner_args(app, executable))
             self._refill(app, executable)
+            self.in_use(app["id"])
             waiter = loop.run_in_executor(io_pool, process.wait)
             self.processes[run_id] = process
             await asyncio.to_thread(self._send, process, {"run_id": run_id, "instance": instance, "definition": app,
@@ -236,6 +241,12 @@ class ApplicationService:
     #: Runners kept ready per application: enough for a page that asks for a
     #: few things at once, few enough that an idle application costs little.
     READY = 2
+    #: Ready runners of all applications together; each holds Python, the
+    #: framework and a backend, about 137 MB.
+    READY_TOTAL = 6
+    #: How long an application no window shows keeps its ready runners after
+    #: its last use: a window closed and opened again finds them.
+    KEPT_SECONDS = 300.0
 
     @staticmethod
     def _ready_key(app, executable) -> tuple:
@@ -270,17 +281,49 @@ class ApplicationService:
     def _refill(self, app, executable):
         from openprogram.host._platform.process_ownership import ProcessTreeOwner
         key = self._ready_key(app, executable)
-        ready = self.ready.setdefault(app["id"], [])
+        ready = self.ready[app["id"]] = self.ready.pop(app["id"], [])
         for stale in [item for item in ready if item[0] != key or item[1].poll() is not None]:
             ready.remove(stale)
             self._discard(stale[1], stale[2])
         while len(ready) < self.READY:
+            while sum(map(len, self.ready.values())) >= self.READY_TOTAL:
+                self._take_back(app["id"])
             owner = ProcessTreeOwner()
             try:
                 process = owner.popen(**self._runner_args(app, executable, warm=True))
             except OSError:
                 return
             ready.append((key, process, owner))
+
+    def shown_by(self, window, applications):
+        """``window`` shows ``applications`` and no others; without a window an application's time starts now."""
+        for app_id in windows.show(window, applications):
+            self.used[app_id] = asyncio.get_running_loop().time()
+        self._drop_unused()
+
+    def _take_back(self, for_app_id: str):
+        """Stop one ready runner of another application: of those with the most, the one used longest ago."""
+        app_id = max((each for each in self.ready if each != for_app_id), key=lambda each: len(self.ready[each]))
+        _, process, owner = self.ready[app_id].pop()
+        self._discard(process, owner)
+
+    def in_use(self, app_id: str):
+        """``app_id`` is used now; its ready runners stay for KEPT_SECONDS more, or while a window shows it."""
+        self.used[app_id] = asyncio.get_running_loop().time()
+        self._drop_unused()
+
+    def _drop_unused(self):
+        loop = asyncio.get_running_loop()
+        if self.unused_timer is not None:
+            self.unused_timer.cancel()
+            self.unused_timer = None
+        ends = {app_id: self.used.get(app_id, 0.0) + self.KEPT_SECONDS
+                for app_id in self.ready.keys() - windows.shown()}
+        for app_id in [each for each, end in ends.items() if end <= loop.time()]:
+            del ends[app_id]
+            self.drop_ready(app_id)
+        if ends:
+            self.unused_timer = loop.call_at(min(ends.values()), self._drop_unused)
 
     @staticmethod
     def _discard(process, owner):
@@ -309,10 +352,12 @@ class ApplicationService:
         except ValueError:
             return  # the first operation reports why
         self._refill(app, executable)
+        self.in_use(app["id"])
 
     def drop_ready(self, app_id: str | None = None):
         """Stop the ready runners of one application, or of all."""
         for key in [app_id] if app_id else list(self.ready):
+            self.used.pop(key, None)
             for _, process, owner in self.ready.pop(key, []):
                 self._discard(process, owner)
 
@@ -367,6 +412,7 @@ class ApplicationService:
 
     async def close(self):
         self.drop_ready()
+        self._drop_unused()
         run_ids = list(self.tasks)
         tasks = list(self.tasks.values())
         await asyncio.gather(*(self._interrupt(task) for task in tasks))

@@ -19,6 +19,8 @@ export interface EditableProject {
   hidden?: boolean; is_default?: boolean; id: string; name: string; path: string; icon?: string; logo_url?: string; logo_version?: string; description?: string; source_folders?: string[];
   /** The machine the folder is on; source folders are chosen there. */
   machine_id?: string;
+  /** What the server calls that machine, where Settings does not list it (a peer of the mesh). */
+  machine_name?: string;
 }
 const inputClass = styles.field;
 const icons = ["", "📁", "💻", "🔬", "📚", "🎮", "🧪", "📊", "🎨", "🌐", "⭐", "📝"];

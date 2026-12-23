@@ -57,7 +57,10 @@ class KeyringError(Exception):
 class Keyring(Protocol):
     """agy's own sign-in where this computer keeps it. ``read`` answers the
     JSON, :class:`NoEntry` when there is none; any other failure is a
-    :class:`KeyringError`, which says nothing of what is there."""
+    :class:`KeyringError`, which says nothing of what is there. One ``by_act``
+    is reached only by an act of the person's, never to show who agy is on."""
+
+    by_act: bool = False
 
     def read(self) -> str: ...
 
@@ -142,39 +145,36 @@ class MacKeychain:
     """The login keychain's generic password, through ``security`` as
     go-keyring runs it: the item's access list names ``security``, so agy,
     which reads it through ``security`` too, still reads it without a prompt
-    after OpenProgram wrote it."""
+    after OpenProgram wrote it. Read and written only as the person turns on
+    Only switch agy's sign-in or picks an account (``host/_platform/keychain.py``)."""
+
+    by_act = True
 
     def where(self) -> str:
         return "macOS' keychain"
 
+    @staticmethod
+    def _permitted() -> bool:
+        from .agy_accounts import switch_only
+        return switch_only()
+
     def read(self) -> str:
+        from openprogram.host._platform import keychain
         try:
-            done = subprocess.run(["security", "find-generic-password", "-s", SERVICE, "-a", USER, "-w"],
-                                  capture_output=True, text=True, timeout=KEY_WAIT)
-        except subprocess.TimeoutExpired as exc:
-            raise KeyringError("the keychain didn't answer") from exc
-        except OSError as exc:
+            return decode(_hex_text(keychain.read_password("agy", SERVICE, USER, permitted=self._permitted())))
+        except keychain.NoItem as exc:
+            raise NoEntry("agy has no sign-in stored") from exc
+        except keychain.KeychainError as exc:
             raise KeyringError(str(exc)) from exc
-        if done.returncode == 44:  # errSecItemNotFound's low byte
-            raise NoEntry("agy has no sign-in stored")
-        if done.returncode != 0:
-            raise KeyringError("the keychain didn't give agy's sign-in to OpenProgram")
-        return decode(_hex_text(done.stdout))
 
     def write(self, value: str) -> None:
-        """Update the item in place (``-U``), its secret given on ``security
-        -i``'s standard input, as go-keyring does, so it is never on a command
-        line another process can read. The value goes base64-encoded behind
-        go-keyring's prefix, which agy decodes."""
+        """The value goes base64-encoded behind go-keyring's prefix, which agy decodes."""
+        from openprogram.host._platform import keychain
         enc = "go-keyring-base64:" + base64.b64encode(value.encode("utf-8")).decode("ascii")
-        # service, user and the base64 text hold no quote: quoted whole, each is one word to security's reader
-        line = f"add-generic-password -U -s '{SERVICE}' -a '{USER}' -w '{enc}'\n"
         try:
-            done = subprocess.run(["security", "-i"], input=line, capture_output=True, text=True, timeout=KEY_WAIT)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise KeyringError("the keychain didn't take agy's sign-in") from exc
-        if done.returncode != 0 or done.stderr.strip():
-            raise KeyringError("the keychain didn't take agy's sign-in")
+            keychain.write_password("agy", SERVICE, USER, enc, permitted=self._permitted())
+        except keychain.KeychainError as exc:
+            raise KeyringError(str(exc)) from exc
 
 
 class SecretTool:

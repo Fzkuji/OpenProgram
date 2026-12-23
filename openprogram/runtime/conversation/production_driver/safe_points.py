@@ -71,6 +71,7 @@ class _AgentSafePointHook:
                 interrupted.tool_call_id, interrupted.model_dump(mode="json"), is_error=True,
                 outcome="interrupted", repeat_failures=continuation.repeat_failures,
                 loaded_deferred_tools=continuation.loaded_deferred_tools,
+                failure_results=continuation.failure_results,
             )
         return journal
 
@@ -110,6 +111,8 @@ class _AgentSafePointHook:
             state.steers_before.clear()
         if isinstance(getattr(state, "repeat_failures", None), dict):
             state.repeat_failures.clear()
+        if isinstance(getattr(state, "failure_results", None), dict):
+            state.failure_results.clear()
         if isinstance(getattr(state, "loaded_deferred_tools", None), list):
             state.loaded_deferred_tools.clear()
         self.tool_arguments.clear()
@@ -332,15 +335,11 @@ class _AgentSafePointHook:
     def _publish_wait(self, suspension, wait_kind: str, wait_request) -> None:
         """Send the live question or system-access frame for an opened wait."""
         try:
+            # Durable continuations can outlive the original chat transport.
+            # Their next wait still needs a live notification on the shared
+            # event stream.
             sink = self.driver.event_sink
-            if sink is None:
-                # Durable continuations can outlive the original
-                # chat transport. Their next wait still needs a
-                # live notification on the shared event stream.
-                from openprogram.runtime.events import emit_ws_frame
-                sink = emit_ws_frame
-            frame_type = "system_access.waiting" if wait_kind == "system_access" else "question.asked"
-            from openprogram.runtime.execution.waits import question_frame_data
+            from openprogram.runtime.execution.waits import announce_question, question_frame_data
             # A foreground helper forked into another conversation asks in
             # its caller's (approval._asker_metadata).
             shown_in = (wait_request.get("asked_in_session")
@@ -358,7 +357,10 @@ class _AgentSafePointHook:
                     "reason_code": "system_access_required",
                     "live": True,
                 })
-            sink({"type": frame_type, "data": data})
+                from openprogram.runtime.events import emit_ws_frame
+                (sink or emit_ws_frame)({"type": "system_access.waiting", "data": data})
+            else:
+                announce_question(data, sink)
         except Exception:
             shared._log.exception("failed to publish durable approval wait")
 
@@ -421,6 +423,7 @@ class _AgentSafePointHook:
         self.journal.record_tool_result(
             str(payload.get("tool_call_id") or ""), result, is_error=is_error, outcome=outcome,
             repeat_failures=payload.get("repeat_failures") or {},
+            failure_results=payload.get("failure_results"),
             loaded_deferred_tools=payload.get("loaded_deferred_tools") or (),
         )
 

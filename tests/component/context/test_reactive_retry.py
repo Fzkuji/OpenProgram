@@ -265,3 +265,80 @@ def test_a_turn_without_its_own_history_gets_no_turn_compaction():
     for req in (SimpleNamespace(background=True, history_override=None),
                 SimpleNamespace(background=False, history_override=[])):
         assert turn_compaction_for(req, turn_tip="a1") is None
+
+
+# --- A turn that stays over the threshold ----------------------------------
+
+
+@pytest.fixture
+def long_turn(store, monkeypatch):
+    """``(callback, views, events)``: the turn's compaction, always over the
+    threshold, with every render of the chain and every event counted."""
+    from openprogram.runtime.context.compaction import view
+    from openprogram.runtime.context.compaction.hold import default_hold
+    from openprogram.runtime.context.engine import DefaultContextEngine
+    from openprogram.runtime.conversation.turn_runtime.turn_compaction import TurnCompaction
+
+    default_hold.clear()
+    engine = DefaultContextEngine()
+
+    async def recap(**_kwargs):
+        return "recap of the older turns"
+
+    monkeypatch.setattr(engine.summarizer, "_llm_summary", recap)
+    views, events = [], []
+    load = view.load_compaction_view
+
+    def counted(*args, **kwargs):
+        views.append(1)
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(view, "load_compaction_view", counted)
+    monkeypatch.setattr(TurnCompaction, "over_threshold", lambda *_a: True)
+    req = SimpleNamespace(session_id="c", user_msg_id="u6", background=False, history_override=None)
+    yield TurnCompaction(engine=engine, req=req, db=store, agent_profile={}, model=None, tools=[],
+                         system_prompt="", render_kwargs={}, turn_tip="a6", prefix_len=0,
+                         on_event=events.append, cancel_event=threading.Event()), views, events
+    default_hold.clear()
+
+
+def test_a_history_with_nothing_to_cut_is_read_for_one_step_only(long_turn, store):
+    callback, views, events = long_turn  # the six turns are within the kept tail
+    assert asyncio.run(callback([], "mid_turn")) is None
+    first = len(views)
+    for _ in range(9):
+        assert asyncio.run(callback([], "mid_turn")) is None
+    assert len(views) == first > 0
+    assert len(events) == 1
+    # An overflow does not take that answer.
+    assert asyncio.run(callback([], "reactive")) is None
+    assert len(views) > first
+
+
+def test_a_stopped_try_is_not_remembered_as_nothing_to_cut(long_turn, monkeypatch):
+    callback, _views, _events = long_turn
+    monkeypatch.setattr(callback.engine.summarizer, "find_cut_index", lambda *_a, **_k: 6)
+    callback.cancel_event.set()
+    assert asyncio.run(callback([], "mid_turn")) is None
+    callback.cancel_event.clear()
+    assert asyncio.run(callback([], "mid_turn")) is not None
+
+
+def test_a_held_compaction_does_not_read_the_history(long_turn, monkeypatch):
+    from openprogram.runtime.context.compaction.hold import FAILS_MOST, default_hold, hold_key
+
+    callback, views, events = long_turn
+    monkeypatch.setattr(callback.engine.summarizer, "find_cut_index", lambda *_a, **_k: 6)
+    for _ in range(FAILS_MOST):
+        default_hold.failed(hold_key("c", None, None), "429")
+    for _ in range(3):
+        assert asyncio.run(callback([], "mid_turn")) is None
+    assert views == [] and events == []
+    assert asyncio.run(callback([], "reactive")) is not None  # an overflow goes anyway
+
+    default_hold.clear()  # the hold ended: the next step compacts
+    callback.prefix_len = 0
+    monkeypatch.setattr(callback.engine.summarizer, "find_cut_index", lambda *_a, **_k: 2)
+    views.clear()
+    asyncio.run(callback([], "mid_turn"))
+    assert views

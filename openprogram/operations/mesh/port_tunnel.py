@@ -1677,33 +1677,17 @@ def active_tunnel_session_count() -> int:
     return mgr.active_session_count() if mgr is not None else 0
 
 
-def discover_remote_dev_ports(
-    store: Any = None,
-    *,
-    node_id: str | None = None,
-    max_age_s: float = 180.0,
-) -> list[dict[str, Any]]:
-    """Aggregate live advertised dev server ports from mesh runtime snapshots."""
-    from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+async def discover_dev_ports(coord: MeshCoordinator, *, node_id: str | None = None) -> list[dict[str, Any]]:
+    """The ports developer servers listen on now, on this computer and its peers."""
+    from openprogram.operations.mesh.continuity import ask_listening_ports
 
-    st = store or get_mesh_state_store()
-    ident = st.get_identity()
-    hub = get_mesh_continuity_hub()
-    snaps = hub.list_runtime_snapshots(node_id=node_id, max_age_s=max_age_s)
-    discovered: list[dict[str, Any]] = []
-    for snap in snaps:
-        for port_info in snap.listening_ports:
-            if not isinstance(port_info, dict) or not isinstance(port_info.get("port"), int):
-                continue
-            discovered.append({
-                "node_id": snap.node_id,
-                "is_local": snap.node_id == ident.node_id,
-                "port": int(port_info["port"]),
-                "label": str(port_info.get("label") or "dev"),
-                "protocol": str(port_info.get("protocol") or "http"),
-                "updated_at": snap.updated_at,
-            })
-    return sorted(discovered, key=lambda x: (x["is_local"], x["node_id"], x["port"]))
+    found = await ask_listening_ports(coord, node_id=node_id)
+    me = (await asyncio.to_thread(coord.store().get_identity)).node_id
+    now = time.time()
+    rows = [{"node_id": node, "is_local": node == me, "port": port["port"], "label": port["label"],
+             "protocol": port["protocol"], "updated_at": now}
+            for node, ports in found.items() for port in ports]
+    return sorted(rows, key=lambda row: (row["is_local"], row["node_id"], row["port"]))
 
 
 __all__ = [

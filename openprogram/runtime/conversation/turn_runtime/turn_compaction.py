@@ -45,6 +45,9 @@ class TurnCompaction:
         self.prefix_len = prefix_len
         self.on_event = on_event
         self.cancel_event = cancel_event
+        # The history a mid-turn compaction found nothing to cut in. It stays
+        # as it was while the turn's own steps, which are never cut, grow.
+        self._uncuttable: Optional[tuple] = None
 
     @property
     def anchor_id(self) -> Optional[str]:
@@ -52,26 +55,44 @@ class TurnCompaction:
         under it, for a compaction to fork (``compaction/fork.py``)."""
         return getattr(self.req, "user_msg_id", None)
 
+    @property
+    def branch_id(self) -> Optional[str]:
+        """The branch the turn runs on: the one frozen at admission, the
+        selected one for a request admitted without it. Its requests replace
+        the branch's earlier ones (``compaction/fork.py``)."""
+        frozen = getattr(self.req, "branch_id", None)
+        if frozen is not None or self.db is None:
+            return frozen
+        return (self.db.get_session(self.req.session_id) or {}).get("active_branch_id")
+
     def _pre_turn_head(self) -> Optional[str]:
         """The tip of the branch before this turn's message."""
         user_id = getattr(self.req, "user_msg_id", None)
-        chain = self.db.get_branch(self.req.session_id, self.turn_tip) or []
-        ids = [row.get("id") for row in chain]
+        ids = self.db.get_branch_ids(self.req.session_id, self.turn_tip)
         if user_id in ids:
             index = ids.index(user_id)
             return ids[index - 1] if index > 0 else None
         return None
 
+    def _history_key(self, head: str) -> tuple:
+        """The history before the turn as a compaction reads it: its tip and
+        the summaries of the conversation."""
+        from openprogram.runtime.context.compaction.persistence import SUMMARY_NODE_NAME
+        nodes = self.db.get_nodes(self.req.session_id) or []
+        return (head, *(node.id for node in nodes if node.name == SUMMARY_NODE_NAME))
+
     def over_threshold(self, messages: list) -> bool:
         """Whether a request with ``messages`` passes the automatic threshold."""
         from openprogram.models.providers.shared.tool_loads import loaded_tools
         from openprogram.runtime import program_host
+        from openprogram.runtime.context.request_history import history, history_tokens
         from openprogram.runtime.context.token_accounting.tokens import real_context_window
         budgets = getattr(self.engine, "budgets", None)
         if budgets is None:
             return False
+        known = history(messages)
         provider_tools, _ = program_host.host().split_tools_for_dispatch(
-            list(self.tools or []), loaded_tools(messages),
+            list(self.tools or []), loaded_tools(known),
         )
         from openprogram.runtime.context.token_accounting import measure
         budget = measure.apply(budgets.allocate(
@@ -79,6 +100,7 @@ class TurnCompaction:
             system_prompt=self.system_prompt or "",
             history=messages,
             tools=provider_tools,
+            history_tokens=history_tokens(known),
         ), measure.latest(self.req.session_id, self.model))
         return bool(self.engine.should_auto_compact(SimpleNamespace(budget_pct=budget.input_used_pct)))
 
@@ -87,6 +109,9 @@ class TurnCompaction:
             return None
         head = self._pre_turn_head()
         if not head:
+            return None
+        history_key = self._history_key(head) if trigger == "mid_turn" else None
+        if history_key is not None and history_key == self._uncuttable:
             return None
         try:
             result = await self.engine.compact(
@@ -104,6 +129,8 @@ class TurnCompaction:
                          self.req.session_id, exc_info=True)
             return None
         if not getattr(result, "summary_id", None):
+            if history_key is not None and getattr(result, "nothing_to_cut", False):
+                self._uncuttable = history_key
             return None
         from openprogram.runtime.context.compaction.persistence import rendered_history
         prep = self.engine.prepare(

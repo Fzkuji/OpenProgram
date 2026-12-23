@@ -12,6 +12,7 @@ store keeps, so a workspace holds no copy of any conversation.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -263,11 +264,18 @@ def _migrate_permissions_once(base: Path) -> None:
         pass
 
 
-def ensure() -> Path:
-    """Create the workspace skeleton if it is not there yet."""
+def ensure(*, initialize_empty: bool = True) -> Path:
+    """Prepare a workspace, optionally deferring its first setup for automatic recall."""
     from .workspace_layout import runtime_dir
 
     base = root()
+    if not initialize_empty and base not in _git_initialized:
+        # Only a completely empty directory can skip setup. Even a hidden
+        # transaction backup or an old-format file requires normal recovery.
+        # Do not cache this observation: a writer may initialize it at any time.
+        with os.scandir(base) as entries:
+            if next(entries, None) is None:
+                return base
     # An initialized workspace already owns its layout. In particular, do not
     # recreate ``topics/`` while a transaction has temporarily moved it into
     # its backup before installing the staged replacement.

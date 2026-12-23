@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { ChevronRight, ChevronsRight, Folder } from "lucide-react";
+import { ChevronsRight, Folder } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { itemCls, MENU_PANEL } from "@/components/ui/menu/menu-styles";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { itemCls, MENU_ITEM_STATES, MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { bookmarkBarLayout, bookmarkFaviconSources, readBookmarkTree, subscribeBookmarks, type BookmarkFolder, type BookmarkNode } from "@/lib/tabs/browser/bookmarks";
 import { activeThemeId } from "@/lib/prefs/appearance/theme-pref";
 import { showBookmarksBar, subscribeBrowserPrefs } from "@/lib/browser/browser-prefs";
@@ -25,16 +26,17 @@ export function useBookmarksBarPreference() {
 function folderItems(
   folder: BookmarkFolder,
   ownerId: string,
+  labels: { folder: string; emptyFolder: string },
   rootFolderId = folder.id,
 ): DesktopContextMenuItem[] {
   const prefix = bookmarkFolderActionPrefix(ownerId, rootFolderId);
   return folder.children.map((node) => node.kind === "folder" ? {
     id: `${prefix}folder:${node.id}`,
-    label: node.title || "Folder",
+    label: node.title || labels.folder,
     icon: "folder",
     children: node.children.length > 0
-      ? folderItems(node, ownerId, rootFolderId)
-      : [{ id: `${prefix}empty:${node.id}`, label: "Empty folder", disabled: true }],
+      ? folderItems(node, ownerId, labels, rootFolderId)
+      : [{ id: `${prefix}empty:${node.id}`, label: labels.emptyFolder, disabled: true }],
   } : {
     id: `${prefix}bookmark:${node.id}`,
     label: node.title || node.url,
@@ -63,16 +65,22 @@ function BookmarkMenuNodes({
 }) {
   const { text } = useTranslation();
   if (nodes.length === 0) {
-    return <DropdownMenuItem className={itemCls(false)} disabled>{text("Empty folder", "空文件夹")}</DropdownMenuItem>;
+    return (
+      <DropdownMenuItem className={itemCls(false)} disabled>
+        <MenuRow label={text("Empty folder", "空文件夹")} />
+      </DropdownMenuItem>
+    );
   }
   return nodes.map((node) => node.kind === "folder" ? (
     <DropdownMenuSub key={node.id}>
       <DropdownMenuSubTrigger
-        className={`${itemCls(false)} w-full min-w-0 outline-none data-[highlighted]:bg-accent data-[highlighted]:text-text-bright data-[state=open]:bg-accent data-[state=open]:text-text-bright`}
+        className={`${itemCls(false)} ${MENU_ITEM_STATES} w-full min-w-0`}
       >
-        <Folder size={14} fill="currentColor" className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate text-left">{node.title || "Folder"}</span>
-        <ChevronRight size={14} className="ml-auto shrink-0" aria-hidden="true" />
+        <MenuRow
+          icon={<Folder size={14} fill="currentColor" className="shrink-0 text-(--folder-color)" />}
+          label={node.title || text("Folder", "文件夹")}
+          submenu
+        />
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className={`${MENU_PANEL} w-[280px] max-w-[calc(100vw-16px)]`}>
         <BookmarkMenuNodes nodes={node.children} onNavigate={onNavigate} />
@@ -81,12 +89,14 @@ function BookmarkMenuNodes({
   ) : (
     <DropdownMenuItem
       key={node.id}
-      className={`${itemCls(false)} w-full min-w-0 outline-none data-[highlighted]:bg-accent data-[highlighted]:text-text-bright`}
+      className={`${itemCls(false)} ${MENU_ITEM_STATES} w-full min-w-0`}
       onSelect={() => onNavigate(node.url)}
       title={node.title || node.url}
     >
-      <BookmarkFavicon node={node} />
-      <span className="min-w-0 flex-1 truncate">{node.title || node.url}</span>
+      <MenuRow
+        icon={<BookmarkFavicon node={node} />}
+        label={node.title || node.url}
+      />
     </DropdownMenuItem>
   ));
 }
@@ -120,13 +130,16 @@ function BookmarkFolderButton({
   onArm(): void;
   onDisarm(): void;
 }) {
+  const { text } = useTranslation();
   const mainMenu = desktopBridge()?.mainMenu;
-  const buttonLabel = label || folder.title;
+  const folderFallback = text("Folder", "文件夹");
+  const emptyFolderLabel = text("Empty folder", "空文件夹");
+  const buttonLabel = label || folder.title || folderFallback;
   const buttonClass = `${appearance === "overflow" ? styles.bookmarkBarMore : styles.bookmarkBarItem}${hidden ? ` ${styles.bookmarkBarOverflowed}` : ""}`;
   const buttonContent = appearance === "overflow" ? (
     <ChevronsRight size={14} />
   ) : (
-    <><Folder size={14} fill="currentColor" /><span>{folder.title}</span></>
+    <><Folder size={14} fill="currentColor" className="shrink-0 text-(--folder-color)" /><span>{folder.title || folderFallback}</span></>
   );
 
   useEffect(() => {
@@ -142,13 +155,13 @@ function BookmarkFolderButton({
   const openFolderMenu = (button: HTMLButtonElement) => {
     if (!mainMenu) return;
     const rect = button.getBoundingClientRect();
-    const items = folderItems(folder, ownerId);
+    const items = folderItems(folder, ownerId, { folder: folderFallback, emptyFolder: emptyFolderLabel });
     mainMenu.open({
       anchor: { x: rect.left, y: rect.bottom + 2, vw: innerWidth, vh: innerHeight },
       theme: activeThemeId(),
       items: items.length > 0
         ? items
-        : [{ id: `${bookmarkFolderActionPrefix(ownerId, folder.id)}empty`, label: "Empty folder", disabled: true }],
+        : [{ id: `${bookmarkFolderActionPrefix(ownerId, folder.id)}empty`, label: emptyFolderLabel, disabled: true }],
       cascade: true,
       width: 280,
     });
@@ -366,7 +379,7 @@ export function BookmarkBar({ ownerId, onNavigate }: { ownerId: string; onNaviga
         }}
         aria-label={text("All bookmarks", "所有书签")}
       >
-        <Folder size={14} />
+        <Folder size={14} className="shrink-0 text-(--folder-color)" />
         <span>{text("All bookmarks", "所有书签")}</span>
       </button>
     </div>

@@ -1,4 +1,9 @@
-"""Read-only event-level embedding retrieval over the memory workspace."""
+"""Read-only event-level embedding retrieval over the memory workspace.
+
+The events come from the same index as the keyword search. The vector of a
+paragraph is kept in memory and on disk by its text, so only new and changed
+paragraphs are encoded.
+"""
 
 from __future__ import annotations
 
@@ -11,22 +16,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .bm25 import (
-    _DATE_RE,
-    MemoryEvent,
-    _event_overlaps_window,
-    _indexable_files,
-    _query_time_window,
-    _normalize_path_prefix,
-    event_matches_path_prefix,
-    recency_boost,
-    source_line,
-    topic_events,
-)
 from ..workspace_layout import runtime_dir
+from .bm25 import MemoryBM25Index, limits, source_line
+from .embedding_model import load_encoder
+from .events import MemoryEvent, path_prefix_of, time_window
+from .index import EVENT, TopicIndex, event_of
 
 _log = logging.getLogger(__name__)
-from .embedding_model import load_encoder
+#: Paragraphs encoded at once: between two batches a turn that waits can go on.
+_BATCH = 64
+#: Seconds the thread that encodes the rest keeps the lock: a search waits for no more than that and a batch.
+_HOLD = 0.25
+#: Vectors kept on disk of paragraphs that are gone, before they are deleted: this many, or as many as are in use.
+_SPARE = 1_000
+
 _default_encoder: Any | None = None
 _default_encoder_lock = threading.RLock()
 
@@ -56,22 +59,8 @@ def default_model_is_available() -> bool:
     return True
 
 
-def _cache_key(model_id: str, text: str, file_sig: str = "") -> str:
-    return hashlib.sha256(f"{model_id}\0{file_sig}\0{text}".encode("utf-8")).hexdigest()
-
-
-def _file_sig(memory_dir: Path, rel_path: str) -> str:
-    if not rel_path:
-        return ""
-    try:
-        st = (memory_dir / rel_path).stat()
-        return f"{st.st_mtime_ns}:{st.st_size}"
-    except OSError:
-        return ""
-
-
 class _DiskEmbeddingCache:
-    """Content-addressed dual-dialect (SQLite WAL / PostgreSQL) cache storing float32 embeddings."""
+    """The vectors of paragraphs as float32, by model and text, in SQLite or PostgreSQL."""
 
     _SCHEMA = """
         CREATE TABLE IF NOT EXISTS embeddings (
@@ -98,12 +87,6 @@ class _DiskEmbeddingCache:
 
             rel = open_relational_store("memory_embeddings", self.db_path)
             rel.execute(self._SCHEMA)
-            try:
-                ext = rel.fetchone("SELECT 1 FROM pg_extension WHERE extname = 'vector' LIMIT 1")
-                if ext is not None:
-                    rel.execute("ALTER TABLE embeddings ADD COLUMN IF NOT EXISTS vec_pg vector")
-            except Exception as exc:
-                _log.debug("pgvector schema init skipped: %s", exc)
             return rel
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
@@ -158,22 +141,6 @@ class _DiskEmbeddingCache:
                         upsert_sql,
                         [(k, model_id, dim, bytes(blob), now) for k, model_id, dim, blob in entries],
                     )
-                    try:
-                        import numpy as np
-
-                        ext = conn.fetchone("SELECT 1 FROM pg_extension WHERE extname = 'vector' LIMIT 1")
-                        if ext is not None:
-                            for k, _mid, d_i, blob in entries:
-                                if int(d_i) <= 0:
-                                    continue
-                                arr = np.frombuffer(bytes(blob), dtype="<f4")
-                                vec_lit = "[" + ",".join(f"{float(v):.6f}" for v in arr.tolist()) + "]"
-                                conn.execute(
-                                    "UPDATE embeddings SET vec_pg = ?::vector WHERE cache_key = ?",
-                                    (vec_lit, k),
-                                )
-                    except Exception as exc:
-                        _log.debug("pgvector vec_pg populate skipped: %s", exc)
                 else:
                     with conn:
                         conn.executemany(
@@ -185,34 +152,52 @@ class _DiskEmbeddingCache:
         except Exception as exc:
             _log.debug("disk embedding cache write skipped: %s", exc)
 
+    def keep_only(self, keys: list[str]) -> None:
+        """Delete what no paragraph has any more, once it is more than what is in use."""
+        if self._is_postgres():
+            return      # one table for every workspace: these keys say nothing about the others
+        try:
+            conn = self._connect()
+            try:
+                with conn:
+                    held = conn.execute("SELECT count(*) FROM embeddings").fetchone()[0]
+                    if held <= 2 * len(keys) + _SPARE:
+                        return
+                    conn.execute("CREATE TEMP TABLE used(cache_key TEXT PRIMARY KEY)")
+                    conn.executemany("INSERT OR IGNORE INTO used VALUES(?)", [(key,) for key in keys])
+                    conn.execute("DELETE FROM embeddings WHERE cache_key NOT IN (SELECT cache_key FROM used)")
+            finally:
+                conn.close()
+        except Exception as exc:
+            _log.debug("disk embedding cache not trimmed: %s", exc)
+
 
 class MemoryEmbeddingIndex:
-    """Rebuild an embedding index from Topic files with content-addressed disk caching."""
+    """The vectors of one memory workspace; they follow the Topic files."""
 
     def __init__(
         self,
         memory_dir: str | Path,
         *,
         encoder: Any | None = None,
-        files: list[Path] | tuple[Path, ...] | None = None,
         enable_disk_cache: bool = True,
         cache_path: str | Path | None = None,
-        recency_half_life_days: float | None = None,
     ):
         self.memory_dir = Path(memory_dir).resolve()
-        self.topics_dir = self.memory_dir / "topics"
-        self._visible_files = None if files is None else tuple(files)
+        self._lexical = MemoryBM25Index(self.memory_dir)
         self._encoder = encoder
-        self._enable_disk_cache = bool(enable_disk_cache)
-        self._cache_path = (
-            Path(cache_path)
-            if cache_path
-            else (runtime_dir(self.memory_dir) / "embeddings.sqlite")
-        )
-        self._recency_half_life_days = recency_half_life_days
-        self._events_cache: list[MemoryEvent] | None = None
-        self._document_vectors: Any | None = None
+        self._cache = _DiskEmbeddingCache(
+            Path(cache_path) if cache_path else runtime_dir(self.memory_dir) / "embeddings.sqlite",
+        ) if enable_disk_cache else None
         self._lock = threading.RLock()
+        self._in_background: threading.Thread | None = None
+        # The events that have a vector, in the order of the rows of ``_vectors``, each of length one.
+        self._numbers: list[int] = []
+        self._keys: list[str] = []
+        self._vectors: Any | None = None
+        self._width: int | None = None
+        #: The index and the state of it these were made from.
+        self._made_from: tuple[Any, Any] | None = None
 
     @property
     def encoder(self) -> Any:
@@ -222,90 +207,120 @@ class MemoryEmbeddingIndex:
                     self._encoder = load_default_encoder(local_files_only=True)
         return self._encoder
 
-    def _events(self) -> list[MemoryEvent]:
-        if self._events_cache is not None:
-            return self._events_cache
-        with self._lock:
-            if self._events_cache is not None:
-                return self._events_cache
-            self._events_cache = topic_events(
-                self.memory_dir,
-                _indexable_files(self.memory_dir, self._visible_files),
-            )
-        return self._events_cache
-
     @staticmethod
     def _search_text(event: MemoryEvent) -> str:
         headings = " ".join(event.headings)
         return f"{event.content} {event.path} {headings} {event.date}"
 
-    def _model_id(self) -> str:
-        enc = self.encoder
-        return str(
-            getattr(enc, "model_name", None)
-            or getattr(enc, "model_id", None)
-            or getattr(type(enc), "__name__", "default")
-        )
+    @property
+    def _model(self) -> str:
+        encoder = self.encoder
+        return str(getattr(encoder, "model_name", None) or getattr(encoder, "model_id", None)
+                   or getattr(type(encoder), "__name__", "default"))
 
-    def _encode_with_cache(self, events: list[MemoryEvent], documents: list[str]):
+    def _key(self, text: str) -> str:
+        return hashlib.sha256(f"{self._model}\0{text}".encode("utf-8")).hexdigest()
+
+    # -- keeping the vectors ---------------------------------------------------
+
+    def _follow(self, index: TopicIndex, until: float | None) -> bool:
+        """Have a vector for every event. Whether that was done before ``until``."""
         import numpy as np
 
-        if not self._enable_disk_cache:
-            return np.asarray(self.encoder.encode(documents), dtype=float)
+        with self._lock:
+            made, changed = index.state("made"), index.state("changed")
+            if self._made_from == (made, changed):
+                return True
+            numbers = index.ask(lambda db: [number for number, in db.execute("SELECT id FROM event ORDER BY id")])
+            if self._made_from is None or self._made_from[0] != made:
+                self._numbers, self._keys, self._vectors = [], [], None     # another file: its numbers mean others
+            self._made_from = (made, None)
+            self._forget(set(numbers))
+            have = set(self._numbers)
+            missing = [number for number in numbers if number not in have]
+            parts = [] if self._vectors is None else [self._vectors]
+            late = False
+            for at in range(0, len(missing), _BATCH):
+                late = until is not None and at > 0 and time.monotonic() > until
+                if late:
+                    break
+                part = self._vectors_of(index, missing[at:at + _BATCH])
+                if part is None:
+                    continue
+                if parts and part.shape[1] != parts[0].shape[1]:
+                    # The vectors on disk are of an encoder with the same name and another width: all again.
+                    self._made_from, self._numbers, self._keys, self._vectors = None, [], [], None
+                    return self._follow(index, until)
+                parts.append(part)
+            if parts:
+                self._vectors = np.concatenate(parts) if len(parts) > 1 else parts[0]
+            if late:
+                return False
+            if missing and self._cache is not None:
+                self._cache.keep_only(self._keys)
+            self._made_from = (made, changed)
+            return True
 
-        cache = _DiskEmbeddingCache(self._cache_path)
-        model_id = self._model_id()
-        keys = [
-            _cache_key(model_id, doc, _file_sig(self.memory_dir, event.path))
-            for event, doc in zip(events, documents)
-        ]
-        cached_blobs = cache.get_many(keys)
+    def _forget(self, numbers: set[int]) -> None:
+        kept = [at for at, number in enumerate(self._numbers) if number in numbers]
+        if self._vectors is not None and len(kept) < len(self._numbers):
+            self._vectors = self._vectors[kept]
+            self._numbers = [self._numbers[at] for at in kept]
+            self._keys = [self._keys[at] for at in kept]
 
-        vectors: list[list[float] | None] = [None] * len(documents)
-        miss_indices: list[int] = []
-        expected_dim: int | None = None
-        for idx, key in enumerate(keys):
-            blob = cached_blobs.get(key)
-            if blob is None or len(blob) % 4 != 0 or not blob:
-                miss_indices.append(idx)
-                continue
-            arr = array("f")
-            arr.frombytes(blob)
-            dim = len(arr)
-            if expected_dim is None:
-                expected_dim = dim
-            elif dim != expected_dim:
-                miss_indices.append(idx)
-                continue
-            vectors[idx] = list(arr)
+    def _vectors_of(self, index: TopicIndex, numbers: list[int]) -> Any | None:
+        """The vectors of these events, each of length one, and note whose they are."""
+        import numpy as np
 
-        if miss_indices:
-            miss_docs = [documents[idx] for idx in miss_indices]
-            encoded = np.asarray(self.encoder.encode(miss_docs), dtype=float)
-            enc_dim = int(encoded.shape[1]) if encoded.ndim == 2 and encoded.shape[0] > 0 else None
-            if enc_dim is not None and expected_dim is not None and enc_dim != expected_dim:
-                # Re-encode everything cleanly if cached dimensions differ from live encoder.
-                encoded_all = np.asarray(self.encoder.encode(documents), dtype=float)
-                all_rows = [
-                    (
-                        keys[i],
-                        model_id,
-                        len(encoded_all[i]),
-                        array("f", [float(x) for x in encoded_all[i]]).tobytes(),
-                    )
-                    for i in range(len(documents))
-                ]
-                cache.put_many(all_rows)
-                return encoded_all
-            to_store: list[tuple[str, str, int, bytes]] = []
-            for local_i, doc_idx in enumerate(miss_indices):
-                row_vals = [float(x) for x in encoded[local_i]]
-                vectors[doc_idx] = row_vals
-                arr = array("f", row_vals)
-                to_store.append((keys[doc_idx], model_id, len(row_vals), arr.tobytes()))
-            cache.put_many(to_store)
+        def look(db: sqlite3.Connection) -> list[tuple[int, str]]:
+            return [(row[0], self._search_text(event_of(row[1:]))) for row in db.execute(
+                f"SELECT id, {EVENT} FROM event WHERE id IN ({','.join('?' * len(numbers))})", numbers)]
+        rows = index.ask(look)
+        if not rows:
+            return None
+        keys = [self._key(text) for _, text in rows]
+        vectors = self._encoded(keys, [text for _, text in rows])
+        lengths = np.linalg.norm(vectors, axis=1, keepdims=True)
+        self._numbers += [number for number, _ in rows]
+        self._keys += keys
+        return np.divide(vectors, lengths, out=np.zeros_like(vectors), where=lengths != 0)
 
-        return np.asarray(vectors, dtype=float)
+    def _encoded(self, keys: list[str], texts: list[str]) -> Any:
+        """The vectors of these texts, from the disk where it has them."""
+        import numpy as np
+
+        def encode(places: list[int]) -> None:
+            made = np.asarray(self.encoder.encode([texts[at] for at in places]), dtype="<f4")
+            self._width = made.shape[1]
+            found.update({keys[at]: made[row] for row, at in enumerate(places)})
+
+        found = {key: np.frombuffer(blob, dtype="<f4") for key, blob in
+                 (self._cache.get_many(keys) if self._cache is not None else {}).items() if blob and len(blob) % 4 == 0}
+        missing = [at for at, key in enumerate(keys) if key not in found]
+        if missing:
+            encode(missing)
+        width = self._width or len(found[keys[0]])
+        other = [at for at, key in enumerate(keys) if len(found[key]) != width]
+        if other:
+            encode(other)
+        written = {keys[at]: found[keys[at]] for at in missing + other}
+        if self._cache is not None:
+            self._cache.put_many([(key, self._model, len(vector), array("f", vector.tolist()).tobytes())
+                                  for key, vector in written.items()])
+        return np.stack([found[key] for key in keys])
+
+    def _go_on(self, index: TopicIndex) -> None:
+        def finish() -> None:
+            try:
+                while not self._follow(index, time.monotonic() + _HOLD):
+                    time.sleep(0.01)    # else this thread takes the lock again before the one that waits for it
+            except Exception:  # noqa: BLE001 - the next search encodes what is missing
+                _log.warning("the vectors of %s are not complete", self.memory_dir, exc_info=True)
+        if self._in_background is None or not self._in_background.is_alive():
+            self._in_background = threading.Thread(target=finish, daemon=True, name="memory-vectors")
+            self._in_background.start()
+
+    # -- searching -------------------------------------------------------------
 
     def search(
         self,
@@ -316,133 +331,49 @@ class MemoryEmbeddingIndex:
         date_to: str | None = None,
         path_prefix: str | None = None,
         min_similarity: float = 0.25,
-        recency_half_life_days: float | None = None,
+        wait: float | None = None,
     ) -> list[dict[str, Any]]:
+        """The events closest in meaning to ``query``.
+
+        ``wait`` limits how long new paragraphs are read and encoded first; the
+        others are then found by a later search.
+        """
         query = str(query).strip()
-        events = self._events()
-        if not query or not events:
+        window = time_window(date_from, date_to)
+        until = None if wait is None else time.monotonic() + wait
+        self._lexical.refresh(wait)
+        index = self._lexical.index
+        if not query or index is None:
             return []
 
         import numpy as np
 
-        if self._document_vectors is None:
-            with self._lock:
-                if self._document_vectors is None:
-                    documents = [self._search_text(event) for event in events]
-                    self._document_vectors = self._encode_with_cache(events, documents)
-        time_window = _query_time_window(date_from, date_to)
-        candidate_indices = [
-            index
-            for index, event in enumerate(events)
-            if _event_overlaps_window(event, time_window)
-            and (
-                not path_prefix
-                or event_matches_path_prefix(
-                    event.path, _normalize_path_prefix(path_prefix),
-                )
-            )
-        ]
-        if not candidate_indices:
-            return []
-        candidate_events = [events[index] for index in candidate_indices]
+        done = self._follow(index, until)
         with self._lock:
-            query_vector = np.asarray(
-                self.encoder.encode([query]), dtype=float
-            )[0]
-        similarities: Any = None
-        if len(candidate_events) > 128 and _DiskEmbeddingCache._is_postgres():
-            similarities = self._try_pgvector_similarities(query_vector, candidate_events)
-        if similarities is None:
-            document_vectors = self._document_vectors[candidate_indices]
-            document_norms = np.linalg.norm(document_vectors, axis=1)
-            query_norm = np.linalg.norm(query_vector)
-            query_norm = np.linalg.norm(query_vector)
-            denominators = document_norms * query_norm
-            similarities = np.divide(
-                document_vectors @ query_vector,
-                denominators,
-                out=np.zeros(len(candidate_events), dtype=float),
-                where=denominators != 0,
-            )
-
-        half_life = (
-            recency_half_life_days
-            if recency_half_life_days is not None
-            else self._recency_half_life_days
-        )
-        results = []
-        for event, similarity in zip(candidate_events, similarities):
-            sim = float(similarity)
-            if sim < min_similarity:
-                continue
-            if half_life is not None and half_life > 0:
-                eff_date = event.date
-                if not eff_date:
-                    m = _DATE_RE.search(event.content) or _DATE_RE.search(" ".join(event.headings))
-                    eff_date = m.group(0) if m else ""
-                sim += recency_boost(eff_date, half_life_days=float(half_life), max_bonus=0.08)
-            results.append(
-                {
-                    "event": event.event_id,
-                    "path": event.path,
-                    "line": event.line,
-                    "date": event.date,
-                    "content": event.content,
-                    "refs": event.refs,
-                    "origin": event.origin,
-                    "similarity": sim,
-                }
-            )
-        results.sort(
-            key=lambda row: (
-                -row["similarity"], row["path"], row["line"], row["event"]
-            )
-        )
-        return results[: max(1, min(int(top_k), 50))]
-
-    def _try_pgvector_similarities(self, query_vector: Any, candidate_events: list[MemoryEvent]) -> list[float] | None:
-        """Probe optional Postgres ``pgvector`` HNSW cosine similarities with safe fallback."""
-        rel = None
-        try:
-            from openprogram.state.relational import open_relational_store
-
-            rel = open_relational_store("memory_embeddings", self._cache_path)
-            ext = rel.fetchone("SELECT 1 FROM pg_extension WHERE extname = 'vector' LIMIT 1")
-            col = rel.fetchone(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_name = 'embeddings' AND column_name = 'vec_pg' LIMIT 1"
-            )
-            if ext is None or col is None:
-                return None
-            q_list = query_vector.tolist() if hasattr(query_vector, "tolist") else list(query_vector)
-            vec_lit = "[" + ",".join(f"{float(v):.6f}" for v in q_list) + "]"
-            model_id = self._model_id()
-            keys = [
-                _cache_key(model_id, self._search_text(ev), _file_sig(self.memory_dir, ev.path))
-                for ev in candidate_events
-            ]
-            score_map: dict[str, float] = {}
-            for start in range(0, len(keys), 500):
-                chunk = keys[start : start + 500]
-                marks = ",".join("?" for _ in chunk)
-                rows = rel.fetchall(
-                    f"SELECT cache_key, 1.0 - (vec_pg <=> ?::vector) AS cos_sim "
-                    f"FROM embeddings WHERE cache_key IN ({marks}) AND vec_pg IS NOT NULL",
-                    (vec_lit, *chunk),
-                )
-                for r in rows:
-                    score_map[str(r["cache_key"])] = float(r["cos_sim"] or 0.0)
-            if len(score_map) < len(candidate_events):
-                return None
-            return [score_map.get(k, 0.0) for k in keys]
-        except Exception:
-            return None
-        finally:
-            if rel is not None:
-                try:
-                    rel.close()
-                except Exception as exc:
-                    _log.debug("relational store close skipped: %s", exc)
+            numbers, vectors = self._numbers, self._vectors
+            asked = np.asarray(self.encoder.encode([query]), dtype="<f4")[0]
+        if not done:
+            self._go_on(index)
+        if vectors is None:
+            return []
+        length = float(np.linalg.norm(asked))
+        similar = vectors @ (asked / length) if length else np.zeros(len(numbers), dtype="<f4")
+        where, values = limits(path_prefix_of(path_prefix) if path_prefix else "", window)
+        if where:
+            allowed = index.ask(lambda db: {number for number, in db.execute(f"SELECT id FROM event WHERE {where}", values)})
+            similar = np.where([number in allowed for number in numbers], similar, -1.0)
+        count = max(1, min(int(top_k), 50))
+        enough = [at for at in np.flatnonzero(similar >= min_similarity).tolist()]
+        # Equal ones are ordered by their place, so every event as close as the last one shown is read.
+        least = sorted((float(similar[at]) for at in enough), reverse=True)[:count][-1:]
+        chosen = {numbers[at]: float(similar[at]) for at in enough if float(similar[at]) >= least[0]}
+        rows = index.ask(lambda db: [(similarity, event_of(row)) for number, similarity in chosen.items()
+                                     for row in db.execute(f"SELECT {EVENT} FROM event WHERE id=?", (number,))])
+        rows.sort(key=lambda row: (-row[0], row[1].path, row[1].line, row[1].event_id))
+        return [{
+            "event": event.event_id, "path": event.path, "line": event.line, "date": event.date,
+            "content": event.content, "refs": event.refs, "origin": event.origin, "similarity": similarity,
+        } for similarity, event in rows[:count]]
 
 
 def render_search_results(results: list[dict[str, Any]]) -> str:

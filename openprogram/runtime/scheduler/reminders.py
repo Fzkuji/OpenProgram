@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime
 from typing import Any, Callable
 
@@ -71,6 +72,8 @@ def fire(entry: dict[str, Any], spec: dict[str, Any], event: dict[str, Any] | No
         "scheduled_for": entry.get("run_at") or entry.get("cron") or "",
         "fired_at": time.time(),
     }
+    if spec.get("origin_execution_id"):
+        payload["origin_execution_id"] = spec["origin_execution_id"]
     if event:
         payload["event"] = {"source": str(event.get("source") or ""), "text": str(event.get("text") or "")}
     metadata = {"session": payload["session_id"]} if payload["session_id"] else {}
@@ -249,6 +252,24 @@ def wake_text(payload: dict[str, Any]) -> str:
             f"(A reminder you set fired at {fired:%Y-%m-%d %H:%M %Z}. Act on it now.)")
 
 
+def _origin_allows_wake(payload: dict[str, Any]) -> bool:
+    """A one-time wake follows its signed execution, including across restarts."""
+    execution_id = payload.get("origin_execution_id")
+    if not execution_id:
+        return True
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.model import ExecutionStatus
+
+    try:
+        execution = default_store().get_execution(execution_id)
+        return bool(execution and execution.session_id == payload["session_id"]
+                    and execution.status in {ExecutionStatus.QUEUED, ExecutionStatus.RUNNING,
+                                             ExecutionStatus.COMPLETED})
+    except Exception:
+        _log.warning("could not verify reminder origin for %s", payload["session_id"], exc_info=True)
+        return False
+
+
 def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
     from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn_when_free
 
@@ -261,12 +282,21 @@ def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
     # The wake waits for the conversation's current turn and then takes the
     # run slot itself; it never runs beside another turn. When the slot
     # stays taken past the wait, the reminder is delivered without a turn.
-    started = start_owner_turn_when_free(
-        session_id, str(session.get("agent_id") or payload["agent_id"]), wake_text(payload),
-        wait_s=WAKE_WAIT_S, poll_s=_POLL_S, name=f"reminder-{payload['task_id']}",
-        reason_code="reminder_activation_failed", on_done=done, automation="reminder")
+    from openprogram.runtime.conversation.run_control.priority import pending_wake
+
+    def allowed() -> bool:
+        current = _session(session_id)
+        return bool(current and not current.get("archived") and _origin_allows_wake(payload))
+
+    owner = uuid.uuid4().hex
+    with pending_wake(session_id, owner, allowed) as give_up:
+        started = start_owner_turn_when_free(
+            session_id, str(session.get("agent_id") or payload["agent_id"]), wake_text(payload),
+            wait_s=WAKE_WAIT_S, poll_s=_POLL_S, name=f"reminder-{payload['task_id']}",
+            reason_code="reminder_activation_failed", on_done=done, automation="reminder",
+            msg_id=owner, give_up_when=give_up)
     if started is None:
-        _log.info("%s stayed busy; delivered without waking the agent", session_id)
+        _log.info("reminder delivered without waking the agent in %s", session_id)
         _send_to_channel(session, f"⏰ {payload['message']}")
 
 
@@ -277,10 +307,12 @@ def deliver(event: Any) -> None:
     payload = dict(event.payload)
     session = _session(payload.get("session_id") or "")
     # Nobody reads an archived conversation; the reminder itself still arrives.
-    wake = bool(payload.get("wake") and session and not session.get("archived"))
+    wake = bool(payload.get("wake") and session and not session.get("archived")
+                and _origin_allows_wake(payload))
     notify_unless_shown(event.id, "OpenProgram ⏰", payload["message"])
     emit_ws_frame({"type": "reminder", "data": {
-        **payload, "id": event.id, "wake": wake,
+        **{key: value for key, value in payload.items() if key != "origin_execution_id"},
+        "id": event.id, "wake": wake,
         "session_id": payload.get("session_id") if session else "",
     }})
     if wake:

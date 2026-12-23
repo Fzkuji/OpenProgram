@@ -44,15 +44,11 @@ EXCLUDED = frozenset({"task_start", "task_step", "task_list", "tool_search"})
 #: Whether a request offers the task tools: only then is progress taken.
 OFFERED_BY = "task_start"
 
+#: Sent once per tool in every request, so it only points at the rule, which
+#: ``task_start`` (always resident when this is offered) states once.
 SCHEMA: dict[str, Any] = {
     "type": "object",
-    "description": (
-        "Where this call stands in a task of three or more steps; leave it out for small work. "
-        "task: the task's title; steps: all its steps, on the first call; "
-        "step: the number of the step this call works on (1 = first). "
-        "Send it on the calls of the task; when step changes, the step before is done "
-        "(result: half a sentence on what it found)."
-    ),
+    "description": "The task step this call works on, as task_start describes; leave it out for small work.",
     "properties": {
         "task": {"type": "string"},
         "steps": {"type": "array", "items": {"type": "string"}},

@@ -148,6 +148,25 @@ def open_root_turns(store, session_id: str) -> list[dict]:
     return turns
 
 
+def _is_conversation_turn(store, execution) -> bool:
+    """Whether this is a chat turn that carries the conversation's effects."""
+    if execution.parent_execution_id:
+        return False
+    payload = store.get_agent_turn_input(execution.execution_id) or {}
+    request = payload.get("request")
+    return payload.get("kind") == "chat" and isinstance(request, dict) and owns_conversation_effects(request)
+
+
+def later_turn_ended(store, execution) -> bool:
+    """Whether another chat turn of the conversation ended after this one:
+    the conversation's status is then that turn's, whenever this one is settled."""
+    return any(
+        other.terminal_at is not None and other.terminal_at > (execution.terminal_at or 0)
+        and other.execution_id != execution.execution_id and _is_conversation_turn(store, other)
+        for other in store.list_for_session(execution.session_id)
+    )
+
+
 def another_turn_runs(store, session_id: str, *, own_msg_id: str | None = None) -> bool:
     """Whether a chat turn of the conversation other than the one whose
     user message is ``own_msg_id`` is queued or running and carries the
@@ -157,13 +176,7 @@ def another_turn_runs(store, session_id: str, *, own_msg_id: str | None = None) 
     ``own_msg_id``, whether any such turn is queued or running."""
     live = {ExecutionStatus.QUEUED, ExecutionStatus.RUNNING}
     for execution in store.list_nonterminal(session_id=session_id):
-        if execution.parent_execution_id or execution.status not in live:
-            continue
-        payload = store.get_agent_turn_input(execution.execution_id) or {}
-        if payload.get("kind") != "chat":
-            continue
-        request = payload.get("request")
-        if not isinstance(request, dict) or not owns_conversation_effects(request):
+        if execution.status not in live or not _is_conversation_turn(store, execution):
             continue
         source = store.get_execution_input(execution.execution_id)
         if own_msg_id and source is not None and source.user_message_id == own_msg_id:

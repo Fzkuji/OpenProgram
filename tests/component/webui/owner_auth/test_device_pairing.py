@@ -328,7 +328,7 @@ def test_multi_worker_pairing_code_cannot_be_redeemed_twice(tmp_path: Path, monk
 
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state_dir))
     monkeypatch.setenv("OPENPROGRAM_MULTI_WORKER", "1")
     monkeypatch.setenv("OPENPROGRAM_STATE_BACKEND", "sqlite")
     reset_state_backend_adapter()

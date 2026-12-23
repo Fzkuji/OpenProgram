@@ -118,27 +118,10 @@ class SessionsOperations:
                 **extra,
             )
             sync_active_config(meta, session_id)
-            return True, dict(meta)
+            return True, None
 
-        saved_meta = self._update_meta(session_log, idx, _apply) or extra
-
-        # Write registry entry, carrying forward any draft settings picked ahead of create_session.
-        _explicit = {"agent_id", "title", "source", "created_at",
-                     "updated_at", "channel", "peer_display", "peer_id", "status"}
-        self._update_index_entry(
-            session_id,
-            agent_id=agent_id,
-            title=title,
-            source=source or "",
-            created_at=created_at,
-            updated_at=updated_at,
-            channel=channel,
-            peer_display=peer_display,
-            peer_id=peer_id,
-            status="idle",
-            **{k: v for k, v in saved_meta.items()
-               if k in self._INDEX_FIELDS and k not in _explicit and v is not None},
-        )
+        # Its registry row holds the settings picked ahead of the first message too.
+        self._update_meta(session_log, idx, _apply, lists=True, save_later=False)
         self._save_index()
 
         # Record the reverse index (project → sessions). Also
@@ -364,29 +347,6 @@ class SessionsOperations:
             ) from error
 
 
-    def _is_uncreated_draft(
-        self,
-        session_id: str,
-        meta: dict[str, shared.Any],
-        *,
-        idx: shared.Any = None,
-        session_log: shared.Any = None,
-    ) -> bool:
-        """True while ``session_id`` holds only pre-creation draft settings."""
-        if meta.get("id") or meta.get("created_at") is not None or meta.get("updated_at") is not None:
-            return False
-        with self._index_lock:
-            existing = self._index.get(session_id)
-            if isinstance(existing, dict) and (
-                existing.get("created_at") is not None or existing.get("updated_at") is not None
-            ):
-                return False
-        if idx is not None:
-            return not bool(idx.nodes_by_id)
-        if session_log is not None:
-            return not session_log.has_nodes()
-        return True
-
     def is_created(self, session_id: str) -> bool:
         """True once ``create_session`` has written this conversation.
 
@@ -399,6 +359,9 @@ class SessionsOperations:
             return False
         if meta.get("id"):
             return True
+        cached = self._sessions.get(session_id)
+        if cached is not None and cached[1].nodes_by_seq:
+            return True  # A page asks this at every open; the log need not be read again.
         return shared.SessionLog(self._session_dir(session_id)).has_nodes()
 
 
@@ -435,6 +398,13 @@ class SessionsOperations:
         # the branch has already carried on past that reply.
         forward_only = bool(fields.pop("head_forward_only", False))
         clean = {k: v for k, v in fields.items() if v is not None}
+        # A time given by the caller (an import, a replayed channel) lists the conversation.
+        row = {"lists": not clean.keys().isdisjoint({"created_at", "updated_at"}),
+               "save_later": not self._saved_at_once(clean)}
+        if "status" in clean:
+            # The process that runs a turn is the one that writes its status.
+            with self._index_lock:
+                (self._running_here.add if clean["status"] == "running" else self._running_here.discard)(session_id)
 
         if "head_id" not in clean and isinstance(session_id, str) and session_id:
             if shared.is_deleted(self.root_path, session_id):
@@ -462,15 +432,13 @@ class SessionsOperations:
                             live = None
                     if live is not None:
                         live_log, live_idx = live
-                        self._store_meta(live_log, live_idx, meta)
-                        is_draft = self._is_uncreated_draft(session_id, meta, idx=live_idx)
+                        self._store_meta(live_log, live_idx, meta, **row)
                     else:
+                        self._note_other_change(session_log)
                         session_log.write_meta(meta)
-                        is_draft = self._is_uncreated_draft(session_id, meta, session_log=session_log)
-                index_fields = {k: v for k, v in clean.items() if k in self._INDEX_FIELDS}
-                if index_fields and not is_draft:
-                    self._update_index_entry(session_id, **index_fields)
-                    self._keep_index(index_fields)
+                        self._project_row(session_log, meta, **row)
+                if self._saved_at_once(clean):
+                    self._save_index()
                 return
 
         pair = self._open(session_id, create_if_missing=True)
@@ -487,23 +455,15 @@ class SessionsOperations:
             meta.update(clean)
             if any(key in clean for key in BRANCH_CONFIG_FIELDS):
                 sync_active_config(meta, session_id)
-            self._store_meta(session_log, idx, meta)
-            is_draft = self._is_uncreated_draft(session_id, meta, idx=idx)
-        # Sync registry only once the session is actually created / has turns.
-        index_fields = {k: v for k, v in clean.items()
-                        if k in self._INDEX_FIELDS}
-        if index_fields and not is_draft:
-            self._update_index_entry(session_id, **index_fields)
-            self._keep_index(index_fields)
-
-
-    def _keep_index(self, changed: dict[str, shared.Any]) -> None:
-        """Write the registry now, or with the next deferred flush when only the activity
-        time moved, as it does with every message appended."""
-        if changed.keys() <= {"updated_at"}:
-            self._schedule_index_flush()
-        else:
+            self._store_meta(session_log, idx, meta, **row)
+        if self._saved_at_once(clean):
             self._save_index()
+
+
+    def _saved_at_once(self, changed: dict[str, shared.Any]) -> bool:
+        """Whether a write of these fields also writes the registry file. The deferred
+        flush does it when only the activity time moved, as with every message appended."""
+        return not changed.keys().isdisjoint(self._INDEX_FIELDS - {"updated_at"})
 
 
     def update_branch_config(
@@ -533,18 +493,10 @@ class SessionsOperations:
             meta = session_log.read_meta()
             check_branch(meta, guards.get("expected_branch_id", BRANCH_UNSET))
             selected = write_branch_config(meta, session_id, branch_id, values)
-            self._store_meta(session_log, idx, meta)
-            is_draft = self._is_uncreated_draft(session_id, meta, idx=idx)
-        if selected and not is_draft:
-            index_fields = {k: v for k, v in values.items() if k in self._INDEX_FIELDS and v is not None}
-            if "harness" in values or "model_override" in values:
-                # The sidebar's agent mark: what the selected branch runs in now.
-                current = config_for_branch(meta, meta.get("active_branch_id"))
-                index_fields["harness"] = current.get("harness")
-                index_fields["model_override"] = current.get("model_override")
-            if index_fields:
-                self._update_index_entry(session_id, **index_fields)
-                self._save_index()
+            at_once = selected and self._saved_at_once(values)
+            self._store_meta(session_log, idx, meta, save_later=not at_once)
+        if at_once:
+            self._save_index()
         return config_for_branch(meta, meta.get("active_branch_id") if selected else branch_id)
 
 
@@ -711,7 +663,7 @@ class SessionsOperations:
             head_id = meta.get("head_id") or meta.get("last_node_id")
             if not head_id or self._head_stands(session_id, session_log, head_id):
                 return self._meta_to_session(session_id, meta, head_id=head_id)
-        pair = self._open(session_id)
+        pair = self._open(session_id, settled=False)
         if pair is None:
             return None
         _session_log, idx = pair
@@ -788,13 +740,7 @@ class SessionsOperations:
                 except Exception:  # noqa: BLE001 — the start-up sweep takes it
                     shared._log.warning("file history of %s not released", session_id,
                                         exc_info=True)
-            with self._index_lock:
-                pruned = getattr(self, "_pruned_ids", None)
-                if pruned is not None:
-                    pruned.add(session_id)
-                if self._index.pop(session_id, None) is not None:
-                    self._index_generation += 1
-                    self._index_dirty = True
+            self._drop_rows([session_id])
             reg = getattr(self, "_pg_registry_store", None)
             if reg is not None:
                 try:
@@ -841,21 +787,19 @@ class SessionsOperations:
         """
         import heapq
 
+        self._look_for_file_changes()
         active_filters = [(k, v) for k, v in filters.items() if v is not None]
         hide_archived = not include_archived and "archived" not in filters
         if limit is None and agent_id is None and source is None and not hide_archived and not active_filters:
             # Snapshot under the lock, then let writers proceed during sorting.
             with self._index_lock:
-                rows = [
-                    row.copy()
-                    for row in self._index.values()
-                    if not (row.get("created_at") is None and row.get("updated_at") is None)
-                ]
+                rows = [self._shown(sid, row) for sid, row in self._index.items()
+                        if not (row.get("created_at") is None and row.get("updated_at") is None)]
             rows.sort(key=lambda row: row.get("updated_at") or 0, reverse=True)
             return rows[offset:] if offset else rows
         with self._index_lock:
-            matched: list[tuple[float, int, dict[str, shared.Any]]] = []
-            for idx, row in enumerate(self._index.values()):
+            matched: list[tuple[float, int, str, dict[str, shared.Any]]] = []
+            for idx, (sid, row) in enumerate(self._index.items()):
                 if row.get("created_at") is None and row.get("updated_at") is None:
                     continue
                 if agent_id is not None and row.get("agent_id") != agent_id:
@@ -864,9 +808,11 @@ class SessionsOperations:
                     continue
                 if hide_archived and row.get("archived"):
                     continue
-                if active_filters and any(row.get(k) != v for k, v in active_filters):
-                    continue
-                matched.append((row.get("updated_at") or 0, -idx, row))
+                if active_filters:
+                    row = self._shown(sid, row)
+                    if any(row.get(k) != v for k, v in active_filters):
+                        continue
+                matched.append((row.get("updated_at") or 0, -idx, sid, row))
             need = len(matched) if limit is None else max(0, offset) + max(0, limit)
             if need == 0:
                 return []
@@ -875,7 +821,7 @@ class SessionsOperations:
             else:
                 matched.sort(key=lambda item: (item[0], item[1]), reverse=True)
                 top = matched[:need]
-            return [dict(item[2]) for item in top[offset:need]]
+            return [self._shown(sid, row) for _at, _place, sid, row in top[offset:need]]
 
 
     def listed_session(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:
@@ -883,7 +829,7 @@ class SessionsOperations:
         messages are not read, however many it has."""
         with self._index_lock:
             row = self._index.get(session_id)
-            return dict(row) if row else None
+            return self._shown(session_id, row) if row else None
 
 
     def set_archived(self, session_id: str, archived: bool) -> bool:

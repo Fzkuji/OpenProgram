@@ -27,6 +27,8 @@ from typing import Any
 from openprogram.models.providers.types import AssistantMessage, Context, Model
 from openprogram.models.providers.failures import body_limit, prefill
 from openprogram.models.providers.streams.event_stream import close_stream
+from openprogram.models.providers.streams.progress import StreamProgress
+from openprogram.models.providers.streams.stream_retry import check_dispatch
 
 REPAIRS = (prefill, body_limit)
 MAX_RESENDS = 3
@@ -86,16 +88,17 @@ class RepairingStream:
     async def _events(self) -> AsyncIterator[Any]:
         for resend in range(MAX_RESENDS + 1):
             said = False
+            progress = StreamProgress()
             restart_dropped = resend == 0
             fixed: Context | None = None
             async for event in self.current:
-                kind = _kind(event)
+                kind = progress.observe(event)
                 if kind == "start":  # a reply beginning is not the reply saying anything
                     if restart_dropped:
                         yield event
                     restart_dropped = True  # a resent attempt's: the reply already began
                     continue
-                if not said and kind == "error" and resend < MAX_RESENDS:
+                if not said and not progress.irreversible and kind == "error" and resend < MAX_RESENDS:
                     refusal = _error_of(event)
                     fixed = mended(self._model, self._context, refusal) if refusal is not None else None
                     if fixed is not None:
@@ -109,6 +112,7 @@ class RepairingStream:
             # The mended request is the one answered: it replaces the
             # refused one in the attempt's request slot.
             from ..recording.capture import reopen_slot
+            check_dispatch(getattr(self._options, "signal", None))
             reopen_slot()
             self.current = self._stream_fn(self._model, fixed, self._options)
 
@@ -122,10 +126,6 @@ def repairing(
 ) -> RepairingStream:
     """``events`` wrapped so that a refusal of the request's shape is mended and sent again."""
     return RepairingStream(events, stream_fn, model, context, options)
-
-
-def _kind(event: Any) -> str | None:
-    return event.get("type") if isinstance(event, dict) else getattr(event, "type", None)
 
 
 def _error_of(event: Any) -> AssistantMessage | None:

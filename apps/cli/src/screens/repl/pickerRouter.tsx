@@ -33,7 +33,7 @@ import {
 import { randomLocalId, tsToDate } from './helpers.js';
 import { conversationItems, type ConversationList } from './conversationList.js';
 import { cancelExecution } from './cancelExecution.js';
-import { backendBase, backendFetch } from '../../utils/backend.js';
+import { applySessionChoice, type SessionPickerContext } from '../../commands/domainCommands.js';
 import { buildChannelPicker } from './pickers/channel.js';
 import { buildRegisterPicker } from './pickers/register.js';
 import { buildQuestionPicker } from './pickers/question.js';
@@ -63,6 +63,7 @@ const THINKING_EFFORTS: ThinkingEffort[] = ['off', 'minimal', 'low', 'medium', '
 
 export interface PickerCtx {
   client: BackendClient;
+  controls: SessionPickerContext;
   colors: ColorTheme;
   pushSystem: (text: string) => void;
 
@@ -217,7 +218,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
 
   if (pickerKind === 'harness') {
     const items: PickerItem<string>[] = [
-      { label: 'openprogram (built-in)', description: 'Native OpenProgram harness', value: '' },
+      { label: 'openprogram (built-in)', description: 'Native OpenProgram harness', value: 'openprogram' },
       ...harnessesList.map((h) => ({
         label: h.label || h.id,
         description: `${h.installed ? 'installed' : 'missing'} · ${h.signedIn ? 'signed-in' : 'signed-out'}${h.permissionPreset ? ` · ${h.permissionPreset}` : ''}`,
@@ -230,22 +231,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
         items={items}
         onSelect={(item) => {
           setPickerKind(null);
-          if (!conversationId) {
-            pushSystem('/harness needs an active conversation.');
-            return;
-          }
-          void backendFetch(`${backendBase()}/api/sessions/${encodeURIComponent(conversationId)}/harness`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ harness: item.value }),
-          }).then(async (resp) => {
-            if (!resp.ok) {
-              const err = (await resp.json().catch(() => ({}))) as { error?: string };
-              pushSystem(`Harness switch failed: ${err.error || `HTTP ${resp.status}`}`);
-            } else {
-              pushSystem(`Harness switched to ${item.value || 'openprogram'}.`);
-            }
-          }).catch((e) => pushSystem(`Harness switch failed: ${String(e)}`));
+          applySessionChoice(ctx.controls, 'harness', item.value);
         }}
         onCancel={() => setPickerKind(null)}
       />
@@ -264,12 +250,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
         }))}
         onSelect={(item) => {
           setPickerKind(null);
-          if (!conversationId) {
-            pushSystem('/project move needs an active conversation.');
-            return;
-          }
-          client.send({ action: 'move_session_to_project', session_id: conversationId, project_id: item.value });
-          pushSystem(`Moving session ${conversationId} -> ${item.label}.`);
+          applySessionChoice(ctx.controls, 'project', item.value);
         }}
         onCancel={() => setPickerKind(null)}
       />
@@ -465,16 +446,9 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
       <Picker
         title="Switch branch — Enter to checkout"
         items={items}
-        onSelect={(it) => {
-          if (!conversationId) { setPickerKind(null); return; }
-          client.send({
-            action: 'checkout_branch',
-            session_id: conversationId,
-            head_msg_id: it.value,
-          });
-          // Reload the conversation to repaint with the new HEAD chain.
-          client.send({ action: 'load_session', session_id: conversationId });
+        onSelect={(item) => {
           setPickerKind(null);
+          applySessionChoice(ctx.controls, 'branch', item.value);
         }}
         onCancel={() => setPickerKind(null)}
       />
@@ -655,14 +629,12 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
         maxVisible={40}
         labelShare={0.6}
         onSelect={(it) => {
-          // load_session — the server replies with a session_loaded
-          // frame that repaints the transcript and restores the saved
-          // tools/effort/permission settings (useWsEvents). The old
-          // 'load_conversation' action no longer exists server-side.
-          client.send({ action: 'load_session', session_id: it.value });
+          // The selected view owns its read, retries and timeout.
           setConversationId(it.value);
-          setCommitted([]);
-          setStreaming(null);
+          if (conversationId !== it.value) {
+            setCommitted([]);
+            setStreaming(null);
+          }
           setPickerKind(null);
         }}
         onCancel={() => setPickerKind(null)}

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Stream } from 'stream';
 import { renderSync } from '../src/runtime/index';
+import instances from '../src/runtime/ink/instances.js';
 
 /**
  * Render a tree with a stdin the test can type into. The stream claims
@@ -31,6 +32,8 @@ export function renderWithKeys(node: ReactNode) {
   const realColumns = process.stdout.columns;
   process.stdout.columns = 100;
   const instance = renderSync(node, { stdout, stdin, exitOnCtrlC: false, patchConsole: false });
+  let exited = false;
+  void instance.waitUntilExit().then(() => { exited = true; });
   const settle = () => new Promise((r) => setTimeout(r, 80));
   return {
     frames,
@@ -39,8 +42,12 @@ export function renderWithKeys(node: ReactNode) {
       (stdin as unknown as Stream.Readable).push(data);
       await settle();
     },
+    /** Draws every cell again: a frame holds only the cells that changed. */
+    repaint: () => instances.get(stdout)?.forceRedraw(),
     rerender: (next: ReactNode) => instance.rerender(next),
     settle,
+    /** Whether the tree left by itself (`app.exit()`). */
+    exited: () => exited,
     unmount: () => {
       instance.unmount();
       instance.cleanup();

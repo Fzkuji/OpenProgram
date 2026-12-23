@@ -6,12 +6,23 @@
 <p>Stop is an interrupt: occupancy is released on cancel intent, not when the old turn's thread dies.</p>
 
 <h2 id="stop">Stop</h2>
+<p>During checkout the client waits for the selected branch’s state before allowing Stop. It keeps the previous branch’s execution and <a href="send-queue-reliability.html#branch-destination">queued drafts</a> separate. On the first turn an execution ID can arrive before the first branch acknowledgement. Stop can already target that execution.</p>
 <ol>
 <li>Send <code translate="no">execution.cancel</code> for the canonical execution (<code translate="no">stopSession</code> in <code translate="no">use-chat-submit.ts</code>). Before the ack gives the turn an id, the cancel names the send instead, by <code translate="no">session_id</code> and <code translate="no">client_request_id</code>; a <code translate="no">/compact</code> or rewind is stopped with <code translate="no">operation.cancel</code> (<a href="../../runtime/execution/control.html#branch-operations">one foreground operation per branch</a>).</li>
 <li>Draw the live reply as <code translate="no">cancelled</code> through a Stop overlay (<code translate="no">stopOverlay</code>), keeping streamed text. The overlay sits over the row and never writes it: it ends when the server's row reaches a settled status, or when the server rejects that cancel's command id.</li>
-<li><code translate="no">setRunningTaskFor(sessionId, null, "always")</code>: the queue drains at 0ms and send is enabled. Send is never disabled for the old unwind.</li>
+<li><code translate="no">setRunningTaskFor(sessionId, null, "always")</code> releases the composer immediately. The client accepts follow-ups into the queue while the server releases the old turn. A matching clear or an idle state resumes delivery, with a bounded timeout if the reply is lost.</li>
 </ol>
 <p class="note"><code translate="no">cancelling: true</code> on the running task or <code translate="no">drain: "never"</code> would lock the composer until <code translate="no">running_task_clear</code>. Claude Code: Enter while running queues, Esc interrupts then sends the queue. Vercel AI SDK: stop aborts now.</p>
+
+<h2 id="send-receipts">Send receipts</h2>
+<p>A receipt answers one session and client request. An admitted duplicate confirms the original user message once. Only an ordered run state can say what still runs. A conflict returns the draft to the sender. A receipt for a different request cannot change the draft, attachments or Stop.</p>
+<p>Only a pending reservation authorizes one delayed repeat of the exact frame on the same socket. A Stop, disconnect or acknowledgement cancels that repeat. A missing answer has a deadline. The user can retry an unconfirmed text or queued send under the same ID. Editing starts a separate request. No transport frame is persisted.</p>
+<h2 id="foreground-identity">Foreground identity</h2>
+<ul>
+<li>The server orders branch occupancy with <code translate="no">run_seq</code>. An update for an individual execution has its own sequence. That sequence orders events for one execution only. A conflicting projection leaves the live owner intact.</li>
+<li>A pending chat send retains its request ID until the corresponding acknowledgement. An old acknowledgement cannot consume a newer request or its Stop. Match by execution first, then by the message for an unbound reservation. A reply row ID identifies display content only.</li>
+<li>A first foreground projection may restore an idle branch. A terminal update releases only the same execution. A completed execution cannot replace a different owner, even on a retry of the same user message.</li>
+</ul>
 
 <h2 id="invariants">Invariants</h2>
 <table class="stack fixed">
@@ -36,12 +47,14 @@
 <p class="note">The next <code translate="no">_try_reserve_run</code> does not wait for the old driver thread. A clear is honored only when it matches the slot's execution; an unscoped clear after stop-and-send is stale.</p>
 
 <h2 id="finishing">A message sent the moment a turn ends</h2>
-<p>A turn's terminal frame (<code translate="no">result</code>, or <code translate="no">error</code>) goes out before its slot is free: the turn still closes its execution record and context figures, then sends <code translate="no">running_task_clear</code>, about a tenth of a second later. A message sent on seeing "done" used to be refused <code translate="no">run_active</code> in that gap, and only the web page re-sends a refusal.</p>
+<p>A turn's terminal frame (<code translate="no">result</code>, or <code translate="no">error</code>) goes out after its execution has ended but before its slot is free: the run still settles its ending and context figures, then sends <code translate="no">running_task_clear</code>, about a tenth of a second later.</p>
+<p>A message sent on seeing "done" used to be refused <code translate="no">run_active</code> in that gap, and only the web page re-sends a refusal.</p>
 <table class="stack">
 <caption>Holder of the branch's slot, as a request for it arrives</caption>
 <thead><tr><th scope="col">Holder</th><th scope="col">The request</th></tr></thead>
 <tbody>
 <tr><th scope="row">A turn that has sent its terminal frame</th><td>Waits, with no lock held, until the slot is given back, then takes it; up to 5 seconds (<code translate="no">FINISHING_WAIT_SECONDS</code>), after which it is refused as before</td></tr>
+<tr><th scope="row">Nobody any more: it left after the request was refused</th><td>Tries once more</td></tr>
 <tr><th scope="row">A turn still running, any other operation</th><td>Refused at once, <code translate="no">run_active</code></td></tr>
 <tr><th scope="row">The same request (its key)</th><td>A repeat (<a href="../../runtime/execution/control.html#branch-operations">one foreground operation per branch</a>), never waited for</td></tr>
 </tbody>
@@ -49,7 +62,7 @@
 <ul>
 <li><strong>The mark</strong>: the turn runtime calls <code translate="no">run_slot.finishing</code> just before it sends the frame, so no one sees "done" while the slot does not know it. The slot is the one the turn's message id holds, wherever a switch moved it (<code translate="no">mark_run_finishing</code>).</li>
 <li><strong>Every entry</strong>: a send, a side-branch send, <code translate="no">reserve_operation</code> (retry, edit, function run) and the runtime's own turns (owner turns, channels, <code translate="no">--print --resume</code> through the Worker) all wait the same way.</li>
-<li><strong>Why not free the slot first</strong>: the finish-up writes the branch's execution record and figures, so a turn admitted then could write beside it. Codex does the same as here: the active turn is marked <code translate="no">finishing</code> before <code translate="no">TurnComplete</code>, and input that arrives meanwhile waits on it (<code translate="no">codex-rs/core/src/tasks/mod.rs</code> <code translate="no">on_task_finished</code>, <code translate="no">session/inject.rs</code>).</li>
+<li><strong>Why not free the slot first</strong>: the finish-up still writes the branch's figures and settles the ending, so a turn admitted then could write beside it. Codex does the same as here: the active turn is marked <code translate="no">finishing</code> before <code translate="no">TurnComplete</code>, and input that arrives meanwhile waits on it (<code translate="no">codex-rs/core/src/tasks/mod.rs</code> <code translate="no">on_task_finished</code>, <code translate="no">session/inject.rs</code>).</li>
 <li><strong>Why not in the client</strong>: the terminal client, <code translate="no">--print</code>, channels and scripts would each need their own retry.</li>
 <li><strong>Test</strong>: <code translate="no">tests/component/webui/chat/test_send_after_result.py</code> sends through the real chat handler the instant the first turn's <code translate="no">result</code> is broadcast.</li>
 </ul>
@@ -103,7 +116,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Mechanism</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">iter_until_cancelled</code></th><td>In <code translate="no">providers/streams/cancelable_stream.py</code>: polls the cancel signal every 250ms at most while one <code translate="no">__anext__</code> stays outstanding, then exits so <code translate="no">async with</code> closes the stream. Used by the Anthropic and OpenAI Completions adapters.</td></tr>
+<tr><th scope="row"><code translate="no">iter_until_cancelled</code></th><td>In <code translate="no">providers/streams/cancelable_stream.py</code>: asks for the cancel signal every 100 ms while one <code translate="no">__anext__</code> waits, then exits so <code translate="no">async with</code> closes the stream; the server sees the close within 250 ms. Used by the Anthropic, Google, Gemini subscription, OpenAI Completions, OpenAI Responses and Azure Responses adapters.</td></tr>
 <tr><th scope="row">No <code translate="no">wait_for</code></th><td>Do not <code translate="no">wait_for</code> the next chunk: the timeout cancels that read and kills httpx and OpenAI SSE iterators. Grok thinking often has no chunk for longer than 250ms, which would finalize an empty reply.</td></tr>
 <tr><th scope="row"><code translate="no">finish_reason</code></th><td>ends the turn. Grok and xAI often leave SSE open after the last token, so usage drains for <code translate="no">USAGE_DRAIN_S</code> (1.5 s), then <code translate="no">EventDone</code>.</td></tr>
 </tbody>

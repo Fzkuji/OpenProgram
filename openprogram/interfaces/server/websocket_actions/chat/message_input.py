@@ -2,6 +2,17 @@
 from __future__ import annotations
 
 
+class MessageRefused(ValueError):
+    """A file or a recording of the message cannot be used, so no turn starts.
+
+    Raised only before the turn is admitted; ``handle_chat`` answers it with
+    ``code`` and the text, which the sender sees."""
+
+    def __init__(self, code: str, text: str) -> None:
+        super().__init__(text)
+        self.code = code
+
+
 def _with_recording(text: str, recording_id) -> tuple[str, dict, list]:
     """Append a recording's step block to the message text.
 
@@ -15,16 +26,16 @@ def _with_recording(text: str, recording_id) -> tuple[str, dict, list]:
     from openprogram.programs._host import services as _services
     recording = _services.lookup("workflow_recording")
     if recording is None:
-        raise ValueError("Workflow recording is not enabled")
+        raise MessageRefused("recording_unavailable", "Workflow recording is not enabled")
     if not isinstance(recording_id, str):
-        raise ValueError("Invalid recording id")
+        raise MessageRefused("recording_unavailable", "Invalid recording id")
     live = recording.get(recording_id)
     if live is not None:
         live.finish("done")
     try:
         directory = recording.directory_of(recording_id)
     except recording.RecordingError:
-        raise ValueError("The recording no longer exists") from None
+        raise MessageRefused("recording_unavailable", "The recording no longer exists") from None
     block, images = recording.compose(directory)
     # The composer's placeholder for the optimistic bubble, and anything
     # else shaped like a recording block, gives way to the real one.

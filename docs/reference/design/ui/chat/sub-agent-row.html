@@ -56,12 +56,13 @@
 </table>
 
 <h2>Transcript load</h2>
-<p><code translate="no">load_sub_agent_transcript {session_id, job_id | head_id}</code> replies <code translate="no">sub_agent_transcript {view, head_id, turns, window}</code> and leaves the session head alone.</p>
+<p><code translate="no">load_sub_agent_transcript {session_id, job_id | head_id}</code> replies <code translate="no">sub_agent_transcript {session_id, view, head_id, turns, window}</code> and leaves the session head alone.</p>
 <ol>
 <li>With only <code translate="no">job_id</code>: resolve the head from the Job's execution input.</li>
 <li>Follow the newest user or assistant child to the branch tip, which reaches later messages to the agent.</li>
 <li>Return user and assistant rows in branch order, not storage order: a reply placeholder can be written before its prompt.</li>
 </ol>
+<p>Panels showing the same branch on one connection share an active read. Closing the last panel cancels any outstanding read and releases that view. Only replies on the current connection matching both session and view can update the transcript.</p>
 <p>The client replaces the agent's rows, keeps live rows the load did not include, and reloads when a Job of the agent reaches a terminal status.</p>
 <details>
 <summary>Where the reply id comes from</summary>

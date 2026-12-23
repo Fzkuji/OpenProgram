@@ -5,6 +5,7 @@ import copy
 import json
 from typing import Any
 
+from openprogram.models.providers.shared.message_history import history, is_user
 from openprogram.models.providers.types import TextContent, UserMessage
 
 
@@ -59,7 +60,8 @@ def _latest_user_text(messages: list) -> str:
 
 
 
-def _inject_memory_prefetch(llm_messages: list, block: str, anchor: str | None = None) -> bool:
+def _inject_memory_prefetch(llm_messages: list, block: str, anchor: str | None = None,
+                            carrier: list | None = None) -> bool:
     """Prefix ``block`` to the turn's user message in this request.
 
     The turn's message is the last user message, or, once the loop has added
@@ -84,44 +86,57 @@ def _inject_memory_prefetch(llm_messages: list, block: str, anchor: str | None =
     (``context.session_dag.render.with_turn_block``), with the same bytes; a message that
     already starts with it (a resumed turn rendered from its node) is left
     as it is.
+
+    ``carrier`` is the turn's own place for the copy: the same message with
+    the same block is the same object in every request of the turn, so what
+    is known of the request's messages holds (``message_history``).
     """
     from openprogram.runtime.context.session_dag.render import with_turn_block
 
     prefix = with_turn_block("", block)
-    if anchor and not any(_field(msg, "role") == "user" and _latest_user_text([msg]) == anchor
-                          for msg in llm_messages or []):
-        anchor = None
-    for index in range(len(llm_messages or []) - 1, -1, -1):
-        msg = llm_messages[index]
-        if _field(msg, "role") != "user" or isinstance(msg, RuntimeNote):
-            continue
-        if anchor and _latest_user_text([msg]) != anchor:
-            continue
-        content = _field(msg, "content")
-        if isinstance(content, str):
-            # A message rendered from history already carries its block.
-            if not content.startswith(prefix):
-                llm_messages[index] = _with(msg, "content", prefix + content)
-            return True
-        if isinstance(content, list):
-            for at, part in enumerate(content):
-                if _field(part, "type") != "text":
-                    continue
-                if str(_field(part, "text") or "").startswith(prefix):
-                    return True
-                text = prefix + str(_field(part, "text") or "")
-                parts = [*content[:at], _with(part, "text", text), *content[at + 1:]]
-                llm_messages[index] = _with(msg, "content", parts)
-                return True
-            # Image/file-only turn: append the turn block after media blocks
-            # so replay (with_media inserting media at index 0) produces the
-            # identical block ordering.
-            if prefix:
-                parts = [*content, TextContent(type="text", text=prefix)]
-                llm_messages[index] = _with(msg, "content", parts)
-                return True
+    users = history(llm_messages).where(_is_from_someone)[0]
+    if not users:
         return False
-    return False
+    index = next((index for index in reversed(users) if _latest_user_text([llm_messages[index]]) == anchor),
+                 users[-1]) if anchor else users[-1]
+    message = llm_messages[index]
+    if carrier and carrier[0] is message and carrier[1] == prefix:
+        llm_messages[index] = carrier[2]
+        return True
+    carrying = _carrying(message, prefix)
+    if carrying is None:
+        return False
+    if carrier is not None:
+        carrier[:] = message, prefix, carrying
+    llm_messages[index] = carrying
+    return True
+
+
+def _is_from_someone(message: Any) -> bool:
+    """A user-role message that is not the runtime's note for one request."""
+    return is_user(message) and not isinstance(message, RuntimeNote)
+
+
+def _carrying(msg: Any, prefix: str) -> Any:
+    """``msg`` with ``prefix`` in front of its text: itself when it carries it
+    already, or None when there is nothing to put it in."""
+    content = _field(msg, "content")
+    if isinstance(content, str):
+        # A message rendered from history already carries its block.
+        return msg if content.startswith(prefix) else _with(msg, "content", prefix + content)
+    if not isinstance(content, list):
+        return None
+    for at, part in enumerate(content):
+        if _field(part, "type") != "text":
+            continue
+        if str(_field(part, "text") or "").startswith(prefix):
+            return msg
+        text = prefix + str(_field(part, "text") or "")
+        return _with(msg, "content", [*content[:at], _with(part, "text", text), *content[at + 1:]])
+    # Image/file-only turn: append the turn block after media blocks
+    # so replay (with_media inserting media at index 0) produces the
+    # identical block ordering.
+    return _with(msg, "content", [*content, TextContent(type="text", text=prefix)]) if prefix else None
 
 
 def _field(item: Any, name: str) -> Any:

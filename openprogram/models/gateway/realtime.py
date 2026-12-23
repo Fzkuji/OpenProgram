@@ -232,12 +232,14 @@ async def dial(url: str, headers: dict[str, str], offered: list[str]) -> Upstrea
     from websockets.typing import Subprotocol
 
     from openprogram.host.security.http_proxy import proxy_for_url
+    from openprogram.host.security.websocket_proxy import client_connection
     host = urlparse(url).hostname or url
     try:
         connection = await connect(url, additional_headers=headers,
                                    subprotocols=[Subprotocol(p) for p in offered] or None,
                                    proxy=proxy_for_url(url), open_timeout=DIAL_SECONDS, max_size=READ_LIMIT,
-                                   ping_interval=None, user_agent_header=None)
+                                   ping_interval=None, user_agent_header=None,
+                                   create_connection=client_connection())
     except InvalidStatus as exc:
         status = exc.response.status_code
         body = bytes(exc.response.body or b"")

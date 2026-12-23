@@ -19,6 +19,7 @@ from openprogram.models.providers.types import (
     ToolResultMessage,
     UserMessage,
 )
+from tests.support.request_wire import sdk_body
 
 
 class _Stream:
@@ -42,7 +43,7 @@ def _params(monkeypatch, context, base_url="https://api.anthropic.com", retentio
     params = {}
 
     def stream(**kwargs):
-        params.update(kwargs)
+        params.update(sdk_body(kwargs))
         return _Stream()
 
     monkeypatch.setattr(

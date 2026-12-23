@@ -105,7 +105,6 @@ def _isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(home / ".openprogram"))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(home / ".openprogram"))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     state = home / ".openprogram"
@@ -891,12 +890,10 @@ def test_wave18c_p1_3_p1_4_p2_1_map_compensation_child_depth_wakeup_and_step_cac
 
         resumed_child = await engine.resume_from_signal(children[0].execution_id, "go_child", payload={"ok": 42})
         assert resumed_child.status == "completed"
-        # Wait briefly for parent wakeup task dispatched by notify_signal
-        for _ in range(100):
-            p_after = engine.get_run("parent-susp-1")
-            if p_after is not None and p_after.status == "completed":
-                break
-            await asyncio.sleep(0)
+        # notify_signal started a task that wakes the parent; it passes through threads (the stores).
+        async with asyncio.timeout(30.0):
+            while (p_after := engine.get_run("parent-susp-1")) is None or p_after.status != "completed":
+                await asyncio.sleep(0.005)
         p_final = engine.get_run("parent-susp-1")
         assert p_final is not None and p_final.status == "completed"
         assert json.dumps(p_final.outputs).find("42") != -1

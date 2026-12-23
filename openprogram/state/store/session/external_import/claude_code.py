@@ -31,6 +31,7 @@ import glob
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -151,6 +152,22 @@ def home_of(session_id: str, homes: Optional[list[Path]] = None) -> Optional[Pat
     return best[1] if best else None
 
 
+def folders(path: Path) -> Iterator[str]:
+    """The folder each record of the transcript names, in order. Read a line at
+    a time, so a caller that finds its folder reads no further."""
+    with open(path, "rb") as fh:
+        for line in fh:
+            if b'"cwd"' not in line:
+                continue
+            try:
+                record = _fast_json.loads(line)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            folder = record.get("cwd") if isinstance(record, dict) else None
+            if isinstance(folder, str) and folder:
+                yield folder
+
+
 def cwd_after(record: dict[str, Any], cwd: Optional[str]) -> Optional[str]:
     """The session's folder once ``record`` is read, ``cwd`` the folder before it.
 
@@ -161,24 +178,6 @@ def cwd_after(record: dict[str, Any], cwd: Optional[str]) -> Optional[str]:
         moved = record.get("relocatedCwd")
         return moved if isinstance(moved, str) and moved else cwd
     return cwd or record.get("cwd")
-
-
-def _records(path: Path) -> Iterator[dict[str, Any]]:
-    yielded = 0
-    with open(path, "rb") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = _fast_json.loads(line)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            if isinstance(record, dict):
-                yielded += 1
-                if (yielded & 255) == 0:
-                    time.sleep(0)
-                yield record
 
 
 def _title_from(record: dict[str, Any], titles: dict[str, str]) -> None:
@@ -327,22 +326,95 @@ def _result_text(content: Any) -> str:
     return "" if content is None else json.dumps(content, ensure_ascii=False)
 
 
-def _active_chain(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The records on the chain that ends at the newest conversation record."""
-    by_uuid = {r["uuid"]: r for r in records if isinstance(r.get("uuid"), str)}
-    leaf = next((r for r in reversed(records)
-                 if r.get("type") in ("user", "assistant")
-                 and not r.get("isSidechain") and r.get("uuid")), None)
-    chain: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    current = leaf
-    while current is not None and current["uuid"] not in seen:
-        seen.add(current["uuid"])
-        chain.append(current)
-        parent = current.get("parentUuid") or current.get("logicalParentUuid")
-        current = by_uuid.get(parent) if isinstance(parent, str) else None
-    chain.reverse()
-    return chain
+class Transcript:
+    """Where each record of a transcript stands, and which follows which.
+
+    Every line is parsed once, for the title, the folder and the chain that ends at the
+    newest conversation record; then only the chain's records are read, one at a time
+    (:meth:`records`). Kept parsed, a transcript's records take several times its size."""
+
+    def __init__(self) -> None:
+        self.titles: dict[str, str] = {}
+        self.cwd: Optional[str] = None
+        #: The record each one follows, by ``uuid``.
+        self.parents: dict[str, Optional[str]] = {}
+        #: The newest conversation record.
+        self.leaf: Optional[str] = None
+        self._places: dict[str, tuple[int, int]] = {}
+        self._models: dict[str, str] = {}
+        self._end = 0
+
+    def feed(self, raw: bytes) -> Optional[dict[str, Any]]:
+        """Take the file's next line; its record, None when it holds none."""
+        at, self._end = self._end, self._end + len(raw)
+        try:
+            record = _fast_json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            return None
+        if not isinstance(record, dict):
+            return None
+        _title_from(record, self.titles)
+        self.cwd = cwd_after(record, self.cwd)
+        uuid = record.get("uuid")
+        if isinstance(uuid, str):
+            self.parents[uuid] = parent_of(record)
+            self._places[uuid] = (at, len(raw))
+            if is_conversation(record):
+                self.leaf = uuid
+                if model := _model_of(record):
+                    self._models[uuid] = sys.intern(model)
+        return record
+
+    def chain(self) -> list[str]:
+        """The records on the chain that ends at the newest conversation record."""
+        chain: list[str] = []
+        seen: set[str] = set()
+        current = self.leaf
+        while current is not None and current in self.parents and current not in seen:
+            seen.add(current)
+            chain.append(current)
+            current = self.parents[current]
+        chain.reverse()
+        return chain
+
+    def model(self, chain: list[str]) -> str:
+        """The model of the chain's last answer."""
+        return next((self._models[uuid] for uuid in reversed(chain) if uuid in self._models), "")
+
+    def records(self, path: Path, chain: list[str]) -> Iterator[tuple[dict[str, Any], int]]:
+        """The records of ``chain`` and the length of each. Raises ``OSError`` when the file was
+        written over since it was fed."""
+        with open(path, "rb") as fh:
+            for count, uuid in enumerate(chain, 1):
+                if (count & 255) == 0:
+                    time.sleep(0)
+                at, length = self._places[uuid]
+                fh.seek(at)
+                try:
+                    record = _fast_json.loads(fh.read(length))
+                except (ValueError, UnicodeDecodeError):
+                    record = None
+                if not isinstance(record, dict) or record.get("uuid") != uuid:
+                    raise OSError(f"{path} was written over while it was read")
+                yield record, length
+
+
+def parent_of(record: dict[str, Any]) -> Optional[str]:
+    parent = record.get("parentUuid") or record.get("logicalParentUuid")
+    return parent if isinstance(parent, str) else None
+
+
+def is_conversation(record: dict[str, Any]) -> bool:
+    return (record.get("type") in ("user", "assistant") and not record.get("isSidechain")
+            and isinstance(record.get("uuid"), str) and bool(record["uuid"]))
+
+
+def _model_of(record: dict[str, Any]) -> str:
+    """The model an assistant record names; none for a note Claude Code wrote itself."""
+    if record.get("type") != "assistant" or record.get("isApiErrorMessage"):
+        return ""
+    model = (record.get("message") or {}).get("model") or ""
+    return "" if model.startswith("<") else model
 
 
 #: What Claude Code writes as a user record when a Stop interrupts it.
@@ -423,8 +495,7 @@ class _Fold:
             return
         if record.get("uuid"):
             turn.turn_id = str(record["uuid"])  # the turn's last assistant record: the engine knows it
-        model = message.get("model") or ""
-        if model and not model.startswith("<"):
+        if model := _model_of(record):
             turn.model = session.model = model
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
@@ -446,14 +517,14 @@ class _Fold:
         if ts:
             turn.ended_at = ts
 
-    def view(self, titles: dict[str, str], cwd: Optional[str]) -> ExternalSession:
-        """The session as read so far, its turns in a list of their own."""
+    def view(self, titles: dict[str, str], cwd: Optional[str], complete: Optional[int] = None) -> ExternalSession:
+        """The session as read so far, its turns (the first ``complete``) in a list of their own."""
         folded = self.session
         session = ExternalSession(agent=folded.agent, source_id=folded.source_id, path=folded.path,
                                   cwd=cwd, model=folded.model)
         # A built-in command (/clear, /model …) with nothing after it is a
         # control action, not a conversation turn.
-        session.turns = [t for t in folded.turns if t.blocks or not t.command]
+        session.turns = [t for t in folded.turns[:complete] if t.blocks or not t.command]
         first_user = session.turns[0].user_text if session.turns else ""
         session.title = _pick_title(titles, first_user)
         return session
@@ -461,13 +532,31 @@ class _Fold:
 
 def parse(path: Path) -> ExternalSession:
     """The whole transcript, read from the start."""
-    records = list(_records(path))
-    titles: dict[str, str] = {}
-    cwd: Optional[str] = None
-    for record in records:
-        _title_from(record, titles)
-        cwd = cwd_after(record, cwd)
+    [session] = parse_parts(path, None)
+    return session
+
+
+def parse_parts(path: Path, characters: Optional[int]) -> Iterator[ExternalSession]:
+    """The transcript as :func:`parse` reads it, after each ``characters`` or so of it: the
+    session with the turns that are complete by then (``more``), at last with all of them.
+
+    The turns are the same objects each time. The caller lets go of what it no longer needs
+    (``Turn.let_go``), so a long transcript is never held whole."""
+    transcript = Transcript()
+    with open(path, "rb") as fh:
+        for count, line in enumerate(fh, 1):
+            if (count & 255) == 0:
+                time.sleep(0)
+            transcript.feed(line)
     fold = _Fold(path)
-    for record in _active_chain(records):
+    chain = transcript.chain()
+    model, read = transcript.model(chain), 0
+    for record, length in transcript.records(path, chain):
+        turns = len(fold.session.turns)
         fold.feed(record)
-    return fold.view(titles, cwd)
+        if characters is not None and read >= characters and turns and len(fold.session.turns) > turns:
+            session = fold.view(transcript.titles, transcript.cwd, complete=turns)
+            session.model, session.more, read = model, True, 0
+            yield session
+        read += length
+    yield fold.view(transcript.titles, transcript.cwd)

@@ -65,6 +65,7 @@ def test_a_listing_touches_no_project_folder(tmp_path, monkeypatch):
     many projects there are and whether their folders exist."""
     import builtins
     import os
+    import threading
 
     _store(tmp_path, monkeypatch)
     work = tmp_path / "work"
@@ -85,7 +86,8 @@ def test_a_listing_touches_no_project_folder(tmp_path, monkeypatch):
 
     def recording(real):
         def call(path, *args, **kwargs):
-            calls.append(os.fspath(path) if isinstance(path, (str, bytes, os.PathLike)) else path)
+            calls.append((threading.get_ident(), str(
+                os.fspath(path) if isinstance(path, (str, bytes, os.PathLike)) else path)))
             return real(path, *args, **kwargs)
         return call
 
@@ -97,9 +99,11 @@ def test_a_listing_touches_no_project_folder(tmp_path, monkeypatch):
             patch.setattr(builtins, "open", recording(builtins.open))
             snapshot = ws_project._projects_snapshot(None)
         assert snapshot["status"] == "ready"
-        # Other threads of the test process read files of their own meanwhile;
-        # only what is read under this test's folder counts.
-        return snapshot, [path for path in calls if str(path).startswith(str(tmp_path))]
+        # No thread may read a project's folder. The registry's own reader may
+        # run meanwhile, so only this thread's reads are counted.
+        assert not [path for _, path in calls if path.startswith(str(work))]
+        here = threading.get_ident()
+        return snapshot, [path for thread, path in calls if thread == here and path.startswith(str(tmp_path))]
 
     register(4)
     ws_project._projects_snapshot(None)  # the registry file is read once
@@ -109,7 +113,6 @@ def test_a_listing_touches_no_project_folder(tmp_path, monkeypatch):
     many, many_calls = listing_calls()
 
     assert len(many["projects"]) == len(few["projects"]) + 20
-    assert not [path for path in many_calls if str(path).startswith(str(work))]
     assert few_calls, "the registry file itself is read"
     assert len(many_calls) == len(few_calls)
     states = {row["path"]: row for row in many["projects"] if row["path"].startswith(str(work))}

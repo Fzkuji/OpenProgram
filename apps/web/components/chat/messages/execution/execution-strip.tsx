@@ -30,6 +30,7 @@ import { McpAppView } from "./mcp-app-view";
 import { spawnFacts } from "@/lib/chat/transcript/owned-children";
 import { isAgentRunning, isStopped } from "@/lib/chat/transcript/row-status";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { Button } from "@/components/ui/button";
 
 import type { AssistantBlock, ChatMsg, DetailNode } from "@/lib/session-store";
 import { useSessionStore } from "@/lib/session-store";
@@ -44,8 +45,12 @@ import { fetchFullToolOutput } from "@/lib/net/tool-output";
 import { copyText as copyToClipboard } from "@/lib/clipboard";
 import { showToast } from "@/lib/format-utils/toast";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
+import { checkoutBranch } from "@/lib/runtime-bridge/session/checkout";
 import * as conversationsModule from "@/lib/runtime-bridge/session/conversations";
-import { loadSubAgentTranscript } from "@/lib/chat/transcript/sub-agent-transcripts";
+import { loadSubAgentTranscript, subAgentChatKey } from "@/lib/chat/transcript/sub-agent-transcripts";
+import { ELAPSED_CADENCE, formatElapsed } from "@/lib/format-utils/elapsed";
+import { stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
+import { useNow } from "@/lib/clock/use-now";
 import { SubAgentTranscript, subAgentKey } from "../cards/sub-agent-transcript";
 import { LlmNodeContent } from "./llm-node-content";
 import { ThinkingTranslateBar, useThinkingTranslation } from "./thinking-translate";
@@ -103,9 +108,12 @@ export function ExecutionStrip({
   stopped,
   status,
   expansionId,
+  parallel,
 }: {
   /** Keeps the reader's open or closed choice across rebuilds of this row. */
   expansionId?: string;
+  /** Multiple parallel branches share the rail with curved elbow connectors. */
+  parallel?: boolean;
   label: string | ToolGroupSummary;
   /** A live state after the sentence, such as a retry (retry-status.tsx). */
   status?: React.ReactNode;
@@ -136,6 +144,7 @@ export function ExecutionStrip({
     <div
       className="tl"
       data-open={open ? "1" : "0"}
+      data-parallel={parallel ? "1" : undefined}
       data-subagent-heads={subagentHeads?.filter(Boolean).join(" ") || undefined}
     >
       {/* No hover tip: the row is transcript content, not a control whose
@@ -229,9 +238,13 @@ export function StepRow({
   title,
   target,
   note,
+  noteClassName,
   error,
   running,
+  done,
   meta,
+  trailing,
+  underHead,
   actions,
   copyText,
   detail,
@@ -257,11 +270,18 @@ export function StepRow({
   title: string;
   /** Identifying argument, shown as a monospace chip after the title. */
   target?: string;
-  note?: string;
+  note?: React.ReactNode;
+  noteClassName?: string;
   error?: boolean;
   running?: boolean;
+  /** Completed cleanly — highlights the icon tile in the positive status tone. */
+  done?: boolean;
   /** Muted text before the buttons (a timestamp). */
   meta?: React.ReactNode;
+  /** Compact inline metadata shown before the chevron (e.g. elapsed time). */
+  trailing?: React.ReactNode;
+  /** Subtle live strip directly below the step head (e.g. hairline progress bar). */
+  underHead?: React.ReactNode;
   /** Buttons after Copy. */
   actions?: React.ReactNode;
   copyText?: string;
@@ -300,7 +320,7 @@ export function StepRow({
   const expanded = subSteps ? kidsOpen : openProp !== undefined ? openProp : stateKey
     ? (persistedOpen ?? stepOpenByDefault(view, icon))
     : open;
-  const copyValue = copyText ?? [title, target, note].filter(Boolean).join(" · ");
+  const copyValue = copyText ?? [title, target, typeof note === "string" ? note : ""].filter(Boolean).join(" · ");
   useEffect(() => {
     // Update the selected snapshot without changing the dock or its active tab.
     if (!detail || (onOpenDetail && !syncDetail)) return;
@@ -338,6 +358,19 @@ export function StepRow({
     if (onOpenDetail) onOpenDetail();
     else useSessionStore.getState().showDetail(detail);
   }
+  function onHeadKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (!toggleable || e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggle();
+    } else if (e.key === "ArrowRight" && !expanded) {
+      e.preventDefault();
+      toggle();
+    } else if (e.key === "ArrowLeft" && expanded) {
+      e.preventDefault();
+      toggle();
+    }
+  }
   const glyphName: SolarIconName = glyph ?? (icon === "thinking" ? "lightbulb-bolt"
     : icon === "subagent" ? "ghost"
     : icon === "llm" ? "cpu" : "sledgehammer");
@@ -352,7 +385,10 @@ export function StepRow({
     >
       <div
         className="tl-step-head"
-        onClick={toggle}
+        role={toggleable ? "button" : undefined}
+        tabIndex={toggleable ? 0 : undefined}
+        onClick={toggleable ? toggle : undefined}
+        onKeyDown={toggleable ? onHeadKeyDown : undefined}
         aria-expanded={toggleable ? expanded : undefined}
         style={toggleable ? undefined : { cursor: "default" }}
       >
@@ -362,6 +398,7 @@ export function StepRow({
             + (tone ? " t-" + tone : "")
             + (error ? " is-error" : "")
             + (running ? " is-running" : "")
+            + (done && !running && !error ? " is-done" : "")
             + (toggleable ? " is-toggleable" : "")
           }
           aria-hidden="true"
@@ -375,32 +412,42 @@ export function StepRow({
             <SolarIcon name={glyphName} size={20} motionPreset="none" />
           )}
         </span>
-        <span
-          className={"tl-step-title" + (error ? " is-error" : "")
-            + (detail ? " tl-step-link" : "")}
-          onClick={detail ? openDetail : undefined}
-        >
-          {codeRain ? <CodeRainText text={title} /> : title}
-        </span>
+        {detail ? (
+          <button
+            type="button"
+            className={"tl-step-title tl-step-link" + (error ? " is-error" : "")}
+            onClick={openDetail}
+          >
+            {codeRain ? <CodeRainText text={title} /> : title}
+          </button>
+        ) : (
+          <span className={"tl-step-title" + (error ? " is-error" : "")}>
+            {codeRain ? <CodeRainText text={title} /> : title}
+          </span>
+        )}
         {target ? <code className="tl-step-target">{target}</code> : null}
         {/* 不加 title：流式中 note 每个 delta 都在变，原生 tooltip 会
             钉死在视口角落变成"漂浮黑框"；全文本来就有行内展开可看。 */}
-        {note ? <span className="tl-step-note">{note}</span> : <span className="tl-step-note" />}
+        {note ? <span className={"tl-step-note" + (noteClassName ? " " + noteClassName : "")}>{note}</span> : <span className="tl-step-note" />}
+        {trailing}
         {toggleable ? <ChevronRight className="tl-step-chev" size={14} aria-hidden="true" /> : null}
         <span className="tl-step-act">
           {meta}
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             className="tl-btn"
             onClick={copy}
             aria-label={copied ? text("Copied", "已复制") : text("Copy", "复制")}
           >
             {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
             <span className="tl-btn-label">{copied ? text("Copied", "已复制") : text("Copy", "复制")}</span>
-          </button>
+          </Button>
           {actions}
         </span>
       </div>
+      {underHead}
       {inlineBody ? (
         <Collapse open={expanded}>
           <div className="tl-step-body">{inlineBody}</div>
@@ -532,6 +579,10 @@ export const FunctionStep = memo(function FunctionStep({
     ? `${sessionId}:${block.message_id}:${block.node_id || block.tool_call_id}` : null;
   const [fullResult, setFullResult] = useState<string | undefined>(() => (fullKey ? fullOutputs.get(fullKey) : undefined));
   const [loadingFull, setLoadingFull] = useState(false);
+  // The results of a turn share a limit, so a later update can cut one this
+  // card already held whole. An open detail must not shrink with it.
+  const [heldResult, setHeldResult] = useState<AssistantBlock["result"]>();
+  if (!block.truncated && block.result !== heldResult) setHeldResult(block.result);
   const { text } = useTranslation();
   useMachineNames();
   const isError = !!block.is_error;
@@ -540,7 +591,7 @@ export const FunctionStep = memo(function FunctionStep({
   const unknown = outcome === "unknown";
   const name = block.tool || "?";
   const kids = tree?.children || [];
-  const result = fullResult ?? block.result;
+  const result = fullResult ?? (block.truncated ? heldResult : undefined) ?? block.result;
   const view = presentTool(name, block.input, text);
   // An MCP tool's own view is the card's body, open unless the reader closed it.
   const [appChosen, setAppOpen] = useChosenOpen(expansionId);
@@ -827,6 +878,26 @@ export function TreeStep({ node, actions, defaultKidsOpen, sessionId, ended }: {
   );
 }
 
+function subAgentStartedAtMs(card: ChatMsg): number | null {
+  const rawStarted = (card.attach as { started_at?: unknown } | undefined)?.started_at;
+  if (typeof rawStarted === "number" && Number.isFinite(rawStarted) && rawStarted > 0) {
+    return rawStarted > 1e12 ? rawStarted : rawStarted * 1000;
+  }
+  const ts = card.timestamp;
+  if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+    return ts > 1e12 ? ts : ts * 1000;
+  }
+  return null;
+}
+
+function oneLineSummary(raw: string, maxChars: number): string {
+  const firstLine = (raw || "").split(/\r?\n/).map((part) => part.trim()).find(Boolean) || "";
+  if (!firstLine) return "";
+  const line = stripPreviewMarkdown(firstLine).trim();
+  if (!line) return "";
+  return line.length > maxChars ? `${line.slice(0, maxChars - 1)}…` : line;
+}
+
 /** 子代理步骤：轮次里子代理唯一的显示处。状态在摘要位；点行内联展开它
  *  自己的对话（任务、步骤、回复，运行中实时）；Open ↗ 把主视图切到它最新
  *  的回复；运行中可取消。 */
@@ -847,17 +918,43 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const running = isAgentRunning(status);
   const cancelling = status === "cancelling";
   const isError = status === "errored";
-  const statusNote = cancelling
-    ? text("cancelling…", "正在取消")
-    : running
-    ? text("running…", "运行中…")
-    : status === "cancelled"
-      ? text("cancelled", "已取消")
-      : isError
-        ? text("errored", "出错")
-        : text("completed", "已完成");
+  const isCancelled = status === "cancelled";
+  const isCompleted = !running && !cancelling && !isError && !isCancelled;
   const targetSessionId = attach.session_id || "";
   const targetHead = attach.head_id || "";
+  const chatKey = targetSessionId ? subAgentChatKey(targetSessionId, subAgentKey(card)) : "";
+  const liveActivity = useSessionStore((state) => {
+    if (!running || !chatKey) return "";
+    const order = state.messageOrder[chatKey];
+    if (!order || order.length === 0) return "";
+    const last = state.rowsByView[chatKey]?.[order[order.length - 1]];
+    if (!last) return "";
+    const blocks = last.blocks;
+    if (Array.isArray(blocks) && blocks.length > 0) {
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        const b = blocks[i];
+        if (b?.type === "tool" && b.tool) {
+          return presentTool(b.tool, typeof b.input === "string" ? b.input : undefined, text).title || b.tool;
+        }
+      }
+    }
+    return oneLineSummary(last.content || "", 64);
+  });
+  const startedAtMs = subAgentStartedAtMs(card);
+  const nowMs = useNow(running && startedAtMs !== null ? ELAPSED_CADENCE : null, startedAtMs ?? 0);
+  const elapsed = startedAtMs !== null && running
+    ? formatElapsed(Math.max(0, nowMs - startedAtMs) / 1000, text)
+    : "";
+  const conclusion = isCompleted ? oneLineSummary(card.content || "", 96) : "";
+  const statusNote: React.ReactNode = cancelling
+    ? text("cancelling…", "正在取消")
+    : running
+      ? <ShimmerText className="tl-agent-shimmer" text={liveActivity || text("running…", "运行中…")} />
+      : isCancelled
+        ? text("cancelled", "已取消")
+        : isError
+          ? text("errored", "出错")
+          : conclusion || text("completed", "已完成");
   // Show the agent's own conversation in the main view at its newest reply;
   // the sub-agent branch banner there leads back. While the conversation
   // runs its head cannot move, so the agent opens here in the row instead.
@@ -881,7 +978,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
       });
       return;
     }
-    const moved = target ? await conversationsModule.checkoutBranch(targetSessionId, target) : { ok: false };
+    const moved = target ? await checkoutBranch(targetSessionId, target) : { ok: false };
     if (!moved.ok) setOpen(true);
   }
   function cancel(e: React.MouseEvent) {
@@ -906,8 +1003,14 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
       expansionId={expansionId ?? `card:${card.id}`}
       title={`${text("Sub-agent", "子代理")}: ${name}`}
       note={statusNote}
+      noteClassName={isCompleted && conclusion ? "is-done" : undefined}
       running={running}
+      done={isCompleted}
       error={isError}
+      trailing={elapsed ? <span className="tl-agent-elapsed">{elapsed}</span> : undefined}
+      underHead={running && !open ? (
+        <div className="tl-agent-progress" aria-hidden="true"><i /></div>
+      ) : undefined}
       detail={detail}
       dataMsgId={card.id}
       dataHeadId={targetHead || undefined}
@@ -922,8 +1025,10 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
           {(running || cancelling)
             && attach.execution_id
             && typeof attach.status_version === "number" ? (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="xs"
               className="tl-btn"
               onClick={cancel}
               disabled={cancelling}
@@ -935,18 +1040,20 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
                   ? text("Cancelling…", "正在取消")
                   : text("Cancel execution", "取消运行")}
               </span>
-            </button>
+            </Button>
           ) : null}
           {targetSessionId ? (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="xs"
               className="tl-btn"
               onClick={(e) => void goTo(e)}
               aria-label={text("Open", "打开对话")}
             >
               <ArrowUpRight size={12} aria-hidden="true" />
               <span className="tl-btn-label">{text("Open", "打开对话")}</span>
-            </button>
+            </Button>
           ) : null}
         </>
       }
@@ -968,6 +1075,7 @@ export function SubAgentStrip({ cards, streaming, sessionId, expansionId }: {
     <ExecutionStrip
       expansionId={expansionId}
       streaming={streaming}
+      parallel={cards.length > 1}
       subagentHeads={facts.spawnHeads}
       label={summarizeToolGroup([], { text, ...facts, sessionId })}
     >

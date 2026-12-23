@@ -89,7 +89,15 @@ async def handle_search_messages(ws, cmd: dict):
     offset = max(0, int(raw_offset)) if isinstance(raw_offset, (int, float)) and not isinstance(raw_offset, bool) else 0
     request_id = cmd.get("request_id")
 
-    if not query or _superseded(ws, cmd):
+    stopped = False
+
+    def superseded() -> bool:
+        """Asked while the search runs; it stops once this is true."""
+        nonlocal stopped
+        stopped = stopped or _superseded(ws, cmd)
+        return stopped
+
+    if not query or superseded():
         await ws.send_text(json.dumps({
             "type": "search_results",
             "data": {
@@ -110,18 +118,17 @@ async def handle_search_messages(ws, cmd: dict):
     project_name = _project_names()
     allowed_ids = _project_member_ids(project_id_filter) if project_id_filter else None
 
-    def _run_search() -> tuple[list[dict], bool]:
-        target_count = offset + limit + 1
-        search_limit = (
-            max(target_count * 4, 150)
-            if (group_by_session or project_id_filter or not include_archived)
-            else target_count
-        )
+    def _run_search() -> tuple[list[dict], bool, int]:
+        # Filtering and grouping happen in the search: done here, on the newest
+        # hits only, one long agent run would hide every other session.
+        scope = {"agent_id": agent_id_filter, "session_ids": allowed_ids, "include_archived": include_archived}
+        hits, index_pending = [], 0
         try:
-            hits = db.search_messages(query, agent_id=agent_id_filter, limit=search_limit)
+            hits = (db.search_sessions(query, cancelled=superseded, **scope) if group_by_session
+                    else db.search_messages(query, cancelled=superseded, limit=offset + limit + 1, **scope))
+            index_pending = db.unindexed_count(**scope)
         except Exception as e:
             _s._log(f"[search] failed: {e}")
-            hits = []
 
         meta_cache: dict[str, dict] = {}
 
@@ -173,25 +180,18 @@ async def handle_search_messages(ws, cmd: dict):
             sid = h.get("session_id") or ""
             if not sid:
                 continue
-            if allowed_ids is not None and sid not in allowed_ids:
-                continue
             sess = _sess_meta(sid)
-            archived = bool(sess.get("archived"))
-            if not include_archived and archived:
-                continue
-            content = h.get("content") or ""
-            preview = _extract_snippet(content, query)
             results.append({
                 "session_id": sid,
                 "session_title": h.get("session_title") or sess.get("title") or sid,
                 "session_source": h.get("session_source") or sess.get("source") or "",
                 "message_id": h.get("id"),
                 "role": h.get("role"),
-                "preview": preview,
-                "content": content,
+                "preview": "",
+                "content": h.get("content") or "",
                 "timestamp": h.get("timestamp"),
                 "updated_at": sess.get("updated_at") or sess.get("created_at") or h.get("timestamp") or 0,
-                "archived": archived,
+                "archived": bool(sess.get("archived")),
                 "project": project_name(sid),
                 "channel": sess.get("channel") or None,
                 "harness": sess.get("harness") or None,
@@ -269,10 +269,15 @@ async def handle_search_messages(ws, cmd: dict):
             ordered = results
 
         page = ordered[offset : offset + limit]
+        for item in page:
+            if item["match_kind"] == "message":
+                # Clients draw the snippet; the message itself can be a megabyte.
+                item["preview"] = _extract_snippet(item["content"], query)
+                item["content"] = ""
         has_more = len(ordered) > offset + limit
-        return page, has_more
+        return page, has_more, index_pending
 
-    results, has_more = await _session_io(_run_search)
+    results, has_more, index_pending = await _session_io(_run_search)
     await ws.send_text(json.dumps({
         "type": "search_results",
         "data": {
@@ -282,6 +287,10 @@ async def handle_search_messages(ws, cmd: dict):
             "has_more": has_more,
             "next_offset": (offset + len(results)) if has_more else None,
             "action": "search_messages",
+            # Conversations whose messages the index does not have yet.
+            **({"index_pending": index_pending} if index_pending else {}),
+            # Stopped before its end: what it found is not the answer.
+            **({"superseded": True} if stopped else {}),
             **({"request_id": request_id} if request_id is not None else {}),
         },
     }, ensure_ascii=False, default=str))

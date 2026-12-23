@@ -39,18 +39,37 @@ incremental="${OPENPROGRAM_INCREMENTAL_ASSETS:-}"
 dependency_stamp() {
   (cd "$repo_root" && cat package.json package-lock.json apps/*/package.json | shasum -a 256 | cut -d' ' -f1)
 }
-# Everything the Web export can be built from: every tracked file but Python,
-# the documentation and the tests, with the Node that builds it. Empty when
-# the checkout has changes Git does not hold, and the export is then built.
-web_inputs_stamp() {
+# What a part can be built from: every tracked file but those the pattern
+# leaves out, the named ones in any case, and the Node that builds it. Empty
+# when the checkout has changes Git does not hold, and the part is then built.
+inputs_stamp() {
   (
     cd "$repo_root"
     test -z "$(git status --porcelain --untracked-files=all 2>/dev/null || echo unknown)" || exit 0
-    { node --version; git ls-tree -r HEAD | grep -v -E '\.py$|	(docs|tests)/'; } |
+    { node --version; git ls-tree -r HEAD | grep -v -E "$1"; git ls-tree -r HEAD -- "${@:2}"; } |
       shasum -a 256 | cut -d' ' -f1
   )
 }
+never_built='	(tests|examples|website|translations|\.github|\.claude)/|	[^/]*\.md$|	apps/(desktop|mobile|tailnet)/|	scripts/(benchmarks|checks|docs_site|git-hooks|local-instances|maintenance|publishing|testing)/'
+# The Web reads two tables of the Python package and nothing else outside its folder.
+web_inputs_stamp() {
+  inputs_stamp "\.py\$|	(docs|openprogram|apps/cli|apps/web/tests)/|$never_built" \
+    openprogram/programs/_host/framework/interface_commands.json openprogram/state/user/keybinding_actions.json
+}
+# The terminal UI is built from a few source files of the Web; esbuild reads
+# the settings beside them.
+cli_inputs_stamp() {
+  inputs_stamp "\.py\$|	(docs|openprogram|apps/cli/tests|apps/web)/|$never_built" \
+    apps/web/lib/keybindings apps/web/lib/vim apps/web/package.json apps/web/tsconfig.json \
+    openprogram/programs/_host/framework/interface_commands.json openprogram/state/user/keybinding_actions.json
+}
+# The reference pages are generated from the Python package, and the site has the App's icon.
+docs_inputs_stamp() {
+  inputs_stamp "	apps/|$never_built" scripts/docs_site apps/web/app/favicon.ico
+}
 web_stamp_file="$next_build_dir/cache/.openprogram-export-inputs"
+cli_stamp_file="$next_build_dir/cache/.openprogram-cli-inputs"
+docs_stamp_file="$next_build_dir/cache/.openprogram-docs-inputs"
 
 command -v npm >/dev/null 2>&1 || {
   printf 'npm is required to stage release Web assets\n' >&2
@@ -92,26 +111,32 @@ rm -rf "$web_dir/public/document-assets/office"
     rm -rf "$source_dir"
     if test -n "$incremental" && test -d "$next_build_dir/cache"; then
       find "$next_build_dir" -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} +
-      max_webpack_cache_mb="${OPENPROGRAM_MAX_WEBPACK_CACHE_MB:-1024}"
-      webpack_cache_dir="$next_build_dir/cache/webpack"
-      if test -d "$webpack_cache_dir"; then
-        webpack_cache_kb="$(du -sk "$webpack_cache_dir" 2>/dev/null | awk '{print $1}')"
-        if test -n "$webpack_cache_kb" && test "$webpack_cache_kb" -gt $((max_webpack_cache_mb * 1024)); then
-          printf 'pruning oversized Next.js webpack cache (%d MB > %d MB)\n' "$((webpack_cache_kb / 1024))" "$max_webpack_cache_mb"
-          rm -rf "$webpack_cache_dir"
-        fi
-      fi
     else
       rm -rf "$next_build_dir"
     fi
-    # Client source maps outgrow V8's default heap (a quarter of RAM) on a 7 GB machine.
+    # V8's default heap is a quarter of the RAM; keep the type check clear of it on a 7 GB machine.
     NODE_OPTIONS="--max-old-space-size=4096 ${NODE_OPTIONS:-}" NEXT_IGNORE_INCORRECT_LOCKFILE=1 npm run build --workspace apps/web
     if test -n "$web_stamp" && test -d "$next_build_dir/cache"; then
       printf '%s\n' "$web_stamp" > "$web_stamp_file"
     fi
   fi
-  npm run build:standalone --workspace apps/cli
-  npm run build:release --workspace apps/cli
+  cli_stamp=""
+  if test -n "$incremental"; then
+    cli_stamp="$(cli_inputs_stamp)"
+  fi
+  if test -n "$cli_stamp" && test -f apps/cli/dist/index-standalone.cjs \
+    && test -f openprogram/interfaces/cli/dist/index.mjs \
+    && test "$cli_stamp" = "$(cat "$cli_stamp_file" 2>/dev/null)"; then
+    printf 'nothing the terminal UI is built from changed; the last build is staged\n'
+  else
+    rm -f "$cli_stamp_file"
+    npm run build:standalone --workspace apps/cli
+    npm run build:release --workspace apps/cli
+    if test -n "$cli_stamp"; then
+      mkdir -p "$(dirname "$cli_stamp_file")"
+      printf '%s\n' "$cli_stamp" > "$cli_stamp_file"
+    fi
+  fi
 )
 
 test -f "$source_dir/index.html" || {
@@ -123,7 +148,14 @@ test -f "$repo_root/apps/cli/dist/index-standalone.cjs" || {
   exit 1
 }
 
-if test -n "$node_modules_source"; then
+docs_stamp=""
+if test -n "$incremental"; then
+  docs_stamp="$(docs_inputs_stamp)"
+fi
+if test -n "$docs_stamp" && test -f "$docs_source_dir/index.html" \
+  && test "$docs_stamp" = "$(cat "$docs_stamp_file" 2>/dev/null)"; then
+  printf 'nothing the documentation is built from changed; the last site is staged\n'
+elif test -n "$node_modules_source"; then
   test -n "${OPENPROGRAM_DOCS_PYTHON:-}" || {
     printf -- '--node-modules needs OPENPROGRAM_DOCS_PYTHON\n' >&2
     exit 1
@@ -135,6 +167,7 @@ else
     printf 'uv is required to stage release documentation\n' >&2
     exit 1
   }
+  rm -f "$docs_stamp_file"
   (
     cd "$repo_root"
     # torch 2.2.2 Intel wheels are cp311/cp312 only; hosted runners default to 3.13+.
@@ -142,6 +175,10 @@ else
       --with markdown-it-py --with mdit-py-plugins --with pygments \
       python -m scripts.docs_site.build
   )
+  if test -n "$docs_stamp"; then
+    mkdir -p "$(dirname "$docs_stamp_file")"
+    printf '%s\n' "$docs_stamp" > "$docs_stamp_file"
+  fi
 fi
 test -f "$docs_source_dir/index.html" || {
   printf 'Docs build did not produce %s/index.html\n' "$docs_source_dir" >&2

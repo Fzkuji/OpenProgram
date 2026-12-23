@@ -71,7 +71,7 @@ print(json.dumps({'record': store.get(record['id']), 'output': store.output(reco
 ''', str(store.path), initial["id"]], env=env, capture_output=True, text=True, timeout=120)
         assert result.returncode == 0, result.stdout + result.stderr
         observed = json.loads(result.stdout.strip().splitlines()[-1])
-        for key in ("id", "pid", "pid_identity", "supervisor_pid", "supervisor_identity"):
+        for key in ("id", "pid", "pid_identity", "supervisor_pid", "supervisor_start"):
             assert observed["record"][key] == initial[key]
         # The terminal echoes the typed line before the program prints it back.
         assert [line.strip() for line in observed["output"].splitlines()] == [

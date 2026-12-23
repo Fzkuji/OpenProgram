@@ -45,7 +45,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Preview scope</th><td>Stored by conversation ID, independent of the chat tab. Navigating a tab shows only the selected conversation's preview.</td></tr>
+<tr><th scope="row">Preview scope</th><td>Resources belong to a conversation. Each branch remembers its own selection, visibility and expanded state independently of the chat tab. Closing a preview before the branch is known applies only to the first confirmed branch. A single controller chooses the visible preview across panes.</td></tr>
 <tr><th scope="row">Private Page</th><td>A retained agent Page not opened as a top tab belongs to its conversation. Inventory, turn context, screenshot, resolve, activation and close enforce this by trusted execution attribution.</td></tr>
 <tr><th scope="row">Open page</th><td>Makes it a regular tab: others may discover it and acquire it when the exclusive Page lease permits. Provenance and preview ownership do not change.</td></tr>
 <tr><th scope="row">Pending results</th><td>Must still match the current access scope before delivery</td></tr>

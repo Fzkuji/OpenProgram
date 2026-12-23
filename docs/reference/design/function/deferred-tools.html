@@ -77,6 +77,8 @@
 
 <h2 id="codex">A search that loads nothing</h2>
 <p>A <code translate="no">tool_search</code> result has two parts: the loads (<code translate="no">details["loads"]</code>) and a note (<code translate="no">details["note"]</code>), the words for everything it did not load. Both are stored on the tool node, so every later request sends the same bytes.</p>
+
+<p>With the first loaded tool of an MCP server the note also holds the server's own instructions (<a href="../integrations/extensions/mcp-integration.html#instructions">MCP client integration</a>); in the result text they stand after the definitions.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Asked for</th><th scope="col">Note</th><th scope="col">Loads</th></tr></thead>
 <tbody>

@@ -9,6 +9,7 @@ import { usageUrls } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
 import { ChartNoAxesColumn } from "lucide-react";
 import { ManageEmptyState, ManageSubnav } from "@/components/ui/manage-page";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HoverTip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -105,6 +106,20 @@ export function catColor(idx: number): string {
   return PALETTE[idx % PALETTE.length];
 }
 
+/** Resolve a summary row name to its trend series index so chart segments,
+ *  legend dots, and breakdown bars share colors even when summary rows carry
+ *  colon-delimited sub-kinds (e.g. `memory:organize` -> `memory`). */
+export function resolveCategoryIndex(name: string, categories: readonly string[]): number {
+  const exact = categories.indexOf(name);
+  if (exact >= 0) return exact;
+  const sep = name.indexOf(":");
+  if (sep > 0) {
+    const byPrefix = categories.indexOf(name.slice(0, sep));
+    if (byPrefix >= 0) return byPrefix;
+  }
+  return -1;
+}
+
 // ── formatters ──────────────────────────────────────────────────────────────
 
 const WHOLE = new Intl.NumberFormat("en-US");
@@ -177,7 +192,7 @@ function CategoryBars({
   return (
     <div className={local.barsWrap}>
       {rows.map((r) => {
-        const ci = categories.indexOf(r.name);
+        const ci = resolveCategoryIndex(r.name, categories);
         return (
           <div key={r.name} className="contents">
             <span className={local.barLabel}>{r.name || "—"}</span>
@@ -334,19 +349,19 @@ export function TokenUsageSection() {
         <ToggleGroup
           type="single"
           variant="segmented"
-          size="sm"
           value={String(days)}
           onValueChange={(value) => { if (value) setDays(Number(value) as PeriodDays); }}
           aria-label={text("Time period", "统计时段")}
         >
           {PERIOD_OPTIONS.map((period) => (
             <ToggleGroupItem key={period} value={String(period)}>
-              {`${period}d`}
+              {text(`${period}d`, `${period} 天`)}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
       }
     >
+        {(!summary || !shownTrend) && <DelayedLoading loading rows={5} />}
         {totals && totals.events === 0 && (
           <ManageEmptyState
             compact

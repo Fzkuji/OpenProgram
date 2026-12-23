@@ -10,9 +10,9 @@
    text vertically. Drop the gutter to a plain padding and let the column
    use the full pane width. */
 .peer-session-pane {
-  /* No floating controls or rail here: the composer keeps its old 32px
-     side margin inside its 24px padding. */
-  --chat-column-gutter: 56px;
+  /* Matches main pane's composer side margin (24px inputArea padding + 40px
+     content alignment = 64px) so bubbles and composer align flush. */
+  --chat-column-gutter: 64px;
 }
 /* Top edge fade under the split-pane drag handle so scrolled prose never
    collides sharply with the centered ••• grip. */
@@ -69,11 +69,7 @@
 .peer-session-pane .message.assistant .message-actions-footer {
   padding-left: 0;
 }
-/* User bubble + its footer keep the same (small) right edge together. */
+/* User bubble aligns flush with the composer column (same right edge as main pane). */
 .peer-session-pane .message.user .message-content {
   max-width: 88%;
-  margin-right: 8px;
-}
-.peer-session-pane .message.user .message-actions-footer {
-  margin-right: 8px;
 }

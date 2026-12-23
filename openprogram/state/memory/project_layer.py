@@ -175,7 +175,10 @@ def read_layers(session_id: str | None = None, *, personal: Path | None = None):
     from .policy import primary_read_space
     from .retrieval.layers import Layer, LayeredMemory
 
-    personal = Layer(PERSONAL, Path(personal) if personal else store.ensure())
+    # Automatic recall can search an empty personal directory without
+    # initializing Git. Keep the layer so project and other authorized
+    # spaces are still searched with the same ranking and labels.
+    personal = Layer(PERSONAL, Path(personal) if personal else store.ensure(initialize_empty=False))
     project = project_root(session_id)
     # A policy with several read spaces reads each in turn; the project is
     # read with the first of them only, so its hits are not repeated.

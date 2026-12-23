@@ -43,7 +43,7 @@
   "codeRepository": "https://github.com/Fzkuji/OpenProgram",
   "license": "https://github.com/Fzkuji/OpenProgram/blob/main/LICENSE",
   "programmingLanguage": "Python",
-  "runtimePlatform": "Python 3.11 or later",
+  "runtimePlatform": "Python 3.12 or later",
   "sameAs": [
     "https://github.com/Fzkuji/OpenProgram",
     "https://arxiv.org/abs/2606.15874",
@@ -813,11 +813,11 @@ footer{padding:72px 0 48px}
 
   // Recommend the build for the visitor's system, as a vendor download page does.
   var BUILDS={
-    "mac-arm64":{file:"OpenProgram-mac-arm64.dmg",label:"Download for macOS",caption:"Apple Silicon · macOS 13.5 or later",plat:"mac"},
-    "mac-x64":{file:"OpenProgram-mac-x64.dmg",label:"Download for macOS",caption:"Intel · macOS 13.5 or later",plat:"mac"},
-    "win-x64":{file:"OpenProgram-win-x64.exe",label:"Download for Windows",caption:"x64 · Windows 10 or 11",plat:"win"},
-    "linux-x64":{file:"OpenProgram-linux-amd64.deb",label:"Download for Linux",caption:"x86_64 .deb · Ubuntu 22.04 or later",plat:"linux"},
-    "linux-arm64":{file:"OpenProgram-linux-arm64.deb",label:"Download for Linux",caption:"arm64 .deb · Ubuntu 22.04 or later",plat:"linux"}
+    "mac-arm64":{label:"Download for macOS",caption:"Apple Silicon · macOS 13.5 or later",plat:"mac"},
+    "mac-x64":{label:"Download for macOS",caption:"Intel · macOS 13.5 or later",plat:"mac"},
+    "win-x64":{label:"Download for Windows",caption:"x64 · Windows 10 or 11",plat:"win"},
+    "linux-x64":{label:"Download for Linux",caption:"x86_64 .deb · Ubuntu 22.04 or later",plat:"linux"},
+    "linux-arm64":{label:"Download for Linux",caption:"arm64 .deb · Ubuntu 22.04 or later",plat:"linux"}
   };
   function apply(key){
     var caption=document.querySelector("[data-caption]");
@@ -835,7 +835,9 @@ footer{padding:72px 0 48px}
       caption.textContent="For macOS, Windows and Linux. Open this page on your computer to install.";
       return;
     }
-    document.querySelectorAll("[data-primary]").forEach(function(a){a.href="latest.html?"+build.file});
+    // The menu's own link: publishing points it at the release's file.
+    var file=document.querySelector('.dl-item[data-build="'+key+'"]').getAttribute("href");
+    document.querySelectorAll("[data-primary]").forEach(function(a){a.href=file});
     document.querySelectorAll("[data-primary-label]").forEach(function(l){l.textContent=build.label});
     caption.innerHTML="v1.15.15 · "+build.caption+' · <a href="#download">Other platforms</a>';
     pick(build.os||build.plat);

@@ -430,7 +430,7 @@ export function McpPage({
             />}
           </div>
           {selectedServer && (
-            <DialogFooter className="flex-wrap">
+            <DialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:flex-row sm:flex-wrap sm:justify-end">
               <Button
                 variant="destructive"
                 className="sm:mr-auto"
@@ -457,6 +457,14 @@ export function McpPage({
               </Button>
               <Button
                 variant="elevated"
+                onClick={() => setSelected(null)}
+                disabled={isBusy}
+              >
+                {text("Close", "关闭")}
+              </Button>
+              <Button
+                variant="default"
+                className="col-span-2 sm:col-span-1"
                 onClick={() => { const target = selectedServer; setSelected(null); openEdit(target); }}
                 disabled={isBusy}
               >

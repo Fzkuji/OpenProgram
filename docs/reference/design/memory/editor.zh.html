@@ -7,7 +7,7 @@
 <tbody>
 <tr><th scope="row">打开</th><td>主题或 Core 源记录显示渲染后的 Markdown，带脚注和链接。控件：预览、编辑、历史。</td></tr>
 <tr><th scope="row">编辑</th><td>源文本。没有保存按钮。</td></tr>
-<tr><th scope="row">保存</th><td>每次编辑立即进本地草稿存储，并经按文件串行的写入器提交。较旧的响应不会把更新的输入标成已保存。</td></tr>
+<tr><th scope="row">保存</th><td>每次编辑立即进本地草稿存储；停止输入 400 毫秒后或离开时，经按文件串行的写入器提交。较旧的响应不会把更新的输入标成已保存。</td></tr>
 <tr><th scope="row">撤销、重做</th><td>按单次编辑，跨自动保存有效</td></tr>
 <tr><th scope="row">历史</th><td>最新在前，每次 50 条，带本地日期时间和提交说明。更早的按需加载。</td></tr>
 <tr><th scope="row">选中一个版本</th><td>相对父提交增删的行</td></tr>
@@ -23,10 +23,11 @@
 <thead class="sr"><tr><th scope="col">情形</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">写入路径</th><td>分阶段写入：校验引用、重建派生视图、提交 Git 历史，Markdown 渲染不变。源校验不变。</td></tr>
-<tr><th scope="row">过期编辑</th><td>在写锁内比较提交的 <code translate="no">base_content</code>；不一致则拒绝，保留草稿并显示错误。</td></tr>
+<tr><th scope="row">过期编辑</th><td>在写锁内比较提交的 <code translate="no">base_content</code>；不一致则拒绝，保留草稿并显示错误，在用户处理之前不再保存。</td></tr>
+<tr><th scope="row">保存失败</th><td>没有响应、服务器错误，或写锁被占用满 5 秒（HTTP 503）都不会停止保存：0.5 秒后重发，间隔逐次加倍，最长 30 秒，其间显示一行提示。没有得到响应的保存按同样的文本和基准重发；如果文件除了保存时分配的 ID 之外已经是这段文本，服务器按刚保存成功回答。</td></tr>
 <tr><th scope="row">规范化</th><td>响应返回规范化后实际保存的文本，因为规范化可能改动源文本。</td></tr>
 <tr><th scope="row">只有标题</th><td>按保存的样子保留：人的保存从不清理 Topic，人写的无引用段落和其他段落一样获得 block ID。</td></tr>
-<tr><th scope="row">显示的状态</th><td>行内只显示错误和警告（Git 提交失败）；没有“保存中”或“已保存”提示。预览在人不带引用添加的每段后放一个 Nova 徽标“你添加的”；OpenProgram 之外写的文件在标题旁放一个徽标“OpenProgram 之外写的 · 记忆只读不改”。</td></tr>
+<tr><th scope="row">显示的状态</th><td>行内只显示错误、正在重试的保存和警告（Git 提交失败）；没有“保存中”或“已保存”提示。预览在人不带引用添加的每段后放一个 Nova 徽标“你添加的”；OpenProgram 之外写的文件在标题旁放一个徽标“OpenProgram 之外写的 · 记忆只读不改”。</td></tr>
 <tr><th scope="row">切换、刷新</th><td>草稿保留在本地。</td></tr>
 <tr><th scope="row">访问</th><td>需所有者授权的端点读取有界的 Git 历史，仅限主题 Markdown。路径和版本输入不能逃出 Memory；版本必须是完整提交 id。</td></tr>
 </tbody>

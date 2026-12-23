@@ -25,7 +25,7 @@ from openprogram.state.store.session.files.session_lock import (
     session_interprocess_lock,
     session_lock_available,
 )
-from openprogram.host._platform.filesystem import sync_directory
+from openprogram.host._platform.filesystem import O_BINARY, deep_directory, remove_tree, sync_directory
 
 _log = logging.getLogger(__name__)
 
@@ -112,6 +112,7 @@ def _file_digest(path: Path) -> str:
 
 def _inventory_tree(root: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    root = deep_directory(root)
     if not root.exists():
         return rows
     for current, dirs, files in os.walk(root, followlinks=False):
@@ -149,8 +150,9 @@ def _inventory_tree(root: Path) -> list[dict[str, Any]]:
 
 
 def _copy_tree(source: Path, dest: Path) -> None:
+    source, dest = deep_directory(source), deep_directory(dest)
     if dest.exists():
-        shutil.rmtree(dest)
+        remove_tree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, dest, symlinks=True, dirs_exist_ok=False)
 
@@ -174,6 +176,7 @@ def _fsync_tree(path: Path) -> None:
     are handled separately because Windows does not expose directory file
     descriptors.
     """
+    path = deep_directory(path)
     directories: list[Path] = []
     for current, dirs, files in os.walk(path, topdown=False, followlinks=False):
         directories.extend(
@@ -188,7 +191,7 @@ def _fsync_tree(path: Path) -> None:
                 continue
             # Windows FlushFileBuffers requires a writable file handle.
             flags = os.O_RDWR if os.name == "nt" else os.O_RDONLY
-            fd = os.open(file_path, flags)
+            fd = os.open(file_path, flags | O_BINARY)
             try:
                 os.fsync(fd)
             finally:
@@ -445,14 +448,14 @@ def _migrate_locked(store, root, journal, row, source: Path, dest: Path) -> str:
     row["stage"] = "cleanup"
     update_journal_row(root, session_id, row)
     try:
-        shutil.rmtree(source)
+        remove_tree(source)
     except OSError as exc:
         _log.warning("legacy session source not removed %s: %s", source, exc)
     if row.get("recovery_source"):
         rec = Path(row["recovery_source"])
         if rec.is_dir() and rec != recovery_dest:
             try:
-                shutil.rmtree(rec)
+                remove_tree(rec)
             except OSError:
                 pass
     row["stage"] = "done"
@@ -462,7 +465,7 @@ def _migrate_locked(store, root, journal, row, source: Path, dest: Path) -> str:
     update_journal_row(root, session_id, row)
     _mark_project(project_id, "available")
     try:
-        shutil.rmtree(staged, ignore_errors=True)
+        remove_tree(staged, ignore_errors=True)
     except OSError:
         pass
     return "done"

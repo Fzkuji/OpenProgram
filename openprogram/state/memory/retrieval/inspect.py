@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,8 +28,8 @@ MAX_READ_LINES = 400
 MAX_READ_CHARS = 40_000
 
 _search_index_lock = threading.RLock()
-_bm25_indexes: dict[Path, tuple[tuple[tuple[Any, ...], ...], Any]] = {}
-_embedding_indexes: dict[Path, tuple[tuple[tuple[Any, ...], ...], Any]] = {}
+_bm25_indexes: dict[Path, Any] = {}
+_embedding_indexes: dict[Path, Any] = {}
 
 
 @dataclass(frozen=True)
@@ -111,10 +112,7 @@ def status(
     root = Path(memory_dir).resolve()
     # Read the way memory is read: whatever a file holds, the overview
     # counts what can be read.
-    units = (
-        read_topic_tree(root / "topics").units
-        if (root / "topics").is_dir() else []
-    )
+    tree = read_topic_tree(root / "topics")
     files = visible_files(root)
     recent = root / "recent_events.jsonl"
     recent_count = 0
@@ -142,7 +140,7 @@ def status(
             1 for path in files
             if path.relative_to(root).parts[:1] == ("topics",)
         ),
-        "blocks": len(units),
+        "blocks": len(tree.units),
         "timeline_files": sum(
             1 for path in files
             if path.relative_to(root).parts[:1] == ("timeline",)
@@ -155,7 +153,7 @@ def status(
             if embedding_available is None
             else embedding_available
         ),
-        "writer": writer_status(root),
+        "writer": writer_status(root, topics=tree),
         "verification": verification_status(root),
     }
 
@@ -419,11 +417,13 @@ def search(
     date_to: str | None = None,
     hybrid_weighting: str | None = None,
     file_boost: bool | None = None,
+    wait: float | None = None,
 ) -> dict[str, Any]:
     """Rank Topic blocks for ``query``.
 
     ``hybrid_weighting`` and ``file_boost`` tune ``method="hybrid"``; left
-    unset they come from the Memory settings.
+    unset they come from the Memory settings. ``wait`` is how many seconds
+    changed files are read for before the search answers from what is indexed.
     """
     if method not in ("bm25", "embedding", "hybrid"):
         raise TransactionError(
@@ -433,10 +433,11 @@ def search(
         raise TransactionError("INVALID_ARGUMENT", "query is required")
     capped = max(1, min(int(top_k), 10))
     root = Path(memory_dir).resolve()
+    until = None if wait is None else time.monotonic() + wait
     effective_prefix = path_prefix
     if method == "embedding":
         return {"method": "embedding", "results": _embedding_search(
-            root, query, capped, effective_prefix, date_from, date_to,
+            root, query, capped, effective_prefix, date_from, date_to, wait,
         )}
     index = _bm25_index(root)
     # Hybrid ranks a wider pool than it returns, so fusion can reorder it.
@@ -447,13 +448,14 @@ def search(
         path_prefix=effective_prefix,
         date_from=date_from,
         date_to=date_to,
-        refresh_index=False,
+        wait=wait,
     )
     lexical = [_present(hit) for hit in hits]
     if method == "bm25":
         return {"method": "bm25", "results": lexical}
     semantic = _embedding_search(
         root, query, pool, effective_prefix, date_from, date_to,
+        None if until is None else max(0.0, until - time.monotonic()),
     )
     if hybrid_weighting is None or file_boost is None:
         from ..management.config import load_memory_config
@@ -482,13 +484,14 @@ def _embedding_search(
     path_prefix: str | None,
     date_from: str | None,
     date_to: str | None,
+    wait: float | None,
 ) -> list[dict[str, Any]]:
     try:
         index = _embedding_index(root)
         # The encoder loads lazily, so an absent backend only surfaces here.
         hits = index.search(
             query, top_k=top_k, date_from=date_from, date_to=date_to,
-            path_prefix=path_prefix,
+            path_prefix=path_prefix, wait=wait,
         )
     except Exception as exc:
         # Never silently fall back to BM25: the caller asked for embeddings
@@ -499,45 +502,28 @@ def _embedding_search(
     return [_present(hit) for hit in hits]
 
 
-def _index_signature(root: Path) -> tuple[tuple[Any, ...], ...]:
-    from .bm25 import _indexable_files
-
-    rows = []
-    for relative, path in sorted(_indexable_files(root).items()):
-        stat = path.stat()
-        rows.append((
-            relative,
-            stat.st_mtime_ns,
-            stat.st_ctime_ns,
-            stat.st_size,
-            stat.st_ino,
-        ))
-    return tuple(rows)
+def follow_files(memory_dir: Path, wait: float) -> None:
+    """Bring the search index up to files that were just installed, so that the next search finds them in it."""
+    _bm25_index(Path(memory_dir).resolve()).refresh(wait)
 
 
 def _bm25_index(root: Path) -> Any:
     from .bm25 import MemoryBM25Index
 
-    signature = _index_signature(root)
     with _search_index_lock:
-        cached = _bm25_indexes.get(root)
-        if cached is not None and cached[0] == signature:
-            return cached[1]
-        index = MemoryBM25Index(root)
-        _bm25_indexes[root] = (signature, index)
+        index = _bm25_indexes.get(root)
+        if index is None:
+            index = _bm25_indexes[root] = MemoryBM25Index(root)
         return index
 
 
 def _embedding_index(root: Path) -> Any:
     from .embedding import MemoryEmbeddingIndex
 
-    signature = _index_signature(root)
     with _search_index_lock:
-        cached = _embedding_indexes.get(root)
-        if cached is not None and cached[0] == signature:
-            return cached[1]
-        index = MemoryEmbeddingIndex(root)
-        _embedding_indexes[root] = (signature, index)
+        index = _embedding_indexes.get(root)
+        if index is None:
+            index = _embedding_indexes[root] = MemoryEmbeddingIndex(root)
         return index
 
 

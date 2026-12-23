@@ -405,9 +405,15 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     width: (size.width * 3) / v.zoom, height: (size.height * 3) / v.zoom,
   };
   const single = selected.size === 1 ? byId.get([...selected][0]) : undefined;
+  const selectedNodes = useMemo(() => nodes.filter((n) => selected.has(n.id)), [nodes, selected]);
+  const sharedColor = useMemo(() => {
+    if (!selectedNodes.length) return undefined;
+    const first = selectedNodes[0].color ?? null;
+    return selectedNodes.every((n) => (n.color ?? null) === first) ? first : undefined;
+  }, [selectedNodes]);
   const live = single && !busy && single.id === liveId ? single.id : null;
   const header = headerHeight(v.zoom);
-  const selection = boundsOf(nodes.filter((n) => selected.has(n.id)));
+  const selection = boundsOf(selectedNodes);
   const handle = 10 / v.zoom;
 
   return (
@@ -596,13 +602,29 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
           </button>
           {editable && <>
             <span className="dag-select-sep" aria-hidden="true" />
-            <span className="inline-flex items-center gap-1.5 px-1.5" role="group" aria-label={text("Colour", "颜色")}>
+            <span className="inline-flex items-center gap-0.5 px-1" role="group" aria-label={text("Colour", "颜色")}>
               {PRESET_COLORS.map((c) => (
-                <button key={c} type="button" className={styles.swatch} style={{ background: `var(--wb-color-${c})` }} aria-label={text(`Colour ${c}`, `颜色 ${c}`)}
-                  onClick={() => { let next = doc; for (const id of selected) next = updateNode(next, id, { color: c }); commit(next); }} />
+                <button
+                  key={c}
+                  type="button"
+                  className={styles.swatch}
+                  aria-label={text(`Colour ${c}`, `颜色 ${c}`)}
+                  aria-pressed={sharedColor === c}
+                  onClick={() => { let next = doc; for (const id of selected) next = updateNode(next, id, { color: c }); commit(next); }}
+                >
+                  <span className={styles.swatchDot} style={{ background: `var(--wb-color-${c})` }} aria-hidden="true" />
+                </button>
               ))}
-              <button type="button" className={styles.swatch} aria-label={text("No colour", "无颜色")} data-tip={text("No colour", "无颜色")}
-                onClick={() => { let next = doc; for (const id of selected) next = updateNode(next, id, { color: undefined }); commit(next); }} />
+              <button
+                type="button"
+                className={styles.swatch}
+                aria-label={text("No colour", "无颜色")}
+                aria-pressed={sharedColor === null}
+                data-tip={text("No colour", "无颜色")}
+                onClick={() => { let next = doc; for (const id of selected) next = updateNode(next, id, { color: undefined }); commit(next); }}
+              >
+                <span className={styles.swatchDot} aria-hidden="true" />
+              </button>
             </span>
             <span className="dag-select-sep" aria-hidden="true" />
             <button type="button" className="dag-select-act dag-select-danger" data-tip={text("Take off the board\nThe files stay", "从工作台拿掉\n文件本身不删")}
@@ -720,15 +742,22 @@ function SelectionActionBar({
   const barRef = useRef<HTMLDivElement>(null);
   const [barWidth, setBarWidth] = useState(0);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = barRef.current;
     if (!el) return;
     const measure = () => setBarWidth(el.getBoundingClientRect().width);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
+    const raf = typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame(measure)
+      : null;
+    if (typeof ResizeObserver === "undefined") {
+      return () => { if (raf !== null) window.cancelAnimationFrame?.(raf); };
+    }
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (raf !== null) window.cancelAnimationFrame?.(raf);
+      ro.disconnect();
+    };
   }, [children]);
 
   const left = clampSelectionBarLeft(rawLeft, containerWidth, barWidth);

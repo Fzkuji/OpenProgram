@@ -582,7 +582,7 @@ def test_gemini_cli_signal_finalizes_stream_as_aborted(monkeypatch):
         'data: {"candidates": [{"content": {"parts": [{"text": "lo"}]}}]}',
     ], set_signal_after=(0, sig))
     monkeypatch.setattr(
-        gmod, "build_async_client", lambda **_kwargs: _FakeGeminiClient(resp))
+        gmod, "get_shared_async_client", lambda *_args, **_kwargs: _FakeGeminiClient(resp))
 
     async def run():
         stream = gmod.stream_google_gemini_cli(
@@ -635,8 +635,8 @@ def test_gemini_cli_error_fails_stream_instead_of_clean_end(monkeypatch):
     gmod = importlib.import_module(
         "openprogram.models.providers.adapters.google_gemini_cli.google_gemini_cli")
     monkeypatch.setattr(
-        gmod, "build_async_client",
-        lambda **_kwargs: _FakeGeminiClient(_Fake400Response()))
+        gmod, "get_shared_async_client",
+        lambda *_args, **_kwargs: _FakeGeminiClient(_Fake400Response()))
 
     async def run():
         stream = gmod.stream_google_gemini_cli(
@@ -651,18 +651,18 @@ def test_gemini_cli_error_fails_stream_instead_of_clean_end(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("retries", "governed", "expected"), [
-    # by default the SDK sends once: failover and re-send own the retries
-    (None, False, 1), (None, True, 1), ("3", False, 4), ("3", True, 1),
+@pytest.mark.parametrize(("governed", "retries", "expected"), [
+    (False, None, 1), (True, None, 1), (False, 3, 4), (True, 3, 1),
 ])
-def test_bedrock_config_uses_total_attempt_semantics(monkeypatch, retries, governed, expected):
+def test_bedrock_config_uses_total_attempt_semantics(monkeypatch, governed, retries, expected):
     monkeypatch.setattr(
         "openprogram.runtime.jobs.runner.current_job_resource_context",
         lambda: ("task", object()) if governed else None,
     )
-    monkeypatch.delenv("OPENPROGRAM_BEDROCK_MAX_RETRIES", raising=False)
-    if retries is not None:
-        monkeypatch.setenv("OPENPROGRAM_BEDROCK_MAX_RETRIES", retries)
+    if retries is None:
+        monkeypatch.delenv("OPENPROGRAM_BEDROCK_MAX_RETRIES", raising=False)
+    else:
+        monkeypatch.setenv("OPENPROGRAM_BEDROCK_MAX_RETRIES", str(retries))
     mod = importlib.import_module(
         "openprogram.models.providers.adapters.amazon_bedrock.amazon_bedrock",
     )
@@ -695,7 +695,7 @@ def test_gemini_cli_endpoint_fallback_obeys_attempt_boundary(
             return super().stream(method, url, headers=headers, content=content)
 
     monkeypatch.setattr(
-        mod, "build_async_client", lambda **_kwargs: Client(_Fake404Response()),
+        mod, "get_shared_async_client", lambda *_args, **_kwargs: Client(_Fake404Response()),
     )
 
     async def run():
@@ -947,3 +947,131 @@ def test_parse_sse_stream_closes_the_line_generator_when_it_ends_or_is_closed():
         await mod._aclose_quietly(object())
 
     asyncio.run(run())
+
+
+def test_replay_boundary_codex_never_repeats_a_search_after_loss(monkeypatch):
+    mod = importlib.import_module("openprogram.models.providers.adapters.openai_codex.openai_codex")
+    from openprogram.models.providers.streams import stream_retry
+
+    first = _FakeSSEResponse([
+        _sse({"type": "response.output_item.added", "output_index": 0,
+              "item": {"type": "web_search_call", "id": "hosted-1"}}),
+    ], fail_after=ConnectionResetError("connection lost"))
+    client = _FakeHTTPClient([first, _FakeSSEResponse([_sse(_COMPLETED)])])
+    monkeypatch.setattr(mod, "get_shared_async_client", lambda *a, **k: client)
+    monkeypatch.setattr(mod, "build_async_client", lambda **k: client)
+    monkeypatch.setattr(stream_retry, "_BACKOFF_BASE_S", 0)
+
+    async def read():
+        stream = mod.stream_openai_codex_responses(
+            _model(api="openai-codex", provider="openai-codex"), _codex_ctx(),
+            {"api_key": "fake", "headers": dict(_CODEX_HEADERS)},
+        )
+        events = []
+        with pytest.raises(ProviderStreamError) as failure:
+            async for event in stream:
+                events.append(event.type)
+        assert "servertool_start" in events
+        assert "retry" not in events
+        assert not failure.value.retryable
+
+    asyncio.run(asyncio.wait_for(read(), timeout=2))
+    assert client.calls == 1
+
+
+def test_replay_boundary_codex_stopped_before_dispatch_makes_no_http_call(monkeypatch):
+    mod = importlib.import_module("openprogram.models.providers.adapters.openai_codex.openai_codex")
+    client = _FakeHTTPClient([_FakeSSEResponse([_sse(_COMPLETED)])])
+    monkeypatch.setattr(mod, "get_shared_async_client", lambda *a, **k: client)
+    monkeypatch.setattr(mod, "build_async_client", lambda **k: client)
+
+    async def run():
+        signal = asyncio.Event()
+        signal.set()
+        stream = mod.stream_openai_codex_responses(
+            _model(api="openai-codex", provider="openai-codex"), _codex_ctx(),
+            {"api_key": "fake", "headers": dict(_CODEX_HEADERS), "signal": signal},
+        )
+        events = [event async for event in stream]
+        assert events[-1].reason == "aborted"
+        assert (await stream.result()).stop_reason == "aborted"
+
+    asyncio.run(asyncio.wait_for(run(), timeout=1))
+    assert client.calls == 0
+
+
+@pytest.mark.parametrize("interrupt,stage", [
+    ("stop", "before_refresh"), ("deadline", "before_refresh"),
+    ("stop", "during_refresh"), ("deadline", "during_refresh"),
+    ("stop", "after_refresh"), ("deadline", "after_refresh"),
+    ("active", "uninterrupted"),
+])
+def test_replay_boundary_codex_rechecks_401_credential_handoff(monkeypatch, interrupt, stage):
+    import threading
+    from types import SimpleNamespace
+
+    from openprogram.models.providers.http_transport import deadline
+
+    mod = importlib.import_module("openprogram.models.providers.adapters.openai_codex.openai_codex")
+    signal = threading.Event()
+    clock = SimpleNamespace(now=1.0)
+    monkeypatch.setattr(deadline, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    refreshes = []
+
+    def advance(at):
+        if at == stage:
+            if interrupt == "deadline":
+                clock.now = 3.0
+            elif interrupt == "stop":
+                signal.set()
+
+    class Rejected(_FakeSSEResponse):
+        status_code = 401
+
+        async def aread(self):
+            advance("before_refresh")
+            return b"rejected"
+
+    def refresh(rejected):
+        refreshes.append(rejected)
+        advance("during_refresh")
+        return "replacement"
+
+    async def release_response(_self, *args):
+        # Closing the rejected response is another await before the new POST.
+        advance("after_refresh")
+
+    client = _FakeHTTPClient([Rejected([]), _FakeSSEResponse([_sse(_COMPLETED)])])
+    monkeypatch.setattr(_FakeStreamCM, "__aexit__", release_response)
+    monkeypatch.setattr(mod, "_refresh_rejected_token", refresh)
+    monkeypatch.setattr(mod, "get_shared_async_client", lambda *a, **k: client)
+    monkeypatch.setattr(mod, "build_async_client", lambda **k: client)
+
+    async def read():
+        token = deadline.set_deadline(2.0)
+        try:
+            stream = mod.stream_openai_codex_responses(
+                _model(api="openai-codex", provider="openai-codex"), _codex_ctx(),
+                {"api_key": "first", "headers": dict(_CODEX_HEADERS), "signal": signal},
+            )
+            if interrupt == "deadline":
+                with pytest.raises(ProviderStreamError, match="deadline") as failed:
+                    _ = [event async for event in stream]
+                assert client.calls == 1
+                assert not failed.value.retryable
+                with pytest.raises(ProviderStreamError) as result:
+                    await stream.result()
+                assert result.value is failed.value
+            else:
+                events = [event async for event in stream]
+                terminal = [ev for ev in events if ev.type in ("done", "error")]
+                assert len(terminal) == 1
+                stop_reason = "stop" if interrupt == "active" else "aborted"
+                assert terminal[0].reason == (await stream.result()).stop_reason == stop_reason
+                assert all(ev.type != "retry" for ev in events)
+        finally:
+            deadline.reset_deadline(token)
+
+    asyncio.run(asyncio.wait_for(read(), timeout=2))
+    assert client.calls == (2 if interrupt == "active" else 1)
+    assert refreshes == ([] if stage == "before_refresh" else ["first"])

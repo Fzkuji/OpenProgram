@@ -17,7 +17,13 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     var received: ((String, Any, [String: Any]) -> Void)?
     /// The socket opened (true) or the phone has no computer to talk to (false).
     var connected: ((Bool) -> Void)?
+    /// What the Worker says it can do (`worker_capabilities`), once per
+    /// connection and before it answers anything; empty when it says nothing.
+    var announced: ((Set<String>) -> Void)?
     private(set) var target: Target?
+    /// Where the computer answered last, while a socket to another address of
+    /// it is open and kept. The next socket goes there.
+    private var nextTarget: Target?
 
     private let queue: DispatchQueue
     private lazy var session = URLSession(configuration: ComputerStore.session.configuration, delegate: self, delegateQueue: {
@@ -29,12 +35,37 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     private var fixedComputer = false
     private var socket: URLSessionWebSocketTask?
     private var isOpen = false
+    private var hasAnnounced = false
     private var pending: [[String: Any]] = []
     private var observers = Set<AnyCancellable>()
     private var generation = 0
     private var reconnectAttempt = 0
     private var ping: DispatchSourceTimer?
     private var pongWatchdog: DispatchSourceTimer?
+    /// How often the connection is tried, how long an answer may take, and
+    /// the slowest upload one is waited for behind, in bytes a second.
+    struct Heartbeat {
+        var interval: TimeInterval = 15
+        var limit: TimeInterval = 10
+        /// The limit once the computer answered at another address.
+        var addressChangeLimit: TimeInterval = 3
+        var slowestUpload: Double = 65536
+        /// That on the local network, once another address answers and the
+        /// local one did not: a large file must not hold a dead socket for minutes.
+        var slowestLocalUpload: Double = 1_048_576
+    }
+
+    static var heartbeat = Heartbeat()
+    /// Set from a ping until its pong. Another behind it would tell no more.
+    private var awaitsPong = false
+    /// How long the computer may say nothing while a ping is unanswered.
+    private var pongLimit: TimeInterval = 0
+    /// Bytes sent on this socket, as many of them as went before the last
+    /// ping, and as many as are known to have arrived: those before a ping
+    /// that was answered.
+    private var sentBytes = 0
+    private var sentBeforePing = 0
+    private var arrivedBytes = 0
     private var lastFrameAt: TimeInterval = 0
     private var fragments: [String: String] = [:]
 
@@ -80,6 +111,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func connect(to target: Target?) {
+        self.nextTarget = nil
         if target == self.target && self.socket != nil {
             return
         }
@@ -89,17 +121,32 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
            current.computer.id == next.computer.id, current.token == next.token,
            self.socket != nil, self.isOpen,
            !(!ComputerStore.isLocal(current.origin) && ComputerStore.isLocal(next.origin)) {
+            self.nextTarget = next
+            // Another address answers now, as after leaving the local network:
+            // the open socket has a short time to show that it still works.
+            let slowest = ComputerStore.isLocal(current.origin) ? Self.heartbeat.slowestLocalUpload : Self.heartbeat.slowestUpload
+            self.beat(within: Self.heartbeat.addressChangeLimit, uploadingAt: slowest, generation: self.generation)
             return
         }
-        if self.target?.computer.id != target?.computer.id {
-            self.pending.removeAll()
-        }
+        let previous = self.target
         self.target = target
+        if previous?.computer.id != target?.computer.id {
+            self.pending.removeAll()
+            if let previous, let target, previous.computer.id != Computer.demoID, target.computer.id != Computer.demoID, !self.isOpen {
+                // `open` reports the end of an open socket only, and what
+                // waited for the previous computer has to end here too.
+                self.connected?(false)
+            }
+        }
         self.open()
     }
 
     private func open() {
         self.generation += 1
+        if let next = self.nextTarget {
+            self.target = next
+            self.nextTarget = nil
+        }
         self.socket?.cancel(with: .goingAway, reason: nil)
         self.socket = nil
         self.ping?.cancel()
@@ -139,6 +186,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             switch result {
             case let .success(message):
                 self.lastFrameAt = Date().timeIntervalSince1970
+                let isTimed = self.pongWatchdog != nil
                 self.pongWatchdog?.cancel()
                 self.pongWatchdog = nil
                 var data: Data?
@@ -153,6 +201,11 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
                 if let data {
                     self.deliver(data)
                 }
+                if isTimed, self.awaitsPong, generation == self.generation {
+                    // It can have left before the ping did: the time for the
+                    // answer starts again, and does not end.
+                    self.armPongWatchdog(after: self.pongLimit, generation: generation)
+                }
                 self.receive(from: socket, generation: generation)
             case .failure:
                 self.dropped(generation: generation)
@@ -165,7 +218,15 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             return
         }
         if type == "pong" {
+            self.awaitsPong = false
+            self.arrivedBytes = self.sentBeforePing
+            // A Worker reads frames only after it has announced itself, so a
+            // pong with nothing before it is from one that announces nothing.
+            self.announce([])
             return
+        }
+        if type == "worker_capabilities" {
+            self.announce(Set((frame["server"] as? [String: Any])?["capabilities"] as? [String] ?? []))
         }
         if type == "history_fragment" {
             // A long frame comes in pieces: `text` of each, in order, is the frame.
@@ -179,6 +240,14 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             return
         }
         self.received?(type, frame["data"] ?? frame, frame)
+    }
+
+    private func announce(_ capabilities: Set<String>) {
+        guard self.isOpen, !self.hasAnnounced else {
+            return
+        }
+        self.hasAnnounced = true
+        self.announced?(capabilities)
     }
 
     /// The socket that was open is not: what was sent on it and not
@@ -220,10 +289,37 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    private func armPongWatchdog(generation: Int) {
+    /// Asks the computer for a sign of life. Until it answers, whatever it
+    /// sends gives it the limit again; silent for that long, the socket is
+    /// taken for dead.
+    ///
+    /// A ping waits behind what is being sent, so a file on its way gets the
+    /// time a slow upload needs. The system calls bytes sent that it still
+    /// holds: only the answer to a ping tells that those before it arrived.
+    private func beat(within limit: TimeInterval, uploadingAt slowest: Double, generation: Int) {
+        if self.pongWatchdog == nil || limit < Self.heartbeat.limit {
+            let onTheirWay = Double(self.sentBytes - self.arrivedBytes)
+            self.pongLimit = limit + onTheirWay / slowest
+            self.armPongWatchdog(after: self.pongLimit, generation: generation)
+        }
+        guard !self.awaitsPong, let socket = self.socket else {
+            return
+        }
+        self.awaitsPong = true
+        self.sentBeforePing = self.sentBytes
+        socket.send(.string("ping")) { [weak self] error in
+            guard let self, let error else { return }
+            self.queue.async {
+                TelegramServerLog.write("ws heartbeat send failed: \(error.localizedDescription)")
+                self.dropped(generation: generation)
+            }
+        }
+    }
+
+    private func armPongWatchdog(after limit: TimeInterval, generation: Int) {
         self.pongWatchdog?.cancel()
         let watchdog = DispatchSource.makeTimerSource(queue: self.queue)
-        watchdog.schedule(deadline: .now() + 10.0)
+        watchdog.schedule(deadline: .now() + limit)
         watchdog.setEventHandler { [weak self] in
             guard let self, generation == self.generation else {
                 return
@@ -240,26 +336,27 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             return
         }
         self.isOpen = true
+        self.hasAnnounced = false
         self.reconnectAttempt = 0
         self.lastFrameAt = Date().timeIntervalSince1970
+        self.sentBytes = 0
+        self.sentBeforePing = 0
+        self.arrivedBytes = 0
         let generation = self.generation
         let ping = DispatchSource.makeTimerSource(queue: self.queue)
-        ping.schedule(deadline: .now() + 15.0, repeating: 15.0)
+        ping.schedule(deadline: .now() + Self.heartbeat.interval, repeating: Self.heartbeat.interval)
         ping.setEventHandler { [weak self] in
             guard let self, generation == self.generation else {
                 return
             }
-            self.armPongWatchdog(generation: generation)
-            self.socket?.send(.string("ping")) { [weak self] error in
-                guard let self, let error else { return }
-                self.queue.async {
-                    TelegramServerLog.write("ws heartbeat send failed: \(error.localizedDescription)")
-                    self.dropped(generation: generation)
-                }
-            }
+            self.beat(within: Self.heartbeat.limit, uploadingAt: Self.heartbeat.slowestUpload, generation: generation)
         }
         ping.resume()
         self.ping = ping
+        // Its answer ends the wait for an announcement (`deliver`). A failure
+        // to send it also ends `receive`, which reconnects.
+        self.awaitsPong = true
+        webSocketTask.send(.string("ping")) { _ in }
         self.connected?(true)
         let pending = self.pending
         self.pending = []
@@ -281,6 +378,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             self.pending.append(frame)
             return
         }
+        self.sentBytes += data.count
         let currentGen = self.generation
         socket.send(.string(text)) { [weak self] error in
             guard let self, let error else {
@@ -293,11 +391,16 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
+    /// The address the computer answered on last, for its HTTP calls.
+    private var answering: Target? {
+        return self.nextTarget ?? self.target
+    }
+
     /// Bytes of a file the computer keeps: `limit` of them from `offset`,
     /// with the file's size and its media type. Nil when the computer does
     /// not give the file.
     func bytes(of path: String, session: String, offset: Int64, limit: Int, completion: @escaping ((data: Data, total: Int64, type: String)?) -> Void) {
-        guard let target = self.target, var components = URLComponents(string: target.origin + "/api/file-raw") else {
+        guard let target = self.answering, var components = URLComponents(string: target.origin + "/api/file-raw") else {
             completion(nil)
             return
         }
@@ -343,7 +446,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
 
     /// Downloads a project file's raw bytes via `/files/raw` (e.g. for native image preview).
     func rawFile(projectId: String, path: String, completion: @escaping (Result<Data, Error>) -> Void) {
-        guard let target = self.target, var components = URLComponents(string: target.origin + "/files/raw") else {
+        guard let target = self.answering, var components = URLComponents(string: target.origin + "/files/raw") else {
             DispatchQueue.main.async {
                 completion(.failure(NSError(domain: "ComputerConnection", code: -1, userInfo: [NSLocalizedDescriptionKey: "Not connected"])))
             }
@@ -384,7 +487,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
 
     /// One of the computer's HTTP calls; `body` makes it a POST.
     func http(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 20, completion: @escaping (Any?) -> Void) {
-        guard let target = self.target, let url = URL(string: target.origin + path) else {
+        guard let target = self.answering, let url = URL(string: target.origin + path) else {
             completion(nil)
             return
         }

@@ -21,6 +21,7 @@ from itertools import islice
 from typing import Any
 
 from openprogram.state.store.session.nodes import ROLE_LLM, ROLE_USER, WITHIN_CALL, call_as_read
+from openprogram.state.store.session.reading.parts import parts_of
 
 from .branch_lines import asked_by, asked_for, branch_view, is_run_node, metadata_of, number, text_of
 from .run_reads import RunExecution, RunReads
@@ -424,20 +425,11 @@ def _revision(index: Any, source: _Source, reads: RunReads) -> str:
 
 def _task_owners(reply: Any) -> dict[str, str]:
     """Each call of the reply that was made for a task, by its call id.
-    The reply's stored blocks carry the stamp (``state/messages/task_blocks.py``)."""
-    extra = metadata_of(reply).get("extra")
-    if isinstance(extra, str):
-        try:
-            extra = json.loads(extra)
-        except ValueError:
-            return {}
-    blocks = extra.get("blocks") if isinstance(extra, Mapping) else None
-    if not isinstance(blocks, list):
-        return {}
+    The parts of the reply carry the stamp (``state/messages/task_blocks.py``)."""
     return {
-        block["tool_call_id"]: block["task"] for block in blocks
-        if isinstance(block, Mapping) and block.get("type") == "tool"
-        and isinstance(block.get("tool_call_id"), str) and isinstance(block.get("task"), str) and block["task"]
+        part.call.id: part.attrs["task"] for part in parts_of(reply)
+        if part.call is not None and isinstance(part.call.id, str)
+        and isinstance(part.attrs.get("task"), str) and part.attrs["task"]
     }
 
 

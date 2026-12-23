@@ -121,36 +121,71 @@ def settling(store, execution_id: str) -> Iterator[bool]:
                 wake_event_effects(store.path)
 
 
-#: How the live turn of an execution closes itself in this process.
-_live_closes: dict[str, Callable[[ExecutionRecord], None]] = {}
+#: How the live turn of an execution closes itself in this process. ``None``
+#: once it has, until the ending is no longer owed.
+_live_closes: dict[str, Callable[[ExecutionRecord], None] | None] = {}
 
 
 def register_live_close(execution_id: str, close: Callable[[ExecutionRecord], None]) -> None:
     """Have ``close`` run first when this execution's ending is settled here.
 
-    It writes the reply, the conversation status and the turn's last frame
-    itself. It is called once, in the thread that settles the ending; if it
-    raises, the ending is applied as for a turn that left nothing behind.
+    It writes the conversation status and sends the turn's last frame itself.
+    It is called once, in the thread that settles the ending; if it raises,
+    the ending is applied as for a turn that left nothing behind.
     """
     with _claims_lock:
         _live_closes[execution_id] = close
 
 
-def discard_live_close(execution_id: str) -> None:
+def discard_live_close(execution_id: str, close: Callable[[ExecutionRecord], None]) -> None:
+    """Drop ``close`` if it has not run; another attempt's stays."""
     with _claims_lock:
-        _live_closes.pop(execution_id, None)
+        if _live_closes.get(execution_id) is close:
+            del _live_closes[execution_id]
+
+
+def _live_close_waits(execution_id: str) -> bool:
+    with _claims_lock:
+        return _live_closes.get(execution_id) is not None
 
 
 def _run_live_close(execution: ExecutionRecord) -> bool:
+    """Whether the live turn closed itself, now or when the ending was applied before."""
+    key = execution.execution_id
     with _claims_lock:
-        close = _live_closes.pop(execution.execution_id, None)
+        if key not in _live_closes:
+            return False
+        close, _live_closes[key] = _live_closes[key], None
     if close is None:
-        return False
+        return True
     try:
         close(execution)
     except Exception:
-        _log.exception("turn of execution %s did not close itself", execution.execution_id)
+        _log.exception("turn of execution %s did not close itself", key)
+        with _claims_lock:
+            _live_closes.pop(key, None)
         return False
+    return True
+
+
+def _forget_live_close(execution_id: str) -> None:
+    with _claims_lock:
+        if _live_closes.get(execution_id, ...) is None:
+            del _live_closes[execution_id]
+
+
+def wait_until_settled(store, execution_id: str, *, timeout: float = 5.0) -> bool:
+    """Wait for the effects of an ended execution on its conversation.
+
+    Whoever sees an execution end and then reads the conversation's status, or
+    sends it another message, asks here first. False at ``timeout``: an ending
+    that cannot be applied yet stays owed.
+    """
+    deadline = time.monotonic() + timeout
+    while store.ending_owed(execution_id) is not None:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
     return True
 
 
@@ -161,7 +196,9 @@ def settle_ending(store, execution_id: str, *, notify_clients: bool = True,
     In order: the live turn's own close; the reply row; the conversation
     status and the error frame; what the engines settle. Every part can be
     repeated, so a crash or a failure anywhere leaves the ending owed and the
-    next call does the rest. Nothing owed is nothing to do.
+    next call does the rest. Nothing owed is nothing to do, except for a live
+    turn that returns after its execution was ended and settled without it (a
+    stop it did not answer): its close runs, and the rest once more after it.
 
     Returns False without doing anything while another thread settles it.
     Raises :class:`EndingNotSettled` when the conversation could not be
@@ -173,14 +210,16 @@ def settle_ending(store, execution_id: str, *, notify_clients: bool = True,
         if not mine:
             return False
         owed = store.ending_owed(execution_id)
-        if owed is None:
+        if owed is None and not _live_close_waits(execution_id):
             return True
         execution = store.get_execution(execution_id)
-        if execution is None:
-            return True  # Its conversation was deleted in between.
-        if execution.status_version != owed or _apply_ending(
+        if execution is None or (owed is None and not _has_ended(execution)):
+            return True  # Its conversation was deleted in between, or it goes on.
+        if owed not in {None, execution.status_version} or _apply_ending(
                 store, execution, notify_clients=notify_clients, replies_can_arrive=replies_can_arrive):
-            store.clear_ending_owed(execution_id, owed)
+            if owed is not None:
+                store.clear_ending_owed(execution_id, owed)
+            _forget_live_close(execution_id)
         return True
 
 
@@ -268,7 +307,11 @@ class EndingProjection:
 
     def apply(self, execution: ExecutionRecord, *, closed_live: bool, notify_clients: bool,
               replies_can_arrive: bool) -> None:
-        """The reply row, then the conversation status, then the error frame."""
+        """The reply row, then the conversation status, then the error frame.
+
+        ``closed_live``: the live turn sent its own last frame. The status is
+        settled after it all the same: its write may have failed, and a turn
+        that was stopped leaves the conversation ``idle``, not ``done``."""
         status = execution.status.value
         waiting: _ReplyNotWritten | None = None
         error_text = None
@@ -282,11 +325,10 @@ class EndingProjection:
             except _ReplyNotWritten as missing:
                 waiting = missing if replies_can_arrive else None
         self._project_row_status(execution)
-        if not closed_live:
-            if status == "failed":
-                self._mark_session_failed(execution, closed_now=error_text is not None)
-            self._settle_session_status(execution)
-        if error_text is not None and notify_clients:
+        if status == "failed":
+            self._mark_session_failed(execution, closed_now=error_text is not None)
+        self._settle_session_status(execution)
+        if error_text is not None and notify_clients and not closed_live:
             self._send_error_frame(execution, error_text)
         if waiting is not None:
             raise waiting
@@ -407,8 +449,11 @@ class EndingProjection:
             })
         # A cancelled owner may not reach TurnWriter.finalize.
         self._advance_head_to_reply(execution, source, db, node)
+        from .projections.foreground import later_turn_ended
+
         if not any(item.status.value in _RUNNING_STATUSES
-                   for item in self.store.list_nonterminal(session_id=execution.session_id)):
+                   for item in self.store.list_nonterminal(session_id=execution.session_id)) \
+                and not later_turn_ended(self.store, execution):
             if (db.get_session(execution.session_id) or {}).get("status") != "idle":
                 db.update_session(execution.session_id, status="idle")
 

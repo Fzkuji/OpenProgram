@@ -12,6 +12,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import types
 from pathlib import Path
 
@@ -91,6 +92,59 @@ def test_an_ssh_hosts_deletions_go_to_its_own_trash_and_come_back(state, shell):
     statuses = {os.path.basename(r["original_path"]): r["status"]
                 for r in remote_delete.list_on_machine(host, where="ssh:devbox")}
     assert statuses["d"] == "restored"
+
+
+#: ``..`` is below the test's own folder in each case.
+REFUSED = "mkdir -p x/y; cd x/y; rm -rf . ; echo $?; rm -rf .. ; echo $?; rmdir . ; echo $?; rm -rf '' ; echo $?"
+
+
+@pytest.mark.parametrize("where", ["here", "ssh"])
+def test_the_folder_a_command_runs_in_is_never_deleted(state, where):
+    home = state / "home"
+    work = home / "work"
+    _tree(work)
+    host = LocalBackend() if where == "here" else _SshHere(home)
+    with rd.bind_trash_scope("s1", "e1", kind="turn"):
+        refused = host.run(REFUSED, timeout=60, cwd=str(work))
+        assert refused.stdout.split() == ["1", "1", "1", "0"], refused.stderr
+        assert (work / "x" / "y").is_dir()
+        # the same paths, given to Python
+        script = "import shutil\nfor path in ('.', '..'):\n    try: shutil.rmtree(path)\n    except OSError: print('refused')"
+        refused = host.run(f"cd x/y; {shlex.quote(sys.executable)} -c {shlex.quote(script)}", timeout=60, cwd=str(work))
+        assert refused.stdout.split() == ["refused", "refused"], refused.stderr
+        assert (work / "x" / "y").is_dir()
+        # find passes over its starting point ".", and says nothing about it
+        emptied = host.run("find . -delete", timeout=60, cwd=str(work))
+    assert (emptied.exit_code, emptied.stderr) == (0, "")
+    assert work.is_dir() and os.listdir(work) == []
+
+
+def test_an_ssh_host_with_gnu_find_keeps_a_pruned_folder(state, monkeypatch):
+    home = state / "home"
+    work = home / "work"
+    _tree(work)
+    system = state / "system"
+    system.mkdir()
+    (system / "uname").write_text("#!/bin/sh\necho Linux\n")
+    (system / "uname").chmod(0o755)
+    monkeypatch.setenv("PATH", str(system), prepend=os.pathsep)
+    host = _SshHere(home)
+    with rd.bind_trash_scope("s1", "e1", kind="turn"):
+        done = host.run("find . -path ./d -prune -o -type f -delete", timeout=60, cwd=str(work))
+        assert done.exit_code == 1 and "-prune does nothing" in done.stderr
+        assert (work / "d" / "sub" / "f").exists() and (work / "a.txt").exists()
+        done = host.run("find d -depth -prune -o -type f -delete", timeout=60, cwd=str(work))
+        assert done.exit_code == 0, done.stderr
+
+
+def test_a_python_program_on_an_ssh_host_removes_an_empty_folder(state):
+    home = state / "home"
+    work = home / "work"
+    _tree(work)
+    with rd.bind_trash_scope("s1", "e1", kind="turn"):
+        done = _SshHere(home).run("python3 -c \"import os; os.rmdir('empty')\"", timeout=60, cwd=str(work))
+    assert done.exit_code == 0, done.stderr
+    assert not (work / "empty").exists()
 
 
 def test_without_agent_work_an_ssh_command_is_left_alone(state):

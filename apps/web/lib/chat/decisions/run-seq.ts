@@ -21,6 +21,11 @@ export function acceptRunFrame(sessionId: string | undefined, runSeq: unknown): 
   return true;
 }
 
+/** A newer frame may have arrived while a lazy module loaded. */
+export function runFrameStillCurrent(sessionId: string, runSeq: unknown): boolean {
+  return typeof runSeq !== "number" || lastRunSeq.get(sessionId) === runSeq;
+}
+
 export function resetRunSeqForTests(): void {
   lastRunSeq.clear();
 }

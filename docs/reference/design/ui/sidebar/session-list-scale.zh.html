@@ -1,6 +1,6 @@
 <title>会话列表大规模扩展</title>
 <meta name="description" content="类 Telegram 分页会话加载、侧栏降噪、全量检索与安全批量生命周期。">
-<meta name="covers" content="openprogram/interfaces/server/websocket_actions/session/ apps/web/lib/session-store/conversation-table.ts apps/web/lib/session-store/conversation-views.ts apps/web/components/sidebar/sessions/list-window.ts">
+<meta name="covers" content="openprogram/interfaces/server/websocket_actions/session/ openprogram/state/store/session/reading/search.py openprogram/state/store/session/reading/search_index.py apps/web/lib/session-store/conversation-table.ts apps/web/lib/session-store/conversation-views.ts apps/web/components/sidebar/sessions/list-window.ts apps/web/components/sidebar/sessions/sessions-list.tsx apps/web/components/ui/active-pill.tsx">
 <h1>会话列表大规模扩展</h1>
 
 <p>会话列表通过本地快照缓存、优先级游标分页、单行增量同步、服务端全文搜索以及安全的归档生命周期，支撑上千会话下的流畅使用。</p>
@@ -13,6 +13,7 @@
 <tr><th scope="row">游标分页</th><td>向下滚动或展开被折叠的项目时，通过 <code translate="no">before_ts</code>、<code translate="no">exclude_ids</code>、<code translate="no">project_id</code> 与 <code translate="no">include_archived</code> 按需拉取下一页。分页帧标记为关键帧，合并进现有状态而不覆盖已加载数据。</td></tr>
 <tr><th scope="row">客户端缓存</th><td>桌面端、Web 端和移动端均在本地按 profile 缓存最多 200 条未归档摘要，实现冷启动秒开后再由服务端状态追平。</td></tr>
 <tr><th scope="row">增量同步</th><td>发起 turn、修改标记、远程机器变更及实时同步仅广播 <code translate="no">session_updated</code>、<code translate="no">sessions_batch_updated</code>、<code translate="no">sessions_batch_deleted</code> 或有界首屏页，不再下发全量历史。</td></tr>
+<tr><th scope="row">删除单个会话</th><td>Web 收到匹配的 <code translate="no">session_delete_result</code> 且状态为 <code translate="no">deleted</code>，或收到该会话的 <code translate="no">session_deleted</code> 广播后，执行删除清理。列表刷新可能先移除该行，草稿会保留到删除确认时。详见<a href="../../runtime/session/operations.zh.html#deleting">会话操作</a>。</td></tr>
 </tbody>
 </table>
 
@@ -27,6 +28,7 @@
 <tr><th scope="row">顺序</th><td>活动视图（<code translate="no">conversation-views.ts</code>）保持各分组的顺序：置顶、日期或项目分组、Activity、标题上的总数。变了的行离开原位，用二分查找进入新位置。没碰到的分组仍是同一个对象，画它的部分不用做事。筛选或分组方式变了，或日志已不够回溯时，视图才重新开始。</td></tr>
 <tr><th scope="row">绘制</th><td>超过 100 行后，每一串行或项目只画视野附近的（<code translate="no">components/sidebar/sessions/list-window.ts</code>），中间每一段由一个空盒子代表，高度与那些行相同。当前会话、正在拖的行和有焦点的行始终画出。</td></tr>
 <tr><th scope="row">测量</th><td>只有列表开始窗口化、某一串挂载或形状变了（项数、每项高度）、视野滚动或尺寸变了时才量窗口。切换到另一个会话不读任何位置、不设状态，所以列表多长都一样快。一串只在它画的项或项高变了时才重新渲染。即将进入视野的行在那一帧绘制之前就已画好，其余的移动放在 transition 里。</td></tr>
+<tr><th scope="row">选中状态</th><td>窗口化列表直接在选中行绘制共享组件 <code translate="no">ActivePill</code> 的背景。切换会话时无需测量原选中行和新选中行的位置。运行指示仍在背景内，行本身保留键盘操作和 <code translate="no">aria-current</code>。完整渲染所有行的列表保留共享布局动画。</td></tr>
 <tr><th scope="row">指针在列表上</th><td>指针在列表上时顺序保持不动，离开后一次追上；标记和标题立即变化。</td></tr>
 <tr><th scope="row">由什么保证</th><td>性能门禁的<a href="../performance-architecture.zh.html#scenarios">列表场景</a>：四十次变化的函数调用数和元素数从 60 个会话到 600 个会话不许增长。</td></tr>
 </tbody>
@@ -45,7 +47,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">入口</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">搜索索引</th><td>每个存储目录维护持久化 SQLite FTS5 索引（<code translate="no">search_index.sqlite</code>），结合中日韩字符分词与 O(1) 脏标记增量更新，并由后台任务（<code translate="no">run_search_index_backfill_loop</code>）低优先级补全冷会话。</td></tr>
+<tr><th scope="row">搜索索引</th><td>每个存储目录维护持久化 SQLite FTS5 索引（<code translate="no">search_index.sqlite</code>），结合中日韩字符分词与 O(1) 脏标记增量更新，由<a href="../../runtime/operations/worker-processes.zh.html#index-refresh">辅助主机</a>更新。搜索最多等最近的变化 300 毫秒。索引尚未收齐时，<code translate="no">index_pending</code> 给出缺少的会话数，历史页和命令面板会提示结果中可能缺少这些会话的消息。对话有变化时只重写变化的消息。正在回答的对话，运行期间最多每 10 秒重新读取一次，最新文字可能晚这么久才能搜到。</td></tr>
+<tr><th scope="row">搜索能找到什么</th><td>所有可见消息中的整词和词首。词中间的片段（三个字符以上，经三元组索引）只在用户和助手的文字里找；工具输出占全部文字的九成以上，不进这个索引。更短的查询和不含字面量的正则只扫描用户和助手的文字，最多三秒。</td></tr>
+<tr><th scope="row">每个对话一行</th><td>项目、agent、归档过滤和按对话分组都在搜索内部完成，一次很长的 agent 运行不会占满结果。对话以最新匹配的用户或助手消息代表，只有工具输出匹配时才用工具输出。同一个搜索框的新查询会停止前一个查询。</td></tr>
+<tr><th scope="row">搜索恢复</th><td>命令行与服务端共用 <code translate="no">SessionStore.search_messages</code>。只有 SQLite 报告文件损坏或不是数据库时，才删除索引并重建；锁冲突时文件保留，搜索按索引现有的内容回答。表或触发器缺失时，写入方取得锁后再次检查表结构，确认仍有缺失时才重建。</td></tr>
+<tr><th scope="row">顺序与分页</th><td>按时间从新到旧，时间相同时依次按会话 ID 和消息 ID 排序，因此翻页不会重复或漏掉结果。</td></tr>
 <tr><th scope="row">命令面板</th><td>空查询只列出最近 30 条活跃会话；输入关键字时在已加载会话内无限筛选，并防抖触发服务端 <code translate="no">search_messages</code>，覆盖标题、命中片段和已归档会话。</td></tr>
 <tr><th scope="row">历史页面</th><td>挂载时拉取已归档会话，将分页的 <code translate="no">search_messages</code> 高亮片段合入项目列表，并在宽屏下提供多选批量整理。</td></tr>
 <tr><th scope="row">归档旧会话</th><td>支持 <code translate="no">dry_run</code> 预览后一键归档 7 / 30 / 90 天未活动会话，同时保护置顶、未读、运行中及含活跃 Always-on Goal 的会话。</td></tr>

@@ -37,7 +37,7 @@
 <tbody>
 <tr><th scope="row">显示</th><td>只在区域滚动或滑块被按住时；900ms 后淡出。纵向，横向溢出时也有横向。</td></tr>
 <tr><th scope="row">不显示</th><td>悬停、尺寸变化、内容变化。淡出的滑块不接收指针事件。</td></tr>
-<tr><th scope="row">布局</th><td>不占宽度</td></tr>
+<tr><th scope="row">布局</th><td>滑块不占内容宽度。滑块的布局尺寸固定，通过平移和沿轨道方向的缩放来调整位置和长度。圆角半径按相反比例调整，保持两端的弧度。拖动距离按实际显示长度换算。</td></tr>
 <tr><th scope="row">层级</th><td>跟随所在区域的层级：取区域最外层带层级的祖先（对话框、弹层、抽屉）的 z-index，页面里的区域取 sticky 层，所以在滚动区域上方打开的菜单会盖住它的滑块。<code translate="no">data-scrollbar-layer="content"</code> 让它留在区域的行之上、边缘控件之下（Agent 列表、Agent 网格）。</td></tr>
 <tr><th scope="row">按下</th><td>按在滑块上的事件只交给滑块。滑块挂在 <code translate="no">&lt;body&gt;</code> 下，不在菜单或对话框里，否则菜单或对话框会把这次按下当成点在外面而关闭。</td></tr>
 <tr><th scope="row">Shadow root</th><td>自己隐藏滚动条并调用 <code translate="no">attachOverlayScrollbar</code></td></tr>

@@ -55,6 +55,17 @@
 </details>
 
 <h2 id="queue">轮次运行时输入的消息</h2>
+<p>交互式终端通过 <code translate="no">chat</code> 将 <code translate="no">/goal</code> 指令交给 Worker 解析，并在分支已知时附上预期的分支 ID。启动和恢复 Goal 使用普通回合的队列、回执和停止操作。</p>
+<p>查询、暂停、取消等控制命令可在回合运行时立即提交，各自按请求 ID 和会话匹配回复。当前回合仍是停止操作的目标。切换分支、断开连接或等待 20 秒后，终端忽略迟到的控制回复，也不会自动重发。</p>
+<p>交互式 CLI 通过 Worker 连接发送消息。收到匹配的回执前，由会话 ID 和请求 ID 标识这次发送。停止命令在确认前指向请求，确认后指向执行。迟到的回执、其他执行的结果和旧状态版本都不能改变停止目标或放行队列。</p>
+<p>只有“等待接收”的回执允许在原连接上原样重发一次。请求 ID 冲突时保留消息供编辑。若已接收，回执指向原始消息，CLI 另行查询当前执行。</p>
+<p>只有本机 Worker 声明支持 <code translate="no">repeat_send</code> 时，终端才会自动重发断线时未确认的消息。用户按下停止，或两分钟内没有收到回答时，终端停止自动重试。详见<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#terminal-repeat">终端消息投递</a>。</p>
+<p>读取运行状态的请求带有独立的请求 ID。仅允许对应读取的响应解除当前等待。回执还标明预期回复的 ID。如果停止命令被拒绝，只有命令 ID 匹配且快照版本有效时，客户端才据此确认该执行已经结束。</p>
+<p>排队的文本和附件归属于各自的会话和分支。无法发送的输入保留在界面中。Worker 确认当前分支空闲后继续发送。旧连接或上次选中会话的返回结果不能恢复过期执行。</p>
+<p>直接发送和排队发送的消息都带有 <code translate="no">expected_branch_id</code>。首次读取会话并确定分支之前，输入保留在队列中，可以继续编辑。新草稿或已确认没有分支的会话发送 <code translate="no">null</code>。如果其他客户端在准入前切换了分支，Worker 会拒绝消息，Ink 将消息保留在原分支供编辑。</p>
+<p>匹配的确认消息或持久化回执可通过 <code translate="no">admitted_branch_id</code> 确定草稿的首个分支。如果重连后只读到了当前选中的分支，终端会保留后续消息，等用户手动编辑。重试未修改且未确认的消息时保留原请求 ID、预期分支和内容，供 Worker 识别之前已接收的请求。</p>
+<p>切换分支时，CLI 收到对应的会话读取结果后才允许队列继续发送，即使该分支在上次读取时处于空闲状态。首次读取将已输入的内容归入当前分支。随后各分支独立保留正在编辑的文本和待确认请求。附件内容只保留在当前终端进程中。</p>
+<p>命令在发起请求的分支上保留排队位置和附件。展开失败或耗时超过 20 秒时，原命令保留在队列中供编辑。如果切换分支或断开连接后无法确定原分支，终端会保留展开结果和未发送的输入，等待用户手动处理。</p>
 <pre translate="no" tabindex="0">  ↳ also update the changelog
 › and run the linter +2 lines
 ╭──────────────────────────────────────────────╮
@@ -67,6 +78,8 @@
 <tr><th scope="row">选中</th><td>输入框为空时按 ↑ 选中最新一条；↑ / ↓ 移动，Esc 回到输入框，其他键回到输入</td></tr>
 <tr><th scope="row">编辑、删除</th><td>Enter 或 <code translate="no">e</code> 把这条取回输入框（含附件），再按 Enter 排到队尾。<code translate="no">x</code>、Delete 或 Backspace 删除</td></tr>
 <tr><th scope="row">发出</th><td>分支空闲后（完成、失败或被停止），最早的一条作为下一轮发出，然后下一条。Esc 仍然停止轮次</td></tr>
+<tr><th scope="row">打开会话或重新连接</th><td>每次 <code translate="no">load_session</code> 请求都有新的请求 ID。遇到可重试的错误时，第一次等待 1 秒，随后每次等待时间翻倍，最多 16 秒。如果 60 秒内没有收到回答，终端会重新读取会话。队列等到当前分支空闲且 Worker 完成重启恢复判断后再继续发送。</td></tr>
+<tr><th scope="row">被中断的回复</th><td>回复没有存储行，或 <code translate="no">execution.replay</code> 表明它提前停止时，后面显示 <em>This reply was interrupted.</em>。代码：<code translate="no">apps/cli/src/screens/repl/shownTurn.ts</code></td></tr>
 </tbody>
 </table>
 
@@ -123,6 +136,9 @@
 <thead class="sr"><tr><th scope="col">元素</th><th scope="col">设计</th></tr></thead>
 <tbody>
 <tr><th scope="row">命令注册表</th><td>每个命令只声明一次（名称、标题、分类、快捷键、slash 名、是否可用）；驱动 Ctrl+K、slash 命令和页脚提示，注册表和处理函数不会脱节</td></tr>
+<tr><th scope="row">会话操作</th><td>终端在当前 WebSocket 上发送一次项目、分支、工作树、机器列表、沙箱、重命名或删除请求。只有 <code translate="no">action</code>、<code translate="no">request_id</code> 和操作目标都匹配的直接回执才能确认结果。广播可以刷新列表，不能关闭会话。回执丢失时，终端提示操作尚未确认。切换分支后，终端先读取选中的分支，再继续发送排队的输入。</td></tr>
+<tr><th scope="row">分支选择</th><td>切换分支或断开连接会关闭上次选择器，并使尚未返回的列表失效。重新进入同一分支也会建立新的选择。在确认当前分支前，终端拒绝切换、命名、删除和修改分支设置。未指定消息 ID 的重命名或删除必须提供已知的 <code translate="no">expected_branch_id</code>。Worker 从同一条会话记录校验分支身份并读取目标节点。</td></tr>
+<tr><th scope="row">执行引擎与费用</th><td>选择器与 <code translate="no">/harness native</code> 都发送 <code translate="no">openprogram</code> 来恢复内置引擎。已知所选分支时，引擎和沙箱设置都会指定该分支。部分调用缺少价格时，<code translate="no">/usage</code> 和 <code translate="no">/cost</code> 将总额标为未知，并单独显示已计价部分的小计。</td></tr>
 <tr><th scope="row">提问</th><td>提问和审批占用输入槽而不是弹窗；转录保持可滚动，esc 只有一个含义</td></tr>
 <tr><th scope="row">危险操作</th><td>选择器里的破坏性操作在行内确认：再按一次，行变红。没有嵌套确认层</td></tr>
 <tr><th scope="row">选择器</th><td>从 <code translate="no">pickerKind</code> 枚举逐个迁移到 ModalProvider 和 Form 组件</td></tr>
@@ -130,6 +146,8 @@
 <tr><th scope="row">Markdown</th><td>基于 <code translate="no">marked.lexer()</code> 的自研终端排版器（<code translate="no">apps/cli/src/utils/markdown.ts</code>），响应主题与内容宽度：一级标题底线、行内代码底色胶囊、OSC 8 链接、带内置语法高亮（<code translate="no">apps/cli/src/utils/syntax.ts</code>）和 <code translate="no">codeHeaderBg</code> 徽标的圆角代码块、支持列对齐且窄屏自动转置为键值卡片的 Unicode 表格、保留单波浪线（<code translate="no">~100</code>）、ANSI SGR/OSC 8 换行状态重平衡（<code translate="no">rebalanceAnsiLines</code>），以及单调分块流式渲染（<code translate="no">splitStreamingMarkdown</code> / <code translate="no">renderStreamingMarkdown</code>）</td></tr>
 <tr><th scope="row">主题与表面层次</th><td>通过 WCAG 对比度校验的 <code translate="no">dark</code>、<code translate="no">dark-dim</code>、<code translate="no">light</code>、<code translate="no">light-dim</code> 四套调色板（<code translate="no">apps/cli/src/theme/themes.ts</code>）：用户轮次淡底色与左导轨、输入框/菜单/面板表面层次（由 <code translate="no">RawAnsi</code> 浮层继承）、覆盖 <code translate="no">Picker</code>、<code translate="no">MultiSelect</code>、<code translate="no">SettingsPanel</code>、<code translate="no">QuestionPicker</code>、<code translate="no">MultiAskPicker</code> 与 <code translate="no">FormPicker</code> 的选中行高亮底色、6 级思考强度色阶、共用的 <code translate="no">DiffRowView</code> diff 行组件，以及 <code translate="no">/theme</code> 内的实时预览卡片</td></tr>
 <tr><th scope="row">状态栏与滚动</th><td><code translate="no">BottomBar</code> 内的 <code translate="no">▰▱</code> 上下文进度指示、<code translate="no">/context</code> 分段用量条、左导轨样式的 <code translate="no">GoalStatus</code> 与 <code translate="no">ChannelActivityFeed</code>、圆角带图标的 <code translate="no">ToastHost</code> 提示，以及向上滚动后在 <code translate="no">TranscriptViewport</code> 右下角出现的可点击 <code translate="no">↓ N lines below · End to jump</code> 胶囊</td></tr>
+<tr><th scope="row">Worker 状态查询</th><td><code translate="no">/gateway</code> 显示模型和用量窗口，省略账号标识和密钥。<code translate="no">/models</code>、<code translate="no">/voice</code> 和任务列表按各自的返回字段校验。字段无效时提示错误，只有有效的空列表才显示空状态。</td></tr>
+<tr><th scope="row">设置变更</th><td>终端核对定时任务的 ID 和启用状态，或远程访问开关及连接状态。登录和授权在“设置 → 设备”完成。若请求未获确认或等待超过 20 秒，先用 <code translate="no">/scheduler list</code> 或 <code translate="no">/remote-access status</code> 查询，终端不会自动重试。</td></tr>
 </tbody>
 </table>
 <p class="note">保留 vendored hermes-ink 渲染器：已有鼠标跟踪和 ScrollBox，换 OpenTUI 没有收益。视觉打磨吸收了 Claude Code（行内摘要、探索分组、扫光、思考块、diff 底色）、Codex（窄表格转卡片、自适应表面对比度）、OpenCode（紧凑行内工具、表面层次）与 Pi（流式围栏防抖、单波浪线保留）。</p>

@@ -1,8 +1,8 @@
 """A shell command runs on Linux with no ``ps`` installed (slim images)."""
 from __future__ import annotations
 
+import io
 import os
-import time
 
 from openprogram.host._platform import processes as platform_processes
 from openprogram.host.processes import group_guard, store
@@ -57,28 +57,22 @@ def test_group_members_are_read_from_proc_without_ps(tmp_path, monkeypatch):
 
 def test_process_identity_on_linux_reads_proc_not_ps(monkeypatch):
     monkeypatch.setattr(store.sys, "platform", "linux")
-    monkeypatch.setattr(store.subprocess, "run", _no_ps)
-    monkeypatch.setattr(store, "_proc_lstart", lambda pid: f"lstart of {pid}")
-    assert store.process_identity(42) == "lstart of 42"
+    monkeypatch.setattr(platform_processes._subprocess, "run", _no_ps)
+    monkeypatch.setattr(platform_processes, "process_start_token", lambda pid: f"proc:{pid}00")
+    monkeypatch.setattr(store.Path, "read_text", lambda path, **_kw: f"{path.name}-1\n")
+    assert store.process_identity(42) == "proc:4200:boot_id-1"
 
 
-def test_linux_identity_keeps_the_format_ps_recorded(tmp_path, monkeypatch):
-    # Identities written while Linux still ran `ps -o lstart=` must keep
-    # matching: same seconds (btime + starttime ticks // CLK_TCK), ctime layout.
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
-    try:
-        monkeypatch.setattr(store.os, "sysconf", lambda name: 100)
-        (tmp_path / "stat").write_text("cpu  1 2 3\nbtime 1793491200\nprocesses 9\n")
-        (tmp_path / "7").mkdir()
-        fields = ["S"] + ["0"] * 18 + ["12399"] + ["0"] * 5  # starttime is field 22
-        (tmp_path / "7" / "stat").write_text("7 (a) b) " + " ".join(fields) + "\n")
-        # 1793491200 is Sun Nov  1 00:00:00 2026 UTC; 12399 ticks is 123 s.
-        assert store._proc_lstart(7, str(tmp_path)) == "Sun Nov  1 00:02:03 2026"
-        assert store._proc_lstart(8, str(tmp_path)) is None
-    finally:
-        monkeypatch.undo()
-        time.tzset()
+def test_linux_identities_recorded_as_ps_text_keep_matching(monkeypatch):
+    # Written while Linux still recorded what `ps -o lstart=` prints:
+    # the same seconds (btime + starttime ticks // CLK_TCK), ctime layout.
+    monkeypatch.setattr(platform_processes._os, "sysconf", lambda name: 100)
+    monkeypatch.setattr("builtins.open", lambda *_a, **_k: io.StringIO("cpu  1 2 3\nbtime 1793491200\nprocesses 9\n"))
+    # 1793491200 is Sun Nov  1 00:00:00 2026 UTC; 12399 ticks is 123 s.
+    assert platform_processes.same_start("Sun Nov  1 00:02:03 2026", "proc:12399:boot")
+    assert platform_processes.same_start("Sat Oct 31 20:02:03 2026", "proc:12399:boot"), "recorded in New York"
+    assert not platform_processes.same_start("Sun Nov  1 00:02:33 2026", "proc:12399:boot")
+    assert not platform_processes.same_start("proc:12399:earlier", "proc:12399:boot"), "another start of the computer"
 
 
 def test_command_line_on_linux_never_falls_back_to_ps(monkeypatch):

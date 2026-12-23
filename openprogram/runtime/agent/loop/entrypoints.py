@@ -14,6 +14,7 @@ from openprogram.runtime.agent.loop.types import (
     AgentEventAgentStart,
     AgentEventMessageEnd,
     AgentEventMessageStart,
+    AgentEventTurnEnd,
     AgentEventTurnStart,
     AgentLoopConfig,
     AgentMessage,
@@ -26,7 +27,7 @@ from openprogram.runtime.agent.loop.lifecycle import (
     _finish_interrupted_stream,
 )
 from openprogram.runtime.agent.loop import hooks
-from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls
+from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls, ends_the_run
 from openprogram.runtime.agent.loop.runner import _run_loop
 
 
@@ -211,6 +212,7 @@ def agent_loop_resume(
                     context_window=getattr(config.model, "context_window", None),
                     tool_output_weight=getattr(config.model, "tool_output_weight", None),
                     history=current_context.messages,
+                    failure_results=getattr(continuation, "failure_results", None),
                 )
                 tool_results = execution["tool_results"]
                 current_context.messages.extend(tool_results)
@@ -224,9 +226,9 @@ def agent_loop_resume(
                     ev_stream.push(AgentEventMessageEnd(message=message))
                 current_context.messages.extend(steering)
                 new_messages.extend(steering)
-                if execution.get("stop_at_safe_point") or (
-                    config.stop_after_tool_round and tool_results
-                ):
+                if ends_the_run(execution) or (config.stop_after_tool_round and tool_results):
+                    if execution.get("hook_stop"):
+                        ev_stream.push(AgentEventTurnEnd(message=assistant, tool_results=tool_results))
                     ev_stream.push(AgentEventAgentEnd(messages=new_messages))
                     ev_stream.end(new_messages)
                     return

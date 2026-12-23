@@ -12,6 +12,7 @@ import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { useChanged } from "@/lib/net/ws/changes";
 import { useAudioRecorder } from "@/lib/applications/audio-recorder";
+import { showApplication } from "@/lib/applications/shown-applications";
 import {
   ApplicationComposer, type ComposerPlace, setOwnConversation, useConversationFeed,
 } from "@/components/applications/application-conversation";
@@ -76,6 +77,9 @@ export function ApplicationTabPane({ instanceId }: { instanceId: string }) {
 
   // A closed window stops telling its conversation what messages are about.
   useEffect(() => () => { if (conversationRef.current) setApplicationNote(conversationRef.current, null); }, []);
+
+  const applicationId = instance?.application.id;
+  useEffect(() => (applicationId ? showApplication(applicationId) : undefined), [applicationId]);
 
   // A window that declares chat keeps its conversations itself, so the right
   // sidebar stays away from its first frame, not only once a conversation opens.

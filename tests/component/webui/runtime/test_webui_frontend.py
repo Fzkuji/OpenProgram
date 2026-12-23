@@ -332,6 +332,39 @@ def test_watch_frontend_reports_a_replaced_export_once(tmp_path, monkeypatch):
     assert changes == [frontend.export_id()] and changes[0]
 
 
+def test_watch_frontend_looks_when_a_file_says_so_and_not_on_a_timer(tmp_path, monkeypatch):
+    import asyncio
+    from openprogram.host._platform import changes
+    from openprogram.interfaces.server import frontend
+
+    out = tmp_path / "_frontend"
+    out.mkdir()
+    (out / "chat.html").write_text("old")
+    monkeypatch.setattr(frontend, "out_dir", lambda: out)
+    monkeypatch.setattr(changes, "file_events_available", lambda: True)
+    looks, reported, present = [], [], frontend._present_export
+    monkeypatch.setattr(frontend, "_present_export", lambda: (looks.append(1), present())[1])
+
+    async def scenario():
+        stop = asyncio.Event()
+        task = asyncio.create_task(frontend.watch_frontend(stop, reported.append, interval=0.02))
+        await asyncio.sleep(0.4)
+        assert len(looks) == 1
+        (out / "chat.html").write_text("new export")
+        changes.signal(frontend._EXPORT_TOPIC)
+        await asyncio.sleep(0.2)
+        assert len(looks) == 2 and reported == [frontend.export_id()]
+        # A development server that ends changes no file.
+        monkeypatch.setattr(frontend, "export_id", lambda: "live:http://127.0.0.1:1:0")
+        changes.signal(frontend._EXPORT_TOPIC)
+        await asyncio.sleep(0.4)
+        assert len(looks) > 5
+        stop.set()
+        await task
+
+    asyncio.run(scenario())
+
+
 def test_next_static_gzip_cache_reuses_compressed_payload(client, out_tree):
     _wd, out = out_tree
     target = out / "_next" / "static" / "chunks" / "app.js"
@@ -515,3 +548,36 @@ def test_dev_live_websocket_hmr_relay(client, monkeypatch):
         stop = holder["stop"]
         loop.call_soon_threadsafe(stop.set_result, None)
         thread.join(timeout=3)
+
+
+def test_scripts_are_found_without_comparing_the_api_routes(client):
+    """Each script of a page was compared with about 600 API routes first,
+    on the event loop, while the page's own requests waited."""
+    from starlette.routing import Match
+
+    path = "/_next/static/chunks/app.js"
+    scope = {"type": "http", "method": "GET", "path": path, "root_path": "", "headers": [], "query_string": b""}
+    first = client.app.router.routes[0]
+    assert first.matches(scope)[0] is Match.FULL
+    for other in ("/api/x", "/_next/image", "/chat"):
+        assert first.matches({**scope, "path": other})[0] is not Match.FULL
+    assert client.head(path).status_code == client.get(path).status_code
+
+
+def test_a_page_load_reads_the_live_pointer_once(client, tmp_path, monkeypatch):
+    """The development profile read the state folder on the event loop for each file of a page."""
+    from openprogram.state import paths
+
+    reads = []
+    monkeypatch.delenv(frontend.DEV_LIVE_UPSTREAM_ENV, raising=False)
+    monkeypatch.setattr(paths, "get_active_profile", lambda: "dev")
+    monkeypatch.setattr(paths, "get_state_dir", lambda: reads.append(True) or tmp_path)
+    monkeypatch.setattr(frontend, "_live_answer", None)
+    monkeypatch.setattr(frontend, "_LIVE_ANSWER_SECONDS", 3600.0)
+    for _ in range(20):
+        assert client.get("/_next/static/chunks/app.js").status_code == 200
+    assert len(reads) == 1
+    # The answer is asked again once it is that old.
+    monkeypatch.setattr(frontend, "_LIVE_ANSWER_SECONDS", 0.0)
+    client.get("/_next/static/chunks/app.js")
+    assert len(reads) == 2

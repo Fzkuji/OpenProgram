@@ -136,7 +136,7 @@
 <table class="stack">
 <thead><tr><th scope="col">分组</th><th scope="col">token</th><th scope="col">使用者</th></tr></thead>
 <tbody>
-<tr><th scope="row">会话状态</th><td><code translate="no">--status-working</code> <code translate="no">--status-needs-input</code> <code translate="no">--status-failed</code> <code translate="no">--status-unread</code> <code translate="no">--status-refresh-done</code></td><td>侧栏的会话标记、刷新完成的闪色</td></tr>
+<tr><th scope="row">会话状态</th><td><code translate="no">--status-working</code> <code translate="no">--status-needs-input</code> <code translate="no">--status-needs-input-ink</code> <code translate="no">--status-failed</code> <code translate="no">--status-unread</code> <code translate="no">--status-refresh-done</code></td><td>侧栏的会话标记、黄色徽章上的计数和刷新完成的闪色</td></tr>
 <tr><th scope="row">权限档</th><td><code translate="no">--permission-deny</code> <code translate="no">--permission-ask</code> <code translate="no">--permission-allow</code></td><td>项目权限的圆点</td></tr>
 <tr><th scope="row">错误文字</th><td><code translate="no">--error-form</code> <code translate="no">--error-message-edit</code> <code translate="no">--error-document</code></td><td>插件对话框、消息编辑器、文档窗口</td></tr>
 <tr><th scope="row">目录按钮</th><td><code translate="no">--pill-warn</code> <code translate="no">--pill-danger</code></td><td>技能目录按钮的悬停色</td></tr>
@@ -246,9 +246,12 @@
 <tr><th scope="row">字体</th><td>不在 <code translate="no">--fs-*</code> 档位的字号、任意 <code translate="no">text-[…]</code>、自带 <code translate="no">text-xs</code> 到 <code translate="no">text-2xl</code>、手写字体、<code translate="no">font</code> 简写、强制 <code translate="no">tabular-nums</code>（字体和数字样式由设置决定）</td></tr>
 <tr><th scope="row">字重</th><td>400、500、600、700 以外的值</td></tr>
 <tr><th scope="row">圆角</th><td>px、任意 <code translate="no">rounded-[…]</code>、裸 <code translate="no">rounded</code>、<code translate="no">rounded-3xl</code> 及以上、<code translate="no">--radius</code>、非档位的 <code translate="no">--radius-*</code></td></tr>
-<tr><th scope="row">墨色</th><td><code translate="no">--text-tertiary</code>、<code translate="no">--text-dim</code>、<code translate="no">text-[var(--text-*)]</code>、<code translate="no">components/ui</code> 之外的 shadcn 墨色名</td></tr>
+<tr><th scope="row">墨色</th><td><code translate="no">--text-tertiary</code>、<code translate="no">--text-dim</code>、<code translate="no">text-[var(--text-*)]</code>、<code translate="no">components/ui</code> 和 <code translate="no">app/styles/design/</code> 之外的 shadcn 墨色名和 <code translate="no">var(--muted-foreground)</code></td></tr>
+<tr><th scope="row">填充</th><td><code translate="no">components/ui</code> 之外静止状态的 <code translate="no">bg-accent</code>；它是悬停底色</td></tr>
+<tr><th scope="row">未定义的名字</th><td><code translate="no">--status-error</code>、<code translate="no">--border-active</code>、<code translate="no">--border-subtle</code>、<code translate="no">--bg-subtle</code>、<code translate="no">--text</code>、<code translate="no">--z-modal</code>、<code translate="no">--overlay-backdrop</code>、<code translate="no">--ui-input-h</code>，所有文件都查</td></tr>
+<tr><th scope="row">悬停位移</th><td><code translate="no">:hover</code> 时上下移动或缩放元素，写在 CSS 里或写成 <code translate="no">hover:translate-y-…</code>、<code translate="no">hover:scale-…</code></td></tr>
 <tr><th scope="row">图标</th><td>28 以下且不是档位的 <code translate="no">size</code></td></tr>
-<tr><th scope="row">颜色</th><td><code translate="no">app/styles/themes/</code>、<code translate="no">app/styles/design/</code> 和 <code translate="no">app/styles/</code> 的自定义属性行之外的 <code translate="no">#hex</code>、<code translate="no">rgb()</code>、<code translate="no">hsl()</code></td></tr>
+<tr><th scope="row">颜色</th><td><code translate="no">app/styles/themes/</code>、<code translate="no">app/styles/design/</code> 和 <code translate="no">app/styles/</code> 的自定义属性行之外的 <code translate="no">#hex</code>、<code translate="no">rgb()</code>、<code translate="no">hsl()</code>；Tailwind 自带的色板（<code translate="no">text-red-500</code>）</td></tr>
 <tr><th scope="row">模块布局</th><td>超过 <code translate="no">apps/web/scripts/ui/module-layout-baseline.json</code> 允许的纯布局规则；新模块不能有。<code translate="no">node apps/web/scripts/ui/check-design-tokens.mjs --write-layout-baseline</code> 下调数字</td></tr>
 </tbody>
 </table>
@@ -257,6 +260,7 @@
 <ul>
 <li>接受像素的 API：xterm、Mermaid、canvas、Electron 视图。</li>
 <li>Agent 卡片上 Framer Motion 的数字圆角。</li>
+<li>悬停位移：手机 App、顶栏按钮的菜单图标、画布总览里的窗口（后两处只允许缩放）。</li>
 <li>输入框：圆角、字重和图标保持原样。</li>
 <li>写有 <code translate="no">glyph:</code>、<code translate="no">shape:</code> 或 <code translate="no">mask:</code> 的行。</li>
 <li><code translate="no">COLOUR_DATA</code>：用户选择的调色板和图表系列、美术图（Launchpad 和记忆图标、代码雨、搜索引擎图形）、接受颜色字符串的 API（canvas、WebGL、xterm、Mermaid、pdf.js、web manifest）、用 <code translate="no">hsl()</code> 计算的努力度热度色。</li>

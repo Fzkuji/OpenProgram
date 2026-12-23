@@ -8,13 +8,13 @@ from dataclasses import dataclass, field
 import json
 import logging
 import os
-import subprocess
 import sys
 import time
 from typing import Any, Awaitable, Callable
 import uuid
 import weakref
 
+from openprogram.host._platform.processes import resident_bytes
 from openprogram.runtime.ptc.broker import PTCToolBroker
 from openprogram.runtime.ptc.protocol import (
     MAX_FRAME_BYTES,
@@ -335,22 +335,10 @@ class _WarmWorker:
 
 def _check_worker_rss_mb(pid: int | None) -> float | None:
     """Return resident set size in MiB on non-Linux hosts where RLIMIT_AS is unavailable."""
-    if not pid or pid <= 0 or sys.platform.startswith("linux") or os.name == "nt":
+    if not pid or sys.platform.startswith("linux") or os.name == "nt":
         return None
-    try:
-        out = subprocess.run(
-            ["ps", "-o", "rss=", "-p", str(int(pid))],
-            capture_output=True,
-            text=True,
-            timeout=1.0,
-            check=False,
-        )
-        raw = (out.stdout or "").strip()
-        if raw and raw.isdigit():
-            return float(int(raw)) / 1024.0
-    except Exception:
-        _log.debug("warm worker RSS probe skipped for pid=%s", pid, exc_info=True)
-    return None
+    resident = resident_bytes(pid)
+    return None if resident is None else resident / 1024.0 / 1024.0
 
 
 class WarmSandboxPool:

@@ -9,12 +9,12 @@ How it works — the non-blocking half of the channel Q&A loop:
     ``session_id`` it looks up the session's channel binding
     (channel / account_id / peer) in SessionDB; if the session came from
     a channel, it renders the question as plain text and sends it there.
-  - The blocked function keeps waiting; when the user replies /answer,
-    _question_commands resolves the registry and the function resumes.
-    Because the send happens on the bus subscriber (a different thread
-    from the blocked function), there is no self-deadlock — provided the
-    channel's own receive loop isn't serialized behind the blocked call
-    (telegram/wechat run dispatch per-message in a thread for this).
+  - The blocked function keeps waiting, or the turn has stopped at the
+    question and freed its thread; when the user replies /answer,
+    _question_commands resolves the wait and the work continues.
+    The event is published on the asking turn's thread, so the send runs
+    in the background, in order with the chat's replies: a slow platform
+    must not hold the turn.
 
 Questions whose session has no channel binding (web UI / ad-hoc) are
 ignored here — the web card path already covers them.
@@ -59,18 +59,27 @@ def _on_question_asked(event) -> None:
             return  # not a channel session (web / ad-hoc) — web card covers it
         channel, account_id, peer_id = target
         thread_id = ""
-        # The running turn knows the chat and thread the question belongs to;
-        # the session row only remembers the first peer and no thread.
+        # The turn that asks knows the chat and thread the question belongs
+        # to; the session row only remembers the first peer and no thread.
         from openprogram.interfaces.channels.inbound import _active_turns
-        turn = _active_turns.get(session_id)
+        turn = _active_turns.turn_of(session_id, str(data.get("execution_id") or ""))
         if turn is not None:
             channel, account_id = turn.channel, turn.account_id
             peer_id, thread_id = turn.peer_id, turn.thread_id
-        from openprogram.interfaces.channels.inbound._conversation import _post
-        _post(channel, account_id, peer_id, _render_question(data), thread_id)
+        from openprogram.runtime.conversation.bound_reply import run_for_recipient
+        text = _render_question(data)
+        run_for_recipient(channel, account_id, peer_id,
+                          lambda: _send_question(channel, account_id, peer_id, text, thread_id))
     except Exception:
         # Never let a rendering / send hiccup crash the bus dispatch.
         _log.warning("question relay to channel failed", exc_info=True)
+
+
+def _send_question(channel: str, account_id: str, peer_id: str, text: str, thread_id: str) -> None:
+    from openprogram.interfaces.channels.inbound._conversation import _post
+    result = _post(channel, account_id, peer_id, text, thread_id)
+    if not result.ok:
+        _log.warning("[%s:%s] question not delivered: %s", channel, account_id, result.error_kind)
 
 
 def _channel_target_for_session(session_id: str):
@@ -129,20 +138,46 @@ def _render_question(data: dict[str, Any]) -> str:
                 extra = f" ({'/'.join(str(x) for x in f['enum'])})"
             lines.append(f"  • {label}{extra}")
         lines.append("")
-        lines.append(f'回复：/answer {qid} {{"字段名":"值", …}}')
+        lines.append(answer_usage(qid, kind))
+        lines.append(f"拒绝：/decline {qid}")
         return "\n".join(lines)
 
+    questions = [q for q in data.get("questions") or [] if isinstance(q, dict)]
+    if kind == "ask_many" and questions:
+        for number, question in enumerate(questions, start=1):
+            lines.append("")
+            lines.append(f"{number}. {str(question.get('prompt') or '').strip()}"
+                         + ("（可多选）" if question.get("multi") else ""))
+            lines.extend(f"  {i}) {opt}" for i, opt in enumerate(question.get("options") or [], start=1))
+        lines.append("")
+        lines.append(answer_usage(qid, kind, questions=questions))
+        lines.append(f"拒绝：/decline {qid}")
+        return "\n".join(lines)
+
+    lines.append("")
     if options:
+        lines.extend(f"  {i}) {opt}" for i, opt in enumerate(options, start=1))
         lines.append("")
-        for i, opt in enumerate(options, start=1):
-            lines.append(f"  {i}) {opt}")
-        lines.append("")
-        if multi:
-            lines.append(f"回复（可多选，逗号分隔）：/answer {qid} 1,2")
-        else:
-            lines.append(f"回复：/answer {qid} 1   （或直接输入答案）")
-    else:
-        lines.append("")
-        lines.append(f"回复：/answer {qid} 你的回答")
+    lines.append(answer_usage(qid, kind, options=options, multi=multi,
+                              allow_custom=bool(data.get("allow_custom", True))))
     lines.append(f"拒绝：/decline {qid}")
     return "\n".join(lines)
+
+
+def answer_usage(qid: str, kind: str, *, options=(), multi: bool = False,
+                 allow_custom: bool = True, questions=()) -> str:
+    """The line that says how to answer; also sent when an answer is not understood."""
+    if kind == "form":
+        return f'回复：/answer {qid} {{"字段名":"值", …}}'
+    if kind == "ask_many" and len(questions) > 1:
+        example = "；".join(["1"] * len(questions))
+        return f"回复（按顺序，用分号隔开）：/answer {qid} {example}"
+    if kind == "ask_many" and questions:
+        first = questions[0]
+        options, multi = first.get("options") or (), bool(first.get("multi"))
+        allow_custom = bool(first.get("allow_custom", True))
+    if not options:
+        return f"回复：/answer {qid} 你的回答"
+    if multi:
+        return f"回复（可多选，逗号分隔）：/answer {qid} 1,2"
+    return f"回复：/answer {qid} 1" + ("   （或直接输入答案）" if allow_custom else "")

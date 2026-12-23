@@ -43,6 +43,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .task_branch import last_round_of
+
 RECENT = 24
 TURN_CACHE_ENTRIES = 8192
 OUTCOME_CACHE_ENTRIES = 8192
@@ -218,15 +220,6 @@ def _text(node: Any) -> str:
     return text(node) if node is not None else ""
 
 
-def _last_round(node: Any) -> str:
-    output = getattr(node, "output", None)
-    if not isinstance(output, list):
-        return ""
-    texts = [str(block.get("text")) for block in output
-             if isinstance(block, Mapping) and block.get("type") == "text" and block.get("text")]
-    return texts[-1] if texts else ""
-
-
 def judge_reply(reply: str, last_round: str, *, always_on: bool) -> tuple[str, str | None]:
     """A finished run's outcome from its reply, as ``run_finish`` judges it,
     with the reason a run gave for not doing its check."""
@@ -293,7 +286,7 @@ def failure_reason(outcome: str, reason_code: str | None, seconds: float | None,
     if code == "time_limit":
         return {"en": f"It reached its time limit and was stopped{after_en}.",
                 "zh": f"到了运行时长上限，{after_zh}被停止。" if after_zh else "到了运行时长上限，被停止。"}
-    if code == "scheduled_run_start_failed":
+    if code in {"scheduled_run_start_failed", "activation_failed"}:
         return {"en": "It could not start.", "zh": "没能启动。"}
     if code == "owner_lost_before_checkpoint":
         return {"en": "OpenProgram stopped while it ran, before it saved a point to go on from.",
@@ -487,7 +480,7 @@ def read_runs(session_id: str, store: Any = None, index: Any = None) -> dict[str
             if not always_on:
                 always_on.append(_always_on(session_id))
             return outcome_of(status, recorded=recorded.get(record.execution_id), reply=_text(reply),
-                              last_round=_last_round(reply), always_on=always_on[0])
+                              last_round=last_round_of(reply) if always_on[0] else "", always_on=always_on[0])
 
         if status in ended:
             outcome, note = _ended_outcome((id(store), record.execution_id, record.status_version), compute)

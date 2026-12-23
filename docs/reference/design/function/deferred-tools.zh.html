@@ -77,6 +77,8 @@
 
 <h2 id="codex">什么都没加载的搜索</h2>
 <p><code translate="no">tool_search</code> 的结果有两部分：加载记录（<code translate="no">details["loads"]</code>）和说明（<code translate="no">details["note"]</code>），说明是对所有没加载的东西的文字交代。两者都存在工具节点上，所以之后每次请求发出的字节相同。</p>
+
+<p>第一次加载某个 MCP server 的工具时，说明里还有 server 自己的使用说明（<a href="../integrations/extensions/mcp-integration.zh.html#instructions">MCP 客户端集成</a>）；在结果文本中它排在定义之后。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">搜索的对象</th><th scope="col">说明</th><th scope="col">加载</th></tr></thead>
 <tbody>

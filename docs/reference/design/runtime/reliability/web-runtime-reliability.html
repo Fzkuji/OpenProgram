@@ -13,7 +13,7 @@
   <text class="t-soft" x="0" y="82">error, question, permission</text>
   <line class="ln" x1="170" y1="28" x2="210" y2="28" marker-end="url(#wr-a)"/>
   <text class="t-big" x="222" y="34">Connection queue</text>
-  <text class="t-soft" x="222" y="62">256 frames or 4 MiB</text>
+  <text class="t-soft" x="222" y="62">256 waiting · 4 MiB</text>
   <text class="t-soft" x="222" y="82">64 frames, 1 MiB reserved</text>
   <line class="ln" x1="392" y1="28" x2="432" y2="28" marker-end="url(#wr-a)"/>
   <text class="t-big" x="444" y="34">One sender</text>
@@ -29,7 +29,7 @@
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>Persist first</strong><small>chat final, Job terminal, error, question, permission</small></li>
-  <li><strong>Connection queue</strong><small>256 frames or 4 MiB; 64 frames, 1 MiB reserved</small><p class="refused">No room for a critical frame: close, state_recovery_required</p></li>
+  <li><strong>Connection queue</strong><small>256 waiting frames, with 64 reserved. The 4 MiB byte limit includes a 1 MiB reserve and all bursts.</small><p class="refused">No room for a critical frame: close, state_recovery_required</p></li>
   <li><strong>One sender</strong><small>only caller of ws.send_text</small></li>
   <li class="flow-end"><strong>Browser</strong><small>Reconnect restores from the manifest, UserErrorStore, pending questions, the Job store and request results</small></li>
 </ol>
@@ -95,7 +95,7 @@
 <tr><th scope="row">Cursor</th><td>Captured branch head plus a stable cursor; any message id on the branch finds its turn. An unavailable cursor gives an explicit retryable error, not a reconnect loop.</td></tr>
 <tr><th scope="row">Side effects</th><td>None: paging never edits history or model context, or changes focus, live head, execution state or question replay</td></tr>
 <tr><th scope="row">Fragments</th><td>History and graph responses over the frame budget go as ordered, awaited fragments, reassembled by one decoder per socket. The reply reaches the request waiting for it as soon as its last fragment is in, and live notifications behind it are applied after it. Per connection: 64 Mi UTF-16 code units, 8 incomplete transfers, 1,024 logical responses (<code translate="no">history-fragments.ts</code>). Buffers die with the connection.</td></tr>
-<tr><th scope="row">Wire size</th><td>Duplicate promoted fields are dropped from <code translate="no">extra</code>. Tool previews keep authorized full-output expansion.</td></tr>
+<tr><th scope="row">Wire size</th><td>A row carries its parts and facts as fields of its own, never the stored <code translate="no">extra</code>. Tool previews keep authorized full-output expansion.</td></tr>
 <tr><th scope="row">Client</th><td>Prepends older rows by identity without replacing newer content. Requests capture the load generation and are ignored after a reload, branch switch or socket replacement. Scroll stays anchored.</td></tr>
 <tr><th scope="row">Reconnect</th><td>Loads a fresh recent page; existing execution recovery continues</td></tr>
 <tr><th scope="row" id="long-session-layout">Long sessions</th><td>Graph depth: memoized parent-chain classification, then iterative preorder; no Python recursion. Nodes whose parent path enters a cycle stay independent roots. Forks, retries, spawned branches and call children keep order and offsets. Follow-up normalization indexes replies once; lane placement keeps per-lane widths and the largest column instead of rescanning.</td></tr>
@@ -147,6 +147,22 @@
 <li>Capture existing frame order first, then replace layers; never move a whole async handler into <code translate="no">to_thread</code>.</li>
 </ul>
 
+<h2 id="answering">Answering a request</h2>
+<p>One event loop answers every window, so what it does for each request adds up for all of them. The Worker's listeners, the one for Same Wi-Fi and the one for WSL share these rules (<code translate="no">interfaces/server/ws_protocol.py</code>, <code translate="no">event_loop.py</code>, <code translate="no">route_table.py</code>, <code translate="no">frontend.py</code>).</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Step</th><th scope="col">Rule</th><th scope="col">Held by</th></tr></thead>
+<tbody>
+<tr><th scope="row">Page files</th><td><code translate="no">/_next/static/</code> is answered directly behind the owner check. The routes, the rate limit and the forwarding to other computers do not see it. A file of an earlier build still gets the answer that makes the page reload.</td><td>At most 1,500 Python calls for a file; a foreign <code translate="no">Host</code> or <code translate="no">Origin</code> is refused. The files hold nothing of the owner’s and need no session</td></tr>
+<tr><th scope="row">API paths</th><td>A path without parameters is looked up in a table of the routes that can match it, in their order. Every other path, a wrong method and a closing slash go to the router unchanged. A route added or removed later changes the table.</td><td><code translate="no">test_route_table.py</code>: the same answers with and without the table for every route; at most 1,500 calls for <code translate="no">/healthz</code></td></tr>
+<tr><th scope="row">Own page or API</th><td>The first <code translate="no">/healthz</code> and the first page wait for no HTTP client library and for no gateway agent. Whether the development server answers is asked once a second at most.</td><td><code translate="no">test_first_requests_find_the_loop_free.py</code></td></tr>
+<tr><th scope="row">Loop steps</th><td>With work ready, the loop asks the system for new input at most once a millisecond, because asking gives up the interpreter. Before, it had to wait for a busy thread at every step. The variant for the Windows completion port is not measured yet.</td><td>40 steps beside a busy thread take at most half the time of the usual loop; input is seen within 5 ms</td></tr>
+<tr><th scope="row">Compression</th><td>None for a connection made here directly: a loopback peer and <code translate="no">Host</code>, and no forwarding header (<code translate="no">owner_auth.direct_from_here</code>). In doubt a connection counts as remote and gets permessage-deflate at level 3 and gzip. A paired computer's Worker names itself, so its SSH tunnel is not taken for a local window.</td><td><code translate="no">test_connection_compression.py</code>: for 900 KB, a local window costs the loop at most a fifth of a compressed one</td></tr>
+<tr><th scope="row">At rest</th><td>A listener wakes only for a request, a due timer or the order to end, never on a timer of its own (<code translate="no">ws_protocol.listener</code>)</td><td><code translate="no">test_connection_compression.py</code></td></tr>
+<tr><th scope="row">Files and databases</th><td>Read in threads, never by a coroutine (<a href="../operations/worker-processes.html#enforcement">how this is checked</a>).</td><td>Static check and the tests of the server</td></tr>
+</tbody>
+</table>
+<p>uvicorn's newer WebSocket protocol (<code translate="no">websockets-sansio</code>) is not used: it hands a whole frame to the transport without waiting for the client, so the send timeout does not find a client that stopped reading.</p>
+
 <h2 id="websocket">WebSocket delivery</h2>
 <p><code translate="no">openprogram/interfaces/server/ws_delivery.py</code>. Browser WebSockets have no automatic backpressure (<a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSocket">MDN</a>), and client <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/bufferedAmount"><code translate="no">bufferedAmount</code></a> cannot replace a server queue. Producer threads only enqueue, through event-loop-safe scheduling (<a href="https://docs.python.org/3/library/asyncio-queue.html">asyncio.Queue</a>).</p>
 <table class="stack">
@@ -159,14 +175,20 @@
 </tbody>
 </table>
 <dl class="pairs">
-<dt>Capacity</dt><dd>Queued plus in-flight. Before a critical enqueue, coalescible deltas are removed.</dd>
+<dt>Control order</dt><dd>Heartbeats may go first. A run-state probe reply naming a session and a valid <code translate="no">run_seq</code> may pass unsent progress, context statistics and history fragments. An active probe also needs a task identity. The sender finishes any in-flight frame.</dd>
+<dt>Receive order</dt><dd>The client may dispatch these probe replies during a history transfer. A deferred acknowledgement, execution update, terminal event or other ordered notification makes the reply wait its turn. Unnumbered states keep their original order.</dd>
+<dt>Transfer bounds</dt><dd>For a large response the producer waits once per batch of up to 131,072 characters. The sender encodes one fragment at a time, up to 16 KiB including JSON framing, escapes and UTF-8 characters. Control frames can pass between fragments. Consecutive text deltas merge up to 32 KiB.</dd>
+<dt>Updates during reads</dt><dd>Deferred row updates share a per-connection byte budget. Protocol 3 text, thinking and transcript updates recover from parking or queue overflow with one <code translate="no">transcript_gap</code> for the affected conversation.</dd>
+<dt>Capacity</dt><dd>The queue counts 256 waiting or in-flight frames. Before the first write, up to 4,096 additional critical frames may queue in a burst. All frames count toward the 4 MiB limit. Before refusing a critical frame the sender removes replaceable deltas.</dd>
+<dt>One large frame</dt><dd>The limits find a client that does not read, and one large reply says nothing about that. So one frame over its limit, up to 32 MiB, is taken when nothing waits; an awaited reply goes after the frames before it, and a second large one after the first. Frames behind it are counted without it. The send timeout still closes a client that does not read. A refused frame's type and size are logged.</dd>
 <dt>Disconnect</dt><dd>Cancel the sender, free the queue, unregister focus; no other thread holds WebSocket Futures</dd>
 <dt>Chat ack</dt><dd>Follows durable user-message storage; other acks are queryable or replayable by <code translate="no">request_id</code></dd>
-<dt>Client close</dt><dd>Derives transport state from close or timeout, not from a server frame</dd>
+<dt>Client close</dt><dd>The client detects loss from a close or a timeout. <code translate="no">useWS</code> owns one socket per window across page changes. Disconnect, handoff and unmount cancel pending reads, replay and the first-open change query. Unconfirmed sends return their drafts and attachments once. Late frames and callbacks cannot settle a new send. Only the mounted owner reconnects and reads missed changes.</dd>
 <dt>Silent connection</dt><dd>When the page returns to the front or the network comes back, an open socket must answer a ping: within 2 seconds on a phone or a remote address, within 25 seconds on a loopback address, where the operating system reports a dead peer as a close and silence means a busy Worker. An unanswered socket is replaced.</dd>
 <dt>Requests on a closed socket</dt><dd>End at once, a reply cut off between fragments included</dd>
-<dt>Metrics</dt><dd><code translate="no">queue_frames</code>, <code translate="no">queue_bytes</code>, <code translate="no">oldest_age</code>, <code translate="no">coalesced</code>, <code translate="no">send_failures</code>, <code translate="no">disconnect_reason</code>, <code translate="no">recovery_mode</code>; no frame bodies</dd>
+<dt>Metrics</dt><dd><code translate="no">queue_frames</code>, <code translate="no">queue_bytes</code>, <code translate="no">oldest_age</code>, <code translate="no">priority_deliveries</code>, <code translate="no">max_queue_wait_s</code>, <code translate="no">max_send_s</code>, <code translate="no">coalesced</code>, <code translate="no">send_failures</code>, <code translate="no">disconnect_reason</code>, <code translate="no">recovery_mode</code>; no frame bodies</dd>
 <dt>Target reconnect</dt><dd>Backoff with jitter; page visibility or explicit retry may go earlier; protocol state restored before session projection</dd>
+<dt>Terminal client</dt><dd>The wait before the next connection doubles up to 5 seconds. It starts again when the conversation was loaded, or when a connection without a load lasted 2 seconds. Opening alone does not count, so a connection that fails over the load is not made again at once.</dd>
 </dl>
 
 <h2 id="event-bus">EventBus</h2>
@@ -199,7 +221,7 @@
 <tr><th scope="row">Long lists</th><td><code translate="no">MessageRow</code> memo, row recycling, stable ID arrays. Target: Graph panels no longer force full Graph bodies into chat stores.</td><td>DOM and commits at 1,000+ nodes do not grow linearly</td></tr>
 <tr><th scope="row">Error UI</th><td>Existing Toast and unread state. Target: error store, durable cards, background markers, deduplication.</td><td>Current session, background session, after refresh</td></tr>
 <tr><th scope="row">marked, KaTeX</th><td>Bundled locally; no CDN loader or WS wait (<a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src"><code translate="no">script-src 'self'</code></a>, no <code translate="no">unsafe-inline</code> or <code translate="no">unsafe-eval</code>)</td><td>Zero CSP violations; works offline</td></tr>
-<tr><th scope="row">Static responses</th><td>Same-origin export, cache headers, <a href="https://starlette.dev/middleware/">Starlette gzip</a> with MIME-aware exclusions and case-insensitive q-weights preferring explicit gzip over <code translate="no">*</code>. No recompression; no SSE compression; small responses left alone.</td><td>Negotiation, MIME and existing-encoding regressions</td></tr>
+<tr><th scope="row">Static responses</th><td>Same-origin export, cache headers, <a href="https://starlette.dev/middleware/">Starlette gzip</a> with MIME-aware exclusions and case-insensitive q-weights preferring explicit gzip over <code translate="no">*</code>. No recompression; no SSE compression; small responses and <a href="#answering">connections of this computer</a> left alone.</td><td>Negotiation, MIME and existing-encoding regressions</td></tr>
 <tr><th scope="row">Code splitting</th><td>Non-initial center-tab surfaces import on demand with a pending state</td><td><code translate="no">apps/web/scripts/runtime/check-static-resource-budget.mjs</code>: 2 MiB transfer, 650 KiB initial script, 350 KiB per chunk, named caps for prebuilt on-demand libraries</td></tr>
 <tr><th scope="row">Browser home</th><td>Local text icons; no automatic favicon requests</td><td><code translate="no">check-local-runtime-assets.mjs</code></td></tr>
 </tbody>

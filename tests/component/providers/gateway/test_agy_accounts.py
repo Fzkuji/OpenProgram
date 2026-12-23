@@ -151,25 +151,29 @@ def test_the_keyring_agy_uses_here(agent_home, monkeypatch) -> None:
         agy_keyring.system_keyring()
 
 
-def test_mac_keychain_is_written_in_place_on_securitys_stdin(monkeypatch) -> None:
+def test_mac_keychain_is_written_in_place_on_securitys_stdin(agent_home, monkeypatch) -> None:
     import base64
     import subprocess
+    from openprogram.host._platform import keychain
+    from openprogram.models.gateway import kept_picks
     from openprogram.models.gateway.agents import agy_keyring
+    kept_picks.keep("agy", {"switch_only": "on"})
     seen = []
 
     def run(args, **kw):
         seen.append((args, kw.get("input")))
-        if args[:2] == ["security", "find-generic-password"]:
+        if args[:2] == [keychain.PROGRAM, "find-generic-password"]:
             return subprocess.CompletedProcess(args, 44, "", "")
         return subprocess.CompletedProcess(args, 0, "", "")
     monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(agy_keyring.NoEntry):
-        agy_keyring.MacKeychain().read()
-    agy_keyring.MacKeychain().write("secret-json")
+    with keychain.explicit_act():
+        with pytest.raises(agy_keyring.NoEntry):
+            agy_keyring.MacKeychain().read()
+        agy_keyring.MacKeychain().write("secret-json")
     args, stdin = seen[-1]
-    assert args == ["security", "-i"] and "secret-json" not in " ".join(args)
+    assert args == [keychain.PROGRAM, "-i"] and "secret-json" not in " ".join(args)
     enc = base64.b64encode(b"secret-json").decode()
-    assert stdin == f"add-generic-password -U -s 'gemini' -a 'antigravity' -w 'go-keyring-base64:{enc}'\n"
+    assert stdin == f"add-generic-password -U -s gemini -a antigravity -w go-keyring-base64:{enc}\n"
 
 
 # A switch trades the two sign-ins (magpie TestAgySwitchTradesSignIns)

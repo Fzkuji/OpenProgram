@@ -107,7 +107,6 @@ def _clean_singletons(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(sdir))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(sdir))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     monkeypatch.setattr(_ss_shared, "_default_store", None)

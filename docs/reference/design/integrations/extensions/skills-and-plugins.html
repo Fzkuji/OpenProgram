@@ -35,6 +35,7 @@ author: ...
 </tbody>
 </table>
 <p class="note">A later source overrides on conflict. The name is the path relative to the source root (<code translate="no">anthropic-skills/docx</code>), so a collision means one skill from two sources.</p>
+<p>The listing in the system prompt is at most 16,000 characters, since every request carries it. A description gives at most 250 characters of its first line; past the budget all long ones are cut to one shorter length. Before that length falls under 100 characters the file locations go, and only when the names alone fill the budget (about 200 skills) the descriptions too. No skill is left out: the <code translate="no">skill</code> tool finds each by its name.</p>
 
 <h2 id="plugin">Plugins</h2>
 <table class="stack fixed">
@@ -156,7 +157,7 @@ author: ...
 <tbody>
 <tr><th scope="row">Navigation</th><td>Under Abilities, next to Programs and MCP servers; active on <code translate="no">/skills</code>, <code translate="no">/plugins</code>, <code translate="no">/mcp</code>, <code translate="no">/programs</code></td></tr>
 <tr><th scope="row"><code translate="no">/skills</code></th><td>List by category with optional collapsed, details with invocation trace, create, remote indexes</td></tr>
-<tr><th scope="row"><code translate="no">/plugins</code></th><td>Installed, Marketplace, Errors tabs</td></tr>
+<tr><th scope="row"><code translate="no">/plugins</code></th><td>Installed, Discover, Issues tabs</td></tr>
 </tbody>
 </table>
 <p class="note">Skill detail views render <code translate="no">SKILL.md</code> as untrusted Markdown: raw HTML and HTML-like math show as text, and skill links gain no resource resolver or filesystem access.</p>

@@ -42,6 +42,7 @@ from openprogram.runtime.conversation.model_tools import (
 )
 from openprogram.runtime.conversation.turn_runtime.call_records import record_interrupted
 from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
+from openprogram.runtime.conversation.turn_runtime.text_batch import TextBatch
 from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
 from openprogram.runtime.execution.admission_input.runtime_contract import validate_runtime_contract
 from openprogram.runtime import program_host
@@ -742,10 +743,6 @@ def _auto_compact_new_turn(
             try:
                 compact_res = loop.run_until_complete(_compact_with_fallback())
             finally:
-                # Here, not at import: the provider HTTP client loads httpx.
-                from openprogram.models.providers.http_transport.http_client import shutdown_loop_clients
-
-                shutdown_loop_clients(loop)
                 loop.close()
             if compact_res.summary_id:
                 # Re-load the post-compact view (summary + kept
@@ -794,7 +791,7 @@ def _stored_turn_message(db, req, *, assistant_msg_id, history) -> dict:
     prefetch_history = history
     prefetch_head = assistant_msg_id or req.user_msg_id
     if prefetch_head:
-        prefetch_history = db.get_branch(req.session_id, prefetch_head) or history
+        prefetch_history = db.get_branch_outline(req.session_id, prefetch_head) or history
     for message in reversed(prefetch_history or []):
         if message.get("role") == "user":
             return message
@@ -1234,24 +1231,19 @@ def saved_prompt(saved: Mapping, req) -> str:
 def _safe_point_hook_for(req, *, tools, assistant_msg_id, execution_context):
     """Build the loop's safe-point hook, or None when the execution has no safe-point callback."""
     safe_point_callback = (execution_context or {}).get("safe_point_hook")
-    last_safe_point_snapshot: dict[str, object] = {}
     # The branch's recorded prompt, read once for the turn.
     recorded: dict[str, Optional[str]] = {}
 
     async def _safe_point_hook(kind: str, payload: dict) -> bool:
-        nonlocal last_safe_point_snapshot
         if safe_point_callback is None:
             return False
         durable_payload = dict(payload)
+        # Only the point before a model request carries a snapshot, which the
+        # journal keeps; its location is read from the session's records.
         snapshot = durable_payload.get("resolved_snapshot")
         if isinstance(snapshot, dict):
-            last_safe_point_snapshot = dict(snapshot)
-        elif last_safe_point_snapshot:
-            durable_payload["resolved_snapshot"] = dict(last_safe_point_snapshot)
-        if isinstance(durable_payload.get("resolved_snapshot"), dict):
-            durable_payload["resolved_snapshot"] = prompt_by_reference(with_current_location(
-                durable_payload["resolved_snapshot"], req.session_id,
-            ), req, recorded)
+            durable_payload["resolved_snapshot"] = prompt_by_reference(
+                with_current_location(snapshot, req.session_id), req, recorded)
         durable_payload["turn"] = {
             "user_message_id": req.user_msg_id or "",
             "assistant_message_id": assistant_msg_id or "",
@@ -1274,6 +1266,8 @@ def _safe_point_hook_for(req, *, tools, assistant_msg_id, execution_context):
 
 def _permission_context_transform(req, continuation):
     """Build the transform that appends the request context and the current permission mode."""
+    carrier: list = []
+
     async def _permission_context(messages, _cancel):
         from openprogram.models.providers.types import TextContent
         from openprogram.runtime.agent.loop.message_context import RuntimeNote
@@ -1282,7 +1276,7 @@ def _permission_context_transform(req, continuation):
         from openprogram.runtime.context.content import add_to_messages
         request_context = Context.current()
         if request_context is not None and continuation is None:
-            messages = add_to_messages(request_context, messages)
+            messages = add_to_messages(request_context, messages, carrier=carrier)
         current = current_permission_request(req)
         version = getattr(current, "_permission_version", 0)
         if not version:
@@ -1468,13 +1462,17 @@ async def _drain_agent_events(
     """Run the agent loop and forward each AgentEvent to on_event, tallying the result."""
     loop_cancel = asyncio.Event()
     stop_wake = _wake_on_stop(cancel_event, loop_cancel) if cancel_event is not None else None
+    batch = TextBatch(on_event)
     try:
-        return await _drain_events(
-            req=req, context=context, config=config, continuation=continuation,
-            stream_fn=stream_fn, cancel_event=cancel_event, loop_cancel=loop_cancel,
-            on_event=on_event, ordered_blocks_out=ordered_blocks_out,
-            delivered_steers=delivered_steers,
-        )
+        try:
+            return await _drain_events(
+                req=req, context=context, config=config, continuation=continuation,
+                stream_fn=stream_fn, cancel_event=cancel_event, loop_cancel=loop_cancel,
+                on_event=batch, ordered_blocks_out=ordered_blocks_out,
+                delivered_steers=delivered_steers,
+            )
+        finally:
+            batch.flush()
     finally:
         if stop_wake is not None:
             stop_wake()
@@ -1482,7 +1480,7 @@ async def _drain_agent_events(
 
 async def _drain_events(
     *, req, context, config, continuation, stream_fn, cancel_event, loop_cancel,
-    on_event, ordered_blocks_out, delivered_steers,
+    on_event: "TextBatch", ordered_blocks_out, delivered_steers,
 ) -> tuple[str, dict, list[dict]]:
     ev_stream = _start_agent_stream(req, context, config, continuation, loop_cancel, stream_fn)
 
@@ -1508,6 +1506,8 @@ async def _drain_events(
             envelope = _agent_event_to_envelope(ev, req)
             if envelope is not None:
                 on_event(envelope)
+            elif getattr(getattr(ev, "assistant_message_event", None), "type", None) in ("text_end", "thinking_end"):
+                on_event.flush()  # Nothing more joins the text of a block that ended.
             _record_agent_event(
                 ev, tally, req=req, on_event=on_event,
                 ordered_blocks_out=ordered_blocks_out,
@@ -1588,7 +1588,7 @@ def run_loop_blocking(
                 return engine.run_turn(
                     req=req, history=history, on_event=on_event, cancel_event=cancel_event,
                     assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
-                    execution_context=execution_context,
+                    continuation=continuation, execution_context=execution_context,
                 )
     from openprogram.runtime.agent.turns.api import _current_turn_agent
     owner = _current_turn_agent.get()
@@ -1607,6 +1607,8 @@ def run_loop_blocking(
                 branch_id=getattr(req, "branch_id", None),
             )["workdir"],
         )
+    from openprogram.runtime.events import turn_performance
+    turn_performance.preparing_context()
     try:
         # Resolve agent profile → tools, system_prompt, model.
         agent_profile, tools, recordable_system_prompt, system_prompt, model, runtime_contract = resolve_agent_runtime(
@@ -1676,6 +1678,8 @@ def run_loop_blocking(
         config.compact_turn = turn_compaction.get("compact_turn")
         config.raise_if_stopped = _stop_between_steps(cancel_event)
 
+    turn_performance.context_ready(model)
+
     # Async drain that forwards each AgentEvent → on_event envelope.
     # ``turn_over`` is set when the drain's loop is done.
     _turn_over = threading.Event()
@@ -1714,8 +1718,8 @@ async def _finish_turn_loop(left_by_turn: "set[asyncio.Task] | frozenset" = froz
 
     A stop does not wait for the provider's close, so the reads it left
     unwinding are finished first, on their own while they can; then the
-    provider clients go and the tasks the turn left (``left_by_turn``) are
-    cancelled.
+    tasks the turn left (``left_by_turn``) are cancelled. The connections of
+    the turn are not its loop's (``http_transport/provider_loop.py``).
 
     Ending those starts more: an abandoned generator is closed by a task the
     loop's finalizer hook schedules, one level of a wrapped stream at a time,
@@ -1726,14 +1730,12 @@ async def _finish_turn_loop(left_by_turn: "set[asyncio.Task] | frozenset" = froz
     still running when it is spent is cancelled and named in a warning.
     """
     from openprogram.models.providers.streams.event_stream import settle_unwinding
-    from openprogram.models.providers.http_transport.http_client import aclose_current_loop_clients
 
     loop = asyncio.get_running_loop()
-    for step in (settle_unwinding, aclose_current_loop_clients):
-        try:
-            await step()
-        except Exception:
-            _log.debug("turn loop teardown step %s failed", step.__name__, exc_info=True)
+    try:
+        await settle_unwinding()
+    except Exception:
+        _log.debug("ending a turn's abandoned reads failed", exc_info=True)
     me = asyncio.current_task()
     told = {task for task in left_by_turn if not task.done()}
     for task in told:
@@ -1771,14 +1773,11 @@ async def _finish_turn_loop(left_by_turn: "set[asyncio.Task] | frozenset" = froz
 def _close_turn_loop(loop: asyncio.AbstractEventLoop) -> None:
     """Finish what a turn left on its loop, then close the loop, off the turn's path.
 
-    The provider clients are keyed by the loop: they are closed on it, or
-    their cache entries outlive it and count against the shared cache's limit
-    for the rest of the process. Closing a Codex WebSocket is a round trip to
-    the backend, for a kept socket and for the one a stopped turn was reading,
-    and nothing of the turn depends on it, so the turn's reply and its final
-    state do not wait for it: the loop, idle now, is finished and closed on a
-    thread of its own (``_finish_turn_loop``). The thread is not a daemon, so
-    a process that ends right after its last turn still closes the sockets first.
+    A stopped read or an abandoned generator may take a while to unwind, and
+    nothing of the turn depends on it, so the turn's reply and its final state
+    do not wait for it: the loop, idle now, is finished and closed on a thread
+    of its own (``_finish_turn_loop``). The thread is not a daemon, so a
+    process that ends right after its last turn still finishes them first.
     """
     def _close() -> None:
         try:

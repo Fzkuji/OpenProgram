@@ -5,12 +5,13 @@ import styles from "../plugins.module.css";
 import { usePluginsStore } from "@/lib/abilities/plugins-store";
 import { useTranslation } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { SearchInput } from "@/components/ui/search-input";
 import { Button } from "@/components/ui/button";
 import { SimpleSelect } from "@/components/ui/select";
 import { AddMarketplaceDialog } from "../dialogs/add-marketplace-dialog";
-import { ManageCatalogCard, managePageStyles as shared } from "@/components/ui/manage-page";
-import { PlusIcon } from "@/components/animated-icons";
+import { ManageCatalogCard, ManageEmptyState, managePageStyles as shared } from "@/components/ui/manage-page";
+import { BlocksIcon, PlusIcon, SearchIcon } from "@/components/animated-icons";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import { showToast } from "@/lib/format-utils/toast";
 import { isAbort, lastKept, readUntilAnswered } from "@/lib/abilities/kept-read";
@@ -181,8 +182,13 @@ export function MarketplaceBrowser({ externalFilter }: { externalFilter?: string
             />
           ))}
           {builtin !== null && shownBuiltin.length === 0 && (
-            <div className="col-span-full rounded-lg border border-border bg-bg-secondary/40 px-4 py-3 text-fs-xs text-text-secondary">
-              {filterValue.trim() ? text("No matches.", "没有匹配结果。") : text("No built-in plugins available.", "没有可用的内置插件。")}
+            <div className="col-span-full">
+              <ManageEmptyState
+                dense
+                icon={filterValue.trim() ? <SearchIcon size={14} /> : <BlocksIcon size={14} />}
+                title={filterValue.trim() ? text("No matching plugins", "没有匹配的插件") : text("No built-in plugins available", "没有可用的内置插件")}
+                description={filterValue.trim() ? text("Try a different search.", "换个关键词试试。") : undefined}
+              />
             </div>
           )}
         </div>
@@ -197,7 +203,8 @@ export function MarketplaceBrowser({ externalFilter }: { externalFilter?: string
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <SimpleSelect
             aria-label={text("Marketplace", "Marketplace")}
-            placeholder={text("Select a marketplace", "选择 Marketplace")}
+            placeholder={marketplaces.length === 0 ? text("No marketplaces added", "尚未添加 Marketplace") : text("Select a marketplace", "选择 Marketplace")}
+            disabled={marketplaces.length === 0}
             value={selectedId}
             onValueChange={setSelectedId}
             options={marketplaces.map((m) => ({ value: m.id, label: m.name }))}
@@ -221,12 +228,26 @@ export function MarketplaceBrowser({ externalFilter }: { externalFilter?: string
           )}
         </div>
 
-        {err && <div className={styles.errorBox}>{err}</div>}
+        {err && <div role="alert" className={styles.errorBox}>{err}</div>}
+        {loading && <DelayedLoading loading rows={4} compact />}
         {!loading && !err && selectedId && shownItems.length === 0 && (
-          <div className="text-fs-2xs text-text-secondary">{text("No items in this marketplace.", "这个 Marketplace 中没有条目。")}</div>
+          <ManageEmptyState
+            dense
+            icon={<BlocksIcon size={14} />}
+            title={text("No items in this marketplace", "这个 Marketplace 中没有条目")}
+          />
         )}
         {!selectedId && !loading && (
-          <div className="text-fs-2xs text-text-secondary">{text("Pick a marketplace to browse its plugins.", "选择一个 Marketplace 浏览插件。")}</div>
+          <ManageEmptyState
+            dense
+            icon={<BlocksIcon size={14} />}
+            title={marketplaces.length === 0
+              ? text("No marketplaces added yet", "尚未添加外部 Marketplace")
+              : text("Select a marketplace", "选择一个 Marketplace")}
+            description={marketplaces.length === 0
+              ? text("Click + Add to register a JSON index URL.", "点击“添加”注册一个 JSON 索引 URL。")
+              : text("Pick a marketplace above to browse its plugins.", "在上方选择一个 Marketplace 浏览插件。")}
+          />
         )}
         {shownItems.length > 0 && (
           <div className={shared.catalogGrid}>
@@ -257,7 +278,7 @@ function PluginCard({
   onInstall: () => void;
 }) {
   const { text } = useTranslation();
-  const title = item.displayName || item.name || "(unnamed)";
+  const title = item.displayName || item.name || text("(unnamed)", "（未命名）");
   const slug = item.name || item.spec || "";
   return (
     <ManageCatalogCard

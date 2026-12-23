@@ -25,7 +25,7 @@ test("the steps are the effect's timing, never the keyframes'", () => {
 test("every mark's round is whole steps of the grid, so marks are drawn in the same frames", () => {
   assert.equal(STEPS_A_SECOND, 30);
   const read = (name) => readFileSync(new URL(`../../${name}`, import.meta.url), "utf8");
-  for (const name of ["components/ui/spinner.tsx", "components/chat/messages/execution/shimmer-text.tsx", "components/chat/messages/execution/step-orbit.tsx", "components/sidebar/sessions/running-glow.tsx"]) {
+  for (const name of ["components/ui/spinner.tsx", "components/chat/messages/execution/shimmer-text.tsx", "components/chat/messages/execution/step-orbit.tsx", "components/sidebar/sessions/running-glow.tsx", "components/machines/system-logo.tsx", "components/machines/machine-icon.tsx"]) {
     const source = read(name);
     assert.match(source, /moveWhileSeen\(/, name);
     assert.doesNotMatch(source, /duration|setInterval|requestAnimationFrame/, name);

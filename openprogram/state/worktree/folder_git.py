@@ -3,13 +3,17 @@
 Every working folder a conversation uses (the main project folder and
 each additional working directory) gets a small pill in the composer's
 environment row. This module answers what that pill shows and performs
-the four things its menu can do:
+the things its menu can do:
 
 * :func:`folder_status` — branch, upstream ahead/behind, the folder's
   uncommitted change counts (untracked text files count as added
-  lines), the repository's worktrees, and (on request) the local
-  branch list and the current branch's open pull request with a
-  summary of its CI checks.
+  lines) and, unless a ``summary`` is asked for, the repository's
+  worktrees, default branch, remote and (on request) local branches.
+  Three git commands for a summary, none of them on the network.
+* :func:`open_pull_request` — a branch's pull request on GitHub with a
+  summary of its CI checks. Asks GitHub, so it is a request of its own.
+  Where ``gh`` would take its token from macOS' keychain
+  (:func:`gh_asks_keychain`), it runs only as the person asks for it.
 * :func:`switch_branch` — ``git switch`` (optionally ``-c``) in place.
   Uncommitted changes travel with the switch exactly as plain git
   allows; git's own refusal is returned as the error.
@@ -20,7 +24,11 @@ the four things its menu can do:
 * :func:`create_pull_request` — push the current branch and open a PR
   with ``gh pr create --fill``. Requires the GitHub CLI, signed in.
 
-Everything is read from git on demand; nothing is cached or polled.
+Everything git answers is read on demand; nothing of it is cached or
+polled: a file can change without the index, HEAD or a ref changing, so
+none of them proves an earlier count. A branch's pull request is a network
+request and is kept for ``_PR_CACHE_TTL_S``, and where ``gh`` is for
+``_GH_CACHE_TTL_S``.
 All git calls run with ``GIT_OPTIONAL_LOCKS=0`` so a status read never
 contends with the user's own git commands.
 """
@@ -30,14 +38,63 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 _GIT_TIMEOUT = 10
+#: The commands that compare every tracked file, on a busy machine.
+_SCAN_TIMEOUT = 30
 _NETWORK_TIMEOUT = 90
 _MAX_BRANCHES = 50
+_PR_CACHE_TTL_S = 30.0
+_GH_CACHE_TTL_S = 60.0
 _worktree_lock = threading.Lock()
+_cache_lock = threading.Lock()
+_pr_cache: dict[tuple[str, str], tuple[float, Optional[dict[str, Any]]]] = {}
+_gh_cache: tuple[float, Any, Optional[str]] = (0.0, None, None)
+
+
+def _which_gh() -> Optional[str]:
+    global _gh_cache
+    fn = shutil.which
+    now = time.monotonic()
+    with _cache_lock:
+        expires_at, cached_fn, cached = _gh_cache
+        if cached_fn is fn and now < expires_at:
+            return cached
+    found = fn("gh")
+    with _cache_lock:
+        _gh_cache = (now + _GH_CACHE_TTL_S, fn, found)
+    return found
+
+
+def gh_asks_keychain() -> bool:
+    """Whether ``gh`` would look for its token in macOS' keychain.
+
+    It does for every host its ``hosts.yml`` has no ``oauth_token`` of, unless
+    the environment has one. Only the file and the environment are looked at."""
+    if sys.platform != "darwin":
+        return False
+    import yaml
+    folder = os.environ.get("GH_CONFIG_DIR") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gh")
+    try:
+        hosts = yaml.safe_load(Path(folder, "hosts.yml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        hosts = None
+    in_file = {host: isinstance(kept, dict) and bool(kept.get("oauth_token"))
+               for host, kept in hosts.items()} if isinstance(hosts, dict) else {}
+    if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+        in_file["github.com"] = True
+    return not in_file or not all(in_file.values())
+
+
+def _invalidate_pr_cache(root: str, branch: str) -> None:
+    with _cache_lock:
+        _pr_cache.pop((root, branch), None)
 
 
 class FolderGitError(ValueError):
@@ -73,6 +130,14 @@ class FolderGitError(ValueError):
         return out
 
 
+class _GitTimeout(FolderGitError):
+    """A read git did not finish. It says nothing about the folder, least of
+    all that it is not a repository."""
+
+    def __init__(self) -> None:
+        super().__init__("git did not answer in time")
+
+
 def _env() -> dict[str, str]:
     env = dict(os.environ)
     env["GIT_OPTIONAL_LOCKS"] = "0"
@@ -88,6 +153,23 @@ def _git(cwd: str, *args: str, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, s
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, "", str(exc)
+    return proc.returncode, proc.stdout, proc.stderr.strip()
+
+
+def _read(cwd: str, *args: str, timeout: int = _SCAN_TIMEOUT) -> tuple[int, str, str]:
+    """:func:`_git` for a command that only reads.
+
+    Raises :class:`_GitTimeout` when git does not finish.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", cwd, *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=_env(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise _GitTimeout() from exc
+    except OSError as exc:
         return 1, "", str(exc)
     return proc.returncode, proc.stdout, proc.stderr.strip()
 
@@ -110,9 +192,34 @@ def _folder(path: object) -> str:
     return str(p)
 
 
-def _repo_root(path: str) -> Optional[str]:
-    code, out, _ = _git(path, "rev-parse", "--show-toplevel")
-    return out.strip() if code == 0 and out.strip() else None
+class _Place(NamedTuple):
+    """Where a folder is in its repository."""
+
+    root: str       # the top of its checkout
+    common: str     # the Git directory all checkouts of the repository share
+    git_dir: str    # this checkout's own one; ``common`` in the main checkout
+    prefix: str     # the folder below ``root``: "pkg/app/", or "" at the top
+
+
+def checkout_root(folder: str) -> Optional[str]:
+    """The top of the checkout ``folder`` is in, or None outside of one (or
+    when git does not say)."""
+    try:
+        place = _place(folder)
+    except _GitTimeout:
+        return None
+    return place.root if place else None
+
+
+def _place(folder: str) -> Optional[_Place]:
+    code, out, _ = _read(
+        folder, "rev-parse", "--path-format=absolute",
+        "--show-toplevel", "--git-common-dir", "--git-dir", "--show-prefix",
+    )
+    lines = out.split("\n", 3)  # the prefix comes last: it alone may hold a line break
+    if code or len(lines) < 4 or not lines[0]:
+        return None
+    return _Place(lines[0], lines[1], lines[2], lines[3].removesuffix("\n"))
 
 
 # How many fields stand before the file's name in each kind of entry.
@@ -125,10 +232,12 @@ def _parse_status_v2(out: str, prefix: str) -> dict[str, Any]:
     Git names files from the top of the checkout. The counts are of those
     under ``prefix``; ``outside`` is how many others have changes. A file
     moved into or out of the folder is a change on both sides.
+    ``tracked_names`` and ``untracked_names`` are the files counted.
     """
     info: dict[str, Any] = {
         "branch": None, "head": None, "upstream": None,
         "ahead": 0, "behind": 0, "files": 0, "untracked": 0, "conflicts": 0, "outside": 0,
+        "tracked_names": [], "untracked_names": [],
     }
     entries = iter(out.split("\0"))
     for entry in entries:
@@ -158,12 +267,29 @@ def _parse_status_v2(out: str, prefix: str) -> dict[str, Any]:
                 info["files"] += 1
                 info["conflicts"] += kind == "u"
                 info["untracked"] += kind == "?"
+                info["untracked_names" if kind == "?" else "tracked_names"] += [
+                    name for name, here in zip(names, inside) if here
+                ]
     return info
 
 
-def _line_counts(folder: str, has_head: bool) -> tuple[int, int]:
-    """Insertions / deletions of tracked changes in the folder against HEAD."""
-    code, out, _ = _git(folder, "diff", "--numstat", "-z", "HEAD" if has_head else "--cached", "--", ".")
+#: More names than this go to git as their folder: a command line is limited
+#: (32,767 characters on Windows).
+_MAX_DIFF_NAMES = 200
+_MAX_DIFF_CHARS = 16_000
+
+
+def _line_counts(root: str, prefix: str, names: list[str], has_head: bool) -> tuple[int, int]:
+    """Insertions / deletions against HEAD of ``names``, the tracked files
+    ``git status`` found changed under ``prefix``. Naming them keeps git from
+    comparing every other file of the checkout a second time."""
+    if not names:
+        return 0, 0
+    if len(names) > _MAX_DIFF_NAMES or sum(map(len, names)) > _MAX_DIFF_CHARS:
+        names = [prefix or "."]
+    code, out, _ = _read(
+        root, "--literal-pathspecs", "diff", "--numstat", "-z", "HEAD" if has_head else "--cached", "--", *names,
+    )
     if code:
         return 0, 0
     added = removed = 0
@@ -179,17 +305,14 @@ _MAX_UNTRACKED_FILES = 500
 _MAX_UNTRACKED_BYTES = 1 << 20
 
 
-def _untracked_lines(folder: str) -> int:
-    """Lines in the folder's untracked text files — new files count as added lines.
+def _untracked_lines(root: str, names: list[str]) -> int:
+    """Lines in the untracked text files ``git status`` named — new files count as added lines.
 
     Bounded: at most 500 files, each at most 1 MiB; binary files skipped.
     """
-    code, out, _ = _git(folder, "ls-files", "--others", "--exclude-standard", "-z")
-    if code:
-        return 0
     total = 0
-    for rel in [r for r in out.split("\0") if r][:_MAX_UNTRACKED_FILES]:
-        path = Path(folder) / rel
+    for rel in names[:_MAX_UNTRACKED_FILES]:
+        path = Path(root) / rel
         try:
             if not path.is_file() or path.stat().st_size > _MAX_UNTRACKED_BYTES:
                 continue
@@ -203,7 +326,7 @@ def _untracked_lines(folder: str) -> int:
 
 
 def _worktrees(root: str) -> list[dict[str, Any]]:
-    code, out, _ = _git(root, "worktree", "list", "--porcelain")
+    code, out, _ = _read(root, "worktree", "list", "--porcelain")
     if code:
         return []
     rows: list[dict[str, Any]] = []
@@ -226,11 +349,6 @@ def _worktrees(root: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _prefix(folder: str) -> str:
-    """Where the folder is in its checkout: "pkg/app/", or "" at the top."""
-    return _git(folder, "rev-parse", "--show-prefix")[1].removesuffix("\n")
-
-
 def _folder_in(checkout: str, prefix: str) -> str:
     """The folder at ``prefix`` in another checkout of the repository, or
     that checkout's top where its branch has no such folder."""
@@ -246,21 +364,21 @@ def _same_path(a: str, b: str) -> bool:
 
 
 def _default_branch(root: str) -> Optional[str]:
-    code, out, _ = _git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    code, out, _ = _read(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     if code == 0 and out.strip():
         return out.strip().split("/", 1)[-1]
     for name in ("main", "master"):
-        if _git(root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")[0] == 0:
+        if _read(root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")[0] == 0:
             return name
     return None
 
 
 def _has_remote(root: str, name: str = "origin") -> bool:
-    return _git(root, "remote", "get-url", name)[0] == 0
+    return _read(root, "remote", "get-url", name)[0] == 0
 
 
 def _branches(root: str) -> list[str]:
-    code, out, _ = _git(
+    code, out, _ = _read(
         root, "for-each-ref", "--sort=-committerdate",
         f"--count={_MAX_BRANCHES}", "--format=%(refname:short)", "refs/heads",
     )
@@ -268,27 +386,36 @@ def _branches(root: str) -> list[str]:
 
 
 def _open_pr(root: str, branch: str) -> Optional[dict[str, Any]]:
-    gh = shutil.which("gh")
+    gh = _which_gh()
     if not gh:
         return None
+    key = (root, branch)
+    now = time.monotonic()
+    with _cache_lock:
+        entry = _pr_cache.get(key)
+        if entry is not None and now < entry[0]:
+            return entry[1]
+    pr: Optional[dict[str, Any]] = None
     try:
         proc = subprocess.run(
             [gh, "pr", "view", branch, "--json", "number,url,state,title,isDraft,statusCheckRollup"],
             cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, env=_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
+        with _cache_lock:
+            _pr_cache[key] = (now + _PR_CACHE_TTL_S, None)
         return None
-    if proc.returncode:
-        return None
-    import json
-    try:
-        data = json.loads(proc.stdout)
-    except ValueError:
-        return None
-    if not isinstance(data, dict) or not data.get("url"):
-        return None
-    pr = {k: data.get(k) for k in ("number", "url", "state", "title", "isDraft")}
-    pr["checks"] = _checks_summary(data.get("statusCheckRollup"))
+    if not proc.returncode:
+        import json
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and data.get("url"):
+            pr = {k: data.get(k) for k in ("number", "url", "state", "title", "isDraft")}
+            pr["checks"] = _checks_summary(data.get("statusCheckRollup"))
+    with _cache_lock:
+        _pr_cache[key] = (now + _PR_CACHE_TTL_S, pr)
     return pr
 
 
@@ -334,8 +461,25 @@ def _checks_summary(rollup: object) -> Optional[dict[str, Any]]:
     }
 
 
+def open_pull_request(path: object, branch: object) -> Optional[dict[str, Any]]:
+    """``branch``'s pull request on GitHub with its checks, or None.
+
+    A network request of one to eight seconds, so :func:`folder_status`
+    answers without it. Only for a branch of this repository: ``gh`` also
+    takes a URL or a number there, which would read a pull request of any
+    repository the owner can see.
+    """
+    root = _require_repo(path)
+    name = branch.strip() if isinstance(branch, str) else ""
+    if not name or name.startswith("-"):
+        raise FolderGitError("a branch name is required")
+    if _read(root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")[0]:
+        raise FolderGitError(f"{name!r} is not a branch of this repository")
+    return _open_pr(root, name)
+
+
 def folder_status(
-    path: object, *, include_branches: bool = False, include_pr: bool = False,
+    path: object, *, include_branches: bool = False, include_pr: bool = False, summary: bool = False,
 ) -> dict[str, Any]:
     """Git state of one working folder. Never raises for a non-repo.
 
@@ -343,25 +487,35 @@ def folder_status(
     request are the checkout's; ``changes`` counts the folder's own files, as
     the Review pane lists them, and names the rest only as ``outside``. Each
     worktree's ``folder`` is what a project here opens as in it.
+
+    ``summary`` is what the pill shows and leaves out what only its menu
+    does: ``worktrees``, ``default_branch``, ``has_remote``, ``gh_available``
+    (and with the last two unknown, no pull request) and ``gh_asks_keychain``.
+
+    A status with ``is_repo`` and ``error`` is a read git did not finish.
     """
     try:
         folder = _folder(path)
     except FolderGitError as exc:
         return {"path": path, "is_repo": False, "error": str(exc)}
-    root = _repo_root(folder)
-    if not root:
+    try:
+        return _status(folder, include_branches=include_branches, include_pr=include_pr, summary=summary)
+    except _GitTimeout as exc:
+        return {"path": folder, "is_repo": True, "error": str(exc)}
+
+
+def _status(folder: str, *, include_branches: bool, include_pr: bool, summary: bool) -> dict[str, Any]:
+    place = _place(folder)
+    if not place:
         return {"path": folder, "is_repo": False}
-    code, out, err = _git(root, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
+    root, prefix = place.root, place.prefix
+    code, out, err = _read(root, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
     if code:
         return {"path": folder, "is_repo": True, "root": root, "error": err or "git status failed"}
-    prefix = _prefix(folder)
     info = _parse_status_v2(out, prefix)
-    insertions, deletions = _line_counts(folder, has_head=info["head"] is not None)
-    if info["untracked"]:
-        insertions += _untracked_lines(folder)
-    common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")[1].strip()
-    repo_dir = str(Path(common).parent) if common.endswith("/.git") else root
-    worktrees = [{**row, "folder": _folder_in(row["path"], prefix)} for row in _worktrees(root)]
+    insertions, deletions = _line_counts(root, prefix, info["tracked_names"], has_head=info["head"] is not None)
+    insertions += _untracked_lines(root, info["untracked_names"])
+    repo_dir = str(Path(place.common).parent) if place.common.endswith("/.git") else root
     status: dict[str, Any] = {
         "path": folder,
         "is_repo": True,
@@ -381,15 +535,17 @@ def folder_status(
             "deletions": deletions,
             "outside": info["outside"],
         },
-        "is_worktree": any(w["is_current"] and not w["is_main"] for w in worktrees),
-        "worktrees": worktrees,
-        "default_branch": _default_branch(root),
-        "has_remote": _has_remote(root),
-        "gh_available": shutil.which("gh") is not None,
+        "is_worktree": place.git_dir != place.common,
     }
+    if not summary:
+        status["worktrees"] = [{**row, "folder": _folder_in(row["path"], prefix)} for row in _worktrees(root)]
+        status["default_branch"] = _default_branch(root)
+        status["has_remote"] = _has_remote(root)
+        status["gh_available"] = _which_gh() is not None
+        status["gh_asks_keychain"] = status["gh_available"] and gh_asks_keychain()
     if include_branches:
         status["branches"] = _branches(root)
-    if include_pr and info["branch"] and status["has_remote"]:
+    if include_pr and info["branch"] and status.get("has_remote"):
         status["pr"] = _open_pr(root, info["branch"])
     return status
 
@@ -403,12 +559,15 @@ def _check_branch_name(root: str, branch: object) -> str:
     return name
 
 
-def _require_repo(path: object) -> str:
-    folder = _folder(path)
-    root = _repo_root(folder)
-    if not root:
+def _require_place(path: object) -> _Place:
+    place = _place(_folder(path))
+    if not place:
         raise FolderGitError("the folder is not inside a Git repository")
-    return root
+    return place
+
+
+def _require_repo(path: object) -> str:
+    return _require_place(path).root
 
 
 _OVERWRITE_HEADERS = (
@@ -493,8 +652,8 @@ def create_worktree(path: object, branch: object) -> dict[str, Any]:
     Returns the status of the folder that opens in it: the one at the same
     place as ``path`` (:func:`_folder_in`).
     """
-    root = _require_repo(path)
-    prefix = _prefix(_folder(path))
+    place = _require_place(path)
+    root, prefix = place.root, place.prefix
     name = _check_branch_name(root, branch)
     for row in _worktrees(root):
         if row.get("branch") == name:
@@ -523,6 +682,8 @@ def create_pull_request(path: object, *, base: object = None) -> dict[str, Any]:
     if not gh:
         raise FolderGitError("the GitHub CLI (gh) is not installed")
     status = folder_status(root, include_pr=True)
+    if status.get("error"):
+        raise FolderGitError(status["error"])
     branch = status.get("branch")
     if not branch:
         raise FolderGitError("check out a branch first; HEAD is detached")
@@ -552,5 +713,6 @@ def create_pull_request(path: object, *, base: object = None) -> dict[str, Any]:
     if not urls:
         raise FolderGitError("gh did not report the pull request URL")
     url = urls[-1]
+    _invalidate_pr_cache(root, branch)
     m = re.search(r"/pull/(\d+)", url)
     return {"url": url, "number": int(m.group(1)) if m else None, "existing": False}

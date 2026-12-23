@@ -535,8 +535,6 @@ def close_open_records(
     from openprogram.runtime.context.session_database import default_db
 
     store = default_db()
-    # The process wrote through a store of its own.
-    store.invalidate_cache(session_id)
     present = {node.id for node in store.get_nodes(session_id)}
     calls = [call_id for call_id in call_ids if call_id in present]
     ended_at = time.time()

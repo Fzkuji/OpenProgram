@@ -32,12 +32,14 @@ installLoader({
 });
 installDom({ pathname: "/chat" });
 globalThis.WebSocket = { OPEN: 1 };
+globalThis.fetch = async () => new Response(null, { status: 204 });
 
 const tabsModule = await import("../../../lib/tabs/center-tabs-store.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { sendChatMessage } = await import("../../../components/chat/composer/submit/send-chat-message.ts");
 const { runtimeState, setSocket } = await import("../../../lib/runtime-bridge/state.ts");
 const pendingUserText = await import("../../../lib/chat/send/pending-user-text.ts");
+const { applyChatWsMessage } = await import("../../../lib/net/ws/chat-stream.ts");
 const responseRouting = await import("../../../lib/runtime-bridge/session/chat-response-routing.ts");
 const channelDrafts = await import("../../../lib/runtime-bridge/actions/draft-channel-choice.ts");
 const chatHandlers = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
@@ -54,6 +56,21 @@ const focusedDraft = () => {
   const s = store();
   return s.composerDrafts[s.activeChatKey ?? s.currentSessionId ?? "__new__"] ?? "";
 };
+
+function newDraft() {
+  useCenterTabs.getState().openNewTabPage();
+  const id = useCenterTabs.getState().claimDraftSessionTab();
+  store().setCurrentDraft(id);
+  return id;
+}
+
+// The socket dispatches the same receipt to the transcript and the shell.
+function acknowledge({ session_id, client_request_id }, msg_id) {
+  const data = { session_id, client_request_id, msg_id, execution_id: `run-${msg_id}` };
+  applyChatWsMessage({ type: "chat_ack", data });
+  chatHandlers.wsHandleChatAck(data);
+  return data;
+}
 
 let first;
 let second;
@@ -132,6 +149,9 @@ describe("acknowledgements", () => {
   });
 
   test("two drafts send concurrently, each paired with its own text", () => {
+    // The previous tests explicitly closed the first tab.
+    first = newDraft();
+    second = newDraft();
     for (const [sessionId, text] of [[first, "one"], [second, "two"]]) {
       assert.equal(sendChatMessage({ text, sessionId, thinking: "medium", webSearchEnabled: false }), true);
     }
@@ -142,13 +162,38 @@ describe("acknowledgements", () => {
   test("the first ACK releases the draft's first-ACK reservation and attaches its pending project", () => {
     store().setPendingProject(second, "project-b");
     const before = sent.length;
-    chatHandlers.wsHandleChatAck({ session_id: second, msg_id: "second-user" });
+    const accepted = acknowledge(sent[1], "second-user");
     assert.equal(pendingUserText.hasPendingFirstAck(second), false, "a later turn on the same key is not swallowed");
     assert.deepEqual(sent.slice(before).filter((frame) => frame.action === "set_session_project"),
       [{ action: "set_session_project", session_id: second, project_id: "project-b" }]);
     assert.equal(store().pendingProjectsByChat[second], undefined);
-    pendingUserText.clearPendingFirstAck(first);
-    store().setRunningTaskFor(second, null, "always");
+    assert.equal(chatHandlers.handleRunningTaskClear(second, accepted), true);
+    assert.equal(pendingUserText.hasPendingFirstAck(first), true);
+    assert.equal(pendingUserText.getPendingUserRequestId(first), sent[0].client_request_id);
+  });
+
+  test("a second turn sends while another draft waits, and an old ACK cannot claim it", () => {
+    const before = sent.length;
+    assert.equal(sendChatMessage({
+      text: "/compact", sessionId: first, bubble: false, thinking: "medium", webSearchEnabled: false,
+    }), false, "a command cannot replace a request still waiting for its ACK");
+    assert.equal(sent.length, before);
+    assert.equal(pendingUserText.getPendingUserRequestId(first), sent[0].client_request_id);
+    assert.equal(sendChatMessage({ text: "follow-up", sessionId: second, thinking: "medium", webSearchEnabled: false }), true);
+    assert.equal(sent.length, before + 1);
+    const next = sent.at(-1);
+    assert.equal(next.session_id, second);
+    assert.notEqual(next.client_request_id, sent[1].client_request_id);
+    acknowledge(sent[1], "second-user");
+    assert.equal(pendingUserText.getPendingUserRequestId(second), next.client_request_id);
+    assert.equal(pendingUserText.getPendingUserText(second), "follow-up");
+    assert.equal(pendingUserText.getPendingUserText(first), "one");
+    const firstAck = acknowledge(sent[0], "first-user");
+    assert.equal(chatHandlers.handleRunningTaskClear(first, firstAck), true);
+    assert.equal(pendingUserText.getPendingUserRequestId(second), next.client_request_id);
+    const nextAck = acknowledge(next, "follow-up-user");
+    assert.equal(chatHandlers.handleRunningTaskClear(second, nextAck), true);
+    assert.equal(pendingUserText.hasPendingUserText(second), false);
   });
 
   test("responses route by their envelope session, not the visible tab", () => {
@@ -158,20 +203,35 @@ describe("acknowledgements", () => {
   });
 
   test("each draft keeps its own channel choice, and its send carries it", () => {
-    const host = {};
-    channelDrafts.setDraftChannelChoice(host, first, { channel: "wechat", account_id: "work" });
-    channelDrafts.switchDraftChannelChoice(host, first, second);
+    const work = newDraft();
+    const team = newDraft();
+    const host = channelDrafts.draftChannelChoiceHost;
+    channelDrafts.setDraftChannelChoice(host, work, { channel: "wechat", account_id: "work" });
+    channelDrafts.switchDraftChannelChoice(host, work, team);
     assert.equal(host._pendingChannelChoice, null);
-    channelDrafts.setDraftChannelChoice(host, second, { channel: "slack", account_id: "team" });
-    channelDrafts.switchDraftChannelChoice(host, second, first);
+    channelDrafts.setDraftChannelChoice(host, team, { channel: "slack", account_id: "team" });
+    channelDrafts.switchDraftChannelChoice(host, team, work);
     assert.deepEqual(host._pendingChannelChoice, { channel: "wechat", account_id: "work" });
-    channelDrafts.draftChannelChoiceHost.__pendingChannelChoices = host.__pendingChannelChoices;
-    channelDrafts.draftChannelChoiceHost._pendingChannelChoice = host._pendingChannelChoice;
-    assert.equal(sendChatMessage({ text: "channel draft", sessionId: first, thinking: "medium", webSearchEnabled: false }), true);
+    const before = sent.length;
+    assert.equal(sendChatMessage({ text: "channel draft", sessionId: work, thinking: "medium", webSearchEnabled: false }), true);
+    assert.equal(sent.length, before + 1);
     assert.equal(sent.at(-1).channel, "wechat");
     assert.equal(sent.at(-1).account_id, "work");
-    channelDrafts.dropDraftChannelChoice(host, first);
-    assert.equal(channelDrafts.draftChannelChoiceFor(host, first), null);
+    const workFrame = sent.at(-1);
+    assert.equal(workFrame.session_id, work);
+    assert.equal(sendChatMessage({ text: "other channel", sessionId: team, thinking: "medium", webSearchEnabled: false }), true);
+    assert.equal(sent.length, before + 2);
+    const teamFrame = sent.at(-1);
+    assert.equal(teamFrame.session_id, team);
+    assert.equal(teamFrame.channel, "slack");
+    assert.equal(teamFrame.account_id, "team");
+    const workAck = acknowledge(workFrame, "work-user");
+    assert.equal(channelDrafts.draftChannelChoiceFor(host, work), null);
+    assert.deepEqual(channelDrafts.draftChannelChoiceFor(host, team), { channel: "slack", account_id: "team" });
+    const teamAck = acknowledge(teamFrame, "team-user");
+    assert.equal(channelDrafts.draftChannelChoiceFor(host, team), null);
+    assert.equal(chatHandlers.handleRunningTaskClear(work, workAck), true);
+    assert.equal(chatHandlers.handleRunningTaskClear(team, teamAck), true);
   });
 });
 

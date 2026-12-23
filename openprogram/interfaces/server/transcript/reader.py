@@ -1,8 +1,9 @@
 """Transcript reads: which turns a request gets, projected fresh from the store."""
 from __future__ import annotations
 
-import json
 from typing import Any, Iterable
+
+from openprogram.host._platform import json_codec
 
 from .schema import Turn, Window
 from .turn_index import TranscriptView, TurnEntry, _is_call_row
@@ -22,7 +23,7 @@ class CursorNotOnBranch(ValueError):
 
 
 def _bytes(turn: Turn) -> int:
-    return len(json.dumps(turn, ensure_ascii=False, default=str).encode("utf-8"))
+    return len(json_codec.dumps(turn))
 
 
 def _window(view: TranscriptView, turns: list[Turn], start: int) -> Window:

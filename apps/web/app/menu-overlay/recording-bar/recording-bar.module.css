@@ -14,6 +14,8 @@
   align-items: center;
   gap: 4px;
   height: 44px;
+  max-width: min(340px, calc(100vw - 48px));
+  box-sizing: border-box;
   padding: 0 6px;
   border-radius: var(--radius-full);
   font-size: var(--fs-sm);
@@ -67,16 +69,25 @@
   margin-left: 6px;
   font-weight: 600;
   min-width: 36px;
+  flex-shrink: 0;
 }
 
 .label {
+  flex: 0 1 auto;
+  min-width: 0;
   margin-right: 6px;
   color: var(--text-muted);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.label[data-warning="true"] {
-  color: var(--accent-orange);
+.label[data-state="warning"] {
+  color: var(--accent-yellow);
+}
+
+.label[data-state="error"] {
+  color: var(--destructive);
 }
 
 /* The icon actions are muted until narration is on or someone speaks. */

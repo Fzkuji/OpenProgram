@@ -2,7 +2,7 @@
 import { errorDetailText } from "../../../lib/net/error-text.ts";
 import type { TopicOrigins } from "../markdown/origin-marks.ts";
 
-/** The pause before a failed read is tried again: 0.5 s doubling to 30 s (as lib/abilities/kept-read.ts). */
+/** The pause before a failed read or save is tried again: 0.5 s doubling to 30 s (as lib/abilities/kept-read.ts). */
 function retryDelay(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 30_000);
 }
@@ -11,6 +11,9 @@ function retryDelay(attempt: number): number {
 function permanent(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 425 && status !== 429;
 }
+
+/** Typing this long without a pause is one save. */
+const SAVE_PAUSE_MS = 400;
 
 /** What a memory file read or save answers. */
 interface MemoryFileReply {
@@ -36,7 +39,10 @@ export interface DraftState {
   loaded: boolean;
   saving: boolean;
   restoring: boolean;
+  /** Why saving stopped: the person has to act. */
   error: string;
+  /** The last save did not get through and is tried again. */
+  failing: boolean;
   warning: string;
   /** The last save left only headings, so the server keeps no file for it. */
   removed: boolean;
@@ -49,12 +55,16 @@ export interface DraftState {
   saveCount: number;
 }
 export class MemoryDraft {
-  state: DraftState = { content: "", base: "", original: "", loaded: false, saving: false, restoring: false, error: "", warning: "", removed: false, gone: false, origins: null, saveCount: 0 };
+  state: DraftState = { content: "", base: "", original: "", loaded: false, saving: false, restoring: false, error: "", failing: false, warning: "", removed: false, gone: false, origins: null, saveCount: 0 };
   listeners = new Set<() => void>();
   timer: ReturnType<typeof setTimeout> | undefined;
   loading: Promise<void> | undefined;
   reloadTimer: ReturnType<typeof setTimeout> | undefined;
   loadFailures = 0;
+  saveFailures = 0;
+  /** The text of a save that may have been stored but was not answered. It is
+   *  sent again as it was, so the server can tell it from another's change. */
+  unanswered: string | undefined;
   editVersion = 0;
   undoStack: string[] = [];
   redoStack: string[] = [];
@@ -69,17 +79,19 @@ export class MemoryDraft {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
   }
+  /** Whether the server may not have what the editor holds. */
+  get unsaved() { return this.unanswered !== undefined || this.state.content !== this.state.base; }
   persist() {
     try {
-      if (this.state.content === this.state.base) this.storage?.removeItem(this.key);
-      else this.storage?.setItem(this.key, JSON.stringify({ content: this.state.content, base: this.state.base, original: this.state.original }));
+      if (!this.unsaved) this.storage?.removeItem(this.key);
+      else this.storage?.setItem(this.key, JSON.stringify({ content: this.state.content, base: this.state.base, original: this.state.original, unanswered: this.unanswered }));
     } catch {
       this.publish({ warning: "Local draft storage is unavailable. Keep this page open until saving finishes." });
     }
   }
   async load() {
     if (this.loading) return this.loading;
-    if (this.state.loaded && (this.state.saving || this.state.restoring || this.state.content !== this.state.base)) return;
+    if (this.state.loaded && (this.state.saving || this.state.restoring || this.unsaved)) return;
     const editVersion = this.editVersion;
     clearTimeout(this.reloadTimer);
     this.loading = (async () => {
@@ -100,11 +112,13 @@ export class MemoryDraft {
         try { draft = JSON.parse(this.storage?.getItem(this.key) || "null"); } catch { /* no recoverable draft */ }
         const valid = draft && typeof draft.content === "string" && typeof draft.base === "string";
         const content = typeof data.content === "string" ? data.content : "";
+        // A save sent as the page went away: whether it was stored, its repeat tells.
+        this.unanswered = valid && typeof draft.unanswered === "string" ? draft.unanswered : undefined;
         this.publish({
           content: valid ? draft.content : content,
           base: valid ? draft.base : content,
           original: valid ? draft.original ?? draft.base : content,
-          loaded: true, error: valid && draft.base !== content ? "This memory changed elsewhere. Review the latest version before retrying." : "",
+          loaded: true, error: valid && draft.base !== content && this.unanswered === undefined ? "This memory changed elsewhere. Review the latest version before retrying." : "",
           // A file held aside opens saying what keeps it out of memory.
           warning: typeof data.warning === "string" ? data.warning : "",
           // What the server answers with is a file it keeps.
@@ -133,37 +147,58 @@ export class MemoryDraft {
     if (!this.state.error) this.schedule();
   }
   schedule() {
+    // Typing does not shorten the pause after a failure.
+    if (this.saveFailures && this.timer !== undefined) return;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => { void this.flush(); }, 0);
+    const pause = this.saveFailures ? retryDelay(this.saveFailures - 1) : SAVE_PAUSE_MS;
+    this.timer = setTimeout(() => { void this.flush(); }, pause);
   }
   async flush() {
     clearTimeout(this.timer);
-    if (!this.state.loaded || this.state.saving || this.state.restoring || this.state.error || this.state.content === this.state.base) return;
-    const content = this.state.content;
+    this.timer = undefined;
+    if (!this.state.loaded || this.state.saving || this.state.restoring || this.state.error || !this.unsaved) return;
+    const content = this.unanswered ?? this.state.content;
     const base = this.state.base;
+    this.unanswered = content;
+    this.persist();
     this.publish({ saving: true });
+    let refused = false;
     try {
       const response = await this.request(this.url, {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content, base_content: base, autosave: true }),
       });
+      refused = permanent(response.status);
       const result = await response.json() as MemoryFileReply;
       if (!response.ok) throw new Error(errorDetailText(result.error, "Could not save memory"));
+      this.unanswered = undefined;
+      this.saveFailures = 0;
       const saved = typeof result.content === "string" ? result.content : content;
       const nextOrigins = parseMemoryOrigins(result);
       this.publish({
         base: saved,
         content: this.state.content === content ? saved : this.state.content,
+        failing: false,
         warning: typeof result.warning === "string" ? result.warning : "",
         removed: result.removed === true,
         ...(nextOrigins ? { origins: nextOrigins } : {}),
         saveCount: this.state.saveCount + 1,
       });
       this.persist();
-    } catch (error) { this.publish({ error: error instanceof Error ? error.message : String(error) }); }
-    finally {
+    } catch (error) {
+      if (refused) {
+        this.unanswered = undefined;
+        this.saveFailures = 0;
+        this.persist();
+        this.publish({ failing: false, error: error instanceof Error ? error.message : String(error) });
+      } else {
+        console.warn(`[memory] ${this.url} save failed; trying again`, error);
+        this.saveFailures += 1;
+        this.publish({ failing: true });
+      }
+    } finally {
       this.publish({ saving: false });
-      if (!this.state.error && this.state.content !== this.state.base) this.schedule();
+      if (!this.state.error && this.unsaved) this.schedule();
     }
   }
   undo() {

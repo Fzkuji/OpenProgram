@@ -121,3 +121,34 @@ def test_mcp_catalog_suggested_includes_floo_quick_install():
         assert cfg.auth_kind == "oauth"
         assert cfg.oauth is not None
         assert cfg.oauth.client_name == "OpenProgram"
+
+
+def test_python_reference_servers_are_started_from_their_python_packages():
+    from openprogram.interfaces.server.routes.catalog import mcp
+
+    app = FastAPI()
+    mcp.register(app)
+    suggested = TestClient(app).get("/api/mcp/catalog/suggested").json()["quick_install"]
+
+    # npm has no server-git, server-fetch or server-time.
+    for entries in (suggested, mcp._bundled_catalog()["servers"]):
+        commands = {entry["name"]: entry.get("command") for entry in entries}
+        for name in {"git", "fetch", "time"} & commands.keys():
+            assert commands[name] == ["uvx", f"mcp-server-{name}"]
+
+
+def test_the_server_list_is_answered_without_the_mcp_sdk() -> None:
+    """No server is loaded before the registry is imported; asking must not import it."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "from openprogram.extensions import mcp\n"
+        "assert mcp.server_status() == []\n"
+        "assert not {'mcp', 'openprogram.extensions.mcp.registry'} & set(sys.modules)\n"
+        "from openprogram.extensions.mcp import registry\n"
+        "registry.server_status = lambda: ['loaded']\n"
+        "assert mcp.server_status() == ['loaded']\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)

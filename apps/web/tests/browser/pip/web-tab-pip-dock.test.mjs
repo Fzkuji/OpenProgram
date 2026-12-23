@@ -19,8 +19,9 @@ await build({
     export { hidePagePreview, closePagePreview } from "./lib/browser/browser-resource-projection";
     export { setViewedBranch } from "./lib/chat/resources/session-resources";
     export { AppPreviewPip } from "./components/center-tabs/pip/app-preview-pip";
+    export { dockTarget } from "./lib/browser/web-tab/web-tab-pip-dock";
     export { PipDockSlot } from "./components/center-tabs/pip/pip-dock-slot";
-    export { ingestNativeWindow, resetNativeWindowStore } from "./lib/browser/control/native-window-store";
+    export { ingestNativeWindow, resetNativeWindowStore, watchNativeWindowSession, useNativeWindows } from "./lib/browser/control/native-window-store";
     export { WebTabPip } from "./components/center-tabs/pip/web-tab-pip";
     export { WebTabPipSurface } from "./components/center-tabs/pip/web-tab-pip-surface";
     export { WebTabPane } from "./components/center-tabs/browser/web-tab-pane";
@@ -168,6 +169,7 @@ globalThis.document = window.document;
 globalThis.CustomEvent = window.CustomEvent;
 globalThis.Event = window.Event;
 globalThis.HTMLElement = window.HTMLElement;
+globalThis.SVGElement = window.SVGElement;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.localStorage = {
   store: { agentic_locale: "en" },
@@ -182,7 +184,7 @@ window.innerHeight = 800;
 let layoutReads = 0;
 window.getComputedStyle = (el) => {
   layoutReads += 1;
-  return { display: el?.className?.includes?.("center-pane-chat") ? "flex" : "block" };
+  return { display: el?.className?.includes?.("center-pane-chat") ? "flex" : "block", getPropertyValue: () => "" };
 };
 Object.defineProperty(window.HTMLElement.prototype, "offsetParent", {
   configurable: true,
@@ -301,10 +303,10 @@ HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
   return rect;
 };
 
-const { act, createElement } = await import("react");
+const { act, createElement, Profiler } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const {
-  hidePagePreview, closePagePreview, setViewedBranch, AppPreviewPip, PipDockSlot, ingestNativeWindow, resetNativeWindowStore,
+  hidePagePreview, closePagePreview, setViewedBranch, AppPreviewPip, dockTarget, PipDockSlot, ingestNativeWindow, resetNativeWindowStore, watchNativeWindowSession, useNativeWindows,
   ContextMenuPage, WebTabPip, WebTabPane, WebTabPipSurface, useCenterTabs, useWebTabPip,
   ingestBrowserResource, resetBrowserResources, getPreviewPreference, selectResourcePreview,
   togglePreviewExpanded, hideResourcePreview, setSnapshot,
@@ -332,7 +334,8 @@ test("expand after a stored float rect keeps the collapsed rect", () => {
   assert.equal(PIP_MIN_WIDTH, 240);
 });
 
-function Shell({ appPreview }) {
+function Shell({ appPreview, onRender }) {
+  const profile = (id, child) => onRender ? createElement(Profiler, { id, onRender }, child) : child;
   const activeId = useCenterTabs((s) => s.activeId);
   const tabs = useCenterTabs((s) => s.tabs);
   const page = tabs.find((tab) => tab.kind === "web");
@@ -342,9 +345,9 @@ function Shell({ appPreview }) {
     page && activeId === page.id
       ? createElement(WebTabPane, { tabId: page.id, url: page.url })
       : null,
-    createElement(WebTabPip),
-    appPreview && createElement(AppPreviewPip),
-    appPreview && createElement(PipDockSlot, { sessionId: "a" }),
+    profile("page", createElement(WebTabPip)),
+    appPreview && profile("app", createElement(AppPreviewPip)),
+    appPreview && profile("dock", createElement(PipDockSlot, { sessionId: "a" })),
   );
 }
 
@@ -412,7 +415,7 @@ function dispatchPointer(target, type, { pointerId = 1, clientX = 0, clientY = 0
   target.dispatchEvent(event);
 }
 
-async function withShell(run, { capture, appPreview = false } = {}) {
+async function withShell(run, { capture, appPreview = false, onRender } = {}) {
   resetBrowserResources();
   resetBrowserControl();
   globalThis.controlPosts = [];
@@ -459,7 +462,7 @@ async function withShell(run, { capture, appPreview = false } = {}) {
   document.body.append(host);
   const root = createRoot(host);
   try {
-    await act(async () => root.render(createElement(Shell, { appPreview })));
+    await act(async () => root.render(createElement(Shell, { appPreview, onRender })));
     await act(async () => { flushObservers(); });
     await run({ host, page, session });
   } finally {
@@ -1571,7 +1574,7 @@ test("a docked preview stands at its free place while its dock slot is hidden, a
   try {
     await withShell(async ({ host }) => {
       await act(async () => useWebTabPip.getState().setRect({ x: 560, y: 80, width: 400, height: 250 }));
-      await act(async () => useWebTabPip.setState({ docked: true, dockSlot: slot }));
+      await act(async () => useWebTabPip.setState({ docked: true, dockSlot: { element: slot, sessionId: "a" } }));
       await act(async () => { flushObservers(); flushRaf(); await relayout(); });
       const pip = host.querySelector('[data-pip="true"]');
       assert.equal(pip.getAttribute("data-pip-docked"), "true");
@@ -2094,7 +2097,7 @@ test("docked preview settles with zero idle rAF loop and updates on column scrol
   slot.getBoundingClientRect = () => box(810, slotTop, 280, 186);
   try {
     await withShell(async ({ host }) => {
-      await act(async () => useWebTabPip.setState({ docked: true, dockSlot: slot }));
+      await act(async () => useWebTabPip.setState({ docked: true, dockSlot: { element: slot, sessionId: "a" } }));
       await act(async () => { flushObservers(); flushRaf(); await relayout(); });
       const pip = host.querySelector('[data-pip="true"]');
       assert.equal(pip.getAttribute("data-pip-docked"), "true");
@@ -2215,4 +2218,354 @@ test("a late fold cannot hide the replacement branch", async () => {
     window.HTMLImageElement.prototype.decode = decode;
     globalThis.pipAnimations = undefined;
   }
+});
+
+test("closing the desktop preview before branch discovery survives a later native action", async () => {
+  try {
+    await withShell(async ({ host, session }) => {
+      const frame = { session_id: "a", window_id: 7, pid: 1, app_name: "Notes" };
+      await act(async () => {
+        useWebTabPip.getState().end();
+        useCenterTabs.setState({ tabs: [session] });
+        ingestNativeWindow({ ...frame, sequence: 1 });
+        selectResourcePreview("a", null, "native:7");
+      });
+      const preview = () => host.querySelector('[data-pip-kind="native-window"]');
+      await act(async () => clickButton(preview().querySelector('[aria-label="Close preview"]')));
+      assert.equal(!!preview(), false);
+      await act(async () => {
+        setViewedBranch("a", "br-a");
+        ingestNativeWindow({ ...frame, sequence: 2 });
+      });
+      assert.equal(!!preview(), false);
+      assert.equal(!!host.querySelector("[data-pip-dock]"), false);
+      await act(async () => selectResourcePreview("a", "br-a", "native:7"));
+      assert.ok(preview(), "an explicit reopen still works");
+    }, { appPreview: true });
+  } finally {
+    resetNativeWindowStore();
+  }
+});
+
+test("close interrupts an unfolding page preview", async () => {
+  globalThis.pipAnimations = [];
+  try {
+    await withShell(async ({ host }) => {
+      await act(async () => useWebTabPip.setState({ motion: "unfolding" }));
+      assert.equal(useWebTabPip.getState().motion, "unfolding");
+      await act(async () => clickButton(chromeButton(host, "Close preview")));
+      assert.equal(getPreviewPreference("a", null).hidden, true);
+      assert.equal(!!host.querySelector("[data-pip]"), false);
+      assert.equal(useWebTabPip.getState().motion, null);
+    });
+  } finally {
+    globalThis.pipAnimations = undefined;
+  }
+});
+
+test("quick undock commits the pointer destination at free size before animation catches up", async () => {
+  const column = document.createElement("div");
+  column.className = "dag-side-column";
+  const slot = document.createElement("div");
+  slot.setAttribute("data-pip-dock", "");
+  column.append(slot);
+  document.body.append(column);
+  column.getBoundingClientRect = () => box(640, 40, 300, 700);
+  slot.getBoundingClientRect = () => box(650, 60, 280, 186);
+  try {
+    await withShell(async ({ host }) => {
+      await act(async () => useWebTabPip.getState().setRect({ x: 450, y: 80, width: 400, height: 250 }));
+      await act(async () => useWebTabPip.setState({ docked: true, dockSlot: { element: slot, sessionId: "a" } }));
+      await act(async () => { flushObservers(); flushRaf(); await relayout(); });
+      const pip = host.querySelector('[data-pip="true"]');
+      assert.equal(pip.getAttribute("data-pip-docked"), "true");
+      const header = pip.firstElementChild;
+      await act(async () => {
+        dispatchPointer(header, "pointerdown", { clientX: 700, clientY: 70 });
+        dispatchPointer(header, "pointermove", { clientX: 580, clientY: 150 });
+        dispatchPointer(header, "pointerup", { clientX: 580, clientY: 150 });
+      });
+      assert.equal(useWebTabPip.getState().docked, false);
+      assert.equal(useWebTabPip.getState().dockHover, false);
+      assert.deepEqual(useWebTabPip.getState().rect, { x: 530, y: 140, width: 400, height: 250 });
+      assert.equal(capturedPointers.size, 0);
+    });
+  } finally {
+    useWebTabPip.setState({ docked: false, dockSlot: null });
+    column.remove();
+  }
+});
+
+test("switching branches during a drag cancels capture even when the page id stays the same", async (t) => {
+  globalThis.livePipTest = true;
+  t.after(() => { globalThis.livePipTest = false; });
+  await withShell(async ({ host }) => {
+    const rect = { x: 420, y: 80, width: 400, height: 250 };
+    await act(async () => useWebTabPip.getState().setRect(rect));
+    const header = host.querySelector('[data-pip="true"]').firstElementChild;
+    await act(async () => {
+      dispatchPointer(header, "pointerdown", { clientX: 480, clientY: 100 });
+      dispatchPointer(header, "pointermove", { clientX: 380, clientY: 120 });
+      flushRaf();
+    });
+    assert.equal(capturedPointers.size, 1);
+    await act(async () => setViewedBranch("a", "br-b"));
+    assert.equal(capturedPointers.size, 0);
+    await act(async () => dispatchPointer(header, "pointerup", { clientX: 380, clientY: 120 }));
+    assert.deepEqual(useWebTabPip.getState().rect, rect);
+  });
+});
+
+test("native image changes render only the visible desktop preview and stop after dismissal", async (t) => {
+  const commits = [];
+  const frame = { session_id: "a", window_id: 7, pid: 1, app_name: "Notes", has_frame: true };
+  t.after(() => resetNativeWindowStore());
+  await withShell(async ({ host, session }) => {
+    await act(async () => {
+      useWebTabPip.getState().end();
+      useCenterTabs.setState({ tabs: [session] });
+      ingestNativeWindow({ ...frame, sequence: 1 });
+      selectResourcePreview("a", null, "native:7");
+    });
+    commits.length = 0;
+    for (let sequence = 2; sequence <= 101; sequence++) {
+      await act(async () => ingestNativeWindow({ ...frame, sequence }));
+    }
+    const desktop = host.querySelector('[data-pip-kind="native-window"]');
+    assert.match(desktop.querySelector("img").getAttribute("src"), /window_id=7&v=101$/);
+    const shown = Object.fromEntries(["page", "dock", "app"].map(key => [key, commits.filter(id => id === key).length]));
+    await act(async () => ingestNativeWindow({ ...frame, sequence: 102, has_frame: false }));
+    assert.equal(desktop.querySelector("img"), null);
+    commits.length = 0;
+    await act(async () => ingestNativeWindow({ ...frame, sequence: 103, has_frame: false }));
+    const unchanged = commits.length;
+    await act(async () => clickButton(desktop.querySelector('[aria-label="Close preview"]')));
+    commits.length = 0;
+    for (let sequence = 104; sequence <= 203; sequence++) {
+      await act(async () => ingestNativeWindow({ ...frame, sequence }));
+    }
+    t.diagnostic(JSON.stringify({ shown, unchanged, dismissed: commits.length }));
+    assert.equal(unchanged, 0);
+    assert.equal(shown.page + shown.dock, 0);
+    assert.equal(commits.length, 0);
+  }, { appPreview: true, onRender: (id) => commits.push(id) });
+});
+
+test("a second pointer cannot end a drag and a window release uses the final position", async () => {
+  await withShell(async ({ host }) => {
+    const rect = { x: 420, y: 80, width: 400, height: 250 };
+    await act(async () => useWebTabPip.getState().setRect(rect));
+    const header = host.querySelector('[data-pip="true"]').firstElementChild;
+    await act(async () => {
+      dispatchPointer(header, "pointerdown", { clientX: 480, clientY: 100 });
+      dispatchPointer(header, "pointermove", { clientX: 380, clientY: 120 });
+      dispatchPointer(window, "pointerup", { pointerId: 2, clientX: 80, clientY: 42 });
+    });
+    assert.equal(capturedPointers.size, 1);
+    await act(async () => dispatchPointer(window, "pointerup", { clientX: 350, clientY: 170 }));
+    assert.equal(capturedPointers.size, 0);
+    assert.deepEqual(useWebTabPip.getState().rect, { ...rect, x: 290, y: 150 });
+  });
+});
+
+test("dragging back to the graph docks only in its owner's column and preserves the free rectangle", async (t) => {
+  globalThis.livePipTest = true;
+  const getStyle = window.getComputedStyle;
+  globalThis.getComputedStyle = el => ({ ...getStyle(el), paddingTop: "0px", paddingRight: "0px", rowGap: "0px" });
+  t.after(() => {
+    globalThis.livePipTest = false;
+    globalThis.getComputedStyle = getStyle;
+    useWebTabPip.setState({ docked: false, dockSlot: null, dockHover: false });
+  });
+  await withShell(async ({ host }) => {
+    const pane = document.createElement("div");
+    pane.className = "center-pane-chat";
+    pane.dataset.centerTabId = "s:b";
+    const column = document.createElement("div");
+    column.className = "dag-side-column";
+    column.scrollTop = 0;
+    column.getBoundingClientRect = () => box(670, 80, 300, 500);
+    pane.append(column);
+    host.querySelector(".center-body").append(pane);
+    const rect = { x: 470, y: 170, width: 400, height: 250 };
+    await act(async () => useWebTabPip.setState({ rect, docked: false }));
+    const pip = host.querySelector('[data-pip="true"]');
+    const header = pip.firstElementChild;
+    await act(async () => {
+      dispatchPointer(header, "pointerdown", { clientX: 500, clientY: 180 });
+      dispatchPointer(header, "pointerup", { clientX: 600, clientY: 90 });
+    });
+    assert.equal(useWebTabPip.getState().docked, false);
+    const free = { ...rect, x: 570, y: 80 };
+    assert.deepEqual(useWebTabPip.getState().rect, free);
+    pane.dataset.centerTabId = "s:a";
+    await act(async () => {
+      dispatchPointer(header, "pointerdown", { clientX: 600, clientY: 90 });
+      dispatchPointer(header, "pointermove", { clientX: 590, clientY: 95 });
+    });
+    assert.equal(useWebTabPip.getState().dockHover, true);
+    const slot = document.createElement("div");
+    slot.dataset.pipSession = "a";
+    slot.setAttribute("data-pip-dock", "");
+    slot.getBoundingClientRect = () => box(690, 80, 280, 186);
+    column.append(slot);
+    await act(async () => {
+      useWebTabPip.setState({ dockSlot: { element: slot, sessionId: "a" } });
+      dispatchPointer(header, "pointerup", { clientX: 590, clientY: 95 });
+    });
+    await act(async () => { flushObservers(); flushRaf(); });
+    assert.equal(useWebTabPip.getState().docked, true);
+    assert.equal(useWebTabPip.getState().dockHover, false);
+    assert.deepEqual(useWebTabPip.getState().rect, free);
+    assert.equal(pip.style.left, "690px");
+    assert.equal(pip.style.width, "280px");
+  });
+});
+
+test("one mounted chat slot follows two visible session previews without a resize", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const tabs = ["a", "b"].map(id => ({ id: "s:" + id, kind: "session", sessionId: id, title: id }));
+  function Chat() {
+    const active = useCenterTabs(s => s.activeId);
+    return createElement("div", { className: "center-body", style: { position: "relative" } },
+      createElement("div", { className: "center-pane-chat", "data-center-tab-id": active },
+        createElement("div", { className: "dag-side-column" },
+          createElement(PipDockSlot, { sessionId: active.slice(2) }))),
+      createElement(AppPreviewPip));
+  }
+  resetBrowserResources();
+  resetNativeWindowStore();
+  useWebTabPip.setState({ docked: true, rect: null });
+  useCenterTabs.setState({ tabs, activeId: "s:a", groups: [], splitWebTabId: null });
+  for (const tab of tabs) {
+    setViewedBranch(tab.sessionId, "main");
+    ingestNativeWindow({ session_id: tab.sessionId, window_id: 9, pid: 2, app_name: tab.title, sequence: 1 });
+  }
+  try {
+    await act(async () => root.render(createElement(Chat)));
+    for (const id of ["a", "b", "a"]) {
+      await act(async () => useCenterTabs.setState({ activeId: "s:" + id }));
+      const slot = host.querySelector("[data-pip-dock]");
+      assert.equal(slot.dataset.pipSession, id);
+      assert.equal(useWebTabPip.getState().dockSlot.sessionId, id);
+      slot.getBoundingClientRect = () => box(652, 16, 280, 186);
+      const preview = host.querySelector('[data-pip-kind="native-window"]');
+      if (id === "b") assert.equal(preview.getAttribute("data-pip-docked"), "true", "before the next observer tick");
+      await act(async () => { flushObservers(); flushRaf(); });
+      assert.equal(preview.dataset.pipOwnerTabId, "s:" + id);
+      assert.equal(preview.getAttribute("data-pip-docked"), "true", "dock for " + id);
+      assert.equal(preview.style.top, "16px");
+      assert.equal(preview.style.left, "652px");
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    resetNativeWindowStore();
+    resetBrowserResources();
+    useCenterTabs.setState({ tabs: [], activeId: null });
+    useWebTabPip.setState({ docked: false, dockSlot: null });
+  }
+});
+
+test("a narrow dock target stays inside its owner and preserves the picture below the header", (t) => {
+  const previous = globalThis.getComputedStyle;
+  let gap = "16px";
+  globalThis.getComputedStyle = () => ({
+    paddingRight: "8px", paddingTop: "8px", getPropertyValue: key => key === "--pip-dock-gap" ? gap : "",
+  });
+  t.after(() => { globalThis.getComputedStyle = previous; });
+  const pane = document.createElement("div");
+  pane.className = "center-pane-chat";
+  const column = document.createElement("div");
+  column.className = "dag-side-column";
+  column.scrollTop = 0;
+  pane.append(column);
+  const origin = box(70, 20, 1000, 700);
+  for (const width of [520, 340, 240, 160, 520]) {
+    gap = width === 160 ? "8px" : "16px";
+    pane.getBoundingClientRect = () => box(1070 - width, 20, width, 700);
+    column.getBoundingClientRect = () => box(714, 28, 296, 620);
+    const rect = dockTarget(column, origin);
+    const compact = width === 160;
+    assert.equal(rect.x + rect.width, compact ? 940 : 932);
+    assert.equal(rect.y, 16);
+    assert.equal(rect.width, compact ? 92 : Math.min(280, width - 84));
+    assert.ok(rect.x >= 1000 - width + (compact ? 8 : 16));
+    assert.ok(Math.abs(rect.width / (rect.height - 30) - 280 / 156) < 0.001);
+  }
+});
+
+test("a reconnect can replace frame one of an execution in the same mounted native preview", async (t) => {
+  t.after(resetNativeWindowStore);
+  const frame = { session_id: "a", window_id: 7, pid: 1, app_name: "Notes", has_frame: true, sequence: 1 };
+  await withShell(async ({ host, session }) => {
+    await act(async () => {
+      useWebTabPip.getState().end();
+      useCenterTabs.setState({ tabs: [session] });
+      ingestNativeWindow({ ...frame, execution_id: "old" });
+      selectResourcePreview("a", null, "native:7");
+    });
+    const image = () => host.querySelector('[data-pip-kind="native-window"] img');
+    const old = image();
+    const oldSrc = old.src;
+    watchNativeWindowSession("a", async () => ({ window: { ...frame, execution_id: "new" } }));
+    await act(async () => {
+      for (const connected of [false, true]) window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected } }));
+    });
+    assert.equal(useNativeWindows.getState().windows.a.executionId, "new");
+    assert.notEqual(image().src, oldSrc);
+    assert.equal(old.isConnected, false, "a late response cannot paint the previous execution");
+  }, { appPreview: true });
+});
+
+test("native frames keep stable captures, reject late reads and stay hidden after close", async (t) => {
+  t.after(resetNativeWindowStore);
+  const commits = [];
+  const frame = { session_id: "a", execution_id: "task", window_id: 7, pid: 1, app_name: "Notes", has_frame: true, sequence: 1 };
+  const reconnect = () => {
+    for (const connected of [false, true]) window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected } }));
+  };
+  await withShell(async ({ host, session }) => {
+    await act(async () => {
+      useWebTabPip.getState().end();
+      useCenterTabs.setState({ tabs: [session] });
+      ingestNativeWindow({ ...frame, frame_id: "first" });
+      selectResourcePreview("a", null, "native:7");
+    });
+    const image = () => host.querySelector('[data-pip-kind="native-window"] img');
+    const initial = image();
+    const initialSrc = initial.src;
+    watchNativeWindowSession("a", async () => ({ window: { ...frame, frame_id: "first" } }));
+    commits.length = 0;
+    await act(async () => reconnect());
+    await act(async () => ingestNativeWindow({ ...frame, frame_id: "first", sequence: 2 }));
+    assert.deepEqual(commits, [], "no new capture, no React commit");
+    assert.equal(image() === initial, true);
+    assert.equal(image().src, initialSrc);
+    let release;
+    watchNativeWindowSession("a", async () => new Promise(resolve => { release = resolve; }));
+    await act(async () => reconnect());
+    await act(async () => ingestNativeWindow({ ...frame, frame_id: "second" }));
+    await act(async () => release({ window: { ...frame, sequence: 80, frame_id: "late" } }));
+    const fresh = image();
+    assert.match(fresh.src, /v=second$/);
+    assert.equal(initial.isConnected, false);
+    await act(async () => {
+      ingestNativeWindow({ ...frame, pid: 9, window_id: 8, frame_id: "third", sequence: 2 });
+      selectResourcePreview("a", null, "native:8");
+    });
+    assert.equal(fresh.isConnected, false);
+    assert.match(image().src, /window_id=8&v=third$/);
+    await act(async () => reconnect());
+    await act(async () => clickButton(host.querySelector('[data-pip-kind="native-window"] [aria-label="Close preview"]')));
+    commits.length = 0;
+    await act(async () => release({ window: { ...frame, window_id: 8, frame_id: "behind-close" } }));
+    assert.equal(image(), null);
+    assert.equal(host.querySelector("[data-pip-dock]"), null);
+    assert.deepEqual(commits, []);
+    await act(async () => selectResourcePreview("a", null, "native:8"));
+    assert.match(image().src, /v=behind-close$/);
+  }, { appPreview: true, onRender: id => commits.push(id) });
 });

@@ -6,6 +6,7 @@
 
 - **`execution.py`** — What the runtime knows about the execution that is running right now
 - **`host.py`** — What the host layer tells the state layer
+- **`memory.py`** — What the memory part tells the session store: which turns may wait for memory
 - **`model.py`** — What the models layer tells the state layer
 - **`program.py`** — What Programs tell the state layer about themselves
 - **`setting_rules.py`** — Rules for settings that only a layer above state can check

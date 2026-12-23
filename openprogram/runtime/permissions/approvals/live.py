@@ -161,7 +161,9 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
     its final status and answer. A Stop (``cancel_event``) closes it."""
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.store.distributed_wait_bridge import get_distributed_wait_bridge
-    from openprogram.runtime.execution.waits import DurableWaitStore, WaitStatus, question_frame_data
+    from openprogram.runtime.execution.waits import (
+        DurableWaitStore, WaitStatus, announce_question, question_frame_data,
+    )
 
     store = owner.store if owner.store is not None else default_store()
     waits = DurableWaitStore(store)
@@ -193,9 +195,7 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
         data = question_frame_data(wait, session_id=owner.session_id,
                                   expected_version=execution.status_version if execution else 0)
         try:
-            publish({"type": "question.asked", "data": data})
-            from openprogram.runtime.events import emit_safe
-            emit_safe("question.asked", "agent", data, {"session": owner.session_id})
+            announce_question(data, publish)
         except Exception:  # noqa: BLE001 - the wait stays answerable from the recovery list
             _log.warning("live %s %s was not announced", kind, wait.wait_id, exc_info=True)
 

@@ -212,6 +212,11 @@ class ProvidersOperations:
         )
         _unsub, capture = self._subscribe_stream_forwarding(session, model_call_budget)
         _frame_token = self._bind_llm_call_frame()
+        # The request has no signal for the stop of the code around it.
+        from openprogram.models.providers.failures.errors import raise_if_cancelled
+        from openprogram.models.providers.failures.recovery import raise_if_run_stopped
+
+        _stop_token = raise_if_run_stopped.set(raise_if_cancelled)
 
         try:
             session.replace_messages(history)
@@ -224,6 +229,7 @@ class ProvidersOperations:
                                      if getattr(message, "role", None) == "assistant"), None))
             raise
         finally:
+            raise_if_run_stopped.reset(_stop_token)
             if _frame_token is not None:
                 try:
                     from openprogram.runtime.context.scope import _call_id
@@ -550,6 +556,8 @@ class ProvidersOperations:
 
     def _make_context_transform(self, request_context, request_doc_text, previous_transform):
         """Build the per-request context transform that adds context blocks and records them."""
+        carrier: list = []
+
         async def context_transform(messages, cancel_event):
             # Resolve on each provider request, before its budget checks.
             from openprogram.runtime.context.content import add_to_messages, render_blocks
@@ -558,7 +566,11 @@ class ProvidersOperations:
             if request_doc_text:
                 from openprogram.models.providers.types import TextContent
                 rendered_blocks = [TextContent(text=request_doc_text), *rendered_blocks]
-            result = add_to_messages(request_context, messages, blocks=rendered_blocks)
+            if rendered_blocks:
+                # A Program asks again and again about the same content: what
+                # follows is the prompt of this call.
+                rendered_blocks[-1] = rendered_blocks[-1].model_copy(update={"cache_boundary": True})
+            result = add_to_messages(request_context, messages, blocks=rendered_blocks, carrier=carrier)
             if previous_transform is not None:
                 result = await previous_transform(result, cancel_event)
             # Save the values used by this request, not provider callables.

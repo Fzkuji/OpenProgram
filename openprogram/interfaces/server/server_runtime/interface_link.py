@@ -17,6 +17,12 @@ def _server():
     return server
 
 
+def record_turn_performance(kind: str, **fields) -> None:
+    from openprogram.operations.diagnostics.performance_log import record
+
+    record(kind, **fields)
+
+
 def broadcast(frame: dict) -> None:
     _server()._broadcast(json.dumps(frame, ensure_ascii=False, default=str))
 
@@ -115,3 +121,10 @@ def broadcast_session_upsert(session_id: str) -> None:
     from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
 
     broadcast_session_upsert(session_id)
+
+
+def run_state_changed(session_id: str) -> None:
+    from openprogram.interfaces.server.websocket_actions.session.run_state import run_state_data
+
+    # Marked, since a client takes the plain frame as the answer to its command.
+    broadcast({"type": "run_state", "broadcast": True, "data": run_state_data(_server(), session_id)})

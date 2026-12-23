@@ -17,12 +17,12 @@
 <thead class="sr"><tr><th scope="col">按键</th><th scope="col">操作</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">Enter</code></th><td>发送</td></tr>
-<tr><th scope="row">生成中按 <code translate="no">Enter</code></th><td>消息排在输入框上方；本轮结束或被停止后，排队的消息逐轮发出</td></tr>
+<tr><th scope="row">生成中按 <code translate="no">Enter</code></th><td>普通消息排入当前分支的队列。分支空闲后，可发送的消息每回合发一条。被拒收或未获确认的消息会保留供编辑。</td></tr>
 <tr><th scope="row">有排队消息时在空提示符下按 <code translate="no">↑</code></th><td>选中一条：<code translate="no">Enter</code> 或 <code translate="no">e</code> 编辑，<code translate="no">x</code> 删除，<code translate="no">Esc</code> 返回</td></tr>
 <tr><th scope="row"><code translate="no">Shift+Enter</code> <code translate="no">Alt+Enter</code></th><td>换行。Shift+Enter 却发送了消息时，运行 <code translate="no">/terminal-setup</code></td></tr>
 <tr><th scope="row">空提示符下按 <code translate="no">?</code></th><td>快捷键参考</td></tr>
-<tr><th scope="row"><code translate="no">Esc</code></th><td>清空输入；生成中则中止本轮</td></tr>
-<tr><th scope="row">生成中按 <code translate="no">Ctrl-C</code></th><td>第一次提醒，第二次优雅停止，第三次强制</td></tr>
+<tr><th scope="row"><code translate="no">Esc</code></th><td>清空输入。生成中按此键会请求停止。</td></tr>
+<tr><th scope="row">生成中按 <code translate="no">Ctrl-C</code></th><td>按一次即请求停止。空闲时，在 800 毫秒内连按两次退出。</td></tr>
 <tr><th scope="row"><code translate="no">↑</code> <code translate="no">↓</code></th><td>输入历史；补全菜单打开时在其中移动</td></tr>
 <tr><th scope="row"><code translate="no">Tab</code></th><td>接受文件或斜杠命令补全</td></tr>
 <tr><th scope="row">行尾按 <code translate="no">→</code>、<code translate="no">Ctrl+E</code></th><td>接受自动补全建议</td></tr>
@@ -53,11 +53,11 @@
 <tr><th scope="row"><code translate="no">/login &lt;provider&gt;</code> <code translate="no">/logout</code></th><td><a href="../models/auth.html">Provider 登录与登出</a></td></tr>
 <tr><th scope="row"><code translate="no">/agents</code> <code translate="no">/agent</code></th><td>管理、切换 Agent</td></tr>
 <tr><th scope="row"><code translate="no">/jobs</code></th><td>后台 Job 状态</td></tr>
-<tr><th scope="row"><code translate="no">/steer</code></th><td>给当前执行一条指令，在下一个安全点生效</td></tr>
+<tr><th scope="row"><code translate="no">/steer</code></th><td>当前执行支持转向时，提交一条在下一个安全点应用的指令。</td></tr>
 <tr><th scope="row"><code translate="no">/fork</code> <code translate="no">/retry</code></th><td>从检查点分支或重试执行</td></tr>
 <tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/memory</code></th><td>与 Web UI 对应页面相同的数据</td></tr>
-<tr><th scope="row"><code translate="no">/cost</code></th><td>本会话的 token 用量</td></tr>
-<tr><th scope="row"><code translate="no">/usage [DAYS]</code></th><td>近 30 天（或 DAYS 天）的 token 和费用：模型、程序、用得最多的几天</td></tr>
+<tr><th scope="row"><code translate="no">/cost</code></th><td>与 <code translate="no">/usage</code> 相同</td></tr>
+<tr><th scope="row"><code translate="no">/usage [DAYS]</code></th><td>查看 token 和调用次数的总计、计费和套餐内用量的费用，以及最多五行模型明细。指定正数天数可限定统计时段。</td></tr>
 <tr><th scope="row"><code translate="no">/references</code></th><td>列出、添加或删除 <code translate="no">@name</code> 指向的文件夹（<a href="../capabilities/references.zh.html">引用</a>）</td></tr>
 <tr><th scope="row"><code translate="no">/security-review</code> <code translate="no">/commit-push-pr</code></th><td>让智能体审查改动里的安全漏洞，或提交、推送并开 PR</td></tr>
 <tr><th scope="row"><code translate="no">/export</code> <code translate="no">/copy</code></th><td>导出会话、复制回复</td></tr>
@@ -104,7 +104,7 @@
 <li>发行版在 Windows、macOS、Linux 上都带自包含的 Node.js Ink 界面，无需另装 Node.js。</li>
 <li>判断依据是终端实际的原始输入能力，不是操作系统白名单。Windows Terminal、ConPTY 下的 PowerShell 和现代集成终端得到全屏界面。没有原始输入时回退到 Python Rich 界面，并给出提示。MinTTY 里的 Git Bash 可能回退；Windows 上推荐的 Windows Terminal 里运行 PowerShell 不会。</li>
 <li>全屏要求 stdin 和 stdout 都是终端。重定向或管道调用在写出任何 ANSI 帧之前跳过 Ink，使用逐行输出；自动化用 <code translate="no">openprogram --print</code>。</li>
-<li>两种实现都通过 WebSocket 连接本地 Worker，并与 Web UI 共享会话。</li>
+<li>Ink 通过 WebSocket 连接本地 Worker。回退到 Python Rich 时使用本地对话运行时。</li>
 <li>备用屏幕在退出时恢复 shell 内容。光标和删除按完整的 Unicode 字素簇处理。</li>
 <li>使用 <code translate="no">--profile &lt;name&gt;</code> 时，启动诊断写到 <code translate="no">~/.openprogram-&lt;name&gt;/logs/ink-startup.log</code>。</li>
 </ul>

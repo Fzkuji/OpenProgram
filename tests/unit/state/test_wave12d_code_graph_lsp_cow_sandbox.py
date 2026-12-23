@@ -46,7 +46,7 @@ from openprogram.state.code_index import (
 def _setup_state_env(monkeypatch, tmp_path: Path) -> Path:
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state_dir))
     return state_dir
 
 

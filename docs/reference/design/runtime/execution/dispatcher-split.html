@@ -15,15 +15,38 @@
 <tr><th scope="row">4</th><td><code translate="no">loop_runner.run_loop_blocking</code></td><td>Agent loop, with reactive compaction retry on overflow</td></tr>
 <tr><th scope="row">5</th><td><code translate="no">persistence.persist_assistant_message</code></td><td>Assistant message</td></tr>
 <tr><th scope="row">6</th><td><code translate="no">finalize.finalize_turn</code></td><td>Head and token bookkeeping, commit, eviction</td></tr>
-<tr><th scope="row">7</th><td><code translate="no">completion.complete_turn</code></td><td>Final result event and <code translate="no">TurnResult</code></td></tr>
-<tr><th scope="row">error</th><td><code translate="no">error_path.handle_turn_error</code></td><td>Folds the error into the placeholder or writes an error node; classifies; returns an error <code translate="no">TurnResult</code></td></tr>
+<tr><th scope="row">7</th><td><code translate="no">completion.complete_turn</code></td><td><code translate="no">TurnResult</code>, and the turn's close: conversation status, slot, result frame. It runs <a href="#completion">after the execution has ended</a>.</td></tr>
+<tr><th scope="row">error</th><td><code translate="no">error_path.handle_turn_error</code></td><td>Folds the error into the placeholder or writes an error node; classifies; returns an error <code translate="no">TurnResult</code> whose close sends the error frame</td></tr>
 </tbody>
 </table>
 
 <p>After Stop, the composer is editable while queued input waits for the server to release the turn. If the clear event is missing, a waiting queue asks for the run state after a short delay. This check never resends a message. Reconnection and the existing deadline still cover a missing response.</p>
 <h2 id="completion">Completion and background work</h2>
 <p>Initial and resumed turns share one completion path. The assistant row, branch head and file snapshots must be settled before a result can release the conversation. A suspended turn keeps its original owner. A stop hook that continues a turn flushes the result once and keeps the reservation for its successor.</p>
-<p>A stream that returns a partial reply after a stop still offers it to memory. An interruption raised as an exception saves partial output without scheduling a write. Failure records its error before draining the inbox.</p>
+<p>Whoever sees the result can send at once, and a Worker that stops before it leaves no conversation shown as done over an execution still open.</p>
+<table class="stack">
+<caption>The end of a turn, in order</caption>
+<thead><tr><th scope="col">Step</th><th scope="col">Written by</th></tr></thead>
+<tbody>
+<tr><th scope="row">Content: reply or error row, branch head, file snapshots</th><td>The turn</td></tr>
+<tr><th scope="row">Execution ended</th><td><code translate="no">_finish_attempt</code> in the production driver</td></tr>
+<tr><th scope="row">Conversation status, slot marked finishing, one result or error frame, queued messages delivered</th><td>The turn's close, run by <a href="control.html#owed-endings"><code translate="no">settle_ending</code></a></td></tr>
+<tr><th scope="row">Final <code translate="no">execution.updated</code></th><td>The event thread</td></tr>
+</tbody>
+</table>
+<table class="stack">
+<thead><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Handing the close over</th><td>The driver prepares a <code translate="no">TurnClose</code> and the turn leaves its close there, with a copy of its context variables. This holds for a completed, failed, stopped or resumed turn, one maintenance did not admit, and one whose stop hook raised.</td></tr>
+<tr><th scope="row">No driver execution</th><td>The turn closes at once: self-update's held turns and its turn check</td></tr>
+<tr><th scope="row">Paused, or handed to another attempt</th><td>The close is dropped. The attempt that ends the turn makes its own.</td></tr>
+<tr><th scope="row">A pause after the last safe point</th><td>The turn completes. The pause command is rejected with <code translate="no">execution_terminal</code>.</td></tr>
+<tr><th scope="row">A stop signal with no recorded command</th><td>While the Worker goes on, the execution ends as <code translate="no">interrupted</code> and the close runs. When the Worker is stopping, the next one may resume it.</td></tr>
+<tr><th scope="row">The end cannot be recorded</th><td>The run's own thread tries again, after 0.5 seconds and then twice as long each time, up to 30, until the end is recorded, the execution is no longer its own, or the Worker stops. The cause is logged once. Until then the conversation shows a running turn and sends no result; each refusal goes out as an <code translate="no">execution.updated</code> frame whose data has <code translate="no">ending_refused</code>, the reason. <code translate="no">--print</code> waits 30 seconds after the first one, then exits 1 and says so.</td></tr>
+<tr><th scope="row">The Worker stops between content and end</th><td>The next Worker resumes the execution. A stored reply is kept, with no second model call. A stored failure is tried again, and the answer replaces the row's status and error.</td></tr>
+</tbody>
+</table>
+<p>A stream that returns a partial reply after a stop still offers it to memory. An interruption raised as an exception saves partial output without scheduling a write. Failure records its error, and its close drains the inbox.</p>
 <p>The writer takes the originating context after finalization succeeds. The queue holds up to 128 pending offers. At most four sessions can run concurrently. Each session runs in order and yields to waiting sessions between offers.</p>
 <p>The idle scan can recover outstanding rows after overload or shutdown. Title and topic model calls run separately from the writer. Project snapshots stay synchronous so later edits cannot be attributed to an earlier turn.</p>
 
@@ -34,11 +57,12 @@
 <tbody>
 <tr><th scope="row"><code translate="no">__init__.py</code></th><td>Orchestrator: <code translate="no">execute_turn</code>, <code translate="no">execute_continuation</code>, <code translate="no">_process_turn_once</code>, public surface</td></tr>
 <tr><th scope="row"><code translate="no">types.py</code></th><td><code translate="no">TurnResult</code>, event callback type. <code translate="no">TurnRequest</code> is in <code translate="no">openprogram.runtime.agent.turns.request</code>.</td></tr>
-<tr><th scope="row"><code translate="no">preparation.py</code></th><td>History resolution (override, branch walk, fork), predecessor, memory prefetch, user message</td></tr>
+<tr><th scope="row"><code translate="no">preparation.py</code></th><td>Resolves history, predecessor, memory and user message. Code prefetch uses only the bound project or turn worktree and skips files the turn cannot read without approval.</td></tr>
 <tr><th scope="row"><code translate="no">turn_context.py</code></th><td>GraphStore, DAG runtime, turn id, worktree cwd, deferred tools; project auto-commit baseline</td></tr>
+<tr><th scope="row"><code translate="no">text_batch.py</code></th><td>Joins the text deltas of 30 ms into one frame and one log write</td></tr>
 <tr><th scope="row"><code translate="no">stream_tap.py</code></th><td>Persists each completed tool row as results stream by</td></tr>
-<tr><th scope="row"><code translate="no">loop_runner.py</code></th><td>Builds <code translate="no">AgentContext</code>, compacts, runs <code translate="no">agent_loop</code>, drains its stream</td></tr>
-<tr><th scope="row"><code translate="no">persistence.py</code></th><td>Assistant message</td></tr>
+<tr><th scope="row"><code translate="no">loop_runner.py</code></th><td>Builds <code translate="no">AgentContext</code>, compacts history, runs <code translate="no">agent_loop</code> and drains its stream. For an external engine it delegates the turn with its continuation and execution context.</td></tr>
+<tr><th scope="row"><code translate="no">persistence.py</code></th><td>Persists the assistant reply. For external engines it keeps only reported token counts. A stopped turn or an external engine skips the supplemental token-count request.</td></tr>
 <tr><th scope="row"><code translate="no">finalize.py</code></th><td>Context-commit backfill, usage feedback, auto-title, session and project commit</td></tr>
 <tr><th scope="row"><code translate="no">error_path.py</code></th><td>Failed-turn path</td></tr>
 <tr><th scope="row"><code translate="no">turn_writer.py</code></th><td><code translate="no">TurnWriter</code>, the mover of the session head</td></tr>
@@ -63,7 +87,7 @@
 </tbody>
 </table>
 
-<p class="note"><code translate="no">error_path.py</code> picks the head after a failure and delegates the write to <code translate="no">TurnWriter.record_failure</code>. No other module originates a <code translate="no">head_id</code>.</p>
+<p class="note"><code translate="no">error_path.py</code> picks the head after a failure and delegates the write to <code translate="no">TurnWriter.record_failure</code>. The failed status is written by the close, through <code translate="no">TurnWriter.mark_failed</code>. No other module originates a <code translate="no">head_id</code>.</p>
 
 <h2 id="reply-text">A reply's text</h2>
 

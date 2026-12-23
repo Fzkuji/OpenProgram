@@ -62,10 +62,10 @@ export function ExportDialog({ row, onClose, pickFolder }: {
   const mac = isMac();
   const presets = mac
     ? [
-        { path: "~/Applications", label: text("Applications folder", "Applications 文件夹") },
-        { path: "~/Downloads", label: text("Downloads", "下载文件夹") },
+        { path: "~/Applications", label: text("Applications", "应用程序") },
+        { path: "~/Downloads", label: text("Downloads", "下载") },
       ]
-    : [{ path: "~/Downloads", label: text("Downloads", "下载文件夹") }];
+    : [{ path: "~/Downloads", label: text("Downloads", "下载") }];
   const file = mac ? `${row.title}.app` : row.title;
   const name = done ? done.path.split(/[\\/]/).pop() ?? file : file;
   const where = done ? done.path.slice(0, done.path.length - name.length - 1) : "";
@@ -136,8 +136,7 @@ export function ExportDialog({ row, onClose, pickFolder }: {
             <ToggleGroup
               type="single"
               variant="segmented"
-              size="sm"
-              className="max-w-full flex-wrap"
+              className="w-fit max-w-full"
               value={presets.some(preset => preset.path === folder.trim()) ? folder.trim() : ""}
               onValueChange={value => { if (value) setFolder(value); }}
               aria-label={text("Destination folder presets", "目标文件夹预设")}
@@ -148,7 +147,7 @@ export function ExportDialog({ row, onClose, pickFolder }: {
                   value={preset.path}
                   disabled={busy}
                 >
-                  {preset.label} ({preset.path})
+                  {preset.label}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>

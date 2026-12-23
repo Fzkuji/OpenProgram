@@ -4,10 +4,11 @@ from __future__ import annotations
 import logging
 import os
 import stat
+from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, writers_after
 from .store import CheckpointStore
@@ -231,6 +232,9 @@ _BASH_SKIP_DIRS = frozenset({
     ".file-recovery", "dist", "build",
 })
 _BASH_MAX_FILE_BYTES = 512 * 1024
+_BASH_MAX_FILES = 4096
+_BASH_MAX_CONTENT_BYTES = 4 * 1024 * 1024
+_BASH_MAX_RECORDED = 64
 
 
 def _read_regular_nofollow(fp: Path, st: os.stat_result) -> bytes | None:
@@ -266,80 +270,93 @@ def _read_regular_nofollow(fp: Path, st: os.stat_result) -> bytes | None:
         os.close(fd)
 
 
-def _scan_bash_workdir_meta(
-    workdir: str | Path,
-    *,
-    max_files: int = 4096,
-    max_total_bytes: int = 4 * 1024 * 1024,
-    read_contents: bool = True,
-) -> tuple[dict[str, tuple[int, int, str, bytes | None]], bool]:
-    root = Path(workdir)
-    if not root.is_dir():
-        return {}, False
-    try:
-        root_real = root.resolve()
-    except OSError:
-        return {}, False
-    snapshot: dict[str, tuple[int, int, str, bytes | None]] = {}
-    total_bytes = 0
-    truncated = False
-    for cur_dir, dirnames, filenames in os.walk(root_real, followlinks=False):
-        rel_parts = Path(cur_dir).relative_to(root_real).parts
-        if len(rel_parts) >= 4:
-            dirnames[:] = []
-        else:
-            dirnames[:] = sorted(
-                d for d in dirnames
-                if d not in _BASH_SKIP_DIRS and not (Path(cur_dir) / d).is_symlink()
-            )
-        for fname in sorted(filenames):
-            if len(snapshot) >= max_files:
-                truncated = True
-                return snapshot, truncated
-            fp = Path(cur_dir) / fname
-            if fp.is_symlink():
-                continue
-            try:
-                st = os.lstat(fp)
-            except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-                continue
-            size = int(st.st_size)
-            if size > _BASH_MAX_FILE_BYTES:
-                continue
-            mode_str = f"{stat.S_IMODE(st.st_mode):04o}"
-            payload: bytes | None = None
-            if read_contents and (total_bytes + size) <= max_total_bytes:
-                payload = _read_regular_nofollow(fp, st)
-                if payload is None:
-                    continue
-                total_bytes += len(payload)
-            snapshot[str(fp)] = (int(st.st_mtime_ns), size, mode_str, payload)
-    return snapshot, truncated
+class _SeenFile(NamedTuple):
+    signature: tuple[int, int, int, int]
+    info: os.stat_result
+    content: bytes | None = None
+
+    @property
+    def mode(self) -> str:
+        return f"{stat.S_IMODE(self.info.st_mode):04o}"
+
+
+def _entry_stat(entry: os.DirEntry) -> os.stat_result:
+    # DirEntry.stat leaves the link count and file id at 0 on Windows.
+    return os.lstat(entry.path) if os.name == "nt" else entry.stat(follow_symlinks=False)
+
+
+def _keeps_program_state(folder: str) -> bool:
+    """Whether a folder in the user's home folder belongs to programs, not to the user's work."""
+    name = os.path.basename(folder)
+    return name.startswith(".") or name in {"Library", "AppData"}
 
 
 def _scan_bash_workdir(
-    workdir: str | Path,
-    *,
-    max_files: int = 4096,
-    max_total_bytes: int = 4 * 1024 * 1024,
-    read_contents: bool = True,
-) -> dict[str, tuple[int, int, bytes | None]]:
-    files_meta, _trunc = _scan_bash_workdir_meta(
-        workdir,
-        max_files=max_files,
-        max_total_bytes=max_total_bytes,
-        read_contents=read_contents,
-    )
-    return {k: (v[0], v[1], v[3]) for k, v in files_meta.items()}
+    workdir: str | Path, *, max_files: int = _BASH_MAX_FILES,
+) -> tuple[dict[str, _SeenFile], bool]:
+    """Every ordinary file's stat, folders nearest the root first, and whether some were left out.
+
+    A conversation without a project works in the user's home folder. There,
+    folders of program state are not opened: other programs write to them all
+    the time, they hold credentials, and macOS asks the user before one
+    application opens another's data.
+    """
+    root = os.path.realpath(workdir)
+    home = os.path.realpath(os.path.expanduser("~"))
+    seen: dict[str, _SeenFile] = {}
+    folders = deque([root])
+    opened = 0
+    while folders:
+        opened += 1
+        if opened > max_files:
+            return seen, True
+        folder = folders.popleft()
+        try:
+            with os.scandir(folder) as listing:
+                entries = sorted(listing, key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name not in _BASH_SKIP_DIRS and not (
+                        folder == home and _keeps_program_state(entry.path)
+                    ):
+                        folders.append(entry.path)
+                    continue
+                info = _entry_stat(entry)
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if len(seen) >= max_files:
+                return seen, True
+            seen[entry.path] = _SeenFile(
+                (info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino), info,
+            )
+    return seen, False
+
+
+def _keep_contents(seen: dict[str, _SeenFile], max_total_bytes: int) -> None:
+    """Read files into the scan until the budget is spent, last modified first.
+
+    A command most often changes files that were changed recently.
+    """
+    left = max_total_bytes
+    for path, item in sorted(seen.items(), key=lambda row: row[1].info.st_mtime_ns, reverse=True):
+        if item.info.st_size > min(left, _BASH_MAX_FILE_BYTES):
+            continue
+        content = _read_regular_nofollow(Path(path), item.info)
+        if content is not None:
+            seen[path] = item._replace(content=content)
+            left -= len(content)
 
 
 def prepare_bash_checkpoint(
     workdir: str | Path | None,
     *,
-    max_files: int = 4096,
-    max_total_bytes: int = 4 * 1024 * 1024,
+    max_files: int = _BASH_MAX_FILES,
+    max_total_bytes: int = _BASH_MAX_CONTENT_BYTES,
 ) -> dict[str, Any] | None:
     """Capture bounded pre-bash file bytes when an active session turn can record rewind history."""
     if not workdir or os.environ.get("OPENPROGRAM_BASH_CHECKPOINT", "1").strip() == "0":
@@ -349,78 +366,78 @@ def prepare_bash_checkpoint(
 
         if _checkpoint_owner.get() is None and (_store.get() is None or not _current_turn_id.get()):
             return None
-        files_meta, truncated = _scan_bash_workdir_meta(
-            workdir,
-            max_files=max_files,
-            max_total_bytes=max_total_bytes,
-            read_contents=True,
-        )
-        return {
-            "workdir": str(Path(workdir).resolve()),
-            "files": files_meta,
-            "truncated": truncated,
-        }
+        # Read first: a write by another conversation from here on is later.
+        sequence = current_mutation_sequence()
+        files, truncated = _scan_bash_workdir(workdir, max_files=max_files)
+        _keep_contents(files, max_total_bytes)
+        return {"files": files, "truncated": truncated, "sequence": sequence, "max_files": max_files}
     except Exception:
         _log.debug("prepare_bash_checkpoint skipped", exc_info=True)
         return None
 
 
-def record_bash_mutations(workdir: str | Path | None, pre_state: dict[str, Any] | None) -> list[str]:
-    """Detect files created/modified/deleted by bash and persist exact rewind entries."""
+def _bash_differences(
+    before: dict[str, _SeenFile], after: dict[str, _SeenFile], *, truncated: bool,
+) -> tuple[list[tuple[str, bytes | None, bytes | None, str, str]], list[str]]:
+    """``(changes, paths whose content before or after was not kept)``."""
+    changes: list[tuple[str, bytes | None, bytes | None, str, str]] = []
+    unsaved: list[str] = []
+    left = _BASH_MAX_CONTENT_BYTES
+    for path in sorted(set(before) | set(after)):
+        old, new = before.get(path), after.get(path)
+        if old is not None and new is not None:
+            if old.signature == new.signature:
+                continue
+            if old.content is None and old.signature[:2] == new.signature[:2]:
+                continue  # Only metadata changed.
+        elif truncated and (old is None or os.path.lexists(path)):
+            # Which files a cut scan reaches depends on what else is there.
+            continue
+        if old is not None and old.content is None:
+            unsaved.append(path)
+            continue
+        content = None
+        if new is not None and new.info.st_size <= min(left, _BASH_MAX_FILE_BYTES):
+            content = _read_regular_nofollow(Path(path), new.info)
+        if new is not None and content is None:
+            unsaved.append(path)
+            continue
+        if old is not None and new is not None and old.content == content:
+            continue
+        left -= len(content or b"")
+        if len(changes) >= _BASH_MAX_RECORDED:
+            unsaved.append(path)
+            continue
+        changes.append((
+            path, old.content if old else None, content,
+            old.mode if old else "0644", new.mode if new else "0644",
+        ))
+    return changes, unsaved
+
+
+def record_bash_mutations(
+    workdir: str | Path | None, pre_state: dict[str, Any] | None, *, still_running: bool = False,
+) -> list[str]:
+    """Record the files that changed while a shell command ran, as ``observed``.
+
+    The scan shows that a file changed, not who changed it: the user, another
+    program or the command. A rewind lists these paths and puts them back only
+    when asked. ``still_running`` says the command goes on after this scan; its
+    later changes are not looked for, because by then other turns and the user
+    have written in the same folder.
+    """
     if not pre_state or not workdir:
         return []
     recorded: list[str] = []
     try:
-        after_meta, after_truncated = _scan_bash_workdir_meta(workdir, read_contents=False)
-        before_files: dict[str, Any] = pre_state.get("files") or {}
-        before_truncated = bool(pre_state.get("truncated"))
-        all_paths = sorted(set(before_files) | set(after_meta))
-        mutations: list[tuple[str, bytes | None, bytes | None, str]] = []
-        after_bytes_total = 0
-        max_after_bytes = 4 * 1024 * 1024
-        for fpath in all_paths:
-            b_ent = before_files.get(fpath)
-            a_ent = after_meta.get(fpath)
-            b_mode = b_ent[2] if (b_ent is not None and len(b_ent) >= 4) else "0644"
-            b_bytes = b_ent[3] if (b_ent is not None and len(b_ent) >= 4) else (b_ent[2] if b_ent is not None else None)
-            if b_ent is not None and a_ent is not None:
-                if (b_ent[0], b_ent[1]) == (a_ent[0], a_ent[1]):
-                    continue
-                if b_bytes is None:
-                    continue
-                if after_bytes_total + a_ent[1] > max_after_bytes:
-                    continue
-                try:
-                    st = os.lstat(fpath)
-                except OSError:
-                    continue
-                a_bytes = _read_regular_nofollow(Path(fpath), st)
-                if a_bytes is None:
-                    continue
-                if a_bytes == b_bytes:
-                    continue
-                after_bytes_total += len(a_bytes)
-                mutations.append((fpath, b_bytes, a_bytes, b_mode))
-            elif b_ent is None and a_ent is not None:
-                if before_truncated:
-                    # Do not treat a pre-existing file beyond cap as newly created.
-                    continue
-                if after_bytes_total + a_ent[1] > max_after_bytes:
-                    continue
-                try:
-                    st = os.lstat(fpath)
-                except OSError:
-                    continue
-                a_bytes = _read_regular_nofollow(Path(fpath), st)
-                if a_bytes is None:
-                    continue
-                after_bytes_total += len(a_bytes)
-                mutations.append((fpath, None, a_bytes, "0644"))
-            elif b_ent is not None and a_ent is None and b_bytes is not None:
-                if after_truncated and Path(fpath).exists():
-                    continue
-                mutations.append((fpath, b_bytes, None, b_mode))
-        if not mutations:
+        before: dict[str, _SeenFile] = pre_state["files"]
+        after, after_truncated = _scan_bash_workdir(workdir, max_files=pre_state["max_files"])
+        truncated = bool(pre_state["truncated"] or after_truncated)
+        changes, unsaved = _bash_differences(before, after, truncated=truncated)
+        reasons = {name for name, holds in (
+            ("scan_limit", truncated), ("background", still_running),
+        ) if holds}
+        if not changes and not unsaved and not reasons:
             return []
         with _locked_checkpoint() as active:
             if active is None:
@@ -428,37 +445,59 @@ def record_bash_mutations(workdir: str | Path | None, pre_state: dict[str, Any] 
             store, turn_id, shim = active
             follows = _prompt_lineage(shim)
             checkpoints = PromptCheckpoints(store.session_dir)
-            for fpath, b_bytes, a_bytes, b_mode in mutations[:64]:
+            since = int(pre_state["sequence"])
+            session = store.session_dir.name
+
+            def elsewhere(path: str) -> bool:
+                """Whether an edit tool of another conversation or turn wrote it meanwhile."""
+                writers = {writer for writer, _ in writers_after(path, since)}
+                return bool(writers - {session}) or (session in writers and any(
+                    row.get("path") == path and row.get("recoverability") != "observed"
+                    and int(row.get("mutation_sequence") or 0) > since
+                    for prompt in checkpoints.all() for turn in prompt.get("turn_ids") or []
+                    if turn != turn_id for row in store.list_file_history(turn)
+                ))
+
+            if reasons or unsaved:
+                checkpoints.note_shell_gaps(
+                    turn_id, reasons, [path for path in unsaved if not elsewhere(path)],
+                )
+            for path, old, new, old_mode, new_mode in changes:
                 try:
-                    if b_bytes is None:
-                        snap = {"kind": "absent", "captured_sequence": current_mutation_sequence()}
+                    # The write belongs to the record that edit tool made.
+                    if elsewhere(path) or store.explains_change(turn_id, path, old, new, since):
+                        continue
+                    if old is None:
+                        snap = {"kind": "absent", "captured_sequence": since}
                     else:
-                        digest = checkpoints.store_bytes_blob(b_bytes)
+                        digest = checkpoints.store_bytes_blob(old)
                         snap = {
                             "kind": "regular",
                             "digest": f"sha256:{digest}",
-                            "mode": b_mode or "0644",
-                            "size": len(b_bytes),
-                            "captured_sequence": current_mutation_sequence(),
+                            "mode": old_mode,
+                            "size": len(old),
+                            "captured_sequence": since,
                         }
                     checkpoints.track_snapshot(
-                        fpath,
+                        path,
                         snap,
                         turn_id=turn_id,
-                        written_since=_written_by_another_prompt(store, fpath, follows),
+                        written_since=_written_by_another_prompt(store, path, follows),
                     )
                     store.record_external_mutation(
                         turn_id,
-                        fpath,
-                        before_bytes=b_bytes,
-                        after_bytes=a_bytes,
-                        is_mesh=False,
+                        path,
+                        before_bytes=old,
+                        after_bytes=new,
+                        before_mode=old_mode,
+                        after_mode=new_mode,
                         operation="bash",
-                        project_locator=_project_locator(shim, fpath),
+                        project_locator=_project_locator(shim, path),
+                        observed=True,
                     )
-                    recorded.append(fpath)
+                    recorded.append(path)
                 except Exception:
-                    _log.debug("bash mutation record skipped for %s", fpath, exc_info=True)
+                    _log.debug("bash mutation record skipped for %s", path, exc_info=True)
             if recorded:
                 _register(shim, turn_id, propagate=False)
     except Exception:

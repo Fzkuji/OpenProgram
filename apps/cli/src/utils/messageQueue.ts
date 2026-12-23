@@ -10,13 +10,21 @@
  * composer's queued bubbles (apps/web/lib/chat/send/send-queue.ts) are
  * the same model: visible, individually editable, individually removable.
  */
-import type { PendingAttachment } from './attachments.js';
+import type { ChatCommand } from '../ws/wire.generated.js';
+import { relabelled, type PendingAttachment } from './attachments.js';
 
 export interface QueuedMessage {
   id: string;
   /** As typed, placeholders and all. */
   text: string;
   attachments: PendingAttachment[];
+  /** A command owns this queue position until expansion settles or the row is removed. */
+  rendering?: boolean;
+  /** Once expanded, send the result as chat without interpreting it as another command. */
+  command?: string;
+  delivery?: 'conflict' | 'unconfirmed' | 'refused' | 'unassigned';
+  /** Memory only. An unchanged explicit retry must keep the original ID. */
+  retry?: ChatCommand;
 }
 
 let counter = 0;
@@ -35,9 +43,20 @@ export function takeAt(queue: QueuedMessage[], index: number): [QueuedMessage | 
   return [queue[index], removeAt(queue, index)];
 }
 
+/** A message put back into the input before what is typed there now. */
+export function beforeDraft(
+  message: Pick<QueuedMessage, 'text' | 'attachments'>, text: string, attachments: PendingAttachment[],
+): Pick<QueuedMessage, 'text' | 'attachments'> {
+  if (!text.trim()) return { text: message.text, attachments: message.attachments };
+  // Both can have an `[Image #1]`.
+  const typed = relabelled(text, attachments, message.attachments);
+  return { text: `${message.text}\n${typed.text}`, attachments: [...message.attachments, ...typed.attachments] };
+}
+
 /** The row to send when the branch is free, and the queue after it. */
 export function nextToSend(queue: QueuedMessage[]): [QueuedMessage | undefined, QueuedMessage[]] {
-  return takeAt(queue, 0);
+  const ready = queue.findIndex(row => !row.delivery);
+  return ready < 0 || queue[ready]?.rendering ? [undefined, queue] : takeAt(queue, ready);
 }
 
 /** One line of a queued message as the row shows it. */

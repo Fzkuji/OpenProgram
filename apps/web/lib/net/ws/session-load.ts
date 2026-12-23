@@ -4,42 +4,76 @@ export type SessionRead = { action: 'load_session'; session_id: string; [key: st
 /** One connection owns pending reads. Mutations invalidate reads, never retry commands. */
 export function createSessionLoads(options: {
   send: (request: SessionRead) => void;
-  status: (id: string, status: SessionReadStatus) => void;
+  status: (id: string, status: SessionReadStatus | null) => void;
   requestId: () => string;
+  beforeRead?: (id: string) => Promise<void> | undefined;
 }) {
-  type Pending = { request: SessionRead; timer: ReturnType<typeof setTimeout>; next?: SessionRead };
+  type Pending = { request: SessionRead; requestId?: string; timer: ReturnType<typeof setTimeout>; next?: SessionRead };
   const pending = new Map<string, Pending>();
   const seen = new Set<string>();
   let disposed = false;
-  type Exclusive = { start: () => void; skip: () => void };
-  const running = new Map<string, { next?: Exclusive }>();
+  type Exclusive = { start: (signal: AbortSignal) => void; skip: () => void };
+  const running = new Map<string, { controller: AbortController; current: Exclusive; next?: Exclusive }>();
   function runExclusive(view: string, turn: Exclusive) {
-    running.set(view, {});
-    turn.start();
+    const controller = new AbortController();
+    running.set(view, { controller, current: turn });
+    turn.start(controller.signal);
   }
-  function finishExclusive(view: string) {
-    const next = running.get(view)?.next;
+  function finishExclusive(view: string, turn: Exclusive) {
+    // A cancelled reader can settle after the same view has been reopened.
+    const active = running.get(view);
+    if (active?.current !== turn) return;
     running.delete(view);
-    if (next) runExclusive(view, next);
+    if (active.next) runExclusive(view, active.next);
+  }
+  function stopPageReads(view: string) {
+    const active = running.get(view);
+    if (!active) return;
+    running.delete(view);
+    active.controller.abort();
+    active.current.skip();
+    active.next?.skip();
+  }
+  function cancelViewReads(view: string) {
+    const whole = take(view);
+    stopPageReads(view);
+    if (whole) options.status(view, null);
+  }
+  function issue(entry: Pending, completed?: Promise<void>): boolean {
+    const id = entry.request.session_id;
+    // A settings write may finish after a cancellation or a fresh visit.
+    if (disposed || pending.get(id) !== entry) return false;
+    const wait = options.beforeRead?.(id);
+    if (wait && wait !== completed) {
+      void wait.then(() => issue(entry, wait), () => {
+        if (pending.get(id) === entry) fail(id, 'error');
+      });
+      return true;
+    }
+    entry.requestId = options.requestId();
+    try { options.send({ ...entry.request, request_id: entry.requestId }); }
+    catch { fail(id, 'disconnected'); return false; }
+    return true;
   }
   function request(payload: SessionRead, invalidate = false): boolean {
     if (disposed) return false;
     const id = payload.session_id;
     const active = pending.get(id);
     if (active) {
-      if (invalidate) active.next = payload;
+      if (invalidate) {
+        if (active.requestId === undefined) active.request = payload;
+        else active.next = payload;
+      }
       return true;
     }
     seen.add(id);
-    const wire = { ...payload, request_id: options.requestId() };
     const entry: Pending = {
-      request: wire,
+      request: payload,
       timer: setTimeout(() => fail(id, 'error'), 15_000),
     };
     pending.set(id, entry);
     options.status(id, 'loading');
-    try { options.send(wire); } catch { fail(id, 'disconnected'); return false; }
-    return true;
+    return issue(entry);
   }
   function take(id: string) {
     const entry = pending.get(id);
@@ -54,13 +88,25 @@ export function createSessionLoads(options: {
   }
   return {
     request,
+    cancelViewReads,
+    /** The conversation shows another branch: every read under way was asked
+     *  for the one it left. Their answers find no owner, and one read is
+     *  written now, whether or not an old one is ever answered. */
+    restart(payload: SessionRead): boolean {
+      take(payload.session_id);
+      stopPageReads(payload.session_id);
+      return request(payload);
+    },
     /** A repair or page read: one in flight and one pending per view. A newer
      *  read replaces the pending one, which resolves as ``skipped``. */
-    exclusive<R>(view: string, read: () => Promise<R>, skipped: R): Promise<R> {
+    exclusive<R>(view: string, read: (signal: AbortSignal) => Promise<R>, skipped: R): Promise<R> {
+      if (disposed) return Promise.resolve(skipped);
       return new Promise<R>((resolve, reject) => {
         const turn: Exclusive = {
-          start: () => {
-            read().then(resolve, reject).finally(() => finishExclusive(view));
+          start: async (signal) => {
+            try { resolve(await read(signal)); }
+            catch (error) { reject(error); }
+            finally { finishExclusive(view, turn); }
           },
           skip: () => resolve(skipped),
         };
@@ -75,27 +121,37 @@ export function createSessionLoads(options: {
     busy(view: string): boolean {
       return running.has(view);
     },
-    /** ``next`` is a read that arrived meanwhile. The caller applies this reply,
-     *  then sends it, so a stream of invalidations cannot starve the view. */
-    accept(data: { id?: unknown; request_id?: unknown }): { next?: SessionRead } | false {
-      if (disposed || typeof data.id !== 'string') return false;
-      const entry = pending.get(data.id);
-      // Unsolicited legacy loads are allowed only before a managed read.
-      if (!entry) return !data.request_id && !seen.has(data.id) ? {} : false;
-      if (data.request_id !== entry.request.request_id) return false;
-      take(data.id);
-      options.status(data.id, 'ready');
-      return { next: entry.next };
+    /** Settings consumers synchronously resume on ready. Apply the accepted
+     * reply first. A queued or reentrant read still owns the loading state. */
+    accept(data: { id?: unknown; request_id?: unknown }, apply: () => void): { next?: SessionRead } | false {
+      const id = data.id;
+      if (disposed || typeof id !== 'string') return false;
+      const entry = pending.get(id);
+      if (entry) {
+        if (entry.requestId === undefined || data.request_id !== entry.requestId) return false;
+        take(id);
+      } else if (data.request_id || seen.has(id)) {
+        return false;
+      }
+      try {
+        apply();
+      } catch (error) {
+        if (!disposed && !pending.has(id)) options.status(id, 'error');
+        throw error;
+      }
+      if (entry && !entry.next && !disposed && !pending.has(id)) options.status(id, 'ready');
+      return { next: entry?.next };
     },
     error(data: { request_id?: unknown }) {
       for (const [id, entry] of pending) {
-        if (data.request_id === entry.request.request_id) { fail(id, 'error'); return true; }
+        if (entry.requestId !== undefined && data.request_id === entry.requestId) { fail(id, 'error'); return true; }
       }
       return false;
     },
     dispose() {
       disposed = true;
       for (const id of pending.keys()) fail(id, 'disconnected');
+      for (const view of running.keys()) cancelViewReads(view);
       seen.clear();
     },
   };

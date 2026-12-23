@@ -10,12 +10,12 @@
     "generate:solar-ink-bounds": "node scripts/icons/generate-solar-ink-bounds.mjs",
     "check:static-resource-budget": "node --no-warnings scripts/runtime/check-static-resource-budget.mjs",
     "dev": "next dev --turbo",
-    "build": "next build --webpack",
+    "build": "next build --turbopack",
     "postbuild": "node scripts/runtime/move-source-maps.mjs && node scripts/runtime/name-build-by-content.mjs",
     "start": "next start",
     "lint": "node scripts/lint/ratchet.mjs --all",
     "lint:raises": "node scripts/lint/ratchet.mjs --raises",
-    "prebuild": "node scripts/runtime/prepare-document-assets.mjs",
+    "prebuild": "node scripts/runtime/prepare-document-assets.mjs && node scripts/runtime/bundler-cache.mjs",
     "predev": "node scripts/runtime/prepare-document-assets.mjs"
   },
   "dependencies": {

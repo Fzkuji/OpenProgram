@@ -236,3 +236,82 @@ def test_slow_history_read_does_not_expand_next_page(tmp_path: Path, monkeypatch
         older = _page(chat, history_before="u6")
         following = _page(chat, history_before=older["window"]["before"])
         assert [turn["id"] for turn in following["turns"]] == ["u4"]
+
+
+def test_a_long_turn_keeps_every_call_and_the_newest_results(tmp_path: Path) -> None:
+    """A turn is never split, so the results of its calls share one limit; a
+    cut one is read whole when its card opens."""
+    from openprogram.interfaces.server.websocket_actions.session.tool_output import TURN_RESULTS_MAX_BYTES
+
+    count, body = 1200, "line of output\n" * 200
+    results = {f"c{at}": f"result {at}\n{body}" for at in range(count)}
+    blocks = [{"type": "tool", "tool": "read", "tool_call_id": call, "input": '{"path": "x"}', "result": result,
+               "is_error": call == "c0"} for call, result in results.items()]
+    # A call with no row of its own (a provider's search) can be read nowhere else.
+    blocks.insert(0, {"type": "tool", "tool": "web_search", "tool_call_id": "search", "input": "{}",
+                      "result": "found " * 200, "provider_executed": True})
+    with live_chat(tmp_path) as chat:
+        rows = Rows(chat, chat.session_id)
+        rows.turn("u", extra={"blocks": blocks})
+        for call, result in results.items():
+            rows.add(f"u_reply_t_{call}", "tool", result, chain=False, function="read", caller="u_reply",
+                     predecessor="u_reply", extra={"tool_use": {"tool_call_id": call}})
+        rows.finish("u_reply")
+        data = _loaded(chat)
+        full = next(frame["data"] for frame in _full_output(chat, "u_reply", "c0"))
+    reply = _row(data, "u_reply")
+    drawn = {block["tool_call_id"]: block for block in reply["blocks"]}
+    assert list(drawn) == ["search", *results] and len({block["id"] for block in reply["blocks"]}) == count + 1
+    assert [tool["status"] for tool in reply["tools"][:3]] == ["done", "error", "done"]
+    assert drawn["search"]["result"] == "found " * 200 and drawn["search"]["truncated"] is False
+    assert drawn[f"c{count - 1}"]["result"] == results[f"c{count - 1}"]
+    kept = [block for call, block in drawn.items() if call != "search" and block["result"] == results[call]]
+    assert 0 < sum(len(block["result"]) for block in kept) <= TURN_RESULTS_MAX_BYTES
+    assert [block["tool_call_id"] for block in kept] == [f"c{at}" for at in range(count - len(kept), count)]
+    cut = drawn["c0"]
+    assert results["c0"].startswith(cut["result"]) and len(cut["result"]) < 300 and cut["is_error"]
+    assert (cut["truncated"], cut["message_id"], cut["node_id"]) == (True, "u_reply", "c0")
+    assert cut["total_bytes"] == len(json.dumps(results["c0"]))
+    named = {tool["id"]: tool for tool in reply["tools"]}
+    assert (named["c0"]["truncated"], named["c0"]["messageId"], named["c0"]["nodeId"]) == (True, "u_reply", "c0")
+    assert named[f"c{count - 1}"]["truncated"] is False
+    assert full["result"] == results["c0"]
+
+
+def test_a_long_turn_keeps_the_sources_of_a_provider_search(tmp_path: Path) -> None:
+    """Its row lists them from the result and reads nothing more, also when the
+    search has a tool row in the store."""
+    sources = "\n".join(f"Page {at} \u2014 https://example.com/{at}" for at in range(40))
+    result = "line of output\n" * 1500
+    blocks = [{"type": "tool", "tool": "web_search", "tool_call_id": "search", "input": '{"query": "x"}',
+               "result": sources, "provider_executed": True}]
+    blocks += [{"type": "tool", "tool": "read", "tool_call_id": f"c{at}", "input": "{}", "result": result}
+               for at in range(20)]
+    with live_chat(tmp_path) as chat:
+        rows = Rows(chat, chat.session_id)
+        rows.turn("u", extra={"blocks": blocks})
+        for block in blocks:
+            rows.add(f"u_reply_t_{block['tool_call_id']}", "tool", block["result"], chain=False,
+                     function=block["tool"], caller="u_reply", predecessor="u_reply",
+                     extra={"tool_use": {"tool_call_id": block["tool_call_id"]}})
+        rows.finish("u_reply")
+        reply = _row(_loaded(chat), "u_reply")
+    search, oldest = reply["blocks"][0], reply["blocks"][1]
+    assert oldest["truncated"] is True
+    assert (search["result"], search["truncated"]) == (sources, False)
+
+
+def _full_output(chat, message_id: str, node_id: str) -> list[dict]:
+    from openprogram.interfaces.server.websocket_actions.session.tool_output import handle_get_full_tool_output
+
+    class Socket:
+        def __init__(self) -> None:
+            self.frames: list[dict] = []
+
+        async def send_text(self, text: str) -> None:
+            self.frames.append(json.loads(text))
+
+    socket = Socket()
+    asyncio.run(handle_get_full_tool_output(
+        socket, {"session_id": chat.session_id, "message_id": message_id, "node_id": node_id}))
+    return socket.frames

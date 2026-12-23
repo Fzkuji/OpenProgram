@@ -2,9 +2,12 @@
 
 import importlib.util
 import json
+import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -131,3 +134,56 @@ def test_pick_folder_passes_start_via_argv_and_handles_cancel_or_missing_chooser
     monkeypatch.setattr(subprocess, "run", raise_missing)
     with pytest.raises(RuntimeError, match="no folder chooser"):
         backend.pick_folder({}, Context(""))
+
+
+def test_a_project_whose_git_files_are_online_only_is_refused_instead_of_waited_on(paper, monkeypatch):
+    assert backend.project(Context(paper)) == paper.resolve()
+
+    class Undelivered:
+        """A file as macOS lists it while the cloud drive has not downloaded it."""
+        name = "index"
+
+        def stat(self, follow_symlinks):
+            return SimpleNamespace(st_mode=stat.S_IFREG, st_flags=0x40000000)
+
+    monkeypatch.setattr(backend.os, "scandir", lambda folder: iter([Undelivered()]))
+    with pytest.raises(ValueError, match=r"is in a cloud drive .*online-only \(index\)"):
+        backend.project(Context(paper))
+
+
+def test_a_git_reading_that_does_not_answer_is_an_error_and_a_commit_is_waited_for(paper, monkeypatch):
+    from auto_research import progress, repository, results
+
+    def stuck(command, **options):
+        if options["timeout"] is None:
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        assert options["env"]["GIT_OPTIONAL_LOCKS"] == "0", "ended midway, it leaves no lock on the index"
+        raise subprocess.TimeoutExpired(command, options["timeout"])
+
+    monkeypatch.setattr(repository.subprocess, "run", stuck)
+    for read in (lambda: progress.changed_since(paper, {}), lambda: results.changes(paper)):
+        with pytest.raises(ValueError, match="Git did not answer in 30s"):
+            read()
+    assert repository.git(paper, "commit", "-q", "-m", "x").returncode == 0
+
+
+def test_the_page_tells_a_git_timeout_from_an_online_only_repository(paper, monkeypatch):
+    """Both messages name a cloud drive, and the page shows its first pattern that matches."""
+    from auto_research import repository
+
+    app = (Path(backend.__file__).parent / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
+    explain = app.split("export function explain", 1)[1].split("\n}", 1)[0]
+    patterns = re.findall(r"(?:match|if) ?\(/(.+?)/i?[.)]", explain)
+
+    def shown(read):
+        with pytest.raises(ValueError) as error:
+            read()
+        return next(pattern for pattern in patterns if re.search(pattern, str(error.value)))
+
+    def stuck(command, **options):
+        raise subprocess.TimeoutExpired(command, options["timeout"])
+
+    monkeypatch.setattr(repository.subprocess, "run", stuck)
+    assert "Git did not answer" in shown(lambda: repository.output(paper, "status"))
+    monkeypatch.setattr(backend, "cloud_only", lambda git_dir: "index")
+    assert shown(lambda: backend.project(Context(paper))).endswith("is in a cloud drive")

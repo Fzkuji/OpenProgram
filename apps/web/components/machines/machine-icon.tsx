@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, type CSSProperties } from "react";
+import { useId, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 
 import { SOLAR_BODIES, SOLAR_VIEWBOXES, SolarIcon, solarFillViewBox, type SolarIconName } from "@/components/solar-icons";
 import { useTranslation } from "@/lib/i18n";
@@ -13,6 +13,7 @@ import {
   type MachineState,
 } from "@/lib/machines/store";
 import { Spinner } from "@/components/ui/spinner";
+import { fade, moveWhileSeen } from "@/lib/motion/while-seen";
 import { cn } from "@/lib/utils";
 import { SystemLogo } from "./system-logo";
 
@@ -70,16 +71,32 @@ export function MachineIcon({
       ) : offline ? (
         <FallbackOfflineIcon name={machineIconName(machine)} size={size} fill={fill} />
       ) : (
-        <SolarIcon
-          name={machineIconName(machine)}
-          size={size}
-          fit={fill ? "fill" : undefined}
-          className={connecting ? "opacity-55" : activeRun ? "op-machine-run-fallback" : undefined}
-        />
+        <Fading active={activeRun}>
+          <SolarIcon
+            name={machineIconName(machine)}
+            size={size}
+            fit={fill ? "fill" : undefined}
+            className={connecting ? "opacity-55" : undefined}
+          />
+        </Fading>
       )}
       {connecting ? <ConnectingMark size={size} /> : null}
     </span>
   );
+}
+
+/** Down to about a third and back, in 1.5 s. */
+const FADE = fade(45, (moment) => 0.675 + 0.325 * Math.cos(2 * Math.PI * moment));
+
+/** Dims and lights what it holds while `active`: a running computer whose
+ *  system is not known has no logo to move. */
+function Fading({ active, children }: { active: boolean; children: ReactNode }) {
+  const mark = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const target = mark.current;
+    return active && target ? moveWhileSeen(target, () => [{ target, keyframes: FADE, steps: 45 }]) : undefined;
+  }, [active]);
+  return <span ref={mark} className="inline-flex">{children}</span>;
 }
 
 function FallbackOfflineIcon({ name, size, fill }: { name: SolarIconName; size: number; fill: boolean }) {

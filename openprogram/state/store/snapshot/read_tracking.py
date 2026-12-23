@@ -58,6 +58,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from openprogram.host._platform import locking
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.state.store.session.reading.parts import fact_of
 
 _log = logging.getLogger(__name__)
 
@@ -188,6 +189,12 @@ def _ledger_file_lock(path: Path):
     return locking.advisory_lock(path.with_suffix(".lock"), reentrant=True)
 
 
+def _time_of(node: Any) -> object:
+    if isinstance(node, dict):
+        return node.get("timestamp")
+    return getattr(node, "timestamp", None) or getattr(node, "created_at", None)
+
+
 def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float, set[str]]]:
     """The node ids on the line ending at ``anchor``, latest compaction time,
     and node ids explicitly covered by an active compaction summary on it."""
@@ -203,24 +210,24 @@ def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float, set[str
     since = 0.0
     covered_ids: set[str] = set()
 
-    def _collect_summary(meta: dict, ts_fallback: object = 0) -> None:
+    def _collect_summary(summary: Any, *, on_line: bool = False) -> None:
         nonlocal since
-        covers = meta.get("covers_ids") or ()
-        if covers and not (set(covers) & branch_ids):
-            return
-        for cid in covers:
-            if cid:
-                covered_ids.add(str(cid))
-        stamp = meta.get("compacted_at") or ts_fallback or 0
+        covers = fact_of(summary, "covers_ids") or ()
+        if not on_line:
+            predecessor = summary.get("predecessor") if isinstance(summary, dict) else getattr(summary, "predecessor", None)
+            if not (set(covers) & branch_ids if covers else predecessor in branch_ids):
+                return
+        covered_ids.update(str(cid) for cid in covers if cid)
         try:
-            since = max(since, float(stamp))
+            since = max(since, float(fact_of(summary, "compacted_at") or _time_of(summary) or 0))
         except (TypeError, ValueError):
             pass
 
+    # A summary the line itself passes through is in effect whatever of the
+    # turns it covers is left on the line.
     for message in chain:
         if str(message.get("id") or "").startswith("summary_"):
-            meta = message.get("metadata") or message.get("extra") or {}
-            _collect_summary(meta, message.get("timestamp"))
+            _collect_summary(message, on_line=True)
 
     # Compaction summaries are spliced as side branches, so also scan session nodes
     # for active summaries whose covers_ids intersect this branch.
@@ -230,19 +237,8 @@ def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float, set[str
         nodes = []
     for node in nodes:
         nid = getattr(node, "id", None) if not isinstance(node, dict) else node.get("id")
-        if not str(nid or "").startswith("summary_"):
-            continue
-        if isinstance(node, dict):
-            meta = node.get("metadata") or node.get("extra") or {}
-            pred = node.get("predecessor")
-            ts_val = node.get("timestamp")
-        else:
-            meta = getattr(node, "metadata", None) or {}
-            pred = getattr(node, "predecessor", None)
-            ts_val = getattr(node, "timestamp", None) or getattr(node, "created_at", None)
-        covers = meta.get("covers_ids") or ()
-        if (covers and (set(covers) & branch_ids)) or (not covers and pred in branch_ids):
-            _collect_summary(meta, ts_val)
+        if str(nid or "").startswith("summary_"):
+            _collect_summary(node)
 
     return branch_ids, since, covered_ids
 

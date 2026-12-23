@@ -159,15 +159,16 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
     if args.lower() == "help":
         return {"text": (
             "/goal | /goal status — show objective, usage, limits and steps\n"
-            "/goal pause | resume | wake (end a rest) | verify | clear | stop (retry saved stop)\n/goal edit <objective>\n"
+            "/goal --set <objective> — start a Goal, even if its first word names a control\n"
+            "/goal pause | resume | wake (end a rest) | verify | cancel | clear | stop (retry saved stop)\n/goal edit <objective>\n"
             "/goal budget max_tokens=10000 max_elapsed_s=3600 max_cost_usd=5\n"
-            "Zero removes a limit.\n"
+            "You can also use tokens, elapsed and cost. Zero removes a limit.\n"
             "/goal persistent [24h] <objective> — keep working, resting and waking by itself until the time is up\n"
             "/goal deadline 24h | off — give the current Goal a deadline, or remove it"
         ), "send_text": None}
     if head == "budget":
         try:
-            options = _command_options(shlex.split(args)[1:], set(BUDGET_KEYS))
+            options = _budget_options(shlex.split(args)[1:])
             if not options:
                 raise ValueError("Usage: /goal budget max_tokens=10000 max_cost_usd=5 (zero removes a limit)")
             apply_goal_action(session_id, "budget", **options)
@@ -241,6 +242,12 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
             return {"text": str(exc), "send_text": None}
         return {"text": f"Goal revision {edited.get('revision')} saved. Use /goal resume to continue.", "send_text": None}
 
+    # Explicit objectives can begin with a control verb. Preserve ordinary
+    # prompts such as "set up a workspace" on free-text surfaces.
+    if head == "--set":
+        args = args[len(head):].strip()
+        if not args:
+            return {"text": "Usage: /goal --set <objective>", "send_text": None}
     from . import chat
     chat.create(session_id, args)
     # ``starts_goal`` marks the message that carries the objective; a surface
@@ -249,11 +256,13 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
             "starts_goal": True}
 
 
-def _command_options(parts, allowed):
+def _budget_options(parts):
+    aliases = {"tokens": "max_tokens", "elapsed": "max_elapsed_s", "cost": "max_cost_usd"}
     options = {}
     for part in parts:
         key, separator, value = part.partition("=")
-        if not separator or key not in allowed or key in options:
+        key = aliases.get(key.lower(), key.lower())
+        if not separator or not value.strip() or key not in BUDGET_KEYS or key in options:
             raise ValueError("Invalid or duplicate Goal setting: " + part)
         options[key] = value
     return options
@@ -261,7 +270,7 @@ def _command_options(parts, allowed):
 
 def _status_text(goal: Optional[dict], session_id: str = "") -> str:
     if not goal:
-        return "No goal set. /goal <prompt> to set one."
+        return "No goal set. /goal --set <objective> to set one."
     lines = [
         f"Goal [{goal.get('status')}]: {goal.get('text') or ''}",
         f"  id: {goal.get('goal_id') or 'legacy'} · revision {int(goal.get('revision') or 1)} · version {int(goal.get('version') or 0)}",

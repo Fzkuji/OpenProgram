@@ -27,52 +27,8 @@ import {
   finalizeStreamingTools,
   completeToolBlocks,
 } from './streamingHelpers.js';
+import type { ChatResponseData, CompactionStep, ContextStats, StreamStep } from '../../../ws/client.js';
 import type { WsEventsCtx } from '../useWsEvents.js';
-
-interface ChatResponseData {
-  type?: string;
-  session_id?: string;
-  /** The branch the turn runs on. */
-  branch_id?: string;
-  content?: string;
-  event?: {
-    type?: string;
-    text?: string;
-    /** text: the blank line the reply's flat text takes before this delta,
-     *  on the frame that opens a passage after a tool call. */
-    separator?: string;
-    tool?: string;
-    input?: string;
-    result?: string;
-    is_error?: boolean;
-    tool_call_id?: string | null;
-    full_output?: { total_lines?: number | null } | null;
-    attempt?: number;
-    next_attempt?: number;
-    mode?: 'native' | 'tool' | 'prompt';
-    value?: unknown;
-    issues?: Array<Record<string, unknown>>;
-  };
-  structured_output?: unknown;
-  structured_output_mode?: 'native' | 'tool' | 'prompt';
-  attempt?: number;
-  code?: string;
-  attempts?: number;
-  issues?: Array<Record<string, unknown>>;
-  chat?: { input_tokens?: number; output_tokens?: number };
-  context_window?: number | null;
-  model?: string;
-  error?: string | null;
-  kind?: string;
-  no_op?: boolean;
-  user_initiated?: boolean;
-  cancelled?: boolean;
-  tokens_before?: number | null;
-  tokens_after?: number | null;
-  summarised_count?: number | null;
-  /** The foreground operation a /compact runs as (`operation.cancel`). */
-  op_id?: string;
-}
 
 /** The branch each conversation shows, from `session_loaded` and
  *  `branch_checked_out`. Every branch can run at once and a switch never
@@ -84,10 +40,9 @@ export function selectBranch(conversationId: string, branchId: unknown): void {
 }
 
 /** A frame of a turn on another branch than the one shown. */
-export function offSelectedBranch(d: { session_id?: string; branch_id?: unknown }, conversationId?: string): boolean {
-  const sid = d.session_id ?? conversationId;
-  const selected = sid ? selectedBranchByConv.get(sid) : undefined;
-  return typeof d.branch_id === 'string' && !!d.branch_id && !!selected && d.branch_id !== selected;
+export function offSelectedBranch(branchId: string | undefined, conversationId: string | undefined): boolean {
+  const selected = conversationId ? selectedBranchByConv.get(conversationId) : undefined;
+  return !!branchId && !!selected && branchId !== selected;
 }
 
 /** The /compact running on each conversation, by its operation id, so the
@@ -98,11 +53,17 @@ export function compactionOperation(conversationId: string | undefined): string 
   return conversationId ? compactionOpByConv.get(conversationId) : undefined;
 }
 
+/** Forget the /compact of a conversation whose Worker reports no operation:
+ *  its last frame was lost, and the stop key must not name it any more. */
+export function forgetCompaction(conversationId: string): void {
+  compactionOpByConv.delete(conversationId);
+}
+
 const tokens = (n: number | null | undefined): string | null =>
   typeof n === 'number' ? (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)) : null;
 
 /** The line a compaction's end leaves in the transcript. */
-export function compactionResultText(d: ChatResponseData): string {
+export function compactionResultText(d: CompactionStep): string {
   if (d.type === 'compaction_failed') {
     if (d.code === 'run_active') return d.error || 'Compaction refused: the branch is busy.';
     if (d.cancelled) return 'Compaction stopped; context unchanged.';
@@ -138,7 +99,7 @@ export function handleChatResponse(
     return;
   }
   // The branch the person switched away from keeps running out of view.
-  if (offSelectedBranch(d, c.conversationId)) return;
+  if (offSelectedBranch(d.branch_id, d.session_id ?? c.conversationId)) return;
 
   if (d.type === 'stream_event') {
     handleStreamEvent(d, c);
@@ -286,7 +247,7 @@ function routeForeignConv(
   }
 }
 
-function handleStreamEvent(d: ChatResponseData, c: WsEventsCtx): void {
+function handleStreamEvent(d: StreamStep, c: WsEventsCtx): void {
   const inner = d.event;
   if (!inner) return;
   if (inner.type === 'structured_output_retry') {
@@ -363,7 +324,7 @@ function handleResult(text: string, c: WsEventsCtx): void {
   });
 }
 
-function handleContextStats(d: ChatResponseData, c: WsEventsCtx): void {
+function handleContextStats(d: ContextStats, c: WsEventsCtx): void {
   // Server tags every context_stats with the session_id it belongs to.
   // Stash by id so switching branches flips the displayed numbers
   // without losing the others.

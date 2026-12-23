@@ -512,6 +512,31 @@ def test_a_refused_admission_ends_the_turn_with_its_reason(monkeypatch, chat_env
     _clear_slot(session_id)
 
 
+@pytest.mark.parametrize("extra, code", [
+    ({"attachments": [{"data": "", "filename": "empty.png"}] * 21}, "attachment_refused"),
+    ({"attachments": [{"filename": "no-content.png"}]}, "attachment_refused"),
+    ({"attachments": [{"data": "not base64!", "filename": "broken.png", "type": "image"}]}, "attachment_refused"),
+    ({"recording": "gone"}, "recording_unavailable"),
+])
+def test_a_file_or_recording_that_cannot_be_used_refuses_the_send(monkeypatch, chat_env, extra, code):
+    """A ``handler_error`` told the sender that the turn may be running."""
+    from openprogram.interfaces.server import server as _s
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat, turn
+
+    monkeypatch.setattr(turn, "_save_run_config", lambda *_a, **_k: (types.SimpleNamespace(), "ask"))
+    monkeypatch.setattr(turn, "_admit_and_commit", lambda *_a, **_k: pytest.fail("the turn was admitted"))
+    session_id = "s-file-refused"
+    _clear_slot(session_id)
+    ws = _FakeWS()
+    asyncio.run(handle_chat(ws, {"text": "look", "session_id": session_id, "client_request_id": "req-9", **extra}))
+    [frame] = ws.sent
+    data = frame["data"]
+    assert (data["type"], data["code"], data["session_id"], data["client_request_id"]) == (
+        "error", code, session_id, "req-9")
+    assert _s._try_reserve_run(session_id, "next"), "the refused send still holds the run slot"
+    _clear_slot(session_id)
+
+
 def _local_request(text: str):
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
 
@@ -542,6 +567,14 @@ def test_a_goal_is_set_by_its_labelled_message_with_no_reply_line(monkeypatch):
     assert (req.text, req.starts_goal) == ("ship it", True)
     user_msg = _build_user_msg(req, "m1", {"action": None}, {})
     assert (user_msg["content"], user_msg["starts_goal"]) == ("ship it", True)
+
+
+@pytest.mark.parametrize("out", [{}, None, {"text": ""}])
+def test_a_command_with_nothing_to_say_still_answers_its_sender(monkeypatch, out):
+    ws, _req, goes_on = _run_goal_command(monkeypatch, out)
+    assert not goes_on
+    assert [(frame["data"]["type"], frame["data"]["content"]) for frame in ws.sent] == [
+        ("local_command", "/goal finished without output.")]
 
 
 def test_a_goal_that_was_not_set_still_answers_in_text(monkeypatch):
@@ -615,7 +648,7 @@ def test_the_ack_of_a_goal_message_says_it_set_the_goal(monkeypatch):
 
     monkeypatch.setattr(turn, "_join_and_read", no_read)
     adm = types.SimpleNamespace(
-        session_id="local_d", msg_id="m1", execution_id="e1", side_branch_id=None,
+        session_id="local_d", msg_id="m1", execution_id="e1", side_branch_id=None, branch_id=None,
         admission=types.SimpleNamespace(status_version=1), conv={})
     for starts, expected in ((True, True), (False, None)):
         req = _local_request("ship it")
@@ -624,3 +657,83 @@ def test_the_ack_of_a_goal_message_says_it_set_the_goal(monkeypatch):
         ws = _FakeWS()
         asyncio.run(turn._send_chat_ack(ws, req, adm, "ask"))
         assert ws.sent[0]["data"].get("starts_goal") is expected
+        assert "admitted_branch_id" not in ws.sent[0]["data"]
+
+
+def test_run_state_correlates_the_read_without_tagging_other_readers(monkeypatch):
+    """Two pending probes of one branch may complete in either order."""
+    from openprogram.interfaces.server.websocket_actions.session import run_state
+
+    snapshot = {"session_id": "selected", "run_active": False, "run_seq": 12}
+    monkeypatch.setattr(run_state, "run_state_data", lambda *_: snapshot)
+    ws = _FakeWS()
+    for extra in ({"request_id": "request-a"}, {"request_id": "request-b"}, {}):
+        asyncio.run(run_state.handle_get_run_state(ws, {"session_id": "selected", **extra}))
+    assert [item["data"].get("request_id") for item in ws.sent] == ["request-a", "request-b", None]
+    assert "request_id" not in snapshot
+
+
+def test_goal_operator_resume_does_not_end_the_send_before_admission(monkeypatch):
+    ws, req, goes_on = _run_goal_command(monkeypatch, {
+        "text": "Resuming Goal in this conversation.",
+        "send_text": "Continue the active Goal and its open task.",
+    })
+    assert goes_on and not req.starts_goal
+    assert req.text == "Continue the active Goal and its open task."
+    assert not [f for f in ws.sent if f["data"]["type"] == "local_command"]
+
+
+@pytest.mark.parametrize("text", ["/goal status", "/goal cancel", "/goal", "/GOAL\tpause"])
+def test_goal_operator_unavailable_command_cannot_become_a_model_turn(monkeypatch, chat_env, text):
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat, turn, turn_local_command
+
+    async def refuse_turn(*_args, **_kwargs):
+        pytest.fail("a missing Goal handler reached model admission")
+
+    monkeypatch.setattr(turn_local_command, "_resolve_local_command", lambda *_: None)
+    monkeypatch.setattr(turn, "_reserve_and_commit", refuse_turn)
+    ws = _FakeWS()
+    asyncio.run(handle_chat(ws, {"action": "chat", "text": text, "session_id": "s-control",
+                                 "client_request_id": "control-123"}))
+    assert len(ws.sent) == 1
+    data = ws.sent[0]["data"]
+    assert (data["type"], data["code"], data["client_request_id"]) == (
+        "error", "goal_command_unavailable", "control-123")
+
+
+def test_goal_operator_similarly_named_ordinary_text_is_unchanged(monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.chat import turn_local_command
+
+    monkeypatch.setattr(turn_local_command, "_resolve_local_command", lambda *_: None)
+    ws = _FakeWS()
+    req = _local_request("/goalsomething status")
+    assert asyncio.run(turn_local_command._run_local_command(ws, req)) is True
+    assert req.text == "/goalsomething status" and not ws.sent
+
+
+@pytest.mark.parametrize("text, answer", [
+    ("  /goal status  ", "No goal set."),
+    ("/goal help", "/goal --set <objective>"),
+    ("/goal budget tokens=1 invalid=2", "Invalid or duplicate Goal setting"),
+    ("/goal cancel", "No Goal to cancel."),
+    ("/goal resume", "No resumable Goal."),
+])
+def test_goal_operator_replies_before_turn_reservation(monkeypatch, chat_env, text, answer):
+    """Run the real registry while the existing execution owns the slot."""
+    from openprogram.interfaces.server import server as _s
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
+    import openprogram.programs.tools.planning.goal as goals
+
+    busy = {"msg_id": "prior"}
+    monkeypatch.setitem(_s._running_tasks, "s-control", busy)
+    monkeypatch.setattr(goals, "load_goal", lambda sid: None)
+    ws = _FakeWS()
+    asyncio.run(handle_chat(ws, {"action": "chat", "text": text, "session_id": "s-control",
+                                 "client_request_id": "control-check"}))
+    assert len(ws.sent) == 1
+    data = ws.sent[0]["data"]
+    assert (ws.sent[0]["type"], data["type"], data["command"], data["session_id"], data["client_request_id"]) == (
+        "chat_response", "local_command", "goal", "s-control", "control-check")
+    assert answer in data["content"]
+    assert _s._running_tasks["s-control"] is busy
+    assert not chat_env

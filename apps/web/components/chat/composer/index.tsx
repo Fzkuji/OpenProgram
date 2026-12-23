@@ -66,7 +66,7 @@ import type { MentionScope } from "./attach/mention/at-mention";
 import { isDraftSession, useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { runningApps } from "@/lib/net/computer-use-apps";
 import { loadResourcePages } from "@/lib/chat/resources/session-resources";
-import { onComposerFiles, onComposerPrompts, takeComposerFiles, takeComposerPrompt } from "@/lib/chat/composer-inbox";
+import { onComposerFiles, takeComposerFiles } from "@/lib/chat/composer-inbox";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { useFnFormState } from "./modes/fn-form/use-fn-form-state";
 import { useFnFormWrapper } from "./modes/fn-form/use-fn-form-wrapper";
@@ -87,6 +87,8 @@ import { useTuckBackdrop } from "./controls/use-tuck-backdrop";
 import { usePasteTokens } from "./paste/use-paste-tokens";
 import { useHistoryRecall } from "./input/use-history-recall";
 import { useChatSubmit } from "./submit/use-chat-submit";
+import { useLiveControlSubmit } from "./submit/use-live-control-submit";
+import { useQuickPrompts } from "./submit/use-quick-prompts";
 import "./submit/send-chat-message";
 import { useComposerKeyDown } from "./input/use-composer-keydown";
 import { useNextPrompt } from "./input/use-next-prompt";
@@ -215,6 +217,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     onFileInputChange,
     clearAfterSubmit: clearAttachmentsAfterSubmit,
     detachForSubmit: detachAttachmentsForSubmit,
+    attachmentIds,
   } = useComposerAttachments(bound, undefined, true);
 
   // Files sent here from elsewhere in the window (a web tab's region
@@ -232,30 +235,6 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   // reference them. The other refs (wrapper, sendBtn, plus menu,
   // thinking pill) get declared in their original spot.
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  // Prompts sent from the Quick Entry floating overlay arrive here with
-  // optional auto-send, landing cleanly on either current or newly-opened draft chats.
-  const [pendingQuickPrompt, setPendingQuickPrompt] = useState<{
-    seq: number;
-    owner: string | null;
-    text: string;
-  } | null>(null);
-  const quickPromptSeqRef = useRef(0);
-  useEffect(() => {
-    const owner = activeChatKey ?? currentSessionId;
-    const take = () => {
-      const queued = takeComposerPrompt(activeChatKey, !activeChatKey || isDraftSession(activeChatKey));
-      if (!queued) return;
-      setInput(queued.text);
-      requestAnimationFrame(() => textareaRef.current?.focus());
-      if (queued.autoSend) {
-        quickPromptSeqRef.current += 1;
-        setPendingQuickPrompt({ seq: quickPromptSeqRef.current, owner, text: queued.text });
-      }
-    };
-    take();
-    return onComposerPrompts(take);
-  }, [activeChatKey, currentSessionId, setInput]);
 
   const { pasteMissing, onPaste } = usePasteTokens({
     input,
@@ -536,6 +515,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     pendingDocs,
     clearAttachmentsAfterSubmit,
     detachAttachmentsForSubmit,
+    attachmentIds,
     thinking,
     webSearchEnabled,
     fastEnabled,
@@ -553,12 +533,16 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const liveControlToggleMic = useLiveControlStore((s) => s.toggleMic);
   const liveControlPause = useLiveControlStore((s) => s.pause);
 
+  const submitToLiveControl = useLiveControlSubmit({
+    owner: draftOwner,
+    input,
+    hasAttachments: pendingImages.length > 0 || pendingDocs.length > 0 || !!pendingRecording,
+    sendUtterance: liveControlSendUtterance,
+  });
+
   const submit = (mode?: Parameters<typeof submitDraft>[0]) => {
     if (liveControlActive && !fnFormActive && !input.trimStart().startsWith("/")) {
-      const trimmed = input.trim();
-      if (!trimmed) return;
-      setInput("");
-      void liveControlSendUtterance(trimmed);
+      void submitToLiveControl();
       return;
     }
     if (voice.state !== "idle") {
@@ -567,7 +551,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     }
     // What leaves the composer stops being a refill; a command does not.
     if (draftOwner && !input.trimStart().startsWith("/")) forgetRefill(draftOwner);
-    return submitDraft(mode);
+    void submitDraft(mode);
   };
   const handledVoiceSendSeq = useRef(0);
   useEffect(() => {
@@ -579,15 +563,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     void submitDraft(ready.mode);
   }, [voice.sendReady, fnFormActive, draftOwner, input, submitDraft]);
 
-  const handledQuickPromptSeq = useRef(0);
-  useEffect(() => {
-    if (!pendingQuickPrompt || pendingQuickPrompt.seq === handledQuickPromptSeq.current) return;
-    if (fnFormActive || pendingQuickPrompt.owner !== draftOwner) return;
-    if (input !== pendingQuickPrompt.text) return;
-    handledQuickPromptSeq.current = pendingQuickPrompt.seq;
-    if (draftOwner && !input.trimStart().startsWith("/")) forgetRefill(draftOwner);
-    void submitDraft("steer");
-  }, [pendingQuickPrompt, fnFormActive, draftOwner, input, submitDraft]);
+  useQuickPrompts({ activeChatKey, owner: draftOwner, blocked: fnFormActive, submit: submitDraft, textareaRef });
 
   // Pick a slash command. Commands with a REQUIRED argument (an
   // `<angle-bracket>` placeholder in `args`) fill the input so the

@@ -132,7 +132,7 @@ def test_a_long_conversation_opens_in_well_under_a_second(tmp_path, monkeypatch)
     # unpacks a trace a later line replaced.
     first, _ = _open_cold(root, monkeypatch)
     assert len(unpacked) <= REPLIES
-    assert (root / "default" / "chats" / SID / "checkpoint" / "fold.json").is_file()
+    assert (root / "default" / "chats" / SID / "checkpoint" / "nodes.json").is_file()
 
     # Every later cold open reads the checkpoint, not the log: 8 s before.
     took, ws = _open_cold(root, monkeypatch)
@@ -148,7 +148,7 @@ def test_reading_a_conversation_for_the_first_time_holds_no_other_lookup(monkeyp
     reading = threading.Event()
 
     class SlowStore:
-        def get_branch(self, session_id):
+        def get_branch_outline(self, session_id):
             if session_id == "slow-chat":
                 reading.set()
                 release.wait(5)

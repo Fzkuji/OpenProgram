@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Any, Awaitable, Callable
 
+from openprogram.state import work
 from openprogram.state.api_files import ApiFileStore, get_api_file_store
 from openprogram.state.authority import sanitize_authority_snapshot
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
@@ -256,9 +257,18 @@ class BatchJobStore:
                     json.dumps(auth_snap, ensure_ascii=False) if auth_snap is not None else None,
                 ),
             )
+        work.added(work.BATCHES)
         rec = self.get_batch(batch_id, workspace_id=clean_ws)
         assert rec is not None
         return rec
+
+    def next_due(self) -> float | None:
+        """When the next batch may be claimed: now for a waiting one, else when a lease runs out."""
+        with self._lock:
+            row = self._store.fetchone(
+                "SELECT MIN(CASE status WHEN 'validating' THEN created_at ELSE lease_expires_at END) AS due "
+                "FROM api_batches WHERE status = 'validating' OR (status = 'in_progress' AND lease_expires_at IS NOT NULL)")
+        return float(row["due"]) if row is not None and row["due"] is not None else None
 
     def get_batch(
         self,

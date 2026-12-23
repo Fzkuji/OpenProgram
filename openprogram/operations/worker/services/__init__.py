@@ -100,6 +100,17 @@ def start_successor(predecessor: int) -> int | None:
     return _run_if_installed("start_successor", predecessor)
 
 
+def runs_two_workers() -> bool:
+    """Whether a worker and its successor can run at the same time here."""
+    backend = _backend()
+    return backend is None or not backend.is_installed() or hasattr(backend, "successor_running")
+
+
+def cancel_successor(successor_job: str) -> int | None:
+    """Unload the job of a successor that will not take over."""
+    return _run_if_installed("cancel_successor", successor_job)
+
+
 def stop_predecessor(successor_job: str) -> int | None:
     return _run_if_installed("stop_predecessor", successor_job)
 

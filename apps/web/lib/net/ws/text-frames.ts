@@ -4,7 +4,12 @@ import { applyBlockCitations, applyTextFrame, type TextFrame, type ViewRows } fr
 import { useSessionStore, type ChatMsg } from "@/lib/session-store";
 
 let queued: TextFrame[] = [];
-let raf = 0;
+// A minimized window can stop painting between two frames. Keep the same
+// fallback as the socket drain, and bound work even if timers are throttled.
+const FLUSH_MS = 32;
+const MAX_BATCH = 256;
+type Scheduled = { timer: ReturnType<typeof setTimeout>; frame?: number };
+let scheduled: Scheduled | undefined;
 let onGap: (view: string) => void = () => {};
 
 /** Who repairs a view that lost a frame. */
@@ -28,10 +33,13 @@ function onlyOpenTextGrew(before: ChatMsg, after: ChatMsg): boolean {
     && now.every((block, at) => at === last || block === was[at]);
 }
 
-/** Place one row's frames in one view, in order. True when one was lost. */
-function placeFrames(view: string, rowId: string, frames: readonly TextFrame[]): boolean {
+/** Place one row's frames in order. Return the row needing a repair, if any. */
+function placeFrames(view: string, before: ChatMsg, frames: readonly TextFrame[]): ChatMsg | undefined {
   const store = useSessionStore.getState();
-  const before = store.rowsByView[view][rowId];
+  const rowId = before.id;
+  // A previous holder's synchronous subscribers may have closed this view
+  // or replaced its read, even with a new row under the same id.
+  if (store.rowsByView[view]?.[rowId] !== before) return;
   const heldFrames = store.heldFramesByView[view];
   // A frame touches its own row only, so the reducer is given only that row.
   let placed: ViewRows = { order: [rowId], rows: { [rowId]: before }, overlays: store.overlaysByView[view], heldFrames };
@@ -48,36 +56,66 @@ function placeFrames(view: string, rowId: string, frames: readonly TextFrame[]):
     order: store.messageOrder[view] ?? [], rows: { ...store.rowsByView[view], [rowId]: row },
     overlays: placed.overlays, heldFrames: placed.heldFrames,
   });
-  return gap;
+  return gap ? row : undefined;
 }
 
 /** Commit every queued frame now. */
 export function flushTextFrames(): void {
-  if (raf) {
-    globalThis.cancelAnimationFrame?.(raf);
-    raf = 0;
+  if (scheduled) {
+    const { frame, timer } = scheduled;
+    scheduled = undefined;
+    clearTimeout(timer);
+    if (frame !== undefined) globalThis.cancelAnimationFrame?.(frame);
   }
   if (!queued.length) return;
-  const byRow = new Map<string, TextFrame[]>();
-  for (const frame of queued) {
-    const frames = byRow.get(frame.rowId);
-    if (frames) frames.push(frame);
-    else byRow.set(frame.rowId, [frame]);
-  }
+  const batch = queued;
   queued = [];
-  const gaps = new Set<string>();
-  for (const [rowId, frames] of byRow) {
-    for (const view of viewsHolding(rowId)) if (placeFrames(view, rowId, frames)) gaps.add(view);
+  const { rowsByView } = useSessionStore.getState();
+  const views = Object.keys(rowsByView);
+  let gaps: Map<string, ChatMsg[]> | undefined;
+  const place = (rowId: string, frames: readonly TextFrame[]) => {
+    for (const view of views) {
+      const row = rowsByView[view][rowId];
+      if (!row) continue;
+      const gap = placeFrames(view, row, frames);
+      if (gap) {
+        const held = (gaps ??= new Map()).get(view);
+        if (held) held.push(gap);
+        else gaps.set(view, [gap]);
+      }
+    }
+  };
+
+  // A reply usually owns the entire batch. Group only interleaved rows.
+  const first = batch[0].rowId;
+  if (batch.length === 1 || batch.every((frame) => frame.rowId === first)) {
+    place(first, batch);
+  } else {
+    const byRow = new Map<string, TextFrame[]>();
+    for (const frame of batch) {
+      const frames = byRow.get(frame.rowId);
+      if (frames) frames.push(frame);
+      else byRow.set(frame.rowId, [frame]);
+    }
+    for (const [rowId, frames] of byRow) place(rowId, frames);
   }
-  for (const view of gaps) onGap(view);
+  if (!gaps) return;
+  for (const [view, missing] of gaps) {
+    const current = useSessionStore.getState().rowsByView[view];
+    if (current && missing.some((row) => current[row.id] === row)) onGap(view);
+  }
 }
 
 export function queueTextFrame(frame: TextFrame): void {
   queued.push(frame);
-  if (raf) return;
+  if (queued.length >= MAX_BATCH) { flushTextFrames(); return; }
+  if (scheduled) return;
   const request = globalThis.requestAnimationFrame;
   if (typeof request !== "function") { flushTextFrames(); return; }
-  raf = request(() => { raf = 0; flushTextFrames(); });
+  const flush = () => { if (scheduled === batch) flushTextFrames(); };
+  const batch: Scheduled = { timer: setTimeout(flush, FLUSH_MS) };
+  scheduled = batch;
+  batch.frame = request(flush);
 }
 
 /** Set client-only fields on a row in every view holding it. */

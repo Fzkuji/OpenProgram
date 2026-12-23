@@ -25,10 +25,16 @@ function listen() {
 test("the first open asks what changed since load and reads only that; a later open reads everything", () => {
   const heard = listen();
   const sent = [];
+  // The window waited for a Worker until half a second ago.
+  const served = performance.now() - 500;
+  const entries = performance.getEntriesByType;
+  performance.getEntriesByType = (type) => (type === "navigation" ? [{ responseStart: served }] : []);
   socketOpened((frame) => sent.push(frame));
+  performance.getEntriesByType = entries;
   assert.equal(sent.length, 1);
   assert.equal(sent[0].action, "changes_since");
-  assert.ok(sent[0].seconds > 0);
+  assert.equal(sent[0].margin, 2);
+  assert.ok(sent[0].seconds >= 2.5 && sent[0].seconds < 5, "counted from the Worker's answer, not from the wait before it");
   assert.equal(heard.opened, 1, "requests left unanswered are asked again at once");
   assert.deepEqual(heard.settings, []);
 

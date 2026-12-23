@@ -217,6 +217,9 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
       const controller = new AbortController();
       refreshController.current = controller;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+      // A response can already be queued when the view closes. Check its
+      // owner after every await, before starting more work or sharing a read.
+      const retired = () => !mounted.current || token !== refreshToken.current || signal.aborted;
       // The inspector's execution, when it is already known, has its record
       // asked for together with the list instead of after it.
       const knownId = inspect ? [selectedExecutionId, requestedExecutionId].find(Boolean) || null : null;
@@ -229,6 +232,7 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
           executionIds: [selectedExecutionId, requestedExecutionId].filter((id): id is string => Boolean(id)),
           heads: branches.map(branchParam),
         }, signal);
+        if (retired()) return false;
         const next: Record<string, ExecutionSnapshot> = {};
         const nextCursors: Record<string, EventCursor> = {};
         for (const item of list.items || []) {
@@ -245,6 +249,7 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
             getExecutionEvents(inspectionId, Math.max(0, next[inspectionId].event_sequence - 50), signal, sessionId),
             inspectionId === knownId && early ? early : loadDebuggerData(inspectionId, signal),
           ]);
+          if (retired()) return false;
           if (replay.snapshot?.execution_id !== inspectionId || replay.snapshot.session_id !== next[inspectionId].session_id) throw new Error("Execution does not belong to this conversation.");
           next[inspectionId] = { ...next[inspectionId], ...replay.snapshot };
           if (replay.event_cursor) nextCursors[inspectionId] = replay.event_cursor;
@@ -253,7 +258,6 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
             events: history, cursor: nextCursors[inspectionId] || null, ...inspectionFromDebuggerState(state),
           }, startedAt);
         }
-        if (!mounted.current || token !== refreshToken.current || signal.aborted) return false;
         const read: ExecutionList = {
           sessionId, snapshots: next, total: list.total ?? Object.keys(next).length, asked: branchesAsked(branches), cursors: nextCursors, fetchedAt: Date.now(),
         };

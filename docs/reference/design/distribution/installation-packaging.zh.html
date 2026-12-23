@@ -1,7 +1,7 @@
 <title>安装、打包、发布与升级</title>
 <meta name="description" content="谁用什么方式安装 OpenProgram，每个发行版包含什么，以及如何校验、升级和卸载。">
 <h1>安装、打包、发布与升级</h1>
-<p><strong>正式版本</strong>：v1.15.8 是这棵代码树构建的版本，也是最新打了标签的版本。每个平台和架构一份完整产品运行时。App 是<a href="#thin-shell">薄壳</a>加 seed；未签名的 macOS App 保持完整布局。CLI 只多启动器。检查、下载和平台交接见<a href="automatic-updates.zh.html">自动更新</a>。</p>
+<p><strong>正式版本</strong>：这棵代码树构建的是 <code translate="no">pyproject.toml</code> 里的版本；最新打了标签的版本见 <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a>。每个平台和架构一份完整产品运行时。App 是<a href="#thin-shell">薄壳</a>加 seed；未签名的 macOS App 保持完整布局。CLI 只多启动器。检查、下载和平台交接见<a href="automatic-updates.zh.html">自动更新</a>。</p>
 
 <h2>谁拿到什么</h2>
 <table class="stack">
@@ -33,7 +33,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">包含</th><td>固定的 CPython（3.12.10）、固定的 <code translate="no">uv</code>（0.11.16）、固定的 Git、OpenProgram、预构建 Web、带 Node.js 的独立 Ink 包。Node 只有这一份：在 macOS 和 Linux 上，Playwright 的 driver 通过一个链接运行在它上面（<code translate="no">scripts/release/share-runtime-node.py</code>），否则 Playwright 包会再带来约 115 MB 的另一份；Windows 两份都保留。能力列在 <code translate="no">scripts/release/product-runtime.json</code>：<code translate="no">web providers mcp memory channels search tui.ink browser.playwright</code></td></tr>
+<tr><th scope="row">包含</th><td>固定的 CPython（3.12.16）、固定的 <code translate="no">uv</code>（0.13.17）、固定的 Git、OpenProgram、预构建 Web、带 Node.js 的独立 Ink 包。Node 只有这一份：在 macOS 和 Linux 上，Playwright 的 driver 通过一个链接运行在它上面（<code translate="no">scripts/release/share-runtime-node.py</code>），否则 Playwright 包会再带来约 115 MB 的另一份；Windows 两份都保留。能力列在 <code translate="no">scripts/release/product-runtime.json</code>：<code translate="no">web providers mcp memory channels search tui.ink browser.playwright</code></td></tr>
 <tr><th scope="row">不含</th><td>Program、PyTorch、torchvision、OpenCV、EasyOCR、sentence-transformers、sherpa-onnx、semble、triton、NVIDIA/CUDA。Computer use 是内置工具，不带权重</td></tr>
 <tr><th scope="row">精简</th><td><code translate="no">scripts/release/trim-runtime.py</code> 去掉依赖包的测试、调试符号和 dugite Git 的 Credential Manager（1.5.1 中约 140 MB；Windows 的 MinGit 保留它，那里它是配置好的凭据助手）。macOS DMG 用 LZMA（<code translate="no">ULMO</code>）：原来 UDZO 是 729 MB，现在 420 MB</td></tr>
 <tr><th scope="row">内置文档</th><td>内置文档不带 <code translate="no">reference/design/</code>（66 MB，访问时跳转到公开站点），也不带剩下页面都没引用的图片和视频：公开站点和 README 用的导览视频与截图（约 60 MB）。两件事都由 <code translate="no">scripts/release/prune-bundled-docs.py</code> 完成，文档从约 74 MB 降到 12 MB。</td></tr>
@@ -88,7 +88,8 @@
 <thead><tr><th scope="col">问题</th><th scope="col">答案</th></tr></thead>
 <tbody>
 <tr><th scope="row">为什么用带版本号的名字</th><td>已安装的 v1.2.0 App 在最新发行版里按名字找 <code translate="no">OpenProgram-&lt;version&gt;-mac-&lt;arch&gt;.dmg</code>（或 <code translate="no">-unsigned</code>），这些名字必须存在。Codex、OpenCode 和 Goose 只发布不带版本号的名字，同样是一个文件一个名字；我们去掉的是同一份内容的第二个名字</td></tr>
-<tr><th scope="row">最新版下载链接</th><td><code translate="no">latest.html?OpenProgram-mac-arm64.dmg</code>（由 <code translate="no">docs/_static_root/latest.html</code> 发布在文档旁，用相对链接指向） 从 GitHub API 读最新发行版的文件列表，打开对应文件；拿不到答复就打开最新发行版页面。安装页和下载页上的 App 链接都经过它，所以没有哪个安装页写死某个版本，发新版时也不会过时。Claude Code 也是这样解析"最新"：靠指针和清单，而不是重复文件</td></tr>
+<tr><th scope="row">最新版下载链接</th><td>仓库里的页面用相对链接指向 <code translate="no">latest.html?OpenProgram-mac-arm64.dmg</code>，不写任何版本，也就不会过时。发布网站时，<code translate="no">scripts/docs_site/resolve_downloads.py</code> 把落地页和文档里的这类链接换成最新发行版中该文件自己的 URL。点一次就下载，不经过 GitHub API，也不受它每个地址每小时 60 次请求的限制。Claude Code 也是这样解析“最新”：靠指针和清单，而不是重复文件</td></tr>
+<tr><th scope="row"><code translate="no">latest.html</code></th><td>README 的链接打开它，因为 GitHub 按原文显示这些链接；没被替换的链接也打开它：发行版缺这个文件、发布时这一步失败，或 App 显示自带的文档。<code translate="no">docs/_static_root/latest.js</code> 从 GitHub API 返回的最新发行版文件列表里找到文件并开始下载。API 没有答复时（例如已用完 60 次请求），它读发布时写在旁边的 <code translate="no">newest-release.json</code>。找不到文件就打开发行版页面</td></tr>
 <tr><th scope="row">校验值</th><td>GitHub 在发布页上显示每个文件的 SHA-256，<code translate="no">release-manifest.json</code> 列出每个文件的路径、大小和 SHA-256。App 更新器按这份清单校验，发布说明的 App 表格在校验值一栏链接到它</td></tr>
 <tr><th scope="row">仍然上传</th><td>运行时归档的 <code translate="no">.sha256</code>：v1.2.0 的 <code translate="no">openprogram upgrade</code> 更新前要求按名字找到它。种子的 <code translate="no">.sha256</code>，命令行安装器会读</td></tr>
 </tbody>

@@ -119,12 +119,8 @@ async def apply(auth, app: Any = None) -> str:
             return _origin
         if _app is None:
             return ""
-        import uvicorn
-        config = uvicorn.Config(
-            _app, host=address, port=auth.port, lifespan="off", log_level="warning", access_log=False,
-            ws_max_size=128 * 1024 * 1024, proxy_headers=False, timeout_graceful_shutdown=1.0,
-        )
-        server = uvicorn.Server(config)
+        from openprogram.interfaces.server.ws_protocol import listener, listener_config
+        server = listener(listener_config(_app, address, auth.port, lifespan="off"))
         if wanted_origin not in getattr(auth, "effective_origins", ()):
             auth.allow_origins(added=[wanted_origin])
             _added_origin = wanted_origin

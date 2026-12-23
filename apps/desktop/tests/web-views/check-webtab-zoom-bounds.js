@@ -46,6 +46,7 @@ const sandbox = {
   },
   app: {},
   clipboard: { writeText: () => assert.fail("zoom checks must not write the clipboard") },
+  restartSilentWorker: () => assert.fail("zoom checks must not restart the Worker"),
   nativeMenuOwner: () => assert.fail("zoom checks must not invoke clipboard authorization"),
   UI_ORIGIN: "http://127.0.0.1:18100",
   process: { platform: "linux", env: {} },

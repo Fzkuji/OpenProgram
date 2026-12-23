@@ -1,5 +1,6 @@
 from pathlib import Path
 import subprocess
+from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from tests.support.transcript.history_wire import drawn_rows
@@ -102,7 +103,7 @@ window.applyDrawn=rows=>useSessionStore.getState().applyRead(sid,rows.map(withTo
         finally:browser.close()
 
 
-@pytest.mark.parametrize("delivery", ["accepted", "lost_ack", "stopped"])
+@pytest.mark.parametrize("delivery", ["accepted", "lost_ack", "unknown", "stopped"])
 def test_pending_steer_survives_reload_without_an_ordinary_send(tmp_path, delivery):
     from playwright.sync_api import sync_playwright, expect
     entry = r'''
@@ -113,43 +114,77 @@ import {QueuedMessages} from './components/chat/messages/editing/queued-messages
 import {PendingSteers} from './components/chat/messages/bubbles/pending-steers';
 import {useSendQueue,registerChatSender,reconcileAfterSessionLoad,holdSteeringForStop} from './lib/chat/send/send-queue';
 import {steerQueuedMessage} from './lib/chat/send/steer-message';
-import {useSessionStore,selectRow} from './lib/session-store';
-const sid='reload-steer';
-window.ordinary=[];
-registerChatSender(args=>{window.ordinary.push(args);return true});
-useSessionStore.setState({currentSessionId:sid,activeChatKey:sid,runningTasks:{[sid]:{session_id:sid,msg_id:'u',reply_id:'u_reply',execution_id:'exact-execution',status_version:7}}});
+import {useSessionStore} from './lib/session-store';
+import {setSocket} from './lib/runtime-bridge/state';
+const sid='reload-steer', branch='original-branch';
+const task={session_id:sid,branch_id:branch,msg_id:'u',reply_id:'u_reply',execution_id:'exact-execution',status_version:7};
+const active=!sessionStorage.stopped;
+window.ordinary=JSON.parse(sessionStorage.ordinary??'[]');
+registerChatSender(args=>{
+ window.ordinary.push(args);
+ sessionStorage.ordinary=JSON.stringify(window.ordinary);
+ return true;
+});
+useSessionStore.setState({currentSessionId:sid,activeChatKey:sid,
+ composerSettingsBySession:{[sid]:{active_branch_id:branch}},runningTasks:active?{[sid]:task}:{}});
+// Orphan adoption asks for a run state. Reply to that request, including
+// the idle state after Stop, without polling the queue or resubmitting.
+setSocket({readyState:WebSocket.OPEN,send(raw){
+ const frame=JSON.parse(raw);
+ if(frame.action==='get_run_state'&&frame.session_id===sid) reconcileAfterSessionLoad(sid,active,active?task:null);
+}});
 window.rows=()=>useSendQueue.getState().queues[sid]??[];
 window.submit=async()=>{
  const id=useSendQueue.getState().enqueue(sid,{text:'retain my instruction',thinking:'medium',webSearchEnabled:false,background:false});
  await steerQueuedMessage(sid,id);
 };
-window.confirm=()=>steerQueuedMessage(sid,rows()[0].id);
-window.hold=()=>holdSteeringForStop(sid);
+window.notifyExecution=()=>window.dispatchEvent(new CustomEvent('op:execution-update',{
+ detail:{execution:{session_id:sid,execution_id:task.execution_id,status:'running',status_version:8}},
+}));
+window.hold=()=>{holdSteeringForStop(sid);sessionStorage.stopped="1";};
 // A steer on its way into the turn shows at the end of the running reply; the
 // queue card keeps the ones that failed.
 createRoot(document.getElementById('root')).render(<QueryClientProvider client={new QueryClient()}><PendingSteers sessionId={sid} replyId="u_reply"/><QueuedMessages sessionId={sid}/></QueryClientProvider>);
-// Rows a reload left behind are adopted asynchronously (a Web Lock guards the
-// storage); the run-state reply the adoption asks for is what confirms their
-// receipts. Stand in for that reply once the rows are in.
-const adopted=()=>rows().length?reconcileAfterSessionLoad(sid,true):setTimeout(adopted,10);
-adopted();
 '''
     bundle = tmp_path / 'reload.js'
     subprocess.run(['node', '-e', "require('esbuild').buildSync({stdin:{contents:process.argv[3],resolveDir:process.argv[1],loader:'tsx'},bundle:true,format:'iife',platform:'browser',jsx:'automatic',loader:{'.css':'css'},outfile:process.argv[2],tsconfig:process.argv[1]+'/tsconfig.json'});", str(WEB), str(bundle), entry], cwd=ROOT, check=True, capture_output=True)
     commands = []
-    status = ['accepted']
+    receipts = []
+    status = 'accepted'
+
+    def is_receipt(response):
+        return urlsplit(response.url).path.startswith('/api/execution/command/')
 
     def route(request):
-        url = request.request.url
-        if '/api/execution/steer' in url:
-            command = request.request.post_data_json
+        req = request.request
+        url = req.url
+        path = urlsplit(url).path
+        if path == '/api/execution/steer':
+            assert req.method == 'POST'
+            assert req.headers['x-openprogram-session-id'] == 'reload-steer'
+            command = req.post_data_json
             commands.append(command)
             if delivery == 'lost_ack' and len(commands) == 1:
                 request.abort()
             else:
-                request.fulfill(json={'command': {'command_id': command['command_id'], 'status': status[0], 'rejection_code': 'superseded_by_cancel' if status[0] == 'rejected' else None}})
-        elif '/api/execution/' in url:
-            request.fulfill(json={'snapshot': {'session_id':'reload-steer','execution_id':'exact-execution','status_version':7,'status':'running','capabilities':{'steer':True}}})
+                request.fulfill(json={'command': {'command_id': command['command_id'], 'status': 'accepted'}})
+        elif path.startswith('/api/execution/command/'):
+            receipts.append((req.method, path, parse_qs(urlsplit(url).query), req.post_data))
+            original = commands[0]
+            if delivery == 'unknown' and status == 'accepted':
+                request.fulfill(status=404, json={'error': 'not_found', 'command_id': original['command_id']})
+                return
+            request.fulfill(headers={'Cache-Control': 'no-store'}, json={'command': {
+                'command_id': original['command_id'], 'execution_id': original['execution_id'],
+                'expected_version': original['expected_version'], 'kind': original['action'],
+                'status': status, 'rejection_code': 'superseded_by_cancel' if status == 'rejected' else None,
+            }})
+        elif path == '/api/execution/exact-execution':
+            request.fulfill(json={'snapshot': {
+                'session_id': 'reload-steer', 'execution_id': 'exact-execution', 'status_version': 7,
+                'status': 'running', 'capabilities': {'steer': True},
+                'foreground_task': {'branch_id': 'original-branch'},
+            }})
         elif url.endswith('/reload.js'):
             request.fulfill(body=bundle.read_text(), content_type='text/javascript; charset=utf-8')
         elif url.endswith('/reload.css'):
@@ -169,25 +204,52 @@ adopted();
             expect(page.locator('[data-queued-message], [data-pending-steer]')).to_have_count(1)
             assert len(commands) == 1
             original = commands[0]
+            identity = {
+                'type': 'execution.command', 'action': 'execution.steer', 'command_id': original['command_id'],
+                'execution_id': 'exact-execution', 'expected_version': 7,
+            }
+            assert original == {**identity, 'payload': {'message': 'retain my instruction'}}
             if delivery == 'stopped':
                 page.evaluate('hold()')
-            page.reload()
+            with page.expect_response(is_receipt) as restored:
+                page.reload()
+            assert restored.value.status == (404 if delivery == 'unknown' else 200)
             expect(page.locator('[data-queued-message], [data-pending-steer]')).to_contain_text('retain my instruction')
             page.wait_for_function('rows()[0]?.steerCommand && !rows()[0].injecting')
-            assert len(commands) >= 2
-            assert all(command == original for command in commands)
+            assert page.evaluate('rows()[0].steerCommand') == identity
+            assert page.evaluate('rows()[0].branchId') == 'original-branch'
+            assert page.evaluate('rows()[0].steerError ?? null') == {
+                'stopped': 'cancelled', 'unknown': 'unconfirmed',
+            }.get(delivery)
             assert page.evaluate('ordinary.length') == 0
-            status[0] = 'rejected' if delivery == 'stopped' else 'applied'
-            page.evaluate('confirm()')
+            # A live execution update triggers confirmation. Unknown and
+            # stopped commands use the client's own backoff without a click.
+            with page.expect_response(is_receipt) as terminal:
+                status = 'rejected' if delivery == 'stopped' else 'applied'
+                if delivery in ('accepted', 'lost_ack'):
+                    page.evaluate('notifyExecution()')
+            assert terminal.value.status == 200
+            page.wait_for_function('!rows()[0]?.steerCommand')
             if delivery == 'stopped':
                 expect(page.locator('[data-queued-message], [data-pending-steer]')).to_contain_text('Not sent')
                 page.reload()
                 expect(page.locator('[data-queued-message], [data-pending-steer]')).to_contain_text('Not sent')
                 assert page.evaluate('rows()[0].steerError') == 'cancelled'
+                assert page.evaluate('rows().map(row => [row.text, row.branchId, row.steerCommand ?? null])') == [
+                    ['retain my instruction', 'original-branch', None],
+                ]
             else:
                 expect(page.locator('[data-queued-message], [data-pending-steer]')).to_have_count(0)
+                assert not page.evaluate("Object.values(localStorage).some(v => v.includes('retain my instruction'))")
                 page.reload()
                 assert page.evaluate('rows().length') == 0
+            # Confirmation reads only the original receipt. Replaying the
+            # original body, even under the same command ID, is a failure.
+            assert len(receipts) >= 2
+            expected = ('GET', '/api/execution/command/' + original['command_id'],
+                        {'conversation_session_id': ['reload-steer'], 'receipt_only': ['1']}, None)
+            assert all(receipt == expected for receipt in receipts)
+            assert commands == [original]
             assert page.evaluate('ordinary.length') == 0
             assert not errors, errors
         finally:

@@ -73,7 +73,7 @@ try {
     }
     Remove-Item -LiteralPath $SourceDir, $NextBuildDir -Recurse -Force -ErrorAction SilentlyContinue
     $env:NEXT_IGNORE_INCORRECT_LOCKFILE = "1"
-    # Client source maps outgrow V8's default heap (a quarter of RAM) on a 7 GB machine.
+    # V8's default heap is a quarter of the RAM; keep the type check clear of it on a 7 GB machine.
     $PreviousNodeOptions = $env:NODE_OPTIONS
     $env:NODE_OPTIONS = "--max-old-space-size=4096 $PreviousNodeOptions".Trim()
     try {

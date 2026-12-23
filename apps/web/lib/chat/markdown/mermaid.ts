@@ -13,6 +13,9 @@ const RENDERED_MAX = 100;
 let loader: Promise<Mermaid> | null = null;
 let configuredFor = "";
 let sequence = 0;
+let themeGen = 0;
+let themeObserver: MutationObserver | null = null;
+let themeRefreshScheduled = false;
 
 /** Paint a CSS colour into one pixel and read it back as hex: mermaid's
  *  colour maths cannot parse oklch() or color-mix(), which themes use. */
@@ -42,8 +45,11 @@ function themeVariables() {
     probe.style.color = `var(${token}, ${fallback})`;
     return toHex(getComputedStyle(probe).color, fallback);
   };
+  const root = document.documentElement;
+  const themeMode = root.getAttribute("data-theme-mode") ?? "";
+  const colorScheme = getComputedStyle(root).colorScheme || "";
   const vars = {
-    darkMode: getComputedStyle(document.documentElement).colorScheme.includes("dark"),
+    darkMode: themeMode === "dark" || (themeMode !== "light" && colorScheme.includes("dark")),
     background: read("--bg-primary", "#ffffff"),
     primaryColor: read("--bg-secondary", "#f4f4f5"),
     primaryTextColor: read("--text-primary", "#18181b"),
@@ -58,11 +64,20 @@ function themeVariables() {
   return vars;
 }
 
+function themeSignature(vars: ReturnType<typeof themeVariables>): string {
+  const root = document.documentElement;
+  return JSON.stringify([
+    root.getAttribute("data-theme") ?? "",
+    root.getAttribute("data-theme-mode") ?? "",
+    vars,
+  ]);
+}
+
 async function mermaid(): Promise<Mermaid> {
   loader ??= import("mermaid").then((m) => m.default);
   const instance = await loader;
   const vars = themeVariables();
-  const key = JSON.stringify(vars);
+  const key = themeSignature(vars);
   if (key !== configuredFor) {
     instance.initialize({ startOnLoad: false, securityLevel: "strict", theme: "base", themeVariables: vars });
     configuredFor = key;
@@ -99,6 +114,11 @@ function attach(card: HTMLElement, svg: string) {
   const pre = card.querySelector<HTMLElement>(":scope > pre");
   const head = card.querySelector<HTMLElement>(":scope > .md-code-head");
   if (!pre || !head) return;
+  const existing = card.querySelector<HTMLElement>(":scope > .md-mermaid");
+  if (existing) {
+    existing.innerHTML = svg;
+    return;
+  }
   const figure = document.createElement("div");
   figure.className = "md-mermaid";
   figure.setAttribute("role", "img");
@@ -113,6 +133,55 @@ function attach(card: HTMLElement, svg: string) {
   toggle.setAttribute("aria-pressed", "false");
   head.querySelector(".md-code-copy")?.before(toggle);
   card.dataset.mermaid = "diagram";
+}
+
+/** Re-render every mounted Mermaid diagram under `root` for the active theme
+ *  while preserving each card's diagram/code toggle state. */
+export async function refreshMermaidThemes(root: ParentNode = document): Promise<void> {
+  if (typeof document === "undefined") return;
+  const cards = Array.from(
+    root.querySelectorAll<HTMLElement>('.md-code[data-mermaid="diagram"], .md-code[data-mermaid="code"]'),
+  );
+  const gen = ++themeGen;
+  configuredFor = "";
+  rendered.clear();
+  if (cards.length === 0) return;
+  await Promise.all(
+    cards.map(async (card) => {
+      const code = card.querySelector<HTMLElement>(":scope > pre > code");
+      if (!code) return;
+      const source = code.textContent ?? "";
+      const svg = await renderSource(source);
+      if (gen !== themeGen || !card.isConnected || !svg) return;
+      const figure = card.querySelector<HTMLElement>(":scope > .md-mermaid");
+      if (figure) {
+        figure.innerHTML = svg;
+      } else {
+        attach(card, svg);
+      }
+    }),
+  );
+}
+
+function ensureThemeObserver(): void {
+  if (themeObserver || typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+  const root = document.documentElement;
+  if (!root) return;
+  themeObserver = new MutationObserver(() => {
+    if (themeRefreshScheduled) return;
+    themeRefreshScheduled = true;
+    queueMicrotask(() => {
+      themeRefreshScheduled = false;
+      if (typeof document === "undefined") return;
+      const sig = themeSignature(themeVariables());
+      if (sig === configuredFor) return;
+      void refreshMermaidThemes(document);
+    });
+  });
+  themeObserver.observe(root, {
+    attributes: true,
+    attributeFilter: ["data-theme", "data-theme-mode", "style", "class"],
+  });
 }
 
 if (typeof document !== "undefined") {
@@ -133,6 +202,7 @@ if (typeof document !== "undefined") {
 /** Turn every not-yet-seen ```mermaid card under `root` into a diagram. */
 export function renderMermaidIn(root: ParentNode | null | undefined): void {
   if (!root || typeof document === "undefined") return;
+  ensureThemeObserver();
   root.querySelectorAll<HTMLElement>(".md-code:not([data-mermaid]) > pre > code.language-mermaid").forEach((code) => {
     const card = code.closest<HTMLElement>(".md-code");
     if (!card) return;

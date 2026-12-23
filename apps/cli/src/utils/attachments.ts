@@ -15,6 +15,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { basename, extname, isAbsolute, join, resolve } from 'path';
 import { execFileNoThrow } from '../runtime/utils/execFileNoThrow.js';
+import type { Attachment } from '../ws/wire.generated.js';
 
 export const IMAGE_TYPES: Record<string, string> = {
   png: 'image/png',
@@ -41,14 +42,6 @@ export interface PendingAttachment {
   path?: string;
   /** base64 bytes, images only. */
   data?: string;
-}
-
-export interface ChatAttachmentPayload {
-  type: 'image' | 'document';
-  data: string;
-  media_type: string;
-  filename?: string;
-  source_path?: string;
 }
 
 const extOf = (name: string): string => extname(name).slice(1).toLowerCase();
@@ -136,6 +129,21 @@ export function nextAttachmentNumber(existing: PendingAttachment[]): number {
   return max + 1;
 }
 
+/** `text` with its `own` attachments numbered after `others`. */
+export function relabelled(
+  text: string, own: PendingAttachment[], others: PendingAttachment[],
+): { text: string; attachments: PendingAttachment[] } {
+  if (!own.some((a) => others.some((b) => b.label === a.label))) return { text, attachments: own };
+  let next = nextAttachmentNumber([...others, ...own]);
+  let out = text;
+  const attachments = own.map((a) => {
+    const label = labelFor(a.kind, next++);
+    out = out.split(a.label).join(label);
+    return { ...a, label };
+  });
+  return { text: out, attachments };
+}
+
 export interface AttachFs {
   size: (path: string) => number;
   read: (path: string) => Buffer;
@@ -213,9 +221,9 @@ export function attachmentMarker(a: PendingAttachment): string {
 export function buildOutgoing(
   text: string,
   attachments: PendingAttachment[],
-): { text: string; attachments: ChatAttachmentPayload[] } {
+): { text: string; attachments: Attachment[] } {
   let out = text;
-  const payload: ChatAttachmentPayload[] = [];
+  const payload: Attachment[] = [];
   for (const a of attachments) {
     if (!out.includes(a.label)) continue;
     out = out.split(a.label).join(attachmentMarker(a));
@@ -225,7 +233,7 @@ export function buildOutgoing(
         data: a.data,
         media_type: a.mediaType,
         filename: a.filename,
-        ...(a.path ? { source_path: a.path } : {}),
+        source_path: a.path,
       });
     }
   }

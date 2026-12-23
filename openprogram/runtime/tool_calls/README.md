@@ -27,6 +27,7 @@ Design: docs/reference/design/runtime/core-boundary.html
 - **`identity.py`** — Which tool call the running code belongs to, and whose record is the call's
 - **`limits.py`** — What narrows the calls of a turn beyond their permission
 - **`record.py`** — What the record of a call keeps of its result, for every later request to send again
+- **`resources.py`** — Tool execution uses the same file reservations as approval checks
 - **`running.py`** — The tool calls in progress, here and on the other workers
 - **`screening.py`** — What a tool result goes through before the model, or the code that asked, reads it
 - **`threads.py`** — A tool's blocking work, in a thread that hears when nobody waits for it any more

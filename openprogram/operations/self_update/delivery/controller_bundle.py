@@ -17,6 +17,7 @@ from ..control.supervisor import _tree_digest
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 from openprogram.host._platform import filesystem
 from openprogram.host._platform.architecture import interpreter_architecture
+from openprogram.host._platform.dev_releases import FOLDER, Releases
 
 
 # Official release hashes (electron's checksums.json); a package.json bump must
@@ -299,13 +300,22 @@ def _private_python(runtime: Path) -> Path:
     return python
 
 
+def _controller_parts(runtime: Path, target: Path) -> list[tuple[Path, Path]]:
+    """What the controller runs from: of a development runtime, the release in use and what names it."""
+    release = Releases(runtime).named()
+    if release is None:
+        return [(runtime, target)]
+    parts = ("runtime-manifest.json", "bin", f"{FOLDER}/{release}")
+    return [(runtime / part, target / part) for part in parts]
+
+
 def clone_private_runtime(update_dir: Path, runtime: Path,
                           module: str = "openprogram.operations.self_update.control.dev_deploy") -> Path:
     """Copy a runtime into this update's directory and return its Python.
 
     A deploy replaces the development runtime while the controller runs,
     and this codebase imports lazily, so the controller runs from a copy
-    the deploy cannot touch. A clone costs
+    the deploy cannot touch or remove. A clone costs
     nothing on APFS. Re-entry probes the saved copy.
     """
     target = update_dir / "controller" / "runtime"
@@ -316,9 +326,12 @@ def clone_private_runtime(update_dir: Path, runtime: Path,
         with tempfile.TemporaryDirectory(prefix=".controller-", dir=target.parent) as temporary:
             staged = Path(temporary) / "runtime"
             clone = ["/bin/cp", "-cR"] if sys.platform == "darwin" else ["cp", "-R", "--reflink=auto"]
-            result = subprocess.run([*clone, str(runtime), str(staged)], capture_output=True, text=True, timeout=600)
-            if result.returncode != 0:
-                raise ValueError("could not copy the runtime for the controller: " + result.stderr.strip()[:500])
+            for source, destination in _controller_parts(runtime, staged):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                result = subprocess.run([*clone, str(source), str(destination)],
+                                        capture_output=True, text=True, timeout=600)
+                if result.returncode != 0:
+                    raise ValueError("could not copy the runtime for the controller: " + result.stderr.strip()[:500])
             filesystem.replace_file(staged, target)
     python = _private_python(target)
     _probe_runtime(target, python, module)

@@ -9,7 +9,7 @@
  */
 
 import { queuedMessagePayload } from "@/lib/chat/send/queued-attachments";
-import { steeringIntoTurn, useSendQueue, type QueuedMessage } from "@/lib/chat/send/send-queue";
+import { ownsSendBranch, sendBranch, steeringIntoTurn, useSendQueue, type QueuedMessage } from "@/lib/chat/send/send-queue";
 import { useSessionStore, type ChatMsg } from "@/lib/session-store";
 import { UserBubble } from "./user-bubble";
 
@@ -22,9 +22,10 @@ export function PendingSteers({ sessionId, replyId, bot = false }: { sessionId: 
     const task = s.runningTasks[sessionId];
     return Boolean(task?.msg_id) && (task?.reply_id === replyId || task?.msg_id === replyId);
   });
+  const branch = useSessionStore(s => rows.length ? sendBranch(s.composerSettingsBySession?.[sessionId]) : undefined);
   if (!ownsTurn) return null;
   return <>
-    {rows.filter(steeringIntoTurn).map(row => {
+    {rows.filter(row => steeringIntoTurn(row) && ownsSendBranch(row, branch)).map(row => {
       const payload = queuedMessagePayload(row);
       const previews = row.images?.length
         ? new Map(

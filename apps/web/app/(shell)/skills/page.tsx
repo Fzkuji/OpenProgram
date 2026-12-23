@@ -2,11 +2,9 @@
 
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
+import { capabilitiesPage } from "@/lib/abilities/page-code";
 
-const CapabilitiesPage = dynamic(
-  () => import("@/components/capabilities/capabilities-page").then((m) => m.CapabilitiesPage),
-  { ssr: false },
-);
+const CapabilitiesPage = dynamic(capabilitiesPage, { ssr: false });
 const SkillDetailPage = dynamic(
   () => import("@/components/skills/skill-detail-page").then((m) => m.SkillDetailPage),
   { ssr: false },

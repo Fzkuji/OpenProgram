@@ -6,6 +6,11 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
+from collections.abc import Callable, Iterable, Iterator
+from itertools import islice
+from typing import BinaryIO
 
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
@@ -68,8 +73,12 @@ _FILE_TYPE_EXTS: dict[str, tuple[str, ...]] = {
 }
 
 
-_RG_CONTENT_SEP_RE = re.compile(r"([:-])(\d+)\1")
-_RG_COUNT_SEP_RE = re.compile(r":(\d+)$")
+_RG_TIMEOUT_SECONDS = 60
+_DEFAULT_HEAD_LIMIT = 500
+_RG_CONTEXT_LINE_RE = re.compile(rb"\d+-")
+# rg says this about a binary file on a line without the NUL that ends a path.
+_RG_BINARY_NOTE_RE = re.compile(
+    rb": (?:binary file matches|WARNING: stopped searching binary file after match) \(found .*\)$")
 
 
 def _normalize_rg_glob(glob_pat: str) -> str:
@@ -81,48 +90,68 @@ def _normalize_rg_glob(glob_pat: str) -> str:
     return f"!{body}" if neg else body
 
 
-def _restore_rg_dir_lines(raw_stdout: str, base_dir: str, output_mode: str) -> str:
-    """Resolve relative paths emitted by `rg` running with `cwd=base_dir` back to absolute paths."""
-    if not raw_stdout:
-        return ""
-    restored: list[str] = []
-    for line in raw_stdout.split("\n"):
-        if not line or line == "--":
-            restored.append(line)
+def _rg_records(stream: BinaryIO, end: bytes) -> Iterator[bytes]:
+    """The records of rg's output as they arrive, so a search can stop early."""
+    rest = b""
+    while chunk := stream.read1(65536):
+        *records, rest = (rest + chunk).split(end)
+        yield from records
+    if rest:
+        yield rest
+
+
+def _split_rg_record(record: bytes, output_mode: str) -> tuple[bytes, bytes] | None:
+    """``(path, what follows it on the line)``, or ``None`` for a path that goes on."""
+    if output_mode == "files_with_matches":
+        return record, b""
+    path, nul, rest = record.partition(b"\0")
+    if nul:
+        context = output_mode == "content" and _RG_CONTEXT_LINE_RE.match(rest)
+        return path, (b"-" if context else b":") + rest
+    note = _RG_BINARY_NOTE_RE.search(record)
+    if note is not None:
+        return record[:note.start()], record[note.start():]
+    if output_mode == "count" and record.isdigit():
+        return b"", record  # On one file, ``-c`` prints the number alone.
+    return None
+
+
+def _rg_lines(
+    records: Iterable[bytes], output_mode: str, base_dir: str = "",
+    denied: Callable[[str], bool] | None = None,
+) -> Iterator[str]:
+    """The result lines for the records of ``rg --null``.
+
+    ``--null`` marks where a path ends, so one that itself looks like
+    ``name:12:`` is still read whole. Relative paths are joined to
+    ``base_dir``. Files the read policy denies are left out: rg runs
+    in-process here (no OS sandbox wraps it), so the policy has no other seam.
+    """
+    held = b""  # The start of a path that contains a line break.
+    started = separator = False
+    last: bytes | None = None
+    shown, hidden = "", False
+    for record in records:
+        if record == b"--" and not held:
+            separator = started  # Printed only between two groups that are.
             continue
-        trimmed = line[2:] if line.startswith(("./", ".\\")) else line
-        if os.path.isabs(trimmed):
-            restored.append(line)
+        found = _split_rg_record(held + record, output_mode)
+        if found is None:
+            held += record + b"\n"
             continue
-        if output_mode == "files_with_matches":
-            restored.append(os.path.normpath(os.path.join(base_dir, trimmed)))
+        held = b""
+        raw, rest = found
+        if raw != last:
+            last = raw
+            path = os.path.normpath(os.path.join(base_dir, raw.decode("utf-8", "surrogateescape"))) if raw else ""
+            hidden = bool(raw and denied is not None and denied(path))
+            shown = path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        if hidden:
             continue
-        if output_mode == "count":
-            m = _RG_COUNT_SEP_RE.search(trimmed)
-            if m is not None:
-                rel_file = trimmed[: m.start()]
-                full = os.path.normpath(os.path.join(base_dir, rel_file))
-                restored.append(f"{full}{trimmed[m.start():]}")
-            else:
-                restored.append(os.path.normpath(os.path.join(base_dir, trimmed)))
-            continue
-        # Content mode (`path:line:text` or `path-line-text`): prefer an existing file boundary.
-        chosen_idx: int | None = None
-        first_idx: int | None = None
-        for m in _RG_CONTENT_SEP_RE.finditer(trimmed):
-            if first_idx is None:
-                first_idx = m.start()
-            candidate = os.path.join(base_dir, trimmed[: m.start()])
-            if os.path.exists(candidate) and not os.path.isdir(candidate):
-                chosen_idx = m.start()
-                break
-        split_at = chosen_idx if chosen_idx is not None else first_idx
-        if split_at is not None:
-            full = os.path.normpath(os.path.join(base_dir, trimmed[:split_at]))
-            restored.append(f"{full}{trimmed[split_at:]}")
-        else:
-            restored.append(line)
-    return "\n".join(restored)
+        if separator:
+            yield "--"
+        started, separator = True, False
+        yield shown + rest.removesuffix(b"\r").decode("utf-8", "replace")
 
 
 def _compile_fallback_glob(glob_pat: str | None):
@@ -149,10 +178,20 @@ def _compile_fallback_glob(glob_pat: str | None):
     return _matches
 
 
-def _paginate_lines(lines: list[str], *, offset: int, head_limit: int | None) -> list[str]:
+def _page(rows: Iterable[str], *, offset: int, head_limit: int | None) -> str:
+    """The asked lines of ``rows``, read no further than needed to know whether more follow."""
     start = max(0, int(offset))
-    cap = 500 if head_limit is None else max(1, int(head_limit))
-    return lines[start : start + cap]
+    cap = _DEFAULT_HEAD_LIMIT if head_limit is None else max(1, int(head_limit))
+    paged = list(islice(rows, start, start + cap + 1))
+    if not paged:
+        return "No matches"
+    if len(paged) <= cap:
+        return "\n".join(paged)
+    # The first page takes files in the order rg's threads finish them, so
+    # only a later page, which is sorted, can say where the next one starts.
+    onward = f", or continue with offset={start + cap}" if start else ""
+    note = f"[More results follow these {cap} lines; narrow pattern, path, glob or file_type{onward}.]"
+    return "\n".join([*paged[:cap], note])
 
 
 def _run_rg(
@@ -197,71 +236,55 @@ def _run_rg(
         if norm_glob and norm_glob != "!":
             cmd.extend(["--glob", norm_glob])
     is_dir = os.path.isdir(path)
+    cmd.append("--null")
+    if offset > 0:
+        cmd.extend(["--sort", "path"])  # Pages of a search must follow one order.
     cmd.extend(["--", pattern, "." if is_dir else path])
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=path if is_dir else None,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-        )
-    except subprocess.TimeoutExpired:
-        return "Error: rg timed out after 60s; narrow `path` or add `glob`/`file_type`."
-    if proc.returncode not in (0, 1):
-        return f"Error: rg exited {proc.returncode}: {proc.stderr.strip()}"
-    raw_out = proc.stdout.rstrip("\n")
-    if is_dir and raw_out:
-        raw_out = _restore_rg_dir_lines(raw_out, path, output_mode)
-    out = _drop_denied_lines(raw_out)
-    if not out:
-        return "No matches"
-    paged = _paginate_lines(out.split("\n"), offset=offset, head_limit=head_limit)
-    return "\n".join(paged) if paged else "No matches"
-
-
-def _line_path(line: str) -> str:
-    """The file path an rg output line starts with.
-
-    ``-l`` emits bare path, ``-c`` emits ``path:count``, ``-n -H`` emits
-    ``path:line:text``, and ``-A/-B/-C`` context lines emit ``path-line-text``.
-    A path may itself contain colons or dashes, so walk delimiter positions
-    from right to left and return the longest prefix that is an existing file.
-    """
-    if os.path.exists(line):
-        return line
-    for sep in (":", "-"):
-        idx = len(line)
-        while True:
-            idx = line.rfind(sep, 0, idx)
-            if idx < 0:
-                break
-            head = line[:idx]
-            if os.path.exists(head):
-                return head
-    return line
-
-
-def _drop_denied_lines(out: str) -> str:
-    """Remove result lines naming a deny-read path. rg runs in-process
-    here (no OS sandbox wraps it), so the policy has no other seam."""
     from ._read_denier import read_denier
-    denied = read_denier()
-    if denied is None or not out:
+
+    timed_out = threading.Event()
+    with (
+        tempfile.TemporaryFile() as errors,
+        subprocess.Popen(
+            cmd, cwd=path if is_dir else None, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=errors,
+        ) as proc,
+    ):
+        def stop() -> None:
+            timed_out.set()
+            proc.kill()
+
+        # A search without matches prints nothing, so no read would time out.
+        timer = threading.Timer(_RG_TIMEOUT_SECONDS, stop)
+        timer.daemon = True
+        timer.start()
+        ended = False
+
+        def records() -> Iterator[bytes]:
+            nonlocal ended
+            assert proc.stdout is not None
+            yield from _rg_records(proc.stdout, b"\0" if output_mode == "files_with_matches" else b"\n")
+            ended = True
+
+        try:
+            out = _page(
+                _rg_lines(records(), output_mode, path if is_dir else "", read_denier()),
+                offset=offset, head_limit=head_limit,
+            )
+            if not ended:
+                return out  # The page is full; what rg still finds is not needed.
+            proc.wait()
+        finally:
+            timer.cancel()
+            timer.join()
+            proc.kill()
+        if timed_out.is_set():
+            return (f"Error: rg timed out after {_RG_TIMEOUT_SECONDS}s; "
+                    "narrow `path` or add `glob`/`file_type`.")
+        if proc.returncode not in (0, 1):
+            errors.seek(0)
+            return f"Error: rg exited {proc.returncode}: {errors.read().decode('utf-8', 'replace').strip()}"
         return out
-    kept: list[str] = []
-    for line in out.split("\n"):
-        if line == "--":
-            if kept and kept[-1] != "--":
-                kept.append(line)
-            continue
-        if not denied(_line_path(line)):
-            kept.append(line)
-    while kept and kept[-1] == "--":
-        kept.pop()
-    return "\n".join(kept)
 
 
 def _matches_file_type(filename: str, file_type: str | None) -> bool:
@@ -344,7 +367,10 @@ def _run_python_fallback(
     b_ctx = max(0, int(before_context if before_context is not None else (context_lines or 0)))
     a_ctx = max(0, int(after_context if after_context is not None else (context_lines or 0)))
 
+    wanted = max(0, int(offset)) + (_DEFAULT_HEAD_LIMIT if head_limit is None else max(1, int(head_limit)))
     for fp in candidates:
+        if len(content_lines if output_mode == "content" else files_with_matches) > wanted:
+            break  # Enough for the page, and to say that more follow.
         try:
             if os.path.getsize(fp) > _MAX_FALLBACK_FILE_BYTES:
                 continue
@@ -392,13 +418,9 @@ def _run_python_fallback(
 
     if output_mode == "count":
         rows = [f"{fp}:{n}" for fp, n in counts.items()]
-        paged = _paginate_lines(rows, offset=offset, head_limit=head_limit)
-        return "\n".join(paged) if paged else "No matches"
-    if output_mode == "content":
-        paged = _paginate_lines(content_lines, offset=offset, head_limit=head_limit)
-        return "\n".join(paged) if paged else "No matches"
-    paged = _paginate_lines(files_with_matches, offset=offset, head_limit=head_limit)
-    return "\n".join(paged) if paged else "No matches"
+    else:
+        rows = content_lines if output_mode == "content" else files_with_matches
+    return _page(rows, offset=offset, head_limit=head_limit)
 
 
 @function(

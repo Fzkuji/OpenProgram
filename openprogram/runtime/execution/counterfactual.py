@@ -194,9 +194,16 @@ class CounterfactualReplayEngine:
 
             replayed_steps.append(cur)
 
-        tot_in = sum(s.tokens_in for s in replayed_steps)
-        tot_out = sum(s.tokens_out for s in replayed_steps)
-        tot_cost = round(sum(s.cost_usd for s in replayed_steps), 8)
+        if step_executor is None:
+            # A simulated override spends nothing new. The original bill can
+            # include usage not itemized on individual steps.
+            tot_in = baseline.total_tokens_in
+            tot_out = baseline.total_tokens_out
+            tot_cost = baseline.total_cost_usd
+        else:
+            tot_in = sum(s.tokens_in for s in replayed_steps)
+            tot_out = sum(s.tokens_out for s in replayed_steps)
+            tot_cost = round(sum(s.cost_usd for s in replayed_steps), 8)
         if any(s.status in {"failed", "error"} for s in replayed_steps):
             cf_status = "failed"
         elif any(s.status == "cancelled" for s in replayed_steps):

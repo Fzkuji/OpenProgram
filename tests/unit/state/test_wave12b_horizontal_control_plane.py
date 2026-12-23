@@ -122,7 +122,6 @@ class _MockWS:
 @pytest.fixture(autouse=True)
 def _clean_singletons(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     monkeypatch.delenv("OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", raising=False)
     monkeypatch.delenv("OPENPROGRAM_SHARED_LIMITERS", raising=False)
     monkeypatch.delenv("OPENPROGRAM_STATE_BACKEND", raising=False)
@@ -173,13 +172,21 @@ def test_distributed_queue_adapter_sqlite_and_redis(tmp_path, monkeypatch) -> No
         assert adapter.nack("runs", j_high, consumer="w2") is False
         assert adapter.ack("runs", j_high, consumer="w1") is True
 
+        # Only its owner extends a lease; extended, it outlasts its first timeout
+        assert adapter.extend_lease("runs", j_low, consumer="w1", visibility_timeout_s=60.0) is False
+        clock.now += 9.0
+        assert adapter.extend_lease("runs", j_low, consumer="w2", visibility_timeout_s=10.0) is True
+        clock.now += 9.0
+        assert adapter.lease_next("runs", consumer="w3", visibility_timeout_s=10.0) is None
+
         # Visibility timeout expiry makes j_low redeliverable to w3 with attempts=2
-        clock.now += 11.0
+        clock.now += 2.0
         redelivered = adapter.lease_next("runs", consumer="w3", visibility_timeout_s=10.0)
         assert redelivered is not None
         assert redelivered.job_id == j_low
         assert redelivered.attempts == 2
         assert redelivered.lease_owner == "w3"
+        assert adapter.extend_lease("runs", j_low, consumer="w2") is False  # taken over
 
         # nack returns it ready
         assert adapter.nack("runs", j_low, consumer="w3", delay_s=0.0) is True
@@ -207,6 +214,10 @@ def test_distributed_queue_adapter_sqlite_and_redis(tmp_path, monkeypatch) -> No
     assert radapter.queue_depth("q") == {"ready": 2, "leased": 0, "total": 2}
     got1 = radapter.lease_next("q", consumer="ra", visibility_timeout_s=5.0)
     assert got1 is not None and got1.job_id == r2
+    assert radapter.extend_lease("q", r2, consumer="rb") is False
+    assert radapter.extend_lease("q", r2, consumer="ra", visibility_timeout_s=20.0) is True
+    rclock.now += 10.0
+    assert radapter.queue_depth("q") == {"ready": 1, "leased": 1, "total": 2}
     assert radapter.nack("q", r2, consumer="ra") is True
     assert radapter.ack("q", r2, consumer="ra") is False  # already nacked
     got2 = radapter.lease_next("q", consumer="rb", visibility_timeout_s=5.0)

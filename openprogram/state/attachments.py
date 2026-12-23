@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -245,16 +246,38 @@ def _channel_attachment_dirs() -> list[Path]:
         return []
 
 
+def _is_link(info: os.stat_result) -> bool:
+    """Whether an ``lstat`` names something that leads elsewhere: a symlink,
+    or on Windows a junction."""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
+
+
 def _chats_roots(state: Path | None) -> list[Path]:
     """Every project's ``chats/`` folder: where conversations keep files."""
     if state is None:
         return []
-    root = state / "projects"
+    found: list[Path] = []
     try:
-        return [(entry / "chats").resolve() for entry in sorted(root.iterdir())
-                if not entry.name.startswith(".") and (entry / "chats").is_dir()]
+        # Resolved once for all projects; below it only a link can lead away.
+        root = str((state / "projects").resolve())
+        for name in sorted(os.listdir(root)):
+            if name.startswith("."):
+                continue
+            project = os.path.join(root, name)
+            chats = os.path.join(project, "chats")
+            try:
+                info = os.lstat(chats)
+                linked = _is_link(info) or _is_link(os.lstat(project))
+            except OSError:
+                continue
+            if linked:
+                if os.path.isdir(chats):
+                    found.append(Path(chats).resolve())
+            elif stat.S_ISDIR(info.st_mode):
+                found.append(Path(chats))
     except OSError:
         return []
+    return found
 
 
 def _session_meta(session_id: str) -> dict:
@@ -297,7 +320,7 @@ def _session_repo_candidates(session_id: str) -> list[Path]:
         return []
     from openprogram.state.store.session.files.placement import LOCATIONS_FILE
 
-    root = state / "projects"
+    root = (state / "projects").resolve()
     if (root / ".deleted" / session_id).is_file():
         return []
     candidates: list[Path] = []
@@ -308,14 +331,19 @@ def _session_repo_candidates(session_id: str) -> list[Path]:
     recorded = locations.get(session_id) if isinstance(locations, dict) else None
     if isinstance(recorded, str):
         candidates.append(Path(recorded).expanduser())
-    candidates.extend(chats / session_id for chats in _chats_roots(state))
+    try:
+        projects = sorted(name for name in os.listdir(root) if not name.startswith("."))
+    except OSError:
+        projects = []
+    # A plain look in each: only a folder that is there has to be resolved.
+    kept = (os.path.join(root, name, "chats", session_id) for name in projects)
+    candidates.extend(Path(path) for path in kept if os.path.exists(path))
     valid: list[Path] = []
     seen: set[Path] = set()
     for candidate in candidates:
         try:
             resolved = candidate.resolve()
-            root_resolved = root.resolve()
-            if not resolved.is_relative_to(root_resolved):
+            if not resolved.is_relative_to(root):
                 continue
             if resolved in seen:
                 continue
@@ -465,12 +493,15 @@ def resolve_within(path: str | os.PathLike, roots: Iterable[Path]) -> Optional[P
         target = Path(os.path.expanduser(str(path))).resolve()
     except (OSError, ValueError):
         return None
+    plain: set[Path] = set()
+    guarded: list[WorkdirRoot] = []
     for root in roots:
-        try:
-            if target == root or target.is_relative_to(root):
-                if isinstance(root, WorkdirRoot) and not root.admits(target):
-                    continue
-                return target
-        except ValueError:
-            continue
-    return None
+        if isinstance(root, WorkdirRoot):
+            guarded.append(root)
+        else:
+            plain.add(root)
+    # By the folders above the target: their number is its depth, while there
+    # is a root for every project.
+    if target in plain or not plain.isdisjoint(target.parents):
+        return target
+    return target if any(root.admits(target) for root in guarded) else None

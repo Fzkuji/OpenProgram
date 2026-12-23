@@ -25,7 +25,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { JumpLatestButton } from "../messages/list/jump-latest-button";
 import { ViewControls } from "./view-controls";
 
-import { selectRow, selectViewRows, useMessageIds, useSessionStore } from "@/lib/session-store";
+import { selectRow, useMessageIds, useSessionStore } from "@/lib/session-store";
 import { HISTORY_PROTOCOL, holdsHistoryWindow, useSessionHistory } from "@/lib/chat/history/session-history";
 import { COMPOSER_RESERVE_SHRINK_EVENT, COMPOSER_TUCK_SHIFT_EVENT, composerSliding, visibleComposerHeight } from "@/lib/chat/history/chat-scroll";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -49,8 +49,7 @@ import { TranscriptRows, usePlacedDecisions } from "../messages/list/transcript-
 import { ConversationFind } from "../messages/navigation/conversation-find";
 import { MessageRail } from "../messages/navigation/message-rail";
 import { BotViewContext } from "../messages/list/transcript-view-scope";
-import { timeBreakSignature, timeBreaks } from "@/lib/chat/transcript/bot-view";
-import { useBotView } from "@/lib/chat/transcript/use-bot-view";
+import { useBotTimeLabels, useBotView } from "@/lib/chat/transcript/use-bot-view";
 
 export const PeerSessionPane = memo(function PeerSessionPane({
   tabId,
@@ -168,16 +167,7 @@ export const PeerSessionPane = memo(function PeerSessionPane({
   const chatKey = scrollKey;
   // The pane draws its conversation as the main chat would, bot view included.
   const botView = useBotView(sessionId);
-  const timeSig = useSessionStore((s) =>
-    botView && sessionId ? timeBreakSignature(ids, selectViewRows(sessionId)(s)) : "",
-  );
-  const timeLabels = useMemo(() => {
-    void timeSig;
-    return timeBreaks(ids.flatMap((id) => {
-      const message = selectRow(sessionId, id)(useSessionStore.getState());
-      return message ? [message] : [];
-    }));
-  }, [ids, sessionId, timeSig]);
+  const timeLabels = useBotTimeLabels(sessionId, ids, botView);
   const botContext = useMemo(() => botView ? { breaks: timeLabels } : null, [botView, timeLabels]);
   const placedDecisions = usePlacedDecisions(sessionId, ids);
   const [railTarget, setRailTarget] = useState<string | null>(null);

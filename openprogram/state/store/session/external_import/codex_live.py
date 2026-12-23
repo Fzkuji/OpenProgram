@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -21,12 +20,11 @@ from typing import Any, Optional
 from openprogram.state.store.appended_lines import FileMark, read_new
 
 from . import _fast_json
+from .followed_files import FollowedFiles
 from .model import Activity
 from .codex import _tool_block
 from .timeparse import parse_timestamp
 
-#: How many rollouts are followed at once; the one read longest ago is let go first.
-FOLLOWED = 12
 #: An open turn counts as running this long after the rollout's last write: a Codex that
 #: exited mid-turn never closes it.
 QUIET_SECONDS = 600.0
@@ -65,7 +63,7 @@ class _Rollout:
 
 class LiveRollouts:
     def __init__(self) -> None:
-        self._followed: OrderedDict[str, _Rollout] = OrderedDict()
+        self._followed: FollowedFiles[_Rollout] = FollowedFiles()
         self._lock = threading.Lock()
 
     def activity(self, path: Path) -> Optional[Activity]:
@@ -74,7 +72,7 @@ class LiveRollouts:
             return None  # an archived rollout is never written again
         key = str(path)
         with self._lock:
-            rollout = self._followed.pop(key, None) or _Rollout()
+            rollout = self._followed.take(key) or _Rollout()
             read = read_new(key, rollout.mark)
             if read is not None:
                 if read.restarted:
@@ -93,9 +91,7 @@ class LiveRollouts:
                     rollout.written = path.stat().st_mtime
                 except OSError:
                     pass
-            self._followed[key] = rollout
-            while len(self._followed) > FOLLOWED:
-                self._followed.popitem(last=False)
+            self._followed.keep(key, rollout)
         if not rollout.open or time.time() - rollout.written > QUIET_SECONDS:
             return None
         if rollout.tools:
@@ -103,5 +99,5 @@ class LiveRollouts:
         return Activity("thinking", None, rollout.since)
 
 
-#: The rollouts followed by this Worker.
+#: The rollouts this process follows.
 rollouts = LiveRollouts()

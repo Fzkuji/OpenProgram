@@ -60,6 +60,16 @@ _log = logging.getLogger(__name__)
 
 #: 一轮被 ``/stop`` 停下, 又没有可发的文本时, 占位变成这句.
 STOPPED_REPLY = "已停止。"
+#: 回复只有附件、没有文字时, 占位变成这句.
+FILES_SENT_REPLY = "文件已发送。"
+#: 一轮停在审批或提问上, 请求本身由 _question_bridge 另发一条.
+WAITING_REPLY = "⏸ 等你处理下面的请求，处理后会继续。"
+#: 只能在电脑上完成的系统授权.
+SYSTEM_ACCESS_REPLY = "⏸ 需要在电脑上打开 OpenProgram 授予系统权限，授权后会继续。"
+#: 在别处被暂停.
+PAUSED_REPLY = "⏸ 已暂停，继续运行后回复会发到这里。"
+#: 占位已经发出、轮次还没准入时 worker 要停: 消息留给下次启动.
+RESTARTING_REPLY = "OpenProgram 正在重启，重启后会回答这条消息。"
 
 _SESSION_LOCKS: dict[str, list] = {}
 _SESSION_LOCKS_GUARD = threading.Lock()
@@ -146,16 +156,47 @@ def _reserve_run_slot(session_key: str, owner: str, *, wait_seconds: float) -> b
     占 slot 要读会话 (在会话锁下). 等锁也算在这段时间里: 时间到了还拿不到锁,
     抛 ``SessionLockTimeout`` (slot 可能是空的, 只是会话被占着). ``0`` 表示
     一点不等, 锁也不等."""
-    from openprogram.runtime.conversation.run_control import run_slot
+    from openprogram.runtime.conversation.run_control import is_worker_draining, run_slot
     deadline = time.monotonic() + wait_seconds
     while not run_slot.reserve(session_key, owner,
                                lock_wait=max(0.0, deadline - time.monotonic())):
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if remaining <= 0 or is_worker_draining():
             return False
         with _RUN_SLOT_COND:
             _RUN_SLOT_COND.wait(timeout=min(RUN_SLOT_POLL_SECONDS, remaining))
     return True
+
+
+def _reserve_after_restart(session_key: str, owner: str) -> bool:
+    """:func:`_reserve_run_slot` for a message that waited behind a turn when
+    the worker stopped.
+
+    A message admitted while the restart still decides about that turn would
+    replace it (``recovery/restart.py``), and it waits for the turn as long
+    as it would have without a restart. Not while the turn itself waits for
+    the person: then it is answered "busy" like any other message."""
+    from openprogram.runtime.conversation.run_control import is_worker_draining, run_slot
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.model import ExecutionStatus
+    from openprogram.runtime.execution.projections.foreground import active_foreground_task
+    from openprogram.runtime.execution.recovery import restart
+
+    store = default_store()
+    while not is_worker_draining():
+        if restart.conversation_settling(store, session_key):
+            time.sleep(RUN_SLOT_POLL_SECONDS)
+        elif _reserve_run_slot(session_key, owner, wait_seconds=RUN_SLOT_WAIT_SECONDS):
+            # Startup recovery may have found the turn cut off just now.
+            if not restart.conversation_settling(store, session_key):
+                return True
+            run_slot.release(session_key, owner)
+            notify_run_slot_released(session_key)
+        else:
+            running = active_foreground_task(store, session_key)
+            if running is not None and running["status"] == ExecutionStatus.PAUSED.value:
+                return False
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +222,9 @@ def dispatch_inbound(
     room_full_access: bool = False,
     on_busy: Optional[Callable[[], None]] = None,
     on_session_locked: Optional[Callable[[], None]] = None,
+    request_id: Optional[str] = None,
+    on_admitted: Optional[Callable[[], None]] = None,
+    left_by_restart: bool = False,
 ) -> Optional[str]:
     """End-to-end inbound handling.
 
@@ -222,7 +266,14 @@ def dispatch_inbound(
     ``on_session_locked`` — 拿到 session 锁、轮次即将开始时调用一次,
     同一 peer 的下一条消息从这时起才能往下走.
 
-    Never raises into the channel's poll loop — any failure (no
+    ``request_id`` — 这条消息在准入时记下的 ``client_request_id``. 同一条
+    消息已经准入过就什么也不做. ``on_admitted`` 在准入落盘后调用一次.
+    Worker 正在停止时不再准入它, 抛 ``_journal.LeftForNextStart``.
+
+    ``left_by_restart`` — 这条消息在重启前就排着队: 重启要接着跑的那一轮
+    先跑完, 它再开始.
+
+    Otherwise never raises into the channel's poll loop — any failure (no
     provider configured, runtime crash, etc.) is flattened into an
     error-shaped reply string that the bot can surface to the user
     rather than silently dropping the message.
@@ -250,18 +301,19 @@ def dispatch_inbound(
         room_full_access,
     )
     _question_actor.update({
-        "project_ids": ["default"],
         "session_ids": [session_key],
         "execution_actions": ["execution.wait.answer", "execution.wait.decline"],
     })
-    from openprogram.interfaces.channels.inbound._question_commands import try_handle_question_command
+    from openprogram.interfaces.channels.inbound._question_commands import (
+        NOT_YOURS_REPLY, try_handle_question_command,
+    )
     from openprogram.interfaces.channels.inbound import _active_turns
     _running = _active_turns.get(session_key)
     if (_running is not None and _running.peer_kind != "direct"
             and _running.speaker_id != (speaker_id or "")
             and (user_text or "").lstrip().lower().startswith(("/answer", "/decline"))):
         # 群里一轮停在提问上时, 只有发起这一轮的人能回答.
-        return "只有发起这个问题的人可以回答它。"
+        return NOT_YOURS_REPLY
     _receipt = try_handle_question_command(
         user_text, session_key, actor=_question_actor,
     )
@@ -289,6 +341,8 @@ def dispatch_inbound(
             attachments=attachments, block_stream=block_stream,
             ambient=ambient, memory_mode=memory_mode, thread_id=thread_id,
             room_full_access=room_full_access, on_busy=on_busy,
+            request_id=request_id, on_admitted=on_admitted,
+            left_by_restart=left_by_restart,
         )
 
 
@@ -385,6 +439,11 @@ def stop_current_work(
     return "✓ 已停止正在进行的任务。" if stopped else "现在没有正在进行的任务。"
 
 
+def _already_admitted(session_key: str, request_id: str) -> bool:
+    from openprogram.runtime.execution import default_store
+    return default_store().execution_for_request(session_key, request_id) is not None
+
+
 def _stopped_on_request(store, execution_id: str) -> bool:
     from openprogram.runtime.execution.model import ExecutionStatus
     execution = store.get_execution(execution_id)
@@ -418,6 +477,9 @@ def _run_session_turn(
     thread_id: Optional[str] = None,
     room_full_access: bool = False,
     on_busy: Optional[Callable[[], None]] = None,
+    request_id: Optional[str] = None,
+    on_admitted: Optional[Callable[[], None]] = None,
+    left_by_restart: bool = False,
 ) -> Optional[str]:
     """路由已完成、session 锁已持有 — 跑一个完整 turn: load session →
     agent turn → 持久化 → broadcast. 返回值语义同 dispatch_inbound.
@@ -425,16 +487,30 @@ def _run_session_turn(
     先占会话的 run slot: 占不到时这条消息不开启一轮. 房间事件没人在等
     回复, 不等也不回话."""
     from openprogram.interfaces.channels.inbound import _active_turns
-    from openprogram.runtime.conversation.run_control import run_slot
+    from openprogram.interfaces.channels.inbound._journal import LeftForNextStart
+    from openprogram.runtime.conversation.run_control import is_worker_draining, run_slot
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
     slot = {"owner": uuid.uuid4().hex[:12], "execution_id": None,
-            "on_busy": on_busy or (lambda: None)}
+            "on_busy": on_busy or (lambda: None),
+            "request_id": request_id, "on_admitted": on_admitted or (lambda: None)}
+    if request_id and _already_admitted(session_key, request_id):
+        # Worker 在准入之后、消息文件删掉之前停了; 那一轮由执行恢复接着跑.
+        return None
     try:
-        reserved = _reserve_run_slot(
-            session_key, slot["owner"],
-            wait_seconds=0.0 if ambient else RUN_SLOT_WAIT_SECONDS,
-        )
+        reserved = _reserve_after_restart(session_key, slot["owner"]) if left_by_restart else (
+            _reserve_run_slot(
+                session_key, slot["owner"],
+                wait_seconds=0.0 if ambient else RUN_SLOT_WAIT_SECONDS,
+            ))
+        if request_id and is_worker_draining():
+            # 这时准入的一轮会被拒绝, 消息就丢了.
+            if reserved:
+                run_slot.release(session_key, slot["owner"])
+                notify_run_slot_released(session_key)
+            raise LeftForNextStart
     except SessionLockTimeout:
+        if request_id and is_worker_draining():
+            raise LeftForNextStart from None
         # 会话锁没等到: 什么都没占, 这条没进对话.
         slot["on_busy"]()
         if ambient:
@@ -483,12 +559,19 @@ def _run_turn_body(*, channel: str, account_id: str, ambient: bool,
     """一个 turn 的兜底: 任何一步意外抛异常 (session 加载等) 都变成一条
     ``[error] …`` 送到用户面前 — 改进占位消息 (改不了就新发); 没有占位
     时返回给 adapter 发. 线程不会无声死掉, 占位不会卡在 "⏳"."""
+    from openprogram.interfaces.channels.inbound._journal import LeftForNextStart
     turn: dict = {"placeholder": None, "streamer": None}
     try:
         return _run_turn_core(
             channel=channel, account_id=account_id, ambient=ambient,
             thread_id=thread_id, turn=turn, **kwargs,
         )
+    except LeftForNextStart:
+        if turn["streamer"] is not None:
+            turn["streamer"].close()
+        if turn["placeholder"] is not None:
+            _finish_placeholder(turn["placeholder"], RESTARTING_REPLY, thread_id=thread_id)
+        raise
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] channel turn failed", channel, account_id)
         err_text = f"[error] {type(e).__name__}: {e}"
@@ -660,6 +743,7 @@ def _run_turn_core(
     from openprogram.runtime.conversation.turn_admission.turn_input import build_turn_request
 
     captured_user_id: list[str] = []
+    written = _WrittenText()
 
     def _own_turn(msg_id) -> bool:
         # 本轮的事件带 chat_ack 里的用户消息 id (或它的 _reply); 同一
@@ -696,6 +780,10 @@ def _run_turn_core(
         # Progress streaming: 按 tool 边界 edit 占位消息.
         if progress_handle is None:
             return
+        if (env.get("type") == "chat_response" and data.get("type") == "stream_event"
+                and data.get("session_id") in (None, session_key)
+                and _own_turn(data.get("msg_id"))):
+            written.observe(ev)
         if ev_type == "tool_use":
             tool_name = ev.get("tool") or "?"
             progress_lines.append(f"⚙ {tool_name}")
@@ -725,18 +813,28 @@ def _run_turn_core(
         peer_kind=peer.get("kind") or "direct",
         thinking_effort=run_cfg.thinking_effort,
         attachments=attachments or None,
+        channel_origin=_origin_to_keep(
+            meta, channel=channel, account_id=account_id, thread_id=thread_id, ambient=ambient),
     )
     from openprogram.interfaces.channels.inbound._room import memory_override
     req.memory_policy_override = memory_override(memory_mode)
     adapter = CanonicalAgentAdapter(event_sink=_on_event)
     admission = None
+    if slot["request_id"]:
+        # 上次看过之后发了占位, 那是一次网络往返.
+        from openprogram.interfaces.channels.inbound._journal import LeftForNextStart
+        from openprogram.runtime.conversation.run_control import is_worker_draining
+        if is_worker_draining():
+            raise LeftForNextStart
     try:
         admission = adapter.admit(
             req,
             trusted_actor=_authority,
             user_message_id=req.user_msg_id,
             config_snapshot_ref=f"channel:{channel}",
+            client_request_id=slot["request_id"],
         )
+        slot["on_admitted"]()
         from openprogram.runtime.conversation.run_control import run_slot
         if not run_slot.activate(
             session_key, slot["owner"], execution_id=admission.execution_id,
@@ -818,11 +916,40 @@ def _run_turn_core(
             _finish_placeholder(progress_handle, err_text, thread_id=thread_id)
             return None
         return err_text
+    user_msg_id = result.user_msg_id
+    assistant_msg_id = result.assistant_msg_id
+    user_msg = {
+        "role": "user",
+        "id": user_msg_id,
+        "content": user_text,
+        "timestamp": time.time(),
+        "source": channel,
+        "origin": "person",
+        "peer_display": user_display or str(peer_id),
+        "peer_id": str(peer_id),
+    }
+    if getattr(result, "_execution_safe_point_handoff", False):
+        # 这一轮停在安全点, 没有说完: 占位和线程到此为止, 余下的回复由接着跑
+        # 的那次执行经 runtime/conversation/bound_reply 发到同一个聊天.
+        _show_turn_in_clients(agent_id, session_key, user_msg, {
+            "role": "assistant", "id": assistant_msg_id, "content": "", "source": channel})
+        note = _pause_note(adapter.store, admission.execution_id)
+        if streamer is not None:
+            streamer.close()
+            streamer.send_unsent()
+        if ambient:
+            return None
+        if progress_handle is not None:
+            said = _format.flatten_tables(written.text()) if flatten else written.text()
+            _finish_placeholder(
+                progress_handle, "\n\n".join(part for part in (said, note) if part),
+                thread_id=thread_id)
+            return None
+        # 没有占位时请求自己那一条就够了, 只有别的停法要说明.
+        return note if note != WAITING_REPLY else None
     reply_text = (result.final_text or "").strip() or _empty_reply_text(
         adapter.store, admission.execution_id,
     )
-    user_msg_id = result.user_msg_id
-    assistant_msg_id = result.assistant_msg_id
 
     # ---- agent 交出来的文件 → 平台原生附件 -------------------------------
     # ambient 房间事件的回复不进群 (agent 用 chat_send 开口), 附件也不发.
@@ -848,16 +975,6 @@ def _run_turn_core(
         )
 
     # ---- 持久化 + webui WS push ----------------------------------------
-    user_msg = {
-        "role": "user",
-        "id": user_msg_id,
-        "content": user_text,
-        "timestamp": time.time(),
-        "source": channel,
-        "origin": "person",
-        "peer_display": user_display or str(peer_id),
-        "peer_id": str(peer_id),
-    }
     reply_msg = {
         "role": "assistant",
         "id": assistant_msg_id,
@@ -865,7 +982,32 @@ def _run_turn_core(
         "timestamp": time.time(),
         "source": channel,
     }
-    # 网页侧推送是旁路: 失败只落日志, 不能挡住回复送达.
+    _show_turn_in_clients(agent_id, session_key, user_msg, reply_msg)
+
+    # 常驻 Agent 的表格到不了聊天应用: 下面三个出口 (占位, 分段, 交回 adapter) 共用这一次.
+    if flatten:
+        channel_text = _format.flatten_tables(channel_text)
+
+    # ---- Progress streaming: 把占位 edit 成完整 reply, 返回 None -------
+    # 按渲染后长度判断; 放不下时占位放第一段, 余下用新消息追加.
+    if progress_handle is not None:
+        # 只有附件的回复没有文字, 附件已经发到, 占位也要有个结尾.
+        _finish_placeholder(progress_handle, channel_text or FILES_SENT_REPLY,
+                            thread_id=thread_id)
+        return None
+
+    if ambient:
+        return None
+    if streamer is not None and streamer.sent_any:
+        # 已经分段发出去一部分: 余下的也走这里发掉, adapter 不用再发.
+        if channel_text and channel_text != "(empty reply)":
+            streamer.send(channel_text)
+        return None
+    return channel_text or None
+
+
+def _show_turn_in_clients(agent_id: str, session_key: str, user_msg: dict, reply_msg: dict) -> None:
+    """推给网页和终端. 旁路: 失败只落日志, 不能挡住回复送达."""
     try:
         _broadcast_channel_turn(agent_id, session_key, user_msg, reply_msg)
     except Exception:  # noqa: BLE001
@@ -880,24 +1022,55 @@ def _run_turn_core(
     except Exception:  # noqa: BLE001
         _log.exception("live webui poke failed for %s", session_key)
 
-    # 常驻 Agent 的表格到不了聊天应用: 下面三个出口 (占位, 分段, 交回 adapter) 共用这一次.
-    if flatten:
-        channel_text = _format.flatten_tables(channel_text)
 
-    # ---- Progress streaming: 把占位 edit 成完整 reply, 返回 None -------
-    # 按渲染后长度判断; 放不下时占位放第一段, 余下用新消息追加.
-    if progress_handle is not None:
-        _finish_placeholder(progress_handle, channel_text, thread_id=thread_id)
-        return None
+def _pause_note(store, execution_id: str) -> str:
+    """What the chat is told about a turn that stopped before its end."""
+    from openprogram.runtime.execution.model import ExecutionStatus
+    from openprogram.runtime.execution.projections.foreground import WAITING_PAUSE_REASONS
+    execution = store.get_execution(execution_id)
+    if execution is None or execution.status not in (ExecutionStatus.PAUSING, ExecutionStatus.PAUSED):
+        # 已经有人答复, 正接着跑.
+        return WAITING_REPLY
+    if execution.reason_code == "system_access_required":
+        return SYSTEM_ACCESS_REPLY
+    return WAITING_REPLY if execution.reason_code in WAITING_PAUSE_REASONS else PAUSED_REPLY
 
-    if ambient:
+
+def _origin_to_keep(session: Optional[dict], *, channel: str, account_id: str,
+                    thread_id: Optional[str], ambient: bool) -> Optional[dict]:
+    """``TurnRequest.channel_origin``: only what the session row does not say,
+    so most stored requests stay readable for the previous release."""
+    session = session or {}
+    same_account = (str(session.get("channel") or ""), str(session.get("account_id") or "")) == (
+        channel, account_id)
+    if same_account and not thread_id and not ambient:
         return None
-    if streamer is not None and streamer.sent_any:
-        # 已经分段发出去一部分: 余下的也走这里发掉, adapter 不用再发.
-        if channel_text and channel_text != "(empty reply)":
-            streamer.send(channel_text)
-        return None
-    return channel_text
+    return {"account_id": account_id, "thread_id": thread_id or "", "ambient": ambient}
+
+
+class _WrittenText:
+    """这一轮到目前为止写给用户的文字, 停在安全点时放进占位.
+
+    模型响应传输失败后会整个重发, 那次响应写的文字作废."""
+
+    def __init__(self) -> None:
+        self._text = ""
+        self._response_from = 0
+
+    def observe(self, event: dict) -> None:
+        kind = event.get("type")
+        if kind == "text":
+            from openprogram.state.messages.reply_text import stream_text
+            self._text += stream_text(event)
+        elif kind == "tool_use" and not event.get("provider_executed"):
+            self._response_from = len(self._text)
+        elif kind == "retry" and event.get("restart"):
+            self._text = self._text[:self._response_from]
+
+    def text(self) -> str:
+        """附件标记不在这里发: 结束这一轮的那次执行统一上传."""
+        from openprogram.state.messages.attachment_markers import strip_markers
+        return strip_markers(self._text).strip()
 
 
 class _BlockStreamer:
@@ -1073,6 +1246,11 @@ class _BlockStreamer:
         self._thread.join(timeout=60)
         self._closed = True
 
+    def send_unsent(self) -> None:
+        """这一轮停下、以后接着跑: 已经写出来的文字全发掉, 附件标记除外."""
+        if self.streamed[self.sent_upto:]:
+            self._emit(len(self.streamed) - self.sent_upto)
+
     def unsent_part(self, reply_text: str) -> str:
         """最终回复里还没发出去的部分, 含发送时扣下的附件标记."""
         if not self.sent_any:
@@ -1098,7 +1276,8 @@ def _deliver_outbound_files(
     channel: str, account_id: str, peer_id: str, reply_text: str,
     *, attached_files: Sequence[str], thread_id: Optional[str] = None,
 ) -> str:
-    """把 reply_text 里的附件标记逐个上传, 返回去掉标记后的平台文本.
+    """把 reply_text 里的附件标记逐个上传, 返回去掉标记后的平台文本
+    (只有附件的回复发完后是空字符串).
 
     标记只是文本, 模型自己也能写, 所以只上传 ``attached_files`` 里的文件
     (本轮 ``send_file`` 调用登记过的路径). 其他标记什么都不传, 改写成一句
@@ -1152,4 +1331,4 @@ def _deliver_outbound_files(
 def _collapse_blank_lines(text: str) -> str:
     """删掉标记后留下的空行收拢, 别让平台消息末尾挂一串换行."""
     import re
-    return re.sub(r"\n{3,}", "\n\n", text).strip() or "(empty reply)"
+    return re.sub(r"\n{3,}", "\n\n", text).strip()

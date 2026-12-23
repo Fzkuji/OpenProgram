@@ -178,13 +178,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">A change only under <code translate="no">apps/web</code></th><td>Any non-empty change builds the graph and runs all 27 contract files, 579 tests in 21 s</td></tr>
+<tr><th scope="row">A change only under <code translate="no">apps/web</code></th><td>Every nonempty change builds the dependency graph and selects all contract tests. Changes to the shared keybinding or Vim modules also select the CLI suite.</td></tr>
 <tr><th scope="row">A docs change</th><td><code translate="no">Selection.docs_check</code> runs the entry point. <code translate="no">checklinks</code> fails when <code translate="no">docs/_site</code> is missing.</td></tr>
 <tr><th scope="row">A code change</th><td>The entry point runs on every change for impact</td></tr>
-<tr><th scope="row">A worktree with no <code translate="no">node_modules</code></th><td><code translate="no">--run</code> clones both <code translate="no">node_modules</code> from the main checkout with <code translate="no">cp -c</code>, like <code translate="no">stage-release-assets.sh</code>: 10 s, 160 MB. Never links.</td></tr>
+<tr><th scope="row">A worktree with no <code translate="no">node_modules</code></th><td><code translate="no">--run</code> copies missing <code translate="no">node_modules</code> directories for the repository root and the selected workspace from the main checkout. It uses <code translate="no">cp -c</code> on macOS and creates no links.</td></tr>
 <tr><th scope="row">A selected Python test that runs <code translate="no">node</code></th><td>Marked by its source; the clone runs for it too. If it cannot, it is left out and counted, exit 2</td></tr>
 <tr><th scope="row">No source to clone, or no <code translate="no">node</code></th><td>Exit 2, naming how many tests could not run and why</td></tr>
-<tr><th scope="row">A Web run reporting <code translate="no">tests 0</code>, or nothing selected for a real change</th><td>Failure, never success</td></tr>
+<tr><th scope="row">A Web run reporting <code translate="no">tests 0</code>, or nothing selected for a real change</th><td>The check fails. CLI changes also run the full Vitest suite and the TypeScript check in an isolated home directory. The CLI suite must report at least one passing test.</td></tr>
 </tbody>
 </table>
 <h2 id="status">Implementation status</h2>

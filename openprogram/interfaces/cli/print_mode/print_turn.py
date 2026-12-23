@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.filesystem import text_digest
+from openprogram.interfaces.cli.print_mode import print_stop
 
 _log = logging.getLogger(__name__)
 
@@ -81,6 +82,7 @@ class PrintRun:
     tool_calls: int | None = None
     model: str | None = None
     execution_id: str | None = None
+    client_request_id: str | None = None
     # A Worker restart ended the turn and the run went on in the turn that
     # continued it (part of the run's execution tree).
     restarted: bool = False
@@ -116,6 +118,14 @@ class PrintRun:
     no_web: bool = False
     # What a person at a terminal sees of the run (``print_progress.Progress``).
     progress: Any = None
+    reply_deadline: print_stop.ReplyDeadline = field(default_factory=print_stop.ReplyDeadline)
+
+    def timed_out(self, detail: str, *, unconfirmed: bool = False) -> None:
+        self.ended = ENDED_FAILED
+        self.error = detail
+        self.error_reason = "timeout"
+        self.error_retryable = False
+        self.error_kind = "execution_unconfirmed" if self.left_running or unconfirmed else "wait_timeout"
 
 
 def parse_model(value: str) -> tuple[str, str]:
@@ -324,8 +334,26 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         **({"starts_goal": True} if starts_goal else {}),
     )
     run.permission_mode = getattr(request, "permission_mode", None)
-    adapter = CanonicalAgentAdapter(
-        event_sink=on_event if on_event is not None else (lambda _envelope: None))
+    if run.reply_deadline.expired():
+        run.timed_out("Timed out before submitting the local turn.")
+        return run
+    ending = print_stop.EndingWait()
+
+    def _sink(frame: dict) -> None:
+        if isinstance(frame, dict) and frame.get("type") == "execution.updated":
+            ending.observe(frame, run.execution_id)
+        if on_event is not None:
+            on_event(frame)
+
+    def _check_ending() -> None:
+        unrecorded = ending.given_up()
+        if unrecorded is not None:
+            # The next Worker finds this process gone and settles the turn.
+            run.ended = ENDED_FAILED
+            run.left_running = True
+            raise PrintTurnError(unrecorded)
+
+    adapter = CanonicalAgentAdapter(event_sink=_sink)
     try:
         admission = adapter.admit(
             request,
@@ -339,6 +367,17 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
     run.execution_id = admission.execution_id
     if on_admitted is not None:
         on_admitted(run)
+    if run.reply_deadline.expired():
+        # Admission itself can consume the remaining time. Do not start
+        # the model, or cancel an execution that another owner took over.
+        with print_stop.signals_noted():
+            closed = _cancel_admission(adapter, admission)
+        run.timed_out(
+            f"Timed out before activating execution {run.execution_id}."
+            + ("" if closed else " Check its status before sending again."),
+            unconfirmed=not closed,
+        )
+        return run
     # The turn runs on the driver's own thread. Waiting for it from a helper
     # thread keeps Ctrl-C (and SIGTERM, see ``interrupt_on_terminate``) out
     # of the wait: an interrupted ``asyncio.run`` would cancel the future the
@@ -363,8 +402,16 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
     threading.Thread(target=_activate, daemon=True,
                      name=f"openprogram-print-{admission.execution_id}").start()
     try:
-        while not finished.wait(0.2):
-            pass
+        if not run.reply_deadline.wait_for(finished, _check_ending):
+            # This process owns this exact admission. It cannot detach
+            # from it as a Worker client can. Never stop by session ID.
+            if not finished.is_set():
+                with print_stop.signals_noted() as noted:
+                    _stop_run(adapter, admission, finished, outcome, run, noted=noted)
+            run.timed_out(
+                f"Timed out waiting for execution {run.execution_id}. "
+                + (_LEFT_RUNNING if run.left_running else "The local run has ended."))
+            return run
     except KeyboardInterrupt:
         run.ended = ENDED_CANCELLED
         noted = hold_signals()
@@ -416,7 +463,6 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
 
 
 # How a stopped command waits and leaves, the same for both transports.
-from openprogram.interfaces.cli.print_mode import print_stop  # noqa: E402
 from openprogram.interfaces.cli.print_mode.print_stop import (  # noqa: E402,F401 - this module's names
     hold_signals,
     interrupt_on_terminate,
@@ -430,8 +476,22 @@ _LEFT_RUNNING = ("the run had not stopped when the command left; the usage "
                  "summary may miss its last requests")
 
 
+def _cancel_admission(adapter, admission) -> bool:
+    """Close this admission if the driver has not activated it yet."""
+    from openprogram.runtime.execution.model import ExecutionStatus
+
+    try:
+        return adapter.fail_admission(
+            admission, reason_code="cli_print_cancelled", target=ExecutionStatus.CANCELLED,
+        )
+    except Exception:  # noqa: BLE001 - already settled by the driver
+        _log.debug("print admission already settled", exc_info=True)
+        return False
+
+
 def _stop_run(adapter, admission, finished: threading.Event,
-              outcome: dict[str, Any], run: PrintRun) -> None:
+              outcome: dict[str, Any], run: PrintRun, *,
+              noted: threading.Event | None = None) -> None:
     """Cancel an interrupted run and wait for it to stop.
 
     The cancel goes through the execution's control path, as the Web UI's
@@ -445,17 +505,11 @@ def _stop_run(adapter, admission, finished: threading.Event,
     """
     # From here on the command is stopping: a further signal is noted, not
     # raised into the middle of a store write, and shortens the wait below.
-    noted = hold_signals()
-    from openprogram.runtime.execution.model import ExecutionStatus
+    if noted is None:
+        noted = hold_signals()
     from openprogram.runtime.execution.run_control import cancel_execution
 
-    # A turn not yet activated is closed as cancelled here; once its
-    # owner runs this is a no-op and the cancel below reaches it.
-    try:
-        adapter.fail_admission(admission, reason_code="cli_print_cancelled",
-                               target=ExecutionStatus.CANCELLED)
-    except Exception:  # noqa: BLE001 - already settled by the driver
-        _log.debug("print admission already settled", exc_info=True)
+    _cancel_admission(adapter, admission)
     try:
         cancel_execution(admission.execution_id)
     except Exception:  # noqa: BLE001 - already ended, or never activated
@@ -622,13 +676,16 @@ def run_outcome(run: PrintRun) -> dict[str, Any]:
     """Where the run got to and how its failure was classified.
 
     ``phase`` is ``in_turn`` once an execution was admitted for the run
-    (``execution_id`` known) and ``not_started`` before: a model that could
+    (``execution_id`` known), ``admission_unknown`` after an unconfirmed Worker send,
+    and ``not_started`` before: a model that could
     not be enabled, a Worker that refused the turn before its ack.
     ``transport`` is which one ran the turn and ``worker_version`` what the
     Worker said it is (``None`` in-process).
     """
     return {
-        "phase": "in_turn" if run.execution_id else "not_started",
+        "phase": ("in_turn" if run.execution_id else
+                  "admission_unknown" if run.error_kind == "admission_unknown" else "not_started"),
+        **({"client_request_id": run.client_request_id} if run.client_request_id else {}),
         "error_reason": run.error_reason,
         "error_retryable": run.error_retryable,
         "error_kind": run.error_kind,

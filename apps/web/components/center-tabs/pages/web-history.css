@@ -75,15 +75,79 @@
 }
 
 .browsing-history-row:hover .browsing-history-delete,
+.browsing-history-row:focus-within .browsing-history-delete,
+.downloads-row:hover .browsing-history-delete,
+.downloads-row:focus-within .browsing-history-delete,
 .browsing-history-delete:focus-visible {
   opacity: 1;
 }
 
-@media (max-width: 680px) {
+@media (hover: none) {
+  .browsing-history-delete {
+    opacity: 1;
+  }
+}
+
+/* Dedicated 5-column layout for DownloadsPage (icon, flexible filename,
+   state, progress, trailing action) so filenames never land in a 16px track. */
+.downloads-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto 28px;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.downloads-row:hover {
+  background: var(--bg-hover);
+}
+
+.downloads-state,
+.downloads-progress {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+@container (max-width: 620px) {
   .browsing-history-row {
     grid-template-columns: 18px 48px 16px minmax(0, 1fr) 28px;
   }
   .browsing-history-host {
     display: none;
+  }
+}
+
+@container (max-width: 560px) {
+  .downloads-row {
+    grid-template-columns: 16px minmax(0, 1fr) auto 28px;
+    grid-template-rows: auto auto;
+    row-gap: 2px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .downloads-row > svg {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .downloads-row .browsing-history-title {
+    grid-column: 2 / 4;
+    grid-row: 1;
+  }
+  .downloads-row .downloads-state {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .downloads-row .downloads-progress {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  .downloads-row .browsing-history-delete {
+    grid-column: 4;
+    grid-row: 1 / 3;
   }
 }

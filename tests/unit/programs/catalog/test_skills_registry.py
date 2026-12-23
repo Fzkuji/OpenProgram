@@ -123,6 +123,26 @@ def test_listing_caps_the_description_but_never_the_skill_count(sources):
     assert long_desc not in block
 
 
+@pytest.mark.parametrize("count", [40, 100, 200, 1000])
+def test_the_listing_stays_within_its_budget_and_keeps_every_name(count):
+    skills = [L.Skill(name=f"group/skill-{i:04d}", description="short" if i % 10 == 0 else "word " * 80, category="",
+                      optional=False, allowed_tools=[], triggers={}, version="", source="user",
+                      path=f"/home/someone/.openprogram/skills/group/skill-{i:04d}/SKILL.md") for i in range(count)]
+    block = L.format_skills_for_prompt(skills)
+    assert block.count("<name>") == count
+    if count <= 40:
+        assert len(block) <= L.MAX_LISTING_CHARS + 700
+        # Short descriptions stay whole; the long ones give way.
+        assert block.count("<description>short</description>") == 4 and "word word word" in block
+    elif count == 100:
+        # The model chooses by the description: the locations go before it does.
+        assert "<location>" not in block and block.count("<description>word word word") == 90
+        assert len(block) <= L.MAX_LISTING_CHARS + 700
+    elif count == 200:
+        # Names and locations alone are more than the budget here.
+        assert "<location>" not in block and len(block) <= L.MAX_LISTING_CHARS + 700
+
+
 def test_listing_escapes_xml(sources):
     _write_skill(sources["project"], "deploy", "handles <tags> & \"quotes\"")
     block = L.format_skills_for_prompt(L.list_skills())

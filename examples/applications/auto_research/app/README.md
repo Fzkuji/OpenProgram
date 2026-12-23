@@ -8,7 +8,12 @@ the paper's folder, and what it makes shows on the page above the conversation.
    their branch and last use. "打开文件夹…" (⌘O) opens the system folder chooser;
    where that cannot open, the page's own folder browser takes over. The page can
    also pick one of OpenProgram's projects. A folder that is not a Git repository
-   gets a notice in place, with a button to pick another.
+   gets a notice in place, with a button to pick another. The page opens the last
+   project by itself; one that cannot be read, or does not answer within 45
+   seconds, leaves the welcome page with the reason. A repository whose Git files a
+   cloud drive has not downloaded is refused at once, since Git would wait on them
+   without end (macOS marks such files), and a Git reading ends after 30 seconds
+   (`auto_research/repository.py`).
 2. **Overview.** Opening a project lands here. The sidebar lists the tasks of
    `auto_research/registry.py` by phase, each with its state: passed, has
    problems, blocked or never run. The tasks still open sit as chips under the

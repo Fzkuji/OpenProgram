@@ -184,6 +184,22 @@ def test_print_runs_past_twenty_tool_rounds_in_the_working_directory(provider, t
     assert side_work.allowed()
 
 
+def test_print_with_a_known_model_needs_no_cold_catalogue_fetch(provider, monkeypatch, tmp_path, capsys):
+    from openprogram.models.providers.catalog.sources import models_dev
+
+    fake = provider(0)
+    fetched = []
+    monkeypatch.setattr(models_dev, "_disk_cache_path", lambda: tmp_path / "catalogue.json")
+    monkeypatch.setattr(models_dev, "_cache", dict(data=None, fetched_at=0, last_attempt_at=0, refreshing=False))
+    monkeypatch.setattr(models_dev, "_fetch_catalogue", lambda timeout: fetched.append(timeout) or {})
+
+    chat_module.run_cli_chat(oneshot="reply", tui=False, model=MODEL, standalone=True, no_web=True)
+
+    assert capsys.readouterr().out == "wrote 0 files\n"
+    assert fake.calls == 1
+    assert fetched == []
+
+
 def test_every_round_tells_the_model_no_one_will_answer(provider, tmp_path, capsys):
     # A model that thinks someone is watching ends its turn asking whether
     # to go on, which ends a --print run with the task half done.
@@ -869,6 +885,82 @@ def test_a_turn_that_does_not_stop_still_ends_the_command_cleanly(tmp_path, seco
     assert "had not stopped" in summary["error"]
     assert (marks / "transcript.jsonl").exists()
     assert not (marks / "side").exists()
+
+
+# A turn that ends while the store refuses its end for good (a full disk), as
+# a real command in a child process: the turn's thread goes on trying, and the
+# interpreter would wait for that thread on its way out.
+_REFUSED_END_RUN = r'''
+import os, sys
+from openprogram.models.providers.catalog import api_registry
+from openprogram.models.providers.catalog.enabled_models import ENABLED_MODELS
+from openprogram.models.providers.types import (
+    AssistantMessage, EventDone, EventStart, Model, ModelCost, TextContent, Usage)
+
+class Answers:
+    def stream(self, model, context, options=None):
+        return self.stream_simple(model, context, options)
+
+    async def stream_simple(self, model, context, options=None):
+        message = AssistantMessage(content=[TextContent(text="done")], api=model.api,
+                                   provider=model.provider, model=model.id,
+                                   stop_reason="stop", timestamp=0,
+                                   usage=Usage(input=100, output=10, total_tokens=110))
+        yield EventStart(partial=message)
+        yield EventDone(reason="stop", message=message)
+
+api_registry._registry["print-refused-api"] = Answers()
+ENABLED_MODELS["refused/model"] = Model(
+    id="model", name="refused", api="print-refused-api", provider="refused",
+    base_url="http://print-refused.invalid",
+    cost=ModelCost(input=1.0, output=2.0, cache_read=0.0, cache_write=0.0, source="configured"))
+from openprogram.interfaces.cli.print_mode import print_stop, worker_turn
+worker_turn.resolve_worker = lambda: None
+print_stop.ENDING_GRACE_S = 0.5
+from openprogram.runtime.execution.control.service import RuntimeControlService
+
+def refuse(self, *args, **kwargs):
+    raise OSError(28, "No space left on device")
+
+RuntimeControlService.finish_attempt = refuse
+from openprogram.interfaces.cli import main
+sys.argv = ["openprogram", "--print=go", "--model", "refused/model",
+            "--usage-file", os.environ["REFUSED_USAGE"]]
+main()
+'''
+
+
+@pytest.mark.slow
+def test_a_turn_whose_end_cannot_be_recorded_ends_the_command(tmp_path):
+    import subprocess
+
+    work = tmp_path / "work"
+    home = tmp_path / "home"
+    for folder in (work, home):
+        folder.mkdir()
+    script = tmp_path / "refused_end_run.py"
+    script.write_text(_REFUSED_END_RUN, encoding="utf-8")
+    usage = tmp_path / "usage.json"
+    env = {**os.environ, **_this_checkout(), "HOME": str(home), "OPENPROGRAM_NO_AUTO_UPDATE": "1",
+           "REFUSED_USAGE": str(usage)}
+    child = subprocess.Popen([sys.executable, str(script)], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not usage.exists():
+            assert child.poll() is None, child.communicate()
+            assert time.monotonic() < deadline, "the command never gave up the wait"
+            time.sleep(0.05)
+        _out, err = child.communicate(timeout=20)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+
+    assert child.returncode == 1, err
+    assert "could not be recorded ([Errno 28] No space left on device)" in err
+    summary = json.loads(usage.read_text(encoding="utf-8"))
+    assert summary["ended"] == "failed" and summary["model_requests"] == 1
 
 
 # A turn whose tool runs a long command (its shell's pid written first), as a

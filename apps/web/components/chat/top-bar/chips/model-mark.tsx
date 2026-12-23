@@ -21,20 +21,26 @@ import { cn } from "@/lib/utils";
 /** Shown when the provider has no logo. */
 export const MODEL_FALLBACK_ICON = "cpu";
 
-export function ModelMark({ provider, size = 16, className }: { provider?: string; size?: number; className?: string }) {
+interface MarkProps {
+  size?: number;
+  className?: string;
+  attributes?: Record<`data-${string}`, string | undefined>;
+}
+
+export function ModelMark({ provider, size = 16, className, attributes }: MarkProps & { provider?: string }) {
   const logo = providerLogo(harnessMark(provider));
   if (!logo) {
-    return <SolarIcon name={MODEL_FALLBACK_ICON} size={size} fit="fill" className={cn("shrink-0", className)} aria-hidden="true" />;
+    return <SolarIcon {...attributes} name={MODEL_FALLBACK_ICON} size={size} fit="fill" className={cn("shrink-0", className)} aria-hidden="true" />;
   }
-  return <BrandMark logo={logo} size={size} fit="fill" className={className} attributes={{ "data-provider-logo": provider }} />;
+  return <BrandMark logo={logo} size={size} fit="fill" className={className} attributes={{ ...attributes, "data-provider-logo": provider }} />;
 }
 
 /** An outside agent's own logo (Codex, Claude Code), for where the agent
  *  rather than its model's maker is meant: the Harness chip and its menu. */
-export function AgentMark({ harness, size = 16, fit = "fill", className }: {
-  harness?: string | null; size?: number; fit?: "fill" | "contain"; className?: string;
+export function AgentMark({ harness, size = 16, fit = "fill", className, attributes }: MarkProps & {
+  harness?: string | null; fit?: "fill" | "contain";
 }) {
   const logo = providerLogo(agentLogo(harness));
-  if (!logo) return <ModelMark provider={harness ?? undefined} size={size} className={className} />;
-  return <BrandMark logo={logo} size={size} fit={fit} className={className} attributes={{ "data-agent-logo": harness ?? undefined }} />;
+  if (!logo) return <ModelMark provider={harness ?? undefined} size={size} className={className} attributes={attributes} />;
+  return <BrandMark logo={logo} size={size} fit={fit} className={className} attributes={{ ...attributes, "data-agent-logo": harness ?? undefined }} />;
 }

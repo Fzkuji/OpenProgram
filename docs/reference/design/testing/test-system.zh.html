@@ -3,6 +3,37 @@
 <h1>测试体系</h1>
 <p>运行依赖决定层级；产品领域跟随 <code translate="no">openprogram/</code> 的模块名。一个测试符合多个层级时取依赖最强的。每个生产缺陷在最低公共边界有一个回归测试。</p>
 
+<h2 id="harness">Harness 检查</h2>
+<p>安装 Python 依赖和锁定版本的 Node 依赖后，运行 <code translate="no">python -m scripts.testing.harness</code>。开发版部署在客户端构建完成后、运行时安装前执行同一组检查。检查失败时保留正在运行的版本。</p>
+<p>Python 测试覆盖请求接收、上下文、模型流、工具、预算、取消、恢复、记忆、外部引擎、诊断和六类离线任务。SDK、一次性 CLI、交互式终端和网页端各有契约测试。两种命令行入口与网页端回放同一批 Worker 事件，覆盖回执丢失、停止和重连。</p>
+<p>Worker 和 SDK 用真实消息核对传输协议，覆盖重复发送和拒绝回执。模型测试覆盖流内错误、中止和最终用量记录。终端测试检查重启后能否重新读取所选会话。浏览器测试检查退回的草稿能否携带完整附件重试，以及较早的操作结束后新的确认请求是否仍然可见。</p>
+<p>检查依赖网页端和终端的测试环境。客户端依赖缺失时，跨端回放不能跳过。</p>
+<p>启动检查在新的 Python 进程中导入 <code translate="no">Agent</code> 和 <code translate="no">Context</code>，验证执行模块只在需要时加载。其他测试分别核对固定映射、用户设置和目录快照中的提供商密钥归属。</p>
+<p>Python 测试验证请求由哪个 Worker 处理、分支选择、待确认的停止请求、会话删除回执、记忆历史和桌面窗口标识。终端测试通过模拟连接验证键盘输入、目标命令及其结果。</p>
+<p>网页端检查消息队列、会话切换、分支设置、排队附件、跨窗口草稿恢复、会话记录实时更新、上下文统计、预览控制和长会话列表的渲染成本。</p>
+<p>缺少测试文件、跳过、失败或没有测试均判为失败。汇总按领域记录测试数和代码版本；失败或跳过的客户端用例逐条列出文件、用例名称和错误的第一行，其中的凭据会被去除。适配器使用本地测试数据，模型质量和真实服务互操作性需要另测。</p>
+<p><a href="../framework-comparison/overview.zh.html">框架比较</a>引用公开基准。本地检查验证 OpenProgram 的行为。评测接口对记录的执行轨迹评分。回放工具回执或更改覆盖参数不会调用另一个模型。这三类证据分别报告。</p>
+<p>评测套件内的用例标识必须唯一，每个用例至少有一条断言或评分规则。每次执行只读取一份快照。失败、中断和取消的执行即使部分输出匹配也不能通过。</p>
+<p>运行中的快照可用于诊断断言。回归检查要求执行已结束，基线可比。即使均分上升，删除基线用例也会导致检查失败。</p>
+<p>按执行去重，单独报告执行指标和断言通过率。只有完成且全部相关用例通过才算成功。耗时取创建到结束的时间。中位数和按最近秩法计算的第 95 百分位数包含有耗时记录的失败样本，同时报告观测数。</p>
+<p>每次成功的记录成本包括失败开销，成本不完整或没有成功样本时不可用。缺少测量值时，费用或延迟上限检查不能通过。指标不添加消息、参数和回执。</p>
+<h3 id="tasks">离线任务评测</h3>
+<p>运行 <code translate="no">python -m scripts.testing.harness_scenarios --repeat 1</code> 执行六项任务。每次使用临时主目录、生成的项目和本地脚本化模型。原生 Agent 执行工具并接收结果。独立的评测进程核对执行记录、回复和文件。任一任务失败，命令即以失败状态退出。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">任务</th><th scope="col">所需证据</th></tr></thead>
+<tbody>
+<tr><th scope="row">代码修复</th><td>读取并修改有错误的 Python 函数。检查修改后的源码，用正数、负数和零运行验证。</td></tr>
+<tr><th scope="row">跨文件检索</th><td>沿一个源文件中的符号找到另一文件中的值，核对两次读取和已保存回复中的值。</td></tr>
+<tr><th scope="row">长会话纠错</th><td>在长对话中更正早期指令。上下文准备完成后，检查回复是否保留最新指令、禁止项、文件和未完成工作。</td></tr>
+<tr><th scope="row">多工具执行</th><td>读取两个输入，写入计算所得的总数，再读回结果。检查保存的文件和回复。</td></tr>
+<tr><th scope="row">需授权的持续任务</th><td>确认写入前已有待处理的授权请求，通过执行控制回答，再检查是否只发生了已授权的更新。</td></tr>
+<tr><th scope="row">子任务中断恢复</th><td>子分支修改文件后暂停。从检查点继续同一次执行，核实已保存的工作、修改次数和父分支的当前位置。</td></tr>
+</tbody>
+</table>
+<p>用 <code translate="no">--source-root</code> 指定待测运行时。加上 <code translate="no">--baseline-root</code> 在另一份可信检出上运行相同的任务和评测器。执行时阻止 Python 网络连接。只运行可信代码。</p>
+<p>每项计划执行的任务计一次，包括超时、中途放弃、记录缺失和进程异常。JSON 报告按类别列出失败原因及实测样本数。在同一机器上用 <code translate="no">--repeat 20</code> 重复执行，P95 增长超过 10% 时提示复核。耗时样本不足 20 个或测量值不全时，对比结果为未知。</p>
+<p>分别使用 <code translate="no">--disable retrieval</code> 或 <code translate="no">--disable compaction</code>，对比同一运行时关闭预取或自动压缩历史前后的表现。归因前先检查实际观察到的预取、摘要和模型请求次数。脚本化模型没有响应缓存或可选的模型路由。<code translate="no">--disable cache</code> 和 <code translate="no">--disable routing</code> 会标明这一限制。</p>
+
 <h2>层级</h2>
 <table class="stack">
 <thead><tr><th scope="col">层级</th><th scope="col">可用</th><th scope="col">不可用</th></tr></thead>
@@ -76,34 +107,53 @@
 <tr><th scope="row"><code translate="no">gate -- &lt;paths&gt;</code></th><td>测试 HEAD 加上这些路径在磁盘上的内容，然后打印提交命令。取的文件和 <code translate="no">git commit -- &lt;paths&gt;</code> 一样：指定文件夹时只取 Git 已知的文件；新文件要单独写出</td></tr>
 <tr><th scope="row"><code translate="no">gate --merge &lt;branch&gt;</code></th><td>构建合并提交，测试它，再把 <code translate="no">dev</code> 快进到它。遇到冲突、分支的 worktree 有未提交改动、或主检出里有未提交改动的文件会被这次合并修改时停止，并列出文件。无关的改动保持原样。<code translate="no">dev</code> 在此期间前进了就重新构建合并，最多三次</td></tr>
 <tr><th scope="row"><code translate="no">gate --unrecorded &lt;rev&gt;</code></th><td>列出某个版本以来没有记录的提交。<code translate="no">post-merge</code> 和 <code translate="no">refresh-dev-instance.sh</code> 会运行它；从不阻断</td></tr>
+<tr><th scope="row"><code translate="no">gate --status</code></th><td>列出最慢的十个测试文件和测量时的机器负载，以及在 <code translate="no">dev</code> 本身就失败的测试</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">测试用的工作树</th><td>每个仓库一个 detached worktree，<code translate="no">~/.cache/openprogram-gate/&lt;hash&gt;/tree</code>。里面只有这次改动；<code translate="no">node_modules</code> 一直保留，直到 lockfile 或主检出安装的包变了</td></tr>
-<tr><th scope="row">同时只运行一个</th><td>整台机器一把锁；等待的运行会打印自己的位置。锁随进程结束而释放，下一次运行会先结束被杀掉的那次留下的测试。优先级 10，四个 worker</td></tr>
-<tr><th scope="row">失败</th><td>失败的部分再运行一次，不并行；仍然失败的在父提交上运行。在父提交上也失败的测试只报告，不阻断。第二次才通过的会如实记录</td></tr>
+<tr><th scope="row">同时只运行一个</th><td>整台机器一把锁；等待的运行会打印自己的位置。锁随进程结束而释放，下一次运行会先结束被杀掉的那次留下的测试。优先级 10；三到六个测试进程：比空闲的处理器数少两个，每一部分开始前测两秒。不用平均负载：它把排队的、让出处理器的也算进去，在 14 个处理器有一半空闲的机器上是 27</td></tr>
+<tr><th scope="row">时间上限</th><td>所有运行只有一条规则：一个测试用了 120 秒就算卡住（<code translate="no">pyproject.toml</code> 的 <code translate="no">timeout</code>）；需要更久的测试自己写明。这样的测试会结束它所在的进程，连同它留下的线程。pytest-xdist 把它记为失败，并在新进程里运行其余测试；第二次运行也一样，所以第二次用一个工作进程</td></tr>
+<tr><th scope="row">两个部分</th><td>先运行契约测试、改动过的测试、这次改动上一次运行时失败的测试、lint、文档检查和类型检查，再运行其余部分。第一部分出现由这次改动引起的失败时，运行到此结束。每个失败在发生时就打印名称，每部分结束时打印各项检查用了多少秒</td></tr>
+<tr><th scope="row">失败</th><td>失败的部分再运行一次，一个接一个；仍然失败的在父提交上运行。代码规范、类型、文档和阻塞调用检查只读文件，所以不运行第二次，在父提交上也只检查点名的文件。在父提交上也失败的测试只报告，不阻断；在父提交上也超出预算的工作量，改动又增加时仍然阻断。只报告的测试按父提交的 tree 记下，下一个分支不再重跑，也不再到父提交上比较。第二次才通过的会如实记录</td></tr>
+<tr><th scope="row">修正之后</th><td>完整结束的运行会按所测提交保存通过和失败的文件，保留一周。下一次运行先求两棵 tree 的差异，在那次通过、又不被差异触及的测试文件不再运行；是否触及用的是为改动选测的同一套规则。契约测试每次都运行。只有每个选中的文件都通过，不论是在这次还是由之前的运行证明，才记录通过</td></tr>
+<tr><th scope="row">全部重新运行的条件</th><td><code translate="no">conftest.py</code> 或它加载的模块、<code translate="no">pyproject.toml</code>、lockfile、包清单、选测脚本、Python 或 Node 版本、已安装的包有变化。中断的运行不保存任何结果</td></tr>
+<tr><th scope="row">编译结果</th><td>Python 和类型检查的编译结果放在测试工作树旁边，清理工作树时保留，每个 Python 版本一个文件夹</td></tr>
+<tr><th scope="row">工作量计数</th><td>改了 Python 包或 Web 源码时，把<a href="../ui/counted-work.zh.html">主要路径的工作量</a>与预算对照，约一分钟。失败时列出路径、新旧两个数字和增长最多的来源</td></tr>
 <tr><th scope="row">记录</th><td><code translate="no">&lt;git-common-dir&gt;/openprogram-gate/passed.jsonl</code>，键由改动前后的文件模式、blob 和路径算出。提交其他文件不影响它；同一个文件再改就失效</td></tr>
 <tr><th scope="row"><code translate="no">pre-commit</code></th><td>在主检出的 <code translate="no">dev</code> 上：没有记录时打印 gate 命令，提交照常通过。<code translate="no">git config openprogram-gate.refuse true</code> 让它拒绝</td></tr>
 <tr><th scope="row">不需要记录</th><td>只改 <code translate="no">docs/</code>、<code translate="no">drafts/</code>、<code translate="no">plans/</code> 或 <code translate="no">website/</code> 的提交；文档有自己的检查</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_SKIP_GATE='&lt;原因&gt;'</code></th><td>放行一次提交，把原因写入记录旁边的 <code translate="no">skipped.jsonl</code></td></tr>
 </tbody>
 </table>
-<p class="note">预计 1.5 分钟以上，被广泛导入的模块要几分钟。小提交先收在分支上，一次进入。不判断：<code translate="no">apps/desktop</code>、<code translate="no">apps/cli</code> 和 <code translate="no">apps/mobile</code>（<code translate="no">affected_tests</code> 没有对应规则），以及分别通过的两个改动合在一起是否仍通过。</p>
+<p class="note">检查至少需要约 1.5 分钟，被广泛导入的模块需要几分钟。先在分支收集小改动，再测试合入后的整体结果。桌面端和移动端在这里只运行指名其文件的测试，它们自己的检查要单独运行。终端还要用安装后的客户端连接 Worker 验证。</p>
 
 <h2 id="full-run">全量运行</h2>
 <p>日常改动只跑 <code translate="no">scripts/testing/affected_tests.py</code>，其中标了 <code translate="no">slow</code> 的测试（打真实的包、交叉编译、长时间跑真实进程）不跑，除非它们自己的文件改了；加 <code translate="no">--slow</code> 才一起跑。全量（包括慢测试）就是下面这些任务，在 <code translate="no">CI</code> workflow 里，发布前手动启动。</p>
 <table class="stack fixed">
+<thead class="sr"><tr><th scope="col">改动</th><th scope="col">选中</th></tr></thead>
+<tbody>
+<tr><th scope="row">Python 模块</th><td>三步之内导入它的测试，不经过几乎所有文件都导入的模块；以它命名的测试</td></tr>
+<tr><th scope="row">没有代码导入的文件：应用源码、workflow、lockfile、数据文件</th><td>指名这个文件或其所在文件夹的测试，包括通过测试所用的辅助模块指名的。<code translate="no">tests/contracts/repository/test_named_files_select_tests.py</code> 对测试指名的每个此类文件验证这一点。没有测试指名的文件会打印为未覆盖</td></tr>
+<tr><th scope="row">任何文件</th><td>契约测试和文档检查</td></tr>
+</tbody>
+</table>
+<p>选测脚本和分层契约都从 <code translate="no">scripts/testing/source_facts.py</code> 取得导入和路径，每个文件只解析一次，各项检查和各个 worktree 共用。选测一次用不到一秒的处理器时间。新增的全包规则应从这里取数据，或在解析前先跳过不可能适用的文件。</p>
+<p>本机运行受影响测试时，pytest 最多使用三个工作进程，Node 最多同时运行两个网页端测试文件。用例选择不变。</p>
+<p>交互式 CLI 的源码、测试、构建配置、共享键盘处理或工作区软件包配置发生变化时，选测脚本会运行全部终端测试。脚本使用本地依赖，以两个工作进程运行 Vitest，并检查 TypeScript 类型。</p>
+<p>两条命令都使用临时主目录。缺少 CLI 依赖时，脚本返回状态码 2。网页端独立选择测试。</p>
+<table class="stack fixed">
 <thead class="sr"><tr><th scope="col">任务</th><th scope="col">运行</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">quality</code></th><td>Ruff、发布脚本语法、契约、文档</td></tr>
-<tr><th scope="row"><code translate="no">unit</code></th><td>Python 3.11、3.12、3.13，不 fail-fast</td></tr>
+<tr><th scope="row"><code translate="no">unit</code></th><td>Python 3.12、3.13，不 fail-fast</td></tr>
 <tr><th scope="row"><code translate="no">component</code>、<code translate="no">integration</code></th><td>Python 3.12</td></tr>
 <tr><th scope="row"><code translate="no">e2e</code>、<code translate="no">browser</code></th><td>非浏览器 e2e；浏览器里的构建 Web</td></tr>
 <tr><th scope="row"><code translate="no">coverage</code></th><td>Unit 分支覆盖率，先上传 XML，再按六位精度执行 40 下限。下限不高于实测基线；提高需要有意义的测试。</td></tr>
 <tr><th scope="row"><code translate="no">web</code>、<code translate="no">cli</code>、<code translate="no">desktop</code></th><td>包脚本：Web 检查和构建；CLI 类型检查、Vitest、构建；桌面 <code translate="no">npm run check</code>（VM 和 fake Electron）</td></tr>
-<tr><th scope="row"><code translate="no">macos-desktop-install</code>、<code translate="no">macos-native-verification</code></th><td><code translate="no">-m macos</code> 分发测试；自更新原生进程</td></tr>
+<tr><th scope="row"><code translate="no">macos-desktop-install</code>、<code translate="no">macos-native-verification</code></th><td><code translate="no">-m macos</code> 分发测试；自更新原生进程；为 macOS 编译的 iOS App 连接与消息代码（<code translate="no">tests/integration/mobile</code>）</td></tr>
 <tr><th scope="row"><code translate="no">windows-core</code>、<code translate="no">windows-desktop</code></th><td>Windows 回归和桌面</td></tr>
 </tbody>
 </table>

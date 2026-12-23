@@ -12,7 +12,7 @@ description: 一行说明什么时候该用它——模型靠这句话做匹配�
 <h2 id="how-it-works">如何加载</h2>
 <ol>
 <li>启动时扫描每个技能目录下的 <code translate="no">&lt;slug&gt;/SKILL.md</code>。</li>
-<li>所有名字和描述写进系统提示的技能块；agentic runtime 的 <code translate="no">&lt;available_skills&gt;</code> 还带每个文件的绝对路径。</li>
+<li>所有名字和描述写进系统提示的技能块；agentic runtime 的 <code translate="no">&lt;available_skills&gt;</code> 还带每个文件的绝对路径。这一块最多 16,000 个字符：技能很多时先缩短长描述，再省去路径；名字都保留。</li>
 <li>任务匹配时，模型用 <code translate="no">skill</code> 工具加载全文。全文绝不自动注入。</li>
 </ol>
 <p class="note">技能本身不执行任何东西。旁边的脚本、参考资料和数据通过 <code translate="no">bash</code> 或 <code translate="no">execute_code</code> 使用。</p>

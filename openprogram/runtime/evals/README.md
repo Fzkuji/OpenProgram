@@ -7,6 +7,7 @@
 - **`clustering.py`** — Automated trajectory failure & low-score clustering for trace-to-eval flywheel
 - **`diff.py`** — Run-to-run evaluation diffing for regression and improvement detection
 - **`live_hook.py`** — Hot-path registry connecting workspace online guardrail pipelines to live /v1/* & turn responses
+- **`metrics.py`** — Measurements on recorded executions, independent of the number of assertions
 - **`models.py`** — Data models for OpenProgram's built-in trajectory & counterfactual eval harness
 - **`online_guardrails.py`** — Online production guardrail and LLM-as-judge evaluation pipeline
 - **`playbook_distiller.py`** — Distill verified execution trajectories & speculative rollouts into statistical-gated playbooks

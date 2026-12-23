@@ -16,13 +16,15 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from openprogram.host._platform.filesystem import replace_file
@@ -43,7 +45,13 @@ SOURCE_REPO_FILE = "source-repo"
 # What a deploy checks, each of which can be off on this machine. The deploy
 # script (scripts/local-instances/refresh-dev-instance.sh) reads the file.
 DEPLOY_CHECKS_FILE = "deploy-checks"
+# What the last deploy did (operations/self_update/control/dev_release.py writes it).
+DEPLOY_RESULT_FILE = "deploy.json"
+# Held by whoever deploys; the deploy script knows the same folder.
+DEPLOY_LOCK = ".refresh.lock"
+DEPLOY_LOCK_ENV = "OPENPROGRAM_DEPLOY_LOCK_PID"
 DEPLOY_CHECKS = {
+    "harness": "Offline Harness regression tests before switching the development runtime",
     "performance": "Interaction scenarios and the bundle budget; a failure stops the deploy",
     "docs": "Docs problems since the last deploy; reported, never stops the deploy",
     "gate": "Commits since the last deploy without a recorded test run; reported, never stops the deploy",
@@ -212,7 +220,7 @@ def start_live_ui(port: int = DEV_LIVE_PORT, timeout: float = 60.0) -> dict:
         "OPENPROGRAM_WEB_DEV_LIVE": "1",
         "NEXT_TELEMETRY_DISABLED": "1",
     }
-    cmd = node_tool_cmd(["npx", "next", "dev", "--webpack", "-H", "127.0.0.1", "-p", str(port)])
+    cmd = node_tool_cmd(["npx", "next", "dev", "--turbopack", "-H", "127.0.0.1", "-p", str(port)])
     with log_path.open("wb") as log_handle:
         proc = subprocess.Popen(
             cmd,
@@ -373,7 +381,8 @@ def auth_url(session_id: str | None = None) -> str:
 
 
 def _dev_app_running() -> bool:
-    pattern = f"^{DEV_APP_PATH}/Contents/MacOS/OpenProgram( |$)"
+    # The Worker's launchd job runs the same executable as Node, "OpenProgram -e ...".
+    pattern = f"^{DEV_APP_PATH}/Contents/MacOS/OpenProgram( --| [^-]|$)"
     result = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True)
     return result.returncode == 0
 
@@ -550,15 +559,76 @@ def deploy_log() -> Path:
     return dev_state_dir() / "logs" / "deploy.log"
 
 
+def last_deploy() -> dict | None:
+    """What the last deploy that finished restarted, why, and how long its phases took."""
+    try:
+        value = json.loads((dev_state_dir() / DEPLOY_RESULT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _takes_the_lock_over(script: Path) -> bool:
+    try:
+        return DEPLOY_LOCK_ENV in script.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+@contextmanager
+def _deploy_lock() -> Iterator[Callable[[], None]]:
+    """One deploy at a time on this machine, the checkout of its worktree included.
+
+    The deploy script takes the lock over from here, so it stays held for as
+    long as the script runs, whatever becomes of this process. Yields what
+    lets it go earlier.
+    """
+    lock = dev_state_dir() / DEPLOY_LOCK
+    holder = lock / "pid"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    unnamed_since = None
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            pass
+        try:
+            alive = _pid_alive(int(holder.read_text(encoding="ascii")))
+            unnamed_since = None
+        except (OSError, ValueError):
+            # Its owner writes the PID right after it made the folder, or ended in between.
+            unnamed_since = unnamed_since or time.monotonic()
+            alive = time.monotonic() - unnamed_since < 5
+        if alive:
+            time.sleep(0.5)
+        else:
+            shutil.rmtree(lock, ignore_errors=True)
+    holder.write_text(f"{os.getpid()}\n", encoding="ascii")
+
+    def release() -> None:
+        try:
+            if int(holder.read_text(encoding="ascii")) == os.getpid():
+                shutil.rmtree(lock, ignore_errors=True)
+        except (OSError, ValueError):
+            pass  # The script had it and let it go.
+
+    try:
+        yield release
+    finally:
+        release()
+
+
 def _run(script: Path, cwd: Path, on_line: Callable[[str], None] | None = None) -> None:
     """Run ``script``; with ``on_line`` its output goes there and to :func:`deploy_log`."""
+    environment = {**os.environ, DEPLOY_LOCK_ENV: str(os.getpid())}
     if on_line is None:
-        code = subprocess.run(["bash", str(script)], cwd=str(cwd)).returncode
+        code = subprocess.run(["bash", str(script)], cwd=str(cwd), env=environment).returncode
     else:
         deploy_log().parent.mkdir(parents=True, exist_ok=True)
         with open(deploy_log(), "w", encoding="utf-8") as log, subprocess.Popen(
             ["bash", str(script)], cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            encoding="utf-8", errors="replace",
+            encoding="utf-8", errors="replace", env=environment,
         ) as process:
             for line in process.stdout:
                 log.write(line)
@@ -592,15 +662,20 @@ def set_deploy_check(name: str, on: bool) -> dict[str, bool]:
 
 
 def deploy_dev(ref: str = DEV_BRANCH, on_line: Callable[[str], None] | None = None) -> str:
-    """Build ``ref`` into the development runtime and restart its worker.
+    """Build ``ref`` into the development runtime and restart what it changed.
 
-    ``on_line`` gets each line the build prints, instead of the terminal."""
+    ``on_line`` gets each line the build prints, instead of the terminal;
+    :func:`last_deploy` then says what restarted."""
     repo = source_repo()
     revision = _ref(repo, ref)
     if not revision:
         raise InstanceError(f"unknown ref: {ref}")
-    tree = _managed_worktree(repo, dev_state_dir() / "source", revision)
-    _run(tree / "scripts" / "local-instances" / "refresh-dev-instance.sh", tree, on_line)
+    with _deploy_lock() as release_lock:
+        tree = _managed_worktree(repo, dev_state_dir() / "source", revision)
+        script = tree / "scripts" / "local-instances" / "refresh-dev-instance.sh"
+        if not _takes_the_lock_over(script):
+            release_lock()  # The script of an older commit waits for the lock itself.
+        _run(script, tree, on_line)
     return revision
 
 

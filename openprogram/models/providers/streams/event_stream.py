@@ -43,6 +43,16 @@ class EventStream(Generic[T, R]):
 
     def attach_producer(self, task: asyncio.Task) -> None:
         self._producer_task = task
+        task.add_done_callback(self._producer_ended)
+
+    def _producer_ended(self, task: asyncio.Task) -> None:
+        # Even a producer that failed before entering its own try block must
+        # wake its readers. Retrieve late exceptions without replacing a result.
+        error = asyncio.CancelledError() if task.cancelled() else task.exception()
+        if self._producer_task is task:
+            self._producer_task = None
+            if not self._result_event.is_set():
+                self.fail(error if error is not None else RuntimeError("stream ended without a final message"))
 
     async def cancel_producer(self) -> None:
         task = self._producer_task
@@ -64,6 +74,8 @@ class EventStream(Generic[T, R]):
         the matching typed AssistantMessageEvent — consumers index events via
         attribute access and crash on dict inputs otherwise.
         """
+        if self._result_event.is_set():
+            return
         if isinstance(event, dict) and "type" in event:
             normalized = _dict_to_assistant_event(event)
             if normalized is not None:
@@ -71,18 +83,21 @@ class EventStream(Generic[T, R]):
         self._queue.put_nowait(event)
         if self._is_done and self._is_done(event):
             result = self._get_result(event) if self._get_result else None
-            self._result = result
-            self._result_event.set()
-            self._queue.put_nowait(_SENTINEL)
+            self._finish(result, None)
 
     def end(self, result: R) -> None:
         """Signal stream completion with the final result."""
-        self._result = result
-        self._result_event.set()
-        self._queue.put_nowait(_SENTINEL)
+        self._finish(result, None)
 
     def fail(self, error: BaseException) -> None:
         """Signal stream failure with an exception."""
+        self._finish(None, error)
+
+    def _finish(self, result: R | None, error: BaseException | None) -> None:
+        """The event iterator and result() share the same first terminal outcome."""
+        if self._result_event.is_set():
+            return
+        self._result = result
         self._error = error
         self._result_event.set()
         self._queue.put_nowait(_SENTINEL)
@@ -98,6 +113,8 @@ class EventStream(Generic[T, R]):
         return self
 
     async def __anext__(self) -> T:
+        if self._result_event.is_set() and self._queue.empty():
+            raise StopAsyncIteration
         item = await self._queue.get()
         if isinstance(item, _Sentinel):
             if self._error is not None:

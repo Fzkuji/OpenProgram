@@ -29,7 +29,7 @@ const mocks = {
   }`,
   "@/lib/session-store": `export const useSessionStore = { getState: () => host.sessions,
     subscribe: (listener) => { host.storeListeners.add(listener); return () => host.storeListeners.delete(listener); } };
-    export const selectViewRows = () => (state) => state.rowsById;`,
+    export const selectViewRows = () => (state) => state.rowsById; export const selectRow = (_sid, id) => (state) => state.rowsById[id];`,
   "@/lib/runtime-bridge/state": "export const runtimeState = host.runtime; export const getSocket = () => host.socket;",
   "@/lib/execution/function-invocation": "export const parseFunctionInvocation = () => ({kind:'none'});",
   "@/lib/abilities/functions-store": "export const useFunctions = {getState: () => ({functions:[]})};",
@@ -60,6 +60,10 @@ const mocks = {
     export const getExecutionSnapshot = async (eid, signal, sid) => host.snapshot ? host.snapshot(eid, sid) : ({
       session_id:sid, execution_id:eid, status_version:7, status:'running', capabilities:{steer:true}
     });
+    export const getExecutionCommandReceipt = async (identity, signal, sid) => {
+      host.reads.push({ identity, sid });
+      return host.readReceipt ? host.readReceipt(identity) : {command_id:identity.command_id,status:'applied'};
+    };
     export const postExecutionCommand = async command => {
       host.commands.push(command); if (host.postCommand) return host.postCommand(command); return {command_id:command.command_id,status:'applied'};
     };
@@ -124,7 +128,7 @@ function composer(input, { runningMessageMode = "queue", ...overrides } = {}) {
       if (host.collectPastesOnClear && value === "") pasteStore.retainOnly(new Set());
     },
     setHistoryIndex() {}, slash: { runCommand: () => false, close() {} },
-    pendingImages: [], pendingDocs: [], clearAttachmentsAfterSubmit() {},
+    pendingImages: [], pendingDocs: [], clearAttachmentsAfterSubmit() {}, attachmentIds: () => null,
     thinking: "medium", webSearchEnabled: false, fastEnabled: false, fastSupported: false,
     dispatchFunction: () => false,
     ...overrides,
@@ -136,6 +140,12 @@ function sendArgs(overrides = {}) {
   return { text: "hello", sessionId: "A", thinking: "medium", webSearchEnabled: false, ...overrides };
 }
 
+after(() => {
+  for (const sid of ["A", "B", "local_new"]) {
+    pending.clearPendingUserText(sid);
+    pending.clearPendingFirstAck(sid);
+  }
+});
 beforeEach(() => {
   for (const sid of ["A", "B", "local_new"]) {
     pending.clearPendingUserText(sid); pending.clearPendingFirstAck(sid);
@@ -145,7 +155,7 @@ beforeEach(() => {
   useSendQueue.setState({ queues: {} });
   Object.assign(host.runtime, { currentSessionId: "A", isRunning: false, _optimisticCancels: {}, _optimisticStops: {} });
   Object.assign(host, {
-    snapshot: undefined, postCommand: undefined, frames: [], commands: [], notes: [], toasts: [], draftWrites: [], runWrites: [],
+    snapshot: undefined, postCommand: undefined, readReceipt: undefined, frames: [], commands: [], reads: [], notes: [], toasts: [], draftWrites: [], runWrites: [],
     globalRunWrites: [], welcomeWrites: [], collectPastesOnClear: false,
     expandMentions: async text => ({ text }),
   });
@@ -159,7 +169,7 @@ beforeEach(() => {
     },
     applyLocalChange(sid, change) { if (change.fields && this.rowsById[change.rowId]) Object.assign(this.rowsById[change.rowId], change.fields); },
   };
-  host.socket = { readyState: 1, send: wire => host.frames.push(JSON.parse(wire)) };
+  host.socket = { readyState: 1, send: wire => host.frames.push(JSON.parse(wire)), addEventListener() {}, removeEventListener() {} };
 });
 
 test("queue snapshots full paste before draft cleanup; drain survives paste GC", async () => {
@@ -244,7 +254,7 @@ test("attachment queue rejection restores exact edited files without a retry loo
   useSendQueue.getState().drain("A");
   pending.getPendingUserReject("A")?.();
   assert.equal(queueFor("A")[0].docs[0].dataB64, "YWJj");
-  pending.getPendingUserReject("A")?.();
+  pending.rejectPendingUserText("A");
   assert.equal(queueFor("A").length, 1);
   delete host.sessions.runningTasks.A;
   useSendQueue.getState().drain("A");
@@ -432,14 +442,20 @@ test("current chat key overrides a stale legacy currentSessionId", () => {
   assert.equal(host.welcomeWrites.length, 0);
 });
 
+function assertOnePostAndOneRead() {
+  assert.equal(host.commands.length, 1, "confirmation must not submit again");
+  const { payload, ...identity } = host.commands[0];
+  assert.ok(payload);
+  assert.deepEqual(host.reads, [{ identity, sid: "A" }]);
+}
+
 test("lost steering acknowledgement confirms the same command automatically", async t => {
   running();
   const timers = [];
   t.mock.method(globalThis, 'setTimeout', (callback, delay) => { timers.push({callback,delay}); return timers.length; });
   t.mock.method(globalThis, 'clearTimeout', () => {});
   host.postCommand = command => {
-    if (host.commands.length === 1) throw new Error('response lost after server accepted');
-    return {command_id:command.command_id,status:'applied'};
+    throw new Error('response lost after server accepted');
   };
   await composer('keep this instruction', {runningMessageMode:'steer'}).submit();
   await nextTurn();
@@ -448,8 +464,7 @@ test("lost steering acknowledgement confirms the same command automatically", as
   assert.equal(timers[0].delay, 1500);
   timers.shift().callback();
   await nextTurn();
-  assert.equal(host.commands.length, 2);
-  assert.deepEqual(host.commands[1], host.commands[0]);
+  assertOnePostAndOneRead();
   assert.equal(queueFor('A').length, 0);
   assert.equal(host.frames.length, 0);
 });
@@ -460,7 +475,7 @@ test("unconfirmed steering backs off with one timer and preserves its command", 
   const timers = new Map();
   t.mock.method(globalThis, 'setTimeout', (callback, delay) => { const id=++nextId; timers.set(id,{callback,delay}); return id; });
   t.mock.method(globalThis, 'clearTimeout', id => timers.delete(id));
-  host.postCommand = () => { throw new Error('offline'); };
+  host.readReceipt = host.postCommand = () => { throw new Error('offline'); };
   await composer('pending instruction',{runningMessageMode:'steer'}).submit();
   await nextTurn();
   const firstCommand=host.commands[0];
@@ -470,11 +485,12 @@ test("unconfirmed steering backs off with one timer and preserves its command", 
     assert.equal(timer.delay,expected);
     timers.delete(id); timer.callback(); await nextTurn();
     assert.equal(queueFor('A')[0].text,'pending instruction');
-    assert.deepEqual(host.commands.at(-1),firstCommand);
+    assert.equal(host.commands.length, 1);
+    assert.equal(host.reads.at(-1).identity.command_id, firstCommand.command_id);
     assert.equal(host.frames.length,0);
   }
   // A manual confirmation replaces the pending timer, never creates a second loop.
-  host.postCommand = command => ({command_id:command.command_id,status:'applied'});
+  host.readReceipt = command => ({command_id:command.command_id,status:'applied'});
   const {steerQueuedMessage}=await import('../../../../lib/chat/send/steer-message.ts');
   await steerQueuedMessage('A',queueFor('A')[0].id);
   assert.equal(timers.size,0);
@@ -786,11 +802,13 @@ test("a backend command in a split pane goes to that pane's conversation", async
 
 test("a backend command during a run goes at once, beside the turn", async () => {
   running();
-  const raw = [];
-  await composer("/goal status", { send: frame => (raw.push(frame), true), slash: slashProbe(runLocal).slash }).submit();
-  assert.deepEqual(raw, [{ action: "chat", session_id: "A", text: "/goal status" }]);
+  await composer("/goal status", { slash: slashProbe(runLocal).slash }).submit();
+  // It has the id of its write, for a refusal, and none of a send that waits.
+  const [{ request_id, ...frame }, ...rest] = host.frames;
+  assert.ok(request_id);
+  assert.deepEqual(frame, { action: "chat", session_id: "A", text: "/goal status" });
+  assert.deepEqual(rest, []);
   assert.equal(queueFor("A").length, 0);
-  assert.equal(host.frames.length, 0);
 });
 
 test("a composer with no chat key sends the settings kept under __new__", () => {
@@ -941,4 +959,431 @@ test("each chat frame carries its own client_request_id, kept with the pending t
   assert.notEqual(host.frames[1].client_request_id, first);
   pending.rejectPendingUserText("A");
   assert.equal(pending.getPendingUserRequestId("A"), undefined);
+});
+
+test("a turn replaced during mention expansion cannot receive the old instruction", async () => {
+  running();
+  host.expandMentions = async text => {
+    setRunningTasks({ A: { session_id:"A", msg_id:"next", execution_id:"replacement" } });
+    return { text };
+  };
+  await composer("use @notes", { runningMessageMode: "steer" }).submit();
+  await nextTurn();
+  assert.equal(host.commands.length, 0);
+  assert.equal(queueFor("A")[0].steerError, "ended");
+  setRunningTasks({ A: null });
+  useSendQueue.getState().drain("A");
+  assert.equal(host.frames.length, 0);
+});
+
+test("Stop during preparation keeps only the stopped steer for explicit retry", async () => {
+  running();
+  host.expandMentions = async text => {
+    stopSession("A", () => true);
+    // The stop can already be acknowledged by the time mentions resolve.
+    releaseStopHold("A");
+    return { text };
+  };
+  await composer("don't restart @notes", { runningMessageMode: "steer" }).submit();
+  await nextTurn();
+  assert.equal(host.frames.length, 0);
+  assert.equal(queueFor("A")[0]?.steerError, "cancelled");
+  useSendQueue.getState().enqueue("A", {text:"independent", thinking:"medium", webSearchEnabled:false, background:false});
+  useSendQueue.getState().drain("A");
+  assert.deepEqual(host.frames.map(frame => frame.text), ["independent"]);
+});
+
+test("an early steer waiting for an execution id cannot cross a known message boundary", async () => {
+  running("A", { provisional:true }).msg_id = "first";
+  await composer("only for first", {runningMessageMode:"steer"}).submit();
+  await nextTurn();
+  setRunningTasks({ A:{ session_id:"A", msg_id:"second", execution_id:"exec-B" } });
+  await nextTurn();
+  assert.equal(host.commands.length, 0);
+  assert.equal(queueFor("A")[0]?.steerError, "ended");
+});
+
+test("an early steer waiting for admission remains a draft on Stop", async () => {
+  running("A", { provisional:true });
+  await composer("before ACK", {runningMessageMode:"steer"}).submit();
+  await nextTurn();
+  stopSession("A", () => true);
+  releaseStopHold("A");
+  await nextTurn();
+  assert.equal(host.frames.length, 0);
+  assert.equal(queueFor("A")[0]?.steerError, "cancelled");
+  setRunningTasks({ A: { session_id:"A", msg_id:"next", execution_id:"exec-B" } });
+  await nextTurn();
+  assert.equal(host.commands.length, 0);
+});
+
+test("a terminal execution snapshot requests the missing run state and sends only on idle", async () => {
+  running();
+  host.snapshot = (eid,sid) => ({execution_id:eid,session_id:sid,status:"completed",status_version:9});
+  await composer("new question", {runningMessageMode:"steer"}).submit();
+  await nextTurn(); await nextTurn();
+  assert.deepEqual(host.frames, [{action:"get_run_state", session_id:"A"}]);
+  assert.equal(host.commands.length,0);
+  reconcileAfterSessionLoad("A", false);
+  useSendQueue.getState().drain("A");
+  assert.deepEqual(host.frames.filter(f=>f.text).map(f=>f.text), ["new question"]);
+});
+
+test("acceptance arriving after the last clear confirms the original command instead of hanging", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  running();
+  host.readReceipt = host.postCommand = command => {
+    if (!host.reads.length) {
+      setRunningTasks({ A:null });
+      return {command_id:command.command_id,status:"accepted"};
+    }
+    return {command_id:command.command_id,status:"applied"};
+  };
+  await composer("do it once", {runningMessageMode:"steer"}).submit();
+  await nextTurn();
+  assert.equal(queueFor("A").length,1);
+  t.mock.timers.tick(1500);
+  await nextTurn();
+  assert.equal(host.frames.length,0);
+  assertOnePostAndOneRead();
+  assert.equal(queueFor("A").length,0);
+});
+
+test("a queued follow-up arriving after an empty stop check can recover the lost clear", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  running();
+  stopSession("A", () => true);
+  t.mock.timers.tick(2000);
+  await nextTurn();
+  assert.equal(host.frames.length,0);
+  await composer("next message").submit();
+  t.mock.timers.tick(2000);
+  await nextTurn();
+  assert.deepEqual(host.frames, [{action:"get_run_state", session_id:"A"}]);
+  reconcileAfterSessionLoad("A", false);
+  await nextTurn();
+  assert.deepEqual(host.frames.filter(f=>f.text).map(f=>f.text), ["next message"]);
+});
+
+test("execution_finished rejection recovers a missed clear but keeps the message queued until idle", async () => {
+  running();
+  host.postCommand = command => ({
+    command_id:command.command_id,status:"rejected",rejection_code:"execution_finished",
+  });
+  await composer("next after rejection", {runningMessageMode:"steer"}).submit();
+  await nextTurn(); await nextTurn();
+  assert.deepEqual(host.frames,[{action:"get_run_state",session_id:"A"}]);
+  assert.equal(queueFor("A")[0]?.steerCommand,undefined);
+  reconcileAfterSessionLoad("A", false);
+  useSendQueue.getState().drain("A");
+  assert.deepEqual(host.frames.filter(f=>f.text).map(f=>f.text),["next after rejection"]);
+});
+
+test("an input persisted after the last clear releases the following row exactly once", async () => {
+  const {settleDeliveredSteer} = await import("../../../../lib/chat/send/send-queue.ts");
+  running();
+  host.postCommand = command => ({command_id:command.command_id,status:"accepted"});
+  await composer("already delivered", {runningMessageMode:"steer"}).submit();
+  await nextTurn();
+  await composer("next queued").submit();
+  delete host.sessions.runningTasks.A;
+  useSendQueue.getState().drain("A");
+  assert.equal(host.frames.length, 0);
+  settleDeliveredSteer("A",host.commands[0].command_id);
+  settleDeliveredSteer("A",host.commands[0].command_id);
+  await nextTurn();
+  assert.deepEqual(host.frames.map(f=>f.text),["next queued"]);
+});
+
+test("a fresh Enter on the released composer queues until the stopped execution clears", async () => {
+  running();
+  stopSession("A", () => true);
+  await composer("new request", { isRunning: false, runningMessageMode: "steer" }).submit();
+  assert.deepEqual(host.frames, []);
+  assert.deepEqual(host.commands, []);
+  assert.deepEqual(queueFor("A").map(row => row.text), ["new request"]);
+  reconcileAfterSessionLoad("A", true, { msg_id: "user-A", execution_id: "exec-A" });
+  await nextTurn();
+  assert.deepEqual(host.frames, []);
+  reconcileAfterSessionLoad("A", false);
+  await nextTurn();
+  assert.deepEqual(host.frames.map(frame => frame.text), ["new request"]);
+  assert.deepEqual(queueFor("A"), []);
+});
+
+test("a reconnect that finishes during mention expansion does not strand a submit", async () => {
+  host.socket.readyState = 3;
+  host.expandMentions = async text => {
+    host.socket.readyState = 1;
+    reconcileAfterSessionLoad("A", false);
+    await nextTurn();
+    return { text };
+  };
+  await composer("send on reconnect", { isRunning: false }).submit();
+  await nextTurn();
+  assert.deepEqual(host.frames.map(frame => frame.text), ["send on reconnect"]);
+  assert.deepEqual(queueFor("A"), []);
+});
+
+for (const phase of ["mention expansion", "admission", "snapshot read"]) {
+  test(`a replacement before ACK during ${phase} keeps the original steer as a draft`, async () => {
+    const original = running("A", { provisional: phase === "admission" });
+    original.msg_id = "original";
+    original.client_request_id = "original-request";
+    const replace = () => setRunningTasks({
+      A: { session_id: "A", msg_id: "new", client_request_id: "new-request" },
+    });
+    if (phase === "mention expansion") {
+      host.expandMentions = async text => { replace(); return { text }; };
+    }
+    if (phase === "snapshot read") {
+      host.snapshot = (eid, sid) => {
+        replace();
+        return { execution_id: eid, session_id: sid, status: "running", status_version: 7, capabilities: { steer: true } };
+      };
+    }
+    await composer("use @notes here only", { runningMessageMode: "steer" }).submit();
+    await nextTurn();
+    if (phase === "admission") replace();
+    setRunningTasks({ A: null });
+    useSendQueue.getState().drain("A");
+    await nextTurn();
+    assert.deepEqual(host.commands, []);
+    assert.deepEqual(host.frames, []);
+    assert.equal(queueFor("A")[0]?.steerError, "ended");
+  });
+}
+
+for (const kind of ["running", "provisional"]) {
+  test(`a delayed rejection after a ${kind} replacement never starts another turn`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    running();
+    host.readReceipt = host.postCommand = command => {
+      if (!host.reads.length) {
+        setRunningTasks({ A: null });
+        return { command_id: command.command_id, status: "accepted" };
+      }
+      return { command_id: command.command_id, status: "rejected", rejection_code: "execution_finished" };
+    };
+    await composer("for the original only", { runningMessageMode: "steer" }).submit();
+    await nextTurn();
+    setRunningTasks({ A: {
+      session_id: "A", msg_id: "new", ...(kind === "running" ? { execution_id: "new-execution" } : {}),
+    } });
+    t.mock.timers.tick(1500);
+    await nextTurn();
+    setRunningTasks({ A: null });
+    useSendQueue.getState().drain("A");
+    assertOnePostAndOneRead();
+    assert.deepEqual(host.frames, []);
+    assert.equal(queueFor("A")[0]?.steerError, "ended");
+    assert.equal(queueFor("A")[0]?.steerCommand, undefined);
+  });
+}
+
+for (const failure of ["oversized mention", "snapshot error"]) {
+  test(`${failure} after replacement never releases an old instruction into the queue`, async () => {
+    running();
+    const replace = () => setRunningTasks({ A: { session_id: "A", msg_id: "new", execution_id: "new-execution" } });
+    if (failure === "oversized mention") {
+      host.expandMentions = async text => { replace(); return { text: text + "x".repeat(4100) }; };
+    } else {
+      host.snapshot = () => { replace(); throw new Error("no snapshot"); };
+    }
+    await composer("old @notes", { runningMessageMode: "steer" }).submit();
+    await nextTurn();
+    setRunningTasks({ A: null });
+    useSendQueue.getState().drain("A");
+    assert.equal(host.frames.length, 0);
+    assert.deepEqual(host.commands, []);
+    assert.equal(queueFor("A")[0]?.steerError, "ended");
+  });
+}
+
+for (const phase of ["preparation", "snapshot", "pending receipt", "backoff", "receipt query", "reload"]) {
+  test(`a temporary replacement during ${phase} is remembered after it leaves`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    running();
+    const startOther = () => setRunningTasks({ A: { session_id: "A", msg_id: "other", execution_id: "other" } });
+    const finish = () => setRunningTasks({ A: null });
+    if (phase === "preparation") {
+      host.expandMentions = async text => { startOther(); finish(); return { text }; };
+    }
+    if (phase === "snapshot") {
+      host.snapshot = (eid, sid) => {
+        startOther(); finish();
+        return { execution_id: eid, session_id: sid, status: "running", status_version: 7, capabilities: { steer: true } };
+      };
+    }
+    host.readReceipt = host.postCommand = command => {
+      if (!host.reads.length) {
+        if (phase === "pending receipt") startOther();
+        finish();
+        return { command_id: command.command_id, status: "accepted" };
+      }
+      if (phase === "receipt query") {
+        assert.equal(host.sessions.runningTasks.A?.execution_id, "other");
+        finish();
+      }
+      return { command_id: command.command_id, status: "rejected", rejection_code: "execution_finished" };
+    };
+    await composer("for A only", { runningMessageMode: "steer" }).submit();
+    await nextTurn();
+    if (["backoff", "receipt query", "reload"].includes(phase)) startOther();
+    if (phase === "backoff" || phase === "reload") finish();
+    if (phase === "reload") {
+      const { storableQueues, parseQueues } = await import("../../../../lib/chat/send/queue-storage.ts");
+      const queues = parseQueues(JSON.parse(JSON.stringify(storableQueues(useSendQueue.getState().queues))));
+      useSendQueue.setState({ queues: {} });
+      useSendQueue.setState({ queues });
+      reconcileAfterSessionLoad("A", false);
+    }
+    t.mock.timers.tick(1500);
+    await nextTurn();
+    await nextTurn();
+    useSendQueue.getState().drain("A");
+    assert.deepEqual(host.frames.map(frame => frame.text), []);
+    assert.equal(queueFor("A")[0]?.steerError, "ended");
+    assert.equal(queueFor("A")[0]?.steerCommand, undefined);
+    if (phase !== "preparation" && phase !== "snapshot") {
+      assertOnePostAndOneRead();
+    }
+  });
+}
+
+test("a reload during the first post retains a temporary replacement before the receipt", async () => {
+  const { storableQueues, parseQueues } = await import("../../../../lib/chat/send/queue-storage.ts");
+  let saved;
+  running();
+  host.readReceipt = host.postCommand = command => {
+    if (!saved) {
+      setRunningTasks({ A: { session_id: "A", msg_id: "second", execution_id: "second" } });
+      setRunningTasks({ A: null });
+      saved = JSON.stringify(storableQueues(useSendQueue.getState().queues));
+      return { command_id: command.command_id, status: "accepted" };
+    }
+    return { command_id: command.command_id, status: "rejected", rejection_code: "execution_finished" };
+  };
+  await composer("private to the original", { runningMessageMode: "steer" }).submit();
+  await nextTurn();
+  useSendQueue.setState({ queues: {} });
+  useSendQueue.setState({ queues: parseQueues(JSON.parse(saved)) });
+  reconcileAfterSessionLoad("A", false);
+  await nextTurn();
+  await nextTurn();
+  assert.deepEqual(host.frames, []);
+  assertOnePostAndOneRead();
+  assert.equal(queueFor("A")[0]?.steerError, "ended");
+});
+
+test("an unconfirmed steer never sends as chat or blocks an independent follow-up once idle", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  running();
+  host.postCommand = () => { throw new Error("no receipt"); };
+  await composer("for active turn", { runningMessageMode: "steer" }).submit();
+  await nextTurn();
+  await composer("after it").submit();
+  setRunningTasks({ A: null });
+  useSendQueue.getState().drain("A");
+  assert.deepEqual(host.frames.map(frame => frame.text), ["after it"]);
+  assert.equal(queueFor("A")[0]?.text, "for active turn");
+  assert.equal(queueFor("A")[0]?.steerError, "unconfirmed");
+  assert.equal(host.commands.length, 1);
+});
+
+test("a restored attachment steer confirms by ID while files load and never sends a bare caption", async () => {
+  const { storableQueues, parseQueues } = await import("../../../../lib/chat/send/queue-storage.ts");
+  running();
+  host.postCommand = command => ({ command_id: command.command_id, status: "accepted" });
+  const doc = { id: "d", filename: "notes.txt", ext: "txt", sizeBytes: 5, dataB64: "bm90ZXM=" };
+  await composer("read this", { runningMessageMode: "steer", pendingDocs: [doc] }).submit();
+  await nextTurn();
+  assert.equal(host.commands[0].payload.attachments[0].data, doc.dataB64);
+  const serialized = JSON.stringify(storableQueues(useSendQueue.getState().queues));
+  assert.equal(serialized.includes(doc.dataB64), false);
+  useSendQueue.setState({ queues: {} });
+  useSendQueue.setState({ queues: parseQueues(JSON.parse(serialized)) });
+  assert.equal(queueFor("A")[0].attachmentsPending, true);
+  reconcileAfterSessionLoad("A", false);
+  await nextTurn();
+  await nextTurn();
+  assertOnePostAndOneRead();
+  assert.deepEqual(host.frames, []);
+  assert.deepEqual(queueFor("A"), []);
+});
+
+test("after Stop a lost receipt cannot block a fresh Enter, including while GET is in flight", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  running();
+  host.postCommand = () => { throw new Error("response lost"); };
+  let failRead;
+  host.readReceipt = () => new Promise((_, reject) => { failRead = reject; });
+  await composer("old command", { runningMessageMode: "steer" }).submit();
+  await nextTurn();
+  const original = host.commands[0].command_id;
+  stopSession("A", () => true);
+  await composer("new request", { isRunning: false }).submit();
+  assert.deepEqual(host.frames, []);
+  reconcileAfterSessionLoad("A", false);
+  await nextTurn();
+  assert.equal(typeof failRead, "function");
+  assert.deepEqual(host.frames.map(frame => frame.text), ["new request"]);
+  host.readReceipt = () => { throw new Error("still offline"); };
+  failRead(new Error("receipt unavailable"));
+  await nextTurn();
+  for (let count = 0; count < 7; count++) {
+    t.mock.timers.tick(30000);
+    await nextTurn();
+  }
+  useSendQueue.getState().drain("A");
+  assert.deepEqual(host.frames.map(frame => frame.text), ["new request"]);
+  assert.equal(host.commands.length, 1);
+  assert.equal(queueFor("A")[0]?.steerError, "cancelled");
+  assert.equal(queueFor("A")[0]?.steerCommand?.command_id, original);
+  assert.ok(host.reads.length > 2);
+  assert.ok(host.reads.every(read => read.identity.command_id === original));
+});
+
+test("a withdrawn attachment remains a manual draft even if the editor cannot open yet", async () => {
+  const { restorePendingAttachments } = await import("../../../../lib/chat/send/send-queue.ts");
+  const { setQueuedAttachmentBackend } = await import("../../../../lib/chat/send/queued-attachment-store.ts");
+  const { takeBackQueuedSteer } = await import("../../../../lib/chat/send/steer-message.ts");
+  const { storableQueues, parseQueues } = await import("../../../../lib/chat/send/queue-storage.ts");
+  const doc = { id: "d", filename: "notes.txt", ext: "txt", sizeBytes: 5, dataB64: "bm90ZXM=" };
+  let resume;
+  const loading = new Promise(resolve => { resume = resolve; });
+  setQueuedAttachmentBackend({ async save() {}, async remove() {}, async load() { return loading; } });
+  const reload = () => {
+    const queues = parseQueues(JSON.parse(JSON.stringify(storableQueues(useSendQueue.getState().queues))));
+    useSendQueue.setState({ queues: {} });
+    useSendQueue.setState({ queues });
+  };
+  try {
+    running();
+    host.postCommand = command => ({ command_id: command.command_id, status: "accepted" });
+    await composer("edit before sending", { pendingDocs: [doc], runningMessageMode: "steer" }).submit();
+    await nextTurn();
+    const id = queueFor("A")[0].id;
+    reload();
+    setRunningTasks({ A: null });
+    const restoring = restorePendingAttachments("A");
+    assert.equal(await takeBackQueuedSteer("A", id), true);
+    assert.equal(useSendQueue.getState().beginEdit("A", id), false);
+    resume({ images: [], docs: [doc] });
+    await restoring;
+    assert.deepEqual(host.frames, []);
+    assert.equal(queueFor("A")[0]?.steerError, "withdrawn");
+    reload();
+    await restorePendingAttachments("A");
+    assert.equal(useSendQueue.getState().beginEdit("A", id), true);
+    useSendQueue.getState().endEdit("A", id);
+    useSendQueue.getState().drain("A");
+    assert.deepEqual(host.frames, []);
+    useSendQueue.getState().retryDraft("A", id);
+    assert.equal(host.frames.length, 1);
+    assert.equal(host.frames[0].attachments[0].data, doc.dataB64);
+  } finally {
+    resume(null);
+    setQueuedAttachmentBackend(null);
+  }
 });

@@ -24,6 +24,10 @@ import { FolderCard } from "./folder-card";
 import { canRevealFiles, revealAbsolutePath } from "@/lib/files/reveal-file";
 import { projectAbsPath } from "@/components/files/tree/file-tree-query";
 import { SolarIcon } from "@/components/solar-icons";
+import { Input } from "@/components/ui/input";
+import { itemCls, MENU_NOTE } from "@/components/ui/menu/menu-styles";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import styles from "./workbench-preview.module.css";
 
 /** Pictures a browser draws itself; a card shows them bare and keeps
@@ -175,45 +179,82 @@ function FilePicker({ projectId, api }: { projectId: string; api: WorkbenchApi }
   };
 
   return (
-    <span className="relative inline-flex">
-      <button type="button" className="dag-tool-btn" aria-expanded={open} aria-pressed={open} aria-label={text("File or folder", "文件或文件夹")}
-        data-tip={open ? undefined : text("Project file or folder\nOr drag one in from Files", "项目文件或文件夹\n也可以从文件树拖进来")} data-tip-side="right"
-        onClick={() => setOpen((value) => !value)}>
-        <FilePlus2 size={16} strokeWidth={2} aria-hidden="true" />
-      </button>
-      {open && (
-        <div className={styles.pickerPanel}>
-          <input
-            autoFocus
-            value={query}
-            placeholder={text("Find a file or folder, or type its path…", "搜文件或文件夹，或输入路径…")}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") setOpen(false);
-              if (event.key === "Enter" && (results[0] || offerPath)) add(results[0] ?? offerPath!);
-            }}
-          />
-          <div className={`${styles.pickerResults} mt-1 flex max-h-80 flex-col overflow-auto`}>
-            {offerPath && (
-              <button type="button" onClick={() => add(offerPath)} data-tip={offerPath}>
-                <span>{text("Place this path", "放入这个路径")}</span>
-                <span className={styles.muted}>{offerPath}</span>
-              </button>
-            )}
-            {error && <span className={styles.muted}>{error === "LIMIT_EXCEEDED"
-              ? text("This project is too big to search; type the file's path from the project root instead.", "项目太大搜不了，可以直接输入从项目根开始的文件路径。")
-              : `${text("Search failed: ", "搜索失败：")}${error}`}</span>}
-            {!error && searching && !results.length && !offerPath && <span className={styles.muted}>{text("No files found", "没有找到文件")}</span>}
-            {results.map((file) => (
-              <button key={file} type="button" onClick={() => add(file)} data-tip={file}>
-                <span className="inline-flex items-center gap-1.5">{isFolderPath(file) && <Folder size={14} aria-hidden="true" />}{file.replace(/\/+$/, "").split("/").pop()}</span>
-                <span className={styles.muted}>{file}</span>
-              </button>
-            ))}
-          </div>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="dag-tool-btn"
+          aria-expanded={open}
+          aria-pressed={open}
+          aria-label={text("File or folder", "文件或文件夹")}
+          data-tip={open ? undefined : text("Project file or folder\nOr drag one in from Files", "项目文件或文件夹\n也可以从文件树拖进来")}
+          data-tip-side="right"
+        >
+          <FilePlus2 size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      {/* Concentric radii: rounded-xl (12px) = p-1 (4px) + rounded-md (8px) Input/row. */}
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={12}
+        collisionPadding={12}
+        className="flex w-[min(340px,calc(100vw-128px))] min-w-[200px] flex-col gap-1 rounded-xl p-1"
+      >
+        <Input
+          autoFocus
+          value={query}
+          aria-label={text("Search project files", "搜索项目文件")}
+          placeholder={text("Find a file or folder, or type its path…", "搜文件或文件夹，或输入路径…")}
+          className="h-(--ui-button-h-sm) bg-bg-input text-fs-sm"
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (results[0] || offerPath)) void add(results[0] ?? offerPath!);
+          }}
+        />
+        <div className="flex max-h-80 flex-col gap-0.5 overflow-y-auto">
+          {offerPath && (
+            <button
+              type="button"
+              className={cn(itemCls(false), "h-auto flex-col items-start gap-0.5 py-1.5 text-left")}
+              onClick={() => void add(offerPath)}
+              data-tip={offerPath}
+            >
+              <span className="max-w-full truncate">{text("Place this path", "放入这个路径")}</span>
+              <span className={cn(styles.muted, "max-w-full truncate")}>{offerPath}</span>
+            </button>
+          )}
+          {error && (
+            <span className={cn(MENU_NOTE, "whitespace-normal")}>
+              {error === "LIMIT_EXCEEDED"
+                ? text("This project is too big to search; type the file's path from the project root instead.", "项目太大搜不了，可以直接输入从项目根开始的文件路径。")
+                : `${text("Search failed: ", "搜索失败：")}${error}`}
+            </span>
+          )}
+          {!error && searching && !results.length && !offerPath && (
+            <span className={MENU_NOTE}>{text("Searching…", "搜索中…")}</span>
+          )}
+          {!error && !searching && !results.length && !offerPath && (
+            <span className={MENU_NOTE}>{text("No files found", "没有找到文件")}</span>
+          )}
+          {results.map((file) => (
+            <button
+              key={file}
+              type="button"
+              className={cn(itemCls(false), "h-auto flex-col items-start gap-0.5 py-1.5 text-left")}
+              onClick={() => void add(file)}
+              data-tip={file}
+            >
+              <span className="inline-flex max-w-full items-center gap-1.5 truncate">
+                {isFolderPath(file) && <Folder size={14} className="shrink-0" aria-hidden="true" />}
+                <span className="truncate">{file.replace(/\/+$/, "").split("/").pop()}</span>
+              </span>
+              <span className={cn(styles.muted, "max-w-full truncate")}>{file}</span>
+            </button>
+          ))}
         </div>
-      )}
-    </span>
+      </PopoverContent>
+    </Popover>
   );
 }
 

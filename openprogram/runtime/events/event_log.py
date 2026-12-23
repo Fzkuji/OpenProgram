@@ -7,6 +7,11 @@ metadata must not mint a phantom session directory); the shared
 ``~/.openprogram/logs/events.jsonl`` otherwise. Files rotate to ``.1``
 (replacing the previous ``.1``) past 5 MB. Gate verdicts land on the same
 line as a ``gate`` field; an observer-phase gate emit is not written first.
+
+A frame for a window (``ws.frame``) is only counted, by its type: it repeats
+what another event or the conversation's store holds, and a running reply
+sends many a second. The counts are one line (``ws.frame.counts``) every
+:data:`FRAME_COUNT_SECONDS` in which frames came, and at a flush.
 """
 from __future__ import annotations
 
@@ -19,6 +24,7 @@ import time
 from collections import OrderedDict
 from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 import logging
 
 _log = logging.getLogger(__name__)
@@ -70,9 +76,10 @@ def _event_log_path(ev) -> Path:
             # after the process-wide store was constructed.  Do not consult a
             # store rooted in another profile for the current event.
             if Path(store.root_path) == sessions_root:
+                # The store knows every place a conversation can be in. One that has no folder yet, as before
+                # its first message, is not searched for: that read every project, and the send waited for it.
                 sess_dir = store._session_dir(sid)
-                if sess_dir.is_dir():
-                    return sess_dir / "events.jsonl"
+                return (sess_dir if sess_dir.is_dir() else base / "logs") / "events.jsonl"
         except Exception:
             # Fall through to the durable location record.
             _log.debug("session store lookup failed for session %s", sid, exc_info=True)
@@ -187,6 +194,37 @@ def _write_event_batch(events: list[tuple[Any, dict | None]]) -> None:
             _log.warning("event batch for session %s not written", sid or "-", exc_info=True)
 
 
+#: How long frames are counted into one line.
+FRAME_COUNT_SECONDS = 300.0
+_frames: dict[str, int] = {}
+_frames_since = 0.0
+_frames_lock = threading.Lock()
+
+
+def _count_frame(ev) -> None:
+    global _frames_since
+    frame = ev.payload.get("frame") if isinstance(ev.payload, dict) else None
+    topic = str(frame.get("type") or "") if isinstance(frame, dict) else ""
+    with _frames_lock:
+        if not _frames:
+            _frames_since = time.time()
+        _frames[topic] = _frames.get(topic, 0) + 1
+        due = time.time() - _frames_since >= FRAME_COUNT_SECONDS
+    if due:
+        _log_frame_counts()
+
+
+def _log_frame_counts() -> None:
+    from openprogram.runtime.events.bus import make_event
+
+    with _frames_lock:
+        if not _frames:
+            return
+        counts, since = dict(_frames), _frames_since
+        _frames.clear()
+    log_event(make_event("ws.frame.counts", "system", {"since": since, "counts": counts}))
+
+
 def _writer_loop(q: "queue.Queue[tuple | None]") -> None:
     while True:
         item = q.get()
@@ -235,6 +273,7 @@ def start_async_writer() -> None:
 
 def flush_event_log(timeout: float = 5.0) -> bool:
     """Wait up to ``timeout`` seconds for queued async events to hit disk."""
+    _log_frame_counts()
     with _writer_lock:
         q = _writer_queue
         t = _writer_thread
@@ -269,6 +308,9 @@ def log_event(ev, gate: dict | None = None) -> None:
     """Append one JSON line; rotate past 5 MB. Never raises — logging must
     not break the emitting path."""
     global _queue_drop_warned
+    if ev.type == "ws.frame":
+        _count_frame(ev)
+        return
     q = _writer_queue
     t = _writer_thread
     if q is not None and t is not None and t.is_alive():

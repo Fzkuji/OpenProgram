@@ -47,11 +47,12 @@ def evaluate_project_location(project) -> str:
     return MISSING
 
 
-def refresh_project_location(project_id: str, *, roots=None, max_directories: int = 4000,
+def refresh_project_location(project_id: str, *, roots=None, max_directories: int | None = None,
                              scan=None) -> str:
     """Reconcile on startup/access, with bounded portable marker lookup.
 
-    ``scan`` is the walk a pass over many projects shares (``MarkerScan``).
+    ``scan`` is the walk a pass over many projects shares (``MarkerScan``), and
+    ``max_directories`` the entries it reads under each root (``MAX_ENTRIES``).
     """
     project = projects.get_project(project_id)
     if project is None or getattr(project, "is_default", False) or not projects.folder_is_here(project):
@@ -109,9 +110,8 @@ def refresh_project_location(project_id: str, *, roots=None, max_directories: in
             _set_state(project, AVAILABLE)
         return AVAILABLE
     if identity.is_portable(project):
-        from .discovery import find_project_folder
-        resolved = find_project_folder(project, roots=roots, max_directories=max_directories,
-                                       scan=scan)
+        from .discovery import MarkerScan, find_project_folder
+        resolved = find_project_folder(project, scan=scan or MarkerScan(roots, max_directories))
         if resolved is not None:
             try:
                 projects.relocate_project(project.id, resolved, expected_path=project.path,
@@ -139,17 +139,18 @@ def _project_has_live_writers(project) -> bool:
         return True
 
 
-def reconcile_registered_projects(*, roots=None, max_directories: int = 4000) -> list[str]:
+def reconcile_registered_projects(*, roots=None, max_directories: int | None = None) -> list[str]:
     """Resolve portable markers for registered projects only.
 
     Runs behind a reply or at start-up, never on a path somebody waits on.
     A project whose folder is where the registry says costs one folder
     check and one marker read; every missing one shares a single bounded
-    walk, so a registry full of deleted folders walks once, not once each.
+    walk, so a registry full of deleted folders walks once, not once each,
+    and the next pass not at all while nothing changed.
     It holds the registry only for the moment a changed state is written.
     """
     from .discovery import MarkerScan
-    scan = MarkerScan(roots, max_directories=max_directories)
+    scan = MarkerScan(roots, max_directories)
     moved = []
     for project in projects.list_projects():
         if getattr(project, "is_default", False) or not project.path or not projects.folder_is_here(project):

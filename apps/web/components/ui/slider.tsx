@@ -58,4 +58,10 @@ const Slider = React.forwardRef<
 })
 Slider.displayName = SliderPrimitive.Root.displayName
 
-export { Slider }
+// The unstyled parts, for a slider that draws its own track and handle
+// (the effort slider): features take Radix from this folder only.
+const SliderRoot = SliderPrimitive.Root
+const SliderTrack = SliderPrimitive.Track
+const SliderThumb = SliderPrimitive.Thumb
+
+export { Slider, SliderRoot, SliderTrack, SliderThumb }

@@ -206,6 +206,30 @@ def test_its_request_is_timed_on_the_try(endpoint):
     assert told[0].started > 0
 
 
+@pytest.mark.parametrize("variable", ["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME"])
+def test_replay_boundary_bedrock_cached_client_follows_endpoint_changes(monkeypatch, variable):
+    from openprogram.models.providers.adapters.amazon_bedrock import managed_client
+
+    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+    monkeypatch.delenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", raising=False)
+    monkeypatch.delenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", raising=False)
+    managed_client.clear_bedrock_client_cache()
+
+    def client(url):
+        monkeypatch.setenv(variable, url)
+        return managed_client.bedrock_client("bedrock-runtime", region_name="us-east-1", key="fake")
+
+    try:
+        first = client("https://first.invalid")
+        assert client("https://first.invalid") is first
+        second = client("https://second.invalid")
+        assert second is not first
+        assert second.meta.endpoint_url == "https://second.invalid"
+        assert first.meta.endpoint_url == "https://first.invalid"
+    finally:
+        managed_client.clear_bedrock_client_cache()
+
+
 @pytest.mark.parametrize(("status", "name", "expected"), [
     (429, "ThrottlingException", ("rate_limit", True, 7.0)),
     (503, "ServiceUnavailableException", ("provider", True, 7.0)),

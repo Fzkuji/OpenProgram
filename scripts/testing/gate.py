@@ -5,6 +5,8 @@ Usage (from the repository root):
     python -m scripts.testing.gate -- a.py b.py   # HEAD plus these paths, then commit them
     python -m scripts.testing.gate --merge BRANCH # test the merge, then fast-forward dev to it
     python -m scripts.testing.gate --unrecorded REV  # commits since REV without a recorded run
+    python -m scripts.testing.gate --all-recorded REV  # exit 0 when every commit since REV has one
+    python -m scripts.testing.gate --status       # the slowest test files, and what fails on dev itself
 
 The change is built with Git plumbing from a temporary index, checked out into
 a worktree of its own (``~/.cache/openprogram-gate/<repository>/tree``) and
@@ -13,6 +15,14 @@ tested nor touched, and no index lock is held while tests run. One gate runs at 
 on a machine. A pass is recorded in ``<git common dir>/openprogram-gate/`` under
 a hash of the changed blobs: an unrelated commit keeps the record valid,
 another change to the same file does not.
+
+A run has two parts: contracts, changed tests, what failed in the last run of
+this change and the short checks; then the rest, only if the first part broke
+nothing. What a finished run found is kept for a week beside the records, by
+the tree it tested. After a correction, a file that passed there and that the
+correction does not reach is not run again; a changed ``conftest.py``,
+lockfile, Python, Node or installed package makes everything run. What fails on
+the parent as well is noted under the parent's tree and not tried again there.
 
 The pre-commit hook calls ``--check-staged``, which only looks the record up.
 It reports a missing one and lets the commit through, unless this repository
@@ -29,10 +39,12 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -49,15 +61,19 @@ REFUSE_SETTING = "openprogram-gate.refuse"
 EXEMPT = ("docs/", "drafts/", "plans/", "website/")
 # How often a merge is rebuilt because dev moved while it was tested.
 REBUILDS = 3
-WORKERS = "4"
+WORKERS = (3, 6)  # on a busy and on an idle machine
+# affected_tests.py keeps what tsc found, by content, in the folder this names.
+TYPESCRIPT_STATE = "OPENPROGRAM_TYPESCRIPT_STATE"
+PROCESSES = "OPENPROGRAM_TEST_PROCESSES"  # affected_tests.py's limit
 LISTED = 20
+SLOWEST = 10
 # Inherited from a hook or a shell, these would redirect Git from the
 # repository, index or worktree each command names.
 _GIT_LOCATION = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX",
 )
-LIMITS = ("Not judged here: apps/desktop, apps/cli and apps/mobile (affected_tests has no rule for them), "
+LIMITS = ("Not judged here: the own checks of apps/desktop and apps/mobile, "
           "and whether two changes that passed separately pass together.")
 
 
@@ -150,6 +166,93 @@ def _append(common: Path, name: str, record: dict) -> None:
         else:
             cut_short = False
         stream.write((("\n" if cut_short else "") + json.dumps(record) + "\n").encode())
+
+
+# Git keeps the unnamed commit of a gate for two weeks.
+RUNS_KEPT, RUNS_DAYS, RUNS_COMPARED = 20, 7, 6
+
+
+def _earlier_runs(common: Path, environment: str, change: dict) -> list[dict]:
+    """The last runs in this environment, newest first, for ``affected_tests --earlier``."""
+    runs = []
+    for path in sorted((_store(common) / "runs").glob("*.json"), reverse=True):
+        try:
+            run = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if run["environment"] != environment or time.time() - path.stat().st_mtime > RUNS_DAYS * 86_400:
+            continue
+        # The last run of the same branch, or of named paths that share a file: its failures come first.
+        run["same_change"] = not any(later["same_change"] for later in runs) and (
+            run["change"]["branch"] == change["branch"] if change["branch"] else
+            not run["change"]["branch"] and bool(set(run["change"]["files"]) & set(change["files"])))
+        runs.append(run)
+        if len(runs) == RUNS_COMPARED:
+            break
+    return runs
+
+
+def _keep_run(common: Path, run: dict) -> None:
+    """Written only when a run has judged what it started: one that ended early proves nothing."""
+    folder = _store(common) / "runs"
+    folder.mkdir(parents=True, exist_ok=True)
+    partial = folder / f"{time.time_ns():020d}.partial"
+    partial.write_text(json.dumps(run), encoding="utf-8")
+    partial.rename(partial.with_suffix(".json"))
+    for old in sorted(folder.glob("*.json"))[:-RUNS_KEPT]:
+        old.unlink(missing_ok=True)
+
+
+def _keep_durations(common: Path, durations: dict[str, list[float]], load: float) -> None:
+    """The last measured seconds of each test file, with the load they were measured under."""
+    path = _store(common) / "durations.json"
+    kept = _durations(common)
+    kept.update({file: {"seconds": seconds, "tests": tests, "load": round(load, 1), "time": _now()}
+                 for file, (seconds, tests) in durations.items()})
+    path.parent.mkdir(exist_ok=True)
+    partial = path.with_suffix(".partial")
+    partial.write_text(json.dumps(kept, indent=0), encoding="utf-8")
+    partial.replace(path)
+
+
+def _durations(common: Path) -> dict[str, dict]:
+    try:
+        return json.loads((_store(common) / "durations.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+class OpenDefects:
+    """What fails on the parent itself, so that each branch does not find it out again."""
+
+    FILE = "parent-failures.jsonl"
+
+    def __init__(self, common: Path, tree: str, environment: str) -> None:
+        self.common = common
+        self.tree = tree
+        self.key = f"{tree} {environment}"
+        self.names: dict[str, str] = _read(common, self.FILE).get(self.key, {}).get("names", {})
+
+    @staticmethod
+    def _place(failed: dict) -> str:
+        from scripts.testing.affected_tests import _label
+
+        return f"{failed['directory']} {_label(failed['command'])}: "
+
+    def without(self, failed: dict) -> tuple[dict | None, list[str]]:
+        """The failed command less what is known to fail, or None when that was all; and what is known."""
+        place = self._place(failed)
+        listed = [name for name in failed["failures"] if place + name in self.names]
+        if not failed["complete"] or not listed:
+            return failed, []
+        fresh = [name for name in failed["failures"] if name not in listed]
+        files = [file for file in failed["files"] if any(name == file or name.startswith(f"{file}:") for name in fresh)]
+        return ({**failed, "failures": fresh, "files": files} if fresh else None), listed
+
+    def add(self, failed: dict, names: list[str]) -> None:
+        if names:
+            self.names.update(dict.fromkeys((self._place(failed) + name for name in names), _now()))
+            _append(self.common, self.FILE, {"key": self.key, "tree": self.tree, "time": _now(), "names": self.names})
 
 
 def _now() -> str:
@@ -308,19 +411,11 @@ def _end_leftover_run() -> None:
     note.unlink(missing_ok=True)
 
 
-def _environment() -> dict[str, str]:
-    environment = {name: value for name, value in os.environ.items()
-                   if name not in (*_GIT_LOCATION, "PYTHONPATH", SKIP_VARIABLE)}
-    # pytest-xdist reads this for `-n auto`; the machine is shared.
-    environment.setdefault("PYTEST_XDIST_AUTO_NUM_WORKERS", WORKERS)
-    return environment
-
-
-def _run(command: list[str], directory: Path) -> tuple[int, list[str]]:
+def _run(command: list[str], directory: Path, *, env: dict[str, str]) -> tuple[int, list[str]]:
     """Run at low priority in a process group of its own; echo and return the output."""
     print(f"\n$ {shlex.join(command)}", flush=True)
     process = subprocess.Popen(
-        ["nice", "-n", "10", *command], cwd=directory, env=_environment(), start_new_session=True,
+        ["nice", "-n", "10", *command], cwd=directory, env=env, start_new_session=True,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
     )
     note = cache_root() / "running.json"
@@ -341,9 +436,76 @@ def _run(command: list[str], directory: Path) -> tuple[int, list[str]]:
 
 # ---------------------------------------------------------------- test tree
 
+_ASK_INTERPRETER = """
+import json, sys
+from importlib.metadata import distributions
+packages = sorted(f"{one.metadata['Name']} {one.version}" for one in distributions())
+print(json.dumps({"tag": sys.implementation.cache_tag, "version": sys.version, "packages": packages,
+                  "roots": sorted({sys.prefix, sys.base_prefix})}))
+"""
+
+
+def prune_bytecode(folder: Path, sources: list[Path]) -> None:
+    """Drop the compiled files of everything but ``sources``: tests import from
+    temporary folders, whose files are never read again."""
+    kept = [folder / str(source).lstrip("/") for source in sources]
+    pending = [folder] if folder.is_dir() else []
+    while pending:
+        for child in list(pending.pop().iterdir()):
+            if child in kept:
+                continue
+            if any(child in keep.parents for keep in kept):
+                pending.append(child)
+            elif child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+
+
+def idle_workers(idle: float) -> int:
+    """How many test processes the machine has room for beside its owner's work.
+
+    They run at low priority, but each also takes up to a gigabyte of memory.
+    """
+    least, most = WORKERS
+    return max(least, min(most, round(idle) - 2))
+
+
+def _ticks() -> tuple[int, int]:
+    """Processor time so far: (idle, all)."""
+    with open("/proc/stat", encoding="ascii") as stat:
+        spent = [int(field) for field in stat.readline().split()[1:9]]
+    return spent[3] + spent[4], sum(spent)
+
+
+def idle_processors(seconds: int = 2) -> float:
+    """How many processors had nothing to do, measured for a moment.
+
+    The load average counts whatever waits for its turn, threads that give way
+    to the tests as well: with half of 14 processors idle it stood at 27.
+    """
+    processors = os.cpu_count() or 1
+    try:
+        if sys.platform == "darwin":
+            # The first sample is the average since the machine started.
+            shown = subprocess.run(["top", "-l", "2", "-n", "0", "-s", str(seconds)], capture_output=True, text=True,
+                                   timeout=60).stdout
+            return processors * float(re.findall(r"([\d.]+)% idle", shown)[-1]) / 100
+        idle, spent = _ticks()
+        time.sleep(seconds)
+        idle_later, spent_later = _ticks()
+        return processors * (idle_later - idle) / (spent_later - spent)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError, ZeroDivisionError):
+        return processors - os.getloadavg()[0]
+
 
 class CandidateTree:
-    """The worktree candidates are tested in, kept between runs for its node_modules."""
+    """The worktree candidates are tested in, kept between runs for its node_modules.
+
+    What Python and TypeScript derive from the sources is kept beside it, where
+    cleaning the tree does not reach: compiling everything anew took about 150
+    seconds of processor time in every run.
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -353,6 +515,41 @@ class CandidateTree:
         folder.mkdir(parents=True, exist_ok=True)
         self.path = folder / "tree"
         self.packages_note = folder / "node-packages"
+        asked = subprocess.run([_python(self.main), "-I", "-c", _ASK_INTERPRETER], capture_output=True, text=True)
+        if asked.returncode:
+            raise GateError(f"{_python(self.main)} does not start: {asked.stderr.strip()[-300:]}")
+        self.interpreter = json.loads(asked.stdout)
+        # Web and terminal tests run on it; without it they do not run and prove nothing.
+        node = shutil.which("node")
+        self.node = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip() if node else ""
+        self.bytecode = folder / f"bytecode-{self.interpreter['tag']}"
+        for old in folder.glob("bytecode-*"):
+            if old != self.bytecode:
+                shutil.rmtree(old, ignore_errors=True)
+        # A source is compiled again when its time or size differs, and Git gives
+        # every file it changes a new time.
+        prune_bytecode(self.bytecode, [self.path.resolve(), *map(Path, self.interpreter["roots"])])
+
+    def environment(self) -> dict[str, str]:
+        """The variables of every check run in the tree."""
+        environment = {name: value for name, value in os.environ.items()
+                       if name not in (*_GIT_LOCATION, "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", SKIP_VARIABLE)}
+        environment["PYTHONPYCACHEPREFIX"] = str(self.bytecode)
+        environment[TYPESCRIPT_STATE] = str(self.bytecode.parent)
+        # pytest-xdist reads the first for `-n auto`, affected_tests.py the second for its limit.
+        workers = environment.get("PYTEST_XDIST_AUTO_NUM_WORKERS") or str(idle_workers(idle_processors()))
+        environment["PYTEST_XDIST_AUTO_NUM_WORKERS"] = workers
+        environment.setdefault(PROCESSES, workers)
+        return environment
+
+    def fingerprint(self, commit: str) -> str:
+        """What a result depends on beside the sources: Python, Node and every installed package."""
+        text = json.dumps([self.interpreter, self.node, self._packages(commit), sys.platform], sort_keys=True)
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+    def content(self, commit: str) -> str:
+        """The tree of a commit: the same files have the same one, whatever commit holds them."""
+        return _out(self.root, "rev-parse", f"{commit}^{{tree}}")
 
     def _packages(self, commit: str) -> str:
         """Changes with the locked packages and with every npm install in the main checkout."""
@@ -397,42 +594,78 @@ def _python(main: Path) -> str:
 # ------------------------------------------------------------------ judging
 
 
+# These read files and nothing else: a second run says the same.
+SAME_AGAIN = frozenset({"tsc", "lint ratchet", "async blocking check", "scenario coverage", "docs check"})
+
+
 def _again(failed: dict) -> list[str]:
-    """The command limited to the test files that failed, one process, or whole when it stopped early."""
+    """The command limited to what failed, or whole when it stopped early; tests one after the other."""
+    from scripts.testing.affected_tests import ASYNC_BLOCKING, LINT_RATCHET
+
     command = failed["command"]
     is_pytest = "pytest" in command
+    for check in (LINT_RATCHET, ASYNC_BLOCKING):
+        if check in command and failed["complete"]:
+            return [*command[:command.index(check) + 1],
+                    *sorted({name.partition(": ")[0] for name in failed["failures"]})]
     if failed["complete"] and failed["files"]:
         command = [part for part in command if not part.startswith("tests/")] + failed["files"]
     if is_pytest and (failed["complete"] or failed["status"] == 5):
         at = command.index("-n")
-        # Serially, one file that cannot be imported would keep the others from running.
-        command = [*command[:at], "--continue-on-collection-errors", *command[at + 2:]]
+        # One worker and not this process itself: a test over its time limit ends the process it
+        # runs in, and only pytest-xdist then names it and runs the others in a new one.
+        # Without the option, one file that cannot be imported would keep the others from running.
+        command = [*command[:at], "-n", "1", "--continue-on-collection-errors", *command[at + 2:]]
     return command
 
 
-def judge_change(tree: CandidateTree, parent: str, commit: str) -> dict | None:
-    """Run the affected tests of ``commit``; what to record, or None when it breaks something."""
-    from scripts.testing.affected_tests import REQUIRED_NODE_TREE, _label, judge, prepare_web
+def _check(tree: CandidateTree, directory: str, command: list[str], environment: dict[str, str]) -> tuple[int, list[str]]:
+    """Run one check again, in the surroundings its first run had."""
+    from scripts.testing.affected_tests import CLI_ROOT, cli_environment
 
-    tree.place(commit)
-    report_file = tree.path.parent / "report.json"
-    report_file.unlink(missing_ok=True)
-    status, _lines = _run([_python(tree.main), "-m", "scripts.testing.affected_tests", "--base", parent, "--run",
-                           "--report", str(report_file)], tree.path)
-    if not report_file.is_file():
-        raise GateError(f"affected_tests stopped before running tests (exit {status})")
-    report = json.loads(report_file.read_text(encoding="utf-8"))
-    if status != 0 and not report["failed"] and not report["unavailable"]:
-        raise GateError(f"affected_tests failed (exit {status}) without naming a check")
+    if directory != CLI_ROOT:
+        return _run(command, tree.path / directory, env=environment)
+    with tempfile.TemporaryDirectory(prefix="openprogram-cli-retry-") as home:
+        return _run(command, tree.path / directory, env=cli_environment(home))
 
-    second_run: list[str] = []
+
+@dataclass
+class Verdict:
+    second_run: list[str] = field(default_factory=list)
+    already: list[str] = field(default_factory=list)
+    broken: list[str] = field(default_factory=list)
+    #: What a check of counted work said below the name of a failure.
+    numbers: dict[str, str] = field(default_factory=dict)
+
+
+def _judge_failures(tree: CandidateTree, parent: str, report: dict, environment: dict[str, str],
+                    defects: OpenDefects, verdict: Verdict) -> None:
+    """Tell what this change broke from what fails by chance or failed before; may leave the parent checked out."""
+    from scripts.testing.affected_tests import (
+        COUNTED_WORK,
+        REQUIRED_NODE_TREE,
+        _label,
+        adds_work,
+        judge,
+        numbers_of,
+        prepare_web,
+    )
+
+    second_run, already, broken = verdict.second_run, verdict.already, verdict.broken
     remaining: list[tuple[dict, list[str]]] = []
-    already: list[str] = []
-    broken: list[str] = []
     for failed in report["failed"]:
-        print("\ngate: running what failed once more", flush=True)
+        failed, listed = defects.without(failed)
+        already += listed
+        if failed is None:
+            continue
         command = _again(failed)
-        repeated = judge(failed["directory"], command, *_run(command, tree.path / failed["directory"]))
+        if failed["complete"] and _label(failed["command"]) in SAME_AGAIN:
+            remaining.append(({**failed, "command": command}, failed["failures"]))
+            continue
+        print("\ngate: running what failed once more", flush=True)
+        status, lines = _check(tree, failed["directory"], command, environment)
+        repeated = judge(failed["directory"], command, status, lines)
+        verdict.numbers.update(numbers_of(command, lines))
         still: list[str] = []
         if repeated is None:
             second_run += failed["failures"] or [_label(failed["command"])]
@@ -450,44 +683,100 @@ def judge_change(tree: CandidateTree, parent: str, commit: str) -> dict | None:
             second_run += [name for name in failed["failures"] if name not in repeated.failures]
         if still:
             remaining.append(({**failed, "command": command}, still))
+    if not remaining:
+        return
 
-    if remaining:
-        # Arguments that are files in the candidate; the parent may lack some.
-        files = {part for failed, _still in remaining for part in failed["command"][2:]
-                 if (tree.path / failed["directory"] / part).exists()}
-        had_packages = (tree.path / REQUIRED_NODE_TREE).is_dir()
-        tree.place(parent)
-        # Another lockfile takes node_modules away. Without it everything that
-        # needs node would fail on the parent and excuse what this change broke.
-        if had_packages and (missing_packages := prepare_web(tree.path)):
-            raise GateError(f"the parent cannot be compared: {missing_packages}")
-        for failed, still in remaining:
-            print(f"\ngate: running it on the parent {parent[:10]}", flush=True)
-            directory = tree.path / failed["directory"]
-            named = files.intersection(failed["command"])
-            missing = {part for part in named if not (directory / part).exists()}
-            command = [part for part in failed["command"] if part not in missing]
-            # Without any file named, a check would judge the whole repository.
-            lost_all = bool(named) and missing == named
-            before = None if lost_all or not directory.is_dir() else judge(
-                failed["directory"], command, *_run(command, directory))
-            known = set(before.failures) if before else set()
-            already += [name for name in still if name in known]
-            broken += [name for name in still if name not in known]
+    # Arguments that are files in the candidate; the parent may lack some.
+    files = {part for failed, _still in remaining for part in failed["command"][2:]
+             if (tree.path / failed["directory"] / part).exists()}
+    had_packages = (tree.path / REQUIRED_NODE_TREE).is_dir()
+    tree.place(parent)
+    # Another lockfile takes node_modules away. Without it everything that
+    # needs node would fail on the parent and excuse what this change broke.
+    if had_packages and (missing_packages := prepare_web(tree.path)):
+        raise GateError(f"the parent cannot be compared: {missing_packages}")
+    for failed, still in remaining:
+        print(f"\ngate: running it on the parent {parent[:10]}", flush=True)
+        directory = tree.path / failed["directory"]
+        named = files.intersection(failed["command"])
+        missing = {part for part in named if not (directory / part).exists()}
+        command = [part for part in failed["command"] if part not in missing]
+        # Without any file named, a check would judge the whole repository.
+        lost_all = bool(named) and missing == named
+        before, parents = None, {}
+        if not lost_all and directory.is_dir():
+            status, lines = _check(tree, failed["directory"], command, environment)
+            before, parents = judge(failed["directory"], command, status, lines), numbers_of(command, lines)
+        known = {name for name in before.failures
+                 if not adds_work(verdict.numbers.get(name, ""), parents.get(name, ""))} if before else set()
+        if _label(failed["command"]) not in COUNTED_WORK:  # how far over budget is asked each time
+            defects.add(failed, sorted(known))
+        already += [name for name in still if name in known]
+        broken += [name for name in still if name not in known]
 
-    for title, names in (("passed only on the second run", second_run),
-                         ("already failing on the parent, not counted", already),
-                         ("FAILED because of this change", broken)):
+
+def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | None = None) -> dict | None:
+    """Run the affected tests of ``commit``; what to record, or None when it breaks something.
+
+    In two parts, and only the first when that one breaks: contracts, changed
+    tests, what failed last time and the short checks; then the rest. What
+    earlier runs proved for this tree is not run again.
+    """
+    change = change or {"branch": "", "files": []}
+    state = tree.fingerprint(commit)
+    defects = OpenDefects(tree.common, tree.content(parent), state)
+    earlier = tree.path.parent / "earlier.json"
+    earlier.write_text(json.dumps(_earlier_runs(tree.common, state, change)), encoding="utf-8")
+    report_file = tree.path.parent / "report.json"
+    verdict = Verdict()
+    run = {"commit": commit, "time": _now(), "environment": state, "change": change, "seconds": {},
+           "passed": {"python": {}, "web": [], "commands": []}, "failed": []}
+    for part in ("first", "rest"):
+        began = time.monotonic()
+        environment = tree.environment()  # with as many processes as there is room for now
+        # Before each part: a file a test of the first left behind would count as a change in the second.
+        tree.place(commit)
+        report_file.unlink(missing_ok=True)
+        status, _lines = _run(
+            [_python(tree.main), "-m", "scripts.testing.affected_tests", "--base", parent, "--run", "--stage", part,
+             "--earlier", str(earlier), "--report", str(report_file)], tree.path, env=environment)
+        if not report_file.is_file():
+            raise GateError(f"affected_tests stopped before running tests (exit {status})")
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        if status != 0 and not report["failed"] and not report["unavailable"]:
+            raise GateError(f"affected_tests failed (exit {status}) without naming a check")
+        run["passed"]["python"].update(report["passed"]["python"])
+        for kind in ("web", "commands"):
+            run["passed"][kind] = sorted({*run["passed"][kind], *report["passed"][kind]})
+        run["failed"] += [file if failed["directory"] == "." else f"{failed['directory']}/{file}"
+                          for failed in report["failed"] for file in failed["files"]]
+        _keep_durations(tree.common, report["durations"], os.getloadavg()[0])
+        _judge_failures(tree, parent, report, environment, defects, verdict)
+        run["seconds"][part] = round(time.monotonic() - began, 1)
+        spent = "".join(f", {label} {seconds:.0f}" for label, seconds in
+                        sorted(report["seconds"].items(), key=lambda one: -one[1]) if seconds >= 1)
+        print(f"\ngate: {part} part took {run['seconds'][part]:.0f} s with "
+              f"{environment[PROCESSES]} test processes{spent}", flush=True)
+        if verdict.broken or report["unavailable"]:
+            break
+    _keep_run(tree.common, run)
+
+    for title, names in (("passed only on the second run", verdict.second_run),
+                         ("already failing on the parent, not counted", verdict.already),
+                         ("FAILED because of this change", verdict.broken)):
         if names:
-            print(f"\ngate: {title}:\n  " + "\n  ".join(names))
-    if broken:
+            print(f"\ngate: {title}:\n  " + "\n  ".join(
+                f"{name}\n      {verdict.numbers[name]}" if name in verdict.numbers else name for name in names))
+    if verdict.broken:
+        if part == "first":
+            print("\ngate: stopped here; the rest of the selected tests has not run")
         return None
     if report["unavailable"]:
         raise GateError(f"some selected tests could not run: {report['unavailable']}")
-    return {"second_run": second_run, "already_failing": already, "not_covered": len(report["uncovered"])}
+    return {"second_run": verdict.second_run, "already_failing": verdict.already, "not_covered": len(report["uncovered"])}
 
 
-def ensure_tested(root: Path, parent: str, commit: str) -> bool:
+def ensure_tested(root: Path, parent: str, commit: str, branch: str = "") -> bool:
     """Whether this change has a passing run, testing it when there is no record yet."""
     common = _common_dir(root)
     entries = entries_between(root, parent, commit)
@@ -506,7 +795,8 @@ def ensure_tested(root: Path, parent: str, commit: str) -> bool:
             return True
         began = time.monotonic()
         print(f"gate: testing {len(entries)} changed file(s) on {parent[:10]}", flush=True)
-        outcome = judge_change(CandidateTree(root), parent, commit)
+        outcome = judge_change(CandidateTree(root), parent, commit,
+                               {"branch": branch, "files": [path for path, _meta in entries]})
         duration = round(time.monotonic() - began, 1)
         if outcome is not None:
             _append(common, "passed.jsonl",
@@ -596,7 +886,7 @@ def gate_merge(root: Path, branch: str, message: str | None) -> int:
         parent = _out(root, "rev-parse", TRUNK)
         commit = commit_of_merge(root, parent, tip, branch, message or f"Merge branch '{branch}' into {TRUNK}")
         # Asked before the tests to save them, and again after: others kept working.
-        if _refuse_overwriting(main, parent, commit) or not ensure_tested(root, parent, commit):
+        if _refuse_overwriting(main, parent, commit) or not ensure_tested(root, parent, commit, branch):
             return FAILED
         if _refuse_overwriting(main, parent, commit):
             return FAILED
@@ -636,8 +926,8 @@ def check_staged(root: Path) -> int:
     return PASSED
 
 
-def list_unrecorded(root: Path, base: str) -> int:
-    """Print the commits on this line since ``base`` whose change has no recorded run."""
+def _unrecorded(root: Path, base: str) -> list[str]:
+    """The commits on this line since ``base`` whose change has no recorded run."""
     common = _common_dir(root)
     passed, skipped = _read(common, "passed.jsonl"), _read(common, "skipped.jsonl")
     # First parents only: a merge is judged as a whole, by what it changed here.
@@ -658,11 +948,34 @@ def list_unrecorded(root: Path, base: str) -> int:
             continue
         reason = f"  (skipped: {skipped[key]['reason']})" if key in skipped else ""
         missing.append(f"  {commit[:10]} {subject}{reason}")
-    if missing:
+    return missing
+
+
+def list_unrecorded(root: Path, base: str) -> int:
+    """Print the commits on this line since ``base`` whose change has no recorded run."""
+    if missing := _unrecorded(root, base):
         print(f"gate: {len(missing)} commit(s) entered without a recorded test run:")
         print("\n".join(missing[-LISTED:]))
         if len(missing) > LISTED:
             print(f"  and {len(missing) - LISTED} earlier ones")
+    return PASSED
+
+
+def show_status(root: Path) -> int:
+    """The slowest test files, and what fails on dev itself."""
+    common = _common_dir(root)
+    durations = _durations(common)
+    slowest = sorted(durations.items(), key=lambda one: -one[1]["seconds"])[:SLOWEST]
+    if slowest:
+        print(f"slowest of {len(durations)} measured test files (seconds, tests, load average of the machine):")
+        print("\n".join(f"  {one['seconds']:7.1f} {one['tests']:5.0f} {one['load']:6.1f}  {file}" for file, one in slowest))
+    tree = _out(root, "rev-parse", f"{TRUNK}^{{tree}}")
+    known = [record for record in _read(common, OpenDefects.FILE).values()]
+    current = [record for record in known if record["tree"] == tree]
+    shown = current or known[-1:]
+    names = sorted({name for record in shown for name in record["names"]})
+    when = f"{TRUNK} as it is" if current else f"{TRUNK} as it was at {shown[0]['time']}" if shown else TRUNK
+    print(f"open defects of {when}: {len(names)}" + "".join(f"\n  {name}" for name in names))
     return PASSED
 
 
@@ -677,10 +990,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-m", "--message", help="message of the merge commit")
     parser.add_argument("--check-staged", action="store_true", help="for the pre-commit hook: look the record up")
     parser.add_argument("--unrecorded", metavar="REV", help="list commits since REV without a recorded run")
+    parser.add_argument("--all-recorded", metavar="REV",
+                        help="exit 0 when HEAD descends from REV and every commit since has a recorded run")
+    parser.add_argument("--status", action="store_true", help=f"list the slowest test files and what fails on {TRUNK} itself")
     arguments = parser.parse_args(argv)
-    modes = (arguments.paths, arguments.merge, arguments.check_staged, arguments.unrecorded)
+    modes = (arguments.paths, arguments.merge, arguments.check_staged, arguments.unrecorded,
+             arguments.all_recorded, arguments.status)
     if sum(map(bool, modes)) != 1:
-        parser.error("give paths, --merge, --check-staged or --unrecorded")
+        parser.error("give paths, --merge, --check-staged, --unrecorded, --all-recorded or --status")
     if arguments.message and not arguments.merge:
         parser.error("--message belongs to --merge")
     try:
@@ -689,6 +1006,11 @@ def main(argv: list[str] | None = None) -> int:
             return check_staged(root)
         if arguments.unrecorded:
             return list_unrecorded(root, arguments.unrecorded)
+        if arguments.all_recorded:
+            descends = _git(root, "merge-base", "--is-ancestor", arguments.all_recorded, "HEAD", check=False)
+            return PASSED if descends.returncode == 0 and not _unrecorded(root, arguments.all_recorded) else FAILED
+        if arguments.status:
+            return show_status(root)
         for name in _GIT_LOCATION:
             os.environ.pop(name, None)
         # Ends the tests in the `finally` blocks, as an interrupt from the keyboard does.

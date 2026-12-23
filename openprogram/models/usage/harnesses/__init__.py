@@ -6,10 +6,13 @@ prices it at API list prices and keeps an index in
 Nothing is written to the agents' files or configuration; a session's files
 move only when the person moves it to OpenProgram's trash (``manage``).
 
-  refresh()          scan what changed since the last scan (≤ one at a time)
-  start_warm_scan()  first scan in a background process at Worker start
-  report(...)        totals, models, clients, days, sessions, quota, trash
-  manage             sessions moved to OpenProgram's trash, restored, erased
+  scan()       read what changed since the last scan, or some seconds of it
+  refresh()    scan unless the last one just ended (≤ one at a time)
+  report(...)  totals, models, clients, days, sessions, quota, trash
+  manage       sessions moved to OpenProgram's trash, restored, erased
+
+The Worker asks for ``report`` and for the first scan after a start in its
+Utility host (``operations/utility_host``): both read many files.
 
 See docs/reference/design/integrations/third-party-harnesses.html.
 """
@@ -17,12 +20,11 @@ from __future__ import annotations
 
 import logging
 import os
-import subprocess
-import sys
 import threading
 import time
+from dataclasses import dataclass
 from types import ModuleType
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from . import agy, antigravity, claude_code, codex
 from openprogram.state.store.appended_lines import read_new, unchanged
@@ -46,16 +48,35 @@ def store() -> Store:
     return _store
 
 
-def scan() -> None:
-    """Read every file that changed since the last scan."""
+@dataclass
+class _Pass:
+    """How far one scan may go, and whether it has put a file into the index."""
+    until: Optional[float]
+    starting: Optional[Callable[[str], bool]]
+    applied: bool = False
+
+    def over(self) -> bool:
+        # Never before the first file: looking at many unchanged ones can take the
+        # whole time, and a scan that added nothing would begin the same way again.
+        return self.applied and self.until is not None and time.monotonic() >= self.until
+
+
+def scan(seconds: Optional[float] = None, starting: Optional[Callable[[str], bool]] = None) -> bool:
+    """Read every file that changed since the last scan; whether that is done.
+
+    With ``seconds``, stop between two files after so long: each file read is in the
+    index, so the next call goes on behind it. ``starting(path)`` is asked before a
+    file is read and False leaves it out; ``starting(None)`` says that it has been."""
     global _last_scan
     with _scan_lock:
         began = time.time()
+        this = _Pass(None if seconds is None else time.monotonic() + seconds, starting)
         st = store()
         with st.connection() as conn:
             for reader in READERS:
                 try:
-                    _scan_reader(st, conn, reader, began)
+                    if not _scan_reader(st, conn, reader, began, this):
+                        return False
                 except Exception:
                     _log.warning("reading %s sessions failed", reader.LABEL, exc_info=True)
             st.prune(conn, began)
@@ -64,12 +85,19 @@ def scan() -> None:
         took = _last_scan - began
         if took > 1:
             _log.info("third-party harness scan took %.1f s", took)
+        return True
 
 
-def _scan_reader(st: Store, conn, reader: ModuleType, now: float) -> None:
+def scan_step(seconds: float, starting: Optional[Callable[[str], bool]] = None) -> dict[str, Any]:
+    """One step of the scan the Worker schedules after its first page, so that the
+    Third-Party Harnesses page finds the index ready."""
+    return {"more": enabled() and not scan(seconds, starting)}
+
+
+def _scan_reader(st: Store, conn, reader: ModuleType, now: float, this: _Pass) -> bool:
     """Each changed file's new lines into the index. A reader with its own ``read`` (one
     whose file is rewritten, or counts what other files say: Antigravity's) decides what
-    changed and hands its lines whole."""
+    changed and hands its lines whole. False when its time was over before the last file."""
     marks = st.marks(conn, reader.AGENT)
     own_read = getattr(reader, "read", None)
     oldest = now - RETAIN_S
@@ -87,6 +115,10 @@ def _scan_reader(st: Store, conn, reader: ModuleType, now: float) -> None:
                     continue
             elif own_read is None and unchanged(path, prev):
                 continue
+            if this.over():
+                return False
+            if this.starting is not None and not this.starting(path):
+                continue
             read = (own_read or read_new)(path, prev)
             if read is None:
                 continue
@@ -95,9 +127,13 @@ def _scan_reader(st: Store, conn, reader: ModuleType, now: float) -> None:
             batch = Batch(agent=reader.AGENT)
             reader.parse(path, read.lines, state, batch, main)
             st.apply(conn, batch, path, read.mark, state)
+            this.applied = True
+            if this.starting is not None:
+                this.starting(None)
         names = getattr(reader, "titles", None)
         if names is not None:
             _apply_titles(st, conn, reader, home)
+    return True
 
 
 def _born(path: str) -> float:
@@ -128,47 +164,17 @@ def _apply_titles(st: Store, conn, reader: ModuleType, home) -> None:
     st.set_meta(conn, key, stamp)
 
 
-def refresh(max_age: float = FRESH_S) -> bool:
-    """Scan when the last scan is older than ``max_age``. Returns at once,
-    without scanning, while another scan runs (the first one at start)."""
+def refresh(max_age: float = FRESH_S, seconds: Optional[float] = None,
+            starting: Optional[Callable[[str], bool]] = None) -> bool:
+    """Scan, for ``seconds`` at most, when the last whole scan is older than ``max_age``.
+    Returns at once, without scanning, while another scan runs."""
     if time.time() - _last_scan < max_age:
         return False
     if not _scan_lock.acquire(blocking=False):
         return False
     _scan_lock.release()
-    scan()
+    scan(seconds, starting)
     return True
-
-
-def start_warm_scan() -> None:
-    """The first scan, in the background, so the Third-Party Harnesses page finds the index ready."""
-    if not enabled():
-        return
-    threading.Thread(target=_warm, name="openprogram-harness-scan", daemon=True).start()
-
-
-def _warm() -> None:
-    """Scan in a process of its own: reading months of session files is seconds of parsing,
-    which in the Worker would take the interpreter from whoever is using it."""
-    global _last_scan
-    isolated = ["-I"] if sys.flags.isolated else []
-    with _scan_lock:  # the page shows the last index meanwhile (``refresh``)
-        try:
-            process = subprocess.Popen(
-                [sys.executable, *isolated, "-B", "-m", "openprogram.models.usage.harnesses"],
-                stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except OSError:
-            _log.warning("third-party harness scan did not start", exc_info=True)
-            return
-        if os.name == "posix":
-            try:
-                os.setpriority(os.PRIO_PROCESS, process.pid, 10)
-            except OSError:
-                pass  # it ended already
-        if process.wait() == 0:
-            _last_scan = time.time()
-        else:
-            _log.warning("third-party harness scan failed (exit %s)", process.returncode)
 
 
 def enabled() -> bool:
@@ -182,4 +188,4 @@ def reader(agent: str) -> Optional[ModuleType]:
 
 from .report import report  # noqa: E402
 
-__all__ = ["scan", "refresh", "start_warm_scan", "report", "enabled", "store", "READERS", "reader"]
+__all__ = ["scan", "scan_step", "refresh", "report", "enabled", "store", "READERS", "reader"]

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import logging
 import time
 from contextvars import ContextVar
@@ -39,7 +38,7 @@ from openprogram.runtime.events.hook_protocol import (
 from openprogram.runtime.events.tool_gate import decide_tool_gate_detail_async
 from openprogram.runtime.permissions import refusal, tool_profiles
 from openprogram.runtime.permissions.execution import ToolExecution, current_execution, mark_started
-from openprogram.runtime.tool_calls import identity, limits
+from openprogram.runtime.tool_calls import identity, limits, resources
 from openprogram.runtime.tool_calls.screening import text_of
 from openprogram.runtime.tool_calls.threads import run_in_thread
 from openprogram.state.store.snapshot import read_tracking
@@ -235,7 +234,7 @@ class GuardedToolCall:
         return make_event("tool.before", self._origin, self._about(args=arguments), metadata=metadata)
 
     async def admit(self) -> AgentToolResult | None:
-        """Raise what keeps the call from running, or put on record that it started.
+        """Raise what keeps the call from running, or admit it for one execution.
 
         Returns a result only when a hook ended the run here: the tool does
         not run, and that is not an error.
@@ -253,13 +252,6 @@ class GuardedToolCall:
             # An argument the named tool does not take says nothing about the schema of this one.
             raise self.problem if self.named is not None else self._with_schema_hint(self.problem)
         self.raise_if_stopped()
-        # A tool with approval on it starts once that is settled, inside its own ``execute``.
-        if not getattr(self.tool, "_permission_managed", False):
-            token = current_execution.set(self.execution)
-            try:
-                await mark_started()
-            finally:
-                current_execution.reset(token)
         self._admitted = True
         if self.named is not None:
             self.named._admitted = True
@@ -325,6 +317,10 @@ class GuardedToolCall:
 
     # -- the tool -------------------------------------------------------------
 
+    def reserve(self, signal: asyncio.Event | None):
+        """Hold a call's file ownership across execution and optional cache publication."""
+        return resources.reserve(self.execution, self.tool, self.checked, signal)
+
     async def execute(
         self,
         cancel_event: asyncio.Event | None = None,
@@ -347,15 +343,31 @@ class GuardedToolCall:
         self._admitted = False
         self.cancel_event = cancel_event
         self.raise_if_stopped()
+        resources.check_stop(cancel_event)
         started = time.time()
+
+        async def invoke() -> Any:
+            # Permission-managed tools acquire inside the approval wrapper, after any user wait.
+            managed = getattr(self.tool, "_permission_managed", False)
+            async with contextlib.nullcontext() if managed else self.reserve(cancel_event):
+                self.raise_if_stopped()
+                if not managed and not self._early:
+                    await mark_started()
+                    self.raise_if_stopped()
+                resources.check_stop(cancel_event)
+
+                def operation():
+                    return self.tool.execute(
+                        self._named_in_call.tool_call.id, self.checked, cancel_event, on_update or _no_update,
+                    )
+
+                if off_loop and getattr(self.tool, "_holds_loop", False):
+                    return await run_in_thread(lambda: asyncio.run(operation()))
+                return await operation()
+
         try:
             with self._running(), read_tracking.held_back(self._has_read) if self._early else contextlib.nullcontext():
-                operation = self.tool.execute(
-                    self._named_in_call.tool_call.id, self.checked, cancel_event, on_update or _no_update,
-                )
-                if off_loop and getattr(self.tool, "_holds_loop", False):
-                    operation = run_in_thread(functools.partial(asyncio.run, operation))
-                return await (operation if timeout is None else asyncio.wait_for(operation, timeout=timeout))
+                return await (invoke() if timeout is None else asyncio.wait_for(invoke(), timeout=timeout))
         except (Cancelled, asyncio.CancelledError) as cancelled:
             if run_was_stopped(cancel_event, self.raise_if_stopped):
                 raise

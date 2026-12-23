@@ -225,3 +225,51 @@ def test_workflow_engine_signal_resume_retry_dlq_and_startup_reconcile(tmp_path,
     assert get_workflow_engine() is not engine
     reset_workflow_engine()
     wf_store.close()
+
+
+def test_signal_route_delivers_to_current_compensation_epoch(tmp_path, monkeypatch):
+    import openprogram.runtime.execution as exec_pkg
+
+    store = ExecutionStore(tmp_path / "workflow.db")
+    registry = WorkflowRegistry()
+    engine = WorkflowEngine(registry=registry, execution_store=store)
+    monkeypatch.setattr(exec_pkg, "default_store", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.execution.workflow_engine._ENGINE", engine)
+    monkeypatch.setattr(lifecycle_routes, "emit_ws_frame", lambda _f: None)
+    app = FastAPI()
+    lifecycle_routes.register(app)
+    calls = []
+
+    async def prepare(_):
+        calls.append("prepare")
+        return "prepared"
+
+    async def undo(*_):
+        calls.append("undo")
+
+    def steps(_, runtime):
+        async def await_signal(_):
+            if len(calls) == 1:
+                raise ValueError("retry")
+            return await runtime.wait_for_signal("approved")
+
+        return [StepDefinition("prepare", prepare, compensate=undo), StepDefinition("await", await_signal)]
+
+    async def drive():
+        registry.register(WorkflowDefinition(name="gated", steps_factory=steps))
+        run = await engine.start("gated", {}, execution_id="gated-1")
+        assert run.status == "suspended" and run.retry_count == 1
+        status, body = await _asgi_call(
+            app, "POST", f"/api/execution/{run.execution_id}/signal",
+            body={"signal_key": "approved", "payload": {"accepted": True}},
+            authority=owner_authority("owner/install/0123456789abcdef"),
+        )
+        assert status == 200 and json.loads(body)["workflow_resume"] == "scheduled"
+        await engine.drain_resumes()
+        result = engine.get_run(run.execution_id)
+        assert result.status == "completed", result.last_error
+        assert result.outputs["await"] == {"accepted": True}
+        assert calls == ["prepare", "undo", "prepare"]
+
+    asyncio.run(drive())
+    engine.close()

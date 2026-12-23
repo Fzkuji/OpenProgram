@@ -57,7 +57,7 @@
 <tbody>
 <tr><th scope="row">One foreground call</th><td>Caller blocks; the attach card goes straight to its final state</td><td>Reply as the tool result</td><td>Stopping the session cancels the child and the parent turn; partial output returns. A call given up (its time is out, or the code that made it ended) cancels the child alone.</td></tr>
 <tr><th scope="row">One background call</th><td>Caller continues; a running card shows</td><td>A notice turn in one result shape; <code translate="no">read_conversation</code> reads it earlier</td><td>Cancel from the UI or <code translate="no">close_agent</code>; a stop by the person is told to the caller</td></tr>
-<tr><th scope="row">Several background calls</th><td>Pool runs up to its width; the rest stay <code translate="no">queued</code>, first in first out</td><td>Each returns separately; finishing together during a turn produces one notice</td><td>Each has its own status and error; the parent decides on partial results</td></tr>
+<tr><th scope="row">Several background calls</th><td>The pool takes the oldest eligible Job. A session at its limit keeps its remaining Jobs <code translate="no">queued</code> while other eligible sessions can run.</td><td>Each returns separately; finishing together during a turn produces one notice</td><td>Each has its own status and error; the parent decides on partial results</td></tr>
 <tr><th scope="row">Long job, cancelled</th><td>Slot held until the worker exits</td><td>Partial output</td><td>Escalates after 30 seconds</td></tr>
 </tbody>
 </table>
@@ -70,7 +70,7 @@
 <tr><th scope="row">Pool</th><td><code translate="no">ThreadPoolExecutor</code>, same thread model as a chat run. <code translate="no">process_user_turn</code> opens its own event loop, so there is no nested-loop conflict.</td></tr>
 <tr><th scope="row">Width</th><td><code translate="no">OPENPROGRAM_JOB_WORKERS</code>, default 8</td></tr>
 <tr><th scope="row">Admission</th><td>Resource governance admits and limits a Job; see <a href="../reliability/agent-resource-governance.html">Resource allocation</a></td></tr>
-<tr><th scope="row">Per-session limit</th><td>None</td></tr>
+<tr><th scope="row">Per-session limit</th><td>Up to 6 concurrent Jobs by default, capped by pool width. An explicit <code translate="no">max_live_per_session</code> overrides the default. Setting <code translate="no">agent.max_running_agents</code> to 0 removes only the default limit. A Job still counts while stopping.</td></tr>
 </tbody>
 </table>
 
@@ -82,7 +82,7 @@
 <tr><th scope="row">Store</th><td>One <code translate="no">jobs.json</code> document per session, <code translate="no">{"jobs": {id: Job}, "version": 1}</code>; each write is one line of the session log</td></tr>
 <tr><th scope="row">Locking</th><td>One lock per session: read, mutate, write</td></tr>
 <tr><th scope="row">Worker lost</th><td>A non-terminal Job with no current attempt or accepted command becomes <code translate="no">errored</code>, <code translate="no">worker died before completion</code>. One with a canonical attempt follows <a href="control.html#restart-window">restart recovery</a>.</td></tr>
-<tr><th scope="row">Notices</th><td>Pending in <code translate="no">&lt;caller-session-dir&gt;/notices.json</code>, so a restart keeps them; a crash before queuing one is covered in <a href="#handoffs">Hand-offs across a crash</a></td></tr>
+<tr><th scope="row">Notices</th><td>Pending in <code translate="no">&lt;caller-session-dir&gt;/notices.json</code>, so a restart keeps them. Those a notice turn carries count as told once that turn is admitted; otherwise they are tried again, with a wait that doubles up to 60 s, and after eight tries the conversation gets an error row naming them. A crash before queuing one is covered in <a href="#handoffs">Hand-offs across a crash</a></td></tr>
 </tbody>
 </table>
 

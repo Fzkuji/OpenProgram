@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import selectors
+import tempfile
 import threading
 import time
 
@@ -166,6 +167,87 @@ def test_a_supervisor_killed_outright_ends_the_wait_as_unknown(store):
     assert time.monotonic() - started < 2.0
     # Its command lives on in its own group; end it.
     os.killpg(record["pid"], signal.SIGKILL)
+
+
+@posix_only
+def test_a_command_without_a_terminal_starts_one_interpreter(store):
+    """Its supervisor; the shell leads its own process group."""
+    from openprogram.host._platform.processes import process_table
+
+    record = processes.start("sleep 30; true", store=store)
+    children = [(pid, line) for pid, parent, line in process_table() if parent == record["supervisor_pid"]]
+    assert [pid for pid, _ in children] == [record["pid"]]
+    assert "group_guard" not in children[0][1] and "sleep 30" in children[0][1]
+    assert os.getpgid(record["pid"]) == record["pid"]
+
+
+@posix_only
+def test_a_child_left_by_its_shell_is_stopped_with_the_group(store):
+    from openprogram.host.processes import group_guard, unlisted
+
+    record = processes.start("sleep 31 & exit 0", store=store)
+    deadline = time.monotonic() + 5
+    while (shown := _shown_as_unlisted(store, record, unlisted)) != "sleep 31" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert shown == "sleep 31", "the shell ended; what runs is its child"
+    assert store.get(record["id"])["status"] == "running"
+    assert processes.control(store, record["id"], "stop")["status"] == "stopped"
+    # Not by a signal to the group: macOS refuses it until the system has reaped the child.
+    assert group_guard._members(leader=record["pid"]) == []
+
+
+@posix_only
+@pytest.mark.parametrize("kind", ["interrupt", "stop"])
+def test_a_command_of_a_worker_that_ignores_signals_still_ends(store, kind):
+    """A script's ``&`` starts the worker so, and exec keeps an ignored signal ignored."""
+    import signal
+
+    before = {number: signal.signal(number, signal.SIG_IGN) for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        record = processes.start("sleep 30", store=store)
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+    started = time.monotonic()
+    processes.control(store, record["id"], kind)
+    while (ended := store.get(record["id"]))["status"] == "running" and time.monotonic() - started < 10:
+        time.sleep(0.02)
+    assert (ended["status"], ended["exit_code"]) == (("exited", 130) if kind == "interrupt" else ("stopped", 143))
+
+
+@posix_only
+def test_a_command_starts_where_python_leaves_the_working_folder_out(store, monkeypatch):
+    monkeypatch.setenv("PYTHONSAFEPATH", "1")
+    record = processes.start("exit 3", store=store)
+    deadline = time.monotonic() + 10
+    while (ended := store.get(record["id"]))["status"] != "exited" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert (ended["status"], ended["exit_code"]) == ("exited", 3)
+
+
+def _shown_as_unlisted(store, record, unlisted):
+    class WithoutRecord:
+        path = store.path
+        get = staticmethod(lambda _id: None)
+
+    return next((item.command for item in unlisted.unlisted_commands(WithoutRecord)
+                 if item.supervisor_pid == record["supervisor_pid"]), None)
+
+
+@posix_only
+def test_a_supervisor_loads_no_more_than_it_needs():
+    """Every command starts one, so what it imports is paid for each command."""
+    import subprocess
+    import sys
+
+    code = ("import sys; import openprogram.host.processes.supervisor as s; from openprogram.host.processes.store"
+            " import ProcessStore; ProcessStore(sys.argv[1]); print(' '.join(sys.modules))")
+    with tempfile.TemporaryDirectory() as folder:
+        done = subprocess.run([sys.executable, "-S", "-c", code, os.path.join(folder, "p.db")],
+                              cwd=processes._PACKAGE_PARENT, capture_output=True, text=True, timeout=60, check=True)
+    loaded = set(done.stdout.split())
+    assert not loaded & {"openprogram.state.relational", "logging", "inspect", "asyncio", "pydantic", "yaml"}
+    assert len(loaded) < 170, len(loaded)
 
 
 def test_the_job_port_follower_wakes_per_notification_and_stops(monkeypatch):

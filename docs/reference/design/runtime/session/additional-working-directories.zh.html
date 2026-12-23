@@ -48,6 +48,8 @@
 <pre translate="no" tabindex="0"><code>[my-project]  [foo ✕]  [bar ✕]  [＋]</code></pre>
 <ul>
 <li>项目胶囊之后，每个附加目录一个胶囊，末尾是仅图标的添加按钮（<code translate="no">apps/web/components/chat/top-bar/chips/working-dir-chips.tsx</code>）。</li>
+<li>分屏时，每个菜单只修改所在窗格的对话。文件夹选择器会把选择合入最新目录列表。若选择期间切换了对话、项目或机器，结果随即失效。</li>
+<li>显示同一对话的窗格共用一份项目快照。每次 <code translate="no">list_projects</code> 回复必须同时匹配请求 ID、操作和会话。项目变化后，所有打开的窗格同步更新。刷新失败时，保留上次有效的快照，直到最后一个窗格离开。无法确认项目时，窗格不能选择本机目录，也不能打开 Git 菜单。</li>
 <li>添加和 ✕ 先乐观更新本地状态，以 <code translate="no">working_dirs</code> 广播为准。</li>
 <li>状态是 session store 的 <code translate="no">additionalWorkingDirsBySession</code>，来自 <code translate="no">session_loaded</code>、广播和乐观更新。不进 <code translate="no">ComposerSettings</code> 或 localStorage：这是服务端数据。</li>
 <li><code translate="no">list_projects</code> 对该 session 的项目报告 <code translate="no">path_missing</code> 时，项目胶囊变为橙色警告样式并显示 Solar <code translate="no">danger-triangle</code>，菜单提供“Locate folder…”。</li>

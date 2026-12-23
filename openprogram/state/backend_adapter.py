@@ -16,11 +16,13 @@ import time
 from typing import Any, Callable, Iterator, Protocol, TypeVar, runtime_checkable
 import uuid
 
+from openprogram.state import work
 from openprogram.state.relational import (
     _build_pg_pool_kwargs,
     _mark_broken_pooled_conn,
     _pg_statement_timeout_ms,
     _read_float_env,
+    configured_relational_dialect,
     is_transient_pg_conn_error,
 )
 
@@ -37,6 +39,11 @@ def distributed_coordination_enabled() -> bool:
         if os.environ.get(env_var, "").strip().lower() in {"1", "true", "yes", "on"}:
             return True
     return False
+
+
+def stores_shared() -> bool:
+    """Other Workers put work into the same stores (``state.work``), whose commits are not heard here."""
+    return distributed_coordination_enabled() or configured_relational_dialect() == "postgres"
 
 
 @dataclass(frozen=True)
@@ -128,7 +135,7 @@ class PubSubReplayAdapter(Protocol):
 
 @runtime_checkable
 class DistributedQueueAdapter(Protocol):
-    """Visibility-timeout work queue with priority, dedupe, ack, and nack."""
+    """Visibility-timeout work queue with priority, dedupe, lease extension, ack, and nack."""
 
     def enqueue(
         self,
@@ -158,6 +165,17 @@ class DistributedQueueAdapter(Protocol):
         consumer: str,
         delay_s: float = 0.0,
     ) -> bool: ...
+
+    def extend_lease(
+        self,
+        queue: str,
+        job_id: str,
+        *,
+        consumer: str,
+        visibility_timeout_s: float = 30.0,
+    ) -> bool:
+        """Keep a job leased for this long from now; ``False`` once ``consumer`` no longer holds it."""
+        ...
 
     def queue_depth(self, queue: str) -> dict[str, int]: ...
 
@@ -809,10 +827,18 @@ class LocalSQLiteStateAdapter:
                     ),
                 )
                 self._conn.execute("COMMIT")
-                return job_id
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+        work.added(queue)
+        return job_id
+
+    def next_due(self, queue: str) -> float | None:
+        """When the next job of ``queue`` may be taken, by this adapter's clock; ``None`` without one."""
+        row = self._read_query(
+            lambda conn: conn.execute(
+                "SELECT MIN(visible_at) AS due FROM adapter_queue WHERE queue = ?", (queue,)).fetchone())
+        return float(row["due"]) if row is not None and row["due"] is not None else None
 
     def lease_next(
         self,
@@ -823,6 +849,9 @@ class LocalSQLiteStateAdapter:
     ) -> QueuedJob | None:
         now = float(self._clock())
         next_visible = now + max(0.1, float(visibility_timeout_s))
+        due = self.next_due(queue)
+        if due is None or due > now:
+            return None  # Read beside the writers: looking into an empty queue takes no write lock.
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -873,18 +902,38 @@ class LocalSQLiteStateAdapter:
         consumer: str,
         delay_s: float = 0.0,
     ) -> bool:
+        return self._reschedule_leased(queue, job_id, consumer, lease_owner=None, delay_s=max(0.0, float(delay_s)))
+
+    def extend_lease(
+        self,
+        queue: str,
+        job_id: str,
+        *,
+        consumer: str,
+        visibility_timeout_s: float = 30.0,
+    ) -> bool:
+        return self._reschedule_leased(
+            queue, job_id, consumer, lease_owner=consumer, delay_s=max(0.1, float(visibility_timeout_s)))
+
+    def _reschedule_leased(
+        self, queue: str, job_id: str, consumer: str, *, lease_owner: str | None, delay_s: float,
+    ) -> bool:
+        """Set the next owner and visibility of a job ``consumer`` still holds."""
         now = float(self._clock())
-        visible_at = now + max(0.0, float(delay_s))
+        visible_at = now + delay_s
         with self._lock:
             cur = self._conn.execute(
                 """
                 UPDATE adapter_queue
-                   SET lease_owner = NULL, visible_at = ?
+                   SET lease_owner = ?, visible_at = ?
                  WHERE queue = ? AND job_id = ? AND lease_owner = ?
                 """,
-                (visible_at, queue, job_id, consumer),
+                (lease_owner, visible_at, queue, job_id, consumer),
             )
-            return int(cur.rowcount or 0) == 1
+        moved = int(cur.rowcount or 0) == 1
+        if moved and lease_owner is None:
+            work.added(queue)
+        return moved
 
     def queue_depth(self, queue: str) -> dict[str, int]:
         now = float(self._clock())
@@ -1673,6 +1722,23 @@ class RedisStateAdapter:
         consumer: str,
         delay_s: float = 0.0,
     ) -> bool:
+        return self._reschedule_leased(queue, job_id, consumer, lease_owner=None, delay_s=max(0.0, float(delay_s)))
+
+    def extend_lease(
+        self,
+        queue: str,
+        job_id: str,
+        *,
+        consumer: str,
+        visibility_timeout_s: float = 30.0,
+    ) -> bool:
+        return self._reschedule_leased(
+            queue, job_id, consumer, lease_owner=consumer, delay_s=max(0.1, float(visibility_timeout_s)))
+
+    def _reschedule_leased(
+        self, queue: str, job_id: str, consumer: str, *, lease_owner: str | None, delay_s: float,
+    ) -> bool:
+        """Set the next owner and visibility of a job ``consumer`` still holds."""
         lock_name = f"q_lease:{queue}"
         lock_owner = f"{consumer}:{uuid.uuid4().hex[:8]}"
         if not self._acquire_queue_lock(lock_name, lock_owner, ttl_s=5.0, attempts=24):
@@ -1689,8 +1755,8 @@ class RedisStateAdapter:
                 payload=job.payload,
                 priority=job.priority,
                 attempts=job.attempts,
-                lease_owner=None,
-                visible_at=now + max(0.0, float(delay_s)),
+                lease_owner=lease_owner,
+                visible_at=now + delay_s,
                 created_at=job.created_at,
                 dedupe_key=job.dedupe_key,
             )
@@ -2460,13 +2526,30 @@ class PostgresStateAdapter:
         consumer: str,
         delay_s: float = 0.0,
     ) -> bool:
+        return self._reschedule_leased(queue, job_id, consumer, lease_owner=None, delay_s=max(0.0, float(delay_s)))
+
+    def extend_lease(
+        self,
+        queue: str,
+        job_id: str,
+        *,
+        consumer: str,
+        visibility_timeout_s: float = 30.0,
+    ) -> bool:
+        return self._reschedule_leased(
+            queue, job_id, consumer, lease_owner=consumer, delay_s=max(0.1, float(visibility_timeout_s)))
+
+    def _reschedule_leased(
+        self, queue: str, job_id: str, consumer: str, *, lease_owner: str | None, delay_s: float,
+    ) -> bool:
+        """Set the next owner and visibility of a job ``consumer`` still holds."""
         now = float(self._clock())
-        visible_at = now + max(0.0, float(delay_s))
+        visible_at = now + delay_s
 
         def _op(conn: Any) -> bool:
             cur = conn.execute(
-                f"UPDATE {self._t_q} SET lease_owner = NULL, visible_at = %s WHERE queue = %s AND job_id = %s AND lease_owner = %s",
-                (visible_at, queue, job_id, consumer),
+                f"UPDATE {self._t_q} SET lease_owner = %s, visible_at = %s WHERE queue = %s AND job_id = %s AND lease_owner = %s",
+                (lease_owner, visible_at, queue, job_id, consumer),
             )
             self._commit_conn(conn)
             return int(getattr(cur, "rowcount", 0) or 0) == 1

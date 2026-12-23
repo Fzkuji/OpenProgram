@@ -148,7 +148,6 @@ class _FakePGConn:
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     reset_org_hierarchy_store()
     prompt_components.reset_verified_fact_store_cache()
     yield

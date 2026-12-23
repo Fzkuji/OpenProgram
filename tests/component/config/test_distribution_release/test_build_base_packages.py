@@ -94,6 +94,7 @@ def project(tmp_path: Path) -> dict:
                      "openprogram/models/part_ports.py",
                      "openprogram/state/__init__.py",
                      "openprogram/state/facts/host.py",
+                     "openprogram/state/facts/memory.py",
                      "openprogram/state/facts/model.py",
                      "openprogram/state/facts/setting_rules.py"):
         (repo / relative).parent.mkdir(parents=True, exist_ok=True)

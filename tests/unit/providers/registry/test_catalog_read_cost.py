@@ -1,5 +1,9 @@
 """Catalog status snapshots reduce enumeration without caching across requests."""
+import json
 from types import SimpleNamespace
+
+import pytest
+
 from openprogram.models.providers.catalog import metadata, sources
 from openprogram.models.listing import listing
 
@@ -48,7 +52,6 @@ def test_snapshot_resets_after_exception_and_does_not_cache_direct_reads(monkeyp
 
 
 def test_snapshot_settles_placement_and_config_path_once_but_sees_config_writes(tmp_path, monkeypatch):
-    import json
     from openprogram.models.auth.login import login_method_registry as registry
     from openprogram.models.providers.settings import config_read
     from openprogram.models.auth import credential_provider
@@ -119,3 +122,97 @@ def test_a_provider_without_a_model_lister_is_searched_for_once(monkeypatch):
     for _ in range(5):
         assert fetchers._load_fetcher("no-such-vendor") is None
     assert len(imports) == 1
+
+
+def _count_config_reads(monkeypatch) -> list:
+    """Every ask for the providers section, each of which checks the file."""
+    from openprogram.models.providers.settings import config_read
+    asked: list = []
+    real = config_read.read_providers_config
+    monkeypatch.setattr(config_read, "read_providers_config", lambda: asked.append(1) or real())
+    return asked
+
+
+def test_a_providers_models_do_not_each_read_the_configuration(monkeypatch):
+    rows: list[dict] = []
+    monkeypatch.setattr(listing, "_browse_models", lambda _pid, force_refresh=False: [dict(row) for row in rows])
+    asked = _count_config_reads(monkeypatch)
+    costs = []
+    for count in (1, 300):
+        rows[:] = [{"id": f"m{i}"} for i in range(count)]
+        asked.clear()
+        assert len(listing.list_models_for_provider("openrouter")) == count
+        costs.append(len(asked))
+    assert costs[0] == costs[1] <= 5, costs
+
+
+@pytest.fixture
+def catalogue(tmp_path, monkeypatch):
+    """A catalogue of 200 providers, a config file and a credential store, all of which a test may change."""
+    from openprogram.models.auth import credential_provider
+    from openprogram.models.auth.store import AuthStore, set_store_for_testing
+    from openprogram.models.providers.settings import config_read, storage
+    rows = {f"vendor-{i}": {"id": f"vendor-{i}", "label": f"Vendor {i}", "env_var": f"VENDOR_{i}_KEY",
+                            "base_url": "https://v.example/v1", "model_ids": ["m"]} for i in range(200)}
+    monkeypatch.setattr(sources.models_dev, "list_providers", lambda: list(rows.values()))
+    monkeypatch.setattr(sources.models_dev, "provider_info", rows.get)
+    path = tmp_path / "config.json"
+
+    def configure(providers: dict) -> None:
+        path.write_text(json.dumps({"providers": providers}), encoding="utf-8")
+
+    configure({})
+    monkeypatch.setattr(config_read, "get_config_path", lambda: path)
+    monkeypatch.setattr(config_read, "_parsed", None)
+    monkeypatch.setattr(storage, "_read_providers_cfg", config_read.read_providers_config)
+    store = AuthStore(root=tmp_path / "state")
+    set_store_for_testing(store)
+    credential_provider.set_credential_provider_for_testing(credential_provider.CredentialProvider(store=store))
+    yield SimpleNamespace(rows=rows, configure=configure, store=store)
+    set_store_for_testing(None)
+    credential_provider.set_credential_provider_for_testing(None)
+
+
+def _rows() -> dict[str, dict]:
+    return {row["id"]: row for row in listing.list_providers()}
+
+
+def test_the_provider_list_checks_the_configuration_a_few_times_not_per_provider(catalogue, monkeypatch):
+    asked = _count_config_reads(monkeypatch)
+    assert len(_rows()) >= 200
+    assert len(asked) <= 5
+
+
+def test_the_provider_list_follows_every_change(catalogue):
+    from openprogram.models.auth.types import Credential, CredentialData
+    before = _rows()
+    assert (before["vendor-1"]["configured"], before["vendor-1"]["enabled"]) == (False, False)
+
+    key = catalogue.store.add_credential(Credential(
+        provider_id="vendor-1", kind="api_key",
+        payload=CredentialData(kind="api_key", auth_value="sk-test-0000000000")))
+    assert _rows()["vendor-1"]["configured"] is True
+    catalogue.store.remove_credential("vendor-1", key.id)
+    assert _rows()["vendor-1"]["configured"] is False
+
+    own = {"source": "custom", "label": "Own", "base_url": "http://127.0.0.1:9/v1"}
+    catalogue.configure({"vendor-1": {"enabled": True}, "own": own})
+    after = _rows()
+    assert after["vendor-1"]["enabled"] is True
+    assert (after["own"]["local"], after["own"]["configured"]) == (False, False)
+    catalogue.configure({"own": {**own, "local": True}})
+    after = _rows()
+    assert (after["own"]["local"], after["own"]["configured"]) == (True, True)
+
+    catalogue.rows["vendor-new"] = {"id": "vendor-new", "label": "New", "model_ids": []}
+    del catalogue.rows["vendor-2"]
+    after = _rows()
+    assert "vendor-new" in after and "vendor-2" not in after
+
+
+def test_a_failed_shared_read_is_not_kept(monkeypatch):
+    monkeypatch.setattr(listing, "_list_providers", lambda: (_ for _ in ()).throw(ValueError("broken")))
+    with pytest.raises(ValueError, match="broken"):
+        listing.list_providers()
+    monkeypatch.setattr(listing, "_list_providers", lambda: [{"id": "a"}])
+    assert listing.list_providers() == [{"id": "a"}]

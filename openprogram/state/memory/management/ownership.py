@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ..markdown.models import MemoryUnit
 from ..markdown.parser import read_topic_file, topic_files
 from ..workspace_layout import ensure_runtime_dir
 
@@ -41,9 +42,20 @@ def _path(memory_dir: Path) -> Path:
     return ensure_runtime_dir(memory_dir) / INSTALLED_FILE
 
 
+def file_entry(data: bytes, units: list[MemoryUnit]) -> dict[str, Any]:
+    """One Topic file's hash, its own block IDs, and whether every
+    paragraph in it cites a chat message."""
+    return {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "ids": sorted({u.memory_id for u in units if not u.derived_id}),
+        # Every paragraph cites a chat message: the format our writers
+        # leave (older files cite under legacy ``mem_`` labels).
+        "cited": bool(units) and all(u.source_refs for u in units),
+    }
+
+
 def snapshot(topics: Path) -> dict[str, dict[str, Any]]:
-    """Each Topic file under ``topics``: its hash, its own block IDs, and
-    whether every paragraph in it cites a chat message."""
+    """The ``file_entry`` of each Topic file under ``topics``."""
     found: dict[str, dict[str, Any]] = {}
     for path in topic_files(topics):
         relative = path.relative_to(topics).as_posix()
@@ -52,13 +64,7 @@ def snapshot(topics: Path) -> dict[str, dict[str, Any]]:
         except OSError:
             continue
         units, _problem = read_topic_file(path, topics, data=data)
-        found[relative] = {
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "ids": sorted({u.memory_id for u in units if not u.derived_id}),
-            # Every paragraph cites a chat message: the format our writers
-            # leave (older files cite under legacy ``mem_`` labels).
-            "cited": bool(units) and all(u.source_refs for u in units),
-        }
+        found[relative] = file_entry(data, units)
     return found
 
 
@@ -91,6 +97,14 @@ def _origin_before(
         return RUNTIME
     kept = set(recorded.get("ids") or []) <= set(current["ids"])
     return RUNTIME if kept else OUTSIDE
+
+
+def origin_of(
+    relative: str, current: dict[str, Any], recorded: dict[str, dict[str, Any]],
+) -> str:
+    """The origin of a file as it stands now. ``recorded`` is what ``load``
+    gives, by ``path_key``."""
+    return _origin_before(relative, current, recorded.get(path_key(relative)))
 
 
 def record_install(
@@ -144,20 +158,24 @@ def path_key(relative: str) -> str:
     return relative.casefold() if _CASE_INSENSITIVE else relative
 
 
-def outside_paths(memory_dir: Path) -> set[str]:
+def outside_paths(
+    memory_dir: Path, files: dict[str, dict[str, Any]] | None = None,
+) -> set[str]:
     """The Topic files (paths under ``topics/``) written outside
     OpenProgram, as they stand on disk now.
 
     A file never recorded is outside unless every paragraph in it is a
     cited block, the format our writers leave; a recorded file keeps its
     origin until its bytes change, and then stays ours only if it kept
-    every block ID we installed.
+    every block ID we installed. ``files`` is a snapshot the caller has.
     """
     memory_dir = Path(memory_dir)
     recorded = {path_key(name): entry for name, entry in load(memory_dir).items()}
     found: set[str] = set()
-    for relative, current in snapshot(memory_dir / "topics").items():
-        if _origin_before(relative, current, recorded.get(path_key(relative))) == OUTSIDE:
+    if files is None:
+        files = snapshot(memory_dir / "topics")
+    for relative, current in files.items():
+        if origin_of(relative, current, recorded) == OUTSIDE:
             found.add(relative)
     return found
 
@@ -169,6 +187,6 @@ def contains(paths: set[str], relative: str) -> bool:
 
 
 __all__ = [
-    "INSTALLED_FILE", "OUTSIDE", "RUNTIME", "contains", "load",
-    "outside_paths", "path_key", "record_install", "snapshot",
+    "INSTALLED_FILE", "OUTSIDE", "RUNTIME", "contains", "file_entry", "load",
+    "origin_of", "outside_paths", "path_key", "record_install", "snapshot",
 ]

@@ -119,10 +119,27 @@
 <tr><th scope="row">执行回退</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">等第一个结束（最多一分钟，与存储的锁预算相同），再占槽位；存储返回第一个记下的结果（<a href="../session/storage-consistency.zh.html">存储一致性</a>），文件和 head 只变一次，两个调用方拿到同一个结果，包括 <code translate="no">head_changed</code></td></tr>
 <tr><th scope="row">撤销、重新应用</th><td><code translate="no">idempotency_key</code> 加该轮</td></tr>
 <tr><th scope="row">回退之后的 head</th><td><code translate="no">idempotency_key</code></td><td>执行回退的那个请求在释放槽位前把新 head 同步到服务端并重新测量上下文。重复的请求只有在存储的 head 仍是这次回退留下的那个时才再同步一次，所以之后又往前走的对话不会被拉回去</td></tr>
-<tr><th scope="row">聊天发送、函数运行</th><td><code translate="no">client_request_id</code></td><td>回答 <code translate="no">request_admitted</code>，带它已准入的执行，轮次结束后也一样（<a href="../../ui/turn-lifecycle/send-queue-reliability.zh.html#repeated-send">重复发送</a>），不带 <code translate="no">retry_query</code>：一次发送只准入一个执行，而 <code translate="no">run_active</code> 会让客户端把它当新的一轮排队</td></tr>
+<tr><th scope="row">聊天发送、函数运行</th><td><code translate="no">client_request_id</code></td><td><a href="../../ui/turn-lifecycle/send-queue-reliability.html#repeated-send">重复发送</a>沿用原请求 ID。Worker 区分尚在受理、已有匹配回执（包括已结束的执行）、输入冲突和消息未保存。这些回复都不包含 <code translate="no">retry_query</code>。</td></tr>
 <tr><th scope="row">键不同或没有键</th><td>任意</td><td>拒绝，<code translate="no">run_active</code>。槽位比存储先检查，所以这一层也要认得重复</td></tr>
 </tbody>
 </table>
+
+<h4 id="request-handoff">跨连接准入</h4>
+<table class="stack">
+<thead class="sr"><tr><th scope="col">场景</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">仅预留</th><td>执行尚未持久化时，<code translate="no">request_pending</code> 带重试间隔。客户端保留待确认消息，使用同一标识和原始内容重试。</td></tr>
+<tr><th scope="row">已准入</th><td>执行输入在同一事务记录原始命令的指纹和 <code translate="no">client_request_id</code>。同一会话内内容匹配时返回 <code translate="no">request_admitted</code>、<code translate="no">execution_id</code>、<code translate="no">original_msg_id</code>、状态和版本。重连或已有新回合运行时仍可识别。</td></tr>
+<tr><th scope="row">分支标识</th><td>普通聊天的 <code translate="no">admitted_branch_id</code> 来自准入时的回合输入。即使其他客户端切换了分支，匹配的重放回执也会返回原分支。</td></tr>
+<tr><th scope="row">命令标识</th><td>通过权限检查后，先比对提交命令与原始输入，再检查当前可用的工具和模型。函数请求包含项目、目标页面、分叉或重试来源和规范化后的响应结构。本地命令调用函数时沿用原始聊天请求的指纹。</td></tr>
+<tr><th scope="row">Goal 表单</th><td>函数请求先预留分支，再创建 Goal。首次聊天执行记录表单的请求标识和指纹。按该标识停止只针对首次执行。后续自动执行使用独立的准入键。</td></tr>
+<tr><th scope="row">内容冲突</th><td>同一标识的内容不同或原始内容无法核验时，<code translate="no">request_conflict</code> 指明首次执行。保持原消息不变，不启动第二个回合。</td></tr>
+<tr><th scope="row">连接中断</th><td>用户消息和执行记录提交后，由 Worker 负责启动。在 <code translate="no">chat_ack</code> 期间断开连接不能遗留占用。明确的停止命令仍按请求或执行标识取消目标。</td></tr>
+<tr><th scope="row">交接</th><td>收尾或取消中的执行仍可能写入。只在收尾期限内等待原执行结束，再尝试预留槽位。新执行已取得的槽位不受影响。</td></tr>
+<tr><th scope="row">验证</th><td>两个客户端用同一标识重复发送，包括原回合结束后再发。预期只有一个执行和一条用户消息。另测确认时断开连接，原回合结束后新的请求可取得自己的槽位。</td></tr>
+</tbody>
+</table>
+
 <table class="stack">
 <caption>删除分支删掉什么</caption>
 <thead><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
@@ -193,6 +210,7 @@
 </tbody>
 </table>
 
+<p class="note">每个命令的字段<a href="../../ui/transcript-model/wire.zh.html#frame-definition">只有一份定义</a>。</p>
 <p class="note">界面只提供该执行支持的控制。“accepted”表示已保存，“applied”表示已生效。终态协调赢得竞争时命令完成是幂等的：比较交换冲突后，服务只接受同一执行和结果版本上已应用的命令，保留已存回执，其他冲突继续上抛。</p>
 
 <h2 id="stop">停止一轮</h2>
@@ -209,7 +227,7 @@
 <tr><th scope="row">空的被停止回复</th><td>助手位置不写任何内容。Anthropic 和 Gemini 的请求把相邻的两条普通用户消息合成一条。</td><td>Codex</td></tr>
 <tr><th scope="row">终端界面的停止键</th><td>一轮在流式输出、或发出后还没收到确认时，Ctrl-C 或 Esc 第一下就停止；否则按 <code translate="no">op_id</code> 停止这个分支上的 <code translate="no">/compact</code>。之后再按，用同一个命令 id 重发同一个停止，不再加行。空闲时双击 Ctrl-C 仍是退出。</td><td>Claude Code；一键停当前任务跟 Codex</td></tr>
 <tr><th scope="row">有 id 之前的停止</th><td>聊天、函数运行和重试都带 <code translate="no">client_request_id</code>；确认之前的停止指明它。网页保留 <code translate="no">_optimisticStops</code>，免得确认消息把已停止的一轮重新显示成运行中。</td><td>Claude Code 的 <code translate="no">queryGuard</code>；返回 id 跟 Codex</td></tr>
-<tr><th scope="row">信号怎么到达</th><td>停止设置这一轮的普通 Event，并执行登记在它旁边的动作（<code translate="no">run_control/wakeups.py</code>）：立即唤醒这一轮的事件循环，取消读取提供方的任务。为没走这一步就设置的信号保留一个 0.5 秒的检查；跨进程的停止仍经函数日志送达。</td><td>Codex <code translate="no">or_cancel(&amp;token)</code></td></tr>
+<tr><th scope="row">信号怎么到达</th><td>停止操作设置当前回合的 Event。<code translate="no">run_control/wakeups.py</code> 在所属事件循环中直接取消模型读取。来自其他线程或循环的通知只需调度一次。仅设置 Event 的调用由每 0.5 秒一次的检查处理。重复通知不会中断清理。如果一秒后读取任务仍在运行，所属回合会再次取消它。执行命令仍采用异步通知，跨进程的停止操作通过函数日志传递。</td><td>Codex <code translate="no">or_cancel(&amp;token)</code></td></tr>
 <tr><th scope="row">后台代理</th><td>停止不连带它们。在它自己那一行停止时，给发起它的会话排一条 "Background agent … was stopped by the user."。</td><td>Claude Code</td></tr>
 <tr><th scope="row">排队的消息</th><td>服务端释放被停止的一轮后发出。</td><td>Claude Code</td></tr>
 <tr><th scope="row">还没回复就停止</th><td>消息保留，带"开始前已停止"那一行。要撤回用回退。</td><td>Codex、Pi、OpenCode</td></tr>
@@ -218,9 +236,40 @@
 </tbody>
 </table>
 
+<h3 id="stop-measured">实测：停止与下一条消息</h3>
+
+<p>单位为毫秒，写作中位数 / 第 95 百分位，在 M3 Max 上测得，系统负载 13 到 25。真实 Worker 使用临时数据目录，模型是本机的合成服务。下一条消息紧跟停止发出，不等回应。没有消息被拒绝，也没有留下工具进程。</p>
+
+<p>控制帧的时间，从发出到收到该帧。它不表示页面已经画出什么。</p>
+<table>
+<thead><tr><th scope="col">情形</th><th scope="col">次数</th><th scope="col">停止被接受</th><th scope="col">旧回合结束</th><th scope="col">下一条被接受</th></tr></thead>
+<tbody>
+<tr><th scope="row">收到首个 token 之前</th><td>100</td><td>10 / 20</td><td>58 / 113</td><td>117 / 164</td></tr>
+<tr><th scope="row">正文流式输出中</th><td>100</td><td>20 / 70</td><td>146 / 339</td><td>233 / 432</td></tr>
+<tr><th scope="row">命令运行中</th><td>100</td><td>26 / 69</td><td>135 / 336</td><td>235 / 412</td></tr>
+<tr><th scope="row">流式输出中，没有其他读取</th><td>40</td><td>9 / 34</td><td>167 / 368</td><td>162 / 330</td></tr>
+<tr><th scope="row">三个连接不停读取一个 3000 条消息的会话</th><td>40</td><td>24 / 65</td><td>278 / 438</td><td>272 / 413</td></tr>
+<tr><th scope="row">同一连接正在载入该会话</th><td>40</td><td>10 / 22</td><td>153 / 249</td><td>145 / 244</td></tr>
+<tr><th scope="row">两者同时，连接为 1 MB/s、延迟 20 ms</th><td>40</td><td>105 / 230</td><td>380 / 556</td><td>352 / 457</td></tr>
+</tbody>
+</table>
+
+<p>浏览器中的时间，从按键或点击到显示变化的那一帧。</p>
+<table>
+<thead><tr><th scope="col">显示的内容</th><th scope="col">次数</th><th scope="col">时间</th></tr></thead>
+<tbody>
+<tr><th scope="row">停止按钮变回发送</th><td>60</td><td>32 / 34</td></tr>
+<tr><th scope="row">被停止回复的最后一段文字</th><td>30</td><td>56 / 130</td></tr>
+<tr><th scope="row">下一条消息出现在对话中</th><td>30</td><td>8 / 39</td></tr>
+<tr><th scope="row">下一条的回复</th><td>30</td><td>593 / 876</td></tr>
+</tbody>
+</table>
+
+<p>回合之后的慢工作不拖住下一条消息。标题、分支名、话题和记忆请求全部没有回应时，下一条在 45 / 96 ms 被接受；这些工作完成时为 47 / 139 ms（各 100 次，交替进行）。<code translate="no">test_no_turn_waits_for_the_side_work_of_the_turns_before_it</code> 按次数守住这条规则。</p>
+
 <h3 id="stop-program">停止一个程序</h3>
 
-<p>程序在自己的进程里运行（<code translate="no">conversation/process_runner.py</code>），因为正在做长时间计算的代码不会去看任何信号。</p>
+<p>程序在自己的进程里运行（<code translate="no">conversation/process_runner.py</code>），因为正在做长时间计算的代码不会去看任何信号。Worker 会<a href="../operations/worker-processes.html#program-process">为下一次调用准备好一个这样的进程</a>。</p>
 
 <table class="stack">
 <thead><tr><th scope="col">步骤</th><th scope="col">发生什么</th></tr></thead>
@@ -381,7 +430,8 @@
 </tbody>
 </table>
 
-<p>失败的尝试把可读的错误文字留在尝试记录上，其中形似凭据的内容会被抹掉，最多 4000 字符。它不进快照和事件内容，只有 Activity 的单次运行事件读取它。因持有者丢失而关闭的尝试没有这段文字，旧记录读出来也是空。</p>
+<p>失败的尝试把可读的错误文字留在尝试记录上，其中形似凭据的内容会被抹掉，最多 4000 字符。因持有者丢失而关闭的尝试没有这段文字，旧记录读出来也是空。</p>
+<p>它不进快照和事件内容；Activity 的单次运行事件读取它，失败时没有写出回复的一轮也用它作错误回复。</p>
 
 <h2 id="owed-endings">执行的结束如何写到对话</h2>
 
@@ -390,9 +440,9 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">部分（按顺序）</th><th scope="col">做什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">活动轮次的关闭函数</th><td>登记过的一轮自己写回复、状态和最后一帧。没有登记或执行失败时，由后面两部分完成。</td></tr>
+<tr><th scope="row">活动轮次的关闭函数</th><td>在本进程结束的一轮已经保存了回复，由它的<a href="dispatcher-split.zh.html#completion">关闭函数</a>写状态、把槽位标为收尾中并发送最后一帧。后面两部分检查已有内容并补齐其余；没有关闭函数或它失败时，全部由它们完成。</td></tr>
 <tr><th scope="row">回复行</th><td>未结束的行取执行的状态：完成、<code translate="no">error</code>、已取消或已中断；需要对账时为 <code translate="no">paused</code>。失败或取消的聊天轮次，如果消息已保存却没有回复，就补写一条，带上尝试的错误文字。完成或中断的一轮从不补写。选中的分支只会从消息前移到它的回复。</td></tr>
-<tr><th scope="row">对话状态</th><td>失败且未读；停止后为空闲；其他情况下没有别的轮次在运行就是完成。错误帧只发一次，由写下失败行的那次调用发送，启动时不发。</td></tr>
+<tr><th scope="row">对话状态</th><td>失败且未读；停止后为空闲；其他情况下没有别的轮次在运行就是完成。错误帧只发一次，由写下失败行的那次调用发送；关闭函数已执行或在启动时不发。</td></tr>
 <tr><th scope="row">引擎</th><td>Goal 记账，以及关闭没有轮次能报告的定时运行。正在停止的 Worker 保留这个待应用的结束，由下一个 Worker 决定 Goal 是否继续。重启可能用新的一轮来继续的中断轮次，要等这个决定作出：Goal 保持活动，并随新的一轮继续。</td></tr>
 <tr><th scope="row">清空</th><td>按版本比较并交换。不写事件，也不改变版本。</td></tr>
 </tbody>
@@ -402,6 +452,7 @@
 <thead><tr><th scope="col">情形</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">由谁应用</th><td>结束尝试的线程在返回前应用；其他结束由事件线程应用；上一个进程留下的由启动过程应用；其他进程退出时留下的由 Worker 应用。每个执行同时只有一个线程处理：事件线程推迟该执行的最后一个事件，之后再发送 <code translate="no">execution.updated</code>。</td></tr>
+<tr><th scope="row">执行结束后读取对话</th><td>看到执行已结束、接着要读对话的代码先调用 <code translate="no">wait_until_settled</code>，最多等 5 秒：追加指令、监视另一个对话、ACP。</td></tr>
 <tr><th scope="row">某一部分失败</th><td>其他部分照常执行，结束仍记为待应用。事件线程 1 秒后重试，之后每次间隔加倍，最长 5 分钟，不会放弃。</td></tr>
 <tr><th scope="row">重复应用</th><td>每一部分都先检查已有内容，所以再应用一次不会改变任何东西</td></tr>
 <tr><th scope="row">启动时已超过 7 天</th><td>记日志并清空，不再应用</td></tr>
@@ -529,7 +580,7 @@
 <tr><th scope="row">执行控制</th><td>共享命令、检查点和修订；能力因执行而异</td><td>只测试声明的控制。强制工具、派生和合并路径保留限制。</td></tr>
 <tr><th scope="row">进程和恢复</th><td>默认 macOS App 上的归属、独立停止、输出保留和刷新</td><td>这些检查不能确立 Windows 和 Linux 的结果</td></tr>
 <tr><th scope="row">分支运行槽</th><td>服务端：按分支准入、写入归分支、按分支报告运行状态和停止</td><td>两个分支并发完成且各有自己的 head；停止一个，另一个继续运行；运行时切换照常进行，那一轮在自己的分支上结束，选中不变</td></tr>
-<tr><th scope="row">前台操作</th><td>一张按会话和分支建键的槽表（<code translate="no">server_runtime/run_slots.py</code>）；compact、rewind、retry、edit、branch 和 function 都走 <code translate="no">reserve_operation</code>；<code translate="no">operation.cancel</code>；持久化记录和改动文件的回退 hold</td><td>一个分支上的操作和另一个分支的轮次并行；改动文件的回退被拒绝并写明正在运行的分支；另一个进程的 hold 会让本进程的操作被拒绝；第一个运行期间带同一个键重复的回退或撤销拿到第一个的结果，别的键照旧被拒绝，重复的发送得到 <code translate="no">request_admitted</code>（<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>）</td></tr>
+<tr><th scope="row">前台操作</th><td>一张按会话和分支建键的槽表（<code translate="no">server_runtime/run_slots.py</code>）；compact、rewind、retry、edit、branch 和 function 都走 <code translate="no">reserve_operation</code>；<code translate="no">operation.cancel</code>；持久化记录和改动文件的回退 hold</td><td>一个分支上的操作和另一个分支的轮次并行；改动文件的回退被拒绝并写明正在运行的分支；另一个进程的 hold 会让本进程的操作被拒绝；第一个运行期间带同一个键重复的回退或撤销拿到第一个的结果，别的键照旧被拒绝，重复的发送得到 原请求的状态（<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>）</td></tr>
 </tbody>
 </table>
 

@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from ..types import TextContent, UserMessage
+from .message_history import history
 
 #: The ``details`` key of an attachment record.
 ATTACHMENT = "attachment"
@@ -62,17 +63,17 @@ def _field(message: Any, name: str) -> Any:
     return message.get(name) if isinstance(message, dict) else getattr(message, name, None)
 
 
+def _paths(message: Any) -> tuple[str, ...]:
+    if _field(message, "role") != "toolResult":
+        return ()
+    entry = record(_field(message, "details"))
+    return tuple(str(path) for path in entry.get("paths") or () if path) if entry else ()
+
+
 def attached_paths(messages: Any) -> set[str]:
     """The ``AGENTS.md`` paths the tool results in ``messages`` (objects or
     their dict form) attach."""
-    seen: set[str] = set()
-    for message in messages or ():
-        if _field(message, "role") != "toolResult":
-            continue
-        entry = record(_field(message, "details"))
-        if entry:
-            seen.update(str(path) for path in entry.get("paths") or () if path)
-    return seen
+    return set().union(*history(messages).where(_paths)[1])
 
 
 def attachment_text(results: Iterable[Any]) -> str:

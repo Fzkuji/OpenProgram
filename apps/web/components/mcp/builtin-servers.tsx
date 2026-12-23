@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useTranslation } from "@/lib/i18n";
@@ -38,9 +38,10 @@ export function BuiltinServers({ filter }: { filter: string }) {
         <span className="text-fs-sm font-medium text-text-bright">
           {text("OpenProgram built-in servers", "OpenProgram 内置服务器")}
         </span>
-        <span className="ml-auto text-fs-xs text-text-muted">
-          {open ? text("Hide", "收起") : text("Configure per agent", "按智能体配置")}
-        </span>
+        <MorphLabel
+          className="ml-auto text-fs-xs text-text-muted"
+          text={open ? text("Hide", "收起") : text("Configure per Agent", "按 Agent 配置")}
+        />
       </button>
       <MotionDrawer open={open}>
         <ServerAssignments filter={filter} />
@@ -65,7 +66,7 @@ function ServerAssignments({ filter }: { filter: string }) {
       const result = await jsonFetch<{ error?: string }>(`/api/harnesses/${encodeURIComponent(agent.id)}/mcp-servers`, {
         method: "PATCH", body: JSON.stringify({ server: server.name, given }),
       });
-      if (result.error) setError(text("Saved. Reconnect the agent to apply the change.", "已保存，重新连接智能体后生效。") + " " + result.error);
+      if (result.error) setError(text("Saved. Reconnect the Agent to apply the change.", "已保存，重新连接 Agent 后生效。") + " " + result.error);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -108,7 +109,7 @@ function ServerAssignments({ filter }: { filter: string }) {
           <table className="w-full border-collapse text-fs-xs">
             <thead>
               <tr className="border-b border-border bg-bg-secondary/60 text-text-muted">
-                <th scope="col" className="px-3.5 py-2 text-left font-medium">
+                <th scope="col" className="sticky left-0 z-10 border-r border-border bg-bg-secondary px-3.5 py-2 text-left font-medium whitespace-nowrap">
                   {text("Server", "服务器")}
                 </th>
                 {agents.map((agent) => (
@@ -122,8 +123,8 @@ function ServerAssignments({ filter }: { filter: string }) {
               {visibleServers.map((server) => {
                 const label = text(server.title, titles[server.name] || server.title);
                 return (
-                  <tr key={server.name} className="hover:bg-bg-hover/50">
-                    <th scope="row" className="px-3.5 py-2 text-left font-medium text-text-primary whitespace-nowrap">
+                  <tr key={server.name} className="group hover:bg-bg-hover/50">
+                    <th scope="row" className="sticky left-0 z-10 border-r border-border bg-bg-secondary px-3.5 py-2 text-left font-medium text-text-primary whitespace-nowrap group-hover:bg-bg-hover">
                       {label}
                     </th>
                     {agents.map((agent) => (

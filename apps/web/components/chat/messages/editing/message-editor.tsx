@@ -93,7 +93,7 @@ export function MessageEditor({ msg, sessionId, onDone }: {
       {!!kept.length && <div className="flex flex-wrap gap-[6px] p-[8px_12px_0]">{kept.map((item, index) =>
         <div className={`${styles.existingItem} flex items-center min-w-0 max-w-full`} key={`${index}:${item.filename}`}>
           <AttachmentChips items={[item]} sessionId={sessionId} />
-          <Button variant="ghost" size="icon" type="button" aria-label={text(`Remove ${item.filename}`, `移除 ${item.filename}`)}
+          <Button variant="ghost" size="icon-xs" type="button" aria-label={text(`Remove ${item.filename}`, `移除 ${item.filename}`)}
             onClick={() => setKept(kept.filter((_, i) => i !== index))}><X size={14} /></Button>
         </div>,
       )}</div>}
@@ -121,10 +121,10 @@ export function MessageEditor({ msg, sessionId, onDone }: {
           else if (event.key === "Escape") { event.preventDefault(); if (!saving.current) onDone(); }
         }} />
       {error && <p className={styles.error} role="alert">{error}</p>}
-      <div className={`${styles.actions} flex items-center gap-[8px] p-[4px_6px_6px]`}>
+      <div className={`${styles.actions} flex items-center gap-[8px] p-[4px]`}>
         <HoverTip label={<TipBody title={text("Add images or files", "添加图片或文件")} />}>
           <Button type="button" variant="ghost" size="icon-xs" aria-label={text("Add images or files", "添加图片或文件")}
-            onClick={files.onPickImages}><SolarIcon name="paperclip" size={20} /></Button>
+            onClick={files.onPickImages}><SolarIcon name="paperclip" size={14} /></Button>
         </HoverTip>
         <span />
         <Button type="button" variant="elevated" size="xs" onClick={onDone}>{text("Cancel", "取消")}</Button>

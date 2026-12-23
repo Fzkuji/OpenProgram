@@ -47,18 +47,24 @@
 </table>
 <p class="note"><code translate="no">focus-visible</code> indicators stay.</p>
 
+<h2>Switching conversations</h2>
+<p>Each control follows the conversation in its pane. Replaying an unchanged list of working folders leaves the row in place. The order matters, and an explicit empty list overrides the project folders. The web chip follows the paired page, its label and its available action. Switching unrelated tabs while no page is paired leaves the chip idle.</p>
+<p>The project label, Git menu and additional folders share a single project listing for the current pane. While a new listing is unavailable, the pane cannot reuse another conversation’s folders.</p>
+<p>The project menu adds a worktree to its own conversation once, even when the same conversation is visible in two panes. In a draft, the worktree becomes that draft’s pending project.</p>
+<p>A folder choice made for a previous conversation or machine cannot change the new one. A choice for the same conversation uses the latest folder list.</p>
+
 <h2>Context popover</h2>
-<p><code translate="no">ContextBreakdownPanel</code> unmounts when closed, so a cache prevents a Loading-only card on reopen.</p>
+<p><code translate="no">ContextBreakdownPanel</code> unmounts when closed. The ring follows the displayed count, window, estimate and model. The open panel also receives category changes. Reading the transcript controls when to fetch details without redrawing the ring.</p>
 <table class="stack">
 <thead><tr><th scope="col">Case</th><th scope="col">Shows at once</th><th scope="col">Background</th></tr></thead>
 <tbody>
-<tr><th scope="row">Same session and branch</th><td>Last complete statistics</td><td>Request, update in place</td></tr>
-<tr><th scope="row">First open, no cache</th><td>Loading state</td><td>Request, cache on success</td></tr>
-<tr><th scope="row">Other session or branch</th><td>Cache for that <code translate="no">sessionId + headId</code></td><td>Old request cancelled, cannot overwrite</td></tr>
+<tr><th scope="row">Same session and branch</th><td>Last statistics for this branch</td><td>Refresh missing details after the transcript read settles</td></tr>
+<tr><th scope="row">First open, no cache</th><td>Available counts or an empty ring</td><td>Use the transcript snapshot or request missing details</td></tr>
+<tr><th scope="row">Other session or branch</th><td>Snapshot for <code translate="no">sessionId + headId</code>, falling back to this session's latest</td><td>A request for the selected branch fills the gap</td></tr>
 <tr><th scope="row">Refresh fails</th><td>Cached content</td><td>No error page</td></tr>
 </tbody>
 </table>
-<p class="note">Frontend process only, 32 branches, least recently used out (<code translate="no">apps/web/lib/chat/context-breakdown-cache.ts</code>). For concurrent refreshes of one key the newest wins.</p>
+<p class="note">The frontend keeps 32 entries, evicting the least recently used (<code translate="no">apps/web/lib/chat/context-breakdown-cache.ts</code>). A write publishes the branch and session snapshots together. For concurrent refreshes of one key the newest wins.</p>
 
 <details>
 <summary>Component boundaries</summary>
@@ -104,6 +110,7 @@
 <li>Widening returns all labels; reselecting split, switching chat and DAG, and refreshing preserve this.</li>
 <li>Bottom controls have a non-transparent surface at rest, border 0, no shadow, and a stronger background on hover or open.</li>
 <li>Reopened Context statistics come from the cache; background completion updates cache and ring.</li>
-<li>Cache isolated by session and branch; stale requests cancelled; failed refreshes keep the cache; 32-entry eviction.</li>
+<li>Check that a failed refresh retains the snapshot, a late response for the same key cannot replace a newer one and eviction keeps the cache within 32 entries.</li>
+<li>Use the React Profiler during a switch. An unchanged folder list, a transcript read with no visible change and an unrelated context update must not trigger an extra commit in the corresponding control.</li>
 </ol>
 </details>

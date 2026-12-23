@@ -1,7 +1,7 @@
 "use client";
 import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-requests";
-import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Code, Columns2, Download, ExternalLink, Eye, Globe, History, PencilLine } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, lazy, Suspense } from "react";
+import { Code, Columns2, Download, ExternalLink, Eye, FileOutput, Globe, History, PencilLine, RotateCw, X } from "lucide-react";
 import { FileTextIcon, RefreshCwIcon } from "@/components/animated-icons";
 import { useActionIconAnimation } from "@/components/chat/messages/bubbles/use-action-icon-animation";
 import { useTranslation } from "@/lib/i18n";
@@ -27,7 +27,12 @@ import { DEFAULT_RASTER_COLOR, type RasterEditorInstance } from "@/lib/documents
 const HtmlPreview = lazy(() => import("../preview/html-preview").then((module) => ({ default: module.HtmlPreview })));
 const SvgSurface = lazy(() => import("./svg-surface").then((module) => ({ default: module.SvgSurface })));
 import { confirmAction } from "@/components/ui/confirm-dialog";
-import { buttonVariants } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { Input } from "@/components/ui/input";
+import { SimpleSelect } from "@/components/ui/select";
+import { MoreMenu, type MoreItem, PreviewToolbar, useToolbarFits } from "../preview/toolbar/preview-toolbar";
 import { cn } from "@/lib/utils";
 import { isPermanent, retryDelay } from "@/lib/abilities/kept-read";
 import { useChanged } from "@/lib/net/ws/changes";
@@ -58,10 +63,170 @@ function closeFileTabs(projectId: string, path: string, sessionId: string | unde
   return open.length > 0;
 }
 
-/** Toolbar actions are the app's raised buttons (Undo / Review). */
-const BUTTON = cn(buttonVariants({ variant: "elevated", size: "xs" }), styles.button);
+/** Toolbar actions are the app's raised buttons on the 28px sm tier. */
+const BUTTON = cn(buttonVariants({ variant: "elevated", size: "sm" }), styles.button);
 
 interface VersionPreview { blob: Blob; content?: string; version?: string; side?: "before" | "after"; disk?: boolean; }
+
+interface PromptDialogState {
+  title: string;
+  description: string;
+  placeholder?: string;
+  confirmLabel: string;
+  mono?: boolean;
+  validate?: (value: string) => string | null;
+  onConfirm: (value: string) => void | Promise<void>;
+}
+
+function DocumentToolbarActions({
+  showConvertOffice,
+  officeFormat,
+  convertOfficeDisabled,
+  onConvertOffice,
+  showConvertPng,
+  convertPngDisabled,
+  onConvertPng,
+  refreshDisabled,
+  onRefresh,
+  refreshSpinning,
+  canOpenPage,
+  openPageDisabled,
+  onOpenPage,
+  canDownload,
+  downloadHref,
+  downloadName,
+  showHistory,
+  historyOpen,
+  onToggleHistory,
+}: {
+  showConvertOffice: boolean;
+  officeFormat?: string;
+  convertOfficeDisabled: boolean;
+  onConvertOffice: () => void;
+  showConvertPng: boolean;
+  convertPngDisabled: boolean;
+  onConvertPng: () => void;
+  refreshDisabled: boolean;
+  onRefresh: () => void;
+  refreshSpinning: boolean;
+  canOpenPage: boolean;
+  openPageDisabled: boolean;
+  onOpenPage: () => void;
+  canDownload: boolean;
+  downloadHref: string;
+  downloadName: string;
+  showHistory: boolean;
+  historyOpen: boolean;
+  onToggleHistory: () => void;
+}) {
+  const { text } = useTranslation();
+  const { ref: refreshIconRef, handlers: refreshIconHandlers } = useActionIconAnimation(refreshSpinning);
+  const convertInline = useToolbarFits(560);
+  const secondaryInline = useToolbarFits(440);
+  const convertOfficeLabel = officeFormat
+    ? text(`Convert to ${officeFormat.toUpperCase()}`, `转换为 ${officeFormat.toUpperCase()}`)
+    : "";
+  const convertPngLabel = text("Convert to PNG", "转换为 PNG");
+
+  const overflowItems: MoreItem[] = [];
+  if (showConvertOffice && !convertInline) {
+    overflowItems.push({
+      key: "convert-office",
+      label: convertOfficeLabel,
+      icon: FileOutput,
+      disabled: convertOfficeDisabled,
+      onSelect: onConvertOffice,
+    });
+  }
+  if (showConvertPng && !convertInline) {
+    overflowItems.push({
+      key: "convert-png",
+      label: convertPngLabel,
+      icon: FileOutput,
+      disabled: convertPngDisabled,
+      onSelect: onConvertPng,
+    });
+  }
+  if (!secondaryInline) {
+    const hasConvert = overflowItems.length > 0;
+    overflowItems.push({
+      key: "refresh",
+      label: text("Refresh", "刷新"),
+      icon: RotateCw,
+      disabled: refreshDisabled,
+      onSelect: onRefresh,
+      separated: hasConvert,
+    });
+    if (canOpenPage) {
+      overflowItems.push({
+        key: "open-page",
+        label: text("Open in browser tab", "在网页标签页打开"),
+        icon: ExternalLink,
+        disabled: openPageDisabled,
+        onSelect: onOpenPage,
+      });
+    }
+    if (canDownload) {
+      overflowItems.push({
+        key: "download",
+        label: text("Download", "下载"),
+        icon: Download,
+        href: downloadHref,
+        download: downloadName,
+      });
+    }
+    if (showHistory) {
+      overflowItems.push({
+        key: "history",
+        label: text("History", "历史"),
+        icon: History,
+        checked: historyOpen,
+        onSelect: onToggleHistory,
+      });
+    }
+  }
+
+  return (
+    <>
+      {showConvertOffice && convertInline && (
+        <button type="button" className={BUTTON} disabled={convertOfficeDisabled} onClick={onConvertOffice}>
+          {convertOfficeLabel}
+        </button>
+      )}
+      {showConvertPng && convertInline && (
+        <button type="button" className={BUTTON} disabled={convertPngDisabled} onClick={onConvertPng}>
+          {convertPngLabel}
+        </button>
+      )}
+      <div className="ml-auto flex shrink-0 items-center gap-1 md:ml-0">
+        {secondaryInline && (
+          <>
+            <button type="button" className={styles.iconButton} disabled={refreshDisabled}
+              aria-label={text("Refresh", "刷新")} data-tip={text("Refresh", "刷新")}
+              onClick={onRefresh} {...refreshIconHandlers}>
+              <RefreshCwIcon ref={refreshIconRef} size={14} aria-hidden /><span className="sr-only">{text("Refresh", "刷新")}</span>
+            </button>
+            {canOpenPage && <button type="button" className={styles.iconButton} disabled={openPageDisabled}
+              aria-label={text("View page", "网页预览")} data-tip={text("Open in browser tab", "在网页标签页打开")}
+              onClick={onOpenPage}>
+              <ExternalLink size={14} aria-hidden /><span className="sr-only">{text("View page", "网页预览")}</span>
+            </button>}
+            {canDownload && <a className={styles.iconButton} href={downloadHref}
+              download={downloadName} aria-label={text("Download disk file", "下载磁盘文件")} data-tip={text("Download", "下载")}>
+              <Download size={14} aria-hidden /><span className="sr-only">{text("Download disk file", "下载磁盘文件")}</span>
+            </a>}
+            {showHistory && <button type="button" className={styles.iconButton} aria-expanded={historyOpen}
+              aria-label={text("History", "历史")} data-tip={text("History", "历史")}
+              onClick={onToggleHistory}>
+              <History size={14} aria-hidden /><span className="sr-only">{text("History", "历史")}</span>
+            </button>}
+          </>
+        )}
+        <MoreMenu items={overflowItems} />
+      </div>
+    </>
+  );
+}
 
 export function DocumentWindow({ projectId, path, sessionId, readOnly = false, sectionNavigation, previewSessionId, onPageOpened, onGone }: {
   projectId: string; path: string; sessionId?: string; readOnly?: boolean; sectionNavigation?: FileSectionNavigation;
@@ -72,13 +237,12 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   onGone?: () => void;
 }) {
   const onGoneRef = useRef(onGone);
-  onGoneRef.current = onGone;
+  useEffect(() => { onGoneRef.current = onGone; }, [onGone]);
   const { text } = useTranslation();
   const controller = useMemo(() => getOrCreateDocumentController({ projectId, path, sessionId, readOnly }),
     [projectId, path, sessionId, readOnly]);
   const [state, setState] = useState(controller.getState());
   const host = useRef<HTMLDivElement>(null);
-  const refreshIcon = useActionIconAnimation(state.restoring || state.renaming);
   // An editable Office file has no Preview/Edit switch: it opens writable.
   const format = describeFileFormat(path);
   const office = officeCapability(path);
@@ -99,6 +263,16 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const [historyIndex, setHistoryIndex] = useState<DocumentHistoryPage["model_index"]>();
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<VersionPreview | null>(null);
+  const [promptState, setPromptState] = useState<PromptDialogState | null>(null);
+  const [promptValue, setPromptValue] = useState("");
+  const [promptError, setPromptError] = useState<string | null>(null);
+  const promptErrorId = useId();
+  function openPrompt(config: PromptDialogState & { initialValue: string }) {
+    const { initialValue, ...rest } = config;
+    setPromptValue(initialValue);
+    setPromptError(null);
+    setPromptState(rest);
+  }
   useEffect(() => {
     setMode(restingMode);
     setSelected(null);
@@ -107,7 +281,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   }, [projectId, path, sessionId, restingMode]);
   const selectionRequest = useRef(0);
   const sectionNavigationRef = useRef(sectionNavigation);
-  sectionNavigationRef.current = sectionNavigation;
+  useEffect(() => { sectionNavigationRef.current = sectionNavigation; }, [sectionNavigation]);
   const answerSectionRequest = useEffectEvent(() => {
     if (!sectionNavigation) return;
     selectionRequest.current++;
@@ -267,13 +441,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       if (request === selectionRequest.current) setSelected({ blob, content: value, version, side });
     });
   }
-  async function convert() {
+  async function runConvert(target: string) {
     if (converting || !office?.conversionRequired || !currentBytes || readOnly) return;
-    const target = window.prompt(text("New file path", "新文件路径"), path.replace(/\.[^.]+$/, `.${office.format}`));
-    if (target === null) return;
-    if (!target.toLowerCase().endsWith(`.${office.format}`)) {
-      setError(text(`The new file must use .${office.format}.`, `新文件必须使用 .${office.format} 扩展名。`)); return;
-    }
     setConverting(true);
     const abort = new AbortController(); conversionAbort.current = abort;
     try {
@@ -291,13 +460,26 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       if (!abort.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
     } finally { if (!abort.signal.aborted) setConverting(false); }
   }
-  async function convertImage() {
+  function convert() {
+    if (converting || !office?.conversionRequired || !currentBytes || readOnly) return;
+    const expectedExt = `.${office.format}`;
+    openPrompt({
+      title: text("Save converted file as", "将转换后的文件保存为"),
+      description: text(`Enter a target path ending in ${expectedExt}.`, `请输入以 ${expectedExt} 结尾的目标路径。`),
+      placeholder: path.replace(/\.[^.]+$/, expectedExt),
+      confirmLabel: text("Convert", "转换"),
+      initialValue: path.replace(/\.[^.]+$/, expectedExt),
+      mono: true,
+      validate: (value) => (
+        value.trim().toLowerCase().endsWith(expectedExt)
+          ? null
+          : text(`The new file must use ${expectedExt}.`, `新文件必须使用 ${expectedExt} 扩展名。`)
+      ),
+      onConfirm: (value) => runConvert(value.trim()),
+    });
+  }
+  async function runConvertImage(target: string) {
     if (converting || !currentBytes || readOnly) return;
-    const target = window.prompt(text("New PNG file path", "新 PNG 文件路径"), path.replace(/\.[^.]+$/, ".png"));
-    if (target === null) return;
-    if (!target.toLowerCase().endsWith(".png") || target === path) {
-      setError(text("Choose a different .png file path.", "请选择另一个 .png 文件路径。")); return;
-    }
     setConverting(true);
     const abort = new AbortController(); conversionAbort.current = abort;
     try {
@@ -314,6 +496,24 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     } catch (failure) {
       if (!abort.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
     } finally { if (!abort.signal.aborted) setConverting(false); }
+  }
+  function convertImage() {
+    if (converting || !currentBytes || readOnly) return;
+    openPrompt({
+      title: text("Save PNG copy as", "将 PNG 副本保存为"),
+      description: text("Choose a new .png file path.", "请输入新的 .png 文件路径。"),
+      placeholder: path.replace(/\.[^.]+$/, ".png"),
+      confirmLabel: text("Convert", "转换"),
+      initialValue: path.replace(/\.[^.]+$/, ".png"),
+      mono: true,
+      validate: (value) => {
+        const trimmed = value.trim();
+        return trimmed.toLowerCase().endsWith(".png") && trimmed !== path
+          ? null
+          : text("Choose a different .png file path.", "请选择另一个 .png 文件路径。");
+      },
+      onConfirm: (value) => runConvertImage(value.trim()),
+    });
   }
   async function showCurrent() {
     await perform(async () => {
@@ -373,13 +573,13 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       void perform(() => controller.flush());
     }
   }}>
-    <div className={styles.toolbar} role="toolbar" aria-label={text("Document", "文档")}>
-      <span className={styles.title} data-tip={path}><FileTextIcon size={16} aria-hidden />{path.split("/").pop()}</span>
+    <PreviewToolbar label={text("Document", "文档")} className="gap-1.5 px-2.5">
+      <span className={`${styles.title} max-[760px]:hidden`} data-tip={path}><FileTextIcon size={16} aria-hidden />{path.split("/").pop()}</span>
       {dirtyOrSaving && (state.status === "dirty" ? (
-        <button type="button" className={styles.savePill} aria-label={text("Save document", "保存文档")}
+        <Button type="button" variant="default" size="sm" aria-label={text("Save document", "保存文档")}
           data-tip={text(`Save changes (${platformKeys("⌘")}S)`, `保存修改 (${platformKeys("⌘")}S)`)} onClick={() => void perform(() => controller.flush())}>
           {text("Save", "保存")}
-        </button>
+        </Button>
       ) : (
         <span className={styles.statusPill} role="status">{text("Saving…", "保存中…")}</span>
       ))}
@@ -406,45 +606,39 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
           onClick={() => void switchMode("source")}><Code size={14} aria-hidden /><span className="sr-only">{text("Source", "源码")}</span></button>}
         <span className={styles.sep} aria-hidden />
       </div>}
-      {!readOnly && office?.conversionRequired && !selected && <button type="button" className={BUTTON}
-        disabled={!currentBytes || converting} onClick={() => void convert()}>
-        {text(`Convert to ${office.format.toUpperCase()}`, `转换为 ${office.format.toUpperCase()}`)}</button>}
-      {canConvertPng && <button type="button" className={BUTTON}
-        disabled={!currentBytes || converting || state.restoring || state.renaming} onClick={() => void convertImage()}>
-        {text("Convert to PNG", "转换为 PNG")}</button>}
-      <div className="flex shrink-0 items-center gap-1">
-        <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
-          aria-label={text("Refresh", "刷新")} data-tip={text("Refresh", "刷新")}
-          onClick={() => void refresh()} {...refreshIcon.handlers}>
-          <RefreshCwIcon ref={refreshIcon.ref} size={14} aria-hidden /><span className="sr-only">{text("Refresh", "刷新")}</span>
-        </button>
-        {canOpenPage && <button type="button" className={styles.iconButton} disabled={state.restoring || state.renaming}
-          aria-label={text("View page", "网页预览")} data-tip={text("Open in browser tab", "在网页标签页打开")}
-          onClick={() => void openPage()}>
-          <ExternalLink size={14} aria-hidden /><span className="sr-only">{text("View page", "网页预览")}</span>
-        </button>}
-        {canDownload && <a className={styles.iconButton} href={readOnly ? absRawFileUrl(path, sessionId) : rawFileUrl(projectId, path)}
-          download={path.split("/").pop()} aria-label={text("Download disk file", "下载磁盘文件")} data-tip={text("Download", "下载")}>
-          <Download size={14} aria-hidden /><span className="sr-only">{text("Download disk file", "下载磁盘文件")}</span>
-        </a>}
-        {!readOnly && <button type="button" className={styles.iconButton} aria-expanded={historyOpen}
-          aria-label={text("History", "历史")} data-tip={text("History", "历史")}
-          onClick={() => historyOpen ? setHistoryOpen(false) : void openHistory()}>
-          <History size={14} aria-hidden /><span className="sr-only">{text("History", "历史")}</span>
-        </button>}
-      </div>
-    </div>
+      <DocumentToolbarActions
+        showConvertOffice={!readOnly && Boolean(office?.conversionRequired) && !selected}
+        officeFormat={office?.format}
+        convertOfficeDisabled={!currentBytes || converting}
+        onConvertOffice={convert}
+        showConvertPng={canConvertPng}
+        convertPngDisabled={!currentBytes || converting || state.restoring || state.renaming}
+        onConvertPng={convertImage}
+        refreshDisabled={!state.snapshot || state.restoring || state.renaming}
+        onRefresh={() => void refresh()}
+        refreshSpinning={state.restoring || state.renaming}
+        canOpenPage={canOpenPage}
+        openPageDisabled={state.restoring || state.renaming}
+        onOpenPage={() => void openPage()}
+        canDownload={canDownload}
+        downloadHref={readOnly ? absRawFileUrl(path, sessionId) : rawFileUrl(projectId, path)}
+        downloadName={path.split("/").pop() ?? "document"}
+        showHistory={!readOnly}
+        historyOpen={historyOpen}
+        onToggleHistory={() => { if (historyOpen) setHistoryOpen(false); else void openHistory(); }}
+      />
+    </PreviewToolbar>
     {state.externalChanged && <div className={styles.updateNotice} role="status">
       {text("File changed. Refresh to load the latest version.", "文件已修改。点击刷新加载最新版本。")}
       {controller.hasLocalChanges() && <span>{text("Your local edits are preserved.", "本地编辑已保留。")}</span>}
     </div>}
     {(error || state.error) && !quietLoad && <div className={styles.error} role="alert">
       {error || state.error}
-      {(state.status === "error" || state.status === "conflict") && <span>
-        <button className={BUTTON} onClick={() => void perform(() => state.snapshot ? controller.flush() : controller.load())}>{text("Retry", "重试")}</button>
-        <button className={BUTTON} onClick={() => void showDisk()}>{text("View disk version", "查看磁盘版本")}</button>
-        <button className={BUTTON} disabled={!state.draft} onClick={exportDraft}>{text("Export draft", "导出草稿")}</button>
-        <button className={BUTTON} disabled={!state.draft} onClick={() => void discard()}>{text("Discard draft", "丢弃草稿")}</button>
+      {(state.status === "error" || state.status === "conflict") && <span className="inline-flex flex-wrap items-center gap-1.5">
+        <button type="button" className={BUTTON} onClick={() => void perform(() => state.snapshot ? controller.flush() : controller.load())}>{text("Retry", "重试")}</button>
+        <button type="button" className={BUTTON} onClick={() => void showDisk()}>{text("View disk version", "查看磁盘版本")}</button>
+        <button type="button" className={BUTTON} disabled={!state.draft} onClick={exportDraft}>{text("Export draft", "导出草稿")}</button>
+        <button type="button" className={BUTTON} disabled={!state.draft} onClick={() => void discard()}>{text("Discard draft", "丢弃草稿")}</button>
       </span>}
     </div>}
     {selected && <div className={styles.subtoolbar}>
@@ -463,7 +657,14 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.flip("vertical"))}>{text("Flip V", "垂直翻转")}</button>
         <button type="button" className={styles.toolButton} onClick={() => void imageCommand(async editor => {await editor.startCrop();setCropping(true);})}>{text("Crop", "裁剪")}</button>
         <span className={styles.sep} aria-hidden="true" />
-        <button type="button" className={styles.toolButton} onClick={() => {const value=window.prompt(text("Text to add", "要添加的文字"));if(value)void imageCommand(editor=>editor.addText(value));}}>{text("Text", "文字")}</button>
+        <button type="button" className={styles.toolButton} onClick={() => openPrompt({
+          title: text("Add text", "添加文字"),
+          description: text("Enter the text to place on the image.", "请输入要添加到图片上的文字。"),
+          placeholder: text("Text to add", "要添加的文字"),
+          confirmLabel: text("Add", "添加"),
+          initialValue: "",
+          onConfirm: (value) => imageCommand((editor) => editor.addText(value.trim())),
+        })}>{text("Text", "文字")}</button>
         <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.addShape("rect"))}>{text("Shape", "形状")}</button>
         <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.addShape("circle"))}>{text("Circle", "圆形")}</button>
         <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.addShape("line"))}>{text("Line", "直线")}</button>
@@ -473,6 +674,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         <input
           type="color"
           aria-label={text("Color", "颜色")}
+          className="h-(--ui-button-h-sm) w-(--ui-button-h-sm) shrink-0 cursor-pointer rounded-md border border-(--border) bg-(--bg-input) p-0.5"
           value={rasterColor}
           onChange={(event) => {
             const next = event.target.value;
@@ -480,21 +682,24 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
             void imageCommand((editor) => editor.setStyle({ color: next }));
           }}
         />
-        <select
+        <SimpleSelect
+          size="sm"
+          className="w-24 shrink-0"
           aria-label={text("Stroke width", "线宽")}
-          value={rasterStroke}
-          onChange={(event) => {
-            const next = Number(event.target.value);
+          value={String(rasterStroke)}
+          onValueChange={(value) => {
+            const next = Number(value);
             setRasterStroke(next);
             void imageCommand((editor) => editor.setStyle({ strokeWidth: next }));
           }}
-        >
-          <option value={0}>{text("Auto", "自动")}</option>
-          <option value={2}>2px</option>
-          <option value={4}>4px</option>
-          <option value={8}>8px</option>
-          <option value={14}>14px</option>
-        </select>
+          options={[
+            { value: "0", label: text("Auto", "自动") },
+            { value: "2", label: "2px" },
+            { value: "4", label: "4px" },
+            { value: "8", label: "8px" },
+            { value: "14", label: "14px" },
+          ]}
+        />
         <span className={styles.sep} aria-hidden="true" />
         <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.deleteSelected())}>{text("Delete", "删除")}</button>
         <button type="button" className={styles.toolButton} onClick={() => void imageCommand(editor => editor.undo())}>{text("Undo", "撤销")}</button>
@@ -555,30 +760,83 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       </div>
       </div>}
     </div>
-    {historyOpen && <aside className={styles.history} aria-label={text("Document history", "文档历史")}>
-      <div className={styles.historyHeader}>
-        <span>{text("Document history", "文档历史")}</span>
-        <button type="button" className={styles.toolButton} aria-label={text("Close history", "关闭历史")}
-          onClick={() => setHistoryOpen(false)}>×</button>
-      </div>
-      {!history.length && !historyCursor && (!historyIndex || historyIndex.state === "complete") && <span className={styles.entryTime}>{text("No retained versions.", "暂无保留的版本。")}</span>}
-      {historyIndex?.state === "partial" && <button className={styles.toolButton} onClick={() => void openHistory()}>
-        {text("Continue loading history", "继续加载历史")}</button>}
-      {historyIndex?.state === "unavailable" && <span className={styles.entryTime}>{text("Some older model versions are unavailable.", "部分旧模型修改版本不可用。")}</span>}
-      {history.map((entry) => <div className={styles.entry} key={entry.version_id}>
-        <span className={styles.entryActor}>{entry.actor === "user" ? text("You", "你") : entry.actor === "model" ? text("Model", "模型") : entry.actor || text("Version", "版本")}</span>
-        {entry.created_at && <time className={styles.entryTime} dateTime={new Date(entry.created_at * 1000).toISOString()}>{new Date(entry.created_at * 1000).toLocaleString()}</time>}
-        {entry.actor === "model" && entry.status !== "committed" && <span className={styles.entryTime}>{text("After version unavailable", "修改后版本不可用")}</span>}
-        <div className="ml-auto inline-flex items-center gap-1">
-          <button className={styles.toolButton} disabled={entry.actor === "model" && (!entry.before_revision || entry.before_revision === "absent")}
-            onClick={() => void previewVersion(entry.version_id, "before")}>{text("Before", "之前")}</button>
-          <button className={styles.toolButton} disabled={entry.actor === "model" && (!entry.after_revision || entry.after_revision === "absent")}
-            onClick={() => void previewVersion(entry.version_id, "after")}>{text("After", "之后")}</button>
-          <button className={styles.toolButton} disabled={state.restoring || state.renaming || (entry.actor === "model" && (!entry.after_revision || entry.after_revision === "absent"))}
-            onClick={() => void restore(entry.version_id)}>{text("Restore", "恢复")}</button>
+    <MotionDrawer open={historyOpen}>
+      <aside className={styles.history} aria-label={text("Document history", "文档历史")}>
+        <div className={styles.historyHeader}>
+          <span>{text("Document history", "文档历史")}</span>
+          <Button type="button" variant="ghost" size="icon-xs" aria-label={text("Close history", "关闭历史")}
+            onClick={() => setHistoryOpen(false)}>
+            <X className="size-3.5" aria-hidden="true" />
+          </Button>
         </div>
-      </div>)}
-      {historyCursor && <button className={styles.toolButton} onClick={() => void openHistory(historyCursor)}>{text("Load more", "加载更多")}</button>}
-    </aside>}
+        {!history.length && !historyCursor && (!historyIndex || historyIndex.state === "complete") && <span className={styles.entryTime}>{text("No retained versions.", "暂无保留的版本。")}</span>}
+        {historyIndex?.state === "partial" && <button type="button" className={styles.toolButton} onClick={() => void openHistory()}>
+          {text("Continue loading history", "继续加载历史")}</button>}
+        {historyIndex?.state === "unavailable" && <span className={styles.entryTime}>{text("Some older model versions are unavailable.", "部分旧模型修改版本不可用。")}</span>}
+        {history.map((entry) => <div className={styles.entry} key={entry.version_id}>
+          <span className={styles.entryActor}>{entry.actor === "user" ? text("You", "你") : entry.actor === "model" ? text("Model", "模型") : entry.actor || text("Version", "版本")}</span>
+          {entry.created_at && <time className={styles.entryTime} dateTime={new Date(entry.created_at * 1000).toISOString()}>{new Date(entry.created_at * 1000).toLocaleString()}</time>}
+          {entry.actor === "model" && entry.status !== "committed" && <span className={styles.entryTime}>{text("After version unavailable", "修改后版本不可用")}</span>}
+          <div className="ml-auto inline-flex items-center gap-1">
+            <button type="button" className={styles.toolButton} disabled={entry.actor === "model" && (!entry.before_revision || entry.before_revision === "absent")}
+              onClick={() => void previewVersion(entry.version_id, "before")}>{text("Before", "之前")}</button>
+            <button type="button" className={styles.toolButton} disabled={entry.actor === "model" && (!entry.after_revision || entry.after_revision === "absent")}
+              onClick={() => void previewVersion(entry.version_id, "after")}>{text("After", "之后")}</button>
+            <button type="button" className={styles.toolButton} disabled={state.restoring || state.renaming || (entry.actor === "model" && (!entry.after_revision || entry.after_revision === "absent"))}
+              onClick={() => void restore(entry.version_id)}>{text("Restore", "恢复")}</button>
+          </div>
+        </div>)}
+        {historyCursor && <button type="button" className={styles.toolButton} onClick={() => void openHistory(historyCursor)}>{text("Load more", "加载更多")}</button>}
+      </aside>
+    </MotionDrawer>
+    <Dialog open={Boolean(promptState)} onOpenChange={(open) => { if (!open) { setPromptState(null); setPromptError(null); } }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{promptState?.title}</DialogTitle>
+          <DialogDescription>{promptState?.description}</DialogDescription>
+        </DialogHeader>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!promptState) return;
+            const trimmed = promptValue.trim();
+            if (!trimmed) return;
+            const validationError = promptState.validate?.(trimmed) ?? null;
+            if (validationError) {
+              setPromptError(validationError);
+              return;
+            }
+            const run = promptState.onConfirm;
+            setPromptState(null);
+            setPromptError(null);
+            void run(trimmed);
+          }}
+        >
+          <Input
+            autoFocus
+            className={promptState?.mono ? "font-mono" : undefined}
+            value={promptValue}
+            placeholder={promptState?.placeholder}
+            aria-label={promptState?.title}
+            aria-invalid={Boolean(promptError) || undefined}
+            aria-describedby={promptError ? promptErrorId : undefined}
+            onChange={(event) => {
+              setPromptValue(event.target.value);
+              if (promptError) setPromptError(null);
+            }}
+          />
+          {promptError ? <p id={promptErrorId} role="alert" className="m-0 text-fs-xs text-(--error-document)">{promptError}</p> : null}
+          <DialogFooter>
+            <Button type="button" variant="elevated" onClick={() => { setPromptState(null); setPromptError(null); }}>
+              {text("Cancel", "取消")}
+            </Button>
+            <Button type="submit" variant="default" disabled={!promptValue.trim()}>
+              {promptState?.confirmLabel}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   </div>;
 }

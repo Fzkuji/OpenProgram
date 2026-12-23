@@ -1,4 +1,4 @@
-"""First-party OpenAI Responses API WebSocket streaming and ``/responses/compact`` client."""
+"""First-party OpenAI Responses API WebSocket streaming client."""
 from __future__ import annotations
 
 import asyncio
@@ -12,13 +12,49 @@ import os
 import time
 from typing import Any
 from urllib.parse import urlsplit
-import weakref
+
+from openprogram.models.providers.http_transport.accounts import account_of
+from openprogram.models.providers.http_transport.provider_loop import ConnectionsClosed, provider_loop
+from openprogram.models.providers.http_transport.sockets import SocketPool, compression, open_socket, tls_options
+
+from ..streams.stream_retry import StreamTruncated
+from .wire_history import item_values
 
 _log = logging.getLogger(__name__)
 
 
 class _ResponsesWSTurnError(RuntimeError):
     """Non-transport API error frame returned over Responses WebSocket."""
+
+    def __init__(self, frame: dict[str, Any]) -> None:
+        failure = _turn_error(frame)
+        super().__init__(str(failure))
+        self.http_status = getattr(failure, "http_status", None)
+
+
+class _NotTaken(Exception):
+    """The turn did not reach the model: another socket can carry it."""
+
+
+def _broke_new(kept: "_KeptSocket") -> StreamTruncated:
+    """A new socket took the turn and broke, or stayed silent, before the reply.
+
+    The server may have the turn, so another send is the retry policy's
+    decision. Its host is spoken HTTP for a while: on some networks a socket
+    opens and then carries nothing.
+    """
+    kept.close_soon()
+    _shun(kept.host)
+    return StreamTruncated("the WebSocket broke before the reply began")
+
+
+def _turn_error(frame: dict[str, Any]) -> RuntimeError:
+    """The failure an ``error`` frame reports, its status kept for the credential layer and the retries."""
+    from .openai_responses import reported_error
+
+    err = frame.get("error") if isinstance(frame.get("error"), dict) else {}
+    return reported_error(json.dumps(err or frame, ensure_ascii=False), err.get("code") or err.get("type"),
+                          status=frame.get("status"))
 
 
 def _is_stale_prev_response_error(err_text: str) -> bool:
@@ -121,7 +157,7 @@ class _TurnShape:
     def of(cls, body: dict[str, Any]) -> "_TurnShape | None":
         if "previous_response_id" in body or not isinstance(body.get("input"), list):
             return None
-        digests = [_item_digest(item) for item in body["input"]]
+        digests = item_values(body["input"], _item_digest)
         if any(d is None for d in digests):
             return None
         fields = {
@@ -138,6 +174,7 @@ class _KeptSocket:
     key: str
     host: str
     opened: float
+    account: frozenset[str] = frozenset()
     used: float = 0.0
     fields: dict[str, str] | None = None
     input_digests: list[str] = field(default_factory=list)
@@ -156,84 +193,30 @@ class _KeptSocket:
             "input": shape.input_items[len(carried):],
         }
 
-    async def close(self) -> None:
-        try:
-            await self.connection.close()
-        except Exception:
-            _log.debug("closing OpenAI Responses WebSocket failed", exc_info=True)
+    def close_soon(self) -> None:
+        """Close it without waiting for the server's answer."""
+        self.connection.close_soon()
 
 
-_POOLS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _KeptSocket]]" = (
-    weakref.WeakKeyDictionary()
-)
-_CLOSER_REGISTERED = False
+def _responses_sockets(owner: Any) -> SocketPool:
+    return SocketPool(owner, idle_s=_KEEP_IDLE_S, age_s=_KEEP_AGE_S, maximum=_KEEP_MAX)
 
 
-async def drain_responses_ws_pool() -> None:
-    """Close all kept OpenAI Responses WebSockets on the running event loop."""
-    loop = asyncio.get_running_loop()
-    pool = _POOLS.pop(loop, None)
-    if not pool:
-        return
-    await asyncio.gather(*(k.close() for k in pool.values()), return_exceptions=True)
+def _pool() -> SocketPool:
+    """The conversations' sockets, on the process's provider loop."""
+    return provider_loop().part(_responses_sockets)
 
 
-def _loop_pool() -> dict[str, _KeptSocket]:
-    global _CLOSER_REGISTERED
-    if not _CLOSER_REGISTERED:
-        from openprogram.models.providers.http_transport.http_client import register_loop_closer
-
-        register_loop_closer(drain_responses_ws_pool)
-        _CLOSER_REGISTERED = True
-    loop = asyncio.get_running_loop()
-    pool = _POOLS.get(loop)
-    if pool is None:
-        pool = _POOLS[loop] = {}
-    return pool
-
-
-def _keep_key(ws_url: str, headers: dict[str, str], body: dict[str, Any]) -> str:
+def _keep_key(ws_url: str, headers: dict[str, str], body: dict[str, Any], proxy: str | None = None) -> str:
     meta = body.get("prompt_cache_key")
     if not isinstance(meta, str) or not meta:
         return ""
-    auth_sig = hashlib.sha256((headers.get("Authorization") or "").encode("utf-8")).hexdigest()[:16]
-    return f"{ws_url}|{auth_sig}|{meta}"
+    auth_sig = hashlib.sha256(_authorization(headers).encode("utf-8")).hexdigest()[:16]
+    return f"{ws_url}|{auth_sig}|{proxy or ''}|{meta}"
 
 
-def _close_in_background(kept: _KeptSocket, *, what: str) -> None:
-    from openprogram.host._platform.asyncio import run_in_background
-
-    run_in_background(kept.close(), what=what)
-
-
-def _take_kept(key: str) -> _KeptSocket | None:
-    if not key:
-        return None
-    kept = _loop_pool().pop(key, None)
-    if kept is None:
-        return None
-    now = time.monotonic()
-    already_closed = getattr(kept.connection, "close_code", None) is not None
-    if already_closed or (now - kept.used) > _KEEP_IDLE_S or (now - kept.opened) > _KEEP_AGE_S:
-        _close_in_background(kept, what="closing stale OpenAI Responses WebSocket")
-        return None
-    return kept
-
-
-def _park_kept(kept: _KeptSocket) -> None:
-    if not kept.key:
-        _close_in_background(kept, what="closing unkeyed OpenAI Responses WebSocket")
-        return
-    pool = _loop_pool()
-    old = pool.pop(kept.key, None)
-    if old is not None and old is not kept:
-        _close_in_background(old, what="closing replaced OpenAI Responses WebSocket")
-    while len(pool) >= _KEEP_MAX:
-        evict_key = min(pool, key=lambda k: pool[k].used)
-        evicted = pool.pop(evict_key)
-        _close_in_background(evicted, what="closing evicted OpenAI Responses WebSocket")
-    kept.used = time.monotonic()
-    pool[kept.key] = kept
+def _authorization(headers: dict[str, str]) -> str:
+    return next((value for name, value in headers.items() if name.lower() == "authorization"), "")
 
 
 def _parse_ws_frame(raw: Any) -> dict[str, Any] | None:
@@ -263,7 +246,7 @@ async def try_open_responses_ws_turn(
         return None
     try:
         from websockets.asyncio.client import connect
-        from websockets.exceptions import InvalidStatus
+        from websockets.exceptions import ConnectionClosed, InvalidStatus
     except ImportError:
         return None
 
@@ -277,6 +260,7 @@ async def try_open_responses_ws_turn(
     host = urlsplit(ws_url).netloc
 
     from openprogram.host.security.http_proxy import proxy_for_url
+    from openprogram.host.security.websocket_proxy import client_connection
     from openprogram.host.security.url_policy import (
         OwnerURLException,
         URLTrustClass,
@@ -323,7 +307,7 @@ async def try_open_responses_ws_turn(
         req_headers["Authorization"] = f"Bearer {api_key}"
     req_headers["OpenAI-Beta"] = RESPONSES_WS_BETA
 
-    key = _keep_key(ws_url, req_headers, body)
+    key = _keep_key(ws_url, req_headers, body, proxy_url)
     shape = _TurnShape.of(body) if key else None
     if shape is None:
         key = ""
@@ -331,55 +315,76 @@ async def try_open_responses_ws_turn(
 
     async def _send_and_peek(kept: _KeptSocket, payload: dict[str, Any], *, reused: bool) -> list[dict[str, Any]] | None:
         wire_msg = json.dumps({"type": "response.create", **payload}, ensure_ascii=False)
-        await kept.connection.send(wire_msg)
+        try:
+            await kept.connection.send(wire_msg)
+        except Exception as exc:
+            raise _NotTaken() from exc
         prelude: list[dict[str, Any]] = []
         for _ in range(8):
             if signal is not None and callable(getattr(signal, "is_set", None)) and signal.is_set():
                 raise asyncio.CancelledError()
-            raw = await asyncio.wait_for(kept.connection.recv(), timeout=eff_idle_s)
+            try:
+                raw = await asyncio.wait_for(kept.connection.recv(), timeout=eff_idle_s)
+            except Exception as exc:
+                if getattr(exc, "rcvd", None) is not None:
+                    raise _NotTaken() from exc  # the server closed it without a reply
+                raise
             frame = _parse_ws_frame(raw)
             if frame is None:
                 continue
             ftype = frame.get("type")
             if ftype == "error":
                 err = frame.get("error") if isinstance(frame.get("error"), dict) else {}
-                await kept.close()
+                kept.close_soon()
                 if reused:
                     return None
                 code = str(err.get("code") or "")
                 if code in {"websocket_connection_limit_reached", "unsupported_websocket_protocol"}:
                     _shun(host)
                     return None
-                raise _ResponsesWSTurnError(json.dumps(err or frame, ensure_ascii=False))
+                raise _ResponsesWSTurnError(frame)
             prelude.append(frame)
             return prelude
         return prelude
 
-    kept = _take_kept(key)
+    kept = _pool().take(key)
     prelude: list[dict[str, Any]] | None = None
     if kept is not None and shape is not None:
         delta = kept.delta_body(body, shape)
         try:
             prelude = await _send_and_peek(kept, delta if delta is not None else full_payload, reused=True)
         except asyncio.CancelledError:
-            await kept.close()
+            kept.close_soon()
             raise
-        except Exception:
-            await kept.close()
+        except _NotTaken:
+            kept.close_soon()
             kept = None
             prelude = None
+        except Exception as exc:
+            # The turn was written and may have been delivered: the retry
+            # policy decides about another one, not this transport.
+            kept.close_soon()
+            raise StreamTruncated("the WebSocket broke before the reply began") from exc
         if prelude is None:
             kept = None
 
     async def _connect_ws() -> Any:
-        conn = await connect(
-            ws_url,
-            additional_headers=req_headers,
-            proxy=proxy_url,
-            open_timeout=30.0,
-            max_size=None,
-            ping_interval=None,
-        )
+        tls = await tls_options(ws_url)
+
+        async def dial() -> Any:
+            return await connect(
+                ws_url,
+                additional_headers=req_headers,
+                proxy=proxy_url,
+                open_timeout=30.0,
+                max_size=None,
+                ping_interval=None,
+                create_connection=client_connection(),
+                **compression(),
+                **tls,
+            )
+
+        conn = await open_socket(dial, proxied=bool(proxy_url))
         if callable(on_headers):
             resp_hdrs = getattr(getattr(conn, "response", None), "headers", None)
             if resp_hdrs is not None:
@@ -403,14 +408,15 @@ async def try_open_responses_ws_turn(
             return None
 
         now = time.monotonic()
-        kept = _KeptSocket(connection=conn, key=key, host=host, opened=now, used=now)
+        kept = _KeptSocket(connection=conn, key=key, host=host, opened=now, used=now,
+                           account=account_of(req_headers.items()))
         try:
             prelude = await _send_and_peek(kept, full_payload, reused=False)
         except asyncio.CancelledError:
-            await kept.close()
+            kept.close_soon()
             raise
         except _ResponsesWSTurnError as turn_exc:
-            await kept.close()
+            kept.close_soon()
             if "previous_response_id" not in full_payload or not _is_stale_prev_response_error(str(turn_exc)):
                 raise
             _log.debug("OpenAI Responses WS stale previous_response_id; retrying full context")
@@ -426,16 +432,20 @@ async def try_open_responses_ws_turn(
             try:
                 prelude = await _send_and_peek(kept, full_payload, reused=False)
             except (asyncio.CancelledError, _ResponsesWSTurnError):
-                await kept.close()
+                kept.close_soon()
                 raise
-            except Exception:
-                await kept.close()
+            except _NotTaken:
+                kept.close_soon()
                 return None
-        except Exception:
-            await kept.close()
+            except Exception as exc:
+                raise _broke_new(kept) from exc
+        except _NotTaken:
+            kept.close_soon()
             return None
+        except Exception as exc:
+            raise _broke_new(kept) from exc
         if prelude is None:
-            await kept.close()
+            kept.close_soon()
             return None
 
     async def _iter_frames() -> AsyncIterator[dict[str, Any]]:
@@ -460,14 +470,16 @@ async def try_open_responses_ws_turn(
             while True:
                 if signal is not None and callable(getattr(signal, "is_set", None)) and signal.is_set():
                     break
-                raw = await asyncio.wait_for(kept.connection.recv(), timeout=eff_idle_s)
+                try:
+                    raw = await asyncio.wait_for(kept.connection.recv(), timeout=eff_idle_s)
+                except (ConnectionClosed, ConnectionsClosed) as exc:
+                    raise StreamTruncated("the WebSocket ended before a terminal response event") from exc
                 frame = _parse_ws_frame(raw)
                 if frame is None:
                     continue
                 ftype = frame.get("type")
                 if ftype == "error":
-                    err = frame.get("error") if isinstance(frame.get("error"), dict) else {}
-                    raise RuntimeError(json.dumps(err or frame, ensure_ascii=False))
+                    raise _turn_error(frame)
                 if ftype == "response.output_item.done":
                     item = frame.get("item")
                     dig = _item_digest(item) if item is not None else None
@@ -485,9 +497,9 @@ async def try_open_responses_ws_turn(
                 kept.input_digests = list(shape.digests)
                 kept.output_digests = output_digests
                 kept.reply_id = reply_id
-                _park_kept(kept)
+                _pool().put(kept)
             else:
-                await kept.close()
+                kept.close_soon()
 
     return _iter_frames()
 
@@ -496,8 +508,6 @@ def _responses_http_client(
     base_url: str | None,
     api_key: str,
     headers: dict[str, str] | None,
-    *,
-    default_content_type: str | None = None,
 ) -> tuple[str, Any, dict[str, str]]:
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
     from openprogram.models.providers.http_transport.http_client import get_shared_async_client
@@ -511,44 +521,11 @@ def _responses_http_client(
         owner_exception=OwnerURLException(consumer="provider.openai.sdk", origin=origin),
     )
     req_headers: dict[str, str] = {}
-    if default_content_type:
-        req_headers["Content-Type"] = default_content_type
     if headers:
         req_headers.update(headers)
     if api_key and not any(k.lower() == "authorization" for k in req_headers):
         req_headers["Authorization"] = f"Bearer {api_key}"
     return eff_base, client, req_headers
-
-
-async def compact_responses(
-    *,
-    base_url: str | None,
-    api_key: str,
-    model_id: str,
-    input_items: list[dict[str, Any]],
-    instructions: str | None = None,
-    headers: dict[str, str] | None = None,
-    timeout_s: float = 45.0,
-) -> dict[str, Any]:
-    """Call OpenAI ``POST /responses/compact`` for stateful encrypted server compaction."""
-    eff_base, client, req_headers = _responses_http_client(
-        base_url, api_key, headers, default_content_type="application/json"
-    )
-    payload: dict[str, Any] = {"model": model_id, "input": input_items}
-    if instructions:
-        payload["instructions"] = instructions
-    resp = await client.post(
-        f"{eff_base}/responses/compact",
-        headers=req_headers,
-        json=payload,
-        timeout=timeout_s,
-    )
-    if resp.status_code < 200 or resp.status_code >= 300:
-        raise RuntimeError(f"POST /responses/compact failed ({resp.status_code}): {resp.text[:300]}")
-    parsed = resp.json()
-    if not isinstance(parsed, dict):
-        raise RuntimeError("POST /responses/compact returned non-object JSON")
-    return parsed
 
 
 async def poll_background_response(
@@ -597,7 +574,6 @@ async def poll_background_response(
 
 __all__ = [
     "RESPONSES_WS_BETA",
-    "compact_responses",
     "poll_background_response",
     "responses_ws_enabled",
     "responses_ws_url",

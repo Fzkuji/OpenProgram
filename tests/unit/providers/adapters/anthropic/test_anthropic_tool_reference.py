@@ -23,6 +23,7 @@ from openprogram.models.providers.types import (
     ToolResultMessage,
     UserMessage,
 )
+from tests.support.request_wire import sdk_body
 
 
 class _Stream:
@@ -46,7 +47,7 @@ def _send(monkeypatch, context, model_id="claude-fable-5-2", provider="anthropic
     params, client = {}, {}
 
     def stream(**kwargs):
-        params.update(kwargs)
+        params.update(sdk_body(kwargs))
         return _Stream()
 
     def build_client(*args, **kwargs):

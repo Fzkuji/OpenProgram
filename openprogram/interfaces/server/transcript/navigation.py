@@ -56,6 +56,7 @@ def with_attach_stats(row: dict, session_id: str) -> dict:
     """An attach row with its embed counts, so its card needs no second read."""
     from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.graph.branches import _attach_embed_stats, _attach_info
+    from openprogram.state.store.session.reading.parts import attach_of
 
     if row.get("function") != "attach":
         return row
@@ -63,7 +64,7 @@ def with_attach_stats(row: dict, session_id: str) -> dict:
     if not source:
         return row
     count, tokens = _attach_embed_stats(default_db(), session_id, source)
-    attach = dict(row.get("attach") or {})
+    attach = dict(attach_of(row) or {})
     attach.setdefault("source_commit_id", source)
     if count is not None:
         attach["embed_count"] = count

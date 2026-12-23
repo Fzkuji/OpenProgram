@@ -54,7 +54,6 @@ from openprogram.state.secrets.vault import SecretVaultStore
 @pytest.fixture(autouse=True)
 def _isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     reset_audit_chain_store()
     reset_trace_analytics_store()
     reset_adaptive_model_router()

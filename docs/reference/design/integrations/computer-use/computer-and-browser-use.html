@@ -125,7 +125,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Message</th><th scope="col">Direction</th><th scope="col">Carries</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">native.window</code></th><td>worker to App</td><td>conversation, window id, application name, sequence, whether a frame exists</td></tr>
+<tr><th scope="row"><code translate="no">native.window</code></th><td>worker to App</td><td>conversation, execution, window and process IDs, application name, observation sequence and <code translate="no">has_frame</code>. When a screenshot is available, <code translate="no">frame_id</code> identifies that capture across reconnects.</td></tr>
 <tr><th scope="row"><code translate="no">native.action</code></th><td>worker to App</td><td>where the next step lands, in screen points</td></tr>
 <tr><th scope="row"><code translate="no">native.control</code></th><td>worker to App</td><td>the operated window's frame, title-bar buttons, windows in front, and the end</td></tr>
 <tr><th scope="row"><code translate="no">application.used</code></th><td>worker to App</td><td>the built-in application an agent used</td></tr>

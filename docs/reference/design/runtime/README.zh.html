@@ -103,9 +103,9 @@
 <p class="note">两个 Runtime 类意味着每个函数两份实现，破坏“函数描述任务，Provider 描述通道”的分层。代价只是一个条件分支。</p>
 
 <h2 id="retry">重试在运行时层</h2>
-<p><code translate="no">exec()</code> / <code translate="no">async_exec()</code> 带 <code translate="no">max_retries</code>，默认 3（<code translate="no">OPENPROGRAM_MAX_RETRIES</code>），对所有 Provider 生效。Provider 只管收发；重试、限流、缓存都在运行时。</p>
+<p><code translate="no">exec()</code> / <code translate="no">async_exec()</code> 带 <code translate="no">max_retries</code>，默认 3（<code translate="no">OPENPROGRAM_MAX_RETRIES</code>），对所有 Provider 生效。供应商的流式请求单独计算传输重试次数。传输重试额度耗尽后，运行时停止重试。</p>
 <ul>
-<li>网络超时、限流和 5xx 共用一个策略。</li>
+<li>可重试的超时、限流和服务端错误共用同一策略。重新发起流式请求时，当前草稿作废。一旦供应商报告托管工具操作或发布结构化结果，就禁止重发请求或切换模型。</li>
 <li>统一的失败格式：<code translate="no">Attempt N: ErrorType: msg</code>。</li>
 <li><code translate="no">TypeError</code>、<code translate="no">NotImplementedError</code> 和 <code translate="no">ImportError</code> 不重试：Provider 的 bug 或缺失的子系统不会因重试消失，走完退避只会推迟失败。</li>
 </ul>
@@ -174,6 +174,7 @@
 <tr><th scope="row"><a href="operations/streaming-resume.zh.html">流式恢复</a></th><td>重连运行中的流</td></tr>
 <tr><th scope="row"><a href="operations/startup-latency.zh.html">启动延迟</a></th><td>CLI 解析器、TUI 首帧和第一轮：测量、原因、后台预热</td></tr>
 <tr><th scope="row"><a href="operations/worker-processes.zh.html">Worker 进程分工</a></th><td>哪些工作在哪个进程里做；响应预算</td></tr>
+<tr><th scope="row"><a href="operations/process-launcher.zh.html">启动外部命令</a></th><td>一次启动的开销、启动器，以及保证开销与内存无关的规则</td></tr>
 <tr><th scope="row"><a href="operations/user-input-requests.zh.html">用户输入请求</a></th><td><code translate="no">runtime.ask</code> / <code translate="no">confirm</code>、问题注册表、WS/REST 协议、子进程桥</td></tr>
 <tr><th scope="row"><a href="session/README.zh.html">会话</a></th><td>数据模型、存储、命名、列表、生命周期、广播</td></tr>
 <tr><th scope="row"><a href="collaboration/agent-collaboration.zh.html">Agent 协作</a></th><td>权威：一个跨分支原语、四个域、工具面、三个预算；<a href="collaboration/agent-collab-architecture.zh.html">工具面</a>、<a href="collaboration/agent-collab-comparison.zh.html">八个参考实现对比</a></td></tr>

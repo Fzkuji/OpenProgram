@@ -86,9 +86,9 @@ def test_no_secret_survives_into_the_bundle(isolated_home, tmp_path):
     logs = isolated_home / ".openprogram" / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     (isolated_home / ".openprogram" / "worker.log").write_text(
-        "GET /v1/messages\n"
-        f"Authorization: Bearer {FAKE_SECRETS['anthropic_api_key']}\n"
-        f"resolved token={FAKE_SECRETS['opaque_secret']}\n",
+        "2026-12-23 09:00:00 GET /v1/messages\n"
+        f"2026-12-23 09:00:00 Authorization: Bearer {FAKE_SECRETS['anthropic_api_key']}\n"
+        f"2026-12-23 09:00:01 resolved token={FAKE_SECRETS['opaque_secret']}\n",
         encoding="utf-8",
     )
     (logs / "runtime.log").write_text(

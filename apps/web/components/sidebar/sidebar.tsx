@@ -30,6 +30,7 @@ import { usePathname } from "next/navigation";
 import { motion } from "framer-motion";
 import { useTranslation } from "@/lib/i18n";
 import { activateOnKey } from "@/lib/utils";
+import { HoverTrack } from "@/components/ui/active-pill";
 import { UserMenuFooter } from "../user-menu-footer";
 import { SessionDetail } from "./sessions/session-detail";
 import { SessionsList } from "./sessions/sessions-list";
@@ -51,7 +52,7 @@ import styles from "./sidebar.module.css";
 import { Sidebar as SidebarShell } from "@/components/ui/sidebar";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
-import { RAIL_EASING, RAIL_MOVE_MS, useResizableRail } from "../layout/use-resizable-rail";
+import { useResizableRail } from "../layout/use-resizable-rail";
 import { useStableScrollEnd } from "./use-stable-scroll-end";
 import { useNavLinksReturn } from "./use-nav-links-return";
 import { usePinnedEntries } from "./use-pinned-entries";
@@ -62,9 +63,6 @@ import { setSidebarDrawerApi } from "@/lib/layout/sidebar-drawer";
 // At or below this width the expanded sidebar is a fixed overlay over the
 // page (styles/base/layout.css), so it starts collapsed and closes after navigation.
 const NARROW_QUERY = "(max-width: 900px)";
-
-/** What moves as the sidebar opens and closes moves with its edge. */
-const RAIL_PACE = { duration: RAIL_MOVE_MS, easing: RAIL_EASING };
 
 function isNarrowViewport(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.(NARROW_QUERY).matches === true;
@@ -250,11 +248,29 @@ export const Sidebar = memo(function Sidebar() {
     });
     return () => setSidebarDrawerApi(null);
   }, []);
+  const changeOpen = useCallback((to: (prev: boolean) => boolean) => {
+    setOpen((prev) => {
+      const next = to(prev);
+      if (next === prev) return prev;
+      // The phone drawer is not a choice to keep: a wider window keeps
+      // the stored one.
+      if (!isPhoneViewport()) {
+        try {
+          localStorage.setItem("sidebarOpen", next ? "1" : "0");
+        } catch {
+          /* ignore */
+        }
+      }
+      runtimeState.sidebarOpen = next;
+      return next;
+    });
+  }, []);
   const {
     style: railStyle,
     shellProps: railShellProps,
     resizeHandleProps,
     closedSettled,
+    pace,
   } = useResizableRail({
     open,
     // The wordmark, and the line over the list, whole.
@@ -264,6 +280,7 @@ export const Sidebar = memo(function Sidebar() {
     maxWidth: 1200,
     defaultWidth: 288,
     direction: 1,
+    railId: "left",
     storageKey: "openprogram.left-sidebar-width",
     maxWindowShare: 0.6,
     // Dragged well past its narrowest, it closes to its icons.
@@ -283,7 +300,9 @@ export const Sidebar = memo(function Sidebar() {
   const navScrollerRef = useRef<HTMLDivElement>(null);
   const navSpacerRef = useRef<HTMLDivElement>(null);
   const detailRoomRef = useRef<HTMLDivElement>(null);
+  const detailClickRef = useRef<((event: MouseEvent) => void) | null>(null);
   const navLinksRef = useRef<HTMLDivElement>(null);
+  const convListRef = useRef<HTMLDivElement>(null);
   useStableScrollEnd(navScrollerRef, navSpacerRef, detailRoomRef);
   useNavLinksReturn(open, closedSettled, navScrollerRef, navLinksRef);
 
@@ -351,25 +370,8 @@ export const Sidebar = memo(function Sidebar() {
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [open]);
 
-  const openSidebar = useCallback(() => changeOpen(() => true), []);
+  const openSidebar = useCallback(() => changeOpen(() => true), [changeOpen]);
   const toggleSidebar = () => changeOpen((prev) => !prev);
-  function changeOpen(to: (prev: boolean) => boolean) {
-    setOpen((prev) => {
-      const next = to(prev);
-      if (next === prev) return prev;
-      // The phone drawer is not a choice to keep: a wider window keeps
-      // the stored one.
-      if (!isPhoneViewport()) {
-        try {
-          localStorage.setItem("sidebarOpen", next ? "1" : "0");
-        } catch {
-          /* ignore */
-        }
-      }
-      runtimeState.sidebarOpen = next;
-      return next;
-    });
-  }
 
   useShortcut("app.toggleSidebar", (event) => {
     if ((event.key === "Tab" || event.code === "Tab") && !tabIsFree()) return false;
@@ -393,7 +395,7 @@ export const Sidebar = memo(function Sidebar() {
     <MovesOn form={String(columns)} />
     <MovesOn form={String(hasSearchRoom)} only="[data-flip^='link:'], [data-flip^='program:'], [data-flip^='field:']" />
     {/* Wide, the line of links becomes a column; narrow, they move only with a scrolled list. */}
-    <MovesOn form={String(open)} pace={RAIL_PACE}
+    <MovesOn form={String(open)} pace={pace}
       only={(columns > 0 ? "[data-flip^='link:'], [data-flip^='program:'], [data-flip^='field:'], " : "[data-flip='links'], ") + "[data-flip-carry='over']"} />
     <CloseOnNavigate onNavigate={closeNarrowOverlay} />
     <SidebarShell
@@ -512,8 +514,21 @@ export const Sidebar = memo(function Sidebar() {
           >
             {/* No gap: each section header's own top padding spaces the
                 sections, so labels stay 16px below what precedes them. */}
-            <div id="convList" className={styles.list + " @container relative isolate flex flex-col px-[8px] pb-[8px]"} data-wide-list={columns > 0}
-              style={{ "--list-columns": columns } as React.CSSProperties}>
+            <div id="convList" ref={convListRef} className={styles.list + " @container relative isolate flex flex-col px-[8px] pb-[8px]"} data-wide-list={columns > 0}
+              onClick={(event) => detailClickRef.current?.(event.nativeEvent)}
+              style={{ "--list-columns": columns } as React.CSSProperties}
+            >
+              <HoverTrack
+                containerRef={convListRef}
+                itemSelector="[data-conv-row].ui-list-item"
+                isSuppressed={(row) =>
+                  row.getAttribute("aria-current") === "true"
+                  || row.dataset.selected === "true"
+                  || row.hasAttribute("data-menu-open")
+                  || row.hasAttribute("data-dragging")
+                  || Boolean(row.querySelector("input"))
+                }
+              />
               <SessionsList onNewChat={newChat} />
             </div>
           </div>
@@ -522,7 +537,7 @@ export const Sidebar = memo(function Sidebar() {
           {/* As tall as the details that lie over the list's foot. */}
           <div ref={detailRoomRef} className={styles.detailRoom + " shrink-0 h-0"} aria-hidden="true" />
         </motion.div>
-        <SessionDetail />
+        <SessionDetail detailClickRef={detailClickRef} />
       </div>
       {/* /relative 浮层容器 */}
 

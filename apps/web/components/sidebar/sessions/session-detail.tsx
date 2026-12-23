@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { ChevronDown } from "lucide-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
@@ -26,10 +26,12 @@ import { readAheadOfOpening } from "@/lib/tabs/navigation/preload-session";
 import { MovesOn } from "../moves";
 import styles from "../sidebar.module.css";
 import { useWideList } from "../use-wide-list";
-import { useCurrentSessionId } from "../use-window-globals";
 import { activityState } from "./activity";
 import { labelFor, type LegacyConv } from "./helpers";
 import { StateDot } from "./state-dot";
+
+const DETAIL_LINE = "flex h-[18px] min-w-0 items-center gap-1.5";
+const DETAIL_ICON = "-ml-7 mr-1.5 flex w-4 flex-none justify-center";
 
 /** The pointer rests this long on a chat before its details take the place:
  *  crossing the list to somewhere else shows nothing on the way. */
@@ -79,13 +81,15 @@ interface Glance {
   question?: string;
 }
 
+type DetailClickRef = RefObject<((event: MouseEvent) => void) | null>;
+
 const ITEM = "[data-conv-row], [data-square]";
 const idOf = (item: HTMLElement) => item.dataset.square ?? item.dataset.convRow!;
 
 /** The chat the pointer rests on in the list, or the keyboard is on; null
  *  for neither. One set of listeners for the whole list: a row or square has
  *  nothing of its own to mount. */
-function usePointedChat(): string | null {
+function usePointedChat(detailClickRef: DetailClickRef): string | null {
   const [pointed, setPointed] = useState<string | null>(null);
   useEffect(() => {
     const list = document.getElementById("convList");
@@ -93,6 +97,7 @@ function usePointedChat(): string | null {
     const canHover = window.matchMedia("(hover: hover)");
     let timer: number | undefined;
     let next: string | null = null;
+    let hovered: string | null = null;
     const point = (id: string | null) => {
       if (id === next) return;
       next = id;
@@ -103,9 +108,23 @@ function usePointedChat(): string | null {
       if (event.pointerType === "touch" || !canHover.matches || document.querySelector("[data-dragging]")) return;
       // Between two chats the last one stays: the gaps are a few pixels wide.
       const item = (event.target as Element).closest<HTMLElement>(ITEM);
-      if (item) point(idOf(item));
+      if (item) {
+        hovered = idOf(item);
+        point(hovered);
+      }
     };
-    const leave = () => point(null);
+    // A native list listener runs before React handles the row click at its
+    // root. Let the same React event select the row and show its details.
+    const pick = (event: MouseEvent) => {
+      if (!hovered || ("pointerType" in event && event.pointerType === "touch")) return;
+      const item = (event.target as Element).closest<HTMLElement>(ITEM);
+      if (!item || idOf(item) !== hovered) return;
+      window.clearTimeout(timer);
+      next = hovered;
+      setPointed(hovered);
+    };
+    const leave = () => { hovered = null; point(null); };
+    const blur = () => point(null);
     const focus = (event: FocusEvent) => {
       const target = event.target as Element;
       const item = target.matches(":focus-visible") ? target.closest<HTMLElement>(ITEM) : null;
@@ -114,15 +133,17 @@ function usePointedChat(): string | null {
     list.addEventListener("pointerover", over);
     list.addEventListener("pointerleave", leave);
     list.addEventListener("focusin", focus);
-    list.addEventListener("focusout", leave);
+    list.addEventListener("focusout", blur);
+    detailClickRef.current = pick;
     return () => {
       window.clearTimeout(timer);
       list.removeEventListener("pointerover", over);
       list.removeEventListener("pointerleave", leave);
       list.removeEventListener("focusin", focus);
-      list.removeEventListener("focusout", leave);
+      list.removeEventListener("focusout", blur);
+      detailClickRef.current = null;
     };
-  }, []);
+  }, [detailClickRef]);
   return pointed;
 }
 
@@ -137,14 +158,13 @@ const newest = (rows: readonly ConvSummary[]): string | null =>
  * chat in view. A touch screen points at nothing and has no such place
  * (sidebar.module.css .detail).
  */
-export const SessionDetail = memo(function SessionDetail() {
+export const SessionDetail = memo(function SessionDetail({ detailClickRef }: { detailClickRef: DetailClickRef }) {
   const { text } = useTranslation();
-  const pointed = usePointedChat();
+  const pointed = usePointedChat(detailClickRef);
   const wide = useWideList();
-  const current = useCurrentSessionId();
-  const last = useSessionStore((s) => s.lastSessionId);
-  // A new chat has nothing to show yet: the chat last heard from stands there.
-  const id = useSessionStore((s) => [pointed, current, last].find((each) => each && s.conversations[each])
+  // Subscribe to the visible conversation only. A click can point to its
+  // row before the route catches up. A new chat falls back to the last one.
+  const id = useSessionStore((s) => [pointed, s.currentSessionId, s.lastSessionId].find((each) => each && s.conversations[each])
     ?? newest(Object.values(s.conversations)));
   const low = useSyncExternalStore(watchLow, isLow, () => false);
   const folded = useSyncExternalStore(watchFolded, readFolded, () => false) || low;
@@ -232,8 +252,6 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
   const when = <span className={styles.detailTime} data-flip="detail:time" data-tip={room && status}>
     {word ? <span className={room}>{word}{time ? " · " : ""}</span> : null}{time}{took ? <span className={room}>{` · ${took}`}</span> : null}
   </span>;
-  const detailLineClass = "flex h-[18px] min-w-0 items-center gap-[6px]";
-  const detailIconClass = "mr-[6px] ml-[-28px] flex w-[16px] flex-none justify-center";
   return (
     <>
       <div className={styles.detailHead}>
@@ -252,7 +270,7 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
       </div>
       {low ? null : <div className={styles.detailBody} inert={folded}>
         <div className={styles.detailStatus} data-flip="detail:status">
-          <div className={detailLineClass} data-detail-state={state ?? "idle"}>
+          <div className={DETAIL_LINE} data-detail-state={state ?? "idle"}>
             {/* Away in the first line, it leaves its room: what stands after it stays. */}
             {folded ? <span aria-hidden="true" className={`${styles.detailTime} invisible`}>{status}</span> : when}
             {now_ ? <span className="truncate" data-detail-doing="">{now_}</span> : null}
@@ -271,14 +289,14 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
                 {replyText ? <p className={styles.detailReply}><span>{replyText}</span></p> : null}
               </>}
         </div>
-        <div className={`${styles.detailAbout} mt-[6px]`} data-flip="detail:about">
-          <div className={detailLineClass}>
-            <span className={detailIconClass}><MachineIcon machine={local ? null : machine} size={14} quiet /></span>
+        <div className={styles.detailAbout + " mt-1.5"} data-flip="detail:about">
+          <div className={DETAIL_LINE}>
+            <span className={DETAIL_ICON}><MachineIcon machine={local ? null : machine} size={14} quiet /></span>
             <span className="truncate">{place}</span>
             {turns ? <span className="ml-auto shrink-0">{turns}</span> : null}
           </div>
-          <div className={detailLineClass}>
-            <span className={detailIconClass}>{conv.harness ? <AgentMark harness={conv.harness} size={14} /> : null}</span>
+          <div className={DETAIL_LINE}>
+            <span className={DETAIL_ICON}>{conv.harness ? <AgentMark harness={conv.harness} size={14} /> : null}</span>
             <span className="truncate">{about}</span>
           </div>
         </div>

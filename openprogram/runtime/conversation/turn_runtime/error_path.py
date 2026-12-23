@@ -10,7 +10,9 @@ Head movement stays with the TurnWriter (``record_failure``) — the one
 object allowed to move this turn's head. The failed turn is finalized
 (context commit, git commit, snapshot eviction) so the git timeline has
 no hole where something went wrong, the failure is classified into the
-structured error taxonomy, and the error ``TurnResult`` is built.
+structured error taxonomy, and the error ``TurnResult`` is built. The
+conversation status and the error frame are the turn's close, which the
+result carries (``completion.TurnClose``).
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import logging
 import time
 from typing import Optional, TYPE_CHECKING
 
+from openprogram.runtime.conversation.turn_runtime.completion import attach_close, deferred_close
 from openprogram.runtime.conversation.turn_runtime.types import TurnResult
 from openprogram.runtime.conversation.turn_runtime.finalize import finalize_error_turn
 from openprogram.runtime.conversation.turn_admission.turn_lifecycle import (
@@ -47,7 +50,7 @@ def handle_turn_error(
     on_event: "EventCallback",
     started_at: float,
 ) -> TurnResult:
-    """Fold/record the error, finalize the failed turn, build the result."""
+    """Fold/record the error, finalize the failed turn, build the result with its close."""
     from openprogram.runtime.conversation.run_control import raise_if_worker_stopping
     raise_if_worker_stopping()
     e = exc
@@ -123,16 +126,23 @@ def handle_turn_error(
         {"code": structured_error.code, "issues": structured_error.issues}
         if structured_error is not None else {}
     )
-    from openprogram.runtime.conversation.run_control import run_slot
-    run_slot.finishing(req.session_id, user_msg_id)
-    on_event({"type": "chat_response",
-              "data": {"type": "error", "session_id": req.session_id,
-                       "msg_id": user_msg_id,
-                       "content": err_text, "error_detail": err_text, "reason": _e_reason,
-                       "retryable": _e_retryable,
-                       "retry_after_s": _e_retry_after, "kind": _e_kind, "cause": _e_cause,
-                       **structured_fields}})
-    return TurnResult(
+
+    def close() -> None:
+        from openprogram.runtime.conversation import turn_runtime as runtime
+
+        writer.mark_failed()
+        runtime._run_slot.finishing(req.session_id, user_msg_id)
+        on_event({"type": "chat_response",
+                  "data": {"type": "error", "session_id": req.session_id,
+                           "msg_id": user_msg_id,
+                           "content": err_text, "error_detail": err_text, "reason": _e_reason,
+                           "retryable": _e_retryable,
+                           "retry_after_s": _e_retry_after, "kind": _e_kind, "cause": _e_cause,
+                           **structured_fields}})
+        if not getattr(req, "background", False):
+            runtime._drain_send_message_inbox(req.session_id)
+
+    result = TurnResult(
         final_text="",
         user_msg_id=user_msg_id,
         assistant_msg_id=(
@@ -149,3 +159,5 @@ def handle_turn_error(
         structured_output_attempts=structured_attempts,
         structured_output_issues=(structured_error.issues if structured_error else []),
     )
+    attach_close(result, deferred_close(close))
+    return result

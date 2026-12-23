@@ -74,7 +74,7 @@ const { handleRunningTask, handleRunningTaskClear } = await import(
   "../../../lib/runtime-bridge/session/chat-handlers.ts"
 );
 
-test("a task restored with the reply-id stand-in takes its turn's real execution", async () => {
+test("a restored reply anchor stays separate from the canonical execution", async () => {
   const { restoreForegroundExecutionTask } = await import(
     "../../../lib/runtime-bridge/session/chat-handlers.ts"
   );
@@ -83,9 +83,10 @@ test("a task restored with the reply-id stand-in takes its turn's real execution
     { id: "p1", role: "user", rowKind: "user", content: "D", status: "done" },
     { id: "p1_reply", role: "assistant", rowKind: "assistant", content: "", status: "done" },
   ]);
-  // Restored after a reload with no ack: the reply id stands in.
+  // A restored reply can render before it is possible to name the execution.
   handleRunningTask({ session_id: sid, msg_id: "p1", reply_id: "p1_reply" });
-  assert.equal(useSessionStore.getState().runningTasks[sid].execution_id, "p1_reply");
+  assert.equal(useSessionStore.getState().runningTasks[sid].reply_id, "p1_reply");
+  assert.equal(useSessionStore.getState().runningTasks[sid].execution_id, undefined);
   restoreForegroundExecutionTask(
     { session_id: sid, msg_id: "p1", execution_id: "exec_p1", status_version: 7 },
     { session_id: sid, execution_id: "exec_p1", status: "running" },
@@ -137,4 +138,67 @@ test("a turn on a branch that is not selected does not take the pane's run slot"
     { session_id: sid, execution_id: "exec_b2", status: "running" },
   );
   assert.equal(useSessionStore.getState().runningTasks[sid].execution_id, "exec_a2");
+});
+
+test("an unsequenced foreground projection cannot steal another execution's controls", async () => {
+  const { restoreForegroundExecutionTask } = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+  for (const incoming of ["same", "other"]) {
+    const sid = "owner-" + incoming;
+    const current = { session_id: sid, msg_id: "same", execution_id: "new", status_version: 1 };
+    handleRunningTask(current);
+    restoreForegroundExecutionTask(
+      { session_id: sid, msg_id: incoming, execution_id: "older", status_version: 10 },
+      { session_id: sid, execution_id: "older", status: "running" },
+    );
+    assert.equal(useSessionStore.getState().runningTasks[sid]?.execution_id, "new");
+  }
+});
+
+test("a replacement message never inherits the previous execution identity or version", () => {
+  const sid = "next-reservation";
+  handleRunningTask({ session_id: sid, msg_id: "prior", execution_id: "old", status_version: 9 });
+  handleRunningTask({ session_id: sid, msg_id: "next", reply_id: "next-reply" });
+  const next = useSessionStore.getState().runningTasks[sid];
+  assert.equal(next.msg_id, "next");
+  assert.equal(next.execution_id, undefined);
+  assert.equal(next.status_version, undefined);
+});
+
+test("a terminal task cannot idle an unrelated live owner or revive the session", () => {
+  const sid = "terminal-already-seen";
+  const old = { session_id: sid, msg_id: "done", execution_id: "finished-owner", status_version: 4 };
+  useSessionStore.getState().acceptExecutionUpdate(old.execution_id, 3, "completed", sid);
+  handleRunningTask({ session_id: sid, msg_id: "new", execution_id: "current" });
+  useSessionStore.getState().setRunningTaskFor(sid, old);
+  assert.equal(useSessionStore.getState().runningTasks[sid]?.execution_id, "current");
+  handleRunningTask(old);
+  assert.equal(useSessionStore.getState().runningTasks[sid]?.execution_id, "current");
+});
+
+test("partial run frames keep the bound operation, execution and message", async () => {
+  const sid = "keep-id";
+  const current = {
+    session_id: sid, msg_id: "user", execution_id: "exec", status_version: 8,
+    op_id: "op", op_kind: "retry", reply_id: "reply", client_request_id: "request",
+  };
+  handleRunningTask(current);
+  handleRunningTask({ session_id: sid, msg_id: "user", status_version: 3 });
+  handleRunningTask({ session_id: sid, execution_id: "exec", status_version: 5 });
+  const actual = useSessionStore.getState().runningTasks[sid];
+  for (const [key, value] of Object.entries(current)) assert.equal(actual[key], value, key);
+  const { reconcileAfterSessionLoad } = await import("../../../lib/chat/send/send-queue.ts");
+  reconcileAfterSessionLoad(sid, true, { execution_id: "exec", status_version: 12 });
+  assert.equal(useSessionStore.getState().runningTasks[sid]?.status_version, 12);
+});
+
+test("a loaded reservation acquires its real execution or yields to a new message", async () => {
+  const { reconcileAfterSessionLoad } = await import("../../../lib/chat/send/send-queue.ts");
+  const sid = "upgrade-reservation";
+  handleRunningTask({ session_id: sid, msg_id: "user", reply_id: "reply" });
+  reconcileAfterSessionLoad(sid, true, { msg_id: "user", execution_id: "assigned", status_version: 1 });
+  assert.equal(useSessionStore.getState().runningTasks[sid]?.execution_id, "assigned");
+  assert.equal(useSessionStore.getState().runningTasks[sid]?.reply_id, "reply");
+  reconcileAfterSessionLoad(sid, true, { msg_id: "new" });
+  assert.equal(useSessionStore.getState().runningTasks[sid]?.msg_id, "new");
+  assert.equal(useSessionStore.getState().runningTasks[sid]?.execution_id, undefined);
 });

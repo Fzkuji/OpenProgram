@@ -13,9 +13,14 @@ Each level includes what the levels before it do:
   migration of the stores. The worker starts again as well, at a moment the
   owner chooses.
 * ``app``: the App's own code. The App starts again.
+
+The development instance's deploy decides by the same rules
+(:func:`between_releases`, ``operations/self_update/control/dev_release.py``).
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
+import csv
 from dataclasses import dataclass
 import os
 from pathlib import Path, PurePosixPath
@@ -23,6 +28,7 @@ import re
 
 from openprogram.host._platform import filesystem
 from openprogram.host._platform import runtime_layout as paths
+from openprogram.host._platform.dev_releases import Releases
 from openprogram.host._platform.runtime_layout import Layout
 
 from . import sharing, store
@@ -33,6 +39,7 @@ _RELEASE_INFO = re.compile(r"(?<=/)openprogram-[^/]+\.dist-info(?=/)")
 _DIST_INFO = "openprogram.dist-info/"
 _ENTRY_POINTS = _DIST_INFO + "entry_points.txt"
 _FRONTEND = "interfaces/server/_frontend/"
+_TERMINAL = "interfaces/cli/dist/"
 _SIDECAR = "openprogram-tailnet"
 
 
@@ -81,6 +88,8 @@ def _part(relative: str, site: str) -> tuple[str, str] | None:
     if inside.startswith(_FRONTEND):
         part = inside[len(_FRONTEND):].split("/", 1)[0]
         return {"docs": "docs", "tui": "terminal", "cli": "terminal"}.get(part, "web"), "pages"
+    if inside.startswith(_TERMINAL):
+        return "terminal", "pages"  # A command reads it when it opens the terminal UI, never the worker.
     if inside in ("_build_revision.txt", "README.md"):
         return None
     layer = inside.split("/", 1)[0]
@@ -117,15 +126,24 @@ def _differences(layout: Layout, running: str, candidate: str, wanted) -> set[tu
     new = layout.version(candidate)
     base = str(store.read_manifest(layout, candidate)["base"])
     site = paths.site_packages(new, base).relative_to(new).as_posix() + "/"
-    before, after = _files(layout, running), _files(layout, candidate)
+    return _parts(_files(layout, running), _files(layout, candidate), site, _same, wanted)
+
+
+def _parts(before: dict, after: dict, site: str, same: Callable, wanted: Callable) -> set[tuple[str, str]]:
+    """The parts of which a file was added, taken away or is not the ``same``."""
     found: set[tuple[str, str]] = set()
     for name in before.keys() | after.keys():
         part = _part(name, site)
         if part is None or part in found or not wanted(part):
             continue
-        if name not in before or name not in after or not _same(before[name], after[name]):
+        if name not in before or name not in after or not same(before[name], after[name]):
             found.add(part)
     return found
+
+
+def _impact(found: set[tuple[str, str]]) -> Impact:
+    level = max((level for _part_name, level in found), key=LEVELS.index, default="pages")
+    return Impact(level, tuple(sorted({part for part, _level in found})))
 
 
 def between(layout: Layout, running: str, candidate: str, *, shell: str | None = None) -> Impact:
@@ -146,8 +164,45 @@ def between(layout: Layout, running: str, candidate: str, *, shell: str | None =
             found |= _differences(layout, shell, candidate, lambda part: part[1] == "app")
     except (OSError, ValueError, KeyError, store.SealError):
         return Impact("app" if shell is not None else "core", ("unknown",))
-    level = max((level for _part_name, level in found), key=LEVELS.index, default="pages")
-    return Impact(level, tuple(sorted({part for part, _level in found})))
+    return _impact(found)
 
 
-__all__ = ["Impact", "LEVELS", "OUTER_LAYERS", "between"]
+def installed_hashes(site: Path) -> dict[str, str]:
+    """The files of the ``openprogram`` package in ``site`` with the hashes its installer recorded."""
+    record = next(iter(sorted(site.glob("openprogram-*.dist-info/RECORD"))), None)
+    if record is None:
+        raise FileNotFoundError(f"no installed openprogram in {site}")
+    with open(record, encoding="utf-8", newline="") as stream:
+        # A command in ``bin/`` names its interpreter's folder; what it starts is an entry point.
+        return {row[0]: row[1] for row in csv.reader(stream) if len(row) > 1 and not row[0].startswith("..")}
+
+
+#: What a development release has outside the ``openprogram`` package: the key of
+#: its record that identifies it, and the part a difference in it counts as.
+_RECORDED = {"dependencies": ("packages", "core"), "sidecar": ("sidecar", "core"), "helper": ("helper", "core")}
+
+
+def between_releases(releases: Releases, running: str | None, candidate: str, *,
+                     others: Iterable[tuple[str, str]] = ()) -> Impact:
+    """What replacing one development release by another restarts.
+
+    ``others`` are ``(part, level)`` pairs that differ outside the releases:
+    the App shell. A release that cannot be compared restarts the Worker.
+    """
+    found = set(others)
+    try:
+        if running is None:
+            raise ValueError("the running Worker names no release")
+        before, after = ({_RELEASE_INFO.sub(_DIST_INFO[:-1], "/" + name)[1:]: value
+                          for name, value in installed_hashes(releases.site_packages(name_)).items()}
+                         for name_ in (running, candidate))
+        found |= _parts(before, after, "", lambda one, other: one == other, lambda _part_: True)
+        old, new = releases.record(running), releases.record(candidate)
+        # An empty value is an unknown one: the checkout held changes that Git does not.
+        found |= {part for key, part in _RECORDED.items() if not new.get(key) or old.get(key) != new[key]}
+    except (OSError, ValueError, KeyError, csv.Error):
+        found.add(("unknown", "core"))
+    return _impact(found)
+
+
+__all__ = ["Impact", "LEVELS", "OUTER_LAYERS", "between", "between_releases", "installed_hashes"]

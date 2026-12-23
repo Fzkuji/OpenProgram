@@ -58,7 +58,7 @@ def compatibility_server():
     _CompatibilityHandler.paths = []
     _CompatibilityHandler.hosts = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _CompatibilityHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         yield server
@@ -456,7 +456,7 @@ def test_local_tts_reaches_real_managed_socket(imported_speech_key):
             return
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     imported_speech_key("openai", "TTS_LOCAL_KEY")
     result = None

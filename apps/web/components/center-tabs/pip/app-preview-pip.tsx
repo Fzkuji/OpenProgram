@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ExternalLink, X } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
@@ -13,7 +13,7 @@ import {
   hideResourcePreview,
   selectResourcePreview,
 } from "@/lib/chat/resources/session-resources";
-import { nativeWindowFrameUrl, watchNativeWindowSession } from "@/lib/browser/control/native-window-store";
+import { nativeWindowFrameUrl, useNativeWindows, type NativeWindow } from "@/lib/browser/control/native-window-store";
 import { embedAvailable } from "@/lib/desktop/embedded-window/embedded-window";
 import { PIP_RESIZE_DIRS, type PipResizeDir, type WebTabPipRect } from "@/lib/browser/web-tab/web-tab-pip-store";
 import { TerminalMirror } from "@/components/session-resources/terminal-resources";
@@ -21,7 +21,21 @@ import { ApplicationTabPane } from "@/components/center-tabs/pages/application-t
 import { LiveWindowView, type LiveWindowProblem } from "@/components/center-tabs/window/live-window-view";
 
 import styles from "../browser/browser.module.css";
-import { PIP_ICON, PIP_ICON_BUTTON, PIP_STAGE, PipFrame, PipMoreMenu, usePipGestures } from "./web-tab-pip";
+import {
+  PIP_ACTIONS, PIP_CHROME, PIP_ICON, PIP_ICON_BUTTON, PIP_MODE, PIP_STAGE, PipFrame, PipMoreMenu, usePipGestures,
+} from "./web-tab-pip";
+
+/** Only an image fallback needs frame updates. A live window has its own stream. */
+function WindowPicture({ owner }: { owner: Pick<NativeWindow, "sessionId" | "windowId" | "pid" | "appName"> }) {
+  const frame = useNativeWindows(s => {
+    const current = s.windows[owner.sessionId];
+    return current?.windowId === owner.windowId && current.pid === owner.pid && current.appName === owner.appName
+      ? nativeWindowFrameUrl(current) : null;
+  });
+  return frame
+    ? <img key={frame} className={styles.webPipShot} style={{ display: "block" }} src={frame} alt="" />
+    : <div className={cn(styles.webPipFallback, "text-fs-2xs text-text-muted")} />;
+}
 
 /** The chat preview of what the Agent uses besides web pages: another
  *  application's window, a terminal, or a built-in application. Same frame,
@@ -40,9 +54,6 @@ export function AppPreviewPip() {
   const rootRef = useRef<HTMLDivElement>(null);
   const presentedRef = useRef<WebTabPipRect | null>(null);
   const [problem, setProblem] = useState<{ target: string; problem: LiveWindowProblem } | null>(null);
-  useEffect(() => {
-    if (sessionId && !owner?.draft) watchNativeWindowSession(sessionId);
-  }, [owner?.draft, sessionId]);
   const subject = JSON.stringify([sessionId, branchId, target, appWindow?.pid, appWindow?.appName, shownTerminal?.generation]);
   const { dragRef, onDragPointerDown, onDragPointerMove, onDragPointerUp, onDragPointerCancel } = usePipGestures({
     rootRef, presentedRef, live, expanded, dockedHere, subject,
@@ -83,7 +94,6 @@ export function AppPreviewPip() {
     else if (shownTerminal) store.openTerminalResourceTab(shownTerminal.terminal_id, title, sessionId);
   };
   const windowProblem = problem && problem.target === subject ? problem.problem : null;
-  const frame = appWindow ? nativeWindowFrameUrl(appWindow) : null;
 
   let body: React.ReactNode;
   if (shownTerminal) {
@@ -97,13 +107,8 @@ export function AppPreviewPip() {
     body = <div className={cn(styles.webPipFallback, "text-fs-2xs text-text-muted")}>
       {text("This window was closed.", "这个窗口已经关闭了。")}
     </div>;
-  } else if (frame) {
-    // Not in the desktop App, or the window cannot be seen live: the latest
-    // screenshot the Agent took of it.
-    body = <img key={subject} className={styles.webPipShot} style={{ display: "block" }} src={frame} alt="" />;
   } else {
-    // Until the first screenshot arrives the frame stays empty.
-    body = <div className={cn(styles.webPipFallback, "text-fs-2xs text-text-muted")} />;
+    body = appWindow && <WindowPicture key={subject} owner={appWindow} />;
   }
 
   return (
@@ -124,7 +129,7 @@ export function AppPreviewPip() {
       kind={appWindow ? "native-window" : application ? "application" : "terminal"}
     >
       <div
-        className={styles.webPipChrome}
+        className={PIP_CHROME}
         onPointerDown={(event) => onDragPointerDown("move", event)}
         onPointerMove={onDragPointerMove}
         onPointerUp={onDragPointerUp}
@@ -133,9 +138,9 @@ export function AppPreviewPip() {
       >
         <span className={cn(styles.webPipTitle, "truncate text-fs-xs font-medium text-text-primary")}>{title}</span>
         {title !== kindLabel && (
-          <small className={cn(styles.webPipMode, "truncate text-fs-2xs text-text-muted")}>{kindLabel}</small>
+          <small className={cn(PIP_MODE, "@max-[208px]/pip:hidden")}>{kindLabel}</small>
         )}
-        <div className={styles.webPipActions} onPointerDown={(event) => event.stopPropagation()}>
+        <div className={PIP_ACTIONS} onPointerDown={(event) => event.stopPropagation()}>
           <HoverTip label={<TipBody title={openLabel} detail={openHint} />}>
             <button type="button" className={PIP_ICON_BUTTON} onClick={openInTab} aria-label={openLabel}>
               <ExternalLink size={14} className={PIP_ICON} aria-hidden="true" />

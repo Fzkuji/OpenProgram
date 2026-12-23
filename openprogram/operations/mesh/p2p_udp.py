@@ -3562,13 +3562,14 @@ class P2PUDPTransport:
         new_ext_ip = str(res.get("external_ip") or "")
         with self._lock:
             self._nat_renewals_succeeded += 1
-            if self._last_nat_profile is not None:
-                self._last_nat_profile.upnp_external_port = new_ext_port
-                if new_ext_ip:
-                    self._last_nat_profile.upnp_external_ip = new_ext_ip
-                updated_prof = self._last_nat_profile
-            else:
-                updated_prof = None
+            updated_prof = self._last_nat_profile
+            if updated_prof is not None:
+                updated_prof = replace(
+                    updated_prof,
+                    upnp_external_port=new_ext_port,
+                    upnp_external_ip=new_ext_ip or updated_prof.upnp_external_ip,
+                )
+                self._last_nat_profile = updated_prof
         if updated_prof is not None and new_ext_port > 0 and new_ext_port != prev_ext_port:
             with contextlib.suppress(Exception):
                 await self.notify_endpoint_change(updated_prof, include_known_peers=True)
@@ -3625,7 +3626,10 @@ class P2PUDPTransport:
                 peers = list(self._direct_peers.values())
             for route in peers:
                 self._send_keepalive_ping(route.node_id, route.addr)
-            await self._maybe_renew_nat_mapping()
+            try:
+                await self._maybe_renew_nat_mapping()
+            except Exception:
+                _log.warning("the router's port mapping was not renewed", exc_info=True)
 
     async def _handle_gossip_envelope(
         self,

@@ -22,7 +22,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[3]
 BASE = "http://127.0.0.1:18200"
-READ_ACTIONS = re.compile(r"^(list|get|load|fetch|read|query|search|subscribe|watch|ping|framework_interface_register|project_file_tree|session_worktrees|git_folder_status|review_scope|turn_history_state)")
+READ_ACTIONS = re.compile(r"^(list|get|load|fetch|read|query|search|subscribe|watch|ping|framework_interface_register|project_file_tree|session_worktrees|git_folder_(status|pull_request)|review_scope|turn_history_state)")
 # These two write only when they carry a value; without one they read back
 # the current mode. A folder size "peek" only reads a cached size.
 READ_SHAPED = {"set_permission": {"action", "session_id", "branch_id", "expected_branch_id", "request_id"},

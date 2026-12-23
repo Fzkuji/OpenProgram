@@ -49,14 +49,18 @@ def test_stop_event_wins_during_backoff() -> None:
 
         def run(self, stop: threading.Event) -> None:
             self.runs += 1
+            crashed.set()
             raise RuntimeError("down")
 
+    crashed = threading.Event()
     ch = _CrashForever([])
     stop = threading.Event()
     t = threading.Thread(target=ch.run_forever, args=(stop,), daemon=True)
     t.start()
+    # A stop before the first run would end the thread without any backoff.
+    assert crashed.wait(10)
     stop.set()
-    t.join(timeout=30)
+    t.join(timeout=20)
     assert not t.is_alive()
     assert ch.runs >= 1
 

@@ -292,14 +292,8 @@ class EventLayerTransport(QuestionTransport):
     worker 主进程用——WS 就连在这个进程上。"""
 
     def publish(self, data: dict) -> None:
-        # Both helpers swallow and log their own failures.
-        from openprogram.runtime.events import emit_ws_frame, emit_safe
-        # 1) 给前端：ws.frame 透传成可见卡片（webui 订阅转发）。
-        emit_ws_frame({"type": "question.asked", "data": data})
-        # 2) 进事件层：发一份纯 question.asked 事件，让"发生了一次提问"像
-        #    其他活动一样出现在统一事件流里（可观测/可订阅）。
-        emit_safe("question.asked", "agent", data,
-                  {"session": data.get("session_id", "")})
+        from openprogram.runtime.execution.waits import announce_question
+        announce_question(data)
 
     def retract(self, qid: str) -> None:
         # 超时：广播 question.rejected，前端按"收回"处理（dequeue 卡片）。

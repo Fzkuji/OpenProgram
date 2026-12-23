@@ -350,7 +350,7 @@ def test_a_thread_never_prompted_leaves_the_folder_alone(tmp_db, provider, clien
 
 
 def _drop_question_frames(c, monkeypatch):
-    """Keep every wait frame from the server, as if it were lost."""
+    """Keep every wait frame and event from the server, as if they were lost."""
     from openprogram.interfaces.acp import server as acp_server
 
     real = acp_server.ACPServer._on_event
@@ -361,7 +361,9 @@ def _drop_question_frames(c, monkeypatch):
         return real(self, sess, env)
 
     monkeypatch.setattr(acp_server.ACPServer, "_on_event", _on_event)
-    monkeypatch.setattr(c.server, "_on_question", lambda _event: None)
+    # The bus holds the bound method it was given, so end that subscription.
+    unsubscribe_questions, _unsubscribe_frames = c.server._unsubscribe
+    unsubscribe_questions()
 
 
 def test_a_wait_whose_frame_was_lost_is_still_asked(
@@ -420,6 +422,9 @@ class _OneRecordStore:
     def get_execution(self, _execution_id):
         return self.record
 
+    def ending_owed(self, _execution_id):
+        return None
+
 
 @pytest.mark.parametrize("status,reason,expected", [
     ("paused", "user_pause", "paused"),
@@ -454,3 +459,25 @@ def test_a_suspended_turn_with_nothing_to_answer_ends_the_prompt(monkeypatch):
 
     assert stuck and "did not resume" in stuck
     assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled", "reconciliation_required"])
+def test_a_prompt_ends_after_its_turn_announced_the_end(status):
+    """The execution is final first; the turn's last frames come after it."""
+    from openprogram.interfaces.acp.server import ACPServer, _Session
+    from openprogram.runtime.execution.model import ExecutionStatus
+
+    announced = threading.Event()
+
+    class _Settling(_OneRecordStore):
+        def ending_owed(self, _execution_id):
+            return None if announced.is_set() else 1
+
+    server = ACPServer.__new__(ACPServer)
+    sess = _Session("acp_x", "/tmp")
+    sess.execution_id = "ex1"
+    threading.Timer(0.2, announced.set).start()
+    record, _stuck = server._follow(sess, _Settling(_Record(ExecutionStatus(status))), "ex1")
+
+    assert record.status.value == status
+    assert announced.is_set()

@@ -141,13 +141,16 @@ def _tool_search_tool(tool: "Tool", api: str | None, model_id: str | None) -> di
 
 def carried_tool_names(input_items: list[dict[str, Any]]) -> set[str]:
     """Names of the tools a ``tool_search_output`` in ``input_items`` loads."""
-    names: set[str] = set()
-    for item in input_items:
-        if isinstance(item, dict) and item.get("type") == "tool_search_output":
-            for spec in item.get("tools") or ():
-                if isinstance(spec, dict) and spec.get("name"):
-                    names.add(spec["name"])
-    return names
+    from openprogram.models.providers.shared.wire_history import items_where
+
+    return {name for _at, names in items_where(input_items, _loaded_by) for name in names}
+
+
+def _loaded_by(item: Any) -> list[str]:
+    """The tools one input item loads."""
+    if not isinstance(item, dict) or item.get("type") != "tool_search_output":
+        return []
+    return [spec["name"] for spec in item.get("tools") or () if isinstance(spec, dict) and spec.get("name")]
 
 
 def _carried_search(message: Any, model: "Model") -> list[dict[str, Any]]:
@@ -238,7 +241,8 @@ def convert_responses_messages(
     the client-executed ``tool_search_call`` / ``tool_search_output`` pair,
     the output carrying the loaded tools' definitions.
     """
-    from openprogram.models.providers.shared.transform_messages import transform_messages
+    from openprogram.models.providers.shared.transform_messages import transform_segment
+    from openprogram.models.providers.shared.wire_history import WireForm, model_key, wire_items
 
     # transform_messages calls this with 3 args (id, model, msg) per its
     # NormalizeToolCallIdFn signature. Every Responses endpoint (official
@@ -270,18 +274,34 @@ def convert_responses_messages(
             sanitized_item = cleaned
         return f"{sanitized_call}|{sanitized_item}"
 
-    messages: list[dict[str, Any]] = []
+    lead: list[dict[str, Any]] = []
     if include_system_prompt and context.system_prompt:
         role = "developer" if getattr(model, "reasoning", None) else "system"
-        messages.append({"role": role, "content": sanitize_surrogates(context.system_prompt)})
+        lead.append({"role": role, "content": sanitize_surrogates(context.system_prompt)})
 
-    transformed = transform_messages(context.messages, model, normalize_tool_call_id)
+    # The items before the open step are the ones earlier requests were given
+    # (``wire_history``).
+    return wire_items(context.messages, WireForm(
+        key=("responses", model_key(model), native_tool_search),
+        transform=lambda messages: transform_segment(messages, model, normalize_tool_call_id),
+        convert=lambda messages, before: _input_items(model, messages, before, native_tool_search),
+    ), lead=lead)
+
+
+def _input_items(
+    model: "Model", transformed: list[Any], before: int, native_tool_search: bool,
+) -> list[dict[str, Any]]:
+    """Transformed messages as input items; ``before`` messages precede them."""
+    messages: list[dict[str, Any]] = []
     # call_ids of the tool_search calls sent as tool_search_call items; their
-    # results go as tool_search_output, never as function_call_output.
+    # results go as tool_search_output, never as function_call_output. A call
+    # id is its own reply's: another reply may use it again.
     native_search_calls: set[str] = set()
 
-    for msg_index, msg in enumerate(transformed):
+    for msg_index, msg in enumerate(transformed, before):
         role = getattr(msg, "role", None)
+        if role == "assistant":
+            native_search_calls = set()
 
         if role == "user":
             if native_tool_search:
@@ -549,6 +569,42 @@ def _function_tool(t: "Tool", api: str | None, model_id: str | None) -> dict[str
 # Stream processing
 # ---------------------------------------------------------------------------
 
+# The status OpenAI answers a refused request with for each of these codes.
+# Any other code is classified by its text (a context overflow, a policy).
+_ERROR_CODE_STATUS = {
+    "server_error": 500,
+    "server_is_overloaded": 503,
+    "slow_down": 503,
+    "rate_limit_exceeded": 429,
+    "insufficient_quota": 429,
+}
+
+
+def reported_error(message: str, code: Any, *, status: Any = None, provider: str | None = None) -> RuntimeError:
+    """The failure an event of an open Responses stream reports, with its real status when known."""
+    from openprogram.models.providers.streams.stream_retry import ReportedStreamError
+
+    if not isinstance(status, int) or not 400 <= status < 600:
+        status = _ERROR_CODE_STATUS.get(str(code or ""))
+    return RuntimeError(message) if status is None else ReportedStreamError(message, status, provider=provider)
+
+
+def with_reported_status(exc: Exception, provider: str | None = None) -> Exception:
+    """``exc``, or the SDK's own error for a nested ``error`` event with its real status.
+
+    The SDK raises that event itself, as an ``APIError`` with a code and no
+    status, before :func:`process_responses_stream` sees it.
+    """
+    if type(exc).__name__ != "APIError" or getattr(exc, "status_code", None) is not None:
+        return exc
+    code = getattr(exc, "code", None) or getattr(exc, "type", None)
+    if str(code or "") not in _ERROR_CODE_STATUS:
+        return exc
+    failure = reported_error(f"{code}: {exc}", code, provider=provider)
+    failure.__cause__ = exc
+    return failure
+
+
 async def process_responses_stream(
     openai_stream: Any,
     output: "AssistantMessage",
@@ -571,11 +627,17 @@ async def process_responses_stream(
     ``signal`` is the caller's cancel event (``SimpleStreamOptions.signal``);
     when it is set mid-stream we raise :class:`StreamAborted` so the
     provider can finalize the turn as ``stop_reason="aborted"``.
+
+    A stream that ends before its terminal event raises
+    :class:`StreamTruncated`: what arrived is not the whole answer, and an
+    open tool call has no usable arguments.
     """
     from openprogram.models.providers.catalog.models import calculate_cost
     from openprogram.models.providers.failures.errors import StreamAborted
+    from openprogram.models.providers.streams.stream_retry import StreamTruncated
 
     blocks = output.content
+    ended = False
     refusal_seen = False
     tool_accums: dict[int, StreamingJsonAccumulator] = {}
 
@@ -949,7 +1011,9 @@ async def process_responses_stream(
                 }
                 stream.push({"type": "toolcall_end", "content_index": i, "tool_call": tool_call, "partial": output})
 
-        elif event_type in ("response.completed", "response.incomplete"):
+        elif event_type in ("response.completed", "response.done", "response.incomplete"):
+            # ``response.done`` is the name a Responses WebSocket may end with.
+            ended = True
             # Items that never saw output_item.done keep no bookkeeping key.
             for b in blocks:
                 if isinstance(b, dict):
@@ -959,8 +1023,11 @@ async def process_responses_stream(
                 _apply_response_terminal(response)
 
         elif event_type == "error":
-            code = event.get("code") if isinstance(event, dict) else getattr(event, "code", "")
-            msg_text = event.get("message") if isinstance(event, dict) else getattr(event, "message", "Unknown error")
+            # Flat (``code``, ``message``) or, over a WebSocket and from some
+            # hosts, under ``error`` with the status beside it.
+            nested = _responses_item_dict(_get(event, "error"))
+            code = _get(event, "code") or nested.get("code") or nested.get("type")
+            msg_text = _get(event, "message") or nested.get("message")
             # Empty error event (both code and message null) is a transient
             # backend hiccup — codex intermittently emits these mid-stream on
             # large / tool-bearing requests while small requests succeed.
@@ -980,7 +1047,8 @@ async def process_responses_stream(
                     # a recovered window instead of hammering the bad one.
                     retry_after_s=3.0,
                 )
-            raise RuntimeError(f"Error Code {code}: {msg_text}")
+            raise reported_error(f"Error Code {code}: {msg_text}", code, status=_get(event, "status"),
+                                 provider=getattr(model, "provider", None))
 
         elif event_type == "response.failed":
             resp_obj = _get(event, "response")
@@ -992,7 +1060,39 @@ async def process_responses_stream(
                 inc = _responses_item_dict(resp_dict.get("incomplete_details"))
                 err_msg = inc.get("reason") or "Unknown error"
             detail = f"{err_code}: {err_msg}" if err_code else str(err_msg)
-            raise RuntimeError(f"Response failed: {detail}")
+            raise reported_error(f"Response failed: {detail}", err_code, provider=getattr(model, "provider", None))
+
+    if not ended:
+        if signal is not None and callable(getattr(signal, "is_set", None)) and signal.is_set():
+            raise StreamAborted("stream cancelled by caller signal")
+        raise StreamTruncated(
+            "Responses stream ended before a terminal response event", provider=getattr(model, "provider", None),
+        )
+
+
+async def read_responses_reply(
+    openai_stream: Any,
+    output: "AssistantMessage",
+    stream: "EventStream",
+    model: "Model",
+    *,
+    signal: Any | None = None,
+    **pricing: Any,
+) -> None:
+    """:func:`process_responses_stream` for a reply this call owns: a Stop is
+    noticed while the model says nothing, and the reply is closed at the end."""
+    from openprogram.models.providers.streams.cancelable_stream import iter_until_cancelled
+
+    is_set = getattr(signal, "is_set", None)
+    events = iter_until_cancelled(openai_stream, is_set if callable(is_set) else lambda: False)
+    try:
+        await process_responses_stream(events, output, stream, model, signal=signal, **pricing)
+    finally:
+        await events.aclose()
+        # An SDK's stream has ``close``, the WebSocket's generator ``aclose``.
+        close = getattr(openai_stream, "aclose", None) or getattr(openai_stream, "close", None)
+        if callable(close):
+            await close()
 
 
 def _finalize_content_blocks(blocks: list) -> list:

@@ -7,6 +7,7 @@ import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canva
 import type { KeyboardEvent } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Crop, ExternalLink, MessageSquarePlus, RotateCw, Search, X } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { destroyStaleWebViews, ensureWebView, installDesktopMenuHandlers, registerVisibleWebTabBounds, removeVisibleWebTabBounds, setWebTabReady, type DesktopBridge } from "@/lib/desktop/desktop-bridge";
 import { useTranslation } from "@/lib/i18n";
 import { showToast } from "@/lib/format-utils/toast";
@@ -727,7 +728,7 @@ export function DesktopWebTabPane({
                   aria-label={text("Comment on this element", "评论这个元素")}
                 />
                 <span className={styles.webFindSep} aria-hidden="true" />
-                <button type="submit" className={buttonVariants({ variant: "ghost", size: "xs" })} disabled={!commentDraft.trim()}>
+                <button type="submit" className={cn(buttonVariants({ variant: "ghost", size: "xs" }), "rounded-sm")} disabled={!commentDraft.trim()}>
                   {text("Add to message", "加入消息")}
                 </button>
               </>

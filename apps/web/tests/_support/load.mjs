@@ -117,8 +117,9 @@ let installed = false;
  * - `replace`: `{ [resolvedUrlFragment]: source }`.
  * - `cssModules`: "proxy" (default) or "empty" (`export default {}`).
  * - `transpileTs`: also run `.ts` files through transpileModule.
+ * - `compile`: `(source, path) => javascript` for every app `.ts`/`.tsx` file, instead of transpile().
  */
-export function installLoader({ stubs = {}, replace = {}, cssModules = "proxy", transpileTs = false } = {}) {
+export function installLoader({ stubs = {}, replace = {}, cssModules = "proxy", transpileTs = false, compile } = {}) {
   if (installed) throw new Error("installLoader() was already called in this test file");
   installed = true;
   const stubMap = Object.fromEntries(
@@ -154,12 +155,14 @@ export function installLoader({ stubs = {}, replace = {}, cssModules = "proxy", 
         if (hit) return { format: "module", source: hit[1], shortCircuit: true };
         // The App's bundler imports JSON without an import attribute;
         // Node requires one, so a JSON file loads as its default export.
-        if (url.endsWith(".json") && !context.importAttributes?.type) {
+        // A package's own `require("./x.json")` goes on reading JSON.
+        if (url.endsWith(".json") && !context.importAttributes?.type && !context.conditions?.includes("require")) {
           return { format: "module", source: `export default ${readFileSync(fileURLToPath(url), "utf8")};`, shortCircuit: true };
         }
-        if (url.endsWith(".tsx") || (transpileTs && url.endsWith(".ts"))) {
+        if (url.endsWith(".tsx") || ((transpileTs || compile) && url.endsWith(".ts"))) {
           const path = fileURLToPath(url);
-          return { format: "module", source: transpile(readFileSync(path, "utf8"), path), shortCircuit: true };
+          const source = readFileSync(path, "utf8");
+          return { format: "module", source: (compile ?? transpile)(source, path), shortCircuit: true };
         }
       }
       return nextLoad(url, context);

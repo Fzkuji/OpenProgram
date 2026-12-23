@@ -18,6 +18,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
+from uuid import uuid4
 
 _log = logging.getLogger(__name__)
 
@@ -38,6 +39,9 @@ def operated_window(output: Any) -> dict[str, Any] | None:
     if type(window_id) is not int or window_id <= 0 or type(pid) is not int or not isinstance(app_name, str):
         return None
     out: dict[str, Any] = {"window_id": window_id, "pid": pid, "app_name": app_name[:120]}
+    launch = window.get("launch_time")
+    if isinstance(launch, str) and launch:
+        out["launch_time"] = launch[:120]
     window_title = window.get("window_title")
     if isinstance(window_title, str) and window_title:
         out["window_title"] = window_title[:200]
@@ -122,20 +126,32 @@ def record_operated_window(
     if window is None or not session_id:
         return
     frame = observed.get("frame")
-    frame = frame if isinstance(frame, bytes) and len(frame) <= _MAX_FRAME_BYTES else None
+    frame = frame if isinstance(frame, bytes) and 0 < len(frame) <= _MAX_FRAME_BYTES else None
+    owner = str(execution_id or observed.get("execution_id") or "")
     with _lock:
         previous = _latest.get(session_id) or {}
-        same_window = all(previous.get(key) == window[key] for key in ("window_id", "pid", "app_name"))
-        title = window.get("window_title") or (previous.get("window_title") if same_window else None)
+        same_owner = (
+            bool(owner) and previous.get("execution_id") == owner
+            and all(previous.get(key) == window[key] for key in ("window_id", "pid", "app_name"))
+            and ("launch_time" not in window or window["launch_time"] == previous.get("launch_time"))
+        )
+        if same_owner and "launch_time" in previous:
+            window["launch_time"] = previous["launch_time"]
+        title = window.get("window_title") or (previous.get("window_title") if same_owner else None)
+        # A sequence orders observations within a Worker. An image ID names
+        # one capture even after a restart resets the sequence or clock.
+        frame_id = uuid4().hex if frame is not None else None
+        if frame is None and same_owner:
+            frame, frame_id = previous.get("frame"), previous.get("frame_id")
         entry = {
             **window,
             **({"window_title": title} if isinstance(title, str) and title else {}),
             "session_id": session_id,
-            "execution_id": str(execution_id or observed.get("execution_id") or ""),
+            "execution_id": owner,
             "sequence": int(previous.get("sequence") or 0) + 1,
             "at": time.time(),
-            # A step without a capture keeps the last frame of the same window.
-            "frame": frame if frame is not None else (previous.get("frame") if same_window else None),
+            "frame": frame,
+            "frame_id": frame_id,
         }
         _latest[session_id] = entry
     try:
@@ -294,6 +310,8 @@ def public_window(entry: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(entry.get("window_title"), str) and entry["window_title"]:
         out["window_title"] = entry["window_title"]
     out["has_frame"] = entry.get("frame") is not None
+    if out["has_frame"]:
+        out["frame_id"] = entry["frame_id"]
     return out
 
 

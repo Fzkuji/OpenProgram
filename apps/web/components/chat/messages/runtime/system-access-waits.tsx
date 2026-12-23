@@ -127,16 +127,13 @@ export function SystemAccessWaits({ sessionId }: { sessionId: string | null }) {
     }
     const reload = () => { void refresh(); };
     reloadWaits.current = reload;
-    const connected = (event: Event) => { if ((event as CustomEvent).detail?.connected) reload(); };
     window.addEventListener("op:system-access", update);
-    window.addEventListener("op:browser-connection", connected);
     window.addEventListener("focus", reload);
     void refresh();
     return () => {
       controller.abort();
       reloadWaits.current = () => {};
       window.removeEventListener("op:system-access", update);
-      window.removeEventListener("op:browser-connection", connected);
       window.removeEventListener("focus", reload);
     };
   }, [sessionId]);

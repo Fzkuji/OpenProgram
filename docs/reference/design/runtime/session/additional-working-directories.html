@@ -48,6 +48,8 @@
 <pre translate="no" tabindex="0"><code>[my-project]  [foo ✕]  [bar ✕]  [＋]</code></pre>
 <ul>
 <li>Project chip, then one chip per additional directory and an icon-only add button (<code translate="no">apps/web/components/chat/top-bar/chips/working-dir-chips.tsx</code>).</li>
+<li>In split view, each menu writes only to the chat in its pane. A folder chooser uses the latest list and discards its result if the pane changes conversation, project or machine before it closes.</li>
+<li>Panes showing the same conversation share one project snapshot. Each <code translate="no">list_projects</code> reply must match its request ID, action and session. A changed answer updates every open pane. A failed refresh keeps the last valid snapshot until the last pane leaves. Without a known project the pane cannot choose a local folder or open a Git menu.</li>
 <li>Add and ✕ update local state optimistically; the <code translate="no">working_dirs</code> broadcast wins.</li>
 <li>State is <code translate="no">additionalWorkingDirsBySession</code> in the session store, fed by <code translate="no">session_loaded</code>, the broadcast and optimistic updates. Not in <code translate="no">ComposerSettings</code> or localStorage: it is server data.</li>
 <li>When <code translate="no">list_projects</code> reports <code translate="no">path_missing</code> for the session's project, the project chip turns to the orange warning palette with a Solar <code translate="no">danger-triangle</code> and offers “Locate folder…”.</li>

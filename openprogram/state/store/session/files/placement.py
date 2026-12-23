@@ -63,13 +63,15 @@ def delete_intent_path(root: Path, session_id: str) -> Path:
     return delete_intent_dir(root) / session_id
 
 
+# Both are asked at every read and write of a conversation, so neither builds a
+# ``Path``: that costs more than the ``stat`` it is for.
 def session_looks_present(path: Path) -> bool:
-    path = Path(path)
-    return (path / "main.jsonl").exists() or (path / "agents").is_dir()
+    folder = os.fspath(path)
+    return os.path.exists(os.path.join(folder, "main.jsonl")) or os.path.isdir(os.path.join(folder, "agents"))
 
 
 def is_deleted(root: Path, session_id: str) -> bool:
-    return delete_intent_path(root, session_id).is_file()
+    return os.path.isfile(os.path.join(root, ".deleted", session_id))
 
 
 def record_delete_intent(root: Path, session_id: str, payload: dict) -> None:
@@ -197,14 +199,9 @@ def resolve_existing_dir(
         candidates.append(legacy_project_session_dir(project_path, session_id))
     seen: set[Path] = set()
     for path in candidates:
-        try:
-            resolved = path if path.exists() else path
-        except OSError:
+        if path in seen:
             continue
-        key = resolved
-        if key in seen:
-            continue
-        seen.add(key)
+        seen.add(path)
         if session_looks_present(path):
             return path
     return None

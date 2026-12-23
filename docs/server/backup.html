@@ -31,6 +31,7 @@
 <tr><th scope="row"><code translate="no">owner.json</code>, <code translate="no">worktrees.json</code>, <code translate="no">usage.db</code>, <code translate="no">harnesses.db</code></th><td>Ownership, worktrees, usage history, Claude Code and Codex calls</td></tr>
 <tr><th scope="row"><code translate="no">programs/</code>, <code translate="no">workflow_archives/</code>, <code translate="no">recordings/</code></th><td>Installed and your own programs with what applications keep (meetings among it), archived Workflows, recorded demonstrations</td></tr>
 <tr><th scope="row"><code translate="no">scheduler/</code>, <code translate="no">always_on/</code>, <code translate="no">memory-spaces/</code></th><td>Scheduled jobs, always-on agents, memory kept per agent</td></tr>
+<tr><th scope="row"><code translate="no">conversations/</code></th><td>One record and its files for each conversation, once conversations are kept in this form: see <a href="../reference/design/runtime/session/conversation-record.html">Conversation record</a></td></tr>
 <tr><th scope="row"><code translate="no">project-file-history/</code>, <code translate="no">imports/</code></th><td>Earlier document versions, which outside sessions were imported</td></tr>
 <tr><th scope="row"><code translate="no">output-styles/</code>, <code translate="no">plugin-trust.json</code>, <code translate="no">plugins-enabled.json</code>, <code translate="no">AGENTS.md</code></th><td>Output styles, plugin trust and enablement, instructions for every project</td></tr>
 </tbody>
@@ -40,6 +41,7 @@
 <summary>Left out, regenerated or not state</summary>
 <ul>
 <li><code translate="no">cache/</code>, <code translate="no">tool_results/</code>, <code translate="no">browser-states/</code>, <code translate="no">chrome-profile/</code>, <code translate="no">trash/</code>, <code translate="no">shadow-git/</code>, <code translate="no">logs/</code>, <code translate="no">references/</code> (repository clones, cloned again by <code translate="no">openprogram references refresh</code>)</li>
+<li><code translate="no">catalog.sqlite</code>, <code translate="no">search.sqlite</code>: the list of conversations and the search index, made again from <code translate="no">conversations/</code></li>
 <li><code translate="no">*.log</code>, <code translate="no">*.lock</code>, <code translate="no">*.pid</code>, <code translate="no">*.port</code>, <code translate="no">*.sock</code>, recovery copies of state files, the Web token</li>
 <li>Credential-writer temporaries such as <code translate="no">.env.tmp</code> and <code translate="no">*.json.tmp</code></li>
 <li><code translate="no">profiles/</code>, the folder the old per-account sign-ins used; nothing reads it now</li>

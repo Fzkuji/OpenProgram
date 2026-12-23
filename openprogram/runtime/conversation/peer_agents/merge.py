@@ -34,11 +34,12 @@ timeline can show where the merge drew from.
 from __future__ import annotations
 
 import logging
-import json
 import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Optional
+
+from openprogram.state.store.session.reading.parts import attach_of
 
 _log = logging.getLogger(__name__)
 
@@ -393,17 +394,15 @@ def process_merge_turn(
                 "predecessor": attach_pred,
                 "timestamp": time.time(),
                 "agent_id": agent_id,
-                "extra": json.dumps({
-                    "attach": {
-                        "session_id": p.get("session_id"),
-                        "head_id": p.get("head_id"),
-                        "label": p.get("label") or "",
-                        "manual": False,
-                        "source_commit_id": p.get("commit_id"),
-                        "is_base": (base_idx is not None and i == base_idx),
-                        "merge_temp": True,
-                    },
-                }, default=str),
+                "attach": {
+                    "session_id": p.get("session_id"),
+                    "head_id": p.get("head_id"),
+                    "label": p.get("label") or "",
+                    "manual": False,
+                    "source_commit_id": p.get("commit_id"),
+                    "is_base": (base_idx is not None and i == base_idx),
+                    "merge_temp": True,
+                },
             }
             try:
                 store.append_message(target_session_id, attach_msg, advance_head=False)
@@ -514,8 +513,8 @@ def process_merge_turn(
                 continue
             if m.get("predecessor") != target_head and m.get("caller") != target_head:
                 continue
-            attach_data = m.get("attach")
-            if not isinstance(attach_data, dict) or attach_data.get("manual") is not True:
+            attach_data = attach_of(m) or {}
+            if attach_data.get("manual") is not True:
                 continue
             ref_sid = str(attach_data.get("session_id") or target_session_id).strip()
             ref_head = str(attach_data.get("head_id") or "").strip()

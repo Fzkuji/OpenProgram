@@ -336,6 +336,6 @@ def test_a_turn_runs_on_its_agents_model_as_it_is_now_and_finds_the_last_turns(m
              {"id": "u2", "role": "user", "metadata": {"turn_settings": {"model": "p/new"}}},
              {"id": "a2", "role": "assistant"}]
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db",
-                        lambda: SimpleNamespace(get_branch=lambda _sid, _head: chain))
+                        lambda: SimpleNamespace(get_branch_outline=lambda _sid, _head: chain))
     assert freeze._previous_turn_model("s", "a2") == "p/new"
     assert freeze._previous_turn_model("s", "ROOT") is None

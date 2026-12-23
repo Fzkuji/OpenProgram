@@ -236,3 +236,108 @@ def test_deb_declares_what_the_bundled_git_links_against():
 
 def test_command_prompt_installer_is_served_from_the_site_root():
     assert "mv _publish/docs/install.cmd _publish/install.cmd" in _read(".github/workflows/docs-pages.yml")
+
+
+def test_the_download_page_names_the_file_it_started():
+    """A download leaves the browser on latest.html, which must stop saying it is looking."""
+    dmg = f"OpenProgram-{VERSION}-mac-arm64.dmg"
+    url = f"https://github.com/Fzkuji/OpenProgram/releases/download/v{VERSION}/{dmg}"
+    release = {"assets": [{"name": dmg, "browser_download_url": url}]}
+    script = textwrap.dedent(f"""
+        const root = {{dataset: {{}}, lang: 'en'}};
+        const links = [{{href: ''}}, {{href: ''}}];
+        globalThis.document = {{documentElement: root, querySelectorAll: () => links}};
+        Object.defineProperty(globalThis, 'navigator', {{value: {{language: 'zh-CN'}}, configurable: true}});
+        globalThis.location = {{search: '?OpenProgram-mac-arm64.dmg', hash: '', replace: (opened) =>
+          console.log(JSON.stringify({{opened, started: 'started' in root.dataset, lang: root.lang, links: links.map((a) => a.href)}}))}};
+        globalThis.fetch = async () => ({{ok: true, json: async () => ({json.dumps(release)})}});
+        eval(require('fs').readFileSync({json.dumps(str(ROOT / "docs/_static_root/latest.js"))}, 'utf8'));
+    """)
+    assert json.loads(_node(script)) == {"opened": url, "started": True, "lang": "zh", "links": [url, url]}
+    page = _read("docs/_static_root/latest.html")
+    assert page.count("<a data-file ") == page.count('class="started"') == page.count('class="finding"') == 2
+
+
+def test_the_download_page_uses_the_published_list_when_github_refuses(tmp_path):
+    """README links open latest.html, and visitors behind one address share 60 API requests an hour."""
+    from scripts.docs_site import resolve_downloads
+
+    base = f"https://github.com/Fzkuji/OpenProgram/releases/download/v{VERSION}/OpenProgram-{VERSION}-"
+    files = resolve_downloads.newest_files({"assets": [
+        {"name": f"OpenProgram-{VERSION}-{suffix}", "browser_download_url": base + suffix}
+        for suffix in ("mac-arm64.dmg", "win-x64-unsigned.exe")
+    ]})
+    (tmp_path / "docs").mkdir()
+    for folder in (tmp_path, tmp_path / "docs"):
+        (folder / "latest.html").write_text("", encoding="utf-8")
+    resolve_downloads.write_newest_release(tmp_path, files)
+    published = (tmp_path / "newest-release.json").read_text(encoding="utf-8")
+    assert (tmp_path / "docs/newest-release.json").read_text(encoding="utf-8") == published
+
+    def opened(fixed: str) -> str:
+        return _node(
+            f"globalThis.location = {{search: '?{fixed}', hash: '', replace: (url) => console.log(url)}};"
+            "globalThis.fetch = async (url) => url === 'newest-release.json'"
+            f" ? {{ok: true, json: async () => ({published})}} : {{ok: false, status: 403}};"
+            f"eval(require('fs').readFileSync({json.dumps(str(ROOT / 'docs/_static_root/latest.js'))}, 'utf8'));"
+        ).strip()
+
+    assert opened("OpenProgram-mac-arm64.dmg") == base + "mac-arm64.dmg"
+    assert opened("OpenProgram-win-x64.exe") == base + "win-x64-unsigned.exe"
+    assert opened("OpenProgram-linux-amd64.deb") == "https://github.com/Fzkuji/OpenProgram/releases/latest"
+
+
+def test_publishing_links_downloads_to_the_newest_release_files(tmp_path):
+    from scripts.docs_site import resolve_downloads
+
+    base = f"https://github.com/Fzkuji/OpenProgram/releases/download/v{VERSION}/OpenProgram-{VERSION}-"
+    suffixes = [
+        "mac-arm64-unsigned.dmg", "mac-arm64.dmg", "mac-arm64.zip", "mac-x64-unsigned.dmg", "win-x64-unsigned.exe",
+        "linux-x86_64.AppImage", "runtime-linux-x86_64.tar.gz",
+    ]
+    assets = [{"name": (base + suffix).rsplit("/", 1)[1], "browser_download_url": base + suffix} for suffix in suffixes]
+    assets.append({"name": f"OpenProgram-{VERSION}-linux-amd64.deb", "browser_download_url": "https://example.com/a.deb"})
+    assets.append({"name": "release-manifest.json", "browser_download_url": base + "release-manifest.json"})
+    release = tmp_path / "release.json"
+    release.write_text(json.dumps({"tag_name": f"v{VERSION}", "assets": assets}), encoding="utf-8")
+
+    site = tmp_path / "site"
+    (site / "docs/install").mkdir(parents=True)
+    (site / "index.html").write_text(_read("website/index.html"), encoding="utf-8")
+    # The build writes the page's ../latest.html links below the mount path.
+    built = _read("docs/install/download.html").replace('href="../', 'href="/docs/')
+    (site / "docs/install/download.html").write_text(built, encoding="utf-8")
+    resolve_downloads.main(str(release), str(site))
+
+    for page in ("index.html", "docs/install/download.html"):
+        links = re.findall(r'href="([^"]+)"', (site / page).read_text(encoding="utf-8"))
+        for suffix in ("mac-arm64.dmg", "mac-x64-unsigned.dmg", "win-x64-unsigned.exe", "linux-x86_64.AppImage"):
+            assert base + suffix in links, f"{page}: {suffix}"
+        # Not in the release, or on another host: looked for when it is opened.
+        left = {link.rsplit("?", 1)[1] for link in links if "latest.html?" in link}
+        assert left == {"OpenProgram-linux-amd64.deb", "OpenProgram-linux-arm64.deb", "OpenProgram-linux-arm64.AppImage"}, page
+
+    with pytest.raises(SystemExit, match="no page"):
+        resolve_downloads.main(str(release), str(site))
+    workflow = _read(".github/workflows/docs-pages.yml")
+    assert workflow.index("Assemble the site") < workflow.index("scripts.docs_site.resolve_downloads") < workflow.index("Upload the site")
+
+
+def test_the_landing_page_recommends_a_build_its_menu_links():
+    page = _read("website/index.html")
+    builds = re.findall(r'^    "([\w-]+)":\{label:', page, re.M)
+    assert len(builds) == 5
+    for build in builds:
+        assert re.search(rf'class="dl-item"[^>]* href="latest\.html\?[^"]+" data-build="{build}"', page), build
+
+
+def test_the_docs_site_opens_the_download_page_as_a_page():
+    """latest.html has no article: swapped into the reader's page, it would leave the link without effect."""
+    source = _read("scripts/docs_site/assets/site.js")
+    function = source[source.index("  function isInternalPage(href)"):source.index("  function fetchPage(pathname)")]
+    script = (
+        "globalThis.location = {href: 'https://openprogram.io/docs/install/install.html', origin: 'https://openprogram.io'};"
+        f"const BASE = '/docs/';{function}"
+        "console.log(JSON.stringify(['/docs/latest.html?OpenProgram-mac-arm64.dmg', '/docs/install/download.html'].map(isInternalPage)));"
+    )
+    assert json.loads(_node(script)) == [False, True]

@@ -6,10 +6,11 @@
   base64. While ``computer_use.paired_devices`` is off (the default) it
   answers 403 ``paired_devices_off`` and runs nothing.
 
-The owner-auth middleware has already checked the caller's device
-credential. The call runs on this computer only, under this computer's own
-settings, operating-system permissions and permission rules
-(``computer_use/providers/paired.py``).
+The owner-auth middleware has already checked the caller's credential. The
+owner and the paired devices may call this; an API key or another scoped
+identity may not, whatever its scopes. The call runs on this computer only,
+under this computer's own settings, operating-system permissions and
+permission rules (``computer_use/providers/paired.py``).
 """
 from __future__ import annotations
 
@@ -24,7 +25,11 @@ router = APIRouter(tags=["devices"])
 @router.post("/api/computer-use/call")
 async def run_forwarded_call(request: Request) -> JSONResponse:
     from openprogram.programs.tools.computer_use.computer_use.providers import paired
+    from openprogram.state.authority import is_scoped_principal
 
+    state = request.scope.get("state") or {}
+    if is_scoped_principal(state.get("authority")):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
     if not paired.allowed():
         return JSONResponse({"detail": paired.OFF}, status_code=403)
     try:
@@ -33,6 +38,6 @@ async def run_forwarded_call(request: Request) -> JSONResponse:
         body = None
     if not isinstance(body, dict) or not str(body.get("type") or "").strip():
         return JSONResponse({"detail": "a call is an object with a type"}, status_code=400)
-    device = str((request.scope.get("state") or {}).get("device_id") or "")
+    device = str(state.get("device_id") or "")
     result = await asyncio.to_thread(paired.serve, body, device)
     return JSONResponse(paired.encoded(result))

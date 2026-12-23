@@ -201,11 +201,19 @@ class TurnRequest:
     # (the research task open in Auto Research, its deliverable and its
     # failing checks). Sent by the composer an application window shows.
     application_note: Optional[str] = None
+    # The tool guide the call this turn asks for requires (Settings > Versions
+    # asks for an undo), sent beside the message so the first call runs.
+    guide_note: Optional[str] = None
     # The scheduled task whose run this turn is (``id`` and ``title``), kept in
     # the admitted input: a turn resumed after a restart still ends as that run.
     scheduled_task: Optional[dict[str, Any]] = None
     # "direct", or the kind of group room a channel turn came from.
     peer_kind: Optional[str] = None
+    # Where a channel turn came from, as far as its session row does not say:
+    # ``account_id``, ``thread_id`` and ``ambient`` (a room event, whose reply
+    # stays out of the chat). A turn that pauses for an answer resumes after
+    # its receiving thread has ended, so this is kept in the admitted input.
+    channel_origin: Optional[dict[str, Any]] = None
     # What memory recall looks for when the turn's prompt is not what the turn
     # is about, as with a check-in's fixed instructions. None: the prompt
     # itself. Empty: nothing to look for, so no recall.

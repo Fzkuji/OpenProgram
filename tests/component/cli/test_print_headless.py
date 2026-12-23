@@ -453,6 +453,7 @@ def test_compact_reads_its_arguments():
 
 def test_compact_on_the_worker_sends_the_compact_action():
     def script(connection, command):
+        assert command.pop("request_id")
         assert command == {"action": "compact", "session_id": SESSION, "keep_recent_tokens": 10}
         connection.send_frame({"type": "chat_response", "data": {
             "session_id": SESSION, "type": "compaction_finished", "content": "Compacted 3 turns."}})
@@ -471,6 +472,25 @@ def test_a_compaction_the_worker_refuses_is_an_error():
         with pytest.raises(worker_turn.WorkerTurnError) as raised:
             worker_turn.compact_via_worker(endpoint, SESSION)
     assert raised.value.code == "run_active"
+
+
+@pytest.mark.parametrize("answer, kind", [
+    (lambda ids: {"type": "error", "error": "forbidden", "action": "compact", "detail": "missing scope x", **ids},
+     "forbidden"),
+    (lambda ids: {"type": "action_error", "data": {"action": "compact", "code": "worker_stopping", **ids}},
+     "worker_stopping"),
+    (lambda ids: {"type": "operation_error", "data": {"action": "compact", "code": "handler_error", **ids}},
+     "admission_unknown"),
+])
+def test_a_compaction_the_worker_does_not_take_ends_at_once(answer, kind):
+    """The command waited for its whole time limit: only ``chat_response`` was read."""
+    def script(connection, command):
+        connection.send_frame(answer({"session_id": SESSION, "request_id": command["request_id"]}))
+
+    with fake_worker(script) as (endpoint, _seen):
+        with pytest.raises(worker_turn.WorkerTurnError) as caught:
+            worker_turn.compact_via_worker(endpoint, SESSION, reply_deadline=worker_turn.ReplyDeadline(5))
+    assert caught.value.kind == kind and "missing scope" not in str(caught.value)
 
 
 def test_compact_in_this_process_runs_without_a_model_turn(provider, monkeypatch, capsys):

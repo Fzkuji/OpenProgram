@@ -15,9 +15,9 @@ Which Claude Code: ``OPENPROGRAM_CLAUDE_BINARY``, else the newest version of
 every one installed: the builds the Claude desktop app installed for
 itself, ``~/.claude/local/claude``, ``~/.local/bin/claude`` and every
 ``claude`` on PATH and on the login shell's PATH (:func:`pick`). All of them
-share the one sign-in ``claude auth login`` saves. When Claude Code has none, the Anthropic
-API key set in OpenProgram's Model Services is handed to it
-(``ANTHROPIC_API_KEY``), so its turns are billed to that API account.
+share the one sign-in ``claude auth login`` saves. When Claude Code says it has none
+(``account.py``), the Anthropic API key set in OpenProgram's Model Services is handed
+to it (``ANTHROPIC_API_KEY``), so its turns are billed to that API account.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 _log = logging.getLogger(__name__)
 
@@ -362,50 +362,6 @@ def settings_key() -> Optional[str]:
         return None
 
 
-def own_sign_in(account: dict) -> bool:
-    """Whether Claude Code reports a sign-in of its own (its ``initialize`` answer's
-    ``account``): a saved login, an API key it was given, or a cloud provider."""
-    return (str(account.get("tokenSource") or "none") != "none"
-            or str(account.get("apiKeySource") or "none") != "none"
-            or str(account.get("apiProvider") or "firstParty") != "firstParty")
-
-
-def saved_login(config_dir: Optional[str] = None) -> bool:
-    """Whether ``claude auth login`` has a login saved now for the config folder
-    ``config_dir`` (default: ``CLAUDE_CONFIG_DIR``, else ``~/.claude``): the keychain
-    item's presence on macOS (its value is never read), else the credentials file's."""
-    import hashlib
-    import sys
-    config_dir = config_dir or os.environ.get("CLAUDE_CONFIG_DIR")
-    if sys.platform == "darwin":
-        names = ["Claude Code-credentials"]
-        if config_dir:  # Claude Code names a separate config folder's item by its hash
-            names.insert(0, "Claude Code-credentials-" + hashlib.sha256(config_dir.encode()).hexdigest()[:8])
-        for name in names:
-            try:
-                if subprocess.run(["security", "find-generic-password", "-s", name],
-                                  capture_output=True, timeout=5).returncode == 0:
-                    return True
-            except (OSError, subprocess.SubprocessError):
-                return False
-        return False
-    home = Path(config_dir or Path.home() / ".claude")
-    return (home / ".credentials.json").is_file()
-
-
-def sign_in_now(other_sign_in: bool, config_dir: Optional[str] = None) -> tuple[bool, Optional[str]]:
-    """Whether Claude Code can sign in now, and the Model Services key to hand it, if any.
-
-    ``other_sign_in``: it reported a sign-in that is no saved login (an API key or token
-    in its environment or settings, a cloud provider), as last read. A saved login (of the
-    config folder ``config_dir``) is checked now, so a ``claude auth login`` since is never
-    overridden by the key."""
-    if other_sign_in or saved_login(config_dir):
-        return True, None
-    key = settings_key()
-    return key is not None, key
-
-
 def child_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if key not in _NESTED_ENV}
     env.update(extra or {})
@@ -606,10 +562,12 @@ def stream_args(binary: str) -> list[str]:
             "--thinking", "adaptive", "--thinking-display", "summarized"]
 
 
-def read_listing(binary: str) -> dict:
-    """What Claude Code offers, from its ``initialize`` answer; no turn runs."""
+def read_listing(binary: str, config_dir: Optional[str] = None) -> dict:
+    """What Claude Code offers and how it is signed in, from its ``initialize`` answer; no turn
+    runs. ``config_dir``: the config folder it is asked on, when not the one a plain ``claude`` uses."""
     import tempfile
-    process = ClaudeProcess(stream_args(binary), cwd=tempfile.gettempdir())
+    env = {"CLAUDE_CONFIG_DIR": config_dir} if config_dir else None
+    process = ClaudeProcess(stream_args(binary), cwd=tempfile.gettempdir(), env=env)
     process.start()
     try:
         return process.control({"subtype": "initialize"}, timeout=60)

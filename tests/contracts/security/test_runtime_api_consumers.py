@@ -138,7 +138,7 @@ class _Server(http.server.ThreadingHTTPServer):
         self.redirect_configured = False
         self.redirect_location = None
         super().__init__(("127.0.0.1", 0), _Handler)
-        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.serve_forever, args=(0.01,), daemon=True)
         self.thread.start()
 
     @property
@@ -283,7 +283,7 @@ class _MalformedServer(socketserver.ThreadingTCPServer):
     def __init__(self):
         self.requests = []
         super().__init__(("127.0.0.1", 0), _MalformedHandler)
-        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.serve_forever, args=(0.01,), daemon=True)
         self.thread.start()
 
     @property

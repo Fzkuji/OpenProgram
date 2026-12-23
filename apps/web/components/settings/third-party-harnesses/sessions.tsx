@@ -332,7 +332,7 @@ export function SelectionBar({ count, onCancel, onDelete }: { count: number; onC
     <div className={local.selectionBar} role="toolbar" aria-label={text("Selected sessions", "已选会话")}>
       <span className={local.selectionCount}>{text(`${count} selected`, `已选 ${count} 个`)}</span>
       <span className="flex-1" />
-      <Button variant="ghost" size="sm" onClick={onCancel}>{text("Cancel", "取消")}</Button>
+      <Button variant="elevated" size="sm" onClick={onCancel}>{text("Cancel", "取消")}</Button>
       <Button variant="destructive" size="sm" disabled={count === 0} onClick={onDelete}>{text("Move to Trash", "移到回收站")}</Button>
     </div>
   );

@@ -433,10 +433,13 @@ def test_broadcast_prepare_and_record_single_serialization(monkeypatch) -> None:
     buf = FrameReplayBuffer(max_frames=32)
     monkeypatch.setattr("openprogram.interfaces.server.replay_buffer.get_replay_buffer", lambda: buf)
 
+    import openprogram.interfaces.server.ws_delivery as wd_mod
+    from openprogram.host._platform import json_codec
+
     dumps_calls = 0
     loads_calls = 0
-    real_dumps = json.dumps
-    real_loads = json.loads
+    real_dumps = json_codec.dumps_text
+    real_loads = json_codec.loads
 
     def counting_dumps(*args, **kwargs):
         nonlocal dumps_calls
@@ -448,12 +451,12 @@ def test_broadcast_prepare_and_record_single_serialization(monkeypatch) -> None:
         loads_calls += 1
         return real_loads(*args, **kwargs)
 
-    import openprogram.interfaces.server.replay_buffer as rb_mod
-    import openprogram.interfaces.server.ws_delivery as wd_mod
-
-    monkeypatch.setattr(rb_mod.json, "dumps", counting_dumps)
-    monkeypatch.setattr(wd_mod.json, "dumps", counting_dumps)
-    monkeypatch.setattr(wd_mod.json, "loads", counting_loads)
+    monkeypatch.setattr(json_codec, "dumps_text", counting_dumps)
+    monkeypatch.setattr(json_codec, "loads", counting_loads)
+    monkeypatch.setattr(wd_mod, "_json_dumps", counting_dumps)
+    monkeypatch.setattr(wd_mod, "_json_loads", counting_loads)
+    monkeypatch.setattr(json, "dumps", counting_dumps)
+    monkeypatch.setattr(json, "loads", counting_loads)
 
     prepared, sid, ws_id = broadcasts._prepare_and_record(
         {"type": "chat_delta", "session_id": "s-1", "workspace_id": "ws-alpha", "text": "hi"}

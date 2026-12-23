@@ -33,6 +33,8 @@ export type Frame = { transform: string } | { opacity: number; offset: number };
 
 export interface Motion {
   target: Element;
+  /** Fade generated text directly where the browser supports it. */
+  pseudoElement?: "::before";
   keyframes: Frame[];
   /** Steps of one round; the round lasts as many thirtieths of a second. */
   steps: number;
@@ -55,6 +57,33 @@ const motions = new Map<Element, () => Motion[]>();
 const moving = new Map<Element, Animation[]>();
 let reduced: MediaQueryList | undefined;
 
+/** Resolving a pseudo-element can read layout. Resolve all of a mark's
+ *  targets before any animation or CSS change invalidates the next read. */
+function prepare({ target, pseudoElement, keyframes, steps }: Motion): () => Animation {
+  const timing = {
+    duration: (steps * 1000) / STEPS_A_SECOND, iterations: Infinity, easing: `steps(${steps})`,
+  };
+  let effect: KeyframeEffect | undefined;
+  if (pseudoElement && typeof KeyframeEffect === "function" && typeof Animation === "function") {
+    try {
+      const candidate = new KeyframeEffect(target, keyframes as Keyframe[], { ...timing, pseudoElement });
+      // Unsupported options may be silently ignored.
+      if (candidate.pseudoElement === pseudoElement) effect = candidate;
+    } catch { /* The clipping box can still fade. */ }
+  }
+  return () => {
+    if (effect) {
+      try {
+        const animation = new Animation(effect);
+        target.toggleAttribute("data-motion-before", true);
+        return animation;
+      } catch { /* The constructor is not available on every host. */ }
+    }
+    if (pseudoElement) target.toggleAttribute("data-motion-before", false);
+    return target.animate(keyframes as Keyframe[], timing);
+  };
+}
+
 /** Move `mark`, pause it, or take its motion away, as things are now. */
 function settle(mark: Element) {
   let now = moving.get(mark);
@@ -64,9 +93,7 @@ function settle(mark: Element) {
     return;
   }
   if (!now) {
-    now = motions.get(mark)!().map(({ target, keyframes, steps }) => target.animate(keyframes as Keyframe[], {
-      duration: (steps * 1000) / STEPS_A_SECOND, iterations: Infinity, easing: `steps(${steps})`,
-    }));
+    now = motions.get(mark)!().map(prepare).map((start) => start());
     moving.set(mark, now);
   }
   const seen = onScreen.has(mark) && document.visibilityState !== "hidden";

@@ -95,9 +95,8 @@ def _codex_home() -> Path:
 
 def signin(home: Optional[Path] = None) -> Optional[SignIn]:
     """The access token and ChatGPT account Codex is signed in to under
-    ``home``, wherever Codex keeps it (``codex_store``: ``auth.json`` or the
-    keychain item); ``None`` for no ChatGPT sign-in, one kept where it isn't
-    read, or an API key forced by its config."""
+    ``home``, from its ``auth.json`` (``codex_store``); ``None`` for no
+    ChatGPT sign-in, one kept elsewhere, or an API key forced by its config."""
     import tomllib
     from . import logins as codex_logins, store as codex_store
     home = home or _codex_home()
@@ -115,6 +114,22 @@ def signin(home: Optional[Path] = None) -> Optional[SignIn]:
         return None
     tokens = auth.get("tokens") if isinstance(auth.get("tokens"), dict) else {}
     return SignIn(str(tokens.get("access_token")), found.account, found.key)
+
+
+def sent_signin(headers: Mapping[str, str]) -> Optional[SignIn]:
+    """The ChatGPT sign-in Codex sent with a request, for a Codex that keeps it in
+    the keychain, where it isn't read: its turns go on as it sent them. ``None``
+    where Codex's sign-in is in its file, and for a bearer that isn't a ChatGPT
+    access token (the gateway's key, an API key), which never goes to OpenAI."""
+    from . import projects, store as codex_store
+    if not codex_store.in_keychain(_codex_home()):
+        return None
+    sent = {k.lower(): v for k, v in headers.items()}
+    kind, _, token = sent.get("authorization", "").partition(" ")
+    if kind.lower() != "bearer" or "https://api.openai.com/auth" not in projects._claims(token):
+        return None
+    return SignIn(token, sent.get("chatgpt-account-id", "") or
+                  projects.identity_of({"tokens": {"id_token": token}})[1])
 
 
 def join_url(worker: str, key: str) -> str:
@@ -242,10 +257,15 @@ async def relay_turn(method: str, rest: str, query: str, headers: Mapping[str, s
     Codex's accounts in turn (``codex_accounts.turn_order``) till one takes
     it, a token the backend calls expired renewed once; one turned away for
     the account is marked out and the next tried, the last refusal handed
-    back as it came. What the reply says of the account is kept. Raises
+    back as it came. What the reply says of the account is kept. One of a
+    Codex that keeps its sign-in in the keychain goes on as it came
+    (:func:`sent_signin`). Raises
     :class:`~.conversion.GatewayError` when Codex is on no ChatGPT account."""
     from . import accounts as codex_accounts, logins as codex_logins
     from ..conversion import GatewayError
+    sent = await asyncio.to_thread(sent_signin, headers)
+    if sent is not None:  # whose it is isn't known: on the account Codex is on, and no other
+        return await relay(method, rest, query, headers, body, sent)
     model, new_turn = _turn_of(headers, body)
     order = await asyncio.to_thread(codex_accounts.turn_order, None, model, new_turn)
     if not order:

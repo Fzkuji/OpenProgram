@@ -1,0 +1,69 @@
+<title>启动外部命令</title>
+<meta name="description" content="Worker 启动 Git、shell、hook、MCP 服务器和工具进程的开销如何做到与自身内存无关，以及哪些规则保证这一点。">
+<meta name="covers" content="openprogram/host/_platform/process_launcher.py openprogram/host/_platform/own_responsibility.py tests/contracts/core/test_process_launch_boundary.py">
+<h1>启动外部命令</h1>
+
+<p>不论 Worker 占用 20 MB 还是 900 MB 内存，启动一条命令都只用不到 1 ms 的处理器时间。</p>
+
+<h2 id="cost">一次启动的开销</h2>
+<p>在 macOS 上，CPython 用 <code translate="no">fork</code> 启动子进程。内核复制整个进程的页表，其间 CPython 一直持有解释器锁，其他线程都不能运行。</p>
+<p>更大的开销在后面：所有内存页都被标记为写时复制，Worker 之后每写一页就发生一次缺页中断。在 Python 里，只要页上有对象被使用就会写入，因为使用对象会改变它的引用计数。</p>
+<p><code translate="no">posix_spawn</code> 直接创建新程序，不复制调用者。下表是启动一次 <code translate="no">/usr/bin/true</code>（带工作目录和独立会话）的处理器时间中位数，macOS 15.7，Python 3.13，负载高于 60：</p>
+<table>
+<thead><tr><th scope="col">使用中的内存</th><th scope="col">用 <code translate="no">fork</code> 启动</th><th scope="col">之后的缺页中断</th><th scope="col">用启动器启动</th><th scope="col">之后的缺页中断</th></tr></thead>
+<tbody>
+<tr><th scope="row">20 MB</th><td>0.9 ms</td><td>1.7 ms</td><td>0.5 ms</td><td>无</td></tr>
+<tr><th scope="row">900 MB</th><td>4.6 ms</td><td>约 80 ms</td><td>0.7 ms</td><td>无</td></tr>
+</tbody>
+</table>
+
+<h2 id="launcher">启动器</h2>
+<p>CPython 的每次启动最终都调用同一个函数 <code translate="no">_posixsubprocess.fork_exec</code>。<code translate="no">openprogram/host/_platform/process_launcher.py</code> 里的 <code translate="no">process_launcher.install()</code> 在调用它的进程中替换这个函数。代码照常使用 <code translate="no">subprocess</code>、<code translate="no">asyncio</code> 和 <code translate="no">multiprocessing</code>，MCP SDK 等第三方包不用修改也包括在内。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">由谁安装</th><td>Worker、CLI、单独运行的 Server、独立界面、Utility host，以及运行 Program 工具、定时提示词或应用操作的进程。嵌入 OpenProgram 的程序保持原样</td></tr>
+<tr><th scope="row">Linux</th><td>不变。CPython 在 Linux 上用 <code translate="no">vfork</code>，与调用者共享内存映射</td></tr>
+<tr><th scope="row">Windows</th><td>不变。<code translate="no">CreateProcess</code> 不复制任何内容；作业对象和创建标志仍由 <code translate="no">ProcessTreeOwner</code> 负责</td></tr>
+<tr><th scope="row">其他 Python 版本</th><td>这个函数在 Python 3.11 到 3.13 有 23 个参数，从 3.14 起有 22 个。参数个数不同的调用交给 CPython 自己的函数，同时契约测试失败</td></tr>
+</tbody>
+</table>
+
+<h2 id="child">子进程得到什么</h2>
+<p>与 CPython 自己启动时相同，表中另有说明的除外：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">做法</th></tr></thead>
+<tbody>
+<tr><th scope="row">描述符</th><td>标准输入、输出、错误，以及 <code translate="no">pass_fds</code> 里的描述符。其余都由内核关闭（<code translate="no">POSIX_SPAWN_CLOEXEC_DEFAULT</code>），原生库留下的可继承描述符也不例外</td></tr>
+<tr><th scope="row">会话、进程组</th><td>由内核在程序开始前设置，因此整棵进程树可以一起结束</td></tr>
+<tr><th scope="row">伪终端</th><td>作为三个标准流传入；由命令的进程组组长把它设为控制终端</td></tr>
+<tr><th scope="row">工作目录</th><td>先进入，再查找程序。相对于它给出的程序用完整路径启动，脚本里的 <code translate="no">$0</code> 就是这个路径</td></tr>
+<tr><th scope="row">环境变量</th><td>调用时传入的环境；没有传入时用 <code translate="no">os.environ</code>。只用 <code translate="no">os.putenv</code> 或由原生库设置的变量不在其中</td></tr>
+<tr><th scope="row">程序</th><td>在子进程所得环境的 <code translate="no">PATH</code> 里查找</td></tr>
+<tr><th scope="row">信号</th><td>沿用调用者的信号掩码；Python 忽略的信号恢复默认动作</td></tr>
+<tr><th scope="row">隐私授权</th><td>子进程归属于调用者的负责进程（responsible process）。独立启动的 Worker 是自己的负责进程（<code translate="no">own_responsibility.spawn</code>，用的是同一个函数）</td></tr>
+<tr><th scope="row">沙箱</th><td>启动的程序就是 <code translate="no">sandbox-exec</code>，由它自己应用配置</td></tr>
+<tr><th scope="row">启动失败</th><td>异常类型、错误号和文件名都相同：文件名是程序；缺的是工作目录时，则是工作目录</td></tr>
+</tbody>
+</table>
+
+<h2 id="rules">规则</h2>
+<p>出现下列情况时，<code translate="no">tests/contracts/core/test_process_launch_boundary.py</code> 失败：</p>
+<ul>
+<li>产品代码使用 CPython 只能靠 <code translate="no">fork</code> 实现的选项（<code translate="no">preexec_fn</code>、<code translate="no">user</code>、<code translate="no">group</code>、<code translate="no">extra_groups</code>、<code translate="no">umask</code>），或者使用 <code translate="no">close_fds=False</code>；</li>
+<li>绕过 CPython 的函数启动进程，例如用 <code translate="no">os.fork</code>、<code translate="no">pty.fork</code> 或 <code translate="no">os.posix_spawn</code>；</li>
+<li>某个进程入口，或 <code translate="no">multiprocessing</code> 子进程的目标函数，没有安装启动器；</li>
+<li>在 macOS 上，工具命令、受管命令、沙箱中的 hook、Git 读取或 MCP 服务器是用 <code translate="no">fork</code> 启动的；</li>
+<li>400 MB 的进程启动一次的处理器时间，超过 5 MB 进程的 1.5 倍再加 2 ms。</li>
+</ul>
+<p>测试本身也在安装了启动器的情况下运行。</p>
+
+<h2 id="rejected">没有采用的方案</h2>
+<table>
+<thead><tr><th scope="col">方案</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">提供一个启动函数，要求调用方使用</th><td>启动命令的地方有几百处，而且 <code translate="no">asyncio</code>、<code translate="no">multiprocessing</code> 和第三方包仍会用 fork</td></tr>
+<tr><th scope="row"><code translate="no">close_fds=False</code> 加程序完整路径</th><td>CPython 这时会用 <code translate="no">posix_spawn</code>，但不能带工作目录、会话或进程组，而且可继承的描述符会进入子进程</td></tr>
+<tr><th scope="row">用一个小的辅助进程启动命令</th><td>命令会成为辅助进程的子进程：等待、结束命令以及隐私授权都要经过它</td></tr>
+</tbody>
+</table>

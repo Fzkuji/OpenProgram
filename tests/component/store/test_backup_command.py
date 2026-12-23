@@ -275,6 +275,45 @@ def test_create_captures_scope_and_excludes_noise(profile: Path):
     assert not any("node_modules" in n for n in names)
 
 
+def test_a_conversation_is_archived_with_its_journal_and_files(profile: Path, monkeypatch: pytest.MonkeyPatch):
+    """What was written last is only in the journal, and a file attached meanwhile is not named without its content."""
+    from openprogram.operations import backup
+    from openprogram.state.store.record import close_all, open_record
+    from tests.support.conversation_record import user
+
+    root = profile / "conversations"
+    record = open_record("chat", create=True, root=root)
+    user(record, "a", "first")
+    (root / ".trash" / "gone").mkdir(parents=True)
+    (root / ".trash" / "gone" / "record.sqlite").write_bytes(b"deleted")
+    damaged = open_record("damaged", create=True, root=root)
+    damaged.rest()
+    Path(damaged.path).write_bytes(b"SQLite format 3\x00" + b"noise" * 1000)
+    real = backup._snapshot_sqlite_bytes
+    named = []
+
+    def snapshot(source: Path) -> bytes | None:
+        found = real(source)
+        if source.parent.name == "chat":
+            with record.write() as w:
+                named.append(w.file(w.node("b", "user"), b"attached"))
+        return found
+
+    with record.write() as w:
+        kept = w.file(w.node("early", "user"), b"early")
+    monkeypatch.setattr(backup, "_snapshot_sqlite_bytes", snapshot)
+    archived = _archive_bytes(backup.create_backup())
+    assert not [name for name in archived if ".trash" in name or name.endswith(("-wal", ".lock"))]
+    assert archived["conversations/damaged/record.sqlite"].startswith(b"SQLite format 3\x00noise")
+    restored = profile / "restored" / "conversations"
+    (restored / "chat").mkdir(parents=True)
+    (restored / "chat" / "record.sqlite").write_bytes(archived["conversations/chat/record.sqlite"])
+    again = open_record("chat", root=restored)
+    assert [row.id for row in again.structure()] == ["a", "early"]
+    assert {f"conversations/chat/files/{stored}" for stored in (kept, *named)} <= set(archived)
+    close_all()
+
+
 def test_credentials_excluded_by_default_and_opt_in_works(profile: Path):
     from openprogram.operations.backup import create_backup
 

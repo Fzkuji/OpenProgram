@@ -296,7 +296,7 @@
   <tr><td>Sessions under a project</td><td><code>SidebarMenuSub</code> + <code>SubButton</code>: 1px guide on the left, h-7 = 24.5 (drawn at 28 to fit the status marker), 13px</td><td><code>.projectKids</code> draws its own guide, 30px, 13px</td><td><code>sidebar.module.css</code> + <code>sessions-list.tsx</code></td></tr>
   <tr><td>User footer</td><td><code>SidebarFooter</code> + <code>SidebarMenuButton size="lg"</code> h-14 = 49</td><td>64px custom trigger with a top rule</td><td><code>user-menu-footer.*</code></td></tr>
   <tr><td>Shell</td><td><code>variant="floating"</code>: p-2 = 7 gutter, rounded-2xl = 14, shadow-sm; the official ring-1 is dropped, as on the input box</td><td>bg-secondary + 1px hairline</td><td>the roots of <code>sidebar.tsx</code> / <code>right-sidebar.tsx</code> + the .sidebar rules in <code>base.css</code></td></tr>
-  <tr><td>Collapsed</td><td><code>collapsible="icon"</code>: 3rem = 42px rail plus gutters = 58px, rows become size-8 squares, labels hide</td><td>49px rail, <code>.sidebar.collapsed</code> cascade</td><td><code>--rail-collapsed-w</code>; the cascade stays and the shell adds <code>data-collapsible</code></td></tr>
+  <tr><td>Collapsed</td><td><code>collapsible="icon"</code>: 3rem = 42px rail plus gutters = 58px, rows become size-8 squares, labels hide</td><td>49px rail, <code>.sidebar.collapsed</code> cascade</td><td><code>--rail-collapsed-w</code>; the cascade stays</td></tr>
   <tr><td>Resize</td><td>the official <code>SidebarRail</code> only toggles, it does not resize</td><td><code>use-resizable-rail.ts</code> 16px invisible handle</td><td>kept, mounted on the official shell</td></tr>
 </table>
 

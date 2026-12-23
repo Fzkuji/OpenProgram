@@ -268,9 +268,9 @@ class AdmissionOperations:
                 )
 
 
-    def _migrate_orphan_job_projections(self) -> None:
+    def _migrate_orphan_job_projections(self, jobs: list[shared.Job]) -> None:
         """Terminalize persisted Job projections without canonical identity."""
-        for job in self.list_jobs():
+        for job in jobs:
             if shared.is_terminal(job.status) or not job.admission_id:
                 continue
             if self._execution_store.get_execution(job.id) is not None:

@@ -17,9 +17,13 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
+from openprogram.state.store.session.files.node_index import UNREAD, UnreadDict
 from openprogram.state.store.session.nodes import MODEL_CALL, Call, ROLE_USER, ROLE_LLM, ROLE_CODE, call_as_read
+from openprogram.state.store.session.reading.parts import extra_of
 
 
 _USER_NATIVE = {"id", "role", "content", "timestamp"}
@@ -27,15 +31,12 @@ _ASSISTANT_NATIVE = {"id", "role", "content", "timestamp", "token_model"}
 _TOOL_NATIVE = {"id", "role", "content", "timestamp", "function", "extra"}
 
 
-def _decode_extra(raw) -> dict:
-    if not raw:
-        return {}
-    if isinstance(raw, dict):
-        return raw
-    try:
-        return json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return {}
+def _spread_extra(meta: dict) -> None:
+    """A message appended whole keeps what its ``extra`` holds as fields of its own."""
+    held = extra_of(meta)
+    meta.pop("extra", None)
+    for key, value in held.items():
+        meta.setdefault(key, value)
 
 
 def _msg_to_node(msg: dict) -> Call:
@@ -47,10 +48,7 @@ def _msg_to_node(msg: dict) -> Call:
 
     if role == "user":
         meta = {k: v for k, v in msg.items() if k not in _USER_NATIVE}
-        if "extra" in meta:
-            decoded = _decode_extra(meta.pop("extra"))
-            for k, v in decoded.items():
-                meta.setdefault(k, v)
+        _spread_extra(meta)
         # The conv edge lives ONLY on the top-level field.
         meta.pop("predecessor", None)
         return Call(
@@ -62,7 +60,7 @@ def _msg_to_node(msg: dict) -> Call:
             metadata=meta,
         )
     if role == "tool":
-        extra = _decode_extra(msg.get("extra"))
+        extra = extra_of(msg)
         tool_use = extra.get("tool_use") or {}
         meta = {k: v for k, v in msg.items() if k not in _TOOL_NATIVE}
         leftover_extra = {k: v for k, v in extra.items() if k != "tool_use"}
@@ -90,10 +88,7 @@ def _msg_to_node(msg: dict) -> Call:
             metadata=meta,
         )
     meta = {k: v for k, v in msg.items() if k not in _ASSISTANT_NATIVE}
-    if "extra" in meta:
-        decoded = _decode_extra(meta.pop("extra"))
-        for k, v in decoded.items():
-            meta.setdefault(k, v)
+    _spread_extra(meta)
     if role == "system":
         meta["role"] = "system"
     # Conv predecessor lives ONLY on the top-level Call field.
@@ -223,9 +218,117 @@ def _node_to_msg(node: Call, session_id: str) -> dict:
     }
 
 
+#: Metadata that is no field of the row, and what a tool row has inside ``extra``.
+_EDGES = frozenset({"predecessor"})
+_IN_TOOL_USE = _EDGES | {"extra", MODEL_CALL, "tool_call_id"}
+
+
+class _RowTexts:
+    """Makes the texts of one outline row from its node when they are asked for."""
+
+    __slots__ = ("node", "session_id", "_row")
+
+    def __init__(self, node: Call, session_id: str):
+        self.node = node
+        self.session_id = session_id
+        self._row: dict | None = None
+
+    def value(self, key: str) -> Any:
+        if self._row is None:
+            self._row = _node_to_msg(self.node, self.session_id)
+        return self._row.get(key)
+
+    def extra_names_caller(self) -> bool:
+        """Whether ``extra`` may name another caller than the node does."""
+        return "extra" in (self.node.metadata or {})
+
+
+def _node_to_outline(node: Call, session_id: str, *, askable: bool = True) -> dict:
+    """``_node_to_msg``'s row for a reader that needs the shape of the
+    conversation: every field is there, but ``content``, ``extra`` and the
+    large metadata are made on first access. Building it reads no log.
+
+    ``function`` of a Program a model called is the Program's own name here;
+    the name the model used is in ``extra`` (``tool_use``). Not ``askable``, the
+    row is a plain dict with ``UNREAD`` for each text: quicker to look at."""
+    metadata = node.metadata or {}
+    row = {
+        "id": node.id, "session_id": session_id, "role": node.role or "unknown", "content": UNREAD,
+        "predecessor": node.predecessor or "", "caller": node.caller or "", "timestamp": node.created_at,
+    }
+    if node.is_code():
+        row.update(role="tool", function=node.name, extra=UNREAD)
+    elif node.is_llm():
+        row.update(role="assistant", token_model=node.name)
+    elif not node.is_user():
+        return _node_to_msg(node, session_id)
+    kept_apart = _IN_TOOL_USE if node.is_code() else _EDGES
+    if type(metadata) is dict and kept_apart.isdisjoint(metadata):
+        row.update(metadata)
+    else:
+        row.update([(key, value) for key, value in dict.items(metadata) if key not in kept_apart])
+    row.setdefault("status", "done")
+    if node.is_llm():
+        row["role"] = metadata.get("role") or "assistant"
+        if node.caller:
+            row["caller"] = node.caller
+    return UnreadDict(row, _RowTexts(node, session_id)) if askable else row
+
+
+#: Marks that make a call more than one of its reply's calls.
+_OWN_ROW = frozenset({
+    "covers_ids", "display", "execution_control", "extra", "function", "kind", "rewound", "role", "source", "structural",
+    "type",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptOutline:
+    """The shape of a conversation, with its texts left in the log."""
+
+    #: ``_node_to_outline`` of every conversation node but the plain calls. The
+    #: texts of a plain prompt or reply cannot be asked for here (``askable``).
+    rows: list[dict]
+    #: Reply id → the ids of its plain calls: tool calls that nothing else hangs
+    #: from by its conversation edge or by a message, and that carry no mark. They
+    #: are nine tenths of a long conversation and each is only drawn in its reply.
+    calls: dict[str, list[str]]
+    #: Node id → its place in the store's order.
+    order: dict[str, int]
+
+
+#: Marks of a message whose text a view asks for: a summary's is on its card,
+#: an attach row's may hold what it attaches.
+_TEXT_ASKED_FOR = frozenset({"covers_ids", "function", "attach", "kind"})
+
+
+def outline(nodes: list[Call], in_conversation: Callable[[Call], bool], hidden: set[str],
+            session_id: str) -> TranscriptOutline:
+    """The outline of ``nodes``, the conversation's in store order.
+
+    ``in_conversation(node)`` says which nodes are shown at all; for a plain
+    call that is all but the ``hidden`` ones."""
+    named = {node.predecessor for node in nodes}
+    named.update(node.caller for node in nodes if node.role != ROLE_CODE)
+    replies = {node.id for node in nodes if node.role == ROLE_LLM
+               and (node.metadata or {}).get("role") in (None, "", "assistant") and in_conversation(node)}
+    rows: list[dict] = []
+    calls: dict[str, list[str]] = {}
+    for node in nodes:
+        if (node.role == ROLE_CODE and node.caller in replies and not node.predecessor and node.id not in named
+                and _OWN_ROW.isdisjoint(node.metadata or ()) and not (node.name or "").startswith("context/")):
+            if node.id not in hidden:
+                calls.setdefault(node.caller, []).append(node.id)
+        elif in_conversation(node):
+            metadata = node.metadata or {}
+            rows.append(_node_to_outline(node, session_id, askable=(
+                node.role == ROLE_CODE or not _TEXT_ASKED_FOR.isdisjoint(metadata)
+                or metadata.get("source") == "agent_spawn")))
+    return TranscriptOutline(rows, calls, {node.id: at for at, node in enumerate(nodes)})
+
+
 def _row_to_session(row: dict) -> dict[str, Any]:
-    raw_extra = row.get("extra")
-    extra = dict(raw_extra) if isinstance(raw_extra, dict) else _decode_extra(row.get("extra_json"))
+    extra = dict(row.get("extra") or {})
     out: dict[str, Any] = {
         "id": row["id"],
         "agent_id": row.get("agent_id") or "",

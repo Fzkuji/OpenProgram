@@ -9,6 +9,7 @@ import time
 from typing import Any, Callable, Literal
 import uuid
 
+from openprogram.runtime.evals.metrics import execution_metrics
 from openprogram.runtime.evals.models import EvalCaseResult, EvalRunReport, EvalSuite
 from openprogram.runtime.evals.scorer import score_bundle
 from openprogram.runtime.evals.store import EvalStore, get_eval_store
@@ -66,24 +67,14 @@ class EvalRunner:
         self,
         suite: EvalSuite,
         *,
-        execution_store: Any,
+        bundles: dict[str, TrajectoryBundle],
         custom_rubric: Callable[[TrajectoryBundle], tuple[bool, float, str]] | None = None,
         variant: dict[str, Any] | None = None,
-        preloaded_bundles: dict[str, TrajectoryBundle] | None = None,
     ) -> list[EvalCaseResult]:
         replay_engine = CounterfactualReplayEngine()
         results: list[EvalCaseResult] = []
         for case in suite.cases:
-            bundle = (
-                preloaded_bundles[case.execution_id]
-                if preloaded_bundles is not None and case.execution_id in preloaded_bundles
-                else await asyncio.to_thread(
-                    export_execution_trajectory,
-                    execution_store,
-                    case.execution_id,
-                    include_audit=False,
-                )
-            )
+            bundle = bundles[case.execution_id]
             diff_dict: dict[str, Any] | None = None
             target_bundle = bundle
             override = _merge_counterfactual(
@@ -112,14 +103,19 @@ class EvalRunner:
         self,
         suite: EvalSuite,
         results: list[EvalCaseResult],
+        bundles: dict[str, TrajectoryBundle],
         *,
         metadata: dict[str, Any] | None = None,
     ) -> EvalRunReport:
         total = len(results)
         passed_cnt = sum(1 for r in results if r.passed)
-        mean_score = round(sum(r.score for r in results) / total, 4) if total > 0 else 1.0
-        pass_rate = round(passed_cnt / total, 4) if total > 0 else 1.0
-        meta = {"suite_name": suite.name, "suite_version": suite.version}
+        mean_score = round(sum(r.score for r in results) / total, 4)
+        pass_rate = round(passed_cnt / total, 4)
+        meta = {
+            "suite_name": suite.name,
+            "suite_version": suite.version,
+            "execution_metrics": execution_metrics(bundles, results),
+        }
         if metadata:
             meta.update(metadata)
         return EvalRunReport(
@@ -141,45 +137,43 @@ class EvalRunner:
         execution_store: Any,
         vcr_mode: Literal["off", "record", "replay"],
         cassette_path: Path | str | None,
-    ) -> tuple[Any, dict[str, TrajectoryBundle] | None, Any]:
-        if vcr_mode not in {"off", "record", "replay"}:
-            raise ValueError(f"invalid vcr_mode: {vcr_mode!r}")
-        if vcr_mode != "off" and cassette_path is None:
-            raise ValueError("cassette_path is required when vcr_mode != 'off'")
-        if vcr_mode == "replay":
+        has_rubric: bool,
+    ) -> tuple[dict[str, TrajectoryBundle], Any]:
+        if not suite.cases:
+            raise ValueError("an evaluation suite needs at least one case")
+        ids = {c.case_id for c in suite.cases}
+        if len(ids) != len(suite.cases) or any(not cid.strip() for cid in ids):
+            raise ValueError("case IDs must be nonempty and unique")
+        if not has_rubric and any(not c.assertions for c in suite.cases):
+            raise ValueError("each case needs assertions or a custom rubric")
+
+        cassette = None
+        if vcr_mode != "off":
             from openprogram.runtime.evals.vcr import AgentVCRCassette
 
-            cassette = AgentVCRCassette(cassette_path, mode="replay")
-            await asyncio.to_thread(cassette.load)
-            preloaded: dict[str, TrajectoryBundle] = {}
-            for case in suite.cases:
-                if case.execution_id not in preloaded:
-                    preloaded[case.execution_id] = cassette.replay_trajectory(case.execution_id)
-            return execution_store, preloaded, cassette
-
-        if execution_store is None:
+            assert cassette_path is not None
+            cassette = AgentVCRCassette(cassette_path, mode=vcr_mode)
+            if vcr_mode == "replay":
+                await asyncio.to_thread(cassette.load)
+        if vcr_mode != "replay" and execution_store is None:
             from openprogram.runtime.execution import default_store
 
             execution_store = default_store()
 
-        if vcr_mode == "record":
-            from openprogram.runtime.evals.vcr import AgentVCRCassette
-
-            cassette = AgentVCRCassette(cassette_path, mode="record")
-            preloaded = {}
-            for case in suite.cases:
-                if case.execution_id not in preloaded:
-                    bundle = await asyncio.to_thread(
-                        export_execution_trajectory,
-                        execution_store,
-                        case.execution_id,
-                        include_audit=False,
-                    )
-                    preloaded[case.execution_id] = bundle
-                    cassette.record_trajectory(case.execution_id, bundle)
-            return execution_store, preloaded, cassette
-
-        return execution_store, None, None
+        bundles = {}
+        for execution_id in dict.fromkeys(c.execution_id for c in suite.cases):
+            if vcr_mode == "replay":
+                bundle = cassette.replay_trajectory(execution_id)
+                if bundle.execution_id != execution_id:
+                    raise ValueError("cassette execution ID mismatch")
+            else:
+                bundle = await asyncio.to_thread(
+                    export_execution_trajectory, execution_store, execution_id, include_audit=False,
+                )
+                if cassette is not None:
+                    cassette.record_trajectory(execution_id, bundle)
+            bundles[execution_id] = bundle
+        return bundles, cassette
 
     async def evaluate_suite(
         self,
@@ -207,8 +201,9 @@ class EvalRunner:
         if suite is None:
             raise KeyError(f"unknown eval suite: {suite_id}")
 
-        execution_store, preloaded, cassette = await self._prepare_bundles(
+        bundles, cassette = await self._prepare_bundles(
             suite,
+            has_rubric=custom_rubric is not None,
             execution_store=execution_store,
             vcr_mode=vcr_mode,
             cassette_path=cassette_path,
@@ -216,9 +211,8 @@ class EvalRunner:
 
         results = await self._run_suite_cases(
             suite,
-            execution_store=execution_store,
+            bundles=bundles,
             custom_rubric=custom_rubric,
-            preloaded_bundles=preloaded,
         )
         if cassette is not None and vcr_mode == "record":
             await asyncio.to_thread(cassette.save)
@@ -227,7 +221,7 @@ class EvalRunner:
             if vcr_mode != "off"
             else None
         )
-        report = self._build_report(suite, results, metadata=extra_meta)
+        report = self._build_report(suite, results, bundles, metadata=extra_meta)
         await asyncio.to_thread(eval_store.save_run, report)
         return report
 
@@ -257,23 +251,13 @@ class EvalRunner:
         if suite is None:
             raise KeyError(f"unknown eval suite: {suite_id}")
 
-        execution_store, preloaded_bundles, cassette = await self._prepare_bundles(
+        bundles, cassette = await self._prepare_bundles(
             suite,
+            has_rubric=custom_rubric is not None,
             execution_store=execution_store,
             vcr_mode=vcr_mode,
             cassette_path=cassette_path,
         )
-        if preloaded_bundles is None:
-            preloaded_bundles = {}
-            for case in suite.cases:
-                if case.execution_id not in preloaded_bundles:
-                    preloaded_bundles[case.execution_id] = await asyncio.to_thread(
-                        export_execution_trajectory,
-                        execution_store,
-                        case.execution_id,
-                        include_audit=False,
-                    )
-
         matrix_id = f"matrix_{uuid.uuid4().hex[:12]}"
         pending_reports: list[tuple[str, EvalRunReport]] = []
         for idx, raw_variant in enumerate(variants):
@@ -282,10 +266,9 @@ class EvalRunner:
             variant_name = str(raw_variant.get("name") or f"variant_{idx + 1}").strip()
             results = await self._run_suite_cases(
                 suite,
-                execution_store=execution_store,
+                bundles=bundles,
                 custom_rubric=custom_rubric,
                 variant=raw_variant,
-                preloaded_bundles=preloaded_bundles,
             )
             meta: dict[str, Any] = {"matrix_id": matrix_id, "variant": variant_name}
             if vcr_mode != "off":
@@ -294,6 +277,7 @@ class EvalRunner:
             report = self._build_report(
                 suite,
                 results,
+                bundles,
                 metadata=meta,
             )
             pending_reports.append((variant_name, report))
@@ -374,6 +358,9 @@ class EvalRunner:
             if prior_runs:
                 prior_baseline = prior_runs[0]
 
+        if prior_baseline is not None and prior_baseline.suite_id != suite_id:
+            raise ValueError("baseline must belong to the same suite")
+
         report = await self.evaluate_suite(
             suite_id,
             execution_store=execution_store,
@@ -384,12 +371,25 @@ class EvalRunner:
         )
         diff = diff_eval_runs(prior_baseline, report) if prior_baseline is not None else None
         reasons: list[str] = []
-        if report.pass_rate < float(min_pass_rate):
+        if report.metadata["execution_metrics"]["unfinished"]:
+            reasons.append("incomplete execution snapshots cannot satisfy a regression gate")
+        if report.passed_cases / report.total_cases < float(min_pass_rate):
             reasons.append(
                 f"pass_rate {report.pass_rate:.4f} below min_pass_rate {float(min_pass_rate):.4f}"
             )
-        if diff is not None:
-            if diff.pass_rate_delta < -abs(float(max_regression)):
+        if diff is not None and prior_baseline is not None:
+            if any(case.status == "removed" for case in diff.cases):
+                reasons.append("baseline cases were removed")
+            if (
+                not prior_baseline.total_cases
+                or len({case.case_id for case in prior_baseline.cases}) != prior_baseline.total_cases
+                or prior_baseline.metadata.get("execution_metrics", {}).get("unfinished")
+            ):
+                reasons.append("incomplete baseline")
+            elif (
+                prior_baseline.passed_cases / prior_baseline.total_cases
+                - report.passed_cases / report.total_cases > float(max_regression) + 1e-12
+            ):
                 reasons.append(
                     f"pass_rate_delta {diff.pass_rate_delta:.4f} exceeds max_regression {abs(float(max_regression)):.4f}"
                 )

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import time
 from collections import defaultdict
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from .pricing import Price, price
 
@@ -123,7 +123,10 @@ def _quota(agent: str, observed_at: float, data: dict) -> dict[str, Any]:
             "windows": windows, "credits": balance}
 
 
-def report(since: Optional[float] = None, until: Optional[float] = None, days: int = 30) -> dict[str, Any]:
+def report(since: Optional[float] = None, until: Optional[float] = None, days: int = 30, *,
+           seconds: Optional[float] = None, starting: Optional[Callable[[str], bool]] = None) -> dict[str, Any]:
+    """What the page shows, after reading what changed (``refresh``): all of it, or with
+    ``seconds`` as much as fits, and the figures are those of the index so far."""
     from . import READERS, enabled, refresh, store
 
     now = time.time()
@@ -133,7 +136,7 @@ def report(since: Optional[float] = None, until: Optional[float] = None, days: i
         since = until - days * 86400
     on = enabled()
     if on:
-        refresh()
+        refresh(seconds=seconds, starting=starting)
     st = store()
     with st.connection() as conn:
         prices = _prices(conn, since, until)

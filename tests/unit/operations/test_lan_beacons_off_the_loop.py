@@ -12,7 +12,7 @@ class _Service:
         self.recorded = []
         self.done = threading.Semaphore(0)
 
-    def process_beacon(self, data, source_ip, *, coord):
+    def heard(self, data, source_ip, *, coord):
         self.go.wait(5)
         self.recorded.append((threading.current_thread().name, data, source_ip))
         self.done.release()

@@ -130,6 +130,14 @@ def test_actions_go_to_the_machine_the_conversation_lives_on(quiet):
     assert forward.target({"action": "mark_sessions_read", "session_ids": ["s-remote", "s-here"]}) is None
 
 
+def test_a_conversation_kept_here_is_not_moved_to_a_project_kept_there(quiet):
+    links._store("studio", "sessions", [{"id": "s-remote", "title": "x"}])
+    move = {"action": "move_session_to_project", "project_id": "@studio/p1"}
+    assert forward.target({**move, "session_id": "s-remote"})[0] == "studio"
+    assert forward.target({**move, "session_id": "s-here"}) is None
+    assert links.owner_of("s-here") is None, "its next turns still run here"
+
+
 class _Page:
     def __init__(self):
         self.sent: list[dict] = []

@@ -317,10 +317,19 @@ export function decideLiveRows(opts: WindowOptions): Set<string> | null {
   const tail = opts.tailRows;
   if (tail === undefined || !Number.isFinite(tail)) return live;
   const opening = new Set<string>(opts.always);
-  const from = Math.max(0, opts.nodes.length - tail);
+  const from = Math.max(0, Math.ceil(opts.nodes.length - tail));
+  // At the end the visible rows are already included in the tail. No
+  // scroll offset needs translating through the heights of earlier pages.
+  if (!Number.isFinite(opts.scrollTop)) {
+    for (let i = from; i < opts.nodes.length; i++) {
+      const { id } = opts.nodes[i]!;
+      if (!live || live.has(id)) opening.add(id);
+    }
+    return opening;
+  }
   // Rows on screen paint even mid-opening: a view scrolled up never shows
   // a placeholder. Never-measured rows stand at ROW_ESTIMATE_PX, as drawn.
-  const top = Number.isFinite(opts.scrollTop) ? opts.scrollTop : Infinity;
+  const top = opts.scrollTop;
   let y = opts.lead ?? LIST_LEAD_PX;
   opts.nodes.forEach((node, i) => {
     const h = opts.heights.get(node.id) ?? ROW_ESTIMATE_PX;

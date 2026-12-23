@@ -87,14 +87,6 @@ def _publish_running_task(_s, turn: _AdmittedTurn) -> None:
     session_id, msg_id = turn.session_id, turn.msg_id
     execution_id = turn.execution_id
     _admission = turn.admission
-    if turn.side_branch_id:
-        # The branch's slot was reserved by this message; it learns the
-        # admitted ids. The conversation's slot and the sidebar are the
-        # selected branch's and are left alone.
-        _s._set_branch_run_execution(session_id, msg_id, execution_id=execution_id,
-                                     status_version=_admission.status_version)
-        _emit_turn_state(_s, turn)
-        return
     try:
         # The reservation is created before the admission has an execution
         # id. Fill that exact id into the slot this message owns, the
@@ -103,15 +95,10 @@ def _publish_running_task(_s, turn: _AdmittedTurn) -> None:
                                      status_version=_admission.status_version)
         _emit_turn_state(_s, turn)
     except BaseException as exc:
-        with _s._running_tasks_lock:
-            if (_s._running_tasks.get(session_id) or {}).get("msg_id") == msg_id:
-                _s._running_tasks.pop(session_id, None)
-        turn.adapter.fail_admission(
-            _admission, reason_code="chat_handoff_failed", failure_text=f"{type(exc).__name__}: {exc}",
-        )
-        turn.release_surface_bindings(turn.surface_context)
-        _s._release_run_reservation(session_id, msg_id)
+        _fail_handoff(_s, turn, "chat_handoff_failed", exc)
         raise
+    if turn.side_branch_id:
+        return
     # Broadcast just the touched session row (full summary + updated_at) so
     # peers insert unknown rows and re-sort by activity without shipping the
     # whole 10,000-row table on every turn.
@@ -131,21 +118,23 @@ def _publish_running_task(_s, turn: _AdmittedTurn) -> None:
         _broadcast_row()
 
 
-def _clear_running_task(_s, turn: _AdmittedTurn) -> None:
-    _emit_turn_state(_s, turn, cleared=True)
-
-
-def _make_run_thread(_s, turn: _AdmittedTurn, **kwargs):
+def _release_surface(turn: _AdmittedTurn) -> None:
     try:
-        return threading.Thread(**kwargs)
-    except BaseException as exc:
         turn.release_surface_bindings(turn.surface_context)
+    except Exception:
+        _log.warning("could not release chat surface for %s", turn.session_id, exc_info=True)
+
+
+def _fail_handoff(_s, turn: _AdmittedTurn, reason: str, error: BaseException) -> None:
+    """Settle this admission and give back only its own slot, even after activation."""
+    try:
         turn.adapter.fail_admission(
-            turn.admission, reason_code="agent_runner_error", failure_text=f"{type(exc).__name__}: {exc}",
+            turn.admission, reason_code=reason, failure_text=f"{type(error).__name__}: {error}",
         )
-        _s._release_run_reservation(turn.session_id, turn.msg_id)
-        _clear_running_task(_s, turn)
-        raise
+    finally:
+        _release_surface(turn)
+        where = _s._take_owned_run(turn.session_id, turn.msg_id)
+        _emit_turn_state(_s, turn, cleared=True, where=where)
 
 
 def _canonical_runner(_s, turn: _AdmittedTurn):
@@ -213,7 +202,7 @@ def _canonical_runner(_s, turn: _AdmittedTurn):
                 _log.log(logging.WARNING if _held else logging.INFO,
                          "failed chat start of session %s was not recorded here", session_id)
         finally:
-            turn.release_surface_bindings(turn.surface_context)
+            _release_surface(turn)
             try:
                 # A stop frees the slot while the execution is still ending, and
                 # the frame sent then still names it as the running turn. The
@@ -231,34 +220,16 @@ def _canonical_runner(_s, turn: _AdmittedTurn):
 
 
 def _start_run_thread(_s, turn: _AdmittedTurn) -> None:
-    session_id, msg_id = turn.session_id, turn.msg_id
-    run_thread = _make_run_thread(
-        _s, turn,
-        target=_canonical_runner(_s, turn),
-        args=(),
-        kwargs={"response_format": turn.response_format},
-        daemon=True,
-    )
-
-    if not _s._activate_run_reservation(session_id, msg_id, run_thread):
-        turn.release_surface_bindings(turn.surface_context)
-        turn.adapter.fail_admission(
-            turn.admission, reason_code="agent_runner_error",
-            failure_text="chat execution reservation was lost before startup",
-        )
-        _s._release_run_reservation(session_id, msg_id)
-        _clear_running_task(_s, turn)
-        raise RuntimeError("chat execution reservation was lost before startup")
-
     try:
+        run_thread = threading.Thread(
+            target=_canonical_runner(_s, turn),
+            args=(),
+            kwargs={"response_format": turn.response_format},
+            daemon=True,
+        )
+        if not _s._activate_run_reservation(turn.session_id, turn.msg_id, run_thread):
+            raise RuntimeError("chat execution reservation was lost before startup")
         run_thread.start()
     except BaseException as exc:
-        turn.release_surface_bindings(turn.surface_context)
-        turn.adapter.fail_admission(
-            turn.admission, reason_code="agent_runner_error", failure_text=f"{type(exc).__name__}: {exc}",
-        )
-        where = _s._take_owned_run(session_id, msg_id)
-        if where is not None:
-            _emit_turn_state(_s, turn, cleared=True, where=where)
-        _s._release_run_reservation(session_id, msg_id)
+        _fail_handoff(_s, turn, "agent_runner_error", exc)
         raise

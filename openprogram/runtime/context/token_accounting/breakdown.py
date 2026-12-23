@@ -11,7 +11,7 @@ from openprogram.runtime.context.token_accounting.budget import (
     default_allocator,
     estimate_tools_breakdown,
 )
-from openprogram.runtime.context.token_accounting.tokens import estimate_message_tokens
+from openprogram.runtime.context.token_accounting.tokens import HistoryCosts, estimate_message_tokens
 
 
 def _catalog_tokens(catalog: list) -> int:
@@ -48,15 +48,20 @@ def compute_call_breakdown(
         except Exception:
             provider_tools, catalog = tools, []
 
+    history_costs = HistoryCosts()
     alloc = default_allocator.allocate(
         context_window=context_window,
         system_prompt=system_prompt,
         history=history,
         tools=provider_tools,
+        history_costs=history_costs,
     )
     per_tool = estimate_tools_breakdown(tools)
     return {
         "messages": alloc.history,
+        "history_by_role": history_costs.by_role,
+        "history_by_turn": history_costs.by_turn,
+        "output_reserve": alloc.output_reserve,
         "system_prompt": alloc.system_prompt,
         "skills": 0,   # MVP：已并入 system_prompt 文本
         "memory": 0,   # MVP：同上

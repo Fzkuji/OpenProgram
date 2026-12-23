@@ -190,6 +190,28 @@ describe("browser data import", () => {
     await again.unmount();
   });
 
+  test("on macOS cookies are imported only when ticked, after the keychain use is told", async () => {
+    const encrypted = [{ ...SOURCES[0], profiles: [{ ...SOURCES[0].profiles[0], available: { history: true, bookmarks: true, cookies: true } }] }];
+    for (const [platform, told] of [["darwin", true], ["win32", false]]) {
+      const { api, calls, finish } = importApi();
+      globalThis.__bridge = { platform, browserImport: { ...api, listSources: async () => encrypted } };
+      const view = await mount();
+      await view.act(() => byText(view.container, "Import").click());
+      assert.equal(/Google Chrome is started in the background and reads its own key from the macOS keychain/.test(view.container.textContent), told);
+      assert.equal(/password you log in to this Mac with/.test(view.container.textContent), told);
+      await view.act(() => byText(view.container, "Import").click());
+      assert.deepEqual(calls.run[0].items, told ? ["history", "bookmarks"] : ["history", "bookmarks", "cookies"]);
+      await view.act(async () => { finish({ ok: false }); await flush(); });
+      if (told) {
+        await view.act(() => view.container.querySelectorAll('[role="checkbox"]')[2].click());
+        await view.act(() => byText(view.container, "Import").click());
+        assert.deepEqual(calls.run[1].items, ["history", "bookmarks", "cookies"]);
+        await view.act(async () => { finish({ ok: false }); await flush(); });
+      }
+      await view.unmount();
+    }
+  });
+
   test("a manual import request shows the prompt again once", async () => {
     globalThis.__bridge = { browserImport: importApi().api };
     prefs.markBrowserImportPromptFinished();

@@ -12,9 +12,11 @@ from openprogram.models.providers.types import (
 from openprogram.programs._host import runtime as registry
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.runtime import program as _program  # noqa: F401 - registers the tool
+from openprogram.runtime.agent.scopes.state import tool_node_id
 from openprogram.runtime.events import register_tool_gate
 from openprogram.runtime.tool_calls.call import GuardedToolCall
-from openprogram.state.store import SessionNodeWriter
+from openprogram.state.store import SessionNodeWriter, _store
+from openprogram.state.store.session.nodes import MODEL_CALL, ROLE_CODE, ROLE_LLM, Call, call_as_read
 from openprogram.state.store.session.session_store import SessionStore
 
 
@@ -119,6 +121,34 @@ def test_an_agent_reads_its_earlier_calls_as_it_read_them_then(tmp_path, runtime
     assert _calls(during) == _calls(later) == [(name, arguments, False, answer)]
     assert "INSIDE" not in _everything(later)
     assert conversation.record().metadata["status"] == "completed"
+
+
+def test_a_program_that_starts_while_its_call_is_put_on_record_keeps_what_the_model_sent(tmp_path, runtime):
+    """The loop reads the conversation, finds no record and adds one; the Program's own came in between."""
+    ids = {"parent_node_id": "reply", "tool_call_id": "c1", "occurrence_id": "c1"}
+    sent = {"program": "scout", "args": {"topic": "a"}}
+    own = Call(id=tool_node_id("reply", "c1"), role=ROLE_CODE, name="scout", input={"topic": "a"}, caller="reply",
+               metadata={"status": "running", "tool_call_id": "c1", "tool_call_occurrence_id": "c1", MODEL_CALL: {}})
+
+    class StartsMeanwhile(SessionNodeWriter):
+        def load(self, **named):
+            read = super().load(**named)
+            self.append(own)
+            return read
+
+    store = SessionStore(tmp_path / "sessions")
+    store.create_session("s", "main")
+    writer = StartsMeanwhile(store, "s")
+    writer.append(Call(id="reply", role=ROLE_LLM, output=""))
+    token = _store.set(writer)
+    try:
+        assert runtime._ensure_nested_tool_node(**ids, tool_name="program", arguments=sent) == own.id
+        runtime._finish_nested_tool_node(**ids, result="scouted a")
+    finally:
+        _store.reset(token)
+
+    [record] = [node for node in SessionNodeWriter(store, "s").load().nodes.values() if node.id == own.id]
+    assert record.name == "scout" and call_as_read(record) == ("program", sent, "scouted a")
 
 
 def test_a_refused_call_keeps_its_refusal(tmp_path, runtime, registered):

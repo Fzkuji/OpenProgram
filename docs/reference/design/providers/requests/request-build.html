@@ -19,6 +19,76 @@
 
 <p>A tool whose parameters include arbitrary JSON values or dynamic object keys keeps its original schema. Responses and Codex send that tool with <code translate="no">strict: false</code>. For example, Claude Code’s optional <code translate="no">Workflow.args</code> accepts objects, arrays, scalars and null. Other tools in the same request can still use strict mode.</p>
 
+<h3 id="sending">Handing the body to the SDK</h3>
+<p>An adapter writes the request in the provider's wire form once. The SDK sends those fields as they are and does not read the conversation again: its typed arguments would be converted item by item for every request, and that cost grows with the conversation.</p>
+<table class="stack">
+<thead><tr><th scope="col">SDK</th><th scope="col">How the finished body reaches it</th></tr></thead>
+<tbody>
+<tr><th scope="row">Anthropic, OpenAI (Chat Completions, Responses, Azure)</th><td><code translate="no">shared/request_body.prebuilt</code> moves every object and list into <code translate="no">extra_body</code>, which the SDK merges over the typed fields unread. An empty value of the same type stays in the typed field, so the field keeps its place in the body</td></tr>
+<tr><th scope="row">Gemini</th><td><code translate="no">google._open_stream</code> sends <code translate="no">contents</code> through <code translate="no">HttpOptions.extra_body</code></td></tr>
+<tr><th scope="row">Bedrock</th><td><code translate="no">managed_client.converse_stream</code> calls botocore with an empty <code translate="no">messages</code> and puts the messages into the serialized body before it is signed</td></tr>
+<tr><th scope="row">Codex, Gemini CLI, Responses over WebSocket</th><td>No SDK; the adapter encodes the body itself</td></tr>
+</tbody>
+</table>
+<p><code translate="no">tests/contracts/providers/test_request_wire.py</code> compares URL, headers and body with those of the typed call for each kind of content, byte for byte except for Gemini, whose key order differs. It also counts the calls inside each SDK: 4,800 messages take as many as 100.</p>
+
+<h3 id="kept-history">What a request works out again</h3>
+<p>Between two requests of a turn a few messages are added and the rest are the same objects. What was worked out for a message is kept with it, and a request works out only what it adds: a tool step costs what the step added, not what the conversation holds.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Kept</th><th scope="col">For</th><th scope="col">Code</th></tr></thead>
+<tbody>
+<tr><th scope="row">Token counts, sizes, loaded tools and guides, as running totals</th><td>Budget, occupancy, compaction check, fitting a request, tools array</td><td><code translate="no">shared/message_history.py</code>, <code translate="no">runtime/context/request_history.py</code></td></tr>
+<tr><th scope="row">Wire items, one segment per reply</th><td>Every adapter</td><td><code translate="no">shared/wire_history.py</code></td></tr>
+<tr><th scope="row">Digests and encoded sizes of the wire items</th><td>Prefix check, request record, Codex continuation over WebSocket</td><td><code translate="no">wire_history.item_values</code></td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">No announcements</th><td>A list is matched with an earlier one object by object (<code translate="no">shared/list_values.py</code>). A shortened result, removed media, a compaction, a retry or another branch is another object or a shorter list, so only what follows the change is worked out again</td></tr>
+<tr><th scope="row">A message is never altered in place</th><td>Once it was in a request. A reply still being streamed is counted beside the history, never in it</td></tr>
+<tr><th scope="row">A segment stands alone</th><td>It is one reply, the results of its calls wherever they were saved, and what follows until the next reply. The last segment may still grow and is converted on every request; an earlier one is converted again when a message in it changed, a late result arrived or the size bound removed an image</td></tr>
+<tr><th scope="row">Model and settings</th><td>Part of the key (<code translate="no">WireForm</code>): another model has items of its own</td></tr>
+<tr><th scope="row">Bounds</th><td>256 lists, 128 MiB of memory (text and media, and 4 KiB for the objects of each message), 2 hours unread; deleting a conversation drops its lists</td></tr>
+<tr><th scope="row">Check</th><td><code translate="no">OPENPROGRAM_CHECK_KEPT_REQUESTS=1</code> works every value out again and raises when one differs. The test suite runs with it</td></tr>
+</tbody>
+</table>
+<p>What still grows with the conversation is encoding the body as JSON and comparing the lists, about 10 ms of CPU for 4,800 messages and a body of 1 MB. <code translate="no">tests/unit/providers/test_wire_history.py</code> compares each adapter's body with one made from nothing over generated conversations; <code translate="no">tests/unit/agent/execution/test_step_history_counts.py</code> holds a step at 2,400 messages to the number of calls it makes at 300.</p>
+
+<h3 id="provider-loop">Connections to the providers</h3>
+<p>A connection belongs to the event loop that opened it. A turn, a title, a compaction and each call of a Program run on loops of their own, so one loop per process owns them all instead (<code translate="no">http_transport/provider_loop.py</code>, thread <code translate="no">openprogram-provider-loop</code>).</p>
+<p>Ten calls of a Program, or three turns with ten tool steps in between, open one connection and make one TLS handshake.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">On the provider loop</th><td>Input and output only: it writes a request that is ready, reads what the network brings and hands it on. No reply is parsed there and no code of a caller runs, so one stream does not delay another</td></tr>
+<tr><th scope="row">On the caller's loop</th><td>Everything else: credential, adapter and SDK, retries, idle bound, deadline, usage record, tools, nested <code translate="no">exec</code>. Any loop can send, also one that ends right after</td></tr>
+<tr><th scope="row">Hand-over</th><td><code translate="no">Inbox</code> collects what one read of the network brought and wakes its reader once. A reader more than 1 MiB behind holds up its own connection only</td></tr>
+<tr><th scope="row">Which requests share</th><td>The same server, the same account (digests of the credentials in the headers) and the same way there (proxy, TLS and socket settings). Every async HTTP client made with <code translate="no">http_client.connection_options()</code> takes part, the gateway included</td></tr>
+<tr><th scope="row">At one host</th><td>At most 100 requests at a time over all accounts; the next one waits. At most 8 unused connections stay</td></tr>
+<tr><th scope="row">Names</th><td>Resolved on a thread, and only when a connection is opened</td></tr>
+<tr><th scope="row">End of a reply</th><td>The body is read to its end although an SDK stops at <code translate="no">[DONE]</code>, because HTTP/1.1 keeps a connection only then. A reader that leaves earlier gives it 100 ms, after which the connection is closed</td></tr>
+<tr><th scope="row">Stop</th><td>The server sees the connection close within 250 ms, also while it has not sent the headers or the first event. Every connection carries one request at a time (HTTP/1.1), so other requests are not touched</td></tr>
+<tr><th scope="row">Closed when unused</th><td>After 300 s, or before the time the server names in <code translate="no">Keep-Alive: timeout</code>; when its credential is removed, replaced or renewed; when the proxy or another setting of the way changes. Replies being read then end normally</td></tr>
+<tr><th scope="row">End of the process</th><td>Open requests and connections are closed and the thread is joined, within 3 s. A forked child starts a loop of its own</td></tr>
+</tbody>
+</table>
+<p>Before a kept connection carries a request it is checked, so a request is written to a new connection rather than to a dead one:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Cause</th><th scope="col">How it is noticed</th></tr></thead>
+<tbody>
+<tr><th scope="row">The server closed it</th><td>Its end can be read from the socket; a WebSocket is read all the time</td></tr>
+<tr><th scope="row">The computer slept</th><td>Two system clocks that differ only by sleep (<code translate="no">host/_platform/suspension.py</code>); 5 s are enough</td></tr>
+<tr><th scope="row">The network changed</th><td>The system would now send to that address from another one of its own (<code translate="no">remote_access.own_address</code>)</td></tr>
+<tr><th scope="row">None of these is seen</th><td>Unacknowledged data ends the connection after 20 s (<code translate="no">OPENPROGRAM_TCP_GIVE_UP_S</code>), instead of waiting for the read timeout</td></tr>
+</tbody>
+</table>
+<p>Nothing on this layer sends a request twice. One that was written and got no answer may have been taken by the server, so it is an error for the <a href="../reliability/error-and-timeout-mechanism.html#resend">retry policy</a>. The retries of the Codex adapter ask for a new connection.</p>
+<p>A streamed event costs 2 passes of the provider loop and 3 of the caller's; ten that arrive together cost about half a pass each. The waits that a Stop, the idle bound and a steering message may end share <code translate="no">streams/waiting.py</code>, which makes no task per event for the first two.</p>
+<p>The WebSockets of Codex and of the Responses API follow the same rules (<code translate="no">http_transport/sockets.py</code>, <a href="codex-transport.html">Codex transport</a>).</p>
+<p class="note">Outside this owner: Amazon Bedrock's Converse API, whose SDK blocks and pools its own connections, and the synchronous Google client.</p>
+<p>Code: <code translate="no">http_transport/connections.py</code>, <code translate="no">accounts.py</code>, <code translate="no">link.py</code>. <code translate="no">tests/component/providers/test_provider_connections.py</code> counts connections, handshakes, loop passes and the time a stop takes against a local TLS server.</p>
+
 <h2 id="caching">Caching</h2>
 <table class="stack">
 <thead><tr><th scope="col">Mode</th><th scope="col">Mechanism</th><th scope="col">Declared by</th></tr></thead>
@@ -42,11 +112,12 @@
 <tbody>
 <tr><th scope="row">Caller marks</th><td><code translate="no">cache_control</code> on a content block passes through verbatim; <code translate="no">Tool.cache_control</code> likewise (<a href="../../plans/cache-control-passthrough.html">passthrough plan</a>)</td></tr>
 <tr><th scope="row">Unmarked</th><td><code translate="no">apply_cache_policy</code> (<code translate="no">settings/cache_policy.py</code>) marks the last tool not sent with <code translate="no">defer_loading</code> and the latest user message's last text block, else its last block; caller markers stay</td></tr>
+<tr><th scope="row">A Program's repeated content</th><td>One more, on the last block of the function's docstring and the named content in front of the prompt (<code translate="no">TextContent.cache_boundary</code>): the Program's <a href="../../context/cache-prefix.html#program-calls">next call sends that part again</a>. It is the first to go when the budget is spent</td></tr>
 <tr><th scope="row">Budget</th><td><code translate="no">max_breakpoints</code> (4), spent tools first, then messages</td></tr>
 <tr><th scope="row">TTL</th><td><code translate="no">≥ 3600 s</code> is <code translate="no">1h</code>, else the provider default of 5 min; <code translate="no">models.prompt_cache_ttl</code> set to <code translate="no">1h</code> makes a plain cache live an hour</td></tr>
 <tr><th scope="row">System</th><td>One string, so each provider's <code translate="no">_build_system</code> marks the whole block; the policy covers tools and messages</td></tr>
 <tr><th scope="row">Anthropic</th><td><code translate="no">stream_simple</code> applies the policy before building; <code translate="no">_get_cache_control</code> reads the TTL map and <code translate="no">long_ttl_endpoints</code></td></tr>
-<tr><th scope="row">Bedrock</th><td><code translate="no">explicit</code> but with its own <code translate="no">cachePoint</code> blocks and last-message logic, outside <code translate="no">apply_cache_policy</code></td></tr>
+<tr><th scope="row">Bedrock</th><td><code translate="no">explicit</code> but with its own <code translate="no">cachePoint</code> blocks and last-message logic, outside <code translate="no">apply_cache_policy</code>. It places the same ones, <code translate="no">cache_boundary</code> included</td></tr>
 </tbody>
 </table>
 <p class="note">The policy follows opencode's <code translate="no">cache-policy.ts</code> and <code translate="no">protocols/utils/cache.ts</code>. opencode marks a last system segment too, because its system prompt is an array. No Context-level structure is added.</p>

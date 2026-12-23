@@ -108,3 +108,33 @@ test("a rejected send puts its files back beside files added since", async () =>
   assert.deepEqual(revoked, []);
   await view.unmount();
 });
+
+test("attachmentIds reads what the composer holds now, without a render", async () => {
+  const view = await mount({ images: [image("shot", 0)], docs: [doc("statement", 1)] });
+  const { attachmentIds, detachForSubmit } = view.get();
+  assert.deepEqual(attachmentIds("A"), ["shot", "statement"]);
+  assert.equal(attachmentIds("B"), null, "B's stored files were never read");
+  await act(async () => {
+    const submitted = detachForSubmit("A", { imageIds: ["shot"], docIds: [] });
+    assert.deepEqual(attachmentIds("A"), ["statement"]);
+    submitted.restore();
+    assert.deepEqual(attachmentIds("A").sort(), ["shot", "statement"]);
+  });
+  await view.unmount();
+});
+
+test("the stored copy keeps a sent file until the send is settled, and another composer does not show it", async () => {
+  const ids = (data) => data.docs.map((d) => d.id).sort();
+  const view = await mount({ images: [], docs: [doc("sent", 0), doc("kept", 1)] });
+  let submitted;
+  await act(async () => { submitted = view.get().detachForSubmit("A", { imageIds: [], docIds: ["sent"] }); });
+  assert.deepEqual(ids(host.saved.at(-1)[1]), ["kept", "sent"]);
+  await view.unmount();
+
+  const other = await mount({ images: [], docs: [doc("sent", 0), doc("kept", 1)] });
+  assert.deepEqual(other.get().pendingDocs.map((d) => d.id), ["kept"]);
+  host.stored = { images: [], docs: [doc("sent", 0), doc("kept", 1), doc("new", 2)] };
+  await act(async () => { submitted.release(); await Promise.resolve(); });
+  assert.deepEqual(ids(host.saved.at(-1)[1]), ["kept", "new"], "files stored since stay");
+  await other.unmount();
+});

@@ -9,6 +9,7 @@ from openprogram.programs.tools.planning.goal import standing
 from openprogram.runtime.conversation.always_on import runtime
 from openprogram.runtime.agent_registry import manager
 from openprogram.interfaces.server.routes.catalog import agents
+from openprogram.state.store.session.session_store.facts import last_person_at
 
 
 def _client(tmp_path, monkeypatch) -> TestClient:
@@ -176,7 +177,7 @@ def test_the_pending_inbox_lists_unanswered_decisions_and_unseen_news(tmp_path, 
     db.sessions["c1"]["title"] = "VPS watch"
     db.list_sessions = lambda agent_id=None, limit=None: [s for s in db.sessions.values() if s["agent_id"] == agent_id]
     chain: list[dict] = []
-    db.get_branch = lambda sid, head=None: chain
+    db.facts_for = lambda sids: {sid: {"last_person_at": last_person_at(chain)} for sid in sids}
     monkeypatch.setattr(pending, "_db", lambda: db)
     assert client.get("/api/always-on/pending").json() == {"items": []}
 
@@ -211,7 +212,7 @@ def _pending_with_chain(tmp_path, monkeypatch) -> tuple:
         return [s for s in db.sessions.values() if s["agent_id"] == agent_id]
     db.list_sessions = list_sessions
     chain: list[dict] = []
-    db.get_branch = lambda sid, head=None: chain
+    db.facts_for = lambda sids: {sid: {"last_person_at": last_person_at(chain)} for sid in sids}
     monkeypatch.setattr(pending, "_db", lambda: db)
     return pending, db, chain
 

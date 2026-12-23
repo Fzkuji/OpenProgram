@@ -18,6 +18,7 @@ import time
 from typing import Any, Awaitable, Callable, Literal, Sequence
 import uuid
 
+from openprogram.state import work
 from openprogram.state.backend_adapter import get_state_backend_adapter
 from openprogram.state.store.project.work_board import (
     ProjectWorkBoard,
@@ -572,6 +573,7 @@ class DistributedSwarmOrchestrator:
         )
         with self._lock:
             self._save(rec)
+        work.added(work.SWARMS)
         _emit_swarm_event("swarm.created", rec, adapter=self._adapter)
         return rec
 
@@ -684,7 +686,41 @@ class DistributedSwarmOrchestrator:
                 return True
             return all(td["status"] in {"completed", "failed", "cancelled"} for td in tasks.values())
 
-        async def _worker_loop(worker_idx: int) -> None:
+        # Tasks running in this call, by lease attempt: a lease can lapse while
+        # the event loop is held up, and the task must not start beside itself.
+        executing: dict[str, int] = {}
+
+        async def _keep_lease(job_id: str, worker_id: str) -> None:
+            """Extend a job's lease while its task runs, however long that is.
+
+            A refused extension does not end this: a busy queue refuses one too,
+            and only the owner's extensions ever succeed."""
+            refused = False
+            while True:
+                await asyncio.sleep(max(0.03, visibility_timeout_s / 3))
+                try:
+                    extended = await asyncio.to_thread(
+                        backend.extend_lease, qname, job_id,
+                        consumer=worker_id, visibility_timeout_s=visibility_timeout_s,
+                    )
+                    if not extended and not refused:
+                        _log.warning("swarm %s: the lease of job %s was not extended for %s",
+                                     swarm_id, job_id, worker_id)
+                    refused = not extended
+                except Exception:  # noqa: BLE001 - the next extension may work
+                    _log.warning("swarm %s: lease of job %s not extended", swarm_id, job_id, exc_info=True)
+
+        async def _worker(worker_idx: int) -> None:
+            """One worker loop; it holds no lease and runs no task once it has ended."""
+            held: dict[str, asyncio.Task[None]] = {}
+            try:
+                await _worker_loop(worker_idx, held)
+            finally:
+                for task_id, heartbeat in held.items():
+                    heartbeat.cancel()
+                    executing.pop(task_id, None)
+
+        async def _worker_loop(worker_idx: int, held: dict[str, asyncio.Task[None]]) -> None:
             worker_id = f"{base_consumer}:{worker_idx}"
             while True:
                 snap = self.get_swarm(swarm_id)
@@ -714,6 +750,17 @@ class DistributedSwarmOrchestrator:
                     tid = str(info.get("task_id") or "")
                 except Exception:
                     await asyncio.to_thread(backend.ack, qname, job.job_id, consumer=worker_id)
+                    continue
+                if tid in executing:
+                    held_rec = self.get_swarm(swarm_id)
+                    if held_rec is None or held_rec.tasks[tid].get("lease_attempt") == executing[tid]:
+                        # The run here still counts; only this delivery is used up.
+                        await asyncio.to_thread(backend.ack, qname, job.job_id, consumer=worker_id)
+                    else:
+                        # Taken over elsewhere and lost there too: free again
+                        # once the superseded run here has had time to end.
+                        await asyncio.to_thread(
+                            backend.nack, qname, job.job_id, consumer=worker_id, delay_s=visibility_timeout_s)
                     continue
 
                 dep_outputs: dict[str, Any] = {}
@@ -745,6 +792,7 @@ class DistributedSwarmOrchestrator:
                         td = tasks[tid]
                         td["status"] = "running"
                         td["worker_id"] = worker_id
+                        td["lease_attempt"] = job.attempts
                         for dep in td["depends_on"]:
                             dep_outputs[dep] = tasks[dep].get("output")
                         spec = self._task_spec_from_dict(td)
@@ -759,9 +807,17 @@ class DistributedSwarmOrchestrator:
                         return
                     continue
 
-                def _is_cancelled() -> bool:
+                executing[tid] = job.attempts
+                held[tid] = asyncio.create_task(_keep_lease(job.job_id, worker_id))
+
+                def _is_current(rec: SwarmRunRecord, task_id: str = tid, attempt: int = job.attempts) -> bool:
+                    """Whether no other worker took the task over after this lease lapsed."""
+                    return rec.tasks[task_id].get("lease_attempt") == attempt
+
+                def _is_cancelled(is_current: Callable[[SwarmRunRecord], bool] = _is_current) -> bool:
                     cur_s = self.get_swarm(swarm_id)
-                    return cur_s is None or cur_s.status in {"cancelled", "budget_exceeded"}
+                    return (cur_s is None or cur_s.status in {"cancelled", "budget_exceeded"}
+                            or not is_current(cur_s))
 
                 eff_resolver = placement_resolver or self._placement_resolver
                 eff_releaser = placement_releaser or self._placement_releaser
@@ -854,6 +910,19 @@ class DistributedSwarmOrchestrator:
                 with self._lock, self._swarm_dist_lock(backend, swarm_id):
                     cur = self.get_swarm(swarm_id)
                     assert cur is not None
+                    if not _is_current(cur):
+                        # What it cost was spent; the task's result is the later attempt's.
+                        _log.warning("swarm %s: result of a superseded attempt of task %s ignored", swarm_id, tid)
+                        self._save(SwarmRunRecord(**{
+                            **asdict(cur),
+                            "spent_usd": round(cur.spent_usd + max(0.0, float(outcome.cost_usd)), 6),
+                            "total_tokens": cur.total_tokens + max(0, int(outcome.tokens_used)),
+                            "updated_at": float(self._clock()),
+                        }))
+                        held.pop(tid).cancel()
+                        del executing[tid]
+                        _notify_wake()
+                        continue
                     tasks = {k: dict(v) for k, v in cur.tasks.items()}
                     td = tasks[spec.task_id]
                     td["status"] = outcome.status
@@ -933,6 +1002,8 @@ class DistributedSwarmOrchestrator:
                     )
                     self._save(updated)
                 await asyncio.to_thread(backend.ack, qname, job.job_id, consumer=worker_id)
+                held.pop(tid).cancel()
+                del executing[tid]
                 _notify_wake()
                 with contextlib.suppress(Exception):
                     if cur.session_id:
@@ -971,7 +1042,7 @@ class DistributedSwarmOrchestrator:
                         task_status=outcome.status,
                     )
 
-        workers = [asyncio.create_task(_worker_loop(i)) for i in range(running.max_concurrency)]
+        workers = [asyncio.create_task(_worker(i)) for i in range(running.max_concurrency)]
         await asyncio.gather(*workers)
 
         with self._lock, self._swarm_dist_lock(backend, swarm_id):

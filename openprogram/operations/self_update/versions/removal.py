@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import shutil
 import stat
-import sys
 
 from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata
 
@@ -58,7 +57,7 @@ def remove_tree(path: Path | str) -> list[str]:
             info = os.lstat(name)
             if stat.S_ISDIR(info.st_mode) and not is_link_metadata(info):
                 # It could not be listed or removed: walk it again now that it can be.
-                _rmtree(name, handle)
+                shutil.rmtree(name, onexc=handle)
             else:
                 os.unlink(name)
         except FileNotFoundError:
@@ -78,7 +77,7 @@ def remove_tree(path: Path | str) -> list[str]:
         except OSError as error:
             handle(os.unlink, root, error)
     else:
-        _rmtree(root, handle)
+        shutil.rmtree(root, onexc=handle)
     standing = [name for name in dict.fromkeys(refused) if os.path.lexists(name)]
     # A directory that stays only because something inside it did is not named again.
     remaining = [name for name in standing
@@ -86,13 +85,6 @@ def remove_tree(path: Path | str) -> list[str]:
     if not remaining and os.path.lexists(root):
         remaining.append(root)
     return remaining
-
-
-def _rmtree(path: str, handle) -> None:
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=handle)
-    else:
-        shutil.rmtree(path, onerror=lambda function, name, info: handle(function, name, info[1]))
 
 
 __all__ = ["remove_tree"]

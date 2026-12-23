@@ -7,6 +7,7 @@ import time
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host import runtime_facts
 from openprogram.host.processes import ProcessStore, control
 from openprogram.host.processes.store import public_record
 from .lifecycle import _actor_and_session
@@ -14,6 +15,7 @@ from .lifecycle import _actor_and_session
 
 def _browser_pages():
     """The browser's page-resource module, or ``None`` while the browser is not enabled."""
+    runtime_facts.load_programs()
     from openprogram.programs._host import services as _services
     browser = _services.lookup("browser")
     return browser.pages if browser is not None else None
@@ -111,16 +113,17 @@ def register(app):
             return _error(exc)
 
     @app.get("/api/session/{session_id}/native-window/frame")
-    def native_window_frame(session_id: str, request: Request, window_id: int, v: int | None = None):
-        """The latest screenshot the Agent took of the app window it operates."""
+    def native_window_frame(session_id: str, request: Request, window_id: int, v: str | None = None):
+        """Return only the requested capture, while it is still current."""
         try:
             _authorize(request, session_id)
             from fastapi.responses import Response
             from openprogram.host.resources.native_window import latest_window
             entry = latest_window(session_id)
             if (not entry or entry["window_id"] != window_id or entry.get("frame") is None
-                    or (v is not None and entry["sequence"] != v)):
-                return JSONResponse({"error": "not_found"}, status_code=404)
+                    or not v or entry["frame_id"] != v):
+                return JSONResponse({"error": "not_found"}, status_code=404,
+                                    headers={"Cache-Control": "no-store"})
             return Response(entry["frame"], media_type="image/png",
                             headers={"Cache-Control": "no-store"})
         except Exception as exc:

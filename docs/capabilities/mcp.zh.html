@@ -8,7 +8,7 @@ openprogram mcp show drawio</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram mcp add NAME COMMAND…</code></th><td>添加 stdio server，立即生效。<code translate="no">--env KEY=VALUE</code>（可重复）、<code translate="no">--timeout</code>（启动和单次调用秒数）、<code translate="no">--disabled</code>（只写配置不启动）。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp add NAME COMMAND…</code></th><td>添加 stdio server，立即生效。<code translate="no">--env KEY=VALUE</code>（可重复）、<code translate="no">--timeout</code>（启动和列表的秒数）、<code translate="no">--disabled</code>（只写配置不启动）。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp list</code></th><td>每个 server 的状态</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp show NAME</code></th><td>其工具和完整 schema</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp rm NAME</code></th><td>停止并删除配置</td></tr>
@@ -38,6 +38,7 @@ openprogram mcp show drawio</code></pre>
     }
   }
 }</code></pre>
+<p>一次工具调用最多可以 300 秒没有动静，条目里写了 <code translate="no">tool_timeout_seconds</code> 时以它为准；server 报告的进度也算动静。没有得到回答的调用不会再发一次，除非该工具只读取。</p>
 <h2 id="transports-and-auth">传输与认证</h2>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">type</code></th><th scope="col">传输</th><th scope="col">字段</th></tr></thead>

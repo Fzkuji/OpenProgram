@@ -58,6 +58,10 @@ STOP_POLL_S = 0.05
 #: version the refusal names (an older Worker, or a remote server).
 STALE_RETRIES = 3
 
+#: How long a turn that is over may stay unrecorded (a full disk, say) before
+#: the command stops waiting for its end. The Worker goes on trying.
+ENDING_GRACE_S = 30.0
+
 #: The exit status of a command whose run was stopped by Ctrl-C (or with
 #: no signal named).
 STOPPED_EXIT_CODE = 130
@@ -73,6 +77,74 @@ STOP_EXIT_CODES = {"SIGINT": 130, "SIGTERM": 143, "SIGBREAK": 143, "SIGHUP": 129
 # (``CREATE_NEW_PROCESS_GROUP`` and ``CTRL_BREAK_EVENT``).
 # SIGHUP (not on Windows) is a closed terminal or a supervisor's hang-up.
 _STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP")
+
+
+class EndingWait:
+    """The bounded wait for the end of a turn that the store refuses to record.
+
+    Both transports hear of a refusal as an ``execution.updated`` frame whose
+    data has ``ending_refused``; any other update of the execution means its
+    state moved on, so the wait starts anew.
+    """
+
+    def __init__(self) -> None:
+        self._refused: tuple[float, str] | None = None
+
+    def observe(self, frame: dict, execution_id: str | None) -> None:
+        data = frame.get("data")
+        execution = frame.get("execution")
+        if not execution_id or not isinstance(data, dict) or not isinstance(execution, dict):
+            return
+        if execution.get("execution_id") != execution_id:
+            return
+        reason = data.get("ending_refused")
+        if not reason:
+            self._refused = None
+        elif self._refused is None:
+            self._refused = (time.monotonic() + ENDING_GRACE_S, str(reason))
+
+    def restart(self) -> None:
+        """Another Worker, or another execution, takes the turn on: a refusal
+        that came before says nothing about it."""
+        self._refused = None
+
+    def given_up(self) -> str | None:
+        """The error the command ends with, once the wait is over."""
+        refused = self._refused
+        if refused is None or time.monotonic() < refused[0]:
+            return None
+        return (f"the turn is over, but its end could not be recorded ({refused[1]}); "
+                "the conversation shows what was stored of it")
+
+
+class ReplyDeadline:
+    """One caller's wait across admission, reconnects and result delivery.
+
+    Only sessions send supplies a limit. Cleanup after a local timeout is
+    governed separately by StopClock, just like cleanup after a signal.
+    """
+
+    def __init__(self, seconds: float | None = None):
+        self.until = time.monotonic() + seconds if seconds is not None else None
+
+    def limit(self, interval: float) -> float:
+        if self.until is None:
+            return interval
+        return max(0.0, min(interval, self.until - time.monotonic()))
+
+    def expired(self) -> bool:
+        return self.until is not None and time.monotonic() >= self.until
+
+    def wait_for(self, finished: threading.Event,
+                 check: Callable[[], None] | None = None) -> bool:
+        """Whether ``finished`` came in time; ``check`` runs between the
+        waits and ends them by raising."""
+        while not self.expired():
+            if finished.wait(self.limit(0.2)):
+                return not self.expired()
+            if check is not None:
+                check()
+        return False
 
 
 class StopClock:
@@ -396,6 +468,6 @@ def leave(code: int) -> None:
 __all__ = [
     "CANCEL_GRACE_S", "CONSOLE_CLOSE_GRACE_S", "SECOND_SIGNAL_GRACE_S", "STALE_RETRIES", "STOPPED_EXIT_CODE",
     "STOP_EXIT_CODES",
-    "STOP_POLL_S", "StopClock", "hold_signals", "interrupt_on_terminate", "leave",
+    "ENDING_GRACE_S", "EndingWait", "STOP_POLL_S", "StopClock", "hold_signals", "interrupt_on_terminate", "leave",
     "leave_stopped", "signals_noted", "stop_signal", "stopped_exit_code", "stopping",
 ]

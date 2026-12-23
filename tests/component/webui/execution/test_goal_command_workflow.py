@@ -32,12 +32,13 @@ def test_goal_form_starts_a_chat_goal_from_its_prompt(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(goals, "_emit_goal_update", lambda *a: None)
     started = []
-    monkeypatch.setattr(
-        chat,
-        "start_from_controls",
-        lambda sid: started.append(goals.load_goal(sid))
-        or {"execution_id": "chat-form"},
-    )
+    def start(sid, *, expected):
+        saved = goals.load_goal(sid)
+        assert expected == chat.identity(saved)
+        started.append(saved)
+        return {"execution_id": "chat-form"}
+
+    monkeypatch.setattr(chat, "start_from_controls", start)
     try:
         result = run_agent_method_call("goal", {"prompt": "test"}, session_id="form-goal")
         assert result["execution_id"] == "chat-form"

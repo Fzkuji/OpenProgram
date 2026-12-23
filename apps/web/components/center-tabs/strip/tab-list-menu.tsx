@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search, X } from "lucide-react";
 
 import type { CenterTabGroup } from "@/lib/tabs/center-tab-groups";
@@ -9,6 +10,7 @@ import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import type { DesktopContextMenuItem } from "@/lib/desktop/desktop-bridge-types";
 import { activeThemeId } from "@/lib/prefs/appearance/theme-pref";
 import { useTranslation } from "@/lib/i18n";
+import { Button } from "@/components/ui/button";
 import type { MenuGlyph } from "@/components/ui/menu/menu-parts";
 import {
   CHECK_SLOT,
@@ -286,10 +288,12 @@ function BrowserTabListPopover({
           className="min-w-0 flex-1 bg-transparent text-fs-sm text-text-bright placeholder:text-text-muted outline-none"
         />
         {query ? (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             aria-label={text("Clear search", "清除搜索")}
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-text-muted hover:text-text-bright"
+            className="shrink-0 text-text-muted hover:text-text-bright"
             onClick={() => {
               setQuery("");
               setHighlighted(-1);
@@ -297,7 +301,7 @@ function BrowserTabListPopover({
             }}
           >
             <X size={12} />
-          </button>
+          </Button>
         ) : null}
       </div>
       <div className="relative min-h-0">
@@ -305,7 +309,7 @@ function BrowserTabListPopover({
           ref={listRef}
           onScroll={updateScrollFade}
           onMouseLeave={() => { if (!needle) setHighlighted(-1); }}
-          className="max-h-[340px] overflow-y-auto"
+          className="max-h-[min(340px,calc(100vh-120px))] overflow-y-auto"
         >
           {filtered.length === 0 ? (
             <div className={MENU_NOTE} style={{ padding: "12px 8px", textAlign: "center" }}>
@@ -555,10 +559,12 @@ export const TabListMenu = memo(function TabListMenu({
     }
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect) {
-      setAnchor({
-        top: Math.round(rect.bottom + 4),
-        right: Math.max(8, Math.round(window.innerWidth - rect.right)),
-      });
+      const top = Number.isFinite(rect.bottom) ? Math.round(rect.bottom + 4) : 40;
+      const right =
+        Number.isFinite(window.innerWidth) && Number.isFinite(rect.right)
+          ? Math.max(8, Math.round(window.innerWidth - rect.right))
+          : 8;
+      setAnchor({ top, right });
     }
     setBrowserOpen(true);
   }
@@ -587,22 +593,27 @@ export const TabListMenu = memo(function TabListMenu({
           {hiddenCount > 0 ? hiddenCount : ""}
         </span>
       </button>
-      {!mainMenu && browserOpen ? (
-        <BrowserTabListPopover
-          rows={browserRows}
-          anchor={anchor}
-          onSelect={(row) => {
-            setBrowserOpen(false);
-            onActivate(row.canonicalTab);
-          }}
-          onCloseRow={(row) => {
-            const ev = syntheticCloseEvent();
-            if (row.isGroup) onCloseTabs(ev, row.memberTabs);
-            else onCloseTab(ev, row.canonicalTab);
-          }}
-          onDismiss={() => setBrowserOpen(false)}
-        />
-      ) : null}
+      {/* Portal into document.body so opening the menu never inserts a sibling
+          between `.tabListBtn` and `.overviewBtn` inside the flex strip. */}
+      {!mainMenu && browserOpen && typeof document !== "undefined"
+        ? createPortal(
+            <BrowserTabListPopover
+              rows={browserRows}
+              anchor={anchor}
+              onSelect={(row) => {
+                setBrowserOpen(false);
+                onActivate(row.canonicalTab);
+              }}
+              onCloseRow={(row) => {
+                const ev = syntheticCloseEvent();
+                if (row.isGroup) onCloseTabs(ev, row.memberTabs);
+                else onCloseTab(ev, row.canonicalTab);
+              }}
+              onDismiss={() => setBrowserOpen(false)}
+            />,
+            document.body,
+          )
+        : null}
     </>
   );
 });

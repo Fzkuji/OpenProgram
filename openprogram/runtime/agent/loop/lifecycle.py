@@ -14,11 +14,27 @@ import logging
 _log = logging.getLogger(__name__)
 
 
+class _AgentStream(EventStream[AgentEvent, list[AgentMessage]]):
+    """Observe the typed events on the producer, before the reader can lag."""
+
+    def __init__(self):
+        from openprogram.runtime.events.turn_performance import AgentStreamTiming
+        self._timing = AgentStreamTiming()
+        super().__init__(
+            is_done=lambda e: e.type == "agent_end",
+            get_result=lambda e: e.messages if e.type == "agent_end" else [],
+        )
+
+    def push(self, event: AgentEvent) -> None:
+        super().push(event)
+        try:
+            self._timing.observe(event)
+        except Exception:
+            return  # Diagnostics are observational, including for custom event producers.
+
+
 def _create_agent_stream() -> EventStream[AgentEvent, list[AgentMessage]]:
-    return EventStream(
-        is_done=lambda e: e.type == "agent_end",
-        get_result=lambda e: e.messages if e.type == "agent_end" else [],
-    )
+    return _AgentStream()
 
 
 def _record_job_activity(kind: str) -> None:
@@ -74,8 +90,8 @@ def _finish_interrupted_stream(stream, exc, messages, cancel_event, raise_if_sto
 def _attach_cancellable_producer(stream, coroutine, cancel_event):
     """Interrupt pending I/O even when a provider/tool emits no events."""
     producer = asyncio.ensure_future(coroutine)
-    stream.attach_producer(producer)
     if cancel_event is None:
+        stream.attach_producer(producer)
         return
 
     from openprogram.runtime.execution.run_control import wakeups
@@ -90,9 +106,15 @@ def _attach_cancellable_producer(stream, coroutine, cancel_event):
         if not done:
             producer.cancel()
 
+    # A second notification or the Event backstop may run during async
+    # cleanup. Only the owner's timeout may interrupt that cleanup again.
+    stopping = False
+
     def on_stop() -> None:
-        if producer.done():
+        nonlocal stopping
+        if stopping or producer.done():
             return
+        stopping = True
         cut()
         run_in_background(finish_cut(), what="cancelling a stopped provider stream")
 
@@ -115,13 +137,14 @@ def _attach_cancellable_producer(stream, coroutine, cancel_event):
         wakeups.unregister(handle)
         watcher.cancel()
         ended = getattr(stream, "_result_event", None)
-        if task.cancelled() and ended is not None and not ended.is_set():
-            # Cut before its body ran (a stop that came before the loop's
-            # first step): its own handler never ended the stream, and the
-            # reader would wait on it for good. Nothing ran, so nothing is new.
+        if task.cancelled() and cancel_event.is_set() and ended is not None and not ended.is_set():
+            # A stop before the first step bypasses the agent's own handler.
             stream.end([])
 
+    # Done callbacks run in registration order. Settle an explicit stop
+    # before EventStream reports any other unfinished producer as a failure.
     producer.add_done_callback(done)
+    stream.attach_producer(producer)
 
 
 #: A stop cuts the producer when it is fired; this check catches only code

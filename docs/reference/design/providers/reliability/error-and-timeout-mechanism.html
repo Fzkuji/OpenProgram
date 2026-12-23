@@ -20,10 +20,10 @@
 <thead><tr><th scope="col">Layer</th><th scope="col">Bounds</th><th scope="col">Retries</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">Runtime.exec</code></th><td>Sets one absolute deadline in a ContextVar (<code translate="no">http_transport/deadline.py</code>); checks it before each attempt and each sleep</td><td><code translate="no">max_retries</code> 3 (<code translate="no">OPENPROGRAM_MAX_RETRIES</code>), <code translate="no">1.5·2^n</code> s, ±25%</td></tr>
-<tr><th scope="row"><code translate="no">Runtime._call</code> → <code translate="no">_run_async</code></th><td>No running loop: <code translate="no">asyncio.run</code> on this thread. Running loop (Web, worker): a pool thread, deadline forwarded</td><td>none</td></tr>
+<tr><th scope="row"><code translate="no">Runtime._call</code> → <code translate="no">_run_async</code></th><td>No running loop: <code translate="no">asyncio.run</code> on this thread. Running loop (Web, worker): a pool thread, deadline forwarded. Either way the connection is the process's (<a href="../requests/request-build.html#provider-loop">provider loop</a>)</td><td>none</td></tr>
 <tr><th scope="row"><code translate="no">AgentSession._run_with_retry</code></th><td>Draws on the invocation's transport allowance</td><td>2 s, 4 s, 8 s</td></tr>
 <tr><th scope="row"><code translate="no">retry_stream</code> (Codex), retry loop (completions)</th><td>Reads the deadline before each attempt and sleep</td><td>5 attempts, 2 s base, 30 s cap</td></tr>
-<tr><th scope="row">Shared httpx client</th><td>Connect, write, pool 30 s; keepalive ~60 s; force-IPv4; proxy</td><td>none</td></tr>
+<tr><th scope="row">Shared httpx client</th><td>Connect, write, pool 30 s; dead connection 20 to 60 s; force-IPv4; proxy</td><td>none</td></tr>
 <tr><th scope="row"><code translate="no">_parse_sse_stream</code>, Codex WebSocket</th><td><code translate="no">wait = min(idle, stall, total, deadline)</code></td><td>none</td></tr>
 <tr><th scope="row"><code translate="no">streaming/stream._delivered</code></th><td>Every provider's stream passes here. Draws on the invocation's transport allowance; one attempt under a Goal or job reservation</td><td><a href="#resend">Re-sends</a> a transport failure: 5 attempts, 2 s base, 30 s cap</td></tr>
 <tr><th scope="row"><code translate="no">streaming/stream._metered</code></th><td>The <a href="#idle-bound">idle bound</a> for every provider that has none of its own</td><td>none</td></tr>
@@ -35,7 +35,8 @@
 <thead><tr><th scope="col">Budget</th><th scope="col">Default</th><th scope="col">Override</th></tr></thead>
 <tbody>
 <tr><th scope="row">Connect, write, pool</th><td>30 s</td><td><code translate="no">OPENPROGRAM_HTTPX_{CONNECT,WRITE,POOL}_TIMEOUT_S</code></td></tr>
-<tr><th scope="row">TCP dead-peer detection</th><td>~60 s (30 + 10 × 3)</td><td><code translate="no">OPENPROGRAM_TCP_KEEPALIVE</code></td></tr>
+<tr><th scope="row">TCP dead-peer detection</th><td>~60 s (30 + 10 × 3) without traffic</td><td><code translate="no">OPENPROGRAM_TCP_KEEPALIVE</code></td></tr>
+<tr><th scope="row">Sent data that is not acknowledged</th><td>20 s</td><td><code translate="no">OPENPROGRAM_TCP_GIVE_UP_S</code> (0 leaves it to the system)</td></tr>
 <tr><th scope="row">No event (<a href="#idle-bound">idle bound</a>)</th><td>300 s</td><td><code translate="no">OPENPROGRAM_STREAM_IDLE_TIMEOUT_S</code> (0 turns it off); Codex also <code translate="no">OPENPROGRAM_SSE_DATA_STALL_TIMEOUT_S</code></td></tr>
 <tr><th scope="row">No bytes at all</th><td>600 s</td><td><code translate="no">OPENPROGRAM_SSE_IDLE_TIMEOUT_S</code></td></tr>
 <tr><th scope="row">Total for one stream</th><td>none (0)</td><td><code translate="no">OPENPROGRAM_SSE_TOTAL_TIMEOUT_S</code></td></tr>
@@ -50,7 +51,7 @@
 <ul>
 <li>Keepalive pings and comment lines are not events.</li>
 <li>The wait for response headers counts as silence.</li>
-<li>The stalled stream is closed before the error is raised.</li>
+<li>Each parsed event resets the timer.</li>
 <li>A stop ends the wait at once.</li>
 </ul>
 <table class="stack">
@@ -67,22 +68,32 @@
 <ul>
 <li>The request and each event-stream read run there; each event is handed to the loop, so a stall never pauses other sessions.</li>
 <li>Closing the stream shuts its socket. Each request goes through the managed transport, whose read timeout applies to each read (<code translate="no">managed_client.py</code>).</li>
+<li>Bedrock client reuse includes the service and global endpoint overrides and the endpoint selection flags. Changing the destination creates a separate client. In-flight requests finish on their original connection.</li>
 </ul>
 <p>A server-requested wait longer than <code translate="no">OPENPROGRAM_RETRY_AFTER_CAP_S</code> is not slept through: Gemini subscription fails at once with the rate-limit error, as <code translate="no">retry_stream</code> does.</p>
 <h2 id="resend">Re-sending a failed reply</h2>
-<p>A reply that stalls or whose connection drops before its final event says nothing about the request, so <code translate="no">stream._delivered</code> sends the same request again. It serves the conversation turn path, <code translate="no">AgentSession</code> and one-shot calls alike.</p>
+<p>The conversation loop, <code translate="no">AgentSession</code> and one-shot calls share <code translate="no">stream._delivered</code>. Whether a stalled or disconnected request can be repeated depends on what the attempt already produced.</p>
 <table class="stack">
 <thead><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">Failure before any content</th><td>Sent again after a <code translate="no">retry</code> event. Codex and Chat Completions do this in their own loops first; a failure they spent their attempts on arrives flagged and is not sent again</td></tr>
-<tr><th scope="row">Failure after reasoning, text or a tool call</th><td>The whole request is sent again and the partial is void, as Codex CLI and Claude Code do. The <code translate="no">retry</code> event carries <code translate="no">restart</code>; the reply's row and the loop's partial message drop the failed response's text and reasoning, so a steer during the wait commits none of it. Codex instead keeps the partial (<code translate="no">stop_reason="length"</code>) and the turn continues from it</td></tr>
-<tr><th scope="row">Tools</th><td>Never run twice: tools run only after a response's final event, and a failed response has none</td></tr>
+<tr><th scope="row">Retractable partial reply</th><td>Before a resend, <code translate="no">restart</code> on the <code translate="no">retry</code> event invalidates the draft text, reasoning and proposed host tool calls. Host tools run after the final event. Codex can keep partial text with <code translate="no">stop_reason="length"</code>.</td></tr>
+<tr><th scope="row">Hosted tools and structured results</th><td>Once the provider reports a tool starting or finishing, or delivers a structured result, automatic resend, model failover and draft escalation stop. A later <code translate="no">restart</code> cannot undo a remote action. On interruption, the caller must reconcile the result before trying again. Unreported operations are outside this guarantee.</td></tr>
+<tr><th scope="row">The connection closes cleanly before the final event</th><td>A transport failure like any other (<code translate="no">StreamTruncated</code>), never a finished answer: each adapter requires what its wire ends a reply with. Anthropic: <code translate="no">message_stop</code> or a stop reason; Responses: a terminal response event; Gemini: a finish or block reason; Bedrock: <code translate="no">messageStop</code>. Chat Completions without a finish reason ends as <code translate="no">stop_reason="length"</code></td></tr>
+<tr><th scope="row">The provider reports a failure inside the open stream</th><td>Anthropic's <code translate="no">error</code> event and the Responses <code translate="no">error</code> and <code translate="no">response.failed</code> events arrive on a 200. The adapter gives them the status the provider refuses a request with (<code translate="no">ReportedStreamError</code>), so they are handled as that status is. For a retractable draft, the server error or overload allows up to two retries, including attempts already spent by the credential layer. Codex tries one that comes before content again in its own loop</td></tr>
 <tr><th scope="row">Reply going out to a channel</th><td>Paragraphs already sent cannot be recalled. The unsent text of the failed response is dropped, and the new response skips the opening it repeats word for word. A new response with other wording is sent whole after what went out</td></tr>
-<tr><th scope="row">Not re-sent</th><td>Rate limit, overload, auth or a bad request (SDK retries and failover own those); a request under a Goal or job reservation; anything after a stop</td></tr>
+<tr><th scope="row">Not re-sent</th><td>Rate limit, auth or a bad request, and a server error or overload before any content (the credential layer and failover own those); a request under a Goal or job reservation; anything after a stop</td></tr>
 <tr><th scope="row">Bound spent</th><td>The failure is flagged <code translate="no">transport_exhausted</code>, so neither <code translate="no">AgentSession</code> nor exec retries it again</td></tr>
 <tr><th scope="row">Usage</th><td>An attempt that reached the provider and ended without a final message is recorded: with the tokens it reported, or as one request whose cost is unknown. Reaching it means streamed content, reported tokens, or silence for the idle bound; an adapter's <code translate="no">start</code> event does not count. A refusal or a connection that failed before any content is not recorded</td></tr>
 </tbody>
 </table>
+<h3 id="attempt-boundaries">Attempt boundaries</h3>
+<ul>
+<li>Check cancellation, the caller’s deadline and job reservations before constructing a provider request. Confirm the reservation atomically when the read starts. A construction failure releases unused reservations.</li>
+<li>An idle wait still observes Stop and the caller’s deadline. Check again before retries and model switches. An adapter that reports committed output cannot retry the attempt.</li>
+<li>Use the first terminal event. Interrupted attempts can report usage in typed or serialized partial messages. Missing usage stays distinct from measured zero.</li>
+<li>An attached producer that exits without a terminal event wakes both the iterator and <code translate="no">result()</code> with the same failure. The provider’s exception is preserved. A normal exit without a result is a protocol error.</li>
+</ul>
 <p>The consumer sees one <code translate="no">start</code> for the request, however many attempts it took. The redaction and failover wrappers own their producer task, so a stop reaches the provider request under them.</p>
 <table class="stack">
 <thead><tr><th scope="col">Why 300 s</th><th scope="col"></th></tr></thead>
@@ -101,8 +112,11 @@
 <tr><th scope="row"><code translate="no">transport_exhausted</code></th><td><code translate="no">retry_stream</code> marks a spent budget; exec does not restart it, and keeps reason and retryable honest</td></tr>
 <tr><th scope="row"><code translate="no">ExecInterrupt(BaseException)</code></th><td>Passes every <code translate="no">except Exception</code> retry layer. Only the outermost owner raises it.</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_EXEC_TIMEOUT_S</code></th><td>Process default for <code translate="no">exec</code>; 0 is unbounded. Needs no signals, which Python delivers only to the main thread.</td></tr>
-<tr><th scope="row">Stop while a reply streams</th><td>The turn ends without waiting for the provider to close: the read in flight is cancelled and handed to the turn's loop (<code translate="no">event_stream.leave_unwinding</code>). A bounded close that runs out of time is handed over the same way, still running: cancelling it would cancel the provider a second time and cut its socket close short.</td></tr>
-<tr><th scope="row">The turn's loop closing</th><td>On a thread of its own, in <code translate="no">asyncio.run</code>'s order: the reads and closes a stop handed over get 2 s to end (a socket close is a round trip) and are cancelled after that, the provider clients close, the tasks the turn left are cancelled, async generators are shut down and the loop closes</td></tr>
+<tr><th scope="row">Stop before the agent starts</th><td>An explicit stop before the producer runs closes the agent stream with no events and an empty message list. Without a stop signal, cancellation still reaches both the event reader and the caller waiting for the result.</td></tr>
+<tr><th scope="row">Stop while a reply streams</th><td>The turn releases the conversation immediately. The event loop finishes pending reads and closes through <code translate="no">event_stream.leave_unwinding</code>. If an explicit stop and its provider acknowledgment arrive together before the deadline, the stream may finish with <code translate="no">aborted</code> and record reported usage. That reply includes only text and thinking already delivered. A stop never admits new output, tool calls or a successful result.</td></tr>
+<tr><th scope="row">Stop during a Program's call</th><td>A Program's request has no stop signal of its own. <code translate="no">_check_abort</code> asks the run through <code translate="no">recovery.raise_if_run_stopped</code>, every 50 ms while a reply streams or a retry waits, and raises the interruption the run recorded.</td></tr>
+<tr><th scope="row">Provider cleanup</th><td>An adapter looks for an explicit stop every 100 ms. A read that has not ended 150 ms after it, such as one waiting for response headers, is cancelled, so the server sees the close within 250 ms (<code translate="no">test_stop_reaches_server.py</code>). The stream owner then closes the iterator. A deadline or cancellation without the stop signal interrupts the read immediately. An idle timeout also interrupts it immediately and waits up to one second for cleanup within the request deadline.</td></tr>
+<tr><th scope="row">The turn's loop closing</th><td>On a thread of its own, in <code translate="no">asyncio.run</code>'s order: the reads and closes a stop handed over get 2 s to end and are cancelled after that, the tasks the turn left are cancelled, async generators are shut down and the loop closes</td></tr>
 <tr><th scope="row">Tasks that appear while it closes</th><td>The close of an abandoned stream generator, or a socket close a cancelled task left running, runs to its end. Async generators are shut down only once no task is left, repeated until nothing new appears. This has 1 s; what is still running then is cancelled and named in a warning.</td></tr>
 <tr><th scope="row">Reply ended inside a block</th><td>Its final message holds the text and thinking as content blocks, not the adapter's working dict, at <code translate="no">stream._extract_final</code>. An unfinished tool call stays as the adapter left it.</td></tr>
 </tbody>
@@ -119,7 +133,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Order</th><th scope="col">Basis</th><th scope="col">Reason</th><th scope="col">Retryable</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>HTTP 429</td><td><code translate="no">RATE_LIMIT</code>; <code translate="no">AUTHORIZATION</code> if a spent quota</td><td>yes; no</td></tr>
+<tr><th scope="row">1</th><td>HTTP 429</td><td><code translate="no">RATE_LIMIT</code>; <code translate="no">AUTHORIZATION</code> if a spent quota. A Google 429 says the same sentence for both; its <code translate="no">quotaId</code> and <code translate="no">retryDelay</code> tell a limit per minute from one per day</td><td>yes; no</td></tr>
 <tr><th scope="row">1</th><td>HTTP 500, 502, 503, 504</td><td><code translate="no">PROVIDER_INTERNAL</code></td><td>yes</td></tr>
 <tr><th scope="row">1</th><td>HTTP 401, 402, 403</td><td><code translate="no">AUTHORIZATION</code> if the body says the credit is spent (<code translate="no">BILLING_MARKERS</code>); else <code translate="no">AUTHENTICATION</code>, <code translate="no">AUTHORIZATION</code></td><td>no</td></tr>
 <tr><th scope="row">1</th><td>HTTP 403 whose body is a web page, not the API's JSON: the network edge in front of the provider refused the caller's address. The message keeps the page's words, not its markup</td><td><code translate="no">NETWORK_BLOCK</code></td><td>no</td></tr>

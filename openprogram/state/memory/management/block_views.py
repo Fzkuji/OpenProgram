@@ -1,5 +1,6 @@
 """Block-based Topic view synchronization and atomic installation."""
 
+import logging
 import os
 import re
 import shutil
@@ -22,6 +23,7 @@ from ..markdown import (
     render_definition,
 )
 from .. import chat_references
+from ..retrieval import inspect
 from ..workspace_layout import runtime_dir
 from .transaction import TransactionError, snapshot_outside_edits
 
@@ -31,6 +33,10 @@ MEMORY_DIR_MODE = 0o700
 #: How many citable refs a citation error lists.
 _HINT_REFS = 12
 
+
+_log = logging.getLogger(__name__)
+#: Seconds an install stays with the search index; what is left then is read in the background.
+_INDEX_WAIT = 2.0
 
 _INSTALL_RELATIVES: tuple[Path, ...] = (
     Path("topics"),
@@ -414,6 +420,8 @@ class BlockViewsMixin:
             snapshot_outside_edits(self.memory_dir)
         from . import ownership
 
+        if self.batch_commit is not None:
+            self.batch_commit.validate()
         # Whose each committed file was, before this install replaces them.
         owned_before = ownership.snapshot(self.memory_dir / "topics")
         recover_stranded_install_backup(self.memory_dir)
@@ -454,6 +462,10 @@ class BlockViewsMixin:
                             MEMORY_DIR_MODE if path.is_dir() else MEMORY_FILE_MODE
                         )
                 installed.append(relative)
+            # Reject stale permissions, changed sources and failed marks
+            # while the backup is still available for rollback.
+            if self.batch_commit is not None:
+                self.batch_commit.accept()
         except BaseException as primary:
             rollback_errors: list[BaseException] = []
             for relative in reversed(installed):
@@ -485,6 +497,10 @@ class BlockViewsMixin:
         # The map's list of files written outside is redrawn at installs
         # only, so the prompt's memory section moves once per write.
         memory_guide.refresh_outside_map(self.memory_dir)
+        try:
+            inspect.follow_files(self.memory_dir, _INDEX_WAIT)
+        except Exception:  # noqa: BLE001 - the files are installed; the next search reads them
+            _log.warning("the memory index of %s was not updated", self.memory_dir, exc_info=True)
         self.pending.clear()
         self.committed = True
         self._refresh_stage()

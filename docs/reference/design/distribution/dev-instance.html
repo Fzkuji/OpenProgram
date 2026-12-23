@@ -8,11 +8,11 @@
 <thead><tr><th scope="col"></th><th scope="col">Stable</th><th scope="col">Development</th></tr></thead>
 <tbody>
 <tr><th scope="row">Code</th><td>the published release (Developer ID signed)</td><td>the commit deployed last, <code translate="no">dev</code> by default</td></tr>
-<tr><th scope="row">Runs as</th><td><code translate="no">/Applications/OpenProgram.app</code></td><td><code translate="no">/Applications/OpenProgram Dev.app</code> (macOS) or a browser; runtime in <code translate="no">~/.openprogram-dev/runtime</code></td></tr>
+<tr><th scope="row">Runs as</th><td><code translate="no">/Applications/OpenProgram.app</code></td><td><code translate="no">/Applications/OpenProgram Dev.app</code> (macOS) or a browser; <a href="#releases">runtime</a> in <code translate="no">~/.openprogram-dev/runtime</code></td></tr>
 <tr><th scope="row">Port</th><td><code translate="no">18100</code></td><td><code translate="no">18200</code></td></tr>
 <tr><th scope="row">Browser debugging port</th><td><code translate="no">9223</code></td><td><code translate="no">9224</code></td></tr>
 <tr><th scope="row">State</th><td><code translate="no">~/.openprogram</code> (default profile)</td><td><code translate="no">~/.openprogram-dev</code> (<code translate="no">dev</code> profile)</td></tr>
-<tr><th scope="row">Updated by</th><td>its own updater: <a href="../../../install/upgrade.html">Settings → General → Application</a></td><td><code translate="no">openprogram dev deploy</code>, then <code translate="no">scripts/local-instances/refresh-dev-instance.sh</code></td></tr>
+<tr><th scope="row">Updated by</th><td>its own updater: <a href="../../../install/upgrade.html">Settings → General → Application</a></td><td><code translate="no">openprogram dev deploy</code>, which runs <code translate="no">scripts/local-instances/refresh-dev-instance.sh</code></td></tr>
 </tbody>
 </table>
 
@@ -23,21 +23,63 @@
 <p><code translate="no">openprogram dev deploy [ref]</code> (default <code translate="no">dev</code>) checks the commit out into the detached worktree <code translate="no">~/.openprogram-dev/source</code> and runs <code translate="no">scripts/local-instances/refresh-dev-instance.sh</code> there. Nothing of stable is stopped or written.</p>
 
 <ol>
-<li>Refuse uncommitted or untracked files. One deploy runs at a time; a second waits.</li>
-<li>Sync the Git hooks and report docs findings and commits without a recorded test run since the last deploy, without stopping. Build the Web assets and the OpenProgram wheel; a page that breaks the format becomes a visible error page.</li>
-<li>The Web export is built only when a tracked file other than Python, the documentation and the tests changed since the last deploy; otherwise the last export is staged again.</li>
-<li>Run the <a href="../ui/performance-architecture.html#scenarios">interaction scenarios and the bundle budget</a> against that build, about three minutes; a failure stops the deploy here, before anything is switched. A reused export whose scenarios and budgets already passed is not run again.</li>
-<li>Install a full CPython 3.12 into the runtime once (<code translate="no">uv python install --install-dir</code>), sync the locked dependency set a release installs, reinstall the wheel.</li>
+<li>Refuse uncommitted or untracked files. One deploy runs at a time, checkout included; a second waits.</li>
+<li>Sync the Git hooks and report docs findings and commits without a recorded test run since the last deploy, without stopping.</li>
+<li>Compare what the installed release was built from with this commit: the package, the locked dependencies, the sidecar, the macOS helper. When all are the same, as after a commit of tests, steps 4 to 8 are left out.</li>
+<li>Build the Web export, the terminal UI and the documentation, each only when a file it is built from changed. The Web is built on the <a href="../cli/single-port.html#bundler-cache">bundler's cache</a> of the deploy before. A documentation page that breaks the format becomes a visible error page.</li>
+<li>With both clients built, run the offline <a href="../testing/test-system.html#harness">Harness checks</a> against this commit. A missing suite, skipped case or failure stops the deploy here, before anything is switched. Code and tests that already passed are not run again, nor are commits that all <a href="../testing/test-system.html">passed the gate</a> since the checks last passed here.</li>
+<li>Run the <a href="../ui/performance-architecture.html#scenarios">interaction scenarios and the bundle budget</a> against that Web export, about three minutes; a failure stops the deploy here, before anything is switched. An export whose scenarios and budgets already passed is not run again.</li>
+<li>Copy the release that runs into a new one beside it, bring its packages to the locked set a release installs, build the OpenProgram wheel and reinstall it there. The new release's terminal UI is started once with <code translate="no">--probe</code>, by the Node.js that the locked Playwright package brings; a release in which it fails is not finished, and nothing is switched.</li>
 <li>Copy the Web bundle's hidden source maps (<code translate="no">apps/web/out-maps/</code>) into <code translate="no">runtime/source-maps/</code> for <code translate="no">openprogram performance report</code>; files older than 30 days are removed. A release carries none.</li>
-<li>macOS: build the helper <code translate="no">OpenProgram Dev.app</code> (<code translate="no">ai.openprogram.runtime.dev</code>) and point <code translate="no">runtime-manifest.json</code> at it. The worker gets its own identity, so Screen Recording, Accessibility and similar grants are separate from stable.</li>
-<li>Set the <code translate="no">dev</code> profile's port and bind the Program catalog.</li>
-<li>Install or restart only the <code translate="no">dev</code> worker as a login service (launchd or systemd; a plain stop and start elsewhere). Wait up to 300 seconds for <code translate="no">/healthz</code>, then record the commit in <code translate="no">runtime/source-revision</code>.</li>
-<li>macOS: run <code translate="no">scripts/local-instances/install-dev-app.sh</code>.</li>
+<li>Build the sidecar and, on macOS, the helper <code translate="no">OpenProgram Dev.app</code> (<code translate="no">ai.openprogram.runtime.dev</code>), each only when its source changed. The worker gets its own identity, so Screen Recording, Accessibility and similar grants are separate from stable.</li>
+<li>macOS: <code translate="no">scripts/local-instances/install-dev-app.sh prepare</code> builds and signs the App beside the installed one when its shell changed.</li>
+<li>Print how the version about to be replaced <a href="../ui/performance-architecture.html#watch">compares with the days before it</a>, from its performance log. It never stops a deploy.</li>
+<li>Switch to the release and <a href="#what-a-deploy-restarts">restart what differs</a>, then record the commit in <code translate="no">runtime/source-revision</code>.</li>
 </ol>
+<p>When only the Web export or the documentation differs from the release in use, no wheel is built and no package installed. The copy gets the new pages and their entries in the package's file list.</p>
+<p>The last line of the log says what was restarted, why, and how long each phase took. <code translate="no">openprogram dev deploy --json</code> prints the same as JSON, kept in <code translate="no">~/.openprogram-dev/deploy.json</code>.</p>
+
+<h3 id="what-a-deploy-restarts">What a deploy restarts</h3>
+<p><code translate="no">operations/self_update/control/dev_release.py</code> compares the new release with the one the running worker loaded, by the <a href="automatic-updates.html#tiers">rules of an update</a> (<code translate="no">self_update/versions/impact.py</code>).</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">What differs</th><th scope="col">Worker</th><th scope="col">App</th></tr></thead>
+<tbody>
+<tr><th scope="row">Nothing installed<span class="arg">tests, examples, repository scripts</span></th><td>Goes on; only the revision is recorded</td><td>Goes on</td></tr>
+<tr><th scope="row">Web export, documentation, terminal UI</th><td>Goes on and serves the new files within two seconds; open pages change over as after an update</td><td>Goes on</td></tr>
+<tr><th scope="row">Python code, dependencies, sidecar, helper</th><td>One start, by <a href="../runtime/operations/startup-latency.html#handover">handover</a></td><td>Stays open and reconnects</td></tr>
+<tr><th scope="row">The App's shell</th><td>One start: macOS gives the worker its permissions through the App bundle it was started from</td><td>Closed, replaced, and opened again once the new worker answers</td></tr>
+</tbody>
+</table>
+<p>A worker that does not take new pages over within 60 s is replaced. A worker that was not running is started. systemd and other service managers run one process per service, so there the one start is a restart by the manager.</p>
+
+<h3 id="releases">Releases beside each other</h3>
+<p>A worker imports modules when it first needs them. Installing over the files it was started from would load new modules into old code, so each deploy that changes a file is a folder of its own (<code translate="no">host/_platform/dev_releases.py</code>).</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">In <code translate="no">~/.openprogram-dev/runtime</code></th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">python/</code></th><td>A full CPython of the version <code translate="no">scripts/release/product-runtime.json</code> pins for the release, installed once per version (<code translate="no">uv python install --install-dir</code>); nothing is installed into it. A new pin starts the next release from the new one, and the one before is removed a deploy later. A uv too old to know the pinned version leaves the installed Python in place and the deploy says so</td></tr>
+<tr><th scope="row"><code translate="no">releases/&lt;id&gt;/</code></th><td>A whole Python prefix with its packages, and <code translate="no">release.json</code>: what it was built from, written last. A folder without it is an interrupted install, which the next deploy removes</td></tr>
+<tr><th scope="row"><code translate="no">bin/python</code></th><td>A link to the interpreter of the release in use, replaced in one step. Python resolves it once at start, so a running process stays in its release. A child the worker starts through the link runs the release in use; the <a href="../runtime/operations/worker-processes.html#utility-host">Utility host</a>, which has to run the worker's code, is started from the worker's own release</td></tr>
+<tr><th scope="row"><code translate="no">OpenProgram Dev.app</code></th><td>Follows the same link at each start. Its path, identifier and signature do not change with a release</td></tr>
+<tr><th scope="row"><code translate="no">serving.json</code></th><td>Which release the worker loaded and which one's pages it serves</td></tr>
+</tbody>
+</table>
+<p>A copy shares its data with the release before: on macOS one <code translate="no">clonefile</code> call for the folder, elsewhere hard links. Native libraries stay the same files, because macOS checks each new file of one when it is first loaded. Kept are the release in use, the one before it, and what the worker still reads.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">When a deploy fails or ends early</th><th scope="col">What runs, and what the next one does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Before the switch</th><td>The running worker was not touched. The next deploy starts again with what was built</td></tr>
+<tr><th scope="row">The new worker does not get ready</th><td>The running one was never stopped. The link and the App go back, and the deploy ends with an error</td></tr>
+<tr><th scope="row">The new worker took over and does not answer within 300 s</th><td>The release before is started again</td></tr>
+<tr><th scope="row">The deploy was killed</th><td>The next one asks the running worker what it loaded and restarts what still differs. An App it had closed is opened, and a waiting successor is removed. When only the script was ended, a switch that had begun keeps the lock and completes</td></tr>
+</tbody>
+</table>
+
 <p>Each check can be off on one machine. <code translate="no">openprogram dev checks</code> lists them; <code translate="no">openprogram dev checks performance off</code> switches one for every later deploy, whoever starts it.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Check</th><th scope="col">What it is</th></tr></thead>
 <tbody>
+<tr><th scope="row"><code translate="no">harness</code></th><td><a href="../testing/test-system.html#harness">Offline Harness regression tests before the development runtime is replaced</a></td></tr>
 <tr><th scope="row"><code translate="no">performance</code></th><td>The scenarios and the bundle budget</td></tr>
 <tr><th scope="row"><code translate="no">docs</code></th><td>The docs findings; they never stop a deploy</td></tr>
 <tr><th scope="row"><code translate="no">gate</code></th><td>The commits without a <a href="../testing/test-system.html#gate">recorded test run</a>; they never stop a deploy</td></tr>
@@ -56,16 +98,34 @@
 <tr><th scope="row">Worker</th><td>Started and authenticated through the development runtime under <code translate="no">OPENPROGRAM_PROFILE=dev</code></td></tr>
 <tr><th scope="row">Electron data</th><td><code translate="no">~/Library/Application Support/OpenProgram Dev</code></td></tr>
 <tr><th scope="row">Ignores</th><td>The stable App's install lock and release updates</td></tr>
-<tr><th scope="row">Build</th><td><code translate="no">scripts/release/build-desktop-shell.sh</code>: electron-builder with the release configuration minus the runtime, so the Electron pinned in <code translate="no">apps/desktop/package.json</code> runs here first. Built only when <code translate="no">apps/desktop</code> or the lockfile changed; otherwise the shell kept in <code translate="no">~/.openprogram-dev/desktop-shell</code> is named, signed and installed</td></tr>
-<tr><th scope="row">Signing</th><td><code translate="no">local-macos-signing.py sign --development</code>, the local identity; signs the outer App alone</td></tr>
-<tr><th scope="row">Install</th><td>Built next to the stable App, never into it. The bundle is swapped while the App is closed and reopened if it was open, in front only when the user was in it.</td></tr>
+<tr><th scope="row">Build</th><td><code translate="no">scripts/release/build-desktop-shell.sh</code>: electron-builder with the release configuration minus the runtime, so the Electron pinned in <code translate="no">apps/desktop/package.json</code> runs here first. Built only when <code translate="no">apps/desktop</code> or the lockfile changed; the last one is kept in <code translate="no">~/.openprogram-dev/desktop-shell</code>. An App with the same shell is not signed, replaced or closed</td></tr>
+<tr><th scope="row">Signing</th><td><code translate="no">local-macos-signing.py sign --development</code>, the local identity; signs the outer App alone. Its keychain: <a href="#signing-keychain">below</a></td></tr>
+<tr><th scope="row">Install</th><td>Built next to the stable App, never into it. The bundle is swapped while the App is closed. It is opened again if it was open, after the new worker answers and so without starting one, and in front only when the user was in it.</td></tr>
 <tr><th scope="row">Browser tool</th><td><code translate="no">programs/applications/browser/app_endpoint.py</code> picks the debugging port by profile, so the development agent never drives the stable App's tabs</td></tr>
 </tbody>
 </table>
 </details>
 
+<h3 id="signing-keychain">The signing keychain</h3>
+<p>A certificate used for signing has a keychain of its own, with a password no person knows. A program that looks for a password asks every keychain on the user's search list, and macOS prompts for each locked one. A signing keychain that stays there causes prompts nobody can answer.</p>
+<p><code translate="no">delivery/signing_keychain.py</code> prevents this for the development App, a <a href="developer-id.html">Developer ID release</a>, the release job and the binaries of a base; a contract test keeps every other file from changing a keychain or the list.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">On the list only for <code translate="no">codesign --sign</code></th><td>Added before the call and removed after it, also after an error, <code translate="no">SIGTERM</code>, <code translate="no">SIGHUP</code> or Ctrl-C. <code translate="no">man codesign</code> requires the list for the identity and its certificate chain. Verifying, notarizing and every <code translate="no">security</code> command work without it</td></tr>
+<tr><th scope="row">No automatic lock</th><td><code translate="no">set-keychain-settings</code> without <code translate="no">-l</code>, <code translate="no">-u</code> or <code translate="no">-t</code>, at creation and at each unlock, so a keychain made earlier gets it too</td></tr>
+<tr><th scope="row">Other entries stay</th><td>The list is read again before each write, and only our own entry is added or removed. An earlier copy is never written back. A list in an unknown form is not written</td></tr>
+<tr><th scope="row">Several signings</th><td>A lock file in <code translate="no">~/Library/Application Support/OpenProgram/signing-search-list</code> covers each read and write. Each signing holds a lock on a note of its own there; the last one that uses a keychain removes the entry</td></tr>
+<tr><th scope="row">A killed signing</th><td>The system releases the lock on its note. A write of the list it had started keeps the lock file until it ends, so it cannot undo a later one. The next signing, or the next deploy before it builds, removes the entry the note names. With no note, a deploy starts no program for this</td></tr>
+<tr><th scope="row">Cost</th><td>Six calls of <code translate="no">security</code> for a signing: two to unlock, two to add the entry, two to remove it</td></tr>
+<tr><th scope="row">Identity</th><td>The certificate and the password stay the same, so macOS keeps the permissions given to the App</td></tr>
+<tr><th scope="row">Sandbox</th><td>A candidate's build and trial can read neither <code translate="no">local-signing</code> nor <code translate="no">developer-id</code></td></tr>
+</tbody>
+</table>
+<p>For people: <a href="../../../capabilities/permissions.html#password-prompts">which password macOS asks for</a>.</p>
+
 <h3 id="signing-in">Signing in</h3>
-<p>The worker mints a new owner token on every start, so a deploy signs out browsers. The development App fetches its new token itself.</p>
+<p>The worker mints a new owner token on every start, so a deploy that restarts it signs out browsers. The development App fetches its new token itself.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Result</th></tr></thead>
 <tbody>
@@ -92,9 +152,9 @@
 <tbody>
 <tr><th scope="row">1</th><td>Wait for the calling turn to be saved</td><td><code translate="no">preparing</code></td></tr>
 <tr><th scope="row">2</th><td>Rebase the candidate onto <code translate="no">dev</code> in its worktree, then <code translate="no">git merge --ff-only</code> in the primary checkout. A moved <code translate="no">dev</code> or a held <code translate="no">index.lock</code> retries up to 10 times with backoff</td><td><code translate="no">building</code></td></tr>
-<tr><th scope="row">3</th><td><code translate="no">openprogram dev deploy &lt;sha&gt;</code>, which restarts the worker the request came from; skipped when the instance already serves the commit</td><td><code translate="no">building</code></td></tr>
+<tr><th scope="row">3</th><td><code translate="no">openprogram dev deploy &lt;sha&gt;</code>, which restarts the worker the request came from when its code changed; skipped when the instance already serves the commit</td><td><code translate="no">building</code></td></tr>
 <tr><th scope="row">4</th><td>System probe against port 18200 and the <code translate="no">dev</code> state directory, then a browser probe: open the signed-in Web app until the message box appears</td><td><code translate="no">building</code></td></tr>
-<tr><th scope="row">5</th><td>The result reaches the origin conversation through the ordinary delivery and follow-up turn on the restarted worker</td><td><code translate="no">succeeded</code></td></tr>
+<tr><th scope="row">5</th><td>The result reaches the origin conversation through the ordinary delivery and follow-up turn on the worker that runs then</td><td><code translate="no">succeeded</code></td></tr>
 </tbody>
 </table>
 <p class="note">The probe compares the doctor rows with the instance's own before the change, so a row already failing, such as a login development lacks, blocks nothing. The stable App is never waited for or touched.</p>
@@ -112,7 +172,7 @@
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Backend</th><td>Picked by <code translate="no">openprogram/operations/self_update/control/backend.py</code>; this one is <code translate="no">control/dev_deploy.py</code></td></tr>
-<tr><th scope="row">Location</th><td>A private copy of the runtime under <code translate="no">&lt;state&gt;/self-updates/&lt;id&gt;/controller</code>, outside the development runtime: the deploy replaces that runtime, and the code imports lazily</td></tr>
+<tr><th scope="row">Location</th><td>A private copy of the runtime under <code translate="no">&lt;state&gt;/self-updates/&lt;id&gt;/controller</code>, outside the development runtime, with only the release in use: later deploys remove releases, and the code imports lazily</td></tr>
 <tr><th scope="row">Runs as</th><td>A launchd job on macOS, a detached session elsewhere, with neither a session nor a profile in its environment. A worker start restarts one that died</td></tr>
 <tr><th scope="row">Restart</th><td>Steps are idempotent. A journal in the update's directory records the landed commit, so a restart continues from its phase</td></tr>
 <tr><th scope="row">Undo</th><td><code translate="no">self_update(action="undo", target=&lt;commit&gt;)</code> makes a <code translate="no">git revert</code> in a worktree of <code translate="no">dev</code> and submits it as a normal <code translate="no">prepare</code></td></tr>

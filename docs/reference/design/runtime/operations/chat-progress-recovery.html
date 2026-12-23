@@ -13,7 +13,7 @@
 <tr><th scope="row">Tool results</th><td>Update their matching block</td></tr>
 <tr><th scope="row">Success</th><td>Final persistence stays authoritative</td></tr>
 <tr><th scope="row">Error</th><td>Metadata merges with stored progress; blocks stay, with an error notice added</td></tr>
-<tr><th scope="row">During a read</th><td><code translate="no">stream_event</code> and <code translate="no">transcript_update</code> frames for that session wait behind the read's reply and arrive in order, so a read captured earlier cannot undo an error. The error reaches the row as a transcript update; the terminal <code translate="no">chat_response</code> only ends the run</td></tr>
+<tr><th scope="row">During a read</th><td>The socket holds this session's <code translate="no">stream_event</code> and <code translate="no">transcript_update</code> frames in order until its last read finishes. If the session exceeds the frame limit or the socket exceeds its byte budget for held frames, the server drops only this session's held frames and sends one <code translate="no">transcript_gap</code> after the read. The client rereads the affected views from the server. The transcript carries the error on the row. The terminal <code translate="no">chat_response</code> only ends the run.</td></tr>
 <tr><th scope="row">Reasoning</th><td>Only thinking events already shown live</td></tr>
 </tbody>
 </table>

@@ -17,7 +17,8 @@ import time
 
 _log = logging.getLogger(__name__)
 
-from openprogram.host.processes import ProcessStore, channel, control, scoped_records, start
+from openprogram.host.processes import ProcessStore, channel, control, record_changes, scoped_records, start
+from openprogram.host.processes.output import omitted
 from openprogram.host.processes.store import LIVE, TERMINAL
 
 # Codex unified_exec constants.
@@ -43,8 +44,12 @@ class HeadTailBuffer:
         self.head = bytearray()
         self.tail = bytearray()
         self.omitted = 0
+        self._markers: list[tuple[int, bytes]] = []
 
-    def push(self, chunk: bytes) -> None:
+    def push(self, chunk: bytes, missing: int = 0) -> None:
+        """``missing`` bytes were not kept in the record; ``chunk`` says so in their place."""
+        if missing:
+            self._markers.append((missing, omitted(missing)))
         room = self.head_budget - len(self.head)
         if room > 0:
             self.head += chunk[:room]
@@ -58,8 +63,12 @@ class HeadTailBuffer:
     def text(self) -> str:
         if not self.omitted:
             return bytes(self.head + self.tail).decode("utf-8", errors="replace")
+        # A marker of the record that fell into the omitted middle counts here.
+        omitted_bytes = self.omitted + sum(
+            missing - len(marker) for missing, marker in self._markers
+            if marker not in self.head and marker not in self.tail)
         return (bytes(self.head).decode("utf-8", errors="replace")
-                + f"\n... {self.omitted} bytes omitted ...\n"
+                + omitted(omitted_bytes).decode()
                 + bytes(self.tail).decode("utf-8", errors="replace"))
 
 
@@ -68,7 +77,6 @@ class Reply:
     record: dict
     output: str
     wall_time: float
-    dropped: int = 0
     note: str = ""
 
     @property
@@ -90,8 +98,6 @@ class Reply:
             lines.append(f"backend={record['backend_id']}")
         if self.note:
             lines.append(self.note)
-        if self.dropped:
-            lines.append(f"... {self.dropped} earlier bytes were dropped before they were read ...")
         lines.append("Output:")
         return "\n".join(lines) + "\n" + self.output
 
@@ -124,7 +130,6 @@ def collect(store: ProcessStore, process_id: str, yield_ms: int, started: float,
     from openprogram.host.cancellation import Cancelled, check_cancelled, on_cancel
 
     buffer = HeadTailBuffer()
-    dropped = 0
     note = ""
     deadline = started + yield_ms / 1000
     pending_stream = bytearray()
@@ -165,24 +170,22 @@ def collect(store: ProcessStore, process_id: str, yield_ms: int, started: float,
                     note = "Cancelled; the command was stopped"
                     deadline = time.monotonic() + 5
                 chunk, lost = store.take(process_id)
-                buffer.push(chunk)
+                buffer.push(chunk, lost)
                 if chunk and on_update is not None:
                     pending_stream.extend(chunk)
                     _flush_stream(force=False)
-                dropped += lost
                 record = store.get(process_id)
                 if record["status"] in LIVE and watch.ended and record.get("supervisor_pid"):
                     # Its supervisor ended without writing the command's end.
-                    store.supervisor_ended(process_id, record["supervisor_pid"])
+                    record_changes.supervisor_gone(store, process_id, record["supervisor_pid"])
                     record = store.get(process_id)
                 if record["status"] in TERMINAL:
                     # The supervisor appends the last output before the final status.
                     chunk, lost = store.take(process_id)
-                    buffer.push(chunk)
+                    buffer.push(chunk, lost)
                     if chunk and on_update is not None:
                         pending_stream.extend(chunk)
                     _flush_stream(force=True)
-                    dropped += lost
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or (watch.ended and record["status"] == "unknown"):
@@ -196,7 +199,7 @@ def collect(store: ProcessStore, process_id: str, yield_ms: int, started: float,
     if record["status"] in TERMINAL:
         fields["reported"] = True
     record = store.update(process_id, **fields)
-    return Reply(record, buffer.text(), time.monotonic() - started, dropped, note)
+    return Reply(record, buffer.text(), time.monotonic() - started, note)
 
 
 def make_room(store: ProcessStore, session_id: str) -> str:

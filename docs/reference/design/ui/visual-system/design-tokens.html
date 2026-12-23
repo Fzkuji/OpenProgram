@@ -136,7 +136,7 @@
 <table class="stack">
 <thead><tr><th scope="col">group</th><th scope="col">tokens</th><th scope="col">used by</th></tr></thead>
 <tbody>
-<tr><th scope="row">session status</th><td><code translate="no">--status-working</code> <code translate="no">--status-needs-input</code> <code translate="no">--status-failed</code> <code translate="no">--status-unread</code> <code translate="no">--status-refresh-done</code></td><td>the sidebar's session markers, the refresh flash</td></tr>
+<tr><th scope="row">session status</th><td><code translate="no">--status-working</code> <code translate="no">--status-needs-input</code> <code translate="no">--status-needs-input-ink</code> <code translate="no">--status-failed</code> <code translate="no">--status-unread</code> <code translate="no">--status-refresh-done</code></td><td>sidebar session markers, counts on yellow badges and the refresh flash</td></tr>
 <tr><th scope="row">permission tiers</th><td><code translate="no">--permission-deny</code> <code translate="no">--permission-ask</code> <code translate="no">--permission-allow</code></td><td>the project permissions dots</td></tr>
 <tr><th scope="row">error text</th><td><code translate="no">--error-form</code> <code translate="no">--error-message-edit</code> <code translate="no">--error-document</code></td><td>plugin dialogs, the message editor, the document window</td></tr>
 <tr><th scope="row">catalog pills</th><td><code translate="no">--pill-warn</code> <code translate="no">--pill-danger</code></td><td>the skills catalog's hover tints</td></tr>
@@ -246,9 +246,12 @@
 <tr><th scope="row">Font</th><td>Size off the <code translate="no">--fs-*</code> tiers, arbitrary <code translate="no">text-[…]</code>, stock <code translate="no">text-xs</code> to <code translate="no">text-2xl</code>, a font named by hand, the <code translate="no">font</code> shorthand, forced <code translate="no">tabular-nums</code> (Settings owns typeface and digits)</td></tr>
 <tr><th scope="row">Weight</th><td>Anything but 400, 500, 600, 700</td></tr>
 <tr><th scope="row">Radius</th><td>px, arbitrary <code translate="no">rounded-[…]</code>, bare <code translate="no">rounded</code>, <code translate="no">rounded-3xl</code> and up, <code translate="no">--radius</code>, a <code translate="no">--radius-*</code> that is not a tier</td></tr>
-<tr><th scope="row">Ink</th><td><code translate="no">--text-tertiary</code>, <code translate="no">--text-dim</code>, <code translate="no">text-[var(--text-*)]</code>, shadcn ink names outside <code translate="no">components/ui</code></td></tr>
+<tr><th scope="row">Ink</th><td><code translate="no">--text-tertiary</code>, <code translate="no">--text-dim</code>, <code translate="no">text-[var(--text-*)]</code>, shadcn ink names and <code translate="no">var(--muted-foreground)</code> outside <code translate="no">components/ui</code> and <code translate="no">app/styles/design/</code></td></tr>
+<tr><th scope="row">Fill</th><td><code translate="no">bg-accent</code> at rest outside <code translate="no">components/ui</code>; it is the hover wash</td></tr>
+<tr><th scope="row">Undefined names</th><td><code translate="no">--status-error</code>, <code translate="no">--border-active</code>, <code translate="no">--border-subtle</code>, <code translate="no">--bg-subtle</code>, <code translate="no">--text</code>, <code translate="no">--z-modal</code>, <code translate="no">--overlay-backdrop</code>, <code translate="no">--ui-input-h</code>, in every file</td></tr>
+<tr><th scope="row">Hover motion</th><td><code translate="no">:hover</code> that moves an element vertically or scales it, in CSS or as <code translate="no">hover:translate-y-…</code>, <code translate="no">hover:scale-…</code></td></tr>
 <tr><th scope="row">Icon</th><td>A <code translate="no">size</code> below 28 that is not a tier</td></tr>
-<tr><th scope="row">Colour</th><td><code translate="no">#hex</code>, <code translate="no">rgb()</code>, <code translate="no">hsl()</code> outside <code translate="no">app/styles/themes/</code>, <code translate="no">app/styles/design/</code> and custom-property lines in <code translate="no">app/styles/</code></td></tr>
+<tr><th scope="row">Colour</th><td><code translate="no">#hex</code>, <code translate="no">rgb()</code>, <code translate="no">hsl()</code> outside <code translate="no">app/styles/themes/</code>, <code translate="no">app/styles/design/</code> and custom-property lines in <code translate="no">app/styles/</code>; Tailwind's own palette (<code translate="no">text-red-500</code>)</td></tr>
 <tr><th scope="row">Module layout</th><td>More layout-only rules than <code translate="no">apps/web/scripts/ui/module-layout-baseline.json</code> allows; a new module may have none. <code translate="no">node apps/web/scripts/ui/check-design-tokens.mjs --write-layout-baseline</code> lowers the numbers</td></tr>
 </tbody>
 </table>
@@ -257,6 +260,7 @@
 <ul>
 <li>APIs that take pixels: xterm, Mermaid, canvas, Electron views.</li>
 <li>Framer Motion's numeric radius on the Agent cards.</li>
+<li>Hover motion: the phone app, the top bar chips' menu icons, the canvas overview's windows (scale only for the last two).</li>
 <li>The input box: its radii, weights and icons stay as drawn.</li>
 <li>A line that says <code translate="no">glyph:</code>, <code translate="no">shape:</code> or <code translate="no">mask:</code>.</li>
 <li><code translate="no">COLOUR_DATA</code>: user-picked palettes and chart series, artwork (Launchpad and memory icons, code rain, search-provider glyphs), APIs taking a colour string (canvas, WebGL, xterm, Mermaid, pdf.js, the web manifest), the effort heat scale computed as <code translate="no">hsl()</code>.</li>

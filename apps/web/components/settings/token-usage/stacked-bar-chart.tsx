@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useTranslation } from "@/lib/i18n";
 import local from "./usage.module.css";
@@ -39,12 +39,15 @@ export function computeYAxisTicks(
 
 const PAD = { t: 14, r: 16, b: 26, l: 52 };
 
-// Made once: `toLocaleDateString` with options builds a formatter per call,
-// and the chart labels every day.
-const DAY = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-
-function fmtDate(ts: number): string {
-  return DAY.format(new Date(ts * 1000));
+const DAY_FORMATS = new Map<string, Intl.DateTimeFormat>();
+function formatChartDay(ts: number, locale: string): string {
+  const tag = locale === "zh" ? "zh-CN" : "en-US";
+  let fmt = DAY_FORMATS.get(tag);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(tag, { month: "short", day: "numeric" });
+    DAY_FORMATS.set(tag, fmt);
+  }
+  return fmt.format(new Date(ts * 1000));
 }
 
 /** Daily stacked bars with a y scale, date ticks and a hover total.
@@ -69,11 +72,14 @@ export function StackedBarChart({
   /** A horizontal reference line, in the values' unit. */
   line?: number | null;
 }) {
-  const { text } = useTranslation();
+  const { locale, text } = useTranslation();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [w, setW] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
   const H = height;
+  const innerH = H - PAD.t - PAD.b;
+
+  const fmtDate = useCallback((ts: number) => formatChartDay(ts, locale), [locale]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -108,7 +114,8 @@ export function StackedBarChart({
     );
 
     const stackList = points.map((p, d) => {
-      const x = PAD.l + d * slot + gap / 2;
+      const slotX = PAD.l + d * slot;
+      const x = slotX + gap / 2;
       let accH = 0;
       const segments = p.values.map((val, ci) => {
         const h = active ? (val / mx) * innerH : 0;
@@ -116,7 +123,7 @@ export function StackedBarChart({
         accH += h;
         return seg;
       });
-      return { d, x, ts: p.ts, segments, total: dayTotals[d] };
+      return { d, x, slotX, slotW: slot, ts: p.ts, segments, total: dayTotals[d] };
     });
 
     const tickCount = Math.min(nDays, 6);
@@ -127,7 +134,7 @@ export function StackedBarChart({
 
     const ly = active && line != null && line > 0 ? PAD.t + innerH - (line / mx) * innerH : null;
     return { stacks: stackList, ticks: tickList, yTicks: yTickList, lineY: ly, hasActivity: active };
-  }, [points, colors, format, line, w, nDays, H]);
+  }, [points, colors, format, fmtDate, line, w, nDays, H]);
 
   if (nDays === 0) {
     return (
@@ -173,6 +180,22 @@ export function StackedBarChart({
             .map((st) => (
               <rect key={`empty-${st.d}`} x={st.x} y={H - PAD.b - 1} width={st.segments[0]?.w ?? 2} height={1} fill="var(--border)" />
             ))}
+          {stacks.map((st) => (
+            <rect
+              key={`hit-${st.d}`}
+              x={st.slotX}
+              y={PAD.t}
+              width={st.slotW}
+              height={Math.max(innerH, 1)}
+              fill="transparent"
+              tabIndex={0}
+              aria-label={`${fmtDate(st.ts)}: ${tip(st.total)}`}
+              onMouseEnter={() => setHover(st.d)}
+              onMouseLeave={() => setHover(null)}
+              onFocus={() => setHover(st.d)}
+              onBlur={() => setHover(null)}
+            />
+          ))}
           {lineY != null && (
             <line x1={PAD.l} x2={w - PAD.r} y1={lineY} y2={lineY} stroke="var(--warning-soft)" strokeDasharray="3,3" strokeWidth="1.5" data-line="pace" />
           )}

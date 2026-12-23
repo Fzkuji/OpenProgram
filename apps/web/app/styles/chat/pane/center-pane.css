@@ -105,13 +105,15 @@ html[data-canvas-fullscreen] .center-body {
   box-shadow: var(--composer-shadow);
   overflow: hidden;
 }
-/* Only the session pane and the floating previews over it stay: the
-   canvas's other panes and its pane controls step aside, and the session
-   pane fills the body (its split geometry is inline, hence !important). */
-html[data-canvas-fullscreen] .center-body > :not(.center-pane-chat):not([data-pip="true"]) {
+/* Only the active fullscreen target pane (primary chat host or split
+   PeerSessionPane) and floating PiP previews stay visible; every other pane
+   and canvas control steps aside while the target fills the body (its split
+   geometry is inline, hence !important). */
+html[data-canvas-fullscreen] .center-body > :not([data-fullscreen-target="true"]):not([data-pip="true"]) {
   display: none !important;
 }
-html[data-canvas-fullscreen] .center-body > .center-pane-chat {
+html[data-canvas-fullscreen] .center-body > [data-fullscreen-target="true"] {
+  display: flex !important;
   inset: 0 !important;
   width: 100% !important;
   height: 100% !important;

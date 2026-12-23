@@ -3,6 +3,13 @@ from __future__ import annotations
 import pytest
 
 
+def _one_topic(root, text, *, name="one"):
+    path = root / "topics" / f"{name}.md"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"# {name.capitalize()}\n\n{text} ^ev-{name}\n", encoding="utf-8")
+    return path
+
+
 def test_memory_settings_are_declared_and_validated(monkeypatch):
     from openprogram.state.settings import get_settings, set_setting
 
@@ -131,18 +138,10 @@ def test_embedding_search_without_onnx_runtime_is_unavailable(
 
     from openprogram.state.memory.management.transaction import TransactionError
     from openprogram.state.memory.retrieval import embedding, inspect
-    from openprogram.state.memory.retrieval.bm25 import MemoryEvent
 
-    event = MemoryEvent(
-        event_id="ev_one", path="topics/one.md", line=1,
-        headings=["One"], date="2026-08-16", dates=["2026-08-16"],
-        content="remember this", refs=[],
-    )
+    _one_topic(tmp_path, "remember this")
     monkeypatch.setitem(sys.modules, "onnxruntime", None)
     monkeypatch.setattr(embedding, "_default_encoder", None)
-    monkeypatch.setattr(
-        embedding.MemoryEmbeddingIndex, "_events", lambda _self: [event],
-    )
     inspect._clear_search_index_cache_for_tests()
 
     with pytest.raises(TransactionError) as error:
@@ -278,7 +277,6 @@ def test_embedding_search_never_requests_network_model_loading(
     import numpy as np
 
     from openprogram.state.memory.retrieval import embedding, inspect
-    from openprogram.state.memory.retrieval.bm25 import MemoryEvent
 
     seen = []
 
@@ -290,37 +288,41 @@ def test_embedding_search_never_requests_network_model_loading(
         seen.append(kwargs)
         return FakeEncoder()
 
-    event = MemoryEvent(
-        event_id="ev_one", path="topics/one.md", line=1,
-        headings=["One"], date="2026-08-16", dates=["2026-08-16"],
-        content="remember the local model", refs=[],
-    )
+    _one_topic(tmp_path, "remember the local model")
     monkeypatch.setattr(embedding, "load_encoder", load_encoder)
     monkeypatch.setattr(embedding, "_default_encoder", None)
-    monkeypatch.setattr(embedding.MemoryEmbeddingIndex, "_events", lambda _self: [event])
 
     result = inspect.search(tmp_path, "local model", method="embedding")
 
-    assert result["results"][0]["event_id"] == "ev_one"
+    assert result["results"][0]["event_id"] == "ev-one"
     assert seen == [{"local_files_only": True}]
 
 
 def test_local_backend_uses_live_memory_settings(tmp_path, monkeypatch):
+    from openprogram.state.memory import store
     from openprogram.state.memory.local_backend import LocalMemoryBackend
-    from openprogram.state.memory.management.config import MemoryConfig
 
-    configured = MemoryConfig(
-        writer_enabled=False,
-        retrieval_method="embedding",
-        retrieval_top_k=3,
-        core_inject=False,
-    )
-    monkeypatch.setattr(
-        "openprogram.state.memory.local_backend.load_memory_config",
-        lambda: configured,
-    )
-    monkeypatch.setattr("openprogram.state.memory.store.ensure", lambda: tmp_path)
+    memory = {
+        "writer": {"enabled": False},
+        "retrieval": {"method": "bm25", "top_k": 5},
+        "core": {"inject": False},
+    }
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"memory": memory})
 
+    backend = LocalMemoryBackend()
+    assert backend.search("remembered") == ""
+    root = store.root()
+    assert not (root / ".git").exists()
+
+    (root / "topics").mkdir()
+    (root / "topics" / "tea.md").write_text(
+        "# Tea\n\nThe remembered tea preference is oolong. ^abc12345\n", encoding="utf-8",
+    )
+    assert "oolong" in backend.search("remembered")
+
+    # Change both settings on the same backend without loading an embedding model.
+    memory["retrieval"] = {"method": "embedding", "top_k": 3}
     called = {}
 
     def fake_search(_root, query, **kwargs):
@@ -337,13 +339,13 @@ def test_local_backend_uses_live_memory_settings(tmp_path, monkeypatch):
         ),
     )
 
-    backend = LocalMemoryBackend()
     assert backend.system_prompt() == ""
     assert backend.search("remembered") == ""
     assert called == {
         "query": "remembered",
         "method": "embedding",
         "top_k": 6,  # twice the setting; the relevance floor then keeps at most 3
+        "wait": 1.0,  # a turn does not wait for a large memory to be indexed
     }
     assert backend.write(session_id="s1", force=True) is None
 
@@ -402,49 +404,33 @@ def test_hybrid_search_fuses_results(
     assert seen["embedding_prefix"] is None
 
 
-def test_bm25_search_reuses_its_index_until_workspace_changes(
-    tmp_path, monkeypatch,
-):
-    from openprogram.state.memory.retrieval import bm25, inspect
+def test_searches_read_a_topic_only_after_it_changed(tmp_path, monkeypatch):
+    from openprogram.state.memory.retrieval import index, inspect
 
-    topic = tmp_path / "topics/one.md"
-    topic.parent.mkdir()
-    topic.write_text("# One\n", encoding="utf-8")
-    # A per-file cache an older build left beside the workspace goes away.
-    stale = tmp_path / ".scriptorium-bm25.json"
-    stale.write_text("{}", encoding="utf-8")
-    built = []
-    original = bm25.topic_events
-
-    def counted(*args, **kwargs):
-        built.append(args)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(bm25, "topic_events", counted)
+    topic = _one_topic(tmp_path, "The first note.")
+    _one_topic(tmp_path, "The second note.", name="two")
+    read = []
+    original = index.read_topic_file
+    monkeypatch.setattr(index, "read_topic_file", lambda path, *args, **kwargs: (
+        read.append(path.name), original(path, *args, **kwargs))[1])
     inspect._clear_search_index_cache_for_tests()
 
     inspect.search(tmp_path, "first")
-    assert len(built) == 1
+    assert read == ["one.md", "two.md"]
     inspect.search(tmp_path, "second")
-    assert len(built) == 1
+    assert read == ["one.md", "two.md"]
     topic.write_text("# One\n\nChanged.\n", encoding="utf-8")
-    inspect.search(tmp_path, "third")
-
-    assert len(built) == 2
-    assert not stale.exists()
+    assert inspect.search(tmp_path, "changed")["results"][0]["path"] == "topics/one.md"
+    assert read == ["one.md", "two.md", "one.md"]
 
 
-def test_embedding_search_reuses_document_vectors_until_workspace_changes(
-    tmp_path, monkeypatch,
-):
+def test_embedding_search_encodes_a_paragraph_only_once(tmp_path, monkeypatch):
     import numpy as np
 
     from openprogram.state.memory.retrieval import embedding, inspect
-    from openprogram.state.memory.retrieval.bm25 import MemoryEvent
 
-    topic = tmp_path / "topics/one.md"
-    topic.parent.mkdir()
-    topic.write_text("# One\n", encoding="utf-8")
+    topic = _one_topic(tmp_path, "remember the cached document")
+    _one_topic(tmp_path, "another document", name="two")
     encoded = []
 
     class FakeEncoder:
@@ -452,14 +438,6 @@ def test_embedding_search_reuses_document_vectors_until_workspace_changes(
             encoded.append(list(values))
             return np.ones((len(values), 2), dtype=float)
 
-    event = MemoryEvent(
-        event_id="ev_one", path="topics/one.md", line=1,
-        headings=["One"], date="2026-08-16", dates=["2026-08-16"],
-        content="remember the cached document", refs=[],
-    )
-    monkeypatch.setattr(
-        embedding.MemoryEmbeddingIndex, "_events", lambda _self: [event],
-    )
     monkeypatch.setattr(
         embedding, "load_default_encoder", lambda **_kwargs: FakeEncoder(),
     )
@@ -467,9 +445,11 @@ def test_embedding_search_reuses_document_vectors_until_workspace_changes(
 
     inspect.search(tmp_path, "first", method="embedding")
     inspect.search(tmp_path, "second", method="embedding")
-    topic.write_text("# One\n\nChanged.\n", encoding="utf-8")
+    topic.write_text("# One\n\nremember the cached document ^ev-one\n\nChanged.\n", encoding="utf-8")
     inspect.search(tmp_path, "third", method="embedding")
 
-    assert [len(batch) for batch in encoded] == [1, 1, 1, 1, 1]
+    # Two paragraphs, a query, a query, the new paragraph and a query. The
+    # file that changed keeps the vector of the paragraph that did not.
+    assert [len(batch) for batch in encoded] == [2, 1, 1, 1, 1]
     assert "remember the cached document" in encoded[0][0]
-    assert "remember the cached document" in encoded[3][0]
+    assert encoded[3][0].startswith("Changed.")

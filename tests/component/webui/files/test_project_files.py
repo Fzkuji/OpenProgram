@@ -1138,6 +1138,21 @@ def test_raw_image_inline_with_hardening_headers(client, project_root):
     assert "content-disposition" not in r.headers  # inline, <img> needs it
 
 
+def test_raw_looks_for_the_project_beside_the_event_loop(client, project_root, monkeypatch):
+    """A project whose folder is gone waits seconds for a search of the disk."""
+    threads = []
+
+    def resolve(project_id, path):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        threads.append(project_id)
+        return None, "project location unavailable: missing"
+
+    monkeypatch.setattr(ws_files, "_resolve", resolve)
+    assert client.get("/files/raw", params={"project_id": "p1", "path": "pic.png"}).status_code == 404
+    assert threads == ["p1"]
+
+
 def test_raw_non_image_is_octet_stream_attachment(client, project_root):
     (project_root / "page.html").write_text("<script>alert(1)</script>",
                                             encoding="utf-8")

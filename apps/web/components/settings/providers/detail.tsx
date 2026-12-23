@@ -243,8 +243,8 @@ function ProviderDetail({
       {(provider.custom || provider.local) && provider.kind !== "cli" ? (
         <section className="flex flex-col gap-3" aria-label={text("Add model by id", "手动添加模型")}>
           <SettingsHeading title={text("Add model by id", "手动添加模型")} />
-          <Field orientation="horizontal" data-invalid={manualError ? true : undefined}>
-            <Input placeholder={text("model id (e.g. my-model)", "模型 id（如 my-model）")} aria-label={text("Model id", "模型 id")} value={manualId}
+          <Field orientation="horizontal" className="flex-wrap" data-invalid={manualError ? true : undefined}>
+            <Input className="min-w-[180px] flex-1" placeholder={text("model id (e.g. my-model)", "模型 id（如 my-model）")} aria-label={text("Model id", "模型 id")} value={manualId}
               onChange={(e) => setManualId(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void addManualModel(); }} />
             {provider.local ? (
               <>

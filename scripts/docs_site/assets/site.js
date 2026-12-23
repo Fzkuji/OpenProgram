@@ -520,6 +520,7 @@
     if (!u.pathname.startsWith(BASE)) return false;
     const p = u.pathname;
     if (p.endsWith(".raw.html")) return false; // standalone full pages
+    if (p.endsWith("/latest.html")) return false; // download redirector, never SPA-swapped
     return p.endsWith(".html") || p.endsWith("/");
   }
 

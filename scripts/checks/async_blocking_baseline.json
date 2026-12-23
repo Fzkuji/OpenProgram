@@ -1,8 +1,1216 @@
 {
+  "openprogram/extensions/mcp/apps.py": {
+    "import openprogram.extensions.mcp.adapter": 1,
+    "import openprogram.extensions.mcp.registry": 1
+  },
+  "openprogram/extensions/mcp/client.py": {
+    "import mcp": 1,
+    "import mcp.client.auth": 1,
+    "import mcp.client.sse": 1,
+    "import mcp.client.streamable_http": 1,
+    "import mcp.shared.auth": 2,
+    "import mcp.types": 11,
+    "import openprogram.extensions.mcp.elicitation": 1,
+    "import openprogram.extensions.mcp.oauth_flow": 2,
+    "import openprogram.extensions.mcp.sampling": 1,
+    "import openprogram.extensions.mcp.token_storage": 1,
+    "import openprogram.host.sandbox.network_runner": 1
+  },
+  "openprogram/extensions/mcp/elicitation.py": {
+    "import mcp": 1
+  },
   "openprogram/extensions/mcp/oauth_flow.py": {
     "webbrowser.open": 1
   },
+  "openprogram/extensions/mcp/registry.py": {
+    "import openprogram.extensions.mcp.oauth_flow": 1
+  },
+  "openprogram/extensions/mcp/sampling.py": {
+    "import mcp": 1,
+    "import openprogram.models.providers.streaming.background_llm": 1
+  },
+  "openprogram/extensions/skills/discovery.py": {
+    ".mkdir": 4,
+    ".write_bytes": 2
+  },
+  "openprogram/host/sandbox/network_runner.py": {
+    "import openprogram.host.sandbox.credential_proxy": 1
+  },
+  "openprogram/host/security/safe_http.py": {
+    ".unlink": 1,
+    "os.fsync": 1,
+    "tempfile.mkstemp": 1
+  },
+  "openprogram/interfaces/a2a/client.py": {
+    "import openprogram.host.security.safe_http": 1
+  },
+  "openprogram/interfaces/a2a/executor.py": {
+    "import openprogram.host.security.safe_http": 1,
+    "import openprogram.interfaces.a2a.client": 2,
+    "store get_a2a_store": 3
+  },
+  "openprogram/interfaces/a2a/routes.py": {
+    "import openprogram.extensions.mcp.elicitation": 2,
+    "store get_a2a_store": 3
+  },
+  "openprogram/interfaces/app/app.py": {
+    "import mcp.server.stdio": 1
+  },
+  "openprogram/interfaces/channels/implementations/discord.py": {
+    "import discord": 1,
+    "import openprogram.host.security.safe_http": 1
+  },
+  "openprogram/interfaces/cli/commands/capabilities/mesh.py": {
+    "import openprogram.operations.mesh.p2p_pairing": 2,
+    "import openprogram.operations.mesh.p2p_udp": 2,
+    "import openprogram.operations.mesh.relay_rpc": 2
+  },
   "openprogram/interfaces/cli/commands/providers/keys.py": {
     "webbrowser.open": 1
+  },
+  "openprogram/interfaces/mcp_server/http_transport.py": {
+    "store get_mcp_task_store": 7
+  },
+  "openprogram/interfaces/mcp_server/oauth21.py": {
+    "import openprogram.host.security.safe_http": 1,
+    "store get_oauth21_store": 4
+  },
+  "openprogram/interfaces/mcp_server/server.py": {
+    "store get_mcp_task_store": 5
+  },
+  "openprogram/interfaces/mcp_server/service.py": {
+    "import openprogram.runtime.agent.tool_defaults": 1,
+    "import openprogram.runtime.agent.turns.request": 2,
+    "import openprogram.runtime.permissions.approvals.approval": 1,
+    "import openprogram.runtime.permissions.rule": 2,
+    "store default_store": 1,
+    "store default_store.get_execution": 1
+  },
+  "openprogram/interfaces/sdk/client.py": {
+    "import openprogram.runtime.execution.control.command_schema": 1
+  },
+  "openprogram/interfaces/sdk/connection.py": {
+    "import httpx": 1,
+    "import websockets.asyncio.client": 1,
+    "import websockets.exceptions": 3
+  },
+  "openprogram/interfaces/sdk/resources/executions.py": {
+    "import openprogram.interfaces.sdk.middleware": 1,
+    "import openprogram.runtime.execution.control.command_schema": 1
+  },
+  "openprogram/interfaces/sdk/resources/integrations.py": {
+    "import httpx": 1
+  },
+  "openprogram/interfaces/server/frontend.py": {
+    "import httpx": 2,
+    "import websockets": 1
+  },
+  "openprogram/interfaces/server/owner_auth.py": {
+    "import openprogram.models.gateway": 1,
+    "import openprogram.models.gateway.attribution": 2,
+    "import openprogram.programs._host.ui.state": 1,
+    "store get_api_key_store": 2,
+    "store get_mesh_state_store": 1,
+    "store get_oauth21_store": 1,
+    "store get_saml_config_store": 1
+  },
+  "openprogram/interfaces/server/remote_machines/computer_use.py": {
+    "import openprogram.programs.tools.computer_use.computer_use.providers": 1
+  },
+  "openprogram/interfaces/server/remote_machines/forward.py": {
+    "import openprogram.host.machines": 1,
+    "import openprogram.host.machines.peer": 1
+  },
+  "openprogram/interfaces/server/remote_machines/http_proxy.py": {
+    "import openprogram.host.machines": 1,
+    "import openprogram.host.machines.peer": 1
+  },
+  "openprogram/interfaces/server/remote_machines/links.py": {
+    "import openprogram.host.machines.peer": 1,
+    "import openprogram.host.security.websocket_proxy": 1,
+    "import openprogram.interfaces.server.handshake": 1,
+    "import openprogram.interfaces.server.remote_machines.forward": 1,
+    "import websockets.asyncio.client": 1,
+    "import websockets.exceptions": 1
+  },
+  "openprogram/interfaces/server/remote_machines/mesh_bridge.py": {
+    "import openprogram.operations.mesh.relay_rpc": 1,
+    "import openprogram.operations.mesh.turn_stream": 1,
+    "store active_mesh_store": 1
+  },
+  "openprogram/interfaces/server/routes/anthropic_compatible.py": {
+    "import openprogram.runtime.conversation.turn_admission.turn_input": 1
+  },
+  "openprogram/interfaces/server/routes/catalog/applications.py": {
+    ".execute": 2,
+    ".read_text": 2,
+    "import jsonschema.exceptions": 1,
+    "import openprogram.interfaces.server.websocket_actions.files.mutations": 1,
+    "import openprogram.programs._host.ui.bindings": 2,
+    "import openprogram.programs._host.ui.export": 1
+  },
+  "openprogram/interfaces/server/routes/catalog/commands.py": {
+    "import openprogram.extensions.mcp.registry": 1,
+    "import openprogram.runtime.commands.dispatch": 1,
+    "import openprogram.runtime.commands.template": 1
+  },
+  "openprogram/interfaces/server/routes/catalog/playbooks.py": {
+    "store default_store": 1,
+    "store get_playbook_store": 7
+  },
+  "openprogram/interfaces/server/routes/catalog/plugins.py": {
+    "import openprogram.extensions.plugins": 5,
+    "import openprogram.extensions.plugins.manifest": 1
+  },
+  "openprogram/interfaces/server/routes/catalog/skills.py": {
+    ".mkdir": 1,
+    ".write_text": 2,
+    "import openprogram.extensions.skills.discovery": 4,
+    "import openprogram.extensions.skills.loader": 3,
+    "import openprogram.extensions.skills.tool": 1
+  },
+  "openprogram/interfaces/server/routes/chat.py": {
+    "import openprogram.interfaces.server.server_runtime.sessions_overview": 1,
+    "import openprogram.interfaces.server.websocket_actions.chat": 1,
+    "import openprogram.interfaces.server.websocket_actions.chat.turn_repeat": 1,
+    "import openprogram.interfaces.server.websocket_actions.chat.turn_request": 1,
+    "import openprogram.interfaces.server.websocket_actions.session": 1,
+    "import openprogram.interfaces.server.websocket_actions.session.lifecycle": 1,
+    "import openprogram.operations.utility_host.service": 2,
+    "import openprogram.programs.applications.browser.tabs": 1,
+    "import openprogram.runtime.context.session_database": 3,
+    "import openprogram.runtime.conversation.always_on.runtime": 1,
+    "import openprogram.runtime.conversation.overview": 1,
+    "import openprogram.runtime.harnesses.archive_sync": 1,
+    "store default_db": 2
+  },
+  "openprogram/interfaces/server/routes/chat_branches.py": {
+    "import openprogram.interfaces.server.websocket_actions.branch": 1,
+    "import openprogram.interfaces.server.websocket_actions.chat.turn_repeat": 1,
+    "import openprogram.interfaces.server.websocket_actions.chat.turn_request": 1,
+    "import openprogram.runtime.conversation.rewinds.rewind": 1,
+    "import openprogram.runtime.conversation.rewinds.rewind_marks": 1
+  },
+  "openprogram/interfaces/server/routes/control/commands.py": {
+    "import openprogram.interfaces.server.routes.control.catalog": 1,
+    "import openprogram.interfaces.server.ws_errors": 1
+  },
+  "openprogram/interfaces/server/routes/control/framework.py": {
+    "import jsonschema": 1,
+    "import openprogram.programs._host.framework.interface": 1
+  },
+  "openprogram/interfaces/server/routes/control/resources.py": {
+    ".execute": 3,
+    ".fetchall": 1,
+    "import jsonschema": 2,
+    "import openprogram.programs._host.ui": 1,
+    "import openprogram.programs._host.ui.bindings": 1,
+    "import openprogram.programs._host.ui.resource_provider": 1
+  },
+  "openprogram/interfaces/server/routes/execution/approvals.py": {
+    "import openprogram.operations.mesh.approval_bridge": 1,
+    "import openprogram.runtime.permissions.approvals.escalation": 2
+  },
+  "openprogram/interfaces/server/routes/execution/collab.py": {
+    "store default_store": 1,
+    "store default_store.get_execution": 1,
+    "store get_session_collab_store": 8
+  },
+  "openprogram/interfaces/server/routes/execution/evals.py": {
+    "import openprogram.operations.evals_optimizer": 4,
+    "import openprogram.runtime.evals.live_hook": 3,
+    "import openprogram.state.test_quarantine": 1,
+    "store get_eval_store": 13
+  },
+  "openprogram/interfaces/server/routes/execution/events_stream.py": {
+    "store get_session_collab_store": 1,
+    "store get_session_collab_store.can_principal_access": 2,
+    "store get_session_collab_store.session_has_collaborators": 1
+  },
+  "openprogram/interfaces/server/routes/execution/forge.py": {
+    "store get_forge_connection_store": 5
+  },
+  "openprogram/interfaces/server/routes/execution/goal.py": {
+    "import openprogram.programs.tools.planning.goal": 1
+  },
+  "openprogram/interfaces/server/routes/execution/harnesses.py": {
+    "import openprogram.runtime.harnesses.claude_code.sign_in": 1,
+    "import openprogram.runtime.harnesses.models": 3
+  },
+  "openprogram/interfaces/server/routes/execution/lifecycle.py": {
+    "import openprogram.interfaces.server.websocket_actions.chat.attachments": 1,
+    "import openprogram.runtime.execution.control.submission": 1,
+    "import openprogram.runtime.execution.revision_public": 1,
+    "import openprogram.state.sandbox.images": 1,
+    "store default_store": 5,
+    "store get_sandbox_image_store": 1,
+    "store get_sandbox_manager": 4
+  },
+  "openprogram/interfaces/server/routes/execution/processes.py": {
+    "import openprogram.host.processes": 2
+  },
+  "openprogram/interfaces/server/routes/execution/questions.py": {
+    "store default_store": 1,
+    "store default_store.get_execution": 2
+  },
+  "openprogram/interfaces/server/routes/execution/runtime.py": {
+    "import openprogram.interfaces.server.branch_settings": 1,
+    "import openprogram.models.providers.catalog.last_used": 2,
+    "import openprogram.state.store.session.branch_config": 1
+  },
+  "openprogram/interfaces/server/routes/execution/sandbox_preview.py": {
+    "import openprogram.operations.sandbox_hibernator": 1,
+    "store get_sandbox_manager": 5
+  },
+  "openprogram/interfaces/server/routes/execution/sandboxes.py": {
+    "import openprogram.host.backend.env_image_builder": 2,
+    "import openprogram.operations.sandbox_hibernator": 1,
+    "import openprogram.state.sandbox.images": 4,
+    "store get_abac_policy_engine": 1,
+    "store get_abac_policy_engine.has_active_policies": 1,
+    "store get_sandbox_image_store": 4,
+    "store get_sandbox_manager": 21
+  },
+  "openprogram/interfaces/server/routes/execution/scheduler.py": {
+    "import openprogram.runtime.scheduler": 1
+  },
+  "openprogram/interfaces/server/routes/execution/session_agent.py": {
+    "import openprogram.interfaces.server.branch_settings": 1,
+    "import openprogram.runtime.context.session_database": 2,
+    "import openprogram.runtime.conversation.session_settings.session_config": 1,
+    "import openprogram.state.store.session.branch_config": 2
+  },
+  "openprogram/interfaces/server/routes/execution/swarms.py": {
+    "store get_abac_policy_engine": 1,
+    "store get_abac_policy_engine.has_active_policies": 1
+  },
+  "openprogram/interfaces/server/routes/execution/visual_sessions.py": {
+    "store get_visual_session_store": 6
+  },
+  "openprogram/interfaces/server/routes/execution/workflows.py": {
+    "import openprogram.state.step_cache": 1,
+    "store get_abac_policy_engine": 2,
+    "store get_abac_policy_engine.has_active_policies": 2,
+    "store get_audit_chain_store": 3,
+    "store get_workflow_step_cache_store": 1
+  },
+  "openprogram/interfaces/server/routes/files/documents.py": {
+    "import openprogram.interfaces.server.routes.files.office_fallback": 1
+  },
+  "openprogram/interfaces/server/routes/files/export.py": {
+    "import openprogram.runtime.context.session_database": 1,
+    "import openprogram.state.store.session.reading.export": 1
+  },
+  "openprogram/interfaces/server/routes/files/upload.py": {
+    "os.fsync": 1,
+    "os.unlink": 1,
+    "tempfile.mkstemp": 1
+  },
+  "openprogram/interfaces/server/routes/gateway.py": {
+    "import openprogram.models.gateway": 5,
+    "import openprogram.models.gateway.artifacts": 2,
+    "import openprogram.models.gateway.conversion": 3,
+    "import openprogram.models.gateway.dsh_compact": 1,
+    "import openprogram.models.gateway.masking": 2,
+    "import openprogram.models.gateway.mcp": 1,
+    "import openprogram.models.gateway.status": 1,
+    "import openprogram.models.gateway.unrouted": 1
+  },
+  "openprogram/interfaces/server/routes/gateway_mcp.py": {
+    "import mcp.shared.exceptions": 1,
+    "import mcp.types": 1,
+    "import openprogram.interfaces.mcp_server.contracts": 1,
+    "import openprogram.interfaces.mcp_server.tools": 1,
+    "import openprogram.models.gateway.agents": 1,
+    "import openprogram.models.gateway.mcp": 1
+  },
+  "openprogram/interfaces/server/routes/gateway_remote.py": {
+    "import openprogram.models.gateway.remote_openprogram": 1,
+    "import openprogram.models.gateway.remote_share": 1
+  },
+  "openprogram/interfaces/server/routes/gateway_status.py": {
+    "import openprogram.models.gateway": 4,
+    "import openprogram.models.gateway.agents.claude_statusline": 1
+  },
+  "openprogram/interfaces/server/routes/identity/api_keys.py": {
+    "store get_api_key_store": 3,
+    "store get_audit_chain_store": 3
+  },
+  "openprogram/interfaces/server/routes/identity/audit.py": {
+    "store get_audit_chain_store": 3
+  },
+  "openprogram/interfaces/server/routes/identity/compliance.py": {
+    "import openprogram.operations.compliance": 2,
+    "store get_audit_chain_store": 3
+  },
+  "openprogram/interfaces/server/routes/identity/devices.py": {
+    "import openprogram.host.machines.peer": 1
+  },
+  "openprogram/interfaces/server/routes/identity/dlp.py": {
+    "store get_dlp_engine": 4
+  },
+  "openprogram/interfaces/server/routes/identity/mesh.py": {
+    "import openprogram.operations.mesh.approval_bridge": 1,
+    "import openprogram.operations.mesh.capability_proxy": 1,
+    "import openprogram.operations.mesh.relay_rpc": 1,
+    "import openprogram.operations.mesh.session_sync": 2,
+    "import openprogram.operations.mesh.turn_stream": 3,
+    "store get_session_store": 1
+  },
+  "openprogram/interfaces/server/routes/identity/mesh_fabric.py": {
+    "import openprogram.operations.mesh.capability_proxy": 1,
+    "import openprogram.operations.mesh.lan_discovery": 2,
+    "import openprogram.operations.mesh.p2p_nat": 2,
+    "import openprogram.operations.mesh.p2p_pairing": 2,
+    "import openprogram.operations.mesh.relay_client": 1,
+    "import openprogram.operations.mesh.relay_rpc": 1,
+    "import openprogram.operations.mesh.relay_tunnel": 1,
+    "import openprogram.operations.mesh.visual_proxy": 1,
+    "store get_audit_chain_store": 1
+  },
+  "openprogram/interfaces/server/routes/identity/policies.py": {
+    "store get_abac_policy_engine": 4
+  },
+  "openprogram/interfaces/server/routes/identity/provider_login.py": {
+    "import openprogram.models.auth.account.account_labels": 1,
+    "import openprogram.models.auth.account.aliases": 1,
+    "import openprogram.models.auth.login.login_driver": 2,
+    "import openprogram.models.auth.login.login_method_registry": 2,
+    "import openprogram.models.auth.methods.pkce_oauth": 1,
+    "import openprogram.models.auth.provider_policy": 1,
+    "import openprogram.models.providers.settings.login_seed_models": 1
+  },
+  "openprogram/interfaces/server/routes/identity/provider_pools.py": {
+    "import openprogram.models.auth.tenant_resolver": 1,
+    "store get_tenant_provider_pool_store": 4
+  },
+  "openprogram/interfaces/server/routes/identity/providers.py": {
+    "import openprogram.models.usage.quota_fetchers": 1,
+    "import openprogram.programs.tools.web.web_search.providers": 1,
+    "import openprogram.programs.tools.web.web_search.registry": 1
+  },
+  "openprogram/interfaces/server/routes/identity/quotas.py": {
+    "import openprogram.state.tenant_quotas": 1,
+    "store get_tenant_quota_store": 3
+  },
+  "openprogram/interfaces/server/routes/identity/saml.py": {
+    "store get_saml_config_store": 5
+  },
+  "openprogram/interfaces/server/routes/mcp_app_frame.py": {
+    ".read_bytes": 1
+  },
+  "openprogram/interfaces/server/routes/openai_compatible.py": {
+    "import openprogram.models.gateway": 1,
+    "import openprogram.models.gateway.conversion": 1,
+    "import openprogram.models.providers.streaming.bandit_router": 2,
+    "import openprogram.models.providers.streaming.cascade_executor": 1,
+    "import openprogram.models.providers.streaming.response_cache": 3,
+    "import openprogram.models.providers.streaming.routing_policy": 1,
+    "import openprogram.runtime.agent_registry": 1,
+    "import openprogram.runtime.conversation.turn_admission.turn_input": 2,
+    "import openprogram.runtime.evals.live_hook": 1,
+    "store get_gateway_routing_policy_store": 1
+  },
+  "openprogram/interfaces/server/routes/openai_files_batches.py": {
+    "import openprogram.models.gateway": 1,
+    "import openprogram.models.gateway.conversion": 1,
+    "store get_api_file_store": 6,
+    "store get_batch_job_store": 4
+  },
+  "openprogram/interfaces/server/routes/projects.py": {
+    "import openprogram.host.resources.workbench_files": 1,
+    "import openprogram.interfaces.server.websocket_actions.files": 1,
+    "import openprogram.interfaces.server.websocket_actions.files.query": 1,
+    "import openprogram.interfaces.server.websocket_actions.project": 3,
+    "import openprogram.operations.workspace_purge": 1
+  },
+  "openprogram/interfaces/server/routes/screenshot.py": {
+    "import openprogram.host._platform.screen_windows": 1
+  },
+  "openprogram/interfaces/server/routes/self_updates.py": {
+    "import openprogram.operations.self_update.verification.ui_checks": 2
+  },
+  "openprogram/interfaces/server/routes/sessions.py": {
+    "import openprogram.interfaces.server.transcript": 1,
+    "import openprogram.interfaces.server.websocket_actions.merge": 1,
+    "import openprogram.interfaces.server.websocket_actions.session.glance": 3,
+    "import openprogram.runtime.context.session_database": 7,
+    "store default_db": 7,
+    "store default_store": 1
+  },
+  "openprogram/interfaces/server/routes/settings/config.py": {
+    "import openprogram.host.worker.ports": 1,
+    "import openprogram.interfaces.server.request_validation": 1,
+    "import openprogram.models.auth.services": 3,
+    "import openprogram.state.settings": 1
+  },
+  "openprogram/interfaces/server/routes/settings/memory.py": {
+    "import openprogram.state.memory.management": 1,
+    "import openprogram.state.memory.management.config": 1,
+    "import openprogram.state.memory.management.transaction": 1,
+    "import openprogram.state.memory.retrieval.embedding_model": 1
+  },
+  "openprogram/interfaces/server/routes/settings/routing.py": {
+    "import openprogram.models.providers.streaming.bandit_router": 1,
+    "import openprogram.models.providers.streaming.response_cache": 1,
+    "import openprogram.models.providers.streaming.routing_policy": 2,
+    "import openprogram.state.bandit_routing": 2,
+    "store get_bandit_routing_store": 2,
+    "store get_gateway_routing_policy_store": 2
+  },
+  "openprogram/interfaces/server/routes/settings/system.py": {
+    "import openprogram.host.system_access": 1,
+    "import openprogram.models.providers.streaming.routing": 1,
+    "import openprogram.operations.worker.config_reloader": 1,
+    "import openprogram.operations.worker.fleet": 3
+  },
+  "openprogram/interfaces/server/routes/settings/usage.py": {
+    "import httpcore": 1,
+    "import httpx": 1,
+    "import openprogram.operations.billing": 3,
+    "store get_billing_period_store": 3
+  },
+  "openprogram/interfaces/server/routes/visual_frame.py": {
+    ".read_bytes": 1
+  },
+  "openprogram/interfaces/server/server.py": {
+    "import openprogram.extensions.plugins": 1,
+    "import openprogram.host._platform.timer_resolution": 1,
+    "import openprogram.interfaces.server.optional_features": 1,
+    "import openprogram.interfaces.server.transcript": 1,
+    "import openprogram.interfaces.server.websocket_actions.embedded_window": 1,
+    "import openprogram.interfaces.server.websocket_actions.files": 1,
+    "import openprogram.interfaces.server.ws_delivery": 1,
+    "import openprogram.models.gateway.attribution": 1,
+    "import openprogram.operations.utility_host.index_refresh": 1,
+    "import openprogram.operations.utility_host.service": 1,
+    "import openprogram.runtime.agent_registry": 1,
+    "import openprogram.runtime.agent_registry.builtin_agents": 1,
+    "import openprogram.runtime.context.token_accounting.tokens": 1,
+    "import openprogram.runtime.conversation.turn_admission.owner_turn": 1,
+    "import openprogram.runtime.execution.event_effects": 1,
+    "import openprogram.runtime.harnesses.claude_code.client": 1,
+    "import openprogram.runtime.harnesses.models": 1
+  },
+  "openprogram/interfaces/server/server_runtime/websocket_dispatch.py": {
+    "import openprogram.interfaces.server.handshake": 2,
+    "import openprogram.interfaces.server.remote_machines.forward": 3,
+    "import openprogram.interfaces.server.transcript": 1,
+    "import openprogram.interfaces.server.websocket_actions.webtab": 1,
+    "import openprogram.interfaces.server.ws_delivery": 1,
+    "import openprogram.interfaces.server.ws_errors": 4,
+    "import openprogram.operations.self_update.verification.ui_checks": 1,
+    "import openprogram.programs._host.framework.interface": 1,
+    "import openprogram.runtime.execution.control.submission": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/agent.py": {
+    "import openprogram.interfaces.server.request_validation": 2,
+    "import openprogram.runtime.agent_registry": 4
+  },
+  "openprogram/interfaces/server/websocket_actions/branch.py": {
+    "import openprogram.runtime.context.session_database": 5,
+    "import openprogram.runtime.conversation.turn_runtime.titles": 1,
+    "store default_db": 3
+  },
+  "openprogram/interfaces/server/websocket_actions/channel.py": {
+    "import openprogram.interfaces.server.request_validation": 2,
+    "import openprogram.interfaces.server.websocket_actions.chat.conversation_channel": 3,
+    "import openprogram.runtime.agent_registry": 3
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/commands.py": {
+    "import openprogram.interfaces.server.websocket_actions.chat.turn_request": 1,
+    "import openprogram.runtime.context.session_database": 1,
+    "import openprogram.runtime.conversation.turn_runtime": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/conversation_channel.py": {
+    "import openprogram.runtime.context.session_database": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/retry.py": {
+    "import openprogram.interfaces.server.websocket_actions.chat.turn": 1,
+    "import openprogram.interfaces.server.websocket_actions.chat.turn_repeat": 1,
+    "import openprogram.interfaces.server.websocket_actions.chat.turn_request": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/rewind.py": {
+    "import openprogram.runtime.conversation.rewinds.rewind": 2,
+    "import openprogram.runtime.conversation.rewinds.rewind_marks": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/turn.py": {
+    "import openprogram.interfaces.server.branch_settings": 1,
+    "import openprogram.interfaces.server.handshake": 1,
+    "import openprogram.interfaces.server.transcript": 1,
+    "import openprogram.interfaces.server.websocket_actions.session.load": 1,
+    "import openprogram.runtime.context.session_database": 1,
+    "import openprogram.runtime.conversation.production_driver": 1,
+    "import openprogram.runtime.conversation.run_control.idle": 1,
+    "import openprogram.runtime.conversation.run_control.priority": 1,
+    "import openprogram.state.store.session.branch_config": 3,
+    "store default_db": 1,
+    "store get_session_collab_store": 1,
+    "store get_session_collab_store.get_collaborator": 1,
+    "store get_session_collab_store.verify_steering_authorization": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/turn_local_command.py": {
+    "import openprogram.interfaces.server.websocket_actions.chat.turn": 1,
+    "import openprogram.runtime.conversation.turn_admission": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/chat/turn_request.py": {
+    "import openprogram.interfaces.server.websocket_actions.agent_invocation": 1,
+    "import openprogram.runtime.conversation.turn_admission.turn_input": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/context_commits.py": {
+    "import openprogram.runtime.context.session_database": 1,
+    "import openprogram.state.store.session.context_commit.store": 1,
+    "store default_db": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/dag_nodes.py": {
+    "import openprogram.runtime.context.session_database": 2
+  },
+  "openprogram/interfaces/server/websocket_actions/files/websocket.py": {
+    "import openprogram.interfaces.server.websocket_actions.files.metadata": 2,
+    "import openprogram.state.store.file_operations": 1,
+    "store default_file_operation_store": 1,
+    "store default_file_operation_store.find": 1,
+    "store default_file_operation_store.replay": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/folder_git.py": {
+    "import openprogram.state.worktree.folder_git": 2
+  },
+  "openprogram/interfaces/server/websocket_actions/harnesses.py": {
+    "import openprogram.runtime.harnesses.models": 2
+  },
+  "openprogram/interfaces/server/websocket_actions/interface.py": {
+    "import openprogram.programs._host.framework": 1,
+    "import openprogram.runtime.scheduler": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/machines.py": {
+    "import openprogram.host.backend.ssh_config": 1,
+    "import openprogram.host.machines": 5,
+    "import openprogram.host.machines.check": 1,
+    "import openprogram.host.machines.peer": 1,
+    "import openprogram.host.machines.status": 1,
+    "import openprogram.operations.mesh.p2p_pairing": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/merge.py": {
+    "import openprogram.interfaces.server.transcript": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/permissions.py": {
+    "import openprogram.interfaces.server.branch_settings": 1,
+    "import openprogram.interfaces.server.websocket_actions.runtime": 1,
+    "import openprogram.runtime.context.session_database": 1,
+    "import openprogram.state.store.session.branch_config": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/project.py": {
+    "import openprogram.interfaces.server.websocket_actions.session.batch": 1,
+    "import openprogram.interfaces.server.websocket_actions.session.listing": 2,
+    "import openprogram.runtime.context.session_database": 2,
+    "store default_db": 2,
+    "store default_db.list_sessions": 3
+  },
+  "openprogram/interfaces/server/websocket_actions/runtime.py": {
+    "import openprogram.extensions.skills": 2,
+    "import openprogram.interfaces.server.branch_settings": 1,
+    "import openprogram.interfaces.server.websocket_actions.chat.attachments": 1,
+    "import openprogram.interfaces.server.ws_errors": 2,
+    "import openprogram.models.providers.catalog.last_used": 1,
+    "import openprogram.programs": 1,
+    "import openprogram.runtime.agent.runtime.execution_stream.protocol": 1,
+    "import openprogram.runtime.agent.runtime.execution_stream.transport": 1,
+    "import openprogram.runtime.agent_registry": 1,
+    "import openprogram.runtime.context.session_database": 3,
+    "import openprogram.runtime.execution.control.submission": 1,
+    "import openprogram.runtime.execution.revision_public": 1,
+    "import openprogram.runtime.permissions.attended": 1,
+    "import openprogram.state.store.session.branch_config": 1,
+    "store default_db": 2,
+    "store default_store": 2
+  },
+  "openprogram/interfaces/server/websocket_actions/session/batch.py": {
+    "import openprogram.runtime.context.session_database": 4,
+    "import openprogram.runtime.conversation.always_on.runtime": 1,
+    "import openprogram.runtime.harnesses.archive_sync": 1,
+    "store default_db": 4
+  },
+  "openprogram/interfaces/server/websocket_actions/session/chapter.py": {
+    "import openprogram.interfaces.server.ws_errors": 1,
+    "import openprogram.runtime.context.session_database": 1,
+    "store default_db": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/close_view.py": {
+    "import openprogram.interfaces.server.transcript": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/glance.py": {
+    "import openprogram.interfaces.server.ws_errors": 1,
+    "import openprogram.runtime.context.session_database": 1,
+    "store default_db": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/lifecycle.py": {
+    "import openprogram.interfaces.server.ws_errors": 1,
+    "import openprogram.runtime.agent_registry": 2,
+    "import openprogram.runtime.context.session_database": 5,
+    "import openprogram.runtime.conversation.always_on": 1,
+    "import openprogram.runtime.conversation.always_on.runtime": 1,
+    "import openprogram.runtime.conversation.turn_runtime.next_prompt": 1,
+    "import openprogram.runtime.harnesses.archive_sync": 1,
+    "store default_db": 4,
+    "store default_db.list_sessions": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/listing.py": {
+    "import openprogram.interfaces.server.server_runtime.waiting": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/load.py": {
+    "import openprogram.interfaces.server.transcript": 2,
+    "import openprogram.interfaces.server.transcript.turn_index": 2,
+    "import openprogram.interfaces.server.ws_errors": 4,
+    "import openprogram.runtime.context.session_database": 3,
+    "store default_db": 2
+  },
+  "openprogram/interfaces/server/websocket_actions/session/permission_rules.py": {
+    "import openprogram.runtime.permissions.audit": 2,
+    "import openprogram.runtime.permissions.policy": 1,
+    "import openprogram.runtime.permissions.presets": 2,
+    "import openprogram.runtime.permissions.rule": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/run_config.py": {
+    "import openprogram.interfaces.server.branch_settings": 1,
+    "import openprogram.runtime.conversation.session_settings.session_config": 1,
+    "import openprogram.state.store.session.branch_config": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/session/search.py": {
+    "import openprogram.interfaces.server.transcript": 1,
+    "import openprogram.interfaces.server.transcript.turn_index": 1,
+    "import openprogram.interfaces.server.websocket_actions.session.link_ref": 1,
+    "import openprogram.interfaces.server.websocket_actions.session.listing": 1,
+    "import openprogram.interfaces.server.ws_errors": 1,
+    "import openprogram.runtime.context.session_database": 2,
+    "store default_db": 2
+  },
+  "openprogram/interfaces/server/websocket_actions/session/tool_output.py": {
+    "import openprogram.runtime.context.session_database": 1,
+    "store default_db": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/settings.py": {
+    "import openprogram.host.worker.ports": 1,
+    "import openprogram.interfaces.server.request_validation": 1,
+    "import openprogram.state.settings": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/turn_files/agent_review.py": {
+    "import openprogram.runtime.agent.runtime.factory": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/turn_files/history.py": {
+    "import openprogram.interfaces.server.websocket_actions.turn_files.agent_review": 1,
+    "import openprogram.interfaces.server.websocket_actions.turn_files.hunk": 1,
+    "import openprogram.interfaces.server.websocket_actions.turn_files.stage": 1,
+    "import openprogram.runtime.conversation.rewinds.revert": 2,
+    "store default_store": 1,
+    "store default_store._session_dir": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/user_error.py": {
+    "store default_user_error_store": 2,
+    "store default_user_error_store.acknowledge": 1,
+    "store default_user_error_store.list_open": 1
+  },
+  "openprogram/interfaces/server/websocket_actions/webtab.py": {
+    "import openprogram.runtime.execution.control.submission": 3
+  },
+  "openprogram/interfaces/standalone/server.py": {
+    ".read_text": 1,
+    "import openprogram.programs._host.ui.host_calls": 1
+  },
+  "openprogram/models/auth/login/login_driver.py": {
+    "import openprogram.models.auth.account.account_labels": 1,
+    "import openprogram.models.auth.login.credential_login": 1,
+    "import openprogram.models.auth.methods.pkce_oauth": 1,
+    "import openprogram.models.auth.provider_policy": 1
+  },
+  "openprogram/models/auth/methods/cli_import.py": {
+    ".read_text": 1,
+    "import openprogram.models.auth.account.account_labels": 1
+  },
+  "openprogram/models/auth/methods/device_code.py": {
+    "import openprogram.host.security.safe_http": 1
+  },
+  "openprogram/models/auth/methods/pkce_oauth.py": {
+    "import aiohttp": 1,
+    "import openprogram.host.security.safe_http": 1
+  },
+  "openprogram/models/gateway/artifacts/page.py": {
+    "import openprogram.models.gateway": 2,
+    "import openprogram.models.gateway.artifacts": 2,
+    "import openprogram.models.gateway.artifacts.share": 1,
+    "import openprogram.models.gateway.mcp": 1
+  },
+  "openprogram/models/gateway/artifacts/sample.py": {
+    "import openprogram.models.gateway": 2,
+    "import openprogram.models.gateway.conversion": 2,
+    "import openprogram.models.gateway.stream": 1
+  },
+  "openprogram/models/gateway/artifacts/share.py": {
+    "import openprogram.models.gateway.artifacts.page": 1
+  },
+  "openprogram/models/gateway/codex/beside.py": {
+    "import openprogram.models.gateway.codex": 1,
+    "import openprogram.models.gateway.conversion": 1
+  },
+  "openprogram/models/gateway/compact.py": {
+    "import httpx": 1,
+    "import openprogram.host.security.safe_http": 1,
+    "import openprogram.models.auth.resolver": 1,
+    "import openprogram.models.gateway": 1
+  },
+  "openprogram/models/gateway/decisions.py": {
+    "import openprogram.models.gateway": 2
+  },
+  "openprogram/models/gateway/masking.py": {
+    "import openprogram.models.gateway.unrouted": 1,
+    "import openprogram.models.providers.request_hygiene.redaction": 1
+  },
+  "openprogram/models/gateway/mcp/forward.py": {
+    "import mcp.shared.auth": 1
+  },
+  "openprogram/models/gateway/mcp/image.py": {
+    "import openprogram.models.gateway": 3,
+    "import openprogram.models.gateway.conversion": 3
+  },
+  "openprogram/models/gateway/mcp/vision.py": {
+    "import httpx": 1,
+    "import openprogram.host.security.safe_http": 1,
+    "import openprogram.models.gateway.conversion": 1,
+    "import openprogram.models.gateway.stream": 1
+  },
+  "openprogram/models/gateway/media.py": {
+    "import httpx": 1,
+    "import openprogram.host.security.safe_http": 1,
+    "import openprogram.models.gateway": 1,
+    "import openprogram.models.gateway.videos": 1
+  },
+  "openprogram/models/gateway/native.py": {
+    "import httpx": 1,
+    "import openprogram.models.gateway": 1
+  },
+  "openprogram/models/gateway/realtime.py": {
+    "import openprogram.host.security.websocket_proxy": 1,
+    "import openprogram.models.gateway": 1,
+    "import openprogram.models.gateway.media": 1,
+    "import openprogram.models.gateway.responses": 1,
+    "import websockets.asyncio.client": 1,
+    "import websockets.exceptions": 3,
+    "import websockets.typing": 1
+  },
+  "openprogram/models/gateway/remote_share.py": {
+    "import openprogram.models.gateway.remote_openprogram": 1
+  },
+  "openprogram/models/gateway/responses_ws.py": {
+    "import openprogram.models.gateway": 1,
+    "import openprogram.models.gateway.codex": 1,
+    "import openprogram.models.gateway.codex.beside": 1,
+    "import openprogram.models.gateway.stream": 1
+  },
+  "openprogram/models/gateway/stream.py": {
+    "import openprogram.models.gateway.agent_accounts": 1,
+    "import openprogram.models.gateway.agent_effort": 1,
+    "import openprogram.models.gateway.conversion": 1,
+    "import openprogram.models.gateway.masking": 1,
+    "import openprogram.models.gateway.openrouter_upstream": 1,
+    "import openprogram.models.providers.failures.failover": 1
+  },
+  "openprogram/models/gateway/trace.py": {
+    "import openprogram.host.security.safe_http": 1,
+    "import openprogram.models.gateway": 1
+  },
+  "openprogram/models/gateway/unrouted.py": {
+    "import openprogram.models.gateway": 1
+  },
+  "openprogram/models/gateway/web_search.py": {
+    "import openprogram.models.gateway.agent_accounts": 1
+  },
+  "openprogram/models/providers/adapters/amazon_bedrock/amazon_bedrock.py": {
+    "import openprogram.models.providers.adapters.amazon_bedrock.managed_client": 2,
+    "import openprogram.models.providers.shared.bedrock_auth": 1,
+    "import openprogram.models.providers.shared.simple_options": 1
+  },
+  "openprogram/models/providers/adapters/anthropic/anthropic.py": {
+    "import openprogram.models.auth.provider_policy": 1,
+    "import openprogram.models.providers.settings.cache_spec": 1,
+    "import openprogram.models.providers.shared.opencode_headers": 1,
+    "import openprogram.models.providers.shared.simple_options": 1
+  },
+  "openprogram/models/providers/adapters/azure_openai_responses/azure_openai_responses.py": {
+    "import azure.identity.aio": 1,
+    "import openai": 1
+  },
+  "openprogram/models/providers/adapters/github_copilot/auth_adapter.py": {
+    "import openprogram.models.providers.oauth.github_copilot": 1,
+    "import openprogram.models.providers.oauth.types": 1
+  },
+  "openprogram/models/providers/adapters/google/google.py": {
+    "import google": 3,
+    "import google.genai": 2,
+    "import google.genai.types": 1,
+    "import openprogram.models.providers.http_transport.http_client": 3
+  },
+  "openprogram/models/providers/adapters/google_gemini_cli/google_gemini_cli.py": {
+    "import httpx": 1,
+    "import openprogram.host.security.safe_http": 1
+  },
+  "openprogram/models/providers/adapters/openai_codex/oauth.py": {
+    "import aiohttp": 1,
+    "import openprogram.host.security.safe_http": 2
+  },
+  "openprogram/models/providers/adapters/openai_codex/openai_codex.py": {
+    "import httpx": 1,
+    "import openprogram.models.providers.adapters.openai_codex.catalog": 1,
+    "import openprogram.models.providers.adapters.openai_codex.oauth": 1
+  },
+  "openprogram/models/providers/adapters/openai_codex/websocket_transport.py": {
+    "import websockets.asyncio.client": 1,
+    "import websockets.exceptions": 1
+  },
+  "openprogram/models/providers/adapters/openai_completions/openai_completions.py": {
+    "import openprogram.models.auth.provider_policy": 1,
+    "import openprogram.models.providers.adapters.xai_subscription.headers": 1,
+    "import openprogram.models.providers.catalog.local": 1,
+    "import openprogram.models.providers.http_transport.http_client": 1,
+    "import openprogram.models.providers.settings.storage": 1,
+    "import openprogram.models.providers.shared.cache_key": 1,
+    "import openprogram.models.providers.shared.github_copilot_headers": 1,
+    "import openprogram.models.providers.shared.opencode_headers": 1
+  },
+  "openprogram/models/providers/adapters/openai_responses/openai_responses.py": {
+    "import openai": 1,
+    "import openprogram.models.providers.shared.responses_ws": 1
+  },
+  "openprogram/models/providers/oauth/google_gemini_cli.py": {
+    "import aiohttp": 1
+  },
+  "openprogram/models/providers/shared/responses_ws.py": {
+    "import openprogram.host.security.websocket_proxy": 1,
+    "import websockets.asyncio.client": 1,
+    "import websockets.exceptions": 1
+  },
+  "openprogram/models/providers/streaming/credential_failover.py": {
+    "import openprogram.models.auth.credential_provider": 1,
+    "import openprogram.models.auth.selection": 1,
+    "import openprogram.models.auth.tenant_resolver": 2,
+    "import openprogram.models.providers.failures.circuit_breaker": 2
+  },
+  "openprogram/models/providers/streaming/stream.py": {
+    "import openprogram.models.auth.provider_policy": 3,
+    "import openprogram.models.providers.streaming.local_server": 1,
+    "import openprogram.models.providers.streaming.native_bandit": 1,
+    "import openprogram.models.providers.streaming.routing": 2
+  },
+  "openprogram/operations/mesh/continuity.py": {
+    ".mkdir": 1,
+    ".read_bytes": 1,
+    ".write_bytes": 1
+  },
+  "openprogram/operations/mesh/coordinator.py": {
+    "import openprogram.operations.mesh.capability_proxy": 1,
+    "import openprogram.operations.mesh.p2p_pairing": 1,
+    "import openprogram.operations.mesh.p2p_udp": 1,
+    "import openprogram.operations.mesh.relay_rpc": 1,
+    "import openprogram.operations.mesh.relay_tunnel": 1,
+    "import openprogram.operations.mesh.session_sync": 5,
+    "import openprogram.operations.mesh.visual_proxy": 1,
+    "store get_session_store": 4
+  },
+  "openprogram/operations/mesh/p2p_nat.py": {
+    "import httpx": 1
+  },
+  "openprogram/operations/mesh/p2p_pairing.py": {
+    "import openprogram.operations.mesh.p2p_tcp": 1
+  },
+  "openprogram/operations/mesh/p2p_quic.py": {
+    "import aioquic.asyncio": 2,
+    "import aioquic.asyncio.protocol": 1,
+    "import aioquic.quic.configuration": 2,
+    "import cryptography.hazmat.primitives": 1,
+    "os.unlink": 1
+  },
+  "openprogram/operations/mesh/p2p_tcp.py": {
+    "import openprogram.operations.mesh.p2p_pairing": 2,
+    "import openprogram.operations.mesh.p2p_rendezvous": 1
+  },
+  "openprogram/operations/mesh/p2p_udp.py": {
+    "import openprogram.operations.mesh.p2p_pairing": 2
+  },
+  "openprogram/operations/mesh/relay_client.py": {
+    "import openprogram.host.security.websocket_proxy": 1,
+    "import websockets": 1
+  },
+  "openprogram/operations/mesh/relay_rpc.py": {
+    "import openprogram.operations.mesh.approval_bridge": 1,
+    "import openprogram.operations.mesh.capability_proxy": 1,
+    "import openprogram.operations.mesh.session_sync": 1,
+    "import openprogram.operations.mesh.turn_stream": 1,
+    "import openprogram.operations.mesh.visual_proxy": 1,
+    "store get_audit_chain_store": 1,
+    "store get_session_store": 2
+  },
+  "openprogram/operations/mesh/remote_ops.py": {
+    "import openprogram.operations.mesh.capability_proxy": 3,
+    "import openprogram.operations.mesh.session_sync": 2,
+    "store get_session_store": 2
+  },
+  "openprogram/operations/mesh/turn_stream.py": {
+    "import openprogram.operations.mesh.session_sync": 2,
+    "store get_session_store": 2
+  },
+  "openprogram/operations/project_logo.py": {
+    "import openprogram.models.gateway": 1,
+    "import openprogram.models.gateway.conversion": 1
+  },
+  "openprogram/operations/worker/control_plane_daemons.py": {
+    "import openprogram.operations.mesh.approval_bridge": 3,
+    "import openprogram.operations.mesh.lan_discovery": 1,
+    "import openprogram.operations.mesh.p2p_nat": 1,
+    "import openprogram.operations.mesh.p2p_quic": 1,
+    "import openprogram.operations.mesh.p2p_rendezvous": 1,
+    "import openprogram.operations.mesh.p2p_tcp": 1,
+    "import openprogram.operations.mesh.p2p_udp": 1,
+    "import openprogram.operations.mesh.relay_client": 1,
+    "import openprogram.operations.mesh.relay_rpc": 1,
+    "import openprogram.operations.mesh.workspace_watcher": 2,
+    "store get_session_store": 1
+  },
+  "openprogram/operations/worker/runner.py": {
+    "import openprogram.operations.mesh.turn_stream": 1
+  },
+  "openprogram/programs/_authoring/reports/evidence_gate.py": {
+    "import openprogram.programs._authoring.reports.prime_history": 1,
+    "import openprogram.programs._authoring.reports.tool_port": 1,
+    "import openprogram.runtime.agent.loop": 1,
+    "import openprogram.runtime.context.session_database": 2,
+    "import openprogram.state.store.session.reading.transcript": 1,
+    "store default_db": 2,
+    "store default_db.get_nodes": 1,
+    "store default_db.list_branches": 1,
+    "store default_db.list_sessions": 1
+  },
+  "openprogram/programs/_host/framework/interface.py": {
+    "import openprogram.runtime.execution.control.submission": 1
+  },
+  "openprogram/programs/_host/runtime.py": {
+    "import openprogram.runtime.agent.turns.request": 1
+  },
+  "openprogram/programs/_host/ui/service.py": {
+    ".execute": 8,
+    ".fetchone": 1,
+    "import jsonschema": 1,
+    "import openprogram.programs._host.ui": 2,
+    "import openprogram.programs._host.ui.host_calls": 1,
+    "import openprogram.runtime.execution.driver": 1,
+    "store default_store": 1,
+    "store default_store.get_execution": 1
+  },
+  "openprogram/programs/applications/browser/pages.py": {
+    "import openprogram.runtime.execution.control.submission": 1
+  },
+  "openprogram/programs/applications/live_control/decider.py": {
+    "import openprogram.models.gateway.decisions": 1
+  },
+  "openprogram/programs/applications/live_control/gemini_live.py": {
+    "import openprogram.models.gateway": 1,
+    "import openprogram.models.gateway.conversion": 1,
+    "import openprogram.models.providers.adapters.google.google": 1
+  },
+  "openprogram/programs/applications/live_control/planner.py": {
+    "import openprogram.programs.applications.live_control.handoff": 1
+  },
+  "openprogram/programs/applications/live_control/realtime.py": {
+    "import openprogram.models.gateway": 1,
+    "import openprogram.models.gateway.conversion": 1,
+    "import openprogram.programs.applications.live_control.handoff": 1
+  },
+  "openprogram/programs/applications/office_editor/host.py": {
+    "os.open": 1
+  },
+  "openprogram/programs/tools/agents/speculative_solve.py": {
+    "store get_sandbox_manager": 1
+  },
+  "openprogram/programs/tools/planning/goal/verification.py": {
+    "import openprogram.state.worktree.path_resolve": 1
+  },
+  "openprogram/programs/tools/runtime/mcp_meta/shared.py": {
+    "import openprogram.extensions.mcp.registry": 1
+  },
+  "openprogram/programs/tools/runtime/program.py": {
+    "import openprogram.runtime.agent.tool_defaults": 1,
+    "import openprogram.runtime.tool_calls.call": 1
+  },
+  "openprogram/runtime/agent/core.py": {
+    "import openprogram.runtime.agent.scopes.agent": 1,
+    "import openprogram.runtime.agent.scopes.site": 2,
+    "import openprogram.runtime.agent.turns.api": 2
+  },
+  "openprogram/runtime/agent/invoke.py": {
+    "import openprogram.runtime.agent.scopes.agent": 1,
+    "import openprogram.runtime.agent.scopes.runtime": 2
+  },
+  "openprogram/runtime/agent/loop/driver.py": {
+    "import openprogram.runtime.execution.run_control.wakeups": 1
+  },
+  "openprogram/runtime/agent/loop/runner.py": {
+    "import openprogram.runtime.agent.loop": 1,
+    "import openprogram.runtime.agent.loop.bandit_hook": 3,
+    "import openprogram.runtime.agent.loop.memory_cache_hook": 1,
+    "import openprogram.state.subagent_envelope": 1
+  },
+  "openprogram/runtime/agent/loop/streaming.py": {
+    "import openprogram.models.auth.context": 1,
+    "import openprogram.models.providers.streaming.native_bandit": 1,
+    "import openprogram.runtime.agent.loop": 1,
+    "import openprogram.runtime.agent.loop.bandit_hook": 2,
+    "import openprogram.runtime.agent.loop.memory_cache_hook": 2,
+    "import openprogram.runtime.agent.loop.provider_lifecycle": 1,
+    "import openprogram.runtime.agent.loop.tool_dispatch": 1,
+    "import openprogram.runtime.context.compaction.fork": 1,
+    "import openprogram.runtime.context.compaction.request": 1,
+    "import openprogram.runtime.context.token_accounting.budget": 1,
+    "import openprogram.runtime.context.token_accounting.measure": 1,
+    "import openprogram.runtime.context.token_accounting.tokens": 1,
+    "import openprogram.runtime.execution.run_control.wakeups": 1
+  },
+  "openprogram/runtime/agent/loop/tool_dispatch.py": {
+    "import openprogram.models.providers.shared.tool_attachments": 2,
+    "import openprogram.models.providers.shared.tool_loads": 1,
+    "import openprogram.runtime.agent.durable_steps": 1,
+    "import openprogram.runtime.agent.loop.tool_cache": 2,
+    "import openprogram.runtime.agent.turns.request": 2,
+    "import openprogram.runtime.execution.run_control.stop_reasons": 1,
+    "import openprogram.runtime.tool_calls.limits": 1
+  },
+  "openprogram/runtime/agent/runtime/providers.py": {
+    "import openprogram.runtime.agent.scopes.runtime": 1,
+    "import openprogram.runtime.context.content": 1
+  },
+  "openprogram/runtime/agent/runtime/shared.py": {
+    "import openprogram.runtime.agent.tool_schema": 1
+  },
+  "openprogram/runtime/agent/tool_execution.py": {
+    "import openprogram.runtime.tool_calls.threads": 1
+  },
+  "openprogram/runtime/agent/turns/api.py": {
+    "import openprogram.runtime.execution.run_control.wakeups": 1
+  },
+  "openprogram/runtime/context/compaction/fork.py": {
+    "import openprogram.runtime.context.compaction.bounded_summary": 1,
+    "import openprogram.runtime.context.compaction.prompts": 1
+  },
+  "openprogram/runtime/context/compaction/request.py": {
+    "import openprogram.runtime.context.compaction.bounded_summary": 1
+  },
+  "openprogram/runtime/context/compaction/summarize.py": {
+    "import openprogram.runtime.context.compaction.bounded_summary": 1,
+    "import openprogram.runtime.context.compaction.fork": 1,
+    "import openprogram.runtime.context.token_accounting.tokens": 1
+  },
+  "openprogram/runtime/context/engine.py": {
+    "import openprogram.runtime.context.compaction.fork": 1,
+    "import openprogram.runtime.context.compaction.hold": 1,
+    "import openprogram.runtime.context.compaction.prompts": 1,
+    "import openprogram.runtime.context.compaction.view": 1
+  },
+  "openprogram/runtime/conversation/peer_agents/swarm_orchestrator.py": {
+    "import openprogram.runtime.security.taint": 3
+  },
+  "openprogram/runtime/conversation/production_driver/activation.py": {
+    "import openprogram.runtime.conversation.process_runner": 1,
+    "import openprogram.runtime.execution.control.shared": 1,
+    "import openprogram.runtime.execution.run_control.wakeups": 2
+  },
+  "openprogram/runtime/conversation/production_driver/execution.py": {
+    "import openprogram.runtime.conversation.turn_runtime.completion": 1
+  },
+  "openprogram/runtime/conversation/turn_runtime/loop_runner.py": {
+    "import openprogram.runtime.agent.loop.message_context": 1,
+    "import openprogram.runtime.context.content": 1,
+    "import openprogram.state.store.session.files.media": 1
+  },
+  "openprogram/runtime/conversation/turn_runtime/runtime_attach.py": {
+    "import openprogram.runtime.agent.durable_steps": 1,
+    "import openprogram.runtime.agent.runtime.execution_stream": 2,
+    "import openprogram.runtime.context.session_database": 1,
+    "import openprogram.runtime.conversation.process_runner": 1,
+    "import openprogram.runtime.conversation.turn_admission.turn_request_context": 1,
+    "import openprogram.runtime.execution.run_control.wakeups": 1,
+    "import openprogram.runtime.tool_calls.call": 1,
+    "store default_db": 1,
+    "store default_db.get_nodes": 3,
+    "store default_store": 2,
+    "store default_store.get_execution": 2
+  },
+  "openprogram/runtime/conversation/turn_runtime/turn_compaction.py": {
+    "import openprogram.runtime.context.compaction.persistence": 1
+  },
+  "openprogram/runtime/evals/runner.py": {
+    "store default_store": 1
+  },
+  "openprogram/runtime/execution/control/service.py": {
+    "import openprogram.runtime.execution.control.stop_requests": 1
+  },
+  "openprogram/runtime/execution/control/shared.py": {
+    "import openprogram.runtime.execution.authorization": 1
+  },
+  "openprogram/runtime/execution/control/submission.py": {
+    "import openprogram.runtime.execution.control.shared": 1,
+    "store default_store": 1
+  },
+  "openprogram/runtime/execution/control/waits.py": {
+    "import openprogram.host.system_access": 1
+  },
+  "openprogram/runtime/execution/run_control/cancellation.py": {
+    "import openprogram.runtime.execution.control": 1,
+    "import openprogram.runtime.execution.control.shared": 1
+  },
+  "openprogram/runtime/execution/workflow_engine.py": {
+    "import openprogram.runtime.security.taint": 1
+  },
+  "openprogram/runtime/execution/workflows.py": {
+    "import openprogram.state.step_cache": 3,
+    "store get_workflow_step_cache_store": 1
+  },
+  "openprogram/runtime/jobs/notices.py": {
+    "import openprogram.runtime.conversation_link": 1
+  },
+  "openprogram/runtime/permissions/approvals/approval.py": {
+    "import openprogram.host.system_access": 1,
+    "import openprogram.runtime.permissions.approvals.file_state": 4,
+    "import openprogram.runtime.permissions.auto_mode.auto_review": 1,
+    "import openprogram.runtime.permissions.execution": 2,
+    "import openprogram.runtime.permissions.file_reservations": 2,
+    "import openprogram.runtime.permissions.recovery": 1,
+    "store default_store": 2,
+    "store default_store.get_execution": 1
+  },
+  "openprogram/runtime/permissions/approvals/lifecycle.py": {
+    "import openprogram.runtime.permissions.approvals.approval": 1,
+    "import openprogram.runtime.permissions.policy": 2
+  },
+  "openprogram/runtime/permissions/auto_mode/auto_review.py": {
+    "import openprogram.runtime.permissions.auto_mode": 1,
+    "import openprogram.runtime.permissions.auto_mode.auto_history": 1,
+    "import openprogram.runtime.permissions.auto_mode.classifier": 1,
+    "import openprogram.runtime.permissions.policy": 1
+  },
+  "openprogram/runtime/permissions/auto_mode/classifier.py": {
+    "import openprogram.models.providers.catalog.last_used": 1,
+    "import openprogram.runtime.permissions.auto_mode.risk_tier": 1,
+    "import openprogram.runtime.security.taint": 1
+  },
+  "openprogram/runtime/permissions/file_reservations.py": {
+    "import openprogram.host.machines.remote": 1
+  },
+  "openprogram/runtime/ptc/pool.py": {
+    "import openprogram.runtime.ptc.runner": 2
+  },
+  "openprogram/runtime/ptc/runner.py": {
+    "import openprogram.runtime.ptc.pool": 1
+  },
+  "openprogram/runtime/scheduler/worker.py": {
+    "import openprogram.runtime.scheduler": 1
+  },
+  "openprogram/runtime/tool_calls/threads.py": {
+    "import openprogram.runtime.execution.run_control.wakeups": 1
   }
 }

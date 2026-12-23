@@ -2,7 +2,10 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { SolarIcon } from "@/components/solar-icons";
+import { Button } from "@/components/ui/button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { HoverTip } from "@/components/ui/tooltip";
+import { copyText } from "@/lib/clipboard";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import styles from "../../approval/approval-mode.module.css";
@@ -24,17 +27,23 @@ export function OperationCode({ value, language }: { value: string; language: st
       : text("Copy code", "复制代码");
   return (
     <div className={styles.codeBlock}>
-      <pre className={styles.codeContent}><code className={`language-${language}`}>{value}</code></pre>
-      <div className={styles.codeTools}>
+      <div className={styles.codeHeader}>
         <span>{language}</span>
-        <button type="button" className={styles.copyButton} title={label} aria-label={label}
-          onClick={async () => {
-            try { await navigator.clipboard.writeText(value); setStatus("copied"); }
-            catch { setStatus("error"); }
-          }}>
-          {status === "copied" ? <SolarIcon name="check-circle" size={16} /> : <SolarIcon name="copy" size={16} />}
-        </button>
+        <HoverTip label={label}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={label}
+            onClick={() => {
+              void copyText(value).then((ok) => setStatus(ok ? "copied" : "error"));
+            }}
+          >
+            {status === "copied" ? <SolarIcon name="check-circle" size={14} /> : <SolarIcon name="copy" size={14} />}
+          </Button>
+        </HoverTip>
       </div>
+      <pre className={styles.codeContent}><code className={`language-${language}`}>{value}</code></pre>
       <span role="status" className="sr-only">{status === "idle" ? "" : label}</span>
     </div>
   );

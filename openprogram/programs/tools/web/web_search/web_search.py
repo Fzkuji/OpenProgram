@@ -30,6 +30,7 @@ from typing import Any
 
 from openprogram.programs._authoring.helpers import read_int_param, read_string_param
 from openprogram.programs._host.runtime import ToolReturn, function
+from openprogram.runtime.permissions import tool_profiles
 from . import providers as _  # registers builtins on import  # noqa: F401
 from .registry import SearchResult, WebSearchProvider, registry
 
@@ -251,6 +252,10 @@ def _fallback_order() -> list[WebSearchProvider]:
 def _execute_agent_tool(**kwargs) -> ToolReturn:
     text = execute(**kwargs)
     return ToolReturn(text=text, is_error=text.startswith("Error:"))
+
+
+# Each call has its own HTTP client and leaves nothing behind.
+tool_profiles.register(NAME, tool_profiles.ToolProfile(runs_beside_others=lambda _args: True))
 
 
 # Register as an AgentTool. ``execute`` stays a plain callable so any

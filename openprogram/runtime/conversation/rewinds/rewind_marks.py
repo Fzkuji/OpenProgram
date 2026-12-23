@@ -71,9 +71,10 @@ def _note_for_rewind(mode: str, plan: dict[str, Any], pending: dict[str, Any]) -
     an unsent warning, and a clean restore cannot retract one, because the
     files that warning is about are outside this rewind.
     """
+    left = plan.get("skipped") or [row for row in plan.get("observed") or [] if not row.get("selected")]
     if mode == "conversation":
-        kind = "conversation_only" if plan.get("has_changes") or plan.get("skipped") else None
-    elif plan.get("skipped"):
+        kind = "conversation_only" if plan.get("has_changes") or left else None
+    elif left:
         kind = "partial"
     else:
         kind = "restored" if plan.get("has_changes") else None

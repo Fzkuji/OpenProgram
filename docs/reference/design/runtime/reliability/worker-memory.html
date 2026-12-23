@@ -10,7 +10,7 @@
 <tbody>
 <tr><th scope="row">A conversation read whole (<code translate="no">SessionStore._sessions</code>)</th><td>2–38 MB each</td><td>30 minutes after it was last asked for (<code translate="no">release_idle</code>), or when 256 are held</td></tr>
 <tr><th scope="row">Run rows read beside a session's documents (<code translate="no">session_state_file</code>)</th><td>60 MB over 640 conversations</td><td>10 minutes after they were last read (<code translate="no">release_idle_run_rows</code>); the documents stay</td></tr>
-<tr><th scope="row">Run tables of a session (<code translate="no">RunTables</code>)</th><td>Up to 5 MB each</td><td>An hour after the session's last change or question, when nothing in it is unfinished; the sessions read at start because they held a Job leave at once when nothing in them is unfinished</td></tr>
+<tr><th scope="row">Run tables of a session (<code translate="no">RunTables</code>)</th><td>Up to 5 MB each</td><td>An hour after the session's last change or question, when nothing in it is unfinished; the sessions read at start because they held a Job stay in the Worker, whose Job reconciler asks about every ended Job in each pass, and leave at once in a process without one</td></tr>
 <tr><th scope="row">The models.dev catalogue</th><td>7 MB</td><td>Never; only the fields that are read are kept, equal values are shared. The file on disk stays whole</td></tr>
 </tbody>
 </table>

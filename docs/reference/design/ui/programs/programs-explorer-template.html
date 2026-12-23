@@ -33,7 +33,7 @@ applications/
 <thead class="sr"><tr><th scope="col">Client</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Kept across navigation</th><td>Loaded directories, selection, expanded folders, call graphs</td></tr>
-<tr><th scope="row">Revalidated</th><td>Visible folders and the selected graph, in the background every five seconds and on focus or manual refresh</td></tr>
+<tr><th scope="row">Revalidated</th><td>Visible folders and the selected graph, in the background when the Worker says Programs or applications changed, and on focus or manual refresh</td></tr>
 <tr><th scope="row">Unchanged response</th><td>A revision acknowledgement only</td></tr>
 <tr><th scope="row">Failure</th><td>Usable content stays; the read is tried again quietly with backoff. Nothing read yet: the place stays empty</td></tr>
 </tbody>
@@ -45,7 +45,7 @@ applications/
 <tr><th scope="row">Parsed modules</th><td>Invalidated by file identity, size, and nanosecond modification and change times</td></tr>
 <tr><th scope="row">New or removed entries</th><td>Invalidate the parent directory</td></tr>
 <tr><th scope="row">Limits</th><td>Existing containment checks and source limits remain authoritative</td></tr>
-<tr><th scope="row">Storage</th><td>Bounded process memory; no filesystem watcher, no persistent user-data cache</td></tr>
+<tr><th scope="row">Storage</th><td>Bounded process memory; no filesystem watcher. The call logic of every Program and the listings outside Tools also go to <code translate="no">cache/programs-catalog/</code> in the state directory, at most 32 answers. Each holds a digest of every dependency's metadata and of what else decides it: the registry, the application settings and the code that analyses. A restarted Worker uses one only while all of it is unchanged. Tool listings are not stored: a tool may describe itself anew in each process</td></tr>
 </tbody>
 </table>
 

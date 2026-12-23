@@ -72,7 +72,7 @@
 <tr><th scope="row">和一个智能体的对话</th><td>带话题的机器人对话：和这个智能体的每个对话在那里是一个话题，不管它在哪个项目里，所以一个对话既在它的项目里、也在它的智能体那里。写在话题之外的一条消息，在电脑的默认项目里开始一个对话。有对话的智能体是对话列表里的一行，和写过消息的机器人一样</td></tr>
 <tr><th scope="row">消息里的文件</th><td>消息的媒体。电脑把文件写成消息文字里的一个标记，标记说明文件存在哪里；App 读出标记，告诉 Telegram 这是一张照片、一条语音还是一个文件，Telegram 再分段从电脑读它的内容（<code translate="no">/api/file-raw</code>）。用户写的字跟着他的第一个文件，和照片的说明一样；回复的文件排在回复后面。几张照片或几个文件是一个相册</td></tr>
 <tr><th scope="row">从手机发出的文件</th><td>Telegram 把它分段上传到 App 里的服务端，再发一条指明它的消息；服务端把内容随消息交给电脑。电脑回答每个文件存在哪里，从此 Telegram 就按这个位置认这个文件</td></tr>
-<tr><th scope="row">一条回复</th><td>智能体的机器人发来的消息。它的 Markdown 走 Telegram 转换器，换行与空行和电脑上的聊天一致。标题、列表、表格和代码是 Telegram 的富文本消息；思考与工具调用合并为紧凑的浅色状态卡片（运行中显示流光状态，完成后收成单行可展开条目），并由 <code translate="no">ChatMessageRichDataBubbleContentNode.patch</code> 为首块卡片保留作者头间距。含思考块的卡片内嵌 <code translate="no">原文</code> / <code translate="no">中文</code> / <code translate="no">EN</code> 按钮栏，调用 <code translate="no">POST /api/chat/translate-thinking</code>（带缓存与演示模式回退）</td></tr>
+<tr><th scope="row">一条回复</th><td>智能体的机器人发来的消息。它的 Markdown 走 Telegram 转换器，换行与空行和电脑上的聊天一致。标题、列表、表格和代码是 Telegram 的富文本消息；思考与工具调用合并为紧凑的浅色状态卡片（运行中显示流光状态，完成后收成单行可展开条目），并由 <code translate="no">ChatMessageRichDataBubbleContentNode.patch</code> 为首块卡片保留作者头间距。含思考块的卡片内嵌 <code translate="no">原文</code> / <code translate="no">中文</code> / <code translate="no">EN</code> 按钮栏，调用 <code translate="no">POST /api/chat/translate-thinking</code>（带缓存与演示模式回退）。工具结果先显示前 1,500 个字符；“显示更多”每次增加 16,000 个，会话行里没有的部分用 <code translate="no">get_full_tool_output</code> 从电脑读取</td></tr>
 <tr><th scope="row">正在写的回复</th><td>Telegram 的机器人草稿：文字原地变长，带 Telegram 的停止按钮，按下就取消电脑上的运行。停下的草稿留在原处（Telegram 的 keep-on-stop），直到电脑为它存下的那条消息接替这一行</td></tr>
 <tr><th scope="row">智能体在工作</th><td>“……正在输入”</td></tr>
 <tr><th scope="row">有新内容的对话</th><td>未读话题；打开它就在电脑上把对话标为已读</td></tr>
@@ -85,7 +85,7 @@
 <tr><th scope="row">聊天列表的一行</th><td>交给 Telegram 的已读位置是用户写的最后一条，而不是对话的最后一条：聊天列表会拿这一行的消息和它两头比较。这一行和它那条消息所在的话题一起回答，Telegram 自己的回答也是这样带的，所以不用先打开项目，这一行就有对勾和第一个话题</td></tr>
 <tr><th scope="row">已配对的电脑</th><td>设置 → 设备。这部手机是当前会话，每台电脑是一个会话；点进另一台电脑即可切换为当前电脑，结束会话就是忘掉这台电脑，“添加设备”扫电脑的配对码</td></tr>
 <tr><th scope="row">权限审批与提问</th><td>以 Telegram 机器人消息配原生内联键盘（<code translate="no">replyInlineMarkup</code> 与 <code translate="no">messages.getBotCallbackAnswer</code>）渲染：点击允许一次、本对话允许、始终允许、选项或拒绝会通过 <code translate="no">execution.wait.answer</code> / <code translate="no">execution.wait.decline</code> 回传，并以“正在发送…”替换按钮。Worker 以 <code translate="no">generation</code> 读取等待的代次；仅在这两条命令中，也接受已发布版本使用的字段名 <code translate="no">wait_generation</code></td></tr>
-<tr><th scope="row">回答的结果</th><td><code translate="no">execution.command.updated</code> 按 <code translate="no">command_id</code> 对应到该命令并报告 accepted 或 applied 后，才显示为已处理。被拒绝或 30 秒内没有结果时，按钮连同原因一起恢复；电脑上已不再等待的请求显示为已结束，不带按钮。重新连接后，未得到结果的命令以同一 id 再次发送。</td></tr>
+<tr><th scope="row">回答的结果</th><td><code translate="no">execution.command.updated</code> 按 <code translate="no">command_id</code> 对应到该命令并报告 accepted 或 applied 后，才显示为已处理。被拒绝或 30 秒内没有结果时，按钮连同原因一起恢复；电脑上已不再等待的请求显示为已结束，不带按钮。重新连接后，未得到结果的命令以同一 id 再次发送。这些命令和消息的字段来自生成的 <code translate="no">Wire</code> 类型（<a href="../ui/transcript-model/wire.zh.html#frame-definition">定义</a>）。</td></tr>
 <tr><th scope="row">对话设置、改动与文件</th><td>从话题/项目资料页或机器人命令（<code translate="no">/settings</code>、<code translate="no">/changes</code>、<code translate="no">/files</code>）推入 Telegram 原生 <code translate="no">ItemListController</code> 页面：切换执行器、模型、智能体、思考强度、权限与开关，查看工作区 Diff 与项目文件。OpenProgram 全局设置从 设置 → OpenProgram 设置 进入</td></tr>
 <tr><th scope="row">语言</th><td>设置 → 语言 列出英文和简体中文；语言下载由 App 用自带的文案回答。系统是中文的手机一开始就是中文</td></tr>
 </tbody>
@@ -108,7 +108,10 @@
 <tr><th scope="row">按文件发出的文件一直是文件</th><td>在记下的文件信息里记着 Telegram 是按文件发的：这样发出的图片不显示成照片。Telegram 随文件或视频一起上传的小图也一并记下，在消息里交还，气泡上的缩略图就一直在</td></tr>
 <tr><th scope="row">没等到电脑回应的文件</th><td>手机知道的文件信息在发出时就按对话和大小记下，电脑说出文件存在哪里之后再挪到那个路径下：App 可能在电脑回应之前就被关掉</td></tr>
 <tr><th scope="row">只有文件的消息没有文字</th><td>用户没写字时电脑代写的那句（<code translate="no">(see attachment)</code>）不显示</td></tr>
-<tr><th scope="row">发出的消息要么被收下，要么被拒绝</th><td>电脑回答收到之前，消息一直是发送中，文件花多久都一样；电脑回答出错或连接断开时才算没发出</td></tr>
+<tr><th scope="row">发出的消息要么被收下，要么被拒绝</th><td>电脑回答收到之前，消息一直是发送中；电脑拒绝<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#send-errors">这次传输</a>时算没发出，提示框会说明原因。错误没有指明传输，或指明的是另一次传输时，所有对话里等待中的消息都不受影响</td></tr>
+<tr><th scope="row">连接断开时消息只有一个结果</th><td>重新连上后，如果 Worker 的能力列表里有 <a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#repeated-send"><code translate="no">repeat_send</code></a>，就用同一个 <code translate="no">client_request_id</code> 再发一次；回答 <code translate="no">request_admitted</code> 表示电脑已经收到。Worker 没有这项能力、会话在另一台机器上、已经发了三次，或手机换到另一台电脑时，算没发出。</td></tr>
+<tr><th scope="row">再次发出的消息能认出是同一条</th><td>没发出的消息在同一分支上不改内容重发时沿用原来的 id，除非回答是 <code translate="no">send_not_saved</code> 或 <code translate="no">request_conflict</code>。App 在收到回答前被结束，Telegram 重新启动后再发的消息也沿用原来的 id，它由消息的 <code translate="no">random_id</code> 得出；新会话的第一条消息除外，因为重发会开始另一个会话</td></tr>
+<tr><th scope="row">一轮进行中写的消息在它结束后发送</th><td>把消息留到这一轮结束。重新连上后先询问这个会话的运行状态；重启后的 Worker <a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#restart-undecided">还没决定</a>被中断的轮次是否继续时，消息继续等待</td></tr>
 <tr><th scope="row">话题的标题是创建者输入的那个</th><td>在电脑存下之前一直保持输入的标题，期间读到的列表不会把旧标题放回来。电脑上的自动标题在给对话起名之前，检查的是存储里的对话，不是这一轮开始时的副本</td></tr>
 </tbody>
 </table>
@@ -145,7 +148,7 @@
 <tr><th scope="row">凭证</th><td>就是<a href="../ui/remote-web-access.zh.html#paired-devices">配对设备</a>的设备凭证：兑换一次，在 设置 → 设备 里吊销，闲置 30 天后失效。存在钥匙串里，首次解锁后才可读</td></tr>
 <tr><th scope="row">选地址</th><td>链接里有这台电脑所有已打开的地址（同一 Wi-Fi、任何地方）。App 同时向每个地址请求 <code translate="no">/api/auth/session</code>，用第一个应答的；本地地址只要比远程晚不超过 300ms 仍然优先。不需要人来选地址</td></tr>
 <tr><th scope="row">WebSocket</th><td>每个直连来源独立连接到 <code translate="no">/ws</code>。凭证放在握手的子协议里：<code translate="no">APP_BEARER_PREFIX</code> 加凭证，和 <code translate="no">APP_SUBPROTOCOL</code> 并列（都在 <code translate="no">openprogram/interfaces/server/owner_auth.py</code>）</td></tr>
-<tr><th scope="row">网络变化或回到 App</th><td>先用上次应答的地址，重新探测；失败就换下一个地址重试，绝不显示成登录问题</td></tr>
+<tr><th scope="row">网络变化或回到 App</th><td>先用上次应答的地址，重新探测；失败就换下一个地址重试，绝不显示成登录问题。连接还开着时另一个地址有了应答，这条连接要在 3 秒内答复心跳，在本地网络上途中每有 1 MiB 再多等一秒；下一条连接和所有 HTTP 调用都用新地址</td></tr>
 <tr><th scope="row">启动</th><td>Telegram 立刻显示它数据库里的内容，再显示变化</td></tr>
 </tbody>
 </table>
@@ -156,7 +159,7 @@
 <tbody>
 <tr><th scope="row">已做</th><td>复制和它的脚本、App 里的服务端、配对、演示模式、内联键盘审批与提问、原生 Telegram 对话设置/改动/文件/OpenProgram 设置、多电脑切换，以及上面列出的界面。</td></tr>
 <tr><th scope="row">Telegram 独有的界面</th><td>Telegram 里在这边没有对应物的部分（通话、动态、Premium、钱包）代码还在；用户够得到的那些，已按<a href="#left-out">上文</a>的办法关掉。</td></tr>
-<tr><th scope="row">文件</th><td>ISO BMFF 视频（<code translate="no">.mp4</code>、<code translate="no">.mov</code>）从 <code translate="no">mvhd</code>/<code translate="no">tkhd</code> 解析时长与尺寸，按 Telegram 原生视频气泡展示。超过 32 MB 的文件会被拒绝，和电脑拒绝它一样；附件提示文案已同步改为 32 MB。</td></tr>
+<tr><th scope="row">文件</th><td>ISO BMFF 视频（<code translate="no">.mp4</code>、<code translate="no">.mov</code>）从 <code translate="no">mvhd</code>/<code translate="no">tkhd</code> 解析时长与尺寸，按 Telegram 原生视频气泡展示。超过 32 MB 的文件会被拒绝，和电脑拒绝它一样；附件提示文案已同步改为 32 MB。手机发出心跳后 10 秒内没有收到任何内容，就认为连接已断。心跳排在上传后面，所以途中每有 64 KiB 就多等一秒。</td></tr>
 <tr><th scope="row">多台电脑</th><td>设备页列出已配对电脑、标出当前使用的一台，并支持直接点击切换。</td></tr>
 <tr><th scope="row">通知</th><td>商店 App 的推送要经苹果的服务，所需的密钥不能放在用户的电脑上，所以需要一个小中继。App 关闭时不发任何通知。</td></tr>
 <tr><th scope="row">Android</th><td>还没开始；Telegram 的 Android App 是同样的许可证。</td></tr>

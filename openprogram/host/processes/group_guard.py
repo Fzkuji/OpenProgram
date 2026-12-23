@@ -1,18 +1,20 @@
-"""Keep a POSIX process-group identity alive until its ordinary children exit.
+"""A command's process group: its members, when the last one ends, and the
+leader of a command with a terminal.
 
-This small detached group leader has no runtime/config dependencies. A parent
-supervisor owns its Popen handle and may terminate this exact group. Commands
-that deliberately create another session are outside this managed group.
+A group's number stays taken while its leader has not been reaped, so a signal
+to it reaches nobody else. Without a terminal the command's own shell is the
+leader: the supervisor starts it, waits with :func:`leader_ended` and
+:func:`_wait_until_alone`, neither of which reaps it, and reads its exit code
+last. Commands that deliberately create another session are outside this group.
 
-Without a terminal the command's stdin is closed, as in Codex. With one, the
-leader makes a new pseudo-terminal its controlling terminal with this group in
-the foreground, so input arrives raw and Ctrl-C (``\x03``) interrupts the
-whole group.
+A command with a terminal needs a leader that makes a new pseudo-terminal its
+controlling terminal with this group in the foreground, so input arrives raw
+and Ctrl-C (``\x03``) interrupts the whole group. That leader is this file run
+as a program of its own; it has no runtime or configuration dependencies.
 """
 from __future__ import annotations
 
 import json
-import logging
 import os
 import signal
 import subprocess
@@ -20,7 +22,12 @@ import sys
 import threading
 import time
 
-_log = logging.getLogger(__name__)
+
+def _log():
+    # Loaded only when something is said: every command's supervisor imports this file.
+    import logging
+
+    return logging.getLogger(__name__)
 
 
 #: Where the operating system cannot hold a member until it exits (a Linux
@@ -33,8 +40,69 @@ def _other_members(proc_root="/proc", session=False):
     return bool(_members(proc_root, session))
 
 
-def _members(proc_root="/proc", session=False):
-    """The live processes other than this leader still in its group.
+def _macos_members(leader):
+    """The live members of ``leader``'s group from the kernel's own list, or
+    ``None`` where it cannot be read. ``ps`` reads every process of the
+    computer for the same answer, about 30 ms of processor time a command."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        size = 256
+        while True:
+            ctypes.set_errno(0)
+            pids = (ctypes.c_int * size)()
+            count = libproc.proc_listpids(2, ctypes.c_uint32(leader), pids, ctypes.sizeof(pids)) // 4  # PROC_PGRP_ONLY
+            if count <= 0 and ctypes.get_errno():
+                return None  # it answers 0 for a failure too; that is no empty group
+            if count < size:
+                break
+            size *= 4
+        members = []
+        for pid in pids[:count]:
+            # struct proc_bsdshortinfo: pid, ppid, pgid, status, ...
+            info = (ctypes.c_uint32 * 16)()
+            # PROC_PIDT_SHORTBSDINFO; 5 is a zombie, and one that is gone has none.
+            if pid != leader and libproc.proc_pidinfo(pid, 13, ctypes.c_uint64(0), info, 64) == 64 and info[3] != 5:
+                members.append(pid)
+        return members
+    except (OSError, AttributeError):
+        return None
+
+
+def leader_ended(pid):
+    """Block until ``pid``, a child of this process, has ended, without reaping it.
+
+    ``False`` where the system offers no such wait (macOS has ``waitid`` in
+    Python 3.13 and later; before that its kernel queue tells the same).
+    """
+    if hasattr(os, "waitid"):
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        return True
+    wait, held = _hold([pid])
+    if wait is None:
+        return False
+    try:
+        while held:
+            held -= wait(None)
+    finally:
+        wait.close()
+    return True
+
+
+def can_follow():
+    """Whether :func:`leader_ended` works here."""
+    import select
+
+    return hasattr(os, "waitid") or hasattr(select, "KQ_FILTER_PROC") or hasattr(os, "pidfd_open")
+
+
+def _members(proc_root="/proc", session=False, leader=None):
+    """The live processes other than the leader still in its group.
+
+    The leader is this process unless ``leader`` names another.
 
     With ``session`` the scope is this leader's session instead: it also
     counts processes that moved to a group of their own (a job started under
@@ -44,7 +112,10 @@ def _members(proc_root="/proc", session=False):
     if os.path.isdir(os.path.join(proc_root, "self")):
         # Linux: the kernel's table, so an image without ps (slim Debian,
         # Alpine without procps) still runs commands.
-        return _members_from_proc(proc_root, session)
+        return _members_from_proc(proc_root, session, leader)
+    me = leader or os.getpid()
+    if not session and (found := _macos_members(me)) is not None:
+        return found
     # ps itself runs in our group; exclude it after collecting its snapshot.
     inspector = subprocess.Popen(["ps", "-axo", "pid=,pgid=,stat="],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -57,22 +128,22 @@ def _members(proc_root="/proc", session=False):
         if len(fields) < 3 or fields[2].startswith("Z"):
             continue
         pid = int(fields[0])
-        if pid in {os.getpid(), inspector.pid}:
+        if pid in {me, inspector.pid}:
             continue
         if session:
             # macOS ps shows no session id; ask the kernel per process.
             try:
-                if os.getsid(pid) == os.getpid():
+                if os.getsid(pid) == me:
                     members.append(pid)
             except OSError:
                 pass  # exited since the snapshot
-        elif int(fields[1]) == os.getpid():
+        elif int(fields[1]) == me:
             members.append(pid)
     return members
 
 
-def _members_from_proc(proc_root, session=False):
-    me = os.getpid()
+def _members_from_proc(proc_root, session=False, leader=None):
+    me = leader or os.getpid()
     members = []
     for name in os.listdir(proc_root):
         if not name.isdigit() or int(name) == me:
@@ -253,7 +324,7 @@ def resize_pty_fd(fd: int, rows: int, cols: int, *, pid: int | None = None) -> N
             try:
                 os.kill(pid, signal.SIGWINCH)
             except OSError:
-                _log.debug("SIGWINCH skipped for pid %s", pid, exc_info=True)
+                _log().debug("SIGWINCH skipped for pid %s", pid, exc_info=True)
 
 
 def _spawn_in_terminal(launch, pending_input):
@@ -279,12 +350,12 @@ def _spawn_in_terminal(launch, pending_input):
             try:
                 os.close(fd)
             except OSError:
-                _log.debug("fd close failed on spawn error", exc_info=True)
+                _log().debug("fd close failed on spawn error", exc_info=True)
         if isinstance(ctl_fd, int) and ctl_fd >= 0:
             try:
                 os.close(ctl_fd)
             except OSError:
-                _log.debug("ctl_fd close failed on spawn error", exc_info=True)
+                _log().debug("ctl_fd close failed on spawn error", exc_info=True)
         raise
     os.close(slave)
     if isinstance(ctl_fd, int) and ctl_fd >= 0:
@@ -306,9 +377,9 @@ def _spawn_in_terminal(launch, pending_input):
                                     pid=alive_pid,
                                 )
                         except Exception:
-                            _log.debug("pty control command ignored", exc_info=True)
+                            _log().debug("pty control command ignored", exc_info=True)
             except OSError:
-                _log.debug("pty control channel closed", exc_info=True)
+                _log().debug("pty control channel closed", exc_info=True)
 
         threading.Thread(target=_watch_ctl, args=(ctl_fd,), daemon=True).start()
     finished, group_gone = os.pipe()
@@ -358,7 +429,7 @@ def main():
             output.join(timeout=2)
         return code if code >= 0 else 128 - code
     except BaseException as exc:
-        _log.error("process group failed: %s", type(exc).__name__)
+        _log().error("process group failed: %s", type(exc).__name__)
         # Losing the group owner must not silently detach live descendants.
         os.killpg(os.getpid(), signal.SIGKILL)
         return 1

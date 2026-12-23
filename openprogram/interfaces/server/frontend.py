@@ -27,6 +27,7 @@ import shutil
 import stat as stat_mod
 import subprocess
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -149,6 +150,27 @@ def dev_live_upstream() -> DevLiveUpstream | None:
     return parsed
 
 
+#: How long a request may rely on the last answer of ``dev_live_upstream``.
+_LIVE_ANSWER_SECONDS = 1.0
+_live_answer: tuple[float, DevLiveUpstream | None] | None = None
+
+
+def recent_live_upstream() -> DevLiveUpstream | None:
+    """``dev_live_upstream`` as of at most a second ago, for what asks once per page file.
+
+    It reads the state folder on the event loop, and a page load asks for
+    dozens of files at once. An address given in the environment costs no file
+    read and applies at once.
+    """
+    global _live_answer
+    if os.environ.get(DEV_LIVE_UPSTREAM_ENV):
+        return dev_live_upstream()
+    now = time.monotonic()
+    if _live_answer is None or now - _live_answer[0] >= _LIVE_ANSWER_SECONDS:
+        _live_answer = (now, dev_live_upstream())
+    return _live_answer[1]
+
+
 def web_dir() -> Path:
     """Repo-root ``apps/web`` directory for a source checkout."""
     # openprogram/interfaces/server/frontend.py → repo_root/apps/web
@@ -212,21 +234,64 @@ def _present_export() -> str:
     return export_id()
 
 
+#: The files that say which export is served changed.
+_EXPORT_TOPIC = "web.export"
+_EXPORT_RESYNC_SECONDS = 300.0
+
+
+def _follow_export(followed: dict) -> None:
+    """Watch what names the served export: its page, its folder, which a build replaces as a
+    whole, the version in use and the address of a development server."""
+    from openprogram.host._platform import changes, served_version
+    from openprogram.state.paths import get_state_dir
+
+    out, runtime = out_dir(), served_version.running()
+    wanted = {out / "chat.html", out, get_state_dir() / DEV_LIVE_UPSTREAM_FILE}
+    if runtime is not None:
+        wanted.add(runtime.layout.pointer)
+    for path in wanted - followed.keys():
+        followed[path] = changes.watch(path.parent, _EXPORT_TOPIC, names={path.name})
+    for path in followed.keys() - wanted:
+        followed.pop(path).close()
+
+
 async def watch_frontend(stop: asyncio.Event, on_change, *, interval: float = 2.0) -> None:
-    """Call ``on_change(export_id)`` each time the served export is replaced, so open pages change over."""
-    last = export_id()
-    while not stop.is_set():
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=interval)
-            return
-        except asyncio.TimeoutError:
-            pass
-        current = await asyncio.to_thread(_present_export)
-        if not current:
-            continue  # Mid-swap: keep comparing against the last complete export.
-        if last and current != last:
-            on_change(current)
-        last = current
+    """Call ``on_change(export_id)`` each time the served export is replaced, so open pages change over.
+
+    File events say when to look. It looks every ``interval`` without them,
+    and while a development server is used, whose end no file tells.
+    """
+    from openprogram.host._platform import changes
+
+    loop = asyncio.get_running_loop()
+    changed, followed = asyncio.Event(), {}
+
+    def poke(_keys: tuple[str, ...]) -> None:
+        with suppress(RuntimeError):  # the loop is closing
+            loop.call_soon_threadsafe(changed.set)
+
+    unsubscribe = changes.subscribe(_EXPORT_TOPIC, poke)
+    ended = asyncio.create_task(stop.wait())
+    try:
+        last = await asyncio.to_thread(export_id)
+        while not stop.is_set():
+            changed.clear()
+            await asyncio.to_thread(_follow_export, followed)
+            current = await asyncio.to_thread(_present_export)
+            if current:  # Else mid-swap: keep comparing against the last complete export.
+                if last and current != last:
+                    on_change(current)
+                last = current
+            announced = changes.file_events_available() and not current.startswith("live:")
+            news = asyncio.create_task(changed.wait())
+            await asyncio.wait({ended, news}, timeout=_EXPORT_RESYNC_SECONDS if announced else interval,
+                               return_when=asyncio.FIRST_COMPLETED)
+            news.cancel()
+    finally:
+        ended.cancel()
+        unsubscribe()
+        for entry in followed.values():
+            entry.close()
 
 
 # --- build gate -------------------------------------------------------------
@@ -386,6 +451,30 @@ def ensure_frontend_built() -> None:
 # --- serving ----------------------------------------------------------------
 
 
+#: Files whose names are the hashes of their contents.
+PAGE_FILES = "/_next/static/"
+
+
+class PageFileMiddleware:
+    """Answer a page's content-hashed files without the layers and routes behind it.
+
+    It belongs directly behind the owner check, which decides who may ask for
+    them. ``mount_frontend`` provides the answer, in ``app.state.page_file``.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (scope["type"] == "http" and scope["path"].startswith(PAGE_FILES)
+                and scope["method"] in ("GET", "HEAD")):
+            answer = getattr(scope["app"].state, "page_file", None)
+            if answer is not None:
+                await answer(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 def mount_frontend(app) -> None:
     """Register static serving + SPA fallback. Call LAST in create_app()."""
     from collections import OrderedDict
@@ -393,6 +482,7 @@ def mount_frontend(app) -> None:
     import mimetypes
 
     from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
+    from openprogram.interfaces.server.ws_protocol import crosses_a_network
     from starlette.datastructures import Headers
     from starlette.middleware.gzip import (
         GZipMiddleware,
@@ -414,6 +504,9 @@ def mount_frontend(app) -> None:
     class _MimeAwareGZipMiddleware(GZipMiddleware):
         async def __call__(self, scope, receive, send) -> None:  # noqa: ANN001
             if scope["type"] != "http" or (scope.get("path") or "").startswith("/_next/static/"):
+                await self.app(scope, receive, send)
+                return
+            if not crosses_a_network(scope):
                 await self.app(scope, receive, send)
                 return
             headers = Headers(scope=scope)
@@ -577,6 +670,7 @@ def mount_frontend(app) -> None:
                     path.suffix.lower() in _cache_extensions
                     and stat.st_size >= _cache_min_bytes
                     and _accepts_gzip(request.headers.get("Accept-Encoding", ""))
+                    and crosses_a_network(request.scope)
                 )
                 encoding = "gzip" if use_gzip else "raw"
                 key = (str(path), stat.st_mtime_ns, stat.st_size, encoding)
@@ -748,6 +842,9 @@ def mount_frontend(app) -> None:
             with suppress(Exception):
                 await websocket.close(code=1011)
 
+    async def _serve_static(asset: str, request: Request):  # noqa: ANN202
+        return await _serve_frontend(f"_next/static/{asset}", request)
+
     # HEAD as well as GET: Next.js <Link> prefetch probes page routes with
     # HEAD, and a GET-only catch-all answered every probe with 405.
     @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
@@ -764,7 +861,7 @@ def mount_frontend(app) -> None:
         # the SPA shell with a 200.
         if rel.split("/", 1)[0] in ("api", "ws", "files"):
             return PlainTextResponse("not found", status_code=404)
-        upstream = dev_live_upstream()
+        upstream = recent_live_upstream()
         if upstream is not None:
             proxied = await _proxy_http(upstream, rel, request)
             if proxied is not None:
@@ -778,3 +875,19 @@ def mount_frontend(app) -> None:
                 status_code=503,
             )
         return await _file_response(path, request, stat=st)
+
+    # A page asks for each of its scripts and styles, and every API route
+    # (about 600) was compared with each of those paths, on the event loop.
+    # No API route starts like this, so these are looked for first.
+    app.add_api_route("/_next/static/{asset:path}", _serve_static, methods=["GET", "HEAD"], include_in_schema=False)
+    routes = app.router.routes
+    page_file_route = routes.pop()
+    routes.insert(0, page_file_route)
+
+    async def _page_file(scope, receive, send) -> None:
+        scope["route"] = page_file_route  # what the performance log and the metrics name it by
+        request = Request(scope, receive)
+        response = await _serve_static(scope["path"][len(PAGE_FILES):], request)
+        await response(scope, receive, send)
+
+    app.state.page_file = _page_file

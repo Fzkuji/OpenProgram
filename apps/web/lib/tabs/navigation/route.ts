@@ -34,17 +34,16 @@ export function completeTabRouteNavigation(pathname: string): boolean {
   return true;
 }
 
-/** Put the URL on /chat for a new chat. From /s/<id> this is the same chat
- *  page, so the URL moves at once (pushState, like every tab switch); a
- *  router push there runs as a Next transition, and the URL only follows
- *  when that transition commits — seconds later, or after the next input,
- *  while the tab strip already shows the draft. */
+/** Put the URL on /chat for a new chat immediately via pushPath/replaceState.
+ *  `app/(shell)/chat/page.tsx` renders null and AppShell toggles the chat
+ *  surface from usePathname(), so a shallow history update switches the center
+ *  pane synchronously from both /s/<id> and non-chat routes like /applications
+ *  (matching navigateTabRoute("/chat") and avoiding async RSC transition races). */
 export function showNewChatRoute(): void {
   const current = window.location.pathname;
   if (pending) pending.target = "/chat";
   if (current === "/chat") window.history.replaceState(null, "", "/chat");
-  else if (current.startsWith("/s/")) pushPath("/chat");
-  else navigate("/chat");
+  else pushPath("/chat");
 }
 
 /** A sidebar page needs its exported component before a shallow detail URL. */

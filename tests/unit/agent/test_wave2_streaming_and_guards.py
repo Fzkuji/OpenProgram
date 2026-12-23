@@ -11,7 +11,7 @@ from openprogram.models.providers.types import (
     ToolResultMessage,
 )
 from openprogram.runtime.agent.loop.guards import _RepeatedTextGuard
-from openprogram.runtime.agent.loop.streaming import _poll_steerable_event
+from openprogram.runtime.agent.loop.streaming import _poll_steerable_event, _SteerWake
 from openprogram.runtime.agent.loop.tool_loop_guard import ToolLoopGuard
 from openprogram.runtime.agent.loop.types import AgentLoopConfig
 from openprogram.runtime.execution.run_control import wakeups
@@ -50,7 +50,7 @@ def test_poll_steerable_event_wakes_immediately_on_execution_fire():
 
     async def _run():
         nonlocal steer_ready
-        wake = asyncio.Event()
+        wake = _SteerWake()
         loop = asyncio.get_running_loop()
         handle = wakeups.register_execution("exec-w2c", wake.set, loop=loop)
         stream = _FakeStream()
@@ -86,6 +86,40 @@ def test_poll_steerable_event_wakes_immediately_on_execution_fire():
     assert interrupted is True
     assert event is None
     assert polls == ["provider.poll", "provider.poll"]
+
+
+def test_a_streamed_event_starts_one_task_and_no_other():
+    """The reader of an event is the only task it makes: the wake-up is one
+    future for the whole response."""
+    async def safe_point(_kind, _payload):
+        return False
+
+    async def deltas():
+        for number in range(200):
+            await asyncio.sleep(0)
+            yield number
+
+    model = Model(id="stub", name="stub", api="openai-completions", provider="openai",
+                  base_url="https://example.invalid", context_window=8192, max_tokens=1024)
+    cfg = AgentLoopConfig(model=model, convert_to_llm=lambda m: m, safe_point_hook=safe_point)
+
+    async def run():
+        loop, passes, events = asyncio.get_running_loop(), [0], []
+        once = loop._run_once
+        loop._run_once = lambda: (passes.__setitem__(0, passes[0] + 1), once())
+        stream, wake = deltas(), _SteerWake()
+        check = loop.time() + 60
+        for _ in range(200):
+            interrupted, event, check, _left = await _poll_steerable_event(
+                stream, stream, cfg, timeout=None, next_steer_check=check, steer_wake=wake)
+            assert not interrupted
+            events.append(event)
+        return events, passes[0]
+
+    events, passes = asyncio.run(run())
+    assert events == list(range(200))
+    # The stream's own suspension, and the wait for its reader.
+    assert passes <= 3 * 200 + 5
 
 
 def test_repeated_text_guard_z_algorithm_ascii_and_multibyte():

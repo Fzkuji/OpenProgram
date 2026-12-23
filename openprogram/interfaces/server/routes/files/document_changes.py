@@ -27,6 +27,8 @@ LIMIT = 64
 _lock = threading.Lock()
 #: key -> the file, its folder resolved through links, newest last.
 _files: "OrderedDict[str, Path]" = OrderedDict()
+#: folder -> its watch, which names every file followed in it.
+_folders: dict[Path, changes.Watched] = {}
 
 changes.publish(TOPIC)
 
@@ -61,22 +63,24 @@ def follow(target: Path) -> str:
         while len(_files) > LIMIT:
             _old_key, old = _files.popitem(last=False)
             folders.add(old.parent)
-        # One watch per folder, naming every file followed in it.
         for folder in folders:
             names = {path.name for path in _files.values() if path.parent == folder}
-            changes.unwatch(folder, TOPIC)
+            before = _folders.pop(folder, None)
             if names:
-                changes.watch(folder, TOPIC, names=names, key=_key_in_folder)
+                # Before the old watch ends, so that no change falls between them.
+                _folders[folder] = changes.watch(folder, TOPIC, names=names, key=_key_in_folder)
+            if before is not None:
+                before.close()
     return key
 
 
 def _forget_all() -> None:
     """Stop following every file (tests)."""
     with _lock:
-        folders = {path.parent for path in _files.values()}
         _files.clear()
-        for folder in folders:
-            changes.unwatch(folder, TOPIC)
+        for watched in _folders.values():
+            watched.close()
+        _folders.clear()
 
 
 __all__ = ["LIMIT", "TOPIC", "follow", "key_of"]

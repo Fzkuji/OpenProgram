@@ -7,7 +7,7 @@ name = "openprogram"
 version = "1.15.15"
 description = "OpenProgram: Self-Programming AI Agent Framework"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = {text = "AGPL-3.0-or-later"}
 authors = [
     {name = "FuzzyKuji"},
@@ -20,7 +20,6 @@ classifiers = [
     "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -47,6 +46,9 @@ dependencies = [
     "websockets>=15.0",
     # Codex turns go zstd-compressed, as Codex's own client sends them.
     "zstandard>=0.23.0",
+    # JSON of the conversation logs, sockets, imports and transcripts, only
+    # through host/_platform/json_codec.py, which has its rules.
+    "orjson>=3.11.9,<4",
     # PKCE OAuth login (used by `openprogram providers login` against
     # ChatGPT/Codex, Anthropic, etc.) starts a localhost callback
     # server to receive the redirect. Implementation lives in
@@ -361,7 +363,7 @@ timeout_method = "thread"
 # Ruff enforces the exception-handling gate and the bug-pattern rules described in
 # docs/reference/design/repository/error-handling.html. It is not a general style gate —
 # formatting and import order are deliberately left alone.
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 # E722  bare `except:` — swallows KeyboardInterrupt and SystemExit too.
@@ -378,13 +380,14 @@ target-version = "py311"
 # B008  a call in an argument default runs once, and its value is shared.
 # B033  a duplicate set member — usually a typo for a different one.
 # F811  a redefinition hides the first definition.
+# F821  an undefined name can raise NameError, even in an error handler.
 # PLE0605 `__all__` must be a list or tuple of names.
 # ASYNC110 a sleep loop polling for a condition an Event could signal.
 # ASYNC230 blocking `open` in an async function stalls the event loop.
 # ASYNC240 blocking path I/O in an async function stalls the event loop.
 select = [
     "E722", "S110", "T201",
-    "B023", "RUF006", "B039", "B008", "B033", "F811", "PLE0605",
+    "B023", "RUF006", "B039", "B008", "B033", "F811", "F821", "PLE0605",
     "ASYNC110", "ASYNC230", "ASYNC240",
 ]
 
@@ -397,16 +400,16 @@ extend-immutable-calls = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# The gate covers the whole package. Tests and scripts stay muted: a test
-# that swallows an exception on purpose is asserting on what follows (and
-# redefines pytest fixtures by name), and the scripts are run by hand and
-# print their results.
+# F821 runs on the package, tests and scripts. Tests may catch exceptions
+# to check what follows and redefine fixtures by name. Scripts may print
+# command output. The other rules below apply to the package.
 "tests/*" = ["E722", "S110", "T201", "B023", "RUF006", "B039", "B008", "B033", "F811", "PLE0605", "ASYNC110", "ASYNC230", "ASYNC240"]
 "scripts/*" = ["E722", "S110", "T201", "B023", "RUF006", "B039", "B008", "B033", "F811", "PLE0605", "ASYNC110", "ASYNC230", "ASYNC240"]
 # Command-line surfaces whose prints are the command's output: the CLI, the
 # `openprogram worker ...` commands (worker_print is the worker's own status
 # line format) and the upgrade commands.
 "openprogram/interfaces/cli/**" = ["T201"]
+"openprogram/operations/self_update/control/dev_release.py" = ["T201"]
 "openprogram/operations/worker/lifecycle.py" = ["T201"]
 "openprogram/operations/worker/runner.py" = ["T201"]
 "openprogram/operations/worker/startup_log.py" = ["T201"]

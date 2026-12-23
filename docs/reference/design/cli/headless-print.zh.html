@@ -30,6 +30,7 @@
 
 <h2 id="transports">两条传输，一种请求</h2>
 <p>这个 profile 有 Worker 时，这一轮作为 Web UI 的 <code translate="no">chat</code> 命令交给它，CLI 只转发帧；没有时在本进程里接纳并启动。加 <code translate="no">--standalone</code>（或设 <code translate="no">OPENPROGRAM_PRINT_IN_PROCESS=1</code>）会强制走本进程。</p>
+<p>自动选择时，CLI 要求 Worker 通过验证或确认该 profile 已停止运行。如果 Worker 仍持有锁但未发布访问快照、访问文件不完整或无法验证监听进程，命令以状态码 1 退出。JSON 输出和用量文件记录 <code translate="no">phase=not_started</code> 与 <code translate="no">error_kind=worker_unverified</code>，不会调用模型或工具。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -40,7 +41,10 @@
 <tr><th scope="row">没给的值</th><td>帧里没给或给了 <code translate="no">null</code>，就用会话原来的值。输入的 <code translate="no">/task</code> 或 <code translate="no">/merge</code> 记在 <code translate="no">slash_action</code> 里，<code translate="no">interaction</code> 保留权限主体的值；这个字段出现之前存下的请求用 <code translate="no">slash_action_of</code> 读。</td></tr>
 <tr><th scope="row">两端是谁</th><td>Worker 在连接时（<code translate="no">worker_capabilities</code> 帧的 <code translate="no">server</code>）和每个 <code translate="no">chat_ack</code> 里说明自己：名字、版本、支持的最高历史协议、能力（<code translate="no">handshake.server_identity</code>）。chat 命令说明发送方（<code translate="no">client</code>）。Worker 没声明的能力，CLI 保留对应的兜底：从回复文字里读结构化输出、按拒绝里给出的版本补发停止。运行记录写明走的传输和 Worker 的版本。</td></tr>
 <tr><th scope="row">停止</th><td>两种传输都按 <code translate="no">print_stop</code> 停止：第一个 Ctrl-C、SIGTERM、SIGHUP 或 SIGBREAK 抛出并记下名字，之后的只记下。从停止开始，轮次有 30 秒结束；又来一个信号后，从发出取消算起只剩 2 秒（<code translate="no">StopClock</code>）。版本过期的拒绝最多补发三次。停止时退出码为 128 加信号编号（<code translate="no">STOP_EXIT_CODES</code>）：SIGINT 为 130，SIGTERM 和 SIGBREAK 为 143，SIGHUP 为 129。</td></tr>
-<tr><th scope="row">ack 之前的帧</th><td>ack 给出 execution 之前，转发只接收回显本次 <code translate="no">client_request_id</code> 的帧（拒绝、斜杠命令的回答）。同一会话的另一个分支在这期间结束或被停止，不会结束这次运行。</td></tr>
+<tr><th scope="row">请求确认</th><td>CLI 为每次发送生成一个请求 ID。聊天回执使用 <code translate="no">client_request_id</code>，通用处理错误使用单次传输的 <code translate="no">request_id</code>。<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#send-refusal">处理程序之前的拒绝</a>会立即结束命令。等待确认最长 20 秒，其他流量不会延长期限。仅在本次请求收到 <code translate="no">request_pending</code> 时，才按指定延迟在原连接上重发一次相同的消息，并换用新的 <code translate="no">request_id</code>。断线、超时或停止均不触发重发。发送后不切换到独立运行。</td></tr>
+<tr><th scope="row">身份核对</th><td>确认帧和确认前的回复必须同时匹配会话和请求。收到 <code translate="no">request_admitted</code> 后绑定原执行和 <code translate="no">original_msg_id</code>，再查询状态。收到 <code translate="no">request_conflict</code> 后拒绝本次输入，不接管冲突的执行。确认后只接收与已绑定执行或消息一致的回复。标识冲突及过期的状态更新都会被忽略。</td></tr>
+<tr><th scope="row">结果未确认</th><td>Worker 可能已收到请求但无法确认是否接纳时，命令以退出码 1 结束，并提供会话与请求 ID。再次发送前请核对该会话。停止时仍按信号退出。匹配本次请求的 <code translate="no">request_admitted</code> 回执若携带版本有效的终态，即使随即断线也能确认执行已结束。仅收到运行中或取消中的状态时，停止仍未确认。</td></tr>
+<tr><th scope="row">恢复回复</th><td>已接纳后重连只查询已知执行及其回复。连续断线共用 180 秒恢复期限，每次读取状态或已保存回复最多等待 20 秒。恢复失败时 <code translate="no">phase</code> 仍为 <code translate="no">in_turn</code>，<code translate="no">error_kind</code> 为 <code translate="no">execution_unconfirmed</code>。使用 <code translate="no">--json-schema</code> 时，CLI 按原始模式校验恢复的回复。</td></tr>
 <tr><th scope="row">Worker 重启</th><td>转发重新连上并读取 execution 的状态。被中断的轮次，只要最新的重启意图要求开新一轮，就继续跟随，不管中断原因是什么（Worker 死掉是 <code translate="no">owner_lost</code>，重启先暂停再中断是 <code translate="no">restart_new_turn</code>）。意图还没结算时，转发在重连窗口内反复读取状态。结算为 <code translate="no">new_turn_admitted</code> 时，由意图算出新一轮的 id（<code translate="no">execution_tree.continuation_key</code>），跟到它回复为止，并记下 <code translate="no">restarted</code>。其他结算结果算失败。</td></tr>
 </tbody>
 </table>
@@ -104,7 +108,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">字段</th><th scope="col">含义</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">phase</code></th><td>接纳了 execution 之后为 <code translate="no">in_turn</code>，之前为 <code translate="no">not_started</code>：模型无法启用、Worker 在 ack 之前拒绝。</td></tr>
+<tr><th scope="row"><code translate="no">phase</code></th><td>已知执行时为 <code translate="no">in_turn</code>，已向 Worker 发送但尚未确认是否接纳时为 <code translate="no">admission_unknown</code>，明确拒绝或发送前失败时为 <code translate="no">not_started</code>。向 Worker 发送的请求还会记录 <code translate="no">client_request_id</code>。</td></tr>
 <tr><th scope="row"><code translate="no">error_reason</code>、<code translate="no">error_retryable</code></th><td>runtime 对失败轮次的分类，本进程时取自轮次结果，Worker 时取自 error 帧。</td></tr>
 <tr><th scope="row"><code translate="no">error_kind</code></th><td>失败的稳定类别，比原因更细：流卡住和连接被重置都是 <code translate="no">transport</code>，只有前者是 <code translate="no">stream_idle</code>。runtime 用 <code translate="no">errors.error_kind</code> 给出（<code translate="no">stream_idle</code>、<code translate="no">stream_total</code>、<code translate="no">memory_unavailable</code>、<code translate="no">auth</code>），在异常本身或它包着的异常上找，写进轮次结果和 error 帧（<code translate="no">kind</code>）；CLI 原样转交，并自己给出 <code translate="no">model_unavailable</code> 和 <code translate="no">branch_busy</code>。必需的记忆失败时，原因为 <code translate="no">unknown</code>、不可重试，类别为 <code translate="no">memory_unavailable</code>。</td></tr>
 <tr><th scope="row">被拒的输入</th><td>准入拒绝的输入（<code translate="no">AgentDriverError</code>：<code translate="no">input_too_large</code>、<code translate="no">image_too_large</code>、<code translate="no">invalid_input</code>）以 error 帧结束这次发送，<code translate="no">code</code> 和 <code translate="no">kind</code> 都是这个代码，不会是只有 <code translate="no">handler_error</code> 的帧。用户的消息按单条消息的上限（1,048,576 个字符，<code translate="no">agent_input_budget.AGENT_USER_TEXT_MAX_CHARS</code>）衡量，不计入 256 KiB 的信封预算，所以 <code translate="no">print_input</code> 接受的提示都会被准入。</td></tr>

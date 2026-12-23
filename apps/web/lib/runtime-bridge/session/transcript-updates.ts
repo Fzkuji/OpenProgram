@@ -7,10 +7,10 @@ import { applyTranscriptChanges, viewHoldsTurn, type UpdateEffect } from "@/lib/
 import { isSubAgentChatKey } from "@/lib/chat/transcript/sub-agent-keys";
 import { reloadSubAgentTranscript, subAgentCursor, advanceSubAgentCursor, forgetSubAgentCursor, subAgentViews } from "@/lib/chat/transcript/sub-agent-transcripts";
 import type { TranscriptChange } from "@/lib/chat/transcript/wire-types.generated";
-import { useSessionHistory, updateSessionHistory } from "@/lib/chat/history/session-history";
+import { staleHistoryRead, useSessionHistory, updateSessionHistory } from "@/lib/chat/history/session-history";
 import { flushTextFrames, onTextFrameGap } from "@/lib/net/ws/text-frames";
 import { applyReadToView } from "@/lib/chat/transcript/apply-read";
-import { settleDeliveredSteer } from "@/lib/chat/send/send-queue";
+import { selectedSendBranch, settleDelivered } from "@/lib/chat/send/send-queue";
 import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
 import { selectServerRows, useSessionStore } from "@/lib/session-store";
 import { dropHistoryWindow, historyWindowOf, isViewShown, retrySessionHistory, seedWholeRead, trimGrownWindow } from "./session-history-loader";
@@ -38,7 +38,7 @@ function readLatest(view: string): void {
 
 function runEffect(view: string, effect: UpdateEffect): void {
   if (effect.kind === "settle_steer") {
-    if (!isSubAgentChatKey(view)) settleDeliveredSteer(view, effect.commandId);
+    if (!isSubAgentChatKey(view)) settleDelivered(view, effect.commandId);
   } else if (effect.kind === "read_latest") readLatest(view);
   else readAtAnchor(view);
 }
@@ -47,12 +47,16 @@ onTextFrameGap(readAtAnchor);
 
 /** A chat ack told a socket with no view of its session what the view holds. */
 export function applyFirstRead(sessionId: string, read: { turns: WireTurn[]; window: TurnWindow }): void {
+  if (staleHistoryRead(sessionId, read.window)) return;
   applyReadToView(sessionId, seedWholeRead(sessionId, read.turns, read.window));
 }
 
 /** Apply one update, or send the view for one read when it has fallen behind. */
 export function applyTranscriptUpdate(frame: UpdateFrame): void {
   const view = frame.view;
+  // The read under way brings the branch this conversation switched to;
+  // what is told before its answer is about rows of the branch left.
+  if (selectedSendBranch(view) === undefined) return;
   const isSubAgent = isSubAgentChatKey(view);
   const page = isSubAgent ? undefined : useSessionHistory.getState().pages[view];
   const cursor = isSubAgent ? subAgentCursor(view) : page?.revision;

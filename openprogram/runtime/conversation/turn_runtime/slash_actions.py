@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 
+from openprogram.state.store.session.reading.parts import attach_of, extra_text
+
 _log = logging.getLogger(__name__)
 
 
@@ -169,7 +171,6 @@ def run_spawn_async(
     head_id, source_commit_id, status). Open transcripts get each change
     of the card from the transcript publisher.
     """
-    import json
     import time
     import uuid
 
@@ -189,7 +190,7 @@ def run_spawn_async(
             if node is None:
                 return
             metadata = dict(node.metadata or {})
-            attach = dict(metadata.get("attach") or {})
+            attach = dict(attach_of(node) or {})
             attach["status"] = "failed"
             metadata["attach"] = attach
             metadata["status"] = "failed"
@@ -228,17 +229,15 @@ def run_spawn_async(
             "timestamp": time.time(),
             "is_error": False,
             "agent_id": chosen_agent,
-            "extra": json.dumps({
-                "attach": {
-                    "session_id": session_id,
-                    "head_id": None,
-                    "label": label or "",
-                    "prompt": prompt[:500],
-                    "source_commit_id": None,
-                    "status": "running",
-                    # job_id stitched in below once runner mints one
-                },
-            }, default=str),
+            "attach": {
+                "session_id": session_id,
+                "head_id": None,
+                "label": label or "",
+                "prompt": prompt[:500],
+                "source_commit_id": None,
+                "status": "running",
+                # job_id stitched in below once runner mints one
+            },
         }
         store.append_message(session_id, attach_msg, advance_head=False)
     except Exception as e:  # noqa: BLE001
@@ -284,28 +283,10 @@ def run_spawn_async(
         db = default_db()
 
         def stitch(node) -> dict:
-            md = node.metadata or {}
-            # The top-level metadata.attach is the card's record (the
-            # _msg_adapter promotes the placeholder's extra.attach to it);
-            # extra.attach is the older place.
-            if isinstance(md.get("attach"), dict):
-                attach = dict(md["attach"])
-            else:
-                extra_raw = md.get("extra")
-                try:
-                    extra_json = (
-                        json.loads(extra_raw)
-                        if isinstance(extra_raw, str)
-                        else (extra_raw or {})
-                    )
-                except Exception:
-                    extra_json = {}
-                attach = dict(extra_json.get("attach") or {}) if isinstance(extra_json, dict) else {}
-            attach["job_id"] = job_id
-            # The frontend reads the top-level attach first; extra stays in
-            # step for any consumer that reads that path. Without job_id the
-            # card cannot show its Cancel button while the job runs.
-            fields: dict = {"metadata": {"extra": json.dumps({"attach": attach}, default=str),
+            attach = {**(attach_of(node) or {}), "job_id": job_id}
+            # Without job_id the card cannot show its Cancel button while the
+            # job runs. ``extra`` keeps the same facts, the older place for them.
+            fields: dict = {"metadata": {"extra": extra_text({"attach": attach}),
                                          "attach": attach}}
             if attach.get("status") in (None, "running"):
                 fields["output"] = "(running)"

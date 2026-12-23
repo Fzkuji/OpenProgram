@@ -151,3 +151,90 @@ def test_list_agents_preview_comes_from_each_branch_itself(two_sessions):
     helper = next(i for i, ln in enumerate(lines) if "to=p1:hu_reply" in ln)
     assert "helper task text" in lines[helper + 1]
     assert "main branch latest" not in lines[helper + 1]
+
+
+# From stored facts
+
+
+@pytest.fixture
+def many(two_sessions, monkeypatch):
+    """More kinds of conversations, as a process sees them that has read none;
+    ``read`` names those whose messages it reads."""
+    from types import SimpleNamespace
+
+    from openprogram.runtime.jobs import store as jobs_store
+    from openprogram.state.store.session.files.session_log import SessionLog
+
+    s = two_sessions
+    s.append_message("p1", {"id": "b1", "role": "assistant", "content": "another\n answer " + "x" * 3000,
+                            "timestamp": 2, "predecessor": "u1"})
+    s.append_message("p1", {"id": "b2", "role": "user", "content": "retired", "timestamp": 3, "predecessor": "a1"})
+    s.set_branch_name("p1", "b1", "second try")
+    s.set_branch_meta("p1", "b2", archived=True)
+    s.create_session("draft", "main", title="nothing said")
+    s.create_session("agents", "main", title="with helpers")
+    for name, before, text in (("g1", None, "go"), ("g2", "g1", "going"), ("h1", "g2", "helped"), ("k1", "g2", "went on")):
+        s.append_message("agents", {"id": name, "role": "assistant" if before else "user", "content": text,
+                                    "timestamp": 1, "predecessor": before})
+    s.mark_merged("agents", ["h1"])
+    job = SimpleNamespace(id="j1", creates_agent=True, label="scout", head_id="h1", created_at=1.0,
+                          parent_session_id="agents", status=SimpleNamespace(value="completed"))
+    monkeypatch.setattr(jobs_store, "list_jobs", lambda sid, **_kw: [job] if sid == "agents" and not _kw else [])
+    read: list[str] = []
+    list_history = SessionLog.list_history
+    monkeypatch.setattr(SessionLog, "list_history", lambda log: read.append(log.path.name) or list_history(log))
+    s.release_idle(0)
+    s.read = read
+    yield s
+
+
+@pytest.mark.parametrize("ask", [
+    {"scope": "all"}, {"scope": "all", "include_preview": True}, {}, {"scope": "archived"},
+], ids=["all", "all with previews", "session", "archived"])
+def test_the_text_is_the_same_from_stored_facts_and_from_the_messages(many, monkeypatch, ask):
+    with monkeypatch.context() as unknown:
+        unknown.setattr(many, "facts_for", lambda sids, wait=0: dict.fromkeys(sids))
+        for sid in ("p1", "p2", "agents"):
+            many.get_messages(sid)
+        from_messages = list_agents(**ask)
+    many.release_idle(0)
+    many.facts_for(["p1", "p2", "agents", "draft"])
+    assert list_agents(**ask) == from_messages
+    if ask.get("scope") == "all":
+        assert "«second try» — 2 turns, ~3k chars" in from_messages and "retired" not in from_messages
+        assert "to=agents:h1 (agent «scout») — 3 turns" in from_messages
+        assert ("“another answer xxx" in from_messages) is bool(ask.get("include_preview"))
+
+
+def test_only_a_conversation_with_agents_is_read_and_none_is_kept(many):
+    many.facts_for(["p1", "p2", "agents", "draft"])
+    many.read.clear()
+    list_agents(scope="all", include_preview=True)
+    assert set(many.read) == {"agents"} and many.in_memory() == set()
+
+
+def test_a_conversation_not_known_in_time_is_still_addressable(many, monkeypatch):
+    from openprogram.state.store.session.session_store.facts import set_facts_refresher
+
+    many.facts_for(["p2"])
+    many.get_messages("p1")  # Its turn is running: nobody waits for facts that are always behind.
+    many.read.clear()
+    asked = []
+    set_facts_refresher(lambda _store, sids, _wait: asked.append(sorted(sids)) or {})
+    try:
+        lines = list_agents(scope="all").splitlines()
+        assert asked == [["agents", "draft"]]
+        many.append_message("p2", {"id": "u9", "role": "user", "content": "more", "timestamp": 9, "predecessor": "a2"})
+        many.release_idle(0)
+        many.read.clear()
+        later = list_agents(scope="all").splitlines()
+    finally:
+        set_facts_refresher(None)
+    assert any("to=p1:b1" in line for line in lines) and any("to=p2:a2 — 2 turns" in line for line in lines)
+    assert any("to=agents:h1 (agent «scout»)" in line for line in lines)
+    assert "  - to=draft (no turns yet — send_message starts it)" in lines
+    assert ("  - to=p2:u9 (the selected branch; its size and any other branch are not read yet, "
+            "list_agents again shows them)") in later
+    assert "p2" not in many.read
+    from openprogram.runtime.conversation.peer_agents.addressing import resolve_existing_target
+    assert resolve_existing_target("p2:u9", "p1") == ("ok", ("p2", "u9"))

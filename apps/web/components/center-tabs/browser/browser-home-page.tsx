@@ -122,7 +122,9 @@ export function BrowserImportDialog({
   const [browserId, setBrowserId] = useState("");
   const [profileId, setProfileId] = useState("");
   const [expanded, setExpanded] = useState(false);
-  const [selected, setSelected] = useState({ history: true, bookmarks: true, cookies: true });
+  // Cookies need the source browser's key in the macOS keychain: only when the user ticks them.
+  const usesKeychain = desktopBridge()?.platform === "darwin";
+  const [selected, setSelected] = useState({ history: true, bookmarks: true, cookies: !usesKeychain });
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [result, setResult] = useState("");
@@ -164,7 +166,7 @@ export function BrowserImportDialog({
       const bookmarks = response.bookmarks ?? [];
       const bookmarkCount = importBookmarkTree(
         bookmarks,
-        response.source ? `Imported from ${response.source.label}` : undefined,
+        response.source ? text(`Imported from ${response.source.label}`, `导入自 ${response.source.label}`) : undefined,
       );
       setResult(text(
         `Imported ${response.history?.imported ?? 0} history entries, ${bookmarkCount} bookmarks, and ${response.cookies?.imported ?? 0} cookies.`,
@@ -191,8 +193,8 @@ export function BrowserImportDialog({
 
   return (
     <section className={styles.browserImport} aria-label={text("Import browser data", "导入浏览器资料")}>
-      <BrowserGlyph size={30} />
-      <div className={styles.browserImportBody}>
+      <BrowserGlyph size={28} />
+      <div className={styles.browserImportBody} data-import-slot="body">
         <strong>{text("Import data from your browser", "从浏览器导入资料")}</strong>
         <span>{text("Bring over history, bookmarks, and signed-in cookies", "导入历史、书签和登录 Cookie")}</span>
         {expanded && (
@@ -233,13 +235,19 @@ export function BrowserImportDialog({
                         : "Cookies"}
                   </label>
                 ))}
+                {usesKeychain && profile?.available.cookies && (
+                  <span>{text(
+                    `Cookies are encrypted. To import them, ${browser?.name ?? "the browser"} is started in the background and reads its own key from the macOS keychain. macOS may ask for the password of the “login” keychain first: the password you log in to this Mac with. It goes to macOS, not to OpenProgram. History and bookmarks don't need this.`,
+                    `Cookie 是加密的。导入时会在后台启动 ${browser?.name ?? "来源浏览器"}，由它从 macOS 钥匙串读取自己的密钥。macOS 可能会先要求输入“登录”钥匙串的密码，也就是登录这台 Mac 的密码。密码只交给 macOS，不会交给 OpenProgram。历史和书签不需要。`,
+                  )}</span>
+                )}
               </>
             )}
             {result && <span role="status">{result}</span>}
           </div>
         )}
       </div>
-      <Button type="button" variant="elevated"
+      <Button type="button" variant="elevated" size="sm" data-import-slot="action"
         disabled={cancelling || (busy && typeof api.cancel !== "function") || (!busy && expanded && sources.length === 0)}
         onClick={() => busy ? void cancelImport() : expanded ? void runImport() : setExpanded(true)}
       >
@@ -251,7 +259,7 @@ export function BrowserImportDialog({
               ? text("Importing…", "正在导入…")
               : text("Import", "导入")}
       </Button>
-      <Button type="button" variant="ghost" size="icon-sm" disabled={busy} onClick={onDismiss} aria-label={text("Dismiss", "关闭")}>
+      <Button type="button" variant="ghost" size="icon-sm" data-import-slot="dismiss" disabled={busy} onClick={onDismiss} aria-label={text("Dismiss", "关闭")}>
         <X className="size-4" aria-hidden="true" />
       </Button>
     </section>
@@ -335,7 +343,7 @@ export function BrowserHomePage() {
               onClick={() => setShowImport(true)}
               aria-label={text("Import browser data", "导入浏览器资料")}
             >
-              <Download size={16} aria-hidden="true" />
+              <Download size={14} aria-hidden="true" />
             </button>
           </ToolbarTip>
         ) : null}
@@ -408,7 +416,7 @@ export function BrowserHomePage() {
                     <Input id={`${shortcutFormId}-address`} className={styles.ntpShortcutInput} value={newUrl} onChange={(event) => setNewUrl(event.target.value)} placeholder="example.com" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
                   </label>
                   <div className="flex justify-end gap-[6px] pt-[2px]">
-                    <Button type="button" variant="ghost" onClick={() => changeShortcutEditor(false)}>{text("Cancel", "取消")}</Button>
+                    <Button type="button" variant="elevated" onClick={() => changeShortcutEditor(false)}>{text("Cancel", "取消")}</Button>
                     <Button type="submit" disabled={!newUrl.trim()}>{text("Add", "添加")}</Button>
                   </div>
                 </form>

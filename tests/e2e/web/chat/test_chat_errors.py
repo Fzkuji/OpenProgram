@@ -67,7 +67,7 @@ createRoot(document.getElementById('root')).render(<QueryClientProvider client={
                 expect(page.locator('.turn-error-title')).to_contain_text('network')
                 assert page.locator('.turn-error').bounding_box()['y'] > page.locator('.chat-text').bounding_box()['y']
                 expect(page.locator('.turn-error pre')).not_to_be_visible()
-                page.locator('.turn-error summary').click()
+                page.locator('.turn-error-details-trigger').click()
                 expect(page.locator('.turn-error pre')).to_contain_text('ConnectError')
                 expect(page.locator('.turn-error img')).to_have_count(0)
                 expect(page.locator('.thinking-status')).to_have_count(0)

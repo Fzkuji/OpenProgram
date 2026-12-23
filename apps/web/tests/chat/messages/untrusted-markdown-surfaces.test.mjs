@@ -1,20 +1,15 @@
-import { registerHooks } from 'node:module';
-import { readFileSync, existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
 import { createElement, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import assert from 'node:assert/strict';
-import test, { after } from 'node:test';
+import test from 'node:test';
 import { parseHTML } from 'linkedom';
-const base = new URL('../../../', import.meta.url);
+import { installLoader, webRoot as base } from '../../_support/load.mjs';
+
 const mocks = {
     '@/lib/abilities/skills-store': 'export const useSkills=()=>({detail:globalThis.auditSkill,deleteSkill:()=>{}});',
     '@/lib/runtime-bridge/dom/markdown-render': 'export const typesetMath=e=>{globalThis.auditMathText=e.textContent};',
     '@/lib/i18n': 'export const useTranslation=()=>({t:x=>x,text:x=>x});',
     '@/components/ui/button': 'export const Button=()=>null;',
-    '@/lib/session-store': 'export const useSessionStore=selector=>selector(globalThis.auditState); export const selectViewRows=()=>state=>state.rowsById; export const useMessageIds=key=>globalThis.auditState.messageOrder?.[key]??[];',
-    '@/lib/chat/history/chat-scroll': 'export const whenAreaScrollSettles=()=>{}; export const announceReaderSeek=()=>{};',
     '@/lib/files/files-shared': 'export const absRawFileUrl=()=>{throw Error("No file access expected")};',
     '@/lib/nav/shallow-nav': 'export const pushPath=()=>{};',
     '@/components/files/file-type-icon': 'export const FileTypeIcon=()=>null;',
@@ -23,44 +18,30 @@ const mocks = {
     './attachment-preview': 'export const AttachmentPreview=()=>{throw Error("No attachment should render")};',
     '../turn-files/turn-files-chips': 'export const TurnFilesChips=()=>{throw Error("No files should render")};',
 };
-const loaderHooks = registerHooks({ resolve(s, c, next) {
-        if (s.endsWith('.css'))
-            return { url: 'data:text/javascript,export default {}', shortCircuit: true };
-        if (Object.hasOwn(mocks, s))
-            return { url: 'data:text/javascript,' + encodeURIComponent(mocks[s]), shortCircuit: true };
-        if (s.startsWith('@/')) {
-            const u = new URL(s.slice(2), base);
-            for (const e of ['.ts', '.tsx'])
-                if (existsSync(fileURLToPath(u) + e))
-                    return { url: u.href + e, shortCircuit: true };
-        }
-        if (s.startsWith('.') && !/\.[a-z]+$/.test(s)) {
-            const u = new URL(s, c.parentURL);
-            for (const e of ['.ts', '.tsx'])
-                if (existsSync(fileURLToPath(u) + e))
-                    return { url: u.href + e, shortCircuit: true };
-        }
-        return next(s, c);
-    }, load(u, c, next) { if (u.endsWith('.tsx'))
-        return { format: 'module', source: ts.transpileModule(readFileSync(new URL(u), 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText, shortCircuit: true }; return next(u, c); } });
-after(() => loaderHooks.deregister());
+installLoader({ stubs: mocks });
 
 test('untrusted message previews and skill fetch render text without injected elements', async () => {
-    const names = ['fetch', 'document', 'window', 'HTMLElement', 'IS_REACT_ACT_ENVIRONMENT', 'auditState', 'auditSkill', 'auditMathText'];
+    const names = ['fetch', 'document', 'window', 'HTMLElement', 'IS_REACT_ACT_ENVIRONMENT', 'auditSkill', 'auditMathText'];
     const originals = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
     let root;
     let host;
+    let restoreStore;
     try {
         const { document, window } = parseHTML('<html><body></body></html>');
         Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
         host = document.createElement('div');
         document.body.append(host);
         root = createRoot(host);
-        globalThis.auditState = { currentSessionId: 'synthetic', setComposerInput() { }, messageOrder: { synthetic: ['u1', 'a1', 'u2'] }, rowsById: {
-                u1: { id: 'u1', role: 'user', rowKind: 'user', content: '**ordinary user** <form data-audit="rail-user"><input value="synthetic"></form>' },
-                a1: { id: 'a1', role: 'assistant', rowKind: 'assistant', status: 'completed', content: '$<input data-audit="rail-assistant" value="synthetic">$' },
-                u2: { id: 'u2', role: 'user', rowKind: 'user', content: 'second message' }
-            } };
+        globalThis.fetch = async () => { throw Error('No preview fetch expected'); };
+        const { useSessionStore } = await import(new URL('lib/session-store/index.ts', base));
+        const previous = useSessionStore.getState();
+        restoreStore = () => useSessionStore.setState(previous, true);
+        useSessionStore.setState({ currentSessionId: 'synthetic' });
+        useSessionStore.getState().applyRead('synthetic', [
+            { id: 'u1', role: 'user', rowKind: 'user', content: '**ordinary user** <form data-audit="rail-user"><input value="synthetic"></form>' },
+            { id: 'a1', role: 'assistant', rowKind: 'assistant', status: 'completed', content: '$<input data-audit="rail-assistant" value="synthetic">$' },
+            { id: 'u2', role: 'user', rowKind: 'user', content: 'second message' }
+        ]);
         const { MessageRail } = await import(new URL('components/chat/messages/navigation/message-rail.tsx', base));
         await act(() => root.render(createElement(MessageRail)));
         const rail = host.querySelector('.msg-rail');
@@ -97,6 +78,7 @@ test('untrusted message previews and skill fetch render text without injected el
         }
         finally {
             host?.remove();
+            restoreStore?.();
             for (const [name, descriptor] of originals) {
                 if (descriptor)
                     Object.defineProperty(globalThis, name, descriptor);

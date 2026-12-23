@@ -1,16 +1,16 @@
-import { requestSessionLoad, sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
+import { switchBranch } from "@/lib/runtime-bridge/session/checkout";
 /**
  * Renderer: branch badge buttons below branch tip nodes.
  *
  * Each branch tip gets a small rounded-rect badge showing the branch
  * name (or short id). Non-active badges are clickable — clicking
- * sends ``checkout_branch`` + ``load_session`` via WS.
+ * switches to it (``switchBranch``).
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import type { GNode } from "../../types";
-import { getSocket, runtimeState } from "../../../state";
+import { runtimeState } from "../../../state";
 import { translateText } from "@/lib/i18n";
 import { _branchColor, _svg, _textWidth } from "../shapes";
 import { TILE_R, taskLabel } from "../tiles";
@@ -109,18 +109,7 @@ function _drawPill(
 }
 
 function _sendCheckout(sessionId: string | null, headMsgId: string): void {
-  const sock = getSocket();
-  if (sock && sock.readyState === WebSocket.OPEN) {
-    sendRuntimeCommand({
-      action: "checkout_branch",
-      session_id: sessionId,
-      head_msg_id: headMsgId,
-    });
-    if (sessionId) requestSessionLoad({
-      action: "load_session",
-      session_id: sessionId,
-    }, true);
-  }
+  if (sessionId) void switchBranch(sessionId, headMsgId);
 }
 
 export function drawBadges(

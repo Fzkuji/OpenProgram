@@ -116,19 +116,16 @@
 /* 单条预览卡：跟随悬停刻度垂直定位，弹在刻度右侧。 */
 .msg-rail-card {
   position: absolute;
-  /* top / left 由 JS 按命中条实时 rect 相对 anchor 定位（rail 可内部滚动，
-     故不能用固定 left:100%）。translateY(-50%) 让卡片纵向对齐命中条中点。 */
+  /* top / left 由 JS 按命中条实时 rect 相对 anchor 定位并按可视区与 composer
+     边界钳制。translateY(-50%) 让卡片纵向对齐命中条中点。 */
   transform: translateY(-50%);
-  width: 300px;
+  width: min(300px, calc(100cqw - 80px));
   padding: 12px 14px;
   pointer-events: none;
-  /* Glass popover recipe (app/styles/themes/fallback.css --glass-*). */
-  background: var(--glass-surface);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  backdrop-filter: var(--glass-backdrop);
-  border: 0.5px solid var(--glass-ring);
-  border-radius: var(--glass-radius);
-  box-shadow: var(--glass-shadow);
+  background: var(--surface-popover);
+  border: 1px solid var(--border-popover);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-popover);
 }
 /* A turn that declared tasks lists them under the message; an entry jumps
    to that task's block, so this card takes the pointer. */
@@ -212,25 +209,58 @@
 }
 /* 预览卡里的编辑卡去掉外框，跟上文左对齐（卡片边框在这个尺度上
    太重）；行内的 +N/-N 与 hover 操作仍沿用上面的通用规则。 */
-.msg-rail-card .turn-files-card {
+.msg-rail-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   margin-top: 6px;
-  border: none;
-  background: none;
-  border-radius: 0;
-}
-.msg-rail-card .turn-files-row { padding: 1px 0; }
-.msg-rail-card .turn-files-summary {
-  padding: 0 0 3px;
-  border-bottom: none;
-}
-.msg-rail-card .turn-files-more {
-  padding: 3px 0;
-  border-top: none;
-}
-.msg-rail-card .turn-files-name {
-  font-family: var(--font-sans);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   color: var(--text-muted);
+}
+.msg-rail-card-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-rail-card-files {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.msg-rail-card-files-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+.msg-rail-card-files-diff {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+}
+.msg-rail-card-files-add { color: var(--accent-green); }
+.msg-rail-card-files-del { color: var(--accent-red); }
+.msg-rail-card-files-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 消息导航点击 → 强调那条气泡：橙色背景闪烁一下（滚到位后触发）。 */

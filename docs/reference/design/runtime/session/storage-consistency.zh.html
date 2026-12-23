@@ -1,36 +1,53 @@
 <title>存储一致性</title>
-<meta name="description" content="SessionStore 的时间、快照、分支记录、merged heads、锁范围和目录删除合同。">
+<meta name="description" content="SessionStore 的注册表、分支记录、merged heads、锁范围和目录删除合同。">
 <h1 id="session-storage-consistency">存储一致性</h1>
 <p>数据模型见<a href="storage.zh.html">会话存储</a>。</p>
 
-<h2 id="registry">注册表时间与快照</h2>
-<p><code translate="no">updated_at</code> 是最后一次内容追加的时间，不是最后一次元数据写入的时间。</p>
+<h2 id="registry">注册表</h2>
+<p>对话的日志是元数据的唯一来源。<code translate="no">.chats-index.json</code> 为每个列出的对话保存一行由它得出的数据，列表因此不打开任何日志。</p>
 <table class="stack fixed">
-<thead class="sr"><tr><th scope="col">操作</th><th scope="col">合同</th></tr></thead>
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">_persist_meta</code></th><td>改名、置顶、已读、分支标记和 HEAD 不改变时间；追加才推进。分支记录取盘上的（<a href="#branch-records">分支记录</a>）。</td></tr>
-<tr><th scope="row"><code translate="no">_index</code>、<code translate="no">list_sessions()</code></th><td>读者拿到每行的点时副本；并发创建、更新、删除不撕裂字段，也不破坏迭代。</td></tr>
-<tr><th scope="row">延迟 flush</th><td>旧快照不能覆盖新快照；发布期间的更新保持 dirty，由下一次 flush 保存。</td></tr>
+<tr><th scope="row">行</th><td><code translate="no">_store_meta</code> 写完元数据后，<code translate="no">_project_row</code> 在对话的写锁内由元数据生成整行。键和 <code translate="no">id</code> 是文件夹名。分支记录取盘上的（<a href="#branch-records">分支记录</a>）。</td></tr>
+<tr><th scope="row"><code translate="no">updated_at</code></th><td>最后一次追加消息的时间。改名、置顶、已读、分支标记和 HEAD 不改变它。</td></tr>
+<tr><th scope="row"><code translate="no">preview</code></th><td>不在元数据里。追加用户消息时设置，其他写入都保留它。生成行时如果没有，就取自<a href="#conversation-facts">存好的值</a>，否则从日志末尾向前读最后一条用户消息，最多 1 MB，不折叠历史。</td></tr>
+<tr><th scope="row"><code translate="no">status</code></th><td>只有本进程的运行才显示 <code translate="no">running</code>。日志或文件里的 <code translate="no">running</code> 读作 <code translate="no">idle</code>，不写回。</td></tr>
+<tr><th scope="row">列出</th><td>行有 <code translate="no">created_at</code> 或 <code translate="no">updated_at</code>。草稿和已删除的 id 没有行。</td></tr>
 </tbody>
 </table>
 
-<h3 id="registry-flow">状态流</h3>
+<h3 id="registry-processes">多个进程，一个文件</h3>
+<p>Worker、一次性 CLI 和上一版本的 Worker 共用这个文件。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">写</th><td>在 <code translate="no">chats-index</code> 文件锁内：读文件，只应用本进程改过的行和删除的 id，再用 rename 替换文件。其他行保持原样。日志在此期间变长的行，重新由日志生成。</td></tr>
+<tr><th scope="row">读</th><td><code translate="no">list_sessions()</code> 最多每秒检查一次文件的 inode、时间和大小。不同时，后台线程读取每个有差异的行的元数据；以日志为准，不以文件为准。正在进行的列表不等待。</td></tr>
+<tr><th scope="row">通知</th><td>显示内容变了的行以 <code translate="no">session_rows</code> 主题通知；服务端逐行发 <code translate="no">session_updated</code>，被删除的发 <code translate="no">session_deleted</code>。其他进程的修改如果已被本进程的一次写入带进行里，由下一次读取或对账通知。</td></tr>
+<tr><th scope="row">PostgreSQL</th><td>同样只把改过的行 upsert 到 <code translate="no">session_registry</code>，然后发失效消息。</td></tr>
+</tbody>
+</table>
+
+<h3 id="registry-sweep">与日志对账</h3>
+<p><code translate="no">reconcile_index()</code> 找出没有进程记下的变化：进程在写日志和写注册表之间被杀，或者上一版本把旧行写了回去。Job 对账循环在第一次列表返回之后调用它，之后最多每 60 秒一次。</p>
 <ol>
-<li>追加时生成一个时间值，同时写入会话元数据和注册表条目。</li>
-<li>注册表更新持有状态锁；列表在锁内复制行，在锁外过滤和排序。</li>
-<li>保存者取得写锁，在状态锁内捕获 JSON 并只清除已覆盖的 dirty，然后释放状态锁。</li>
-<li>原子发布在状态锁之外执行。</li>
-<li>并发更新重新标记 dirty，由定时器或退出 flush 发布。</li>
+<li>把每个对话的日志大小与生成该行时的大小比较，只在不同时读元数据。一次对账读取了 16 个以上对话时，把比较依据写入 <code translate="no">.chats-read.json</code>，连同该行的摘要和日志的时间：下一个进程的第一次对账从它开始，不必读取每个对话。代码不同、行不同或日志变过的条目不使用。</li>
+<li>与元数据不同的行被替换，除非本进程在读取之后改过它。</li>
+<li>第一次对账把时间写入存储根目录的 <code translate="no">.chats-reconciled.json</code>。它不添加对话：没有行的对话只在 Worker 日志里计数。</li>
+<li>之后，没有行的对话在创建时间晚于该时间时才添加。</li>
 </ol>
 
 <h3 id="failure-compatibility">失败与兼容</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">写盘失败</th><td>告警；内存继续服务；下一次更新或 flush 重试。</td></tr>
+<tr><th scope="row">文件缺失或损坏</th><td>正在打开的存储由元数据重新生成全部行，不折叠历史；已经打开的存储写入它持有的行。文件随之恢复。</td></tr>
+<tr><th scope="row">延迟写入之前被杀</th><td>下一次对账恢复该行；追加最多等 5 秒写入。</td></tr>
+<tr><th scope="row">写盘失败</th><td>告警；内存继续服务；改过的 id 留待下一次写入。</td></tr>
+<tr><th scope="row">上一版本</th><td>读同一个文件和同样的字段。它从内存写回的旧行，在下一次读取或对账时按日志改正。</td></tr>
 <tr><th scope="row">返回的行</th><td>是副本，调用方修改不影响注册表。</td></tr>
-<tr><th scope="row">创建</th><td>保留显式传入的历史时间；重建不迁移 schema。</td></tr>
-<tr><th scope="row">排序</th><td>按 <code translate="no">updated_at</code> 降序，缺失视为 0；wire shape 不变。</td></tr>
+<tr><th scope="row">创建</th><td>保留显式传入的历史时间。</td></tr>
+<tr><th scope="row">排序</th><td>按 <code translate="no">updated_at</code> 降序，缺失视为 0。</td></tr>
 </tbody>
 </table>
 
@@ -39,10 +56,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">边界</th><td>与 <code translate="no">SessionMemoryIndex</code> 相同：锁内更新状态，释放后做文件 I/O。</td></tr>
-<tr><th scope="row">锁</th><td>标准 <code translate="no">threading</code>：一把状态锁保护字典、dirty 和定时器，一把写锁保证发布顺序。</td></tr>
+<tr><th scope="row">锁</th><td>顺序：对话锁、<code translate="no">chats-index</code> 文件锁、内存状态锁。另有一把写锁保证同一进程的保存顺序。文件 I/O 在状态锁之外。</td></tr>
+<tr><th scope="row">行</th><td>只整行替换，不原地修改，保存和对账因此能判断处理期间行是否变过。</td></tr>
 <tr><th scope="row">替换</th><td><code translate="no">atomic_write_text</code></td></tr>
-<tr><th scope="row">否决</th><td>给所有 store 调用加全局锁；每次追加同步写注册表；新增时间字段；数据库；跨进程注册表锁；新后台服务。</td></tr>
+<tr><th scope="row">否决</th><td>用 <code translate="no">updated_at</code> 在一行的两个版本之间选择：元数据写入不推进它，旧标题可能胜出。从内存写整个注册表：会撤销其他进程的行。每次追加都写注册表。数据库。</td></tr>
 </tbody>
 </table>
 </details>
@@ -50,13 +67,16 @@
 <details id="registry-acceptance">
 <summary>注册表验收</summary>
 <table class="stack">
-<thead><tr><th scope="col">公共入口</th><th scope="col">场景</th><th scope="col">结果</th></tr></thead>
+<thead><tr><th scope="col">入口</th><th scope="col">场景</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">update_session</code></th><td>改名、置顶或标已读</td><td>时间和列表顺序不变</td></tr>
-<tr><th scope="row"><code translate="no">append_message</code></th><td>追加内容</td><td>元数据和索引同时推进，列表用新时间</td></tr>
-<tr><th scope="row"><code translate="no">list_sessions</code></th><td>修改返回行</td><td>下一次列表不受影响</td></tr>
-<tr><th scope="row">延迟 flush</th><td>旧快照写入期间发生更新</td><td>下一次 flush 后 <code translate="no">index.json</code> 含新字段</td></tr>
-<tr><th scope="row">更新、列表、flush 并发</th><td>读者和写者同时运行</td><td>无迭代异常；JSON 可解析；最终内存与磁盘一致</td></tr>
+<tr><th scope="row"><code translate="no">append_message</code></th><td>追加内容</td><td>元数据和行同时推进，列表用新时间</td></tr>
+<tr><th scope="row"><code translate="no">list_sessions</code></th><td>修改返回的行</td><td>下一次列表不受影响</td></tr>
+<tr><th scope="row">两个进程</th><td>一个创建或改名，另一个在列表和写入</td><td>3 秒内显示；另一个的下一次写入保留新标题</td></tr>
+<tr><th scope="row">两个进程</th><td>一个打开存储，另一个正在运行一轮</td><td>运行中的行在内存和文件里都不变</td></tr>
+<tr><th scope="row">被杀</th><td>在写日志和写注册表之间</td><td>下一次对账后列出</td></tr>
+<tr><th scope="row">第一次对账</th><td>列表没有显示的对话</td><td>只计数，不添加</td></tr>
+<tr><th scope="row">500 个对话</th><td>第一次对账；没有变化时的对账</td><td>1 秒以内；200 毫秒以内</td></tr>
 </tbody>
 </table>
 </details>
@@ -106,6 +126,69 @@
 <li>空白和重复输入保持清理与幂等语义。</li>
 </ul>
 </details>
+
+<h2 id="conversation-facts">需要消息才能得出的值</h2>
+<p>列表的有些值需要对话的全部消息。<code translate="no">checkpoint/facts.json</code> 把它们存在日志旁边，列表因此每个对话只读一个小文件。这个文件是派生的，删掉不丢任何东西。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">preview</code></th><td>最近一条用户消息的预览行</td></tr>
+<tr><th scope="row"><code translate="no">last_person_at</code></th><td>人最后一次在选中分支上发消息的时间</td></tr>
+<tr><th scope="row"><code translate="no">branches</code></th><td><code translate="no">list_branches</code> 的各行，每行加上消息数、字符数和最后一段文字</td></tr>
+<tr><th scope="row"><code translate="no">memory</code></th><td>记忆还可能写入的轮次，分组为 [写过它们的工作区, 是否导入, 策略检查读取的字段, 数量]。取数时由 <code translate="no">waiting_counts</code>（<code translate="no">state/memory/waiting_turns.py</code>）套用当前设置</td></tr>
+<tr><th scope="row">有效性</th><td>版本；和其他检查点一样，每份日志读到的偏移和那里的最后几个字节；这些值依赖的元数据的摘要；<code translate="no">context/commits</code> 的签名；CRC</td></tr>
+</tbody>
+</table>
+<p>以下各条都成立时才采用这个文件。否则读取对话，把每个值重新算一遍；不对任何值做增减。</p>
+<ol>
+<li>每份日志仍保有读过的那些字节。</li>
+<li>之后追加的行都不含 <code translate="no">"node.</code>，也没有损坏的行。</li>
+<li>HEAD、分支记录和名称、merged heads、回退隐藏的内容和 Agent 都没变。改标题或已读标记不读任何消息。</li>
+<li><code translate="no">context/commits</code> 里的提交不变。</li>
+<li>没有未完成的回退。</li>
+</ol>
+<p>只有从文件读取对话之后才写它，写入那次读取到达的位置，并持有对话的进程锁。</p>
+<p>每次写入都会清除这些位置，所以在内存里改过的对话只从内存回答，不保存：配错位置的值会被当真。</p>
+<p>有上下文提交暂时打不开时，给出的答案不保存：那个提交可能记录了一次合并。</p>
+<p>链断了，或有轮次没有说明发言者时，值是未知，不是更小的数。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">调用</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">conversation_facts(id)</code></th><td>采用有效的文件；没有就读取对话，读完不留在内存里</td></tr>
+<tr><th scope="row"><code translate="no">facts_for(ids, wait)</code></th><td>采用有效的文件；缺的最多用 <code translate="no">wait</code> 秒算出，且不超过一秒，到时仍没有的为未知。<code translate="no">wait=0</code> 不读任何消息。<code translate="no">set_facts_refresher</code> 让一个进程把这项工作交给另一个进程</td></tr>
+</tbody>
+</table>
+<p>为许多对话读取这些值的地方，不会打开文件仍然有效的对话：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">读取方</th><th scope="col">取什么值，未知时怎么办</th></tr></thead>
+<tbody>
+<tr><th scope="row">记忆状态</th><td><code translate="no">pending_turns</code>，即 <code translate="no">memory</code> 的总和。本进程把每个对话都算过一次之前为 null；之后 <code translate="no">pending_turns_unknown</code> 是没有计入的对话数，页面显示“至少”。还缺的对话连续 60 秒没有一个算出来，就不再因它们而不给出数字。同时到来的调用共用一次读取</td></tr>
+<tr><th scope="row">空闲记忆处理</th><td>分组显示没有要写的轮次时跳过该对话。未知：照常读取</td></tr>
+<tr><th scope="row">常驻收件箱</th><td>用 <code translate="no">last_person_at</code> 判断决定是否已答复。未知：用本进程最近一次看到有人在那里发言的时间，也没有就继续列出</td></tr>
+<tr><th scope="row"><code translate="no">list_agents</code></th><td>各分支的行。在内存里的对话直接从内存读；启动过 agent 的对话要读消息来匹配任务和分支，读完不留在内存里。未知：只列出元数据里选中的分支</td></tr>
+</tbody>
+</table>
+<details>
+<summary>限制与验收</summary>
+<ul>
+<li>已记录偏移之前的字节被原地改动，且长度和最后 32 个字节都相同时，发现不了。折叠的检查点有同样的限制。</li>
+<li>得出这些值的函数可能给出不同答案时，提高 <code translate="no">FACTS_VERSION</code>。有测试把这些函数的源码和版本对照。</li>
+<li>上一版本忽略这个文件。它的写入和其他写入一样使文件失效。</li>
+<li>随机依次执行新消息、重复消息、修改、流式文字、删除、分支、合并、归档分支、回退、损坏的行和另一个进程迟到的行，每一步之后，这些值都等于只用日志副本算出的值。</li>
+</ul>
+</details>
+
+<h2 id="read-only-store">只读的存储</h2>
+<p><code translate="no">SessionStore(read_only=True)</code> 供一个进程读取由另一个进程拥有的对话。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">文件</th><td>除了可以删除的检查点和搜索索引，不改任何东西：不写注册表，不做启动清理，不移除遗留文件</td></tr>
+<tr><th scope="row">锁</th><td>只取对话的进程锁，不取它的 flock，因此不等拥有者的任何写入</td></tr>
+<tr><th scope="row">写入</th><td>每个会改变对话的方法都抛出 <code translate="no">ReadOnlyStoreError</code></td></tr>
+<tr><th scope="row">未完成的回退</th><td>不重放。在拥有者打开这个对话之前，它不可读（<code translate="no">UnfinishedRewindError</code>）</td></tr>
+</tbody>
+</table>
 
 <h2 id="lock-scope">Store 锁范围</h2>
 <p>一个会话的慢 I/O 不能阻塞其他会话。</p>
@@ -210,6 +293,7 @@
 <li>重建后的索引只记录这个指纹，绝不记录更新的指纹。</li>
 <li>并发原子替换会改变指纹，下一次公共读取因此重建。</li>
 <li>写入方在会话写锁内修改索引中的节点并追加日志行，重建也在这把锁内进行。同一进程另一线程的重建不会落在两步之间，把已写入磁盘的节点从该进程的索引里丢掉。</li>
+<li>写入记忆来源标记时，写入方尝试获取会话锁，遇到占用就让出。拿到锁后重新核对来源，<code translate="no">merge_node_metadata_batch</code> 将整批标记追加到一条带校验和的 <code translate="no">node.patch</code> 记录中。<code translate="no">fsync</code> 成功后才更新内存索引。</li>
 </ol>
 <details>
 <summary>验收</summary>
@@ -234,9 +318,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">来源</th><th scope="col">职责</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/</code></th><td>时间、注册表锁、快照、延迟 flush、merged heads 和 store 锁</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/</code></th><td>注册表的行、文件与对账，merged heads 和 store 锁</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/session_node_writer.py</code></th><td>每次追加一个 activity 时间，元数据和索引共用</td></tr>
-<tr><th scope="row"><code translate="no">tests/component/store/session/test_session_index_consistency.py</code></th><td>排序、快照和并发写入的公共回归</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_session_index_consistency.py</code></th><td>排序、副本、并发写入、由日志生成的行、对账</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_registry_two_processes.py</code></th><td>两个真实进程共用一个存储</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_conversation_facts.py</code></th><td>存好的值，以及何时采用</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_read_only_store.py</code></th><td>只读的存储不碰什么</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/jobs/runner/recovery.py</code></th><td>对账何时运行</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/session/listing.py</code></th><td>把变化的行发给窗口</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/files/session_lock.py</code></th><td>会话锁：进程锁、flock 持有记录、有界等待</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_stress.py</code></th><td>多线程操作同一会话；卡住的会话返回错误</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_processes.py</code></th><td>两个进程操作同一会话；持有者被杀；缓存失效的撤销</td></tr>

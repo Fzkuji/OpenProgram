@@ -166,9 +166,10 @@ export function calendarWebhookCount(tasks) {
   return tasks.filter((task) => task.type === "webhook").length;
 }
 
-/** How many non-webhook tasks are paused (stay off the calendar until resumed). */
+/** How many non-webhook tasks are paused (stay off the calendar until resumed).
+ *  Fired one-time tasks (ran / failed / missed) cannot be resumed and are excluded. */
 export function calendarPausedCount(tasks) {
-  return tasks.filter((task) => task.type !== "webhook" && task.enabled === false).length;
+  return tasks.filter((task) => task.type !== "webhook" && taskState(task) === "paused").length;
 }
 
 /** Counts of tasks hidden from the calendar, separated by reason. */
@@ -209,6 +210,12 @@ export function formFromTask(task) {
     cron: task.cron || "0 9 * * *",
     memoryId: task.memory_refs?.[0]?.memory_id || "",
   };
+  if (typeof task.reminder === "string") {
+    form.reminder = task.reminder;
+  }
+  if (typeof task.command === "string") {
+    form.command = task.command;
+  }
   if (task.type === "monitor" || typeof task.watch === "string") {
     form.watch = task.watch || "";
   }
@@ -218,9 +225,9 @@ export function formFromTask(task) {
 /**
  * What the page sends for a form: everything for a new task; for an existing
  * one only what the server lets change (its type and the kind of its body stay).
- * @param {{title: string, type: string, prompt: string, runAt: string, cron: string, watch?: string}} form
+ * @param {{title: string, type: string, prompt: string, reminder?: string, command?: string, runAt: string, cron: string, watch?: string}} form
  * @param {{workspace_id: string, memory_id: string} | undefined} memoryRef
- * @param {{type?: string, prompt?: string, watch?: string} | null} [existing]
+ * @param {{type?: string, prompt?: string, reminder?: string, command?: string, watch?: string} | null} [existing]
  */
 export function taskPayload(form, memoryRef, existing = null) {
   const schedule = form.type === "once"
@@ -241,6 +248,8 @@ export function taskPayload(form, memoryRef, existing = null) {
   const payload = { title: form.title };
   if (existing.type !== "webhook") Object.assign(payload, schedule);
   if (typeof existing.prompt === "string") Object.assign(payload, { prompt: form.prompt, memory_refs });
+  else if (typeof existing.reminder === "string" && typeof form.reminder === "string") Object.assign(payload, { reminder: form.reminder });
+  else if (typeof existing.command === "string" && typeof form.command === "string") Object.assign(payload, { command: form.command });
   if (existing.type === "monitor" || typeof existing.watch === "string") {
     Object.assign(payload, { watch });
   }

@@ -90,7 +90,7 @@ function NotebookCodeCell({
   };
 
   return (
-    <div className="group overflow-hidden rounded-md border border-(--border-subtle) bg-(--bg-secondary)">
+    <div className="group overflow-hidden rounded-md border border-(--border-light) bg-(--bg-secondary)">
       <div className="flex items-start gap-2 p-3">
         <span className="w-10 shrink-0 font-mono text-fs-xs text-(--text-muted)">{execLabel}</span>
         <NotebookCodeBlock code={code} lang={lang} />
@@ -125,7 +125,7 @@ export function NotebookPreview({ source, fallback }: { source: string; fallback
   if (!parsed) {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div role="alert" className="border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-1.5 text-fs-xs">
+        <div role="alert" className="border-b border-(--border-light) bg-(--bg-secondary) px-3 py-1.5 text-fs-xs">
           {text("Invalid Jupyter Notebook JSON.", "无效的 Jupyter Notebook JSON。")}
         </div>
         <div className="min-h-0 flex-1 overflow-auto">{fallback}</div>
@@ -164,7 +164,7 @@ export function NotebookPreview({ source, fallback }: { source: string; fallback
             }
             if (cell.cell_type !== "code") {
               return (
-                <pre key={index} className="overflow-auto rounded-md border border-(--border-subtle) bg-(--bg-secondary) p-3 font-mono text-fs-xs text-(--text-secondary)">
+                <pre key={index} className="overflow-auto rounded-md border border-(--border-light) bg-(--bg-secondary) p-3 font-mono text-fs-xs text-(--text-secondary)">
                   {body}
                 </pre>
               );
@@ -173,12 +173,12 @@ export function NotebookPreview({ source, fallback }: { source: string; fallback
             return (
               <NotebookCodeCell key={index} execLabel={execLabel} code={body} lang={codeLang}>
                 {showOutputs && cell.outputs?.length ? (
-                  <div className="space-y-2 border-t border-(--border-subtle) bg-(--bg-primary) p-3 pl-14">
+                  <div className="space-y-2 border-t border-(--border-light) bg-(--bg-primary) p-3 pl-14">
                     {cell.outputs.map((out, outIdx) => {
                       if (out.output_type === "error") {
                         const tb = (out.traceback ?? []).map(stripAnsi).join("\n");
                         return (
-                          <pre key={outIdx} className="overflow-auto font-mono text-fs-xs text-(--status-error)">
+                          <pre key={outIdx} className="overflow-auto font-mono text-fs-xs text-(--accent-red)">
                             {tb || `${out.ename ?? "Error"}: ${out.evalue ?? ""}`}
                           </pre>
                         );

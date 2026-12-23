@@ -16,6 +16,7 @@ FAKE = Path(__file__).with_name("fake_claude_code.py")
 
 @pytest.fixture
 def claude(tmp_path, monkeypatch):
+    from openprogram.runtime.harnesses import models
     from openprogram.runtime.harnesses.claude_code import client
     import openprogram.runtime.context.session_database as session_db
     import openprogram.state.store.session.session_store as session_store_module
@@ -32,6 +33,8 @@ def claude(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CLAUDE_STATE", str(tmp_path / "turns"))
     pool = client.Pool()
     monkeypatch.setattr(client, "_pool", pool)
+    monkeypatch.setenv("FAKE_CLAUDE_ACCOUNT", str(tmp_path / "accounts.json"))
+    models.forget()
     sessions = SessionStore(tmp_path / "sessions")
     sessions.create_session("s1", "main")
     monkeypatch.setattr(session_db, "default_db", lambda: sessions)
@@ -56,6 +59,7 @@ def claude(tmp_path, monkeypatch):
         yield harness
     finally:
         pool.close_all()
+        models.forget()
 
 
 def _request(text="hello", *, msg="m1", mode="bypass", effort="high", model="claude-code-harness/sonnet"):
@@ -338,3 +342,66 @@ def test_a_session_in_the_main_config_folder_runs_on_claude_codes_own(claude, mo
     _run(_request(), history=[{"id": "n1", "role": "assistant", "content": "earlier"}])
     [launch] = claude.launches()
     assert launch["config"] is None
+
+
+@pytest.mark.parametrize("tokens, cost", [(0, 0), (17, 0.026)])
+def test_external_result_preserves_reported_counts_and_cost_even_when_zero(claude, tokens, cost):
+    from openprogram.runtime.conversation.turn_runtime import _usage_fields
+    from openprogram.runtime.conversation.turn_runtime.loop_runner import run_loop_blocking
+
+    claude.script([[_delta("text_delta", "answer"), {"result": {
+        "usage": {"input_tokens": tokens, "output_tokens": tokens, "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0},
+        "total_cost_usd": cost,
+    }}]])
+    text, usage, _ = run_loop_blocking(req=_request(), history=[], on_event=lambda _: None,
+                                       cancel_event=threading.Event())
+    assert text == "answer"
+    frame = _usage_fields(usage)["usage"]
+    assert frame["external_provider"] == "claude-code-harness"
+    assert frame["tokens_known"] and frame["input_tokens"] == frame["output_tokens"] == tokens
+    assert frame["cost_known"] and frame["cost_usd"] == cost
+
+
+def _probes(claude):
+    return len([row for row in claude.log() if (row.get("in") or {}).get("type") == "control_request"
+                and row["in"]["request"]["subtype"] == "initialize"])
+
+
+def test_the_key_goes_to_every_turn_on_one_answer_and_never_over_a_sign_in(claude, monkeypatch):
+    """Whether a turn gets the Model Services key costs one process for all of them."""
+    from openprogram.runtime.harnesses.claude_code import client
+    monkeypatch.setattr(client, "settings_key", lambda: "k")
+    claude.script([[_delta("text_delta", "ok")]] * 4)
+    for n in range(3):
+        _run(_request(msg=f"m{n}"))
+    assert [launch["key"] for launch in claude.launches()] == [True] * 3 and _probes(claude) == 1
+
+    (claude.tmp / "accounts.json").write_text(json.dumps({"": {"email": "a@example.com"}}))
+    state = Path.home() / ".claude.json"
+    state.write_text(json.dumps({"oauthAccount": {"accountUuid": "a"}}))
+    try:
+        _run(_request(msg="m9"))
+    finally:
+        state.unlink()
+    assert claude.launches()[-1]["key"] is False and _probes(claude) == 2
+
+
+def test_a_turn_refused_for_its_sign_in_is_followed_by_one_on_the_key(claude, monkeypatch):
+    """A login withdrawn elsewhere, which no file tells of: one turn fails, and one answer is asked for."""
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+    from openprogram.runtime.harnesses.claude_code import client
+    monkeypatch.setattr(client, "settings_key", lambda: "k")
+    accounts = claude.tmp / "accounts.json"
+    accounts.write_text(json.dumps({"": {"email": "a@example.com"}}))
+    claude.script([[{"fail": "401 Please run /login"}], [_delta("text_delta", "ok")]])
+    accounts_asked = _probes(claude)
+    from openprogram.runtime.harnesses.claude_code import account
+    assert account.own() is True
+    accounts.write_text("{}")
+    with pytest.raises(LLMError, match="claude auth login") as caught:
+        _run(_request())
+    assert caught.value.reason == ErrorReason.AUTHENTICATION
+    (text, _, _), _, _ = _run(_request(msg="m2"))
+    assert text == "ok" and [launch["key"] for launch in claude.launches()] == [False, True]
+    assert _probes(claude) - accounts_asked == 2

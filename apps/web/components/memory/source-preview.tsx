@@ -14,9 +14,20 @@ import { errorDetailText } from "@/lib/net/error-text";
 type Turn = { message_id: string; role: string; speaker: string; at?: string | null; text: string; cited: boolean };
 type Cited = { turns?: Turn[]; error?: string; session_id?: string; message_id?: string };
 
+function formatTurnAt(at: string, locale: string): string {
+  const parsed = new Date(at);
+  if (Number.isNaN(parsed.getTime())) return at.slice(0, 16).replace("T", " ");
+  return parsed.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 /** A footnote cites a chat message (`/s/<session>#<message>`); every Memory view shows it here before leaving. */
 export function MemorySourcePreview({ children }: { children: React.ReactNode }) {
-  const { text } = useTranslation();
+  const { locale, text } = useTranslation();
   const api = useMemoryUrl();
   const [source, setSource] = useState<Cited | null>(null);
   const generation = useRef(0);
@@ -58,26 +69,29 @@ export function MemorySourcePreview({ children }: { children: React.ReactNode })
           ) : source?.error ? (
             <p role="alert" className="text-fs-base text-destructive">{source.error}</p>
           ) : source?.turns ? (
+            source.turns.length === 0 ? (
+              <p className="text-fs-sm text-text-muted">{text("No messages to preview.", "没有可预览的消息。")}</p>
+            ) : (
             <div className="flex flex-col gap-[8px]">
               {source.turns.map(turn => <section key={turn.message_id} className={turn.cited ? styles.sourceTurnCited : styles.sourceTurn}>
                 <div className={styles.sourceTurnMeta}>
                   <span>{turn.speaker}</span>
-                  {turn.at && <time dateTime={turn.at}>{turn.at.slice(0, 16).replace("T", " ")}</time>}
+                  {turn.at && <time dateTime={turn.at}>{formatTurnAt(turn.at, locale)}</time>}
                 </div>
                 <div className={styles.markdown} dangerouslySetInnerHTML={{ __html: renderMarkdown(turn.text) }} />
               </section>)}
             </div>
+            )
           ) : null}
         </div>
         <DialogFooter className="m-0 shrink-0">
-          <Button type="button" variant="elevated" size="sm" onClick={close}>
+          <Button type="button" variant="elevated" onClick={close}>
             {text("Close", "关闭")}
           </Button>
           {source?.session_id && (
             <Button
               type="button"
               variant="default"
-              size="sm"
               onClick={() => {
                 const sessionId = source.session_id!;
                 const messageId = source.message_id ?? null;

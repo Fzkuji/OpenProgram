@@ -10,7 +10,8 @@
  * not list ended while the client was away: it is asked about by itself
  * (`get_run_state`), whose answer clears it.
  */
-import { acceptRunFrame } from "@/lib/chat/decisions/run-seq";
+import { acceptRunFrame, runFrameStillCurrent } from "@/lib/chat/decisions/run-seq";
+import { observeAdmission } from "@/lib/chat/send/chat-admission";
 import { useOtherBranchRuns } from "./other-branch-runs";
 
 export interface RunStateData {
@@ -19,6 +20,9 @@ export interface RunStateData {
   run_task?: { msg_id?: string; execution_id?: string; status_version?: number; op_kind?: string; op_id?: string } | null;
   running_branches?: unknown;
   run_seq?: unknown;
+  /** Present only while a restarted Worker has not decided whether an
+   *  interrupted turn goes on; its decision sends the run state again. */
+  restart_undecided?: unknown;
 }
 
 /** The run states a `running_sessions` frame lists. */
@@ -55,5 +59,11 @@ export function applyRunState(data: RunStateData | null | undefined): void {
   }
   const active = data?.run_active === true;
   const task = data?.run_task;
-  void import("@/lib/chat/send/send-queue").then((m) => m.reconcileAfterSessionLoad(sid, active, task));
+  const undecided = data?.restart_undecided === true;
+  if (active && task) observeAdmission(sid, task);
+  const sequence = data?.run_seq;
+  void import("@/lib/chat/send/send-queue").then((m) => {
+    if (runFrameStillCurrent(sid, sequence)) m.reconcileAfterSessionLoad(sid, active, task, true, undecided);
+  });
+
 }

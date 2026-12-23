@@ -22,14 +22,17 @@ await build({absWorkingDir:web, stdin:{contents:`export { QueuedMessages } from 
  css:`export default new Proxy({}, {get:(_,key)=>String(key)});`,
  bridge:`export const desktopBridge=()=>({getPathForFile:file=>'/fixture/'+file.name});`,
  i18n:`export const useTranslation=()=>({text:(en)=>en});`,
- session:`export const useSessionStore=selector=>selector(globalThis.sessions); useSessionStore.getState=()=>globalThis.sessions;`,
+ session:`export const useSessionStore=selector=>selector(globalThis.sessions); useSessionStore.getState=()=>globalThis.sessions; useSessionStore.subscribe=()=>()=>{};`,
  bubble:`import {createElement} from 'react'; export const UserBubble=({msg})=>createElement('div',{'data-status':msg.status},msg.content);`,
  icon:`export const FileTypeIcon=()=>null;`,
  viewer:`import {createElement} from 'react'; export const DocumentWindow=props=>createElement('div',{'data-document-path':props.path,'data-document-session':props.sessionId},'Document preview');`,
  })[path]}));
 }}]});
 const {window}=parseHTML('<html><body></body></html>');
-Object.assign(globalThis,{window,document:window.document,HTMLElement:window.HTMLElement,Element:window.Element,CustomEvent:window.CustomEvent,IS_REACT_ACT_ENVIRONMENT:true,requestAnimationFrame:cb=>cb()});
+window.getComputedStyle ??= () => ({ getPropertyValue: () => "", paddingRight: "0px", paddingTop: "0px", paddingLeft: "0px", marginRight: "0px", marginTop: "0px", marginLeft: "0px" });
+class NoopObserver { observe() {} unobserve() {} disconnect() {} }
+const FallbackNodeFilter = { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3 };
+Object.assign(globalThis,{window,document:window.document,HTMLElement:window.HTMLElement,HTMLInputElement:window.HTMLInputElement,HTMLButtonElement:window.HTMLButtonElement,HTMLTextAreaElement:window.HTMLTextAreaElement,Element:window.Element,Node:window.Node,NodeFilter:window.NodeFilter ?? FallbackNodeFilter,CustomEvent:window.CustomEvent,MutationObserver:window.MutationObserver ?? NoopObserver,ResizeObserver:window.ResizeObserver ?? NoopObserver,getComputedStyle:window.getComputedStyle,IS_REACT_ACT_ENVIRONMENT:true,requestAnimationFrame:cb=>cb()});
 Object.defineProperty(globalThis,'localStorage',{value:{getItem:()=>null,setItem(){},removeItem(){}},configurable:true});
 globalThis.sessions={activeChatKey:'A',currentSessionId:'A',wsStatus:'open',runningTasks:{A:{msg_id:'busy',reply_id:'busy_reply'}}};
 window.location={pathname:'/s/A'};
@@ -215,5 +218,162 @@ test('rows show their enqueue time and offer Add to this turn', async()=>{
  assert.equal(rows[0].querySelector('.message-timestamp').textContent,new Date(queuedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
  const labels=row=>[...row.querySelectorAll('button[aria-label]')].map(b=>b.getAttribute('aria-label'));
  assert.ok(labels(rows[0]).includes('Add to this turn'));
+ await act(async () => {
+   useSendQueue.getState().enqueue('A', {
+     ...settings, text: 'previous attempt',
+     request: { requestId: 'lost', branchId: null, outcome: 'unanswered' },
+   });
+ });
+ const returned = host.querySelectorAll('[data-queued-message]')[1];
+ assert.ok(returned.textContent.includes('previous attempt'));
+ assert.equal(labels(returned).includes('Add to this turn'), false, 'a returned send may already be running');
+ assert.ok(labels(returned).includes('Edit queued message'));
  } finally {await act(async()=>root.unmount());host.remove();useSendQueue.setState({queues:{}});}
+});
+
+test("editing a restored receipt waits for its files, and a withdrawn draft is retryable", async () => {
+  useSendQueue.setState({ queues: {} });
+  const id = useSendQueue.getState().enqueue("A", {
+    text: "review", thinking: "medium", webSearchEnabled: false, background: false,
+    attachmentsPending: true, steerCommand: { command_id: "original" }, steerError: "unconfirmed",
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const action = label => host.querySelector(`[aria-label="${label}"]`);
+  try {
+    await act(async () => root.render(h(QueuedMessages, { sessionId: "A" })));
+    assert.equal(action("Edit queued message").disabled, true);
+    await act(async () => useSendQueue.getState().setSteering("A", id, {
+      steerCommand: undefined, steerError: "withdrawn",
+    }));
+    assert.equal(action("Retry send"), null);
+    await act(async () => useSendQueue.setState(s => ({
+      queues: { A: s.queues.A.map(row => ({ ...row, attachmentsPending: false })) },
+    })));
+    assert.equal(action("Edit queued message").disabled, false);
+    assert.ok(action("Retry send"));
+    assert.equal(action("Add to this turn"), null);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    useSendQueue.setState({ queues: {} });
+  }
+});
+
+test("a conflicting request can be edited or removed, never retried or steered", async () => {
+  useSendQueue.setState({ queues: {} });
+  useSendQueue.getState().enqueue("A", {
+    text: "different", thinking: "medium", webSearchEnabled: false, background: false,
+    deliveryError: true, deliveryReason: "request_conflict",
+    request: { requestId: "old-id", branchId: null, outcome: "refused" },
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const action = label => host.querySelector(`[aria-label="${label}"]`);
+  try {
+    await act(async () => root.render(h(QueuedMessages, { sessionId: "A" })));
+    assert.equal(action("Retry send"), null);
+    assert.equal(action("Add to this turn"), null);
+    assert.equal(action("Edit queued message").disabled, false);
+    assert.equal(action("Remove from queue").disabled, false);
+    assert.match(host.textContent, /request ID was used for a different message/);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    useSendQueue.setState({ queues: {} });
+  }
+});
+
+test("branch queue shows a held draft and no steer or retry into another branch", async () => {
+  const previous = globalThis.sessions;
+  globalThis.sessions = { ...previous, composerSettingsBySession: { A: { active_branch_id: "first" } } };
+  useSendQueue.setState({ queues: {} });
+  useSendQueue.getState().enqueue("A", {
+    text: "different branch", thinking: "medium", webSearchEnabled: false, background: false,
+  });
+  globalThis.sessions.composerSettingsBySession.A = { active_branch_id: "second" };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const action = label => host.querySelector(`[aria-label="${label}"]`);
+  try {
+    await act(async () => root.render(h(QueuedMessages, { sessionId: "A" })));
+    assert.match(host.textContent, /original branch/i);
+    assert.equal(action("Retry send"), null);
+    assert.equal(action("Add to this turn"), null);
+    assert.equal(action("Edit queued message").disabled, false);
+    assert.equal(action("Remove from queue").disabled, false);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    useSendQueue.setState({ queues: {} });
+    globalThis.sessions = previous;
+  }
+});
+
+test("branch queue restores an unowned draft only after explicit assignment", async () => {
+  const previous = globalThis.sessions;
+  globalThis.sessions = {
+    ...previous, runningTasks: {}, composerSettingsBySession: {
+      A: { active_branch_id: "chosen", thinking: "medium", webSearch: false, fast: false },
+    },
+  };
+  const sent = [];
+  registerChatSender(args => { sent.push(args); return true; });
+  useSendQueue.setState({ queues: { A: [{
+    id: "unowned", text: "review me", queuedAt: 1, thinking: "high", webSearchEnabled: true, background: false,
+  }] } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const click = async button => {
+    assert.ok(button);
+    await act(async () => button.dispatchEvent(new window.Event("click", { bubbles: true })));
+  };
+  try {
+    await act(async () => root.render(h(QueuedMessages, { sessionId: "A" })));
+    assert.match(host.textContent, /Branch unknown/);
+    await click(host.querySelector('[aria-label="Edit queued message"]'));
+    assert.equal(host.querySelector("textarea").value, "review me");
+    assert.equal(sent.length, 0);
+    await click([...host.querySelectorAll("button")].find(b => b.textContent === "Queue on this branch"));
+    assert.deepEqual(sent.map(m => [m.text, m.branchId, m.thinking, m.webSearchEnabled]), [["review me", "chosen", "medium", false]]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    useSendQueue.setState({ queues: {} });
+    globalThis.sessions = previous;
+  }
+});
+
+test("an unreadable attachment explains recovery and prevents saving a bare caption", async () => {
+  const id = "missing-file";
+  useSendQueue.setState({ queues: { A: [{
+    id, text: "see this", branchId: null, queuedAt: 1, deliveryError: true, storedAttachmentIds: ["img"],
+    thinking: "medium", webSearchEnabled: false, background: false,
+  }] } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const button = label => [...host.querySelectorAll("button")].find(el => el.getAttribute("aria-label") === label || el.textContent === label);
+  const click = async el => act(async () => el.dispatchEvent(new window.Event("click", { bubbles: true })));
+  try {
+    await act(async () => root.render(h(QueuedMessages, { sessionId: "A" })));
+    assert.match(host.textContent, /couldn.t load attachments/i);
+    assert.ok(button("Retry with attachments"));
+    assert.equal(button("Add to this turn"), undefined);
+    await click(button("Edit queued message"));
+    assert.match(host.textContent, /attach the files again/i);
+    assert.equal(button("Save").disabled, true);
+    await click(button("Cancel"));
+    assert.ok(button("Retry with attachments"));
+    await click(button("Remove from queue"));
+    assert.equal(host.querySelector("[data-queued-message]"), null);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    useSendQueue.setState({ queues: {} });
+  }
 });

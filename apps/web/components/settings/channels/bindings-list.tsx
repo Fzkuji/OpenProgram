@@ -4,6 +4,7 @@ import { settingsSend } from "@/lib/settings/settings-request";
 import { useState } from "react";
 
 import styles from "./channels.module.css";
+import { SettingsHeading } from "../settings-ui";
 import { Button } from "@/components/ui/button";
 import { PlusIcon } from "@/components/animated-icons";
 import { useTranslation } from "@/lib/i18n";
@@ -61,31 +62,35 @@ export function BindingsList({ bindings, accounts, stepNumber = 3, onChange }: P
 
   return (
     <>
-      <div className="flex items-start justify-between gap-[16px]">
-        <div>
-          <div className={styles.sectionTitle}>{text(`Step ${stepNumber} - Dispatch rules`, `步骤 ${stepNumber} - 分发规则`)}</div>
-          <div className={styles.sectionSub}>
-            {text(
-              "Decide which agent handles which incoming messages. Without any rule, every message goes to the default agent. Add a rule to route a specific platform / group / sender to a chosen agent. Most-specific rule wins.",
-              "决定由哪个 Agent 处理哪些入站消息。没有规则时，所有消息都会进入默认 Agent。可添加规则，将特定平台 / 群组 / 发送者路由到指定 Agent。最具体的规则优先。",
-            )}
-          </div>
-        </div>
-        <Button
-          variant="elevated"
-          onClick={() => setAddOpen(true)}
-          type="button"
-        >
-          <PlusIcon size={16} aria-hidden />{text("Add rule", "添加规则")}
-        </Button>
-      </div>
+      <SettingsHeading
+        title={text(`Step ${stepNumber} - Dispatch rules`, `步骤 ${stepNumber} - 分发规则`)}
+        description={text(
+          "Decide which agent handles which incoming messages. Without any rule, every message goes to the default agent. Add a rule to route a specific platform / group / sender to a chosen agent. Most-specific rule wins.",
+          "决定由哪个 Agent 处理哪些入站消息。没有规则时，所有消息都会进入默认 Agent。可添加规则，将特定平台 / 群组 / 发送者路由到指定 Agent。最具体的规则优先。",
+        )}
+        action={(
+          <Button
+            variant="elevated"
+            disabled={accounts.length === 0}
+            onClick={() => setAddOpen(true)}
+            type="button"
+          >
+            <PlusIcon size={16} aria-hidden />{text("Add rule", "添加规则")}
+          </Button>
+        )}
+      />
 
       {bindings.length === 0 ? (
         <div className={styles.emptyHint}>
-          {text(
-            "No rules yet. Every incoming message goes to the default agent. To route specific groups / users to a different agent, click \"Add rule\".",
-            "还没有规则。所有入站消息都会进入默认 Agent。要把特定群组 / 用户路由到不同 Agent，请点击“添加规则”。",
-          )}
+          {accounts.length === 0
+            ? text(
+                "Add a bot account above before creating dispatch rules.",
+                "请先在上方添加至少一个 bot 账号，再创建分发规则。",
+              )
+            : text(
+                'No rules yet. Every incoming message goes to the default agent. To route specific groups / users to a different agent, click "Add rule".',
+                "还没有规则。所有入站消息都会进入默认 Agent。要把特定群组 / 用户路由到不同 Agent，请点击“添加规则”。",
+              )}
         </div>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-border">
@@ -100,9 +105,9 @@ export function BindingsList({ bindings, accounts, stepNumber = 3, onChange }: P
             <tbody>
               {bindings.map((b) => (
                 <tr key={b.id}>
-                  <td>{describeMatch(b.match)}</td>
-                  <td><span className="inline-flex items-center gap-[6px]"><AgentAvatarById agentId={b.agent_id} size={16} /><code>{b.agent_id}</code></span></td>
-                  <td>
+                  <td data-label={text("When a message looks like", "当消息匹配")}>{describeMatch(b.match)}</td>
+                  <td data-label={text("Send it to agent", "发送到 Agent")}><span className="inline-flex items-center gap-[6px]"><AgentAvatarById agentId={b.agent_id} size={16} /><code>{b.agent_id}</code></span></td>
+                  <td className={styles.actionCell}>
                     <Button
                       variant="destructive" size="xs"
                       onClick={() => handleDelete(b.id)}

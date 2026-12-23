@@ -16,7 +16,7 @@ import pytest
 
 
 def _reset_mesh_stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     from openprogram.state.mesh_state import reset_mesh_state_store
 
     reset_mesh_state_store()

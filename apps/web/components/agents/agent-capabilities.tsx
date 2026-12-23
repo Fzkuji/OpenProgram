@@ -9,6 +9,9 @@ import { isAbort, lastKept, readUntilAnswered } from "@/lib/abilities/kept-read"
 import { MCP_SERVERS_KEY, readMcpServers } from "@/components/mcp/mcp-reads";
 
 const SKILLS_KEY = "/api/skills";
+import { CircleHelpIcon } from "@/components/animated-icons";
+import { Badge } from "@/components/ui/badge";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { AgentButton } from "./agent-controls";
 import { Button } from "@/components/ui/button";
 import { policyMode, selectedProgramNames, type Agent, type Text, type ToolPolicy } from "./agent-types";
@@ -156,7 +159,11 @@ export function CapabilityPanel({ kind, draft, update, text }: { kind: Kind; dra
       </div>
       {kind === "programs" && Object.keys(presets).length ? <label className={styles.presetField}>{text("Access preset", "访问预设")}<SimpleSelect label={text("Access preset", "访问预设")} className="w-full max-w-none" value={draft.tools.preset || ""} onValueChange={(value) => { if (value) updateTools({ mode: "selected", preset: value }); }} options={[{ value: "", label: text("Custom selection", "自定义选择") }, ...Object.keys(presets).map((name) => ({ value: name, label: name }))]} /></label> : null}
       <div className={styles.catalogBody}>
-        {loading ? null : !groups.length ? <p className={styles.catalogState}>{text("No matching entries", "没有匹配项")}</p> : groups.map(([group, items]) => {
+        {loading ? (
+          <div className="p-3">
+            <DelayedLoading loading rows={6} compact />
+          </div>
+        ) : !groups.length ? <p className={styles.catalogState}>{text("No matching entries", "没有匹配项")}</p> : groups.map(([group, items]) => {
           const groupSelected = items.filter((item) => selected.includes(item.name)).length;
           const allSelected = items.length > 0 && groupSelected === items.length;
           return (
@@ -176,14 +183,27 @@ export function CapabilityPanel({ kind, draft, update, text }: { kind: Kind; dra
                       <Checkbox checked={selected.includes(item.name)} onCheckedChange={() => toggle(item.name)} />
                       <span>
                         <strong>{item.name}</strong>
-                        {desc ? (
-                          <HoverTip label={desc}><small>{desc}</small></HoverTip>
-                        ) : (
-                          <small>{text("No description", "暂无描述")}</small>
-                        )}
+                        <small>{desc || text("No description", "暂无描述")}</small>
                       </span>
                     </label>
-                    <span className={item.available ? styles.available : styles.missing}>{item.available ? text("Available", "可用") : text("Missing", "缺失")}</span>
+                    <div className="flex items-center gap-1.5">
+                      {desc.length > 80 && (
+                        <HoverTip label={desc}>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            className="text-text-muted"
+                            aria-label={text(`Description for ${item.name}`, `${item.name} 的说明`)}
+                          >
+                            <CircleHelpIcon size={12} aria-hidden />
+                          </Button>
+                        </HoverTip>
+                      )}
+                      <Badge variant={item.available ? "success" : "destructive"} dot>
+                        {item.available ? text("Available", "可用") : text("Missing", "缺失")}
+                      </Badge>
+                    </div>
                     {kind === "mcp" && selected.includes(item.name) ? <Button type="button" variant="elevated" size="xs" className="max-[680px]:col-span-full max-[680px]:justify-self-start" aria-pressed={draft.mcp.required.includes(item.name)} onClick={() => required(item.name)}>{draft.mcp.required.includes(item.name) ? text("Required", "必需") : text("Optional", "可选")}</Button> : null}
                   </div>
                 );

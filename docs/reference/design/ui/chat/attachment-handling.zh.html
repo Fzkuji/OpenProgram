@@ -82,11 +82,11 @@
 <tbody>
 <tr><th scope="row">行</th><td>一行：标签（“下一轮”，或未发送的原因）、文字、悬停操作（加入本轮、重试、编辑、移除）。点击文字展开完整消息和附件</td></tr>
 <tr><th scope="row">卡片</th><td>高度有上限。标题可折叠；<strong>全部清除</strong>移除未在编辑的行。拖动或 Alt+↑/↓ 调整发送顺序</td></tr>
-<tr><th scope="row">捕获内容</th><td>文字、展开后的粘贴内容、附件字节或原始路径、发送设置。附件可以排队而不启动新的执行</td></tr>
+<tr><th scope="row">捕获内容</th><td>队列记录<a href="../turn-lifecycle/send-queue-reliability.zh.html#branch-destination">原分支</a>、文字、展开后的粘贴内容、附件字节或路径，以及发送设置。切换分支后，文件仍保留在原草稿中。</td></tr>
 <tr><th scope="row">编辑</th><td>文字、选择文件、拖入文件、预览、移除单个附件。该行保持到<strong>保存</strong>（保留位置和原设置）或<strong>取消</strong>（保留原内容），期间不发送</td></tr>
 <tr><th scope="row">加入本轮</th><td>附件一起带上：保存到会话并以路径写入文字，图片保留到下一个安全点给模型。编辑或移除投递未确认的行时，先把消息从本轮收回；本轮已收到的保留</td></tr>
 <tr><th scope="row">发送</th><td>走普通聊天发送和附件封装，按顺序，使用编辑后的确切内容。失败或被拒时保留整条消息，被接受后才释放</td></tr>
-<tr><th scope="row">保留范围</th><td>刷新、关闭窗口、重启 App 后都在。行存 <code translate="no">localStorage</code>，字节存 IndexedDB；窗口在一把独占锁下接管无主的行。发送前先移除该行：崩溃可能丢这一次发送，但绝不重复</td></tr>
+<tr><th scope="row">保留范围</th><td>刷新、关闭窗口、重启 App 后都在。行存 <code translate="no">localStorage</code>，字节存 IndexedDB；窗口在一把独占锁下接管无主的行。发送前先移除该行：刷新或关闭窗口会把该行连同文件放回，崩溃可能丢这一次发送，两者都绝不重复</td></tr>
 </tbody>
 </table>
 

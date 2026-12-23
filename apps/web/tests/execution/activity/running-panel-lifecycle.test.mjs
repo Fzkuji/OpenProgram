@@ -69,7 +69,17 @@ const { RunningPanel } = await import("../../../components/right-sidebar/running
 const { MessageList } = await import("../../../components/chat/messages/list/message-list.tsx");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
-const { setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+
+async function connected(t) {
+  const { getSocket, setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+  const { pushStatusBadge } = await import("../../../lib/tabs/top-bar-sync.ts");
+  const previous = getSocket();
+  t.after(() => { setSocket(previous ?? null); pushStatusBadge(); });
+  setSocket({ readyState: WebSocket.OPEN, send() {} });
+  pushStatusBadge();
+  assert.equal(useSessionStore.getState().wsStatus, "open");
+  return () => { setSocket(null); pushStatusBadge(); };
+}
 
 function response(payload, status = 200) {
   return { ok: status === 200, status, async json() { return payload; }, async text() { return JSON.stringify(payload); } };
@@ -138,13 +148,11 @@ test("runs that cannot be read stay quiet and are read again behind the main age
   });
 });
 
-test("a conversation's last read draws at once, and a fresh one is not read again", async () => {
+test("a conversation's last read draws at once, and a fresh one is not read again", async (t) => {
   const { useExecutionDebugger } = await import("../../../lib/execution/use-execution-debugger.ts");
   const { forgetActivityReads } = await import("../../../lib/execution/activity-reads.ts");
   forgetActivityReads();
-  // The store's connection status follows the page's socket.
-  setSocket({ readyState: WebSocket.OPEN, send() {} });
-  useSessionStore.setState({ wsStatus: "open" });
+  const disconnect = await connected(t);
   const Probe = () => {
     const state = useExecutionDebugger(true, "session-read", { inspect: false });
     return createElement("p", null, `runs:${state.executions.length} read:${state.fetchedAt ? "yes" : "no"}`);
@@ -177,8 +185,50 @@ test("a conversation's last read draws at once, and a fresh one is not read agai
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     assert.equal(requests.length, 3);
   });
-  setSocket(null);
-  useSessionStore.setState({ wsStatus: "connecting" });
+  disconnect();
+  assert.equal(useSessionStore.getState().wsStatus, "closed");
+});
+
+test("leaving the inspector retires even a list whose transport ignores cancellation", async () => {
+  const { useExecutionDebugger } = await import("../../../lib/execution/use-execution-debugger.ts");
+  const calls = [];
+  const late = Promise.withResolvers();
+  const snapshot = { execution_id: "run", session_id: "inspector-old", updated_at: 1, event_sequence: 0 };
+  respond = async (url, { signal }) => {
+    calls.push({ url: String(url), signal });
+    if (calls.length === 1) return late.promise;
+    return response({ events: [], snapshot, checkpoints: [], waits: [], drafts: [] });
+  };
+  const Probe = () => { useExecutionDebugger(true, snapshot.session_id); return null; };
+  await mount(Probe, {}, () => assert.equal(calls.length, 1));
+  assert.ok(calls[0].signal.aborted);
+  late.resolve(response({ items: [{ snapshot }] }));
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.slice(1).map(c => c.url), []);
+});
+
+test("a late inspection cannot replace a newer record on return", async () => {
+  const { useExecutionDebugger } = await import("../../../lib/execution/use-execution-debugger.ts");
+  const snapshot = { execution_id: "run", session_id: "inspector-return", updated_at: 1, event_sequence: 1 };
+  const Probe = () => {
+    const state = useExecutionDebugger(true, snapshot.session_id);
+    return createElement("p", null, state.events.map(event => event.message).join(""));
+  };
+  const late = Promise.withResolvers();
+  const events = message => response({ snapshot, events: [{ message }] });
+  let eventReads = 0;
+  respond = async url => {
+    const path = new URL(String(url), "http://localhost").pathname;
+    if (path.endsWith("/executions")) return response({ items: [{ snapshot }] });
+    if (path.endsWith("/events")) return ++eventReads === 1 ? late.promise : events("new");
+    return response({ snapshot, checkpoints: [], waits: [], drafts: [] });
+  };
+  await mount(Probe, {}, () => assert.equal(eventReads, 1));
+  await mount(Probe, {}, host => assert.equal(host.textContent, "new"));
+  late.resolve(events("old"));
+  await new Promise(setImmediate);
+  respond = () => new Promise(() => {});
+  await mount(Probe, {}, host => assert.equal(host.textContent, "new"));
 });
 
 test("an open program is asked for together with the list, not after it", async () => {
@@ -214,11 +264,11 @@ test("programs are read again when the Worker says the records changed, never on
   });
 });
 
-test("Activity reads what is open, and asks again when a branch has had a reply, keeping who is on it meanwhile", async () => {
+test("Activity reads what is open, and asks again when a branch has had a reply, keeping who is on it meanwhile", async (t) => {
   const { useExecutionDebugger } = await import("../../../lib/execution/use-execution-debugger.ts");
   const { forgetActivityReads } = await import("../../../lib/execution/activity-reads.ts");
   forgetActivityReads();
-  useSessionStore.setState({ wsStatus: "open" });
+  await connected(t);
   const Probe = ({ heads }) => {
     const state = useExecutionDebugger(true, "session-branches", { inspect: false, branches: [{ key: "b1", heads }, { key: "b2", heads: ["other"] }] });
     return createElement("p", null, state.executions.map(item => `${item.execution_id}:${item.branches.join("+")}`).join(" "));
@@ -247,7 +297,6 @@ test("Activity reads what is open, and asks again when a branch has had a reply,
     await act(async () => { root.render(createElement(Probe, { heads: ["m2", "wake"] })); });
     assert.equal(asked.length, 2);
   });
-  useSessionStore.setState({ wsStatus: "connecting" });
 });
 
 test("the inspector lists the newest executions, the one asked for wherever it is, and more on request", async () => {
@@ -350,6 +399,7 @@ test("activity list does not load unselected execution events or debugger bodies
     } }] });
     if (String(url).includes("/processes")) return response({ items: [] });
     if (String(url).includes("/activity/runs")) return response({ runs: [], offset: 0, total: 0 });
+    if (String(url).includes("/activity/roster")) return response({ agents: {}, costs: {}, outgoing: [] });
     throw new Error("Unselected detail should not be requested");
   };
   await mount(RunningPanel, { sessionId: "session-one", active: true }, async () => {

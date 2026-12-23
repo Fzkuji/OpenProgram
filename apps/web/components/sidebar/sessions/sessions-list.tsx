@@ -28,8 +28,9 @@
  * (and the `runtimeState.conversations` heavy map the top-bar still
  * reads) for instant feedback before the server's echo lands.
  */
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutGroup } from "framer-motion";
+import { ActivePillLayout } from "@/components/ui/active-pill";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { copyText } from "@/lib/clipboard";
 import { useAppRouter } from "@/lib/nav/use-app-router";
@@ -47,8 +48,8 @@ import { pinnedProjectIds, useRecentsView, setRecentsView } from "@/lib/prefs/re
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
 import { isProjectRegistryId, moveProject, orderProjects, type ProjectOrder } from "@/lib/projects/project-groups";
-import { duplicateNamePrefixes } from "@/lib/projects/duplicate-names";
-import { machineSections } from "@/lib/projects/machine-sections";
+import { machineNamePrefixes } from "@/lib/projects/duplicate-names";
+import { chatKeeper, machineSections, projectKeeper } from "@/lib/projects/machine-sections";
 import { steadyRecency } from "@/lib/projects/steady-recency";
 import { LOCAL_ID, machineOnline, useMachines } from "@/lib/machines/store";
 import { EMPTY_SELECTION, pickChat, type ChatSelection } from "@/lib/sidebar/chat-selection";
@@ -62,7 +63,7 @@ import { useListColumns } from "../use-wide-list";
 import { SQUARES_PREVIEW } from "./project-squares";
 import { keepProjectColumns, projectColumns } from "./project-columns";
 import { groupCounts, groupState } from "./state-dot";
-import { useCurrentSessionId } from "../use-window-globals";
+import { useHighlightedChat } from "./use-highlighted-chat";
 import { ProjectSectionHeading } from "../projects/project-menu";
 import { MovesOn } from "../moves";
 import styles from "../sidebar.module.css";
@@ -118,6 +119,8 @@ interface ProjectSection {
   members: SectionMember[];
   /** The section is this computer's. */
   machine?: string;
+  /** What its projects call that computer. */
+  machineName?: string;
   /** There is nothing to tell apart: no heading, nothing to fold. */
   plain?: boolean;
   /** In the Pinned list, the pinned computers: whole sections of their own. */
@@ -196,18 +199,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const totalConversations = useSessionStore((s) => conversationTotals(s.conversations).count);
   const archivedCount = useSessionStore((s) => s.archivedCount);
   const groupNames = useSessionStore((s) => conversationTotals(s.conversations).groups);
-  const storeCurrentId = useCurrentSessionId();
-  // The row a click picked is lit in the click's own frame. The conversation
-  // becomes current a frame later when this client holds it, else once its
-  // route commits. `over` is what may still be current until then: the chat
-  // before it and any picked since, so quick clicks never light an earlier one again.
-  const [pick, setPick] = useState<{ id: string; over: readonly (string | null)[] } | null>(null);
-  const waiting = pick !== null && pick.id !== storeCurrentId && pick.over.includes(storeCurrentId);
-  // Arrived, or gone elsewhere: going back to the chat before it must not light it again.
-  if (pick && !waiting) setPick(null);
-  const currentId = waiting ? pick.id : storeCurrentId;
-  const lastId = useSessionStore((s) => s.lastSessionId);
-  const anchorId = currentId || lastId || null;
+  const { currentId, anchorId, pick } = useHighlightedChat();
 
   const [orderNotice, setOrderNotice] = useState("");
   const [selection, setSelection] = useState<ChatSelection>(EMPTY_SELECTION);
@@ -279,7 +271,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
    *  screen: opening draws the conversation, and in the click's render the
    *  row lit only after all of it was drawn (lib/nav/after-paint.ts). */
   function switchTo(id: string, title: string, newTab = false) {
-    if (id !== currentId) setPick({ id, over: [...(waiting ? [...pick.over, pick.id] : [storeCurrentId])].filter((over) => over !== id) });
+    pick(id);
     pendingOpen.current?.();
     pendingOpen.current = afterNextPaint(() => {
       pendingOpen.current = null;
@@ -476,8 +468,8 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       const byMachine = section === "" ? machineSections(members, machineOrder.split("\n"),
         projects.filter((project) => !project.hidden && (project.unarchived_session_count ?? 0) > 0)) : null;
       if (byMachine?.length) {
-        return byMachine.map(({ machine, members: run }) => ({
-          section, members: run.map((project) => ({ project, groupKey: project.id })), machine, key: `project-machine:${machine}`,
+        return byMachine.map(({ machine, name, members: run }) => ({
+          section, members: run.map((project) => ({ project, groupKey: project.id })), machine, machineName: name, key: `project-machine:${machine}`,
         }));
       }
       const wrapped = members.map((project) => ({ project, groupKey: project.id }));
@@ -521,12 +513,18 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     }
   }
 
+  const keeperOf = useCallback((id: string) => chatKeeper(owners.get(id), conversationOf(id)?.machine_id, projects), [owners, projects]);
+
   // A chat moved into another project: the server moves its repository and
   // records the move; the groups update here at once so the row does not
   // wait for the round trip, and the registry answer settles them.
   async function moveChat(sessionId: string, projectId: string) {
     const target = projects.find((p) => p.id === projectId);
     if (!target || (target.session_ids || []).includes(sessionId)) return false;
+    if (projectKeeper(projectId) !== keeperOf(sessionId)) {
+      showToast(text("A chat stays on the computer that keeps it.", "聊天只能留在保存它的那台电脑上。"));
+      return false;
+    }
     setProjects((items) => items.map((p) => ({
       ...p,
       session_ids: p.id === projectId
@@ -563,9 +561,12 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     else if (!intoPartialPinned && isPinned && !wholePinnedIds.has(projectId)) setFlags(sessionId, { pinned: false });
     placeChat(sessionId, prevId, nextId);
   }
+  /** A name is unclear only beside its like on the same computer: every list here says which computer. */
+  const sameNamed = useMemo(() => machineNamePrefixes(projects), [projects]);
   // What each row's menus list: no targets with a single project.
   const moveTargets = useMemo(() => projects.length > 1
-    ? projects.filter((project) => !project.hidden).map(({ id, name }) => ({ id, name })) : undefined, [projects]);
+    ? projects.filter((project) => !project.hidden).map(({ id, name, is_default, machine_id, machine_name }) => (
+      { id, name, parent: sameNamed.get(id), is_default, machine_id, machine_name })) : undefined, [projects, sameNamed]);
 
   const projectActions = useLatestFunctions<ProjectActions>({
     toggle(id) {
@@ -691,9 +692,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const dragProps = useMemo(() => projectMode ? rowProps : undefined, [projectMode, draggingChat, offsets]);
   const listState = useMemo<ListState>(() => ({
     view: rowsView, window: rowWindow, windowed, keep, currentId, selection, running, groups: groupNames, projects: moveTargets,
-    projectOf: (id) => projectNames.get(projectOf(id) ?? ""), dragProps,
+    projectOf: (id) => projectNames.get(projectOf(id) ?? ""), keeperOf, dragProps,
     activityAt: twoLines ? now / 1000 : null, rowMachines: !projectMode, actions: rowActions,
-  }), [rowsView, rowWindow, windowed, keep, currentId, selection, running, groupNames, moveTargets, projectNames, projectOf,
+  }), [rowsView, rowWindow, windowed, keep, currentId, selection, running, groupNames, moveTargets, projectNames, projectOf, keeperOf,
     dragProps, twoLines, projectMode, now, rowActions]);
 
   const pinnedChats = projectMode ? list.groups.get(PINNED_CHATS)?.rows ?? NO_ROWS : NO_ROWS;
@@ -711,9 +712,6 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   /** Projects none of whose chats are loaded yet: not drawn, but counted with their computer. */
   const unlisted = projects.filter((project) => !list.groups.has(project.id) && !view.projectSections[project.id] && !pinnedIds.includes(project.id) && countedIn(project) > 0);
 
-  /** By computer: under its own heading a name is unclear only beside its like there. */
-  const sameNamed = new Map((machineSections(projects, machineOrder.split("\n")) ?? [{ members: projects }])
-    .flatMap(({ members }) => [...duplicateNamePrefixes(members)]));
   const projectItem = (project: SidebarProject, underMachine: boolean, groupKey = project.id): ProjectGroupProps => {
     const { id } = project;
     const partialPinned = isPinnedProjectKey(groupKey);
@@ -785,7 +783,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         data-flip={flip}
         className={"group/sec relative flex flex-col [&>*+*+*]:mt-px"
           + (lane ? " " + styles.lane + " mt-px" : "")}>
-        {plain ? null : machine ? <MachineSectionHeader machineId={machine} count={countOf(each)} collapsed={folded} onToggle={() => folds.toggle(key)} />
+        {plain ? null : machine ? <MachineSectionHeader machineId={machine} count={countOf(each)} name={each.machineName} collapsed={folded} onToggle={() => folds.toggle(key)} />
           : lanes ? <PinnedHeading {...pinnedLoad(each)} count={pinnedChats.length + inOrder([each]).reduce((sum, one) => sum + countOf(one), 0)}
               collapsed={folded} onToggle={() => folds.toggle(key)} />
             : <ProjectSectionHeading section={section} collapsed={folded} onToggle={() => folds.toggle(key)} />}
@@ -866,6 +864,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         unreadMenu={<ActivityMenu unread={list.size} onMarkAllRead={markAllRead} />}
         filter={<RecentsFilter
           projects={projects}
+          parents={sameNamed}
           onCollapseAllProjects={projectMode ? collapseAllProjects : undefined}
           onExpandRecentProjects={projectMode ? expandRecentProjects : undefined}
           onArchiveOldChats={() => window.dispatchEvent(new Event("openprogram:archive-stale-dialog"))}
@@ -876,14 +875,16 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       <div ref={rowWindow.scopeRef} className="contents" data-carrying={carrying || undefined}>
         <ListContext.Provider value={listState}>
           <LayoutGroup id="sidebar-sessions">
-            {body}
+            <ActivePillLayout.Provider value={windowed ? "static" : "shared"}>
+              {body}
+            </ActivePillLayout.Provider>
           </LayoutGroup>
         </ListContext.Provider>
       </div>
 
-      {/* Reaching it loads the older ones; a few placeholder rows stand there meanwhile. */}
+      {/* Reaching it loads the older ones; a few placeholder rows stand there, and pulse while they are read. */}
       {!(projectMode && !projectsLoaded) && hasMoreSessions ? (
-        <div ref={loadMoreRef} className="min-h-px" data-load-more="" data-flip="older"><ListSkeleton rows={3} /></div>
+        <div ref={loadMoreRef} className="min-h-px" data-load-more="" data-flip="older"><ListSkeleton rows={3} loading={loadingMoreSessions} /></div>
       ) : null}
 
       <span className="sr-only" role="status" aria-live="polite">{orderNotice}</span>

@@ -297,9 +297,9 @@ BOUNDARY_MANIFEST = (
     BoundaryExclusion(
         path="host/security/remote_access.py",
         boundary_owner="owner-control-plane",
-        reason="UDP sockets are pointed at fixed numeric addresses to read which LAN or global IPv6 address this computer would use; nothing is sent",
+        reason="a UDP socket is pointed at a numeric address to read which LAN or global address this computer sends from; nothing is sent",
         kinds=frozenset({"socket.connect"}),
-        call_counts=(("socket.connect", 2),),
+        call_counts=(("socket.connect", 1),),
     ),
     BoundaryExclusion(
         path="interfaces/cli/ink.py",

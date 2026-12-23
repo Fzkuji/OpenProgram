@@ -13,11 +13,12 @@
 [data-chart-column][data-lead="1"] .chBack { display: inline-flex; }
 [data-chart-column][data-lead="1"] .chBack + span { display: none; }
 .ch .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.ch .crumb:not(:empty)::before { content: "›"; margin-right: 6px; color: var(--text-muted); }
 
 .block { position: absolute; left: 0; right: 0; box-sizing: border-box; display: grid; grid-template-columns: 44px 12px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); column-gap: 6px; padding: 0 8px; overflow: clip; font-size: var(--fs-base); line-height: 20px; color: var(--text-secondary); }
 .block[data-small="1"] { grid-template-columns: 58px 12px minmax(0, 1fr); }
 .block[role="button"] { cursor: pointer; }
-.block:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: -2px; }
+.block:focus-visible { outline: 1.5px solid var(--focus-ring); outline-offset: -1.5px; }
 /* The block's text sits in the same card as a row on the panel's first page:
    its radius, padding and hover lift. The card runs as far as the bar, and a
    hovered block lets the lift's shadow past its own edge. */

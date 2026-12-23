@@ -202,10 +202,14 @@ export function SkillsList({
   externalFilter,
   searchBody: searchBodyProp,
   onSearchBodyChange,
+  onAddSkill,
+  onOpenDiscover,
 }: {
   externalFilter?: string;
   searchBody?: boolean;
   onSearchBodyChange?: (next: boolean) => void;
+  onAddSkill?: () => void;
+  onOpenDiscover?: () => void;
 } = {}) {
   const { text } = useTranslation();
   const { skills, toggleSkill } = useSkills();
@@ -427,6 +431,20 @@ export function SkillsList({
           icon={<GraduationCapIcon size={20} />}
           title={text("No skills yet", "还没有技能")}
           description={text("Skills teach agents reusable procedures. Add one, or install from Discover.", "技能为 Agent 提供可复用的做法。可以添加技能，或在“发现”中安装。")}
+          action={(onAddSkill || onOpenDiscover) ? (
+            <>
+              {onAddSkill && (
+                <Button type="button" onClick={onAddSkill}>
+                  {text("Add skill", "添加技能")}
+                </Button>
+              )}
+              {onOpenDiscover && (
+                <Button type="button" variant="elevated" onClick={onOpenDiscover}>
+                  {text("Browse Discover", "浏览发现")}
+                </Button>
+              )}
+            </>
+          ) : undefined}
         />
       )}
     </div>

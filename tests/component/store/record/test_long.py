@@ -1,0 +1,61 @@
+"""The long forms: every place, more runs, and conversations of 2,000 MB. For a nightly run."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from openprogram.state.store.record import Record
+from tests.support.conversation_record import build
+from tests.support.record_costs import LIMITS, costs_of
+from tests.support.record_damage import Journal, salvage_runs, tear_fold, tear_journal, whole_record
+
+
+@pytest.fixture
+def journal(root: Path) -> Journal:
+    return Journal(root / "source")
+
+
+@pytest.fixture
+def whole(root: Path) -> Path:
+    return whole_record(root)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(1800)
+def test_a_journal_torn_at_every_place_leaves_a_whole_beginning(journal: Journal, root: Path) -> None:
+    tear_journal(journal, root / "torn", journal.places())
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(600)
+def test_a_fold_torn_in_many_ways_loses_nothing(journal: Journal, root: Path) -> None:
+    tear_fold(journal, root / "torn", 1000)
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("damaged", [1, 5, 20])
+def test_what_damaged_pages_cost(whole: Path, root: Path, damaged: int) -> None:
+    lost = salvage_runs(whole, root, damaged, 40)
+    # There are about as many nodes as pages, so a page costs one node on average; which ones are hit is chance.
+    assert lost["body"] <= 5 * damaged and lost["node"] <= (1 if damaged == 1 else 1.5 * damaged), lost
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(3600)
+def test_the_work_at_50_300_and_2000_megabytes(tmp_path: Path) -> None:
+    found = []
+    for megabytes in (50, 300, 2000):
+        folder = tmp_path / str(megabytes)
+        record = Record(folder, create=True)
+        build(record, megabytes)
+        record.rest()
+        found.append(costs_of(folder))
+        os.unlink(folder / "record.sqlite")
+    for operation, (steps, statements) in LIMITS.items():
+        first, *others = (costs[operation] for costs in found)
+        assert first[0] <= steps and first[1] <= statements, (operation, first)
+        for other in others:
+            assert other[0] <= first[0] * 1.05 and other[1] <= first[1], (operation, first, other)

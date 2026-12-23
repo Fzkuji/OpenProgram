@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import uuid
 from collections import Counter
@@ -29,6 +30,10 @@ _log = logging.getLogger(__name__)
 
 def _cleanup_session_resources(session_id: str, conv: dict):
     """Clean up all resources associated with a deleted conversation."""
+    from openprogram.runtime.conversation.run_control.priority import interrupt_wakes, note_user_waiting
+
+    interrupt_wakes(session_id)
+    note_user_waiting(session_id, False)
     # Clean up follow-up queues and running tasks
     with state._follow_up_lock:
         state._follow_up_queues.pop(session_id, None)
@@ -48,7 +53,9 @@ def _deleting_sessions(*session_ids: str) -> Iterator[None]:
     """Refuse new work for conversations while they are deleted.
 
     A deletion stops their work first, and the clear that sends lets every
-    client start the next queued message before the deletion is on disk."""
+    client start the next queued message before the deletion is on disk.
+    What the process still holds of their text goes last, once no running
+    turn can add to it."""
     with state._sessions_lock:
         _deleting.update(session_ids)
     try:
@@ -59,6 +66,9 @@ def _deleting_sessions(*session_ids: str) -> Iterator[None]:
             for session_id in session_ids:
                 if _deleting[session_id] <= 0:
                     del _deleting[session_id]
+        from openprogram.runtime.context.compaction import fork
+        for session_id in session_ids:
+            fork.forget(session_id)
 
 
 def _session_deleted(session_id: str) -> bool:
@@ -161,6 +171,21 @@ def _stop_session_work(session_id: str, *, reason: str) -> list[str]:
 _SAVED_USAGE_KEYS = ("_chat_usage", "_last_context_stats", "_last_exec_session", "_last_exec_cumulative_usage")
 
 
+def _saved_usage(row) -> dict:
+    """What a session row keeps of the conversation's usage.
+
+    ``_context_rev`` counts graph changes in the process that saved it. Kept,
+    it never equals this process's count, and the saved reading is refused.
+    """
+    if not isinstance(row, dict):
+        return {}
+    saved = {key: row[key] for key in _SAVED_USAGE_KEYS if row.get(key) is not None}
+    stats = saved.get("_last_context_stats")
+    if isinstance(stats, dict):
+        saved["_last_context_stats"] = {key: value for key, value in stats.items() if key != "_context_rev"}
+    return saved
+
+
 def _get_or_create_session(session_id: str = None,
                                 agent_id: str = None,
                                 *,
@@ -192,7 +217,7 @@ def _get_or_create_session(session_id: str = None,
         try:
             from openprogram.runtime.context.session_database import default_db
             _db = default_db()
-            _hydrated = (_db.get_branch(session_id) or []) if hydrate_messages else []
+            _hydrated = (_db.get_branch_outline(session_id) or []) if hydrate_messages else []
             _sess = _db.get_session(session_id)
             _hydrated_head = _sess.get("head_id") if _sess else None
         except Exception:
@@ -205,7 +230,7 @@ def _get_or_create_session(session_id: str = None,
             if known:
                 # Removed while unlocked: read it again.
                 from openprogram.runtime.context.session_database import default_db
-                _hydrated = (default_db().get_branch(session_id) or []) if hydrate_messages else []
+                _hydrated = (default_db().get_branch_outline(session_id) or []) if hydrate_messages else []
                 _sess = default_db().get_session(session_id)
                 _hydrated_head = _sess.get("head_id") if _sess else None
             resolved_agent = (
@@ -251,8 +276,7 @@ def _get_or_create_session(session_id: str = None,
                 "permission_mode": ((_sess or {}).get("permission_mode") if isinstance(_sess, dict) else None),
                 # What the last save kept of the conversation's usage
                 # (``_save_session``), shown until the next turn measures it.
-                **{key: _sess.get(key) for key in _SAVED_USAGE_KEYS
-                   if isinstance(_sess, dict) and _sess.get(key) is not None},
+                **_saved_usage(_sess),
             }
             # session.start on the bus — plugin subscribers included.
             # emit_safe swallows failures: never break session creation.
@@ -452,11 +476,11 @@ def _try_reserve_run(session_id: str, msg_id: str, *, key: str | None = None,
     for a caller that would rather skip than wait (a room event)."""
     if lock_wait is not None and lock_wait <= 0:
         return _try_reserve_run_once(session_id, msg_id, key=key, lock_wait=0.0)
-    deadline = time.monotonic() + FINISHING_WAIT_SECONDS
+    wait = _FinishingWait()
     while True:
         if _try_reserve_run_once(session_id, msg_id, key=key, lock_wait=lock_wait):
             return True
-        if not _outwait_finishing(session_id, None, key, deadline):
+        if not _outwait_finishing(session_id, None, key, wait):
             return False
 
 
@@ -504,33 +528,87 @@ def mark_run_finishing(session_id: str, owner: str) -> bool:
     return False
 
 
+def _wait_for_release(still_held, deadline: float) -> bool:
+    """Subscribe before checking so no terminal transition is missed."""
+    from openprogram.runtime.conversation.run_control.idle import subscribe_idle
+
+    changed = threading.Event()
+    unsubscribe = subscribe_idle(changed.set)
+    try:
+        while True:
+            changed.clear()
+            if not still_held():
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            changed.wait(remaining)
+    finally:
+        unsubscribe()
+
+
+class _FinishingWait:
+    """How long one request waits for finishing turns to give the slot back."""
+
+    def __init__(self) -> None:
+        self.deadline = time.monotonic() + FINISHING_WAIT_SECONDS
+        self.looked_again = False
+
+
 def _outwait_finishing(session_id: str, branch_id: str | None, key: str | None,
-                       deadline: float) -> bool:
+                       wait: _FinishingWait) -> bool:
     """Wait for the slot of ``branch_id`` (``None``: the selected branch) to
     be given back when its turn has already sent its terminal frame.
 
     ``True`` once it is free, so the caller tries again; ``False`` when the
     holder is not finishing, is this same request (its key), or is still
-    there at ``deadline``. Waits with no lock held, so the finishing turn
-    can take whatever locks its finish-up needs."""
+    there at the wait's deadline. No holder may mean that it left after the
+    caller was refused, so that is tried again, once. Waits with no lock
+    held, so the finishing turn can take whatever locks its finish-up needs."""
     with state._running_tasks_lock:
         task = (state._running_tasks.get(session_id) if branch_id is None
                 else state._branch_running_tasks.get((session_id, branch_id)))
-        if not task or not task.get("finishing"):
-            return False
-        if key and task.get("op_key") == key:
-            return False
-        op_id = task.get("op_id")
-    return bool(op_id) and _wait_for_slot_end(session_id, op_id, deadline)
+        if task:
+            if not task.get("finishing") or (key and task.get("op_key") == key):
+                return False
+            op_id = task.get("op_id")
+        else:
+            op_id = None
+    if op_id:
+        return _wait_for_slot_end(session_id, op_id, wait.deadline)
+
+    def foreground():
+        if branch_id is None:
+            return state._canonical_foreground_task(session_id)
+        return next((item for item in state._side_branch_tasks(session_id)
+                     if item.get("branch_id") == branch_id), None)
+
+    # An owner can release a slot or settle its durable cancellation between
+    # the failed claim and this check. Allow one locked recheck if neither
+    # holder is visible. A workspace hold or migration must never cause a spin.
+    task = foreground()
+    if task is None:
+        first_look, wait.looked_again = not wait.looked_again, True
+        return first_look and time.monotonic() < wait.deadline
+    if task.get("status") != "cancelling" or not task.get("execution_id"):
+        return False
+    # Stop can free the slot before the execution has settled. Wait only
+    # for this execution. The next claim rechecks every admission guard.
+    def cancelling() -> bool:
+        current = foreground()
+        return bool(current and current.get("execution_id") == task["execution_id"]
+                    and current.get("status") == "cancelling")
+
+    return _wait_for_release(cancelling, wait.deadline)
 
 
 def selected_run_blocks(session_id: str) -> bool:
     """Whether a turn on the selected branch stands in the way of a request
     that needs the branch still, after waiting out one that is only
     finishing (it has sent its terminal frame)."""
-    deadline = time.monotonic() + FINISHING_WAIT_SECONDS
+    wait = _FinishingWait()
     while state._is_selected_run_active(session_id):
-        if not _outwait_finishing(session_id, None, None, deadline):
+        if not _outwait_finishing(session_id, None, None, wait):
             return True
     return False
 
@@ -550,30 +628,38 @@ def keyed_slot(session_id: str, key: str | None) -> dict | None:
         return dict(task) if task is not None else None
 
 
-def repeated_request_refusal(session_id: str, key: str | None) -> dict | None:
-    """``request_admitted`` when the send keyed ``key`` holds a slot of
-    this conversation: a repeat of it is that send, not a second one."""
+def repeated_request_refusal(session_id: str, key: str | None, *,
+                             fingerprint: str | None = None) -> dict | None:
+    """Distinguish a reserved send from a committed replay or an ID collision."""
     task = keyed_slot(session_id, key)
-    return repeat_refusal(task) if task is not None else None
+    if not key or not key.startswith("send:"):
+        return repeat_refusal(task) if task is not None else None
+    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import admitted_send, pending_send
+
+    receipt = admitted_send(session_id, key.removeprefix("send:"), fingerprint)
+    kind = (task or {}).get("op_kind") or "reply"
+    if receipt:
+        return {"kind": kind, **receipt}
+    if task is None:
+        return None
+    return {"kind": kind, **pending_send()}
 
 
 def _wait_for_slot_end(session_id: str, op_id: str | None, deadline: float) -> bool:
     """Wait until no slot of the conversation holds operation ``op_id``;
     ``False`` when the deadline passes first."""
     from .run_slots import slot_items
-    while True:
+    def held() -> bool:
         with state._running_tasks_lock:
-            held = any(task.get("op_id") == op_id for _key, task in slot_items(session_id))
-        if not held:
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.02)
+            return any(task.get("op_id") == op_id for _key, task in slot_items(session_id))
+
+    return _wait_for_release(held, deadline)
 
 
 def reserve_operation(session_id: str, kind: str, owner: str, *,
                       branch_id: str | None = None, scope: str = "branch",
-                      key: str | None = None, on_repeat: str = "join") -> dict | None:
+                      key: str | None = None, on_repeat: str = "join",
+                      fingerprint: str | None = None) -> dict | None:
     """Start a foreground operation on one branch: ``None`` when it holds the
     slot, else the refusal (``code``, ``kind`` of what is running, ``error``).
 
@@ -583,16 +669,21 @@ def reserve_operation(session_id: str, kind: str, owner: str, *,
     a key) it waits for that operation to end, up to
     ``REPEAT_JOIN_SECONDS``, and then takes the slot; with
     ``on_repeat="refuse"`` (a send or a function run) it is answered
-    ``request_admitted`` at once. Any other request is refused as before.
+    according to its durable receipt. Any other request is refused as before.
     """
     deadline = time.monotonic() + REPEAT_JOIN_SECONDS
-    finishing_deadline = time.monotonic() + FINISHING_WAIT_SECONDS
+    finishing = _FinishingWait()
     looked_again = False
     while True:
         refusal = _reserve_operation_once(session_id, kind, owner, branch_id=branch_id,
                                           scope=scope, key=key)
-        if refusal is not None and _outwait_finishing(session_id, branch_id, key,
-                                                      finishing_deadline):
+        if refusal is not None and refusal.get("code") != "run_active":
+            return refusal
+        if refusal and on_repeat == "refuse" and key:
+            repeated = repeated_request_refusal(session_id, key, fingerprint=fingerprint)
+            if repeated is not None:
+                return repeated
+        if refusal is not None and _outwait_finishing(session_id, branch_id, key, finishing):
             continue
         if refusal is None or not key:
             return refusal
@@ -606,7 +697,9 @@ def reserve_operation(session_id: str, kind: str, owner: str, *,
             looked_again = True
             continue
         if on_repeat != "join":
-            return repeat_refusal(holder)
+            # The keyed holder can appear after our first lookup. A slot
+            # alone is never an admission receipt, even in this race.
+            return repeated_request_refusal(session_id, key, fingerprint=fingerprint) or refusal
         if not _wait_for_slot_end(session_id, holder.get("op_id"), deadline):
             return refusal
 
@@ -1002,6 +1095,8 @@ def _try_reserve_run_locked(session_id: str, msg_id: str, *, kind: str = "reply"
             return False
     except Exception:
         return False
+    if key and key.startswith("send:") and repeated_request_refusal(session_id, key):
+        return False
     if state._is_selected_run_active(session_id):
         return False
     if _workspace_hold(session_id) is not None:
@@ -1097,24 +1192,26 @@ def _take_owned_run(session_id: str, msg_id: str) -> str | None:
     ``SELECTED``, the branch id of its branch slot, or ``None`` when
     ``msg_id`` owned no slot. Read and removed under one lock, so a switch
     cannot move the slot in between."""
+    from openprogram.runtime.execution.run_control.tokens import turn_ended
+
     with state._running_tasks_lock:
         key = _owned_branch_key(session_id, msg_id)
         if key is not None:
             forget_operation(session_id, state._branch_running_tasks.pop(key, None))
-            return key[1]
-        task = state._running_tasks.get(session_id)
-        if not (task and task.get("msg_id") == msg_id):
-            return None
-        state._running_tasks.pop(session_id, None)
-        forget_operation(session_id, task)
-        # The active-runtime registration is the handoff counterpart to the
-        # provisional reservation.  Retire it only after ownership was
-        # matched (a late finisher must not clear a newer run), and under the
-        # same lock: between the two, _is_run_active still answered True from
-        # the runtime while _run_identity found no task, so a load in that
-        # window handed clients an active run with no ids to clear it by.
-        state._unregister_active_runtime(session_id)
-    return SELECTED
+            where = key[1]
+        else:
+            task = state._running_tasks.get(session_id)
+            if not (task and task.get("msg_id") == msg_id):
+                return None
+            state._running_tasks.pop(session_id, None)
+            forget_operation(session_id, task)
+            # Match and retire the runtime under the same lock. A late
+            # finisher cannot clear a newer run or leave an ownerless slot.
+            state._unregister_active_runtime(session_id)
+            where = SELECTED
+    # Waiting writers can proceed even if the transport never emits a clear.
+    turn_ended(session_id)
+    return where
 
 
 def _release_session_occupancy_for_execution(execution: dict) -> bool:
@@ -1140,6 +1237,9 @@ def _release_session_occupancy_for_execution(execution: dict) -> bool:
         task = state._running_tasks.get(session_id)
         task_msg = task.get("msg_id") if task else None
         task_exec = task.get("execution_id") if task else None
+        if branch_task is None and task_msg and task_exec == execution_id:
+            from openprogram.runtime.conversation.run_control.priority import interrupt_wakes
+            interrupt_wakes(session_id)
     if branch_task is not None:
         forget_operation(session_id, branch_task)
         # A stop of a turn on another branch frees only that branch's slot.
@@ -1314,11 +1414,11 @@ def _try_reserve_branch_run(session_id: str, branch_id: str, msg_id: str, *,
     Only that branch has to be free: an operation on the selected branch
     (/compact, a retry, a rewind of the conversation only) runs beside it.
     A rewind that changes files holds every branch until it ends."""
-    deadline = time.monotonic() + FINISHING_WAIT_SECONDS
+    wait = _FinishingWait()
     while True:
         if _try_reserve_branch_run_once(session_id, branch_id, msg_id, key=key):
             return True
-        if not _outwait_finishing(session_id, branch_id, key, deadline):
+        if not _outwait_finishing(session_id, branch_id, key, wait):
             return False
 
 
@@ -1338,6 +1438,8 @@ def _reserve_branch_slot_locked(session_id: str, branch_id: str, msg_id: str, *,
                                 kind: str = "reply", scope: str = "branch",
                                 key: str | None = None) -> bool:
     """Take the slot of one unselected branch; caller holds the process lock."""
+    if key and key.startswith("send:") and repeated_request_refusal(session_id, key):
+        return False
     if state._branch_run_active(session_id, branch_id):
         return False
     with state._running_tasks_lock:
@@ -1645,9 +1747,9 @@ class ServerRunSlot:
 
     def finish(self, session_id: str, owner: str, *, execution_id: str) -> None:
         where = state._take_owned_run(session_id, owner)
-        if where is None:
-            return
-        if where == SELECTED:
+        # Stop may have released this slot while the durable record still
+        # said cancelling. Send the final clear with this owner's IDs only.
+        if where is None or where == SELECTED:
             state._emit_running_task_event(
                 session_id, cleared_msg_id=owner, cleared_execution_id=execution_id,
             )

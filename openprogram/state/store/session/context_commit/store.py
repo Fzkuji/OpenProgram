@@ -25,10 +25,14 @@ _COMMIT_CACHE: OrderedDict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = 
 _COMMIT_CACHE_MAX = 1024
 
 
-def _read_commit_payload(path: Path) -> dict[str, Any] | None:
+def _read_commit_payload(path: Path, unread: Optional[list[Path]] = None) -> dict[str, Any] | None:
+    """One commit file, or None. ``unread`` collects those that could not be
+    opened, which another read may succeed at; a damaged one is not among them."""
     try:
         st = os.stat(path)
     except OSError:
+        if unread is not None:
+            unread.append(path)
         return None
     sig = (st.st_ino, st.st_mtime_ns, st.st_size)
     with _COMMIT_CACHE_LOCK:
@@ -38,7 +42,11 @@ def _read_commit_payload(path: Path) -> dict[str, Any] | None:
             return cached[1]
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except OSError:
+        if unread is not None:
+            unread.append(path)
+        return None
+    except json.JSONDecodeError:
         return None
     if not isinstance(payload, dict):
         return None
@@ -89,7 +97,8 @@ def save_commit(store: "SessionStore", commit: ContextCommit) -> None:
     atomic_write_text(commit_path, json.dumps(payload, ensure_ascii=False, default=str))
 
 
-def load_commit(store: "SessionStore", commit_id: str, *, session_id: Optional[str] = None) -> Optional[ContextCommit]:
+def load_commit(store: "SessionStore", commit_id: str, *, session_id: Optional[str] = None,
+                unread: Optional[list[Path]] = None) -> Optional[ContextCommit]:
     """Read a context commit by id.
 
     ``session_id`` makes the lookup O(1). Without it we scan all sessions —
@@ -97,7 +106,7 @@ def load_commit(store: "SessionStore", commit_id: str, *, session_id: Optional[s
     a commit id. Avoid the scan if you can.
     """
     if session_id:
-        return _load_commit_in_session(store, session_id, commit_id)
+        return _load_commit_in_session(store, session_id, commit_id, unread)
     for sess in store.list_sessions(limit=10**9, include_archived=True):
         commit = _load_commit_in_session(store, sess["id"], commit_id)
         if commit is not None:
@@ -105,14 +114,15 @@ def load_commit(store: "SessionStore", commit_id: str, *, session_id: Optional[s
     return None
 
 
-def _load_commit_in_session(store: "SessionStore", session_id: str, commit_id: str) -> Optional[ContextCommit]:
+def _load_commit_in_session(store: "SessionStore", session_id: str, commit_id: str,
+                            unread: Optional[list[Path]] = None) -> Optional[ContextCommit]:
     session_log = store._stored_log_once_moved(session_id)
     if session_log is None:
         return None
     p = session_log.path / "context" / "commits" / f"{commit_id}.json"
     if not p.exists():
         return None
-    payload = _read_commit_payload(p)
+    payload = _read_commit_payload(p, unread)
     if payload is None:
         return None
     return _payload_to_commit(payload)
@@ -196,21 +206,29 @@ def load_commit_for_head(
     return best
 
 
-def list_commits(store: "SessionStore", session_id: str, *, limit: int = 50) -> list[ContextCommit]:
+def list_commits(store: "SessionStore", session_id: str, *, limit: int = 50,
+                 unread: Optional[list[Path]] = None) -> list[ContextCommit]:
     """Commits for a session, newest first.
 
     Sort key: ``created_at`` from the context commit payload itself (more
-    reliable than file mtime when repos get copied around).
+    reliable than file mtime when repos get copied around). ``unread``
+    collects the files that could not be opened.
     """
     session_log = store._stored_log_once_moved(session_id)
     if session_log is None:
         return []
     sdir = session_log.path / "context" / "commits"
-    if not sdir.exists():
+    try:
+        names = [name for name in os.listdir(sdir) if name.endswith(".json")]
+    except FileNotFoundError:
+        return []
+    except OSError:
+        if unread is not None:
+            unread.append(sdir)
         return []
     snaps: list[ContextCommit] = []
-    for fpath in sdir.glob("*.json"):
-        payload = _read_commit_payload(fpath)
+    for fpath in map(sdir.joinpath, names):
+        payload = _read_commit_payload(fpath, unread)
         if payload is None:
             continue
         commit = _payload_to_commit(payload)

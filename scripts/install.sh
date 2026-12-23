@@ -12,7 +12,7 @@
 # and installs in place.
 #
 # The default install brings up EVERYTHING `openprogram` ships with:
-#   1. System toolchain: Python 3.11+, Node 22.12+, git (installed if missing)
+#   1. System toolchain: Python 3.12+, Node 22.12+, git (installed if missing)
 #   2. Python env (uses an active venv/conda, else creates ./.venv)
 #   3. OpenProgram (editable) + its deps
 #   4. Web UI:   apps/web/ -> npm install && npm run build  (served on :18100)
@@ -153,7 +153,7 @@ pm_install() {  # best-effort cross-distro package install
 }
 sudo_run() { if [ "$(id -u)" = "0" ]; then "$@"; elif command -v sudo >/dev/null 2>&1; then sudo "$@"; else warn "no sudo — run as root: $*"; return 1; fi; }
 
-step "checking system toolchain (python3.11+, node22.12+, git)"
+step "checking system toolchain (python3.12+, node22.12+, git)"
 command -v git >/dev/null 2>&1 || { step "installing git"; pm_install git; }
 command -v git >/dev/null 2>&1 && ok "git: $(git --version)" || warn "git missing"
 if ! command -v node >/dev/null 2>&1; then
@@ -180,15 +180,21 @@ resolve_python() {
   if [ -n "${VIRTUAL_ENV:-}" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then echo "$VIRTUAL_ENV/bin/python"; return; fi
   if [ -n "${CONDA_PREFIX:-}" ] && [ -x "$CONDA_PREFIX/bin/python" ]; then echo "$CONDA_PREFIX/bin/python"; return; fi
   if [ -x "$HOST_ROOT/.venv/bin/python" ]; then echo "$HOST_ROOT/.venv/bin/python"; return; fi
-  local base; base="$(command -v python3 || command -v python || true)"
-  [ -n "$base" ] || die "no python3 found — install Python 3.11+ first"
+  # python3 is an older release on several systems that also have a newer one.
+  local base="" candidate
+  for candidate in python3 python python3.13 python3.12; do
+    if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 12))' >/dev/null 2>&1; then
+      base="$candidate"; break
+    fi
+  done
+  [ -n "$base" ] || die "no Python 3.12 or newer found — install it first, or name it with --python"
   step "creating virtualenv at $HOST_ROOT/.venv"
   "$base" -m venv "$HOST_ROOT/.venv"
   echo "$HOST_ROOT/.venv/bin/python"
 }
 PY="$(resolve_python)"
-"$PY" -c 'import sys; assert sys.version_info[:2] >= (3,11), sys.version' \
-  || die "Python 3.11+ required (got: $("$PY" --version 2>&1))"
+"$PY" -c 'import sys; assert sys.version_info[:2] >= (3,12), sys.version' \
+  || die "Python 3.12+ required (got: $("$PY" --version 2>&1))"
 ok "python: $("$PY" --version 2>&1)  [$PY]"
 PIP() { "$PY" -m pip "$@"; }
 PIP install --quiet --upgrade pip >/dev/null 2>&1 || true

@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { MENU_ITEM_STATES, MENU_PANEL, itemCls } from "@/components/ui/menu/menu-styles";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
@@ -74,30 +75,59 @@ function CredentialRow({ row, now, onOpen }: { row: CardRow } & Pick<Handlers, "
       <span className={styles.rowSub}>{end.bottom}</span>
     </span>
   );
-  const body = (
-    <div className={styles.credRow} data-provider={p.id} data-credential={row.credential ?? undefined} data-stale={row.stale || undefined} data-off={row.off || undefined}
-      role="button" tabIndex={0} onClick={open} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}>
-      <span className={styles.rowWho}>
-        <span className={styles.rowTop}>{row.inUse ? <span className={styles.inUse} aria-label={text("In use", "在用")} /> : null}{row.name}</span>
-        <span className={styles.rowSub} data-ways={row.listsWays || undefined}>{row.sub}</span>
-      </span>
-      <span className={cn(styles.rings, "grid grid-cols-[repeat(3,44px)] justify-end gap-2")} data-rings={row.rings.length}>
-        {row.rings.map((ring) => (
-          <HoverTip key={ring.key} label={ring.tip}>
-            <span className="flex min-w-0 flex-col items-center" data-limit={ring.key}>
-              <RingMark ring={ring} />
-              <span className={styles.ringLabel}>{ring.label}</span>
-              <span className={styles.ringUnder}>{ring.under}</span>
-            </span>
-          </HoverTip>
-        ))}
-      </span>
-      {fix ? (
-        <HoverTip label={text(...FIX_TIP[fix])}>
-          <Button variant="ghost" className={cn(styles.rowFix, "h-auto rounded-sm px-[6px] py-[4px] font-normal")} onClick={(e) => { e.stopPropagation(); fixHere(); }}>{endCell}</Button>
+  const who = (
+    <span className={styles.rowWho}>
+      <span className={styles.rowTop}>{row.inUse ? <span className={styles.inUse} aria-label={text("In use", "在用")} /> : null}{row.name}</span>
+      <span className={styles.rowSub} data-ways={row.listsWays || undefined}>{row.sub}</span>
+    </span>
+  );
+  const rings = (
+    <span className={cn(styles.rings, "grid grid-cols-[repeat(3,44px)] justify-end gap-2")} data-rings={row.rings.length}>
+      {row.rings.map((ring) => (
+        <HoverTip key={ring.key} label={ring.tip}>
+          <span className="flex min-w-0 flex-col items-center" data-limit={ring.key}>
+            <RingMark ring={ring} />
+            <span className={styles.ringLabel}>{ring.label}</span>
+            <span className={styles.ringUnder}>{ring.under}</span>
+          </span>
         </HoverTip>
-      ) : endCell}
+      ))}
+    </span>
+  );
+  const rowAttrs = {
+    "data-cred-row": "",
+    "data-provider": p.id,
+    "data-credential": row.credential ?? undefined,
+    "data-stale": row.stale || undefined,
+    "data-off": row.off || undefined,
+  };
+  const body = fix ? (
+    <div className={cn(styles.credRow, styles.credRowSplit)} {...rowAttrs}>
+      <Button
+        type="button"
+        variant="ghost"
+        className={cn(styles.credRowMain, "grid h-auto font-normal whitespace-normal")}
+        onClick={open}
+      >
+        {who}
+        {rings}
+      </Button>
+      <HoverTip label={text(...FIX_TIP[fix])}>
+        <Button type="button" variant="ghost" className={cn(styles.rowFix, "h-auto rounded-sm px-[6px] py-[4px] font-normal")} onClick={fixHere}>{endCell}</Button>
+      </HoverTip>
     </div>
+  ) : (
+    <Button
+      type="button"
+      variant="ghost"
+      className={cn(styles.credRow, "grid h-auto font-normal whitespace-normal")}
+      {...rowAttrs}
+      onClick={open}
+    >
+      {who}
+      {rings}
+      {endCell}
+    </Button>
   );
   return row.updated ? <HoverTip label={row.updated}>{body}</HoverTip> : body;
 }
@@ -126,7 +156,7 @@ function AddButton({ group, onAdd }: { group: CompanyGroup; onAdd: (id: string) 
       <DropdownMenuContent align="end" sideOffset={4} className={cn(MENU_PANEL, "min-w-[200px] text-text-primary")}>
         {ways.map((p) => (
           <DropdownMenuItem key={p.id} className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => onAdd(p.id)}>
-            {wayTitle(p, text)}
+            <MenuRow label={wayTitle(p, text)} />
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

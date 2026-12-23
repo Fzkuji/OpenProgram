@@ -23,6 +23,10 @@ alias for the bound account, else the peer of a conversation that arrived
 from the channel, else the account owner's chat (a WeChat bot's owner,
 who scanned its QR code). A chat with no known peer (a Telegram, Discord
 or Slack account picked without one) sends nothing rather than guess.
+A turn that came in from the channel and resumes after a pause answers
+the chat and thread it came from (``req.channel_origin``), not the
+session's peer: several chats can share one session. A room event's reply
+stays out of the room, before the pause and after it.
 
 Only the reply text goes out, through the channels' own reply path
 (``channel_link.open_reply``: paragraphs as they stream, text before a
@@ -114,6 +118,13 @@ class _Lanes:
 _LANES = _Lanes()
 
 
+def run_for_recipient(channel: str, account_id: str, peer_id: str,
+                      work: Callable[[], None]) -> None:
+    """Run ``work`` in the background, after what is already queued for this
+    recipient, so messages of different origin arrive in order."""
+    _LANES.submit((channel, account_id, peer_id), work)
+
+
 def wait_for_deliveries(timeout: Optional[float] = None) -> bool:
     """Block until every queued delivery has ended; False on timeout.
 
@@ -127,6 +138,7 @@ class ReplyTarget:
     channel: str
     account_id: str
     peer_id: str
+    thread_id: str = ""
 
 
 def flattens_tables(session_id: str) -> bool:
@@ -194,6 +206,10 @@ def delivered_here(source: Optional[str], channel: str, *, resumed: bool = False
     return resumed or source != channel
 
 
+#: ``BoundReply``'s default: the session names the reply's own target.
+_TARGET = object()
+
+
 class BoundReply:
     """One turn's reply going out to its chat's channel conversation.
 
@@ -203,9 +219,12 @@ class BoundReply:
     """
 
     def __init__(self, req: Any, target: ReplyTarget, assistant_msg_id: str, *,
-                 resumed: bool = False) -> None:
+                 resumed: bool = False, bound_to: Any = _TARGET) -> None:
         self.session_id = req.session_id
         self.target = target
+        # What the session named when this attempt started; it differs from
+        # ``target`` for a resumed turn that answers the chat it came from.
+        self._bound_to = target if bound_to is _TARGET else bound_to
         self.assistant_msg_id = assistant_msg_id
         self.resumed = resumed
         self._own_ids = {None, req.user_msg_id, assistant_msg_id,
@@ -229,7 +248,7 @@ class BoundReply:
             session = db.get_session(self.session_id)
             if session is None:
                 return True
-            return reply_target(self.session_id, session) == self.target
+            return reply_target(self.session_id, session) == self._bound_to
         except Exception:  # noqa: BLE001 - best-effort guard
             _log.debug("bound reply target recheck failed for %s", self.session_id, exc_info=True)
             return True
@@ -285,7 +304,8 @@ class BoundReply:
             try:
                 self._delivery = channel_link.open_reply(
                     t.channel, t.account_id, t.peer_id,
-                    flatten=flattens_tables(self.session_id))
+                    flatten=flattens_tables(self.session_id),
+                    **({"thread_id": t.thread_id} if t.thread_id else {}))
             except Exception as exc:  # noqa: BLE001 - reported at the end of the turn
                 self._open_failure = _failure_of(exc)
                 _log.warning("bound reply of %s not opened: %s", self.session_id,
@@ -352,7 +372,7 @@ class BoundReply:
                     failures = [_failure_of(exc)]
             self._report(failures)
         t = self.target
-        _LANES.submit((t.channel, t.account_id, t.peer_id), _work)
+        run_for_recipient(t.channel, t.account_id, t.peer_id, _work)
 
     def _report(self, failures: list) -> None:
         with self._lock:
@@ -429,17 +449,37 @@ def attach(req: Any, assistant_msg_id: str, *, resumed: bool = False) -> Optiona
         if not channel or not delivered_here(getattr(req, "source", None), channel,
                                              resumed=resumed):
             return None
-        target = reply_target(req.session_id, session)
+        bound_to = reply_target(req.session_id, session)
+        target = bound_to
+        if resumed and (origin := _origin_of(req, session)) is not None:
+            target, ambient = origin
+            if ambient:
+                return None
     except Exception as exc:  # noqa: BLE001 - the turn runs; the miss is logged
         _log.warning("bound reply target of %s not read: %s: %s",
                      req.session_id, type(exc).__name__, exc)
         return None
     if target is None:
         return None
-    return BoundReply(req, target, assistant_msg_id, resumed=resumed)
+    return BoundReply(req, target, assistant_msg_id, resumed=resumed, bound_to=bound_to)
+
+
+def _origin_of(req: Any, session: Any) -> Optional[tuple[ReplyTarget, bool]]:
+    """The chat a channel turn came from and whether it was a room event;
+    None for a turn that did not come from a chat app."""
+    from openprogram.runtime.execution.projections.foreground import CHANNEL_SOURCES
+    source = str(getattr(req, "source", None) or "").strip().lower()
+    peer_id = str(getattr(req, "peer_id", None) or "").strip()
+    if source not in CHANNEL_SOURCES or not peer_id:
+        return None
+    origin = getattr(req, "channel_origin", None) or {}
+    account_id = str(origin.get("account_id") or (session or {}).get("account_id") or "")
+    return (ReplyTarget(source, account_id, peer_id, str(origin.get("thread_id") or "")),
+            bool(origin.get("ambient")))
 
 
 __all__ = [
     "FAILURE_FRAME", "BoundReply", "ReplyTarget", "attach", "delivered_here",
-    "failure_frame", "is_failure_frame", "reply_target", "wait_for_deliveries",
+    "failure_frame", "is_failure_frame", "reply_target", "run_for_recipient",
+    "wait_for_deliveries",
 ]

@@ -10,17 +10,19 @@
 <tr><th scope="row">API key</th><td>HTTP</td><td>plain</td></tr>
 </tbody>
 </table>
-<p class="note">Endpoint <code translate="no">chatgpt.com/backend-api/codex/responses</code>. Both ways end in one consumer, <code translate="no">openai_codex._consume</code>, under <code translate="no">read_budget.ReadBudget</code>: no bytes for <code translate="no">STREAM_IDLE_TIMEOUT_S</code>, no data for <code translate="no">STREAM_DATA_STALL_TIMEOUT_S</code>, caller deadline and Stop polled at 4 Hz.</p>
+<p class="note">Endpoint <code translate="no">chatgpt.com/backend-api/codex/responses</code>. Both ways end in one consumer, <code translate="no">openai_codex._consume</code>, under <code translate="no">read_budget.ReadBudget</code>: no bytes for <code translate="no">STREAM_IDLE_TIMEOUT_S</code>, no data for <code translate="no">STREAM_DATA_STALL_TIMEOUT_S</code>, caller deadline, and Stop, asked for every 100 ms.</p>
 <h2>WebSocket</h2>
 <p><code translate="no">open_turn</code> dials with the HTTP headers plus <code translate="no">OpenAI-Beta: responses_websockets=2026-02-06</code>, sends one <code translate="no">{"type":"response.create", …body}</code>, and reads frames that are the SSE events' JSON. <code translate="no">codex.rate_limits</code> goes to the <a href="../provider-quota.html">quota store</a>, not the reply; <code translate="no">codex.response.metadata</code> and <code translate="no">responsesapi.websocket_timing</code> are skipped.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Delta rule</th><th scope="col">Value</th></tr></thead>
 <tbody>
-<tr><th scope="row">Socket key</th><td>Event loop, URL, authorization, account, <code translate="no">prompt_cache_key</code></td></tr>
+<tr><th scope="row">Socket key</th><td>URL, authorization, account, proxy, <code translate="no">prompt_cache_key</code></td></tr>
 <tr><th scope="row">Remembered</th><td>Shape (all but <code translate="no">input</code>); digest of each input item and reply output item</td></tr>
 <tr><th scope="row">Delta when</th><td>Same shape, and input starts with exactly those items</td></tr>
 <tr><th scope="row">Digest ignores</th><td>ids, status, a message's <code translate="no">phase</code>, empty annotations and logprobs; <code translate="no">arguments</code> compared as parsed JSON</td></tr>
-<tr><th scope="row">Resent whole on a new socket</th><td><code translate="no">previous_response_not_found</code>, or a reused socket fails before the reply starts</td></tr>
+<tr><th scope="row">Resent whole on a new socket</th><td><code translate="no">previous_response_not_found</code>, or the backend closes a kept socket without starting the reply</td></tr>
+<tr><th scope="row">Known dead before the turn is written</th><td>Closed by the backend, opened before the computer slept or on another network, credential replaced (<a href="request-build.html#provider-loop">Connections to the providers</a>): the turn goes whole on a new socket</td></tr>
+<tr><th scope="row">Broken after the turn was written, no answer</th><td>The turn may have been taken: a retryable error for <code translate="no">retry_stream</code>, not a second send. When it was a new socket, the retry goes over HTTP, because on some networks a socket opens and then carries nothing</td></tr>
 </tbody>
 </table>
 <h2>Cache routing</h2>
@@ -81,15 +83,16 @@
 <li>a tunnel the far end resets or closes during the TLS handshake inside it fails the handshake the same way;</li>
 <li>a dial given up before the proxy answers (the turn stopped) closes the proxy connection at once and changes nothing else.</li>
 </ul>
-<p>websockets 16 itself left that connection open and logged <code translate="no">InvalidStateError</code> when the late answer came, and ended the answer's stream twice when the proxy closed before answering, so <code translate="no">_install_proxy_protocol</code> replaces its proxy protocol.</p>
-<p>websockets also starts TLS in the tunnel before the WebSocket connection is made, while asyncio counts that connection as made; a tunnel lost then calls <code translate="no">connection_lost</code> on it, which <code translate="no">_Connection</code> ignores because nothing was set up.</p>
-<p class="note">A socket cut after the reply starts is an ordinary retryable stream break. <code translate="no">OPENPROGRAM_CODEX_ZSTD=0</code> turns compression off.</p>
+<p>websockets 16 itself left that connection open and logged <code translate="no">InvalidStateError</code> when the late answer came, and ended the answer's stream twice when the proxy closed before answering, so <code translate="no">host/security/websocket_proxy.py</code> replaces its proxy protocol.</p>
+<p>websockets also starts TLS in the tunnel before the WebSocket connection is made, while asyncio counts that connection as made; a tunnel lost then calls <code translate="no">connection_lost</code> on it, which <code translate="no">client_connection()</code> in the same file ignores because nothing was set up. The remote-computer link, the mesh relay, the gateway's Realtime session and the Responses WebSocket dial with it too.</p>
+<p>A 401 can refresh the rejected login once. The HTTP transport checks cancellation and the caller’s deadline before refreshing and before sending the request with the new credential. A stop during refresh finishes the stream as <code translate="no">aborted</code>. An expired deadline ends the request without another attempt.</p>
+<p class="note">After a dropped connection, only uncommitted attempts can retry automatically. The adapter can preserve partial text. Once the provider reports a hosted tool starting, a disconnect surfaces as a failure to avoid repeating the operation. <code translate="no">OPENPROGRAM_CODEX_ZSTD=0</code> disables compression.</p>
 <dl class="pairs">
 <dt>Idle limit</dt><dd><code translate="no">KEEP_IDLE_S</code>, 10 min</dd>
 <dt>Age limit</dt><dd><code translate="no">KEEP_AGE_S</code>, 55 min</dd>
 <dt>Kept at most</dt><dd><code translate="no">KEEP_MAX</code>, 32</dd>
-<dt>Closed by</dt><dd><code translate="no">drain()</code>, through <code translate="no">http_client.register_loop_closer</code>, on a thread of its own once the turn has ended, so the reply and final state never wait for it</dd>
-<dt>Stopped mid-reply</dt><dd>Closed, never kept; the close ends on that same thread before the loop closes (<a href="../reliability/error-and-timeout-mechanism.html#stopping">Stopping a call</a>)</dd>
+<dt>Lives on</dt><dd>The process's provider loop (<code translate="no">http_transport/sockets.py</code>), not the turn's, so the first request of the next turn is a delta: for 1,000 messages less than 10% of the whole body</dd>
+<dt>Stopped mid-reply</dt><dd>Closed on the provider loop, never kept; the turn does not wait for it (<a href="../reliability/error-and-timeout-mechanism.html#stopping">Stopping a call</a>)</dd>
 <dt>Close ends</dt><dd>When the backend answers this end's close frame; this end then drops the TCP connection instead of waiting about 2 s for the backend to</dd>
 </dl>
 <details><summary>Code</summary>

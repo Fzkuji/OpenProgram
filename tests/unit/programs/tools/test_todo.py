@@ -662,3 +662,20 @@ def test_the_task_tools_are_offered_and_loaded_on_demand():
     # Said in the model's own terms: a round trip, not "a turn".
     for tool in (todo.task_start, todo.task_step):
         assert "round trip" in tool.description and "turn on this tool" not in tool.description
+
+
+def test_the_argument_on_every_tool_only_points_at_the_rule():
+    """Each request carries it once per tool, the rule once in ``task_start``."""
+    import json
+
+    from openprogram.programs import agent_tools
+    from openprogram.programs.tools.planning.todo import progress
+
+    tools = agent_tools(["read", "bash", "task_start"])
+    annotated = progress.annotate(tools, tools)
+    for before, after in zip(tools, annotated):
+        added = len(json.dumps(after.parameters)) - len(json.dumps(before.parameters))
+        assert added <= (0 if before.name == "task_start" else 320), (before.name, added)
+    rule = next(tool for tool in tools if tool.name == "task_start").description
+    for key in ("task_progress", '"task"', '"steps"', '"step"', '"result"', "three or more"):
+        assert key in rule, key

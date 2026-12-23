@@ -10,7 +10,7 @@ HOME was redirected, changes those for real: branches pile up under
 events land in the stable instance's log.
 
 ``install`` adds a process-wide audit hook (``sys.addaudithook``) that refuses
-three things while a test runs and records which test tried:
+four things while a test runs and records which test tried:
 
 * a git command that would change the protected repository — its working tree
   or its common ``.git`` directory — through the process's working directory,
@@ -20,9 +20,13 @@ three things while a test runs and records which test tried:
   directories (``~/.openprogram*``), and opening a SQLite database there;
 * starting a Python or ``openprogram`` child process whose environment drops
   ``HOME`` or points it back at the person's real home, since that child would
-  resolve the real state directory.
-
-The refused operation raises ``RealStateWrite`` (a ``PermissionError``), and
+  ``HOME`` or points it back at the person's real home, since that child would
+  resolve the real state directory;
+* reaching the person's keychain: running macOS' ``security``, or starting a
+  browser that would ask for the keychain. Under a temporary home there is none,
+  so macOS asks the person at the screen to make one. A browser a test starts
+  itself needs ``--use-mock-keychain``, which Playwright always passes.
+ operation raises ``RealStateWrite`` (a ``PermissionError``), and
 the test that made it fails at teardown even if the code under test swallowed
 the error. ``snapshot`` / ``compare`` are the session-end backstop for child
 processes the hook cannot see.
@@ -179,6 +183,11 @@ class Guard:
             name = name[:-4]
         if name == "git":
             self._check_git(argv[1:], cwd, env)
+        elif name == "security" and sys.platform == "darwin":
+            self.refuse(f"ran `security {' '.join(argv[1:2])}`; the keychain is the person's")
+        elif sys.platform == "darwin" and _asks_for_the_keychain(argv):
+            self.refuse(f"started {os.path.basename(argv[0])} without --use-mock-keychain; "
+                        "macOS would ask the person for a keychain")
         elif self.state_prefixes and env is not None and _runs_openprogram(name, argv):
             home = env.get("HOME") if hasattr(env, "get") else None
             if home is None or os.path.abspath(os.fsdecode(home)) in self.host_home:
@@ -258,6 +267,12 @@ def _runs_openprogram(name: str, argv: list[str]) -> bool:
             return True
     return any(arg.startswith("-c") and "openprogram" in arg for arg in argv[1:3]) or (
         len(argv) > 2 and argv[1] == "-c" and "openprogram" in argv[2])
+
+
+def _asks_for_the_keychain(argv: list[str]) -> bool:
+    """A Chromium browser started with a profile of its own and the real keychain."""
+    return ("/Contents/MacOS/" in argv[0] and any(arg.startswith("--user-data-dir") for arg in argv)
+            and "--use-mock-keychain" not in argv)
 
 
 def _read_only(sub: str, args: list[str]) -> bool:

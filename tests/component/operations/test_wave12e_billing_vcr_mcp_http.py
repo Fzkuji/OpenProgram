@@ -40,6 +40,7 @@ from openprogram.runtime.evals import (
     reset_eval_store,
 )
 from openprogram.runtime.execution import AttemptStore, ExecutionCheckpointStore, ExecutionStore
+from openprogram.runtime.execution.model import ExecutionStatus
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
 
@@ -239,6 +240,12 @@ def test_vcr_secret_redaction_matrix_capture_and_pr_eval_gate(monkeypatch, tmp_p
             child_frontier={},
             pending_command_ids=[],
             created_by_attempt_id=att.attempt_id,
+        )
+
+        exec_store.transition_execution(
+            ex.execution_id,
+            expected_version=exec_store.get_execution(ex.execution_id).status_version,
+            target=ExecutionStatus.COMPLETED,
         )
 
         # Sanitized capture to VCR cassette

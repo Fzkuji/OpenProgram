@@ -9,6 +9,7 @@ import asyncio
 import time
 from typing import Any, Callable
 
+from openprogram.models.providers.shared.message_history import history
 from openprogram.models.providers.types import (
     AssistantMessage,
     ImageContent,
@@ -56,12 +57,17 @@ def _provider_refusal(reason: str | None, cause: dict | None) -> str | None:
     return named or _REFUSAL_REASONS.get(reason or "")
 
 
+def _is_kept_back(message: AgentMessage) -> bool:
+    return getattr(message, "role", None) not in ("user", "assistant", "toolResult")
+
+
 def _default_convert_to_llm(messages: list[AgentMessage]) -> list[Message]:
     """Default converter: keep only LLM-compatible messages."""
-    return [
-        m for m in messages
-        if hasattr(m, "role") and m.role in ("user", "assistant", "toolResult")
-    ]
+    kept_back = history(messages).where(_is_kept_back)[0]
+    sent = list(messages)
+    for at in reversed(kept_back):
+        del sent[at]
+    return sent
 
 
 class LoopDriverOptions:

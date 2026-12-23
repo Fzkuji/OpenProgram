@@ -9,7 +9,6 @@ per branch; turns it did not run reach it as a handoff transcript.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import queue
@@ -18,7 +17,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref
+from openprogram.runtime.harnesses import handoff, split_ref, steering
 from openprogram.runtime.harnesses.codex import items as codex_items
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
 
@@ -284,6 +283,7 @@ class CodexTurn:
         }
         _, self.model_id = split_ref(getattr(req, "model_override", None))
         self.messages: "queue.Queue[dict]" = queue.Queue()
+        self._last_token_total: dict | None = None
         self.thread_id: Optional[str] = None
         self.turn_id: Optional[str] = None
         #: Every Codex turn this one started (a steer that became a followup starts another).
@@ -297,7 +297,6 @@ class CodexTurn:
         self.streamed: set[str] = set()
         self.text_item: Optional[str] = None
         self.plan_updates = 0
-        self.steer_images: dict[str, list[str]] = {}
         self.followups: list[list[dict]] = []
         self.followup_ids: list[str] = []  # the steering messages the follow-up turn carries
         self.held_id: Optional[str] = None  # the last message Codex took this turn
@@ -400,16 +399,34 @@ class CodexTurn:
         window = token_usage.get("modelContextWindow")
         if isinstance(window, int) and window > 0:
             self.context_window = window
-        prompt = int(last.get("inputTokens") or 0)
-        cached = int(last.get("cachedInputTokens") or 0)
-        written = int(last.get("cacheWriteInputTokens") or 0)
-        output = int(last.get("outputTokens") or 0)
-        if not (prompt or output):
+        if not isinstance(last, dict):
             return
-        self.usage["input_tokens"] += max(0, prompt - cached - written)
-        self.usage["cache_read_tokens"] += cached
-        self.usage["cache_write_tokens"] += written
-        self.usage["output_tokens"] += output
+
+        def count(key: str) -> int | None:
+            value = last.get(key)
+            return value if type(value) is int and value >= 0 else None
+
+        prompt = count("inputTokens")
+        output = count("outputTokens")
+        if prompt is None and output is None:
+            return
+        # A thread can repeat the same cumulative notification. Equal
+        # per-call usage on two distinct requests is still counted twice.
+        total = token_usage.get("total")
+        if isinstance(total, dict) and total:
+            if self._last_token_total == total:
+                return
+            self._last_token_total = dict(total)
+        cached = count("cachedInputTokens") or 0
+        written = count("cacheWriteInputTokens") or 0
+        from openprogram.runtime.harnesses.usage import add_counts
+
+        add_counts(
+            self.usage, input_tokens=max(0, prompt - cached - written) if prompt is not None else None,
+            cache_read_tokens=count("cachedInputTokens"), cache_write_tokens=count("cacheWriteInputTokens"),
+            output_tokens=output,
+        )
+        prompt, output = prompt or 0, output or 0
         self.usage["provider_request_count"] += 1
         self.usage["agent_iteration_count"] += 1
         self.usage["context_tokens"] = prompt
@@ -734,6 +751,9 @@ class CodexTurn:
                 continue
             completed = self._handle(message)
             if completed is not None:
+                if (interrupted and completed.get("id") == self.turn_id
+                        and completed.get("status") == "interrupted"):
+                    self.usage["cancellation"] = "acknowledged"
                 return None if (self.cancel_event.is_set() and completed.get("status") != "failed") else completed
 
     def _handle(self, message: dict) -> Optional[dict]:
@@ -768,7 +788,11 @@ class CodexTurn:
         elif method == "turn/plan/updated":
             self._plan(list(params.get("plan") or []), params.get("explanation"))
         elif method == "thread/tokenUsage/updated":
-            self._usage(params.get("tokenUsage") or {})
+            if self.turn_id and params.get("turnId") and params["turnId"] != self.turn_id:
+                return None
+            token_usage = params.get("tokenUsage")
+            if isinstance(token_usage, dict):
+                self._usage(token_usage)
         elif method == "turn/completed":
             turn = params.get("turn") or {}
             if self.turn_id and turn.get("id") and turn["id"] != self.turn_id:
@@ -936,55 +960,22 @@ class CodexTurn:
     # -- steering ---------------------------------------------------------
 
     def _steer(self) -> None:
-        hook = self.execution_context.get("safe_point_hook")
-        queue_ = self.execution_context.get("steer_inputs")
-        if hook is None or not hasattr(hook, "take_open_steers") or not isinstance(queue_, list):
-            return
-        try:
-            hook.take_open_steers()
-        except Exception:  # noqa: BLE001 - steering waits for the next poll
-            _log.debug("steering not read", exc_info=True)
-            return
-        if not queue_:
-            return
-        for entry in queue_:
-            payload = entry.get("payload") if isinstance(entry, dict) else None
-            if isinstance(payload, dict) and isinstance(entry.get("command_id"), str):
-                self.steer_images[entry["command_id"]] = [
-                    str(image.get("path")) for image in payload.get("images") or []
-                    if isinstance(image, dict) and image.get("path")
-                ]
-        from openprogram.runtime.context import session_database
-        from openprogram.runtime.conversation.turn_runtime.loop_runner import _steering_source
-
-        take, delivered = _steering_source(
-            self.req, model=SimpleNamespace(input=["text", "image"]),
-            db=session_database.turn_store(self.req.session_id), assistant_msg_id=self.assistant_msg_id,
-            execution_context=self.execution_context,
-        )
-        messages = asyncio.run(take())
-        for message in messages:
-            frame = delivered.pop(message.recorded_as, None)
-            if frame is None:
-                continue
-            self.blocks.append({"type": "steering", "message_id": frame["msg_id"],
-                                "text": frame["content"], "timestamp": frame["timestamp"]})
+        for steer in steering.taken(self.req, self.execution_context, assistant_msg_id=self.assistant_msg_id,
+                                    blocks=self.blocks, on_event=self.on_event):
             self.text_item = None
-            self.on_event({"type": "chat_response", "data": frame})
-            entries = [{"type": "text", "text": frame["content"]}]
-            entries += [{"type": "localImage", "path": path}
-                        for path in self.steer_images.pop(str(frame.get("command_id")), [])]
+            entries = [{"type": "text", "text": steer.text}]
+            entries += [{"type": "localImage", "path": str(image["path"])} for image in steer.images]
             try:
                 assert self.server is not None
                 self.server.request("turn/steer", {"threadId": self.thread_id,
                                                    "expectedTurnId": self.turn_id, "input": entries})
-                self.held_id = str(frame["msg_id"])
+                self.held_id = steer.message_id
             except AppServerError as exc:
                 if exc.exited:
                     raise
                 # The turn ended meanwhile: the steer starts the next one.
                 self.followups.append(entries)
-                self.pending_ids.append(str(frame["msg_id"]))
+                self.pending_ids.append(steer.message_id)
 
 
 #: Codex's requests this engine answers itself; the rest get the client's default answer.

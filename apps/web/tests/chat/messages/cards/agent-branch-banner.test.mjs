@@ -1,8 +1,8 @@
 /**
  * On a sub-agent branch the way back comes from the load, not the graph: a
- * bounded load ships graph: [], so the banner and the Spawned-from card read
- * the server's spawned_branch and return to the conversation's newest turn
- * rather than to the spawning reply.
+ * bounded load ships graph: [], so the banner reads the server's
+ * spawned_branch and returns to the conversation's newest turn rather than to
+ * the spawning reply. The Spawned-from card would repeat it and goes away.
  */
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
@@ -64,13 +64,15 @@ test("a spawn from the conversation's root has no turn to go back to", async () 
   assert.equal((await banner({ graph: GRAPH, spawned_branch: { ...SPAWNED, caller_id: "ROOT" } })).textContent, "");
 });
 
-test("the Spawned-from card goes back to the newest turn once the load names it", async () => {
+test("the Spawned-from card leaves the way back to the banner once the load names the branch", async () => {
   runtimeState.conversations.s1 = { id: "s1" };
   const msg = { id: "agent-root", role: "user", content: "", spawnedFrom: { callerId: "spawn-reply", label: "Main" } };
   view = await render(h(SpawnedFromCard, { msg }));
   const button = view.container.querySelector("button");
   await view.act(async () => button.click());
+  assert.deepEqual(globalThis.__opened, [["s1", "spawn-reply"]]);
   runtimeState.conversations.s1 = { id: "s1", spawned_branch: SPAWNED };
-  await view.act(async () => button.click());
-  assert.deepEqual(globalThis.__opened, [["s1", "spawn-reply"], ["s1", "newest-turn"]]);
+  // The load publishes its rows with the branch it names.
+  await view.act(async () => useSessionStore.setState({ messageOrder: { s1: ["agent-root"] } }));
+  assert.equal(view.container.querySelector("button"), null);
 });

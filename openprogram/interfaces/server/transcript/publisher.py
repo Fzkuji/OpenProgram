@@ -10,7 +10,6 @@ turn and window changes.
 """
 from __future__ import annotations
 
-import json
 import logging
 import queue
 import threading
@@ -20,6 +19,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
+from openprogram.host._platform.json_codec import dumps as _dumps_bytes, dumps_text as _dumps
 from openprogram.state.store.session.files import session_log
 from openprogram.state.store.session.nodes import WITHIN_CALL
 
@@ -81,29 +81,6 @@ class _Sent:
     # a holder draws (a patch to stored fields no row shows) sends nothing.
     whole: dict[str, int] = field(default_factory=dict)
     navigation: dict[str, tuple] | None = None
-
-
-try:
-    import orjson as _orjson
-except ImportError:
-    _orjson = None
-
-
-def _dumps_bytes(value: Any) -> bytes:
-    if _orjson is not None:
-        try:
-            return _orjson.dumps(
-                value, default=str, option=_orjson.OPT_NON_STR_KEYS,
-            )
-        except (TypeError, ValueError):
-            pass
-    return json.dumps(
-        value, ensure_ascii=False, default=str, separators=(",", ":"),
-    ).encode("utf-8")
-
-
-def _dumps(value: Any) -> str:
-    return _dumps_bytes(value).decode("utf-8")
 
 
 def _crc(value: Any) -> int:

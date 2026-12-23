@@ -45,13 +45,13 @@ class Finding:
 # ---------------------------------------------------------------------------
 
 def _probe_python() -> Finding:
-    ok = sys.version_info >= (3, 11)
+    ok = sys.version_info >= (3, 12)
     detail = f"running {sys.version.split()[0]}"
     if ok:
-        return Finding("OK", "Python ≥ 3.11", detail)
+        return Finding("OK", "Python ≥ 3.12", detail)
     return Finding(
-        "FAIL", "Python ≥ 3.11", detail,
-        fix="Install Python 3.11 or newer and reinstall openprogram into it.",
+        "FAIL", "Python ≥ 3.12", detail,
+        fix="Install Python 3.12 or newer and reinstall openprogram into it.",
     )
 
 

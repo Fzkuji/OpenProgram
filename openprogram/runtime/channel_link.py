@@ -101,9 +101,10 @@ class ChannelLink(Protocol):
                             attached_files: Sequence[str]) -> str:
         """Upload the files ``text``'s markers name, if a tool recorded them; the text without markers."""
 
-    def open_reply(self, channel: str, account_id: str, peer_id: str, *, flatten: bool = False) -> "ReplyDelivery":
-        """Start sending one assistant reply of a bound chat to ``peer_id``;
-        ``flatten`` writes its tables one line per row."""
+    def open_reply(self, channel: str, account_id: str, peer_id: str, *, flatten: bool = False,
+                   thread_id: str = "") -> "ReplyDelivery":
+        """Start sending one assistant reply of a bound chat to ``peer_id``, or
+        one thread of it; ``flatten`` writes its tables one line per row."""
 
     def flatten_tables(self, text: str) -> str:
         """``text`` with each Markdown table written one line per row."""
@@ -177,8 +178,9 @@ def upload_marked_files(channel: str, account_id: str, peer_id: str, text: str,
     return require().upload_marked_files(channel, account_id, peer_id, text, attached_files)
 
 
-def open_reply(channel: str, account_id: str, peer_id: str, *, flatten: bool = False) -> ReplyDelivery:
-    return require().open_reply(channel, account_id, peer_id, flatten=flatten)
+def open_reply(channel: str, account_id: str, peer_id: str, *, flatten: bool = False,
+               thread_id: str = "") -> ReplyDelivery:
+    return require().open_reply(channel, account_id, peer_id, flatten=flatten, thread_id=thread_id)
 
 
 def flatten_tables(text: str) -> str:

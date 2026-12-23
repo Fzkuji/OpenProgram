@@ -270,6 +270,7 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
         admission_key: str | None = None,
         recovery_from: tuple[str, int] | None = None,
         client_request_id: str | None = None,
+        client_request_fingerprint: str | None = None,
     ) -> ExecutionRecord:
         """Admit one execution and its immutable input in one transaction.
 
@@ -383,8 +384,15 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
                     "execution_input_exists", f"input already exists: {record.execution_id}"
                 ) from exc
             if client_request_id:
+                # Project the receipt from the immutable turn input. Replaying
+                # a request need not load its prompt or attachments.
+                branch = None
+                if agent_turn_payload is not None and agent_turn_payload["kind"] == "chat":
+                    branch = agent_turn_payload["request"].get("branch_id")
                 self._bind_client_request(
                     connection, session_id, client_request_id, record.execution_id, now=record.created_at,
+                    fingerprint=client_request_fingerprint,
+                    admitted_branch_id=branch if isinstance(branch, str) and branch else None,
                 )
             self._append_event(
                 connection,
@@ -405,12 +413,14 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
 
     def _bind_client_request(
         self, connection: TableHandle, session_id: str, client_request_id: str,
-        execution_id: str, *, now: float,
+        execution_id: str, *, now: float, fingerprint: str | None, admitted_branch_id: str | None,
     ) -> None:
         """Record the send's id on its admission and take a stop that named it."""
         try:
             connection.update(
-                "execution_inputs", {"client_request_id": client_request_id},
+                "execution_inputs", {"client_request_id": client_request_id,
+                                     "client_request_fingerprint": fingerprint,
+                                     "admitted_branch_id": admitted_branch_id},
                 execution_id=execution_id,
             )
         except RowConflict as exc:
@@ -439,6 +449,39 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
                 "execution_inputs", session_id=session_id, client_request_id=client_request_id,
             )
             return row["execution_id"] if row is not None else None
+
+
+    def request_receipt(self, session_id: str, client_request_id: str,
+                        fingerprint: str | None) -> dict | None:
+        """Identify a durable send without handing out its content or fingerprint."""
+        self.tables.ensure_session(session_id)
+        with self.tables.lock, closing(self._connect()) as connection:
+            row = connection.first(
+                "execution_inputs", session_id=session_id, client_request_id=client_request_id,
+            )
+            if row is None:
+                return None
+            expected = row.get("client_request_fingerprint")
+            if fingerprint is not None and not expected:
+                # A pre-fingerprint row is still a used key. It cannot
+                # establish ownership of this command or reveal its run.
+                return {"matches": False}
+            matches = bool(fingerprint and fingerprint == expected)
+            execution = connection.get("executions", row["execution_id"])
+            if (execution is None or execution.get("session_id") != session_id
+                    or not row.get("user_message_id") or not execution.get("status")
+                    or type(execution.get("status_version")) is not int or execution["status_version"] < 1):
+                # The key exists, so a missing snapshot must not allow a new admission.
+                return {"matches": matches}
+            branch = row.get("admitted_branch_id")
+            return {
+                "execution_id": row["execution_id"],
+                "original_msg_id": row["user_message_id"],
+                "matches": matches,
+                "status": execution["status"],
+                "status_version": execution["status_version"],
+                **({"admitted_branch_id": branch} if matches and branch else {}),
+            }
 
 
     def request_of_execution(self, execution_id: str) -> str | None:

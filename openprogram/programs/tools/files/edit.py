@@ -219,12 +219,12 @@ def edit(file_path: str,
         return read_err
     assert text is not None
 
-    from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit
+    from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit, split_lines
 
     replaced = 1
     match_note = ""
     if target_symbol:
-        from openprogram.state.code_index import find_symbol_span, list_file_symbol_names
+        from openprogram.state.code_index import find_symbol_span, list_file_symbol_names, source_lines
 
         try:
             span = find_symbol_span(file_path, target_symbol, content=text)
@@ -235,17 +235,18 @@ def edit(file_path: str,
             hint = f" Known symbols: {', '.join(known)}" if known else ""
             return f"Error: symbol {target_symbol!r} not found in {file_path}.{hint}"
         s_line, e_line, qualname = span
-        lines = text.splitlines(keepends=True)
+        lines = source_lines(file_path, text)
         prefix = "".join(lines[: s_line - 1])
         body = "".join(lines[s_line - 1 : e_line])
         suffix = "".join(lines[e_line:])
         if not old_string:
             if not new_string and not body:
                 return f"Error: replacement for symbol {qualname!r} is empty and nothing would change"
-            eol = "\r\n" if "\r\n" in body else "\n"
-            repl = new_string
-            if body.endswith(("\n", "\r\n")) and repl and not repl.endswith(("\n", "\r\n")):
-                repl = repl + eol
+            ends = [end for _line, end in split_lines(body)] or [""]
+            eol = ends[0] or "\n"
+            repl = new_string.replace("\r\n", "\n").replace("\n", eol)
+            if ends[-1] and repl and not repl.endswith(eol):
+                repl += ends[-1]
             if repl == body:
                 return f"Error: symbol {qualname!r} already matches new_string — nothing to change"
             new_text = prefix + repl + suffix

@@ -132,7 +132,6 @@ def test_free_first_sends_the_auto_review_to_a_paid_plan(two) -> None:
         if s.key == MAIN:
             s.auth = json.loads(_auth("tok-main", "user-1", "acct-1", "me@example.com", plan="free"))
     codex_logins._write(saved)
-    codex_store.forget()
     (two / ".codex" / "auth.json").write_text(_auth("tok-main", "user-1", "acct-1", "me@example.com", plan="free"))
     _policy(routing="free")
     _told(MAIN, 10)
@@ -360,12 +359,10 @@ def test_an_api_key_sign_in_is_left_as_it_is(homes, backend) -> None:
     assert json.loads(path.read_text())["OPENAI_API_KEY"] == "sk-test"
 
 
-def test_a_new_sign_in_goes_to_the_keychain_where_codex_keeps_it(homes, backend, keychain) -> None:
+def test_a_new_sign_in_leaves_a_codex_that_uses_the_keychain_alone(homes, backend) -> None:
     codex = homes / ".codex"
     (codex / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n')
-    assert codex_logins.add(json.loads(_auth("tok-new", "user-9", "acct-9", "new@example.com")))
-    item = keychain.items[(codex_store.SERVICE, codex_store.keychain_account(codex))]
-    assert json.loads(item)["tokens"]["access_token"] == "tok-new"
+    assert not codex_logins.add(json.loads(_auth("tok-new", "user-9", "acct-9", "new@example.com")))
     assert not (codex / "auth.json").exists()
 
 

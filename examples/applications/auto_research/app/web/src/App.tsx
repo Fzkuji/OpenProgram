@@ -1,7 +1,7 @@
 // The app's two places: the welcome page until a project is open, then the project's workspace.
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { showToast } from "@/lib/format-utils/toast";
-import { cancel, loadSaved, op, setProject, store, type Saved } from "./api";
+import { cancel, currentProject, loadSaved, op, setProject, store, type Saved } from "./api";
 import { baseName, type Brief, type Overview, type Stand, type Task } from "./model";
 import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
@@ -47,6 +47,10 @@ export function explain(message: string) {
   const repo = message.match(/(?:ValueError:\s*)?(.+?) is not a Git repository/);
   if (repo) return `「${baseName(repo[1])}」不是 Git 仓库，没法在里面跑任务。`;
   if (/is not a folder/.test(message)) return "这个文件夹不存在了。";
+  // Before the cloud drive's: this message names one too.
+  if (/Git did not answer|did not answer in time/.test(message)) return "读取这个项目超时了（Git 没有响应）。如果它在云盘里，请先让文件夹可离线使用。";
+  const cloud = message.match(/(?:ValueError:\s*)?(.+?) is in a cloud drive/);
+  if (cloud) return `「${baseName(cloud[1])}」在云盘里，文件还没下载到本机，暂时读不了。请启动云盘并把这个文件夹设为可离线使用，或者先打开别的项目。`;
   if (/(application Python environment|application dependency installation|environments\/[^/\s]+\/(?:bin|Scripts)\/python)/i.test(message)) {
     return "应用运行环境异常（Python 解释器或依赖失效），请重启 OpenProgram 或在“应用”页重装依赖。";
   }
@@ -74,7 +78,7 @@ export function App() {
     setProject(path);
     try {
       const v = await op<Overview>("overview");
-      setView(v); setRoute({ page: "overview" }); setWelcomeError("");
+      setView(v); setRoute({ page: "overview" }); setWelcomeError(""); setReady(true);
       setSaved(await store((s) => ({
         ...s, project: v.project,
         recent: [{ path: v.project, name: baseName(v.project), branch: v.branch, head: v.head, at: new Date().toISOString() },
@@ -104,7 +108,19 @@ export function App() {
       const start = s.project || (found?.bound_is_repo ? found.bound : "");
       if (start) {
         setProject(start);
-        try { setView(await op<Overview>("overview")); } catch { setProject(""); }
+        // The page opens whatever state the remembered project is in: one that cannot be read,
+        // or does not answer in time, leaves the welcome page with the reason.
+        const late = new Promise<never>((_, no) => setTimeout(() => no(new Error("the project did not answer in time")), 45000));
+        // Another project may be picked meanwhile (⌘O): this one's answer is then of no use.
+        try {
+          const last = await Promise.race([op<Overview>("overview"), late]);
+          if (currentProject() === start) setView(last);
+        } catch (e) {
+          if (currentProject() === start) {
+            setProject("");
+            setWelcomeError(`没能打开上次的项目：${explain((e as Error).message || "")}`);
+          }
+        }
       }
       setReady(true);
     })();

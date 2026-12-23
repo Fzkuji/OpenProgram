@@ -21,7 +21,6 @@
 .dag-tool-rail:hover,
 .dag-select-bar:hover,
 .dag-minimap:hover { box-shadow: var(--shadow-raised-hover); }
-.dag-select-bar { padding: 3px; border-radius: var(--radius-lg); }
 
 .dag-tool-rail { flex-direction: column; }
 
@@ -130,7 +129,7 @@
   height: var(--ui-button-h-sm);
   padding: 0 9px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: transparent;
   font: inherit;
   color: inherit;
@@ -142,7 +141,7 @@
   background: var(--bg-hover);
 }
 .dag-select-act:disabled { opacity: 0.5; cursor: default; }
-.dag-select-act.dag-select-icon { width: 26px; padding: 0; justify-content: center; }
+.dag-select-act.dag-select-icon { width: var(--ui-button-h-sm); padding: 0; justify-content: center; }
 .dag-select-danger { color: var(--destructive); }
 .dag-select-danger:hover:not(:disabled) {
   color: var(--destructive);
@@ -212,12 +211,13 @@
    pointer. An 8px margin inside the scroll box keeps the panels'
    shadows from being cut at its edges. */
 .dag-side-column {
+  --pip-dock-gap: 16px;
   position: absolute;
   z-index: 4;
   right: 60px; /* 16px edge + 36px zoom column + 16px gap, less the 8px margin */
   top: 8px; /* 16px from the top, less the 8px margin */
   box-sizing: border-box;
-  width: calc(280px + 16px); /* the minimap's width (minimap.ts W) */
+  width: min(calc(280px + 16px), calc(100% - 76px)); /* the minimap's width (minimap.ts W), clamped on narrow panes */
   padding: 8px;
   max-height: calc(100% - 16px - var(--dag-bottom-inset, 16px) + 16px);
   display: flex;
@@ -292,5 +292,18 @@
   box-shadow: var(--shadow-raised);
   border-radius: var(--radius-lg);
 }
-/* The preview's place takes no pointer: the preview over it does. */
-.dag-pip-dock { pointer-events: none !important; }
+/* A split may shrink past the divider's minimum when the window
+   narrows. Keep the buttons reachable even in a 150px canvas pane. */
+@container (width < 220px) {
+  .dag-side-column { --pip-dock-gap: 8px; }
+}
+/* The right-hand toolbar takes 52px including its outer margin.
+   Leave the same gap to that bar and to the pane on the left.
+   The header is padding so only the picture scales with the width. */
+.dag-pip-dock {
+  pointer-events: none !important;
+  align-self: flex-end;
+  box-sizing: content-box;
+  margin-right: calc(var(--pip-dock-gap) - 16px);
+  width: min(100%, 100cqi - 52px - 2 * var(--pip-dock-gap));
+}

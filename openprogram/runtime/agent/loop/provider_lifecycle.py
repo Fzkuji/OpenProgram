@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from openprogram.models.providers.failures.errors import ExecInterrupt
+from openprogram.runtime.events.turn_performance import model_request
 
 
 @dataclass
@@ -21,14 +22,16 @@ def provider_response(emit):
     response = ProviderResponse()
     emit("model.response_started", "agent", {"request_id": request_id})
     try:
-        yield response
-    except (asyncio.CancelledError, ExecInterrupt):
-        response.status = "cancelled"
-        raise
-    except BaseException:
-        if not response.exhausted:
-            response.status = "failed"
-        raise
+        with model_request(request_id, response):
+            try:
+                yield response
+            except (asyncio.CancelledError, ExecInterrupt):
+                response.status = "cancelled"
+                raise
+            except BaseException:
+                if not response.exhausted:
+                    response.status = "failed"
+                raise
     finally:
         emit("model.response_completed", "agent", {
             "request_id": request_id, "status": response.status,

@@ -12,10 +12,14 @@ it does, asks the person its approvals and keeps the record.
 ## Files in this directory
 
 - **`archive_sync.py`** — Propagate OpenProgram archive/unarchive changes back to supported external harnesses
+- **`capabilities.py`** — The capabilities an external engine actually supplies to a conversation
+- **`execution.py`** — Admission and dispatch for the selected external conversation engine
 - **`handoff.py`** — Which harness thread a turn continues, and the turns that thread has not seen
 - **`models.py`** — The outside agents installed on this computer, their sign-in and models (``GET /api/harnesses``)
 - **`permissions.py`** — Shared OpenProgram permission-mode and rule evaluation for external harnesses
+- **`steering.py`** — Messages the person sends while an outside agent's turn runs
 - **`thinking_effort.py`** — Thinking / reasoning-effort picker config + runtime apply helpers
+- **`usage.py`** — External turn evidence kept separate from host provider receipts
 
 ## Sub-packages
 

@@ -1,27 +1,24 @@
-"""Incremental SQLite FTS5 cross-session message search index.
+"""SQLite FTS5 index of the messages of every conversation, for search.
 
-Modelled after Telegram's local message cache + incremental indexer:
-
-* Each ``SessionStore`` keeps one companion ``search_index.sqlite`` database
-  (WAL mode, external-content FTS5 table synced by SQLite triggers).
-* Mutations on ``SessionStore`` (``_append``, non-quiet ``_update_node``,
-  ``set_head``, ``compare_and_set_head``, ``mark_merged``, ``delete_nodes``,
-  ``delete_session``, ``invalidate_cache``) only add the session id to an O(1)
-  in-memory dirty/deleted set — zero SQLite latency on the write hot path.
-* Queries flush dirty/deleted sessions incrementally, detect foreign-process
-  edits via cheap file stat fingerprints, tokenize CJK text into searchable
-  character runs so 1-char, 2-char, and N-char Chinese/Japanese/Korean
-  substrings hit the FTS5 B-tree directly, and fall back to an in-process
-  SQLite scan for arbitrary regex or mid-word Latin substrings.
-* On a cold index over thousands of sessions, queries index a bounded budget
-  of the newest sessions synchronously and let a background loop backfill the
-  remainder cleanly using ``store.passing_through(...)`` so memory stays flat.
+* Each ``SessionStore`` root has one ``search_index.sqlite`` (WAL mode, external-content
+  FTS5 tables that SQLite triggers keep). It is derived from the logs and can be deleted.
+* It is written by whoever brings it up to date (``index_refresh``): the Utility host for
+  a Worker, the process itself when there is none. A conversation is due when the cheap
+  file fingerprint its rows were written from differs. Only changed messages are written.
+* CJK text is split into characters, so substrings of Chinese, Japanese and Korean text hit
+  the FTS5 B-tree directly. A query no token matches is looked for inside words of user and
+  assistant text through a trigram index; tool output is found by whole tokens and their
+  beginnings only. Shorter queries and regexes without literals scan user and assistant
+  text, for a bounded time.
+* A query reads on a read-only connection of its own, never waits for a conversation being
+  indexed, and stops when its caller no longer wants the answer. Without an index file, or
+  with one of another version, it finds nothing; ``unindexed`` says what is missing.
 """
 from __future__ import annotations
 
-import asyncio
 import atexit
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -31,16 +28,27 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Optional, TYPE_CHECKING
+from typing import Any, Callable, Collection, Iterable, Iterator, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..session_store import SessionStore
 
 _log = logging.getLogger(__name__)
 
-_SCHEMA_VERSION = "1"
+_SCHEMA_VERSION = "2"
+# The trigram tokenizer came with SQLite 3.34; without it substrings are scanned for.
+_HAS_TRIGRAM = sqlite3.sqlite_version_info >= (3, 34)
+_TRIGRAM_LENGTH = 3
+# How long a query may read text that no index narrows down; what it found by then is the answer.
+_SCAN_SECONDS = 3.0
+# How long a read waits for the file while SQLite recovers or converts it.
+_READ_WAIT_SECONDS = 0.2
+# How long a writer waits for another process that writes the file.
+_WRITE_WAIT_SECONDS = 15.0
+# SQLite virtual machine steps between two looks at whether a query was cancelled.
+_PROGRESS_STEPS = 5000
 _INDEX_FILENAME = "search_index.sqlite"
-_DEFAULT_SYNC_BUDGET = 40
+_TOOL_ROLE = "tool"
 
 # CJK Unified Ideographs + Extensions + Kana + Hangul syllables
 _CJK_CHAR_RE = re.compile(
@@ -56,6 +64,99 @@ _WORD_OR_CJK_RE = re.compile(
 _REGEX_META_RE = re.compile(r"[.*+?^${}()|\[\]\\]")
 _QUANT_BRACE_RE = re.compile(r"\{(\d+)(?:,(\d*))?\}[?+]?")
 _META_ESCAPE_CHARS = frozenset("dDwWsSbBAZ1234567890nrtfvaxuUNpP")
+
+
+_DROP_SQL = """
+DROP TABLE IF EXISTS conversation_trigrams;
+DROP TABLE IF EXISTS messages_fts;
+DROP TABLE IF EXISTS messages_meta;
+DROP TABLE IF EXISTS indexed_sessions;
+DROP TABLE IF EXISTS index_meta;
+"""
+# What a row was written from (``_digest``); rows of version 1 have none and
+# are written again the next time their session is indexed.
+_ADD_DIGEST_SQL = "ALTER TABLE messages_meta ADD COLUMN digest TEXT NOT NULL DEFAULT '';"
+_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS index_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS indexed_sessions (
+    session_id TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    indexed_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages_meta (
+    rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    timestamp REAL NOT NULL,
+    content TEXT NOT NULL,
+    tokens TEXT NOT NULL,
+    digest TEXT NOT NULL DEFAULT '',
+    UNIQUE(session_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages_meta(session_id);
+CREATE INDEX IF NOT EXISTS idx_messages_digest ON messages_meta(session_id, message_id, digest);
+CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages_meta(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages_meta(timestamp DESC) WHERE role <> 'tool';
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    tokens,
+    content='messages_meta',
+    content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS messages_meta_ai AFTER INSERT ON messages_meta BEGIN
+    INSERT INTO messages_fts(rowid, tokens) VALUES (new.rowid, new.tokens);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_meta_ad AFTER DELETE ON messages_meta BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, tokens) VALUES ('delete', old.rowid, old.tokens);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_meta_au AFTER UPDATE ON messages_meta BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, tokens) VALUES ('delete', old.rowid, old.tokens);
+    INSERT INTO messages_fts(rowid, tokens) VALUES (new.rowid, new.tokens);
+END;
+"""
+# Substrings of what people and assistants wrote. Tool output is left out: it
+# is over nine tenths of the text and would triple the file. Rows are only
+# inserted and deleted, never updated, so there is no update trigger.
+_TRIGRAM_SQL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS conversation_trigrams USING fts5(
+    content,
+    content='messages_meta',
+    content_rowid='rowid',
+    tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS conversation_trigrams_ai AFTER INSERT ON messages_meta WHEN new.role <> 'tool' BEGIN
+    INSERT INTO conversation_trigrams(rowid, content) VALUES (new.rowid, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS conversation_trigrams_ad AFTER DELETE ON messages_meta WHEN old.role <> 'tool' BEGIN
+    INSERT INTO conversation_trigrams(conversation_trigrams, rowid, content) VALUES ('delete', old.rowid, old.content);
+END;
+"""
+_FILL_TRIGRAMS_SQL = """
+INSERT INTO conversation_trigrams(rowid, content) SELECT rowid, content FROM messages_meta WHERE role <> 'tool';
+"""
+
+
+_OBJECTS_OF_1 = frozenset({
+    "index_meta", "indexed_sessions", "messages_meta", "messages_fts",
+    "messages_meta_ai", "messages_meta_ad", "messages_meta_au",
+})
+_OBJECTS = _OBJECTS_OF_1 | (frozenset({
+    "conversation_trigrams", "conversation_trigrams_ai", "conversation_trigrams_ad",
+}) if _HAS_TRIGRAM else frozenset())
+
+
+def _statements(script: str) -> Iterator[str]:
+    """The statements of ``script``: ``executescript`` would commit the open transaction."""
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            yield statement
+            statement = ""
 
 
 def tokenize_for_fts(text: str) -> str:
@@ -358,7 +459,47 @@ def _time_of(value: Any) -> float:
         return 0.0
 
 
-def _session_fingerprint(store: "SessionStore", session_id: str) -> str:
+Cancelled = Callable[[], bool]
+SessionFilter = Callable[[str], Optional[dict[str, Any]]]
+
+
+def session_filter(
+    store: "SessionStore",
+    *,
+    agent_id: Optional[str] = None,
+    session_ids: Optional[Collection[str]] = None,
+    include_archived: bool = True,
+) -> SessionFilter:
+    """``accept(session_id)``: the session's registry row, or None when a search leaves it out.
+
+    A deleted session has no row, so its messages are never found, also while the index
+    still holds them.
+    """
+    allowed = None if session_ids is None else frozenset(session_ids)
+    known: dict[str, Optional[dict[str, Any]]] = {}
+
+    def accept(session_id: str) -> Optional[dict[str, Any]]:
+        if session_id not in known:
+            row = None
+            if allowed is None or session_id in allowed:
+                row = store.listed_session(session_id)
+                if row is not None and (
+                        (agent_id is not None and row.get("agent_id") != agent_id)
+                        or (not include_archived and row.get("archived"))):
+                    row = None
+            known[session_id] = row
+        return known[session_id]
+
+    return accept
+
+
+def _digest(role: str, timestamp: float, text: str) -> str:
+    """What an indexed row was written from, to tell whether its message changed."""
+    head = f"{role}\0{timestamp!r}\0".encode("utf-8", "replace")
+    return hashlib.blake2b(head + text.encode("utf-8", "replace"), digest_size=16).hexdigest()
+
+
+def session_fingerprint(store: "SessionStore", session_id: str) -> str:
     """Cheap stat-based fingerprint covering main log, agent logs, and meta.json."""
     try:
         sdir = store._session_dir(session_id)
@@ -390,6 +531,31 @@ def _session_fingerprint(store: "SessionStore", session_id: str) -> str:
     return "|".join(f"{name}:{mt}:{sz}" for name, mt, sz in parts)
 
 
+def is_corruption(err: BaseException) -> bool:
+    """Whether the index file is damaged. A busy, full or unreadable disk says
+    nothing about the file and never lets it be deleted."""
+    code = getattr(err, "sqlite_errorcode", None)
+    if code is not None:
+        return code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    msg = str(err).lower()
+    return any(tok in msg for tok in (
+        "malformed", "not a database", "corrupt", "file is encrypted",
+        "database disk image",
+    ))
+
+
+def _file_id(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+class SearchIndexUnavailable(RuntimeError):
+    """The index file cannot be opened for writing now."""
+
+
 class SessionSearchIndex:
     """Thread-safe incremental FTS5 / Postgres tsvector search index for one ``SessionStore``."""
 
@@ -399,6 +565,8 @@ class SessionSearchIndex:
         self._conn: Optional[Any] = None
         self._ephemeral_conn: Optional[sqlite3.Connection] = None
         self._rel: Optional[Any] = None
+        #: Which file ``_conn`` has open: one deleted meanwhile still takes writes.
+        self._opened_file: Optional[tuple[int, int]] = None
         self._atexit_registered = False
 
     def _connect(self) -> Any:
@@ -438,7 +606,9 @@ class SessionSearchIndex:
             """
             rel.apply_migrations(
                 "session_search",
-                [SchemaMigration(version=1, description="postgres session search index", sql_sqlite=pg_ddl, sql_postgres=pg_ddl)],
+                [SchemaMigration(version=1, description="postgres session search index", sql_sqlite=pg_ddl, sql_postgres=pg_ddl),
+                 SchemaMigration(version=2, description="digest of each indexed message",
+                                 sql_sqlite=_ADD_DIGEST_SQL, sql_postgres=_ADD_DIGEST_SQL)],
             )
             rel.execute(
                 "INSERT INTO index_meta(key, value) VALUES ('schema_version', ?) "
@@ -466,6 +636,7 @@ class SessionSearchIndex:
                 self._ephemeral_conn.close()
             self._ephemeral_conn = None
         self._conn = conn
+        self._opened_file = _file_id(self.db_path)
         if not self._atexit_registered:
             self._atexit_registered = True
             ref = weakref.ref(self)
@@ -483,146 +654,100 @@ class SessionSearchIndex:
         return conn
 
     def _open_and_init_with_status(self) -> tuple[sqlite3.Connection, bool]:
-        def _is_corruption(err: BaseException) -> bool:
-            msg = str(err).lower()
-            return any(tok in msg for tok in (
-                "malformed", "not a database", "corrupt", "file is encrypted",
-                "database disk image",
-            ))
-
         for attempt in range(2):
             conn: Optional[sqlite3.Connection] = None
             try:
                 conn = sqlite3.connect(
                     str(self.db_path),
-                    timeout=15.0,
+                    timeout=_WRITE_WAIT_SECONDS,
                     check_same_thread=False,
                 )
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
-                conn.execute("PRAGMA busy_timeout=15000")
                 conn.execute("PRAGMA temp_store=MEMORY")
                 self._ensure_schema(conn)
                 return conn, False
-            except sqlite3.OperationalError as exc:
-                if conn is not None:
-                    try:
-                        conn.close()
-                    except sqlite3.Error:
-                        pass
-                if _is_corruption(exc) and attempt == 0:
-                    self._unlink_db_files()
-                    if not self.db_path.exists():
-                        continue
-                _log.warning("search index %s locked or busy (%s); using temporary in-memory fallback", self.db_path, exc)
-                return self._open_memory_fallback(), True
             except sqlite3.DatabaseError as exc:
                 if conn is not None:
-                    try:
+                    with contextlib.suppress(sqlite3.Error):
                         conn.close()
-                    except sqlite3.Error:
-                        pass
-                if attempt == 0 and (_is_corruption(exc) or not isinstance(exc, sqlite3.OperationalError)):
+                if attempt == 0 and is_corruption(exc):
                     self._unlink_db_files()
-                    # On Windows another process/antivirus may keep the DB locked;
-                    # fall back to a temporary in-memory index instead of failing queries.
-                    if self.db_path.exists():
-                        _log.warning("search index %s locked on rebuild; using temporary in-memory fallback", self.db_path)
-                        return self._open_memory_fallback(), True
-                    continue
-                _log.warning("search index %s unrecoverable; using temporary in-memory fallback", self.db_path)
+                    # On Windows another process may keep the damaged file open.
+                    if not self.db_path.exists():
+                        continue
+                _log.warning("search index %s cannot be opened (%s); using temporary in-memory fallback",
+                             self.db_path, exc)
                 return self._open_memory_fallback(), True
         return self._open_memory_fallback(), True
 
     def _unlink_db_files(self) -> None:
-        for suffix in ("", "-wal", "-shm"):
-            p = Path(f"{self.db_path}{suffix}")
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
+        try:
+            self.db_path.unlink(missing_ok=True)
+        except OSError:
+            return  # The file still owns its WAL and shared memory.
+        for suffix in ("-wal", "-shm"):
+            with contextlib.suppress(OSError):
+                Path(f"{self.db_path}{suffix}").unlink(missing_ok=True)
+
+    @staticmethod
+    def _schema_version(conn: sqlite3.Connection) -> Optional[str]:
+        """The version of the tables, "" when one of them or a trigger is missing, None without any."""
+        objects = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+        if not objects & _OBJECTS:
+            return None
+        row = None
+        if "index_meta" in objects:
+            row = conn.execute("SELECT value FROM index_meta WHERE key='schema_version'").fetchone()
+        version = "" if row is None else row[0]
+        needed = _OBJECTS if version != "1" else _OBJECTS_OF_1
+        return version if needed <= objects else ""
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        ver_row = None
-        has_meta = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_meta'"
-        ).fetchone()
-        if has_meta:
-            ver_row = conn.execute(
-                "SELECT value FROM index_meta WHERE key='schema_version'"
-            ).fetchone()
-        if ver_row is not None and ver_row[0] != _SCHEMA_VERSION:
-            conn.executescript(
-                """
-                DROP TRIGGER IF EXISTS messages_meta_ai;
-                DROP TRIGGER IF EXISTS messages_meta_ad;
-                DROP TRIGGER IF EXISTS messages_meta_au;
-                DROP TABLE IF EXISTS messages_fts;
-                DROP TABLE IF EXISTS messages_meta;
-                DROP TABLE IF EXISTS indexed_sessions;
-                DROP TABLE IF EXISTS index_meta;
-                """
-            )
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS index_meta (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS indexed_sessions (
-                session_id TEXT PRIMARY KEY,
-                fingerprint TEXT NOT NULL,
-                indexed_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS messages_meta (
-                rowid INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                message_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                timestamp REAL NOT NULL,
-                content TEXT NOT NULL,
-                tokens TEXT NOT NULL,
-                UNIQUE(session_id, message_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_session ON messages_meta(session_id);
-            CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages_meta(timestamp DESC);
-            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-                tokens,
-                content='messages_meta',
-                content_rowid='rowid',
-                tokenize='unicode61 remove_diacritics 2'
-            );
-            CREATE TRIGGER IF NOT EXISTS messages_meta_ai AFTER INSERT ON messages_meta BEGIN
-                INSERT INTO messages_fts(rowid, tokens) VALUES (new.rowid, new.tokens);
-            END;
-            CREATE TRIGGER IF NOT EXISTS messages_meta_ad AFTER DELETE ON messages_meta BEGIN
-                INSERT INTO messages_fts(messages_fts, rowid, tokens) VALUES ('delete', old.rowid, old.tokens);
-            END;
-            CREATE TRIGGER IF NOT EXISTS messages_meta_au AFTER UPDATE ON messages_meta BEGIN
-                INSERT INTO messages_fts(messages_fts, rowid, tokens) VALUES ('delete', old.rowid, old.tokens);
-                INSERT INTO messages_fts(rowid, tokens) VALUES (new.rowid, new.tokens);
-            END;
-            """
-        )
-        conn.execute(
-            "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('schema_version', ?)",
-            (_SCHEMA_VERSION,),
-        )
-        conn.commit()
+        # Only a file that needs it is written: one that is ready opens while
+        # another process writes.
+        if self._schema_version(conn) == _SCHEMA_VERSION:
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # Read again: another process may have made the tables, and filled
+            # them, while this one waited for the lock.
+            found = self._schema_version(conn)
+            if found != _SCHEMA_VERSION:
+                # What version 1 lacked is added in place, because reading every log
+                # again takes minutes. Of incomplete tables nothing is kept: the
+                # fingerprints would vouch for rows that are gone.
+                reset = found not in (None, "1")
+                for script in (
+                    _DROP_SQL if reset else _ADD_DIGEST_SQL if found == "1" else "",
+                    _TABLES_SQL,
+                    _TRIGRAM_SQL if _HAS_TRIGRAM else "",
+                    _FILL_TRIGRAMS_SQL if _HAS_TRIGRAM and found == "1" else "",
+                    f"INSERT OR REPLACE INTO index_meta(key, value) VALUES ('schema_version', '{_SCHEMA_VERSION}');",
+                ):
+                    for statement in _statements(script):
+                        conn.execute(statement)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
     def close(self) -> None:
         with self._lock:
-            if self._ephemeral_conn is not None:
-                with contextlib.suppress(Exception):
-                    self._ephemeral_conn.close()
-                self._ephemeral_conn = None
-            if self._conn is not None:
-                try:
-                    self._conn.close()
-                except Exception:
-                    _log.debug("search index close failed", exc_info=True)
-                self._conn = None
-                self._rel = None
+            self._close_connections()
+
+    def _close_connections(self) -> None:
+        if self._ephemeral_conn is not None:
+            with contextlib.suppress(Exception):
+                self._ephemeral_conn.close()
+            self._ephemeral_conn = None
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                _log.debug("search index close failed", exc_info=True)
+            self._conn = None
+            self._rel = None
 
     @contextlib.contextmanager
     def _tx(self, conn: Any):
@@ -641,6 +766,36 @@ class SessionSearchIndex:
                 conn.execute("DELETE FROM messages_meta WHERE session_id = ?", (sid,))
                 conn.execute("DELETE FROM indexed_sessions WHERE session_id = ?", (sid,))
 
+    def prepare(self) -> None:
+        """Create the index, or convert an earlier version's."""
+        with self._lock:
+            self._connect()
+
+    def open_file(self) -> None:
+        """Open the index file for writing, a new one when it is gone.
+
+        Raises ``SearchIndexUnavailable`` when it cannot be opened now: rows kept in memory
+        instead are no use to the process that asks."""
+        with self._lock:
+            if self._conn is not None and self._rel is None and _file_id(self.db_path) != self._opened_file:
+                self._close_connections()  # Deleted, or replaced, while it was open.
+            self._connect()
+            if self._conn is None:
+                self._close_connections()
+                raise SearchIndexUnavailable(f"{self.db_path} cannot be opened")
+
+    def discard(self) -> None:
+        """Delete a damaged index file; the next open makes a new one."""
+        with self._lock:
+            if self._rel is None:
+                self._close_connections()
+                self._unlink_db_files()
+
+    def delete_sessions(self, session_ids: Collection[str]) -> None:
+        if session_ids:
+            with self._lock:
+                self._delete_sessions_locked(self._connect(), list(session_ids))
+
     def _reindex_one(
         self,
         store: "SessionStore",
@@ -648,51 +803,51 @@ class SessionSearchIndex:
         *,
         visible_extractor: Callable[["SessionStore", str], list[dict[str, Any]]],
     ) -> None:
-        fp = _session_fingerprint(store, session_id)
+        """Write the session's rows again where they differ from its messages."""
+        fp = session_fingerprint(store, session_id)
         if not fp:
-            with self._lock:
-                conn = self._connect()
-                self._delete_sessions_locked(conn, [session_id])
+            self.delete_sessions([session_id])
             return
 
         # Read through without bloating SessionStore's LRU RAM cache.
         with store.passing_through(session_id):
             rows = visible_extractor(store, session_id)
 
-        records: list[tuple[str, str, str, float, str, str]] = []
-        seen_ids: set[str] = set()
+        records: dict[str, tuple[str, float, str, str]] = {}
         for i, r in enumerate(rows):
             if i and (i & 31) == 0:
                 time.sleep(0)
             mid = str(r.get("id") or "")
-            if not mid or mid in seen_ids:
-                continue
-            seen_ids.add(mid)
             txt = r.get("_search_text") or ""
-            if not txt:
+            if not mid or not txt or mid in records:
                 continue
-            records.append((
-                session_id,
-                mid,
-                str(r.get("role") or ""),
-                _time_of(r.get("timestamp")),
-                txt,
-                tokenize_for_fts(txt),
-            ))
+            role, ts = str(r.get("role") or ""), _time_of(r.get("timestamp"))
+            records[mid] = (role, ts, txt, _digest(role, ts, txt))
 
         now = time.time()
         with self._lock:
             conn = self._connect()
             with self._tx(conn):
-                conn.execute("DELETE FROM messages_meta WHERE session_id = ?", (session_id,))
-                if records:
+                # Only what changed is written: a long run changes a few rows
+                # of thousands between two searches. A message a merge, a
+                # rewind or a check-in hid is no longer among ``records``.
+                stored = {row[0]: row[1] for row in conn.execute(
+                    "SELECT message_id, digest FROM messages_meta WHERE session_id = ?", (session_id,)).fetchall()}
+                outdated = [mid for mid, digest in stored.items()
+                            if mid not in records or records[mid][3] != digest]
+                for mid in outdated:
+                    conn.execute(
+                        "DELETE FROM messages_meta WHERE session_id = ? AND message_id = ?", (session_id, mid))
+                fresh = [(session_id, mid, role, ts, txt, tokenize_for_fts(txt), digest)
+                         for mid, (role, ts, txt, digest) in records.items() if stored.get(mid) != digest]
+                if fresh:
                     conn.executemany(
                         """
                         INSERT INTO messages_meta(
-                            session_id, message_id, role, timestamp, content, tokens
-                        ) VALUES (?, ?, ?, ?, ?, ?)
+                            session_id, message_id, role, timestamp, content, tokens, digest
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
-                        records,
+                        fresh,
                     )
                 conn.execute(
                     """
@@ -705,83 +860,22 @@ class SessionSearchIndex:
                     (session_id, fp, now),
                 )
 
-    def sync_pending(
-        self,
-        store: "SessionStore",
-        *,
-        target_session_id: Optional[str],
-        visible_extractor: Callable[["SessionStore", str], list[dict[str, Any]]],
-        sync_budget: int = _DEFAULT_SYNC_BUDGET,
-    ) -> list[str]:
-        """Flush pending dirty/deleted queues and detect unindexed/stale sessions.
+    def fingerprints(self) -> dict[str, str]:
+        """What the rows of each indexed session were written from; none when the index
+        cannot be read."""
+        try:
+            with self._reading() as conn:
+                return {} if conn is None else {
+                    row[0]: row[1]
+                    for row in conn.execute("SELECT session_id, fingerprint FROM indexed_sessions").fetchall()}
+        except sqlite3.Error:
+            _log.debug("search index cannot be read", exc_info=True)
+            return {}
 
-        Returns the list of remaining unindexed ``session_ids`` (newest first)
-        when the number of stale sessions exceeds ``sync_budget``.
-        """
-        dirty, deleted = store._drain_search_queues(target_session_id)
-
-        with self._lock:
-            conn = self._connect()
-            if deleted:
-                self._delete_sessions_locked(conn, deleted)
-            stored_fps = {
-                r[0]: r[1]
-                for r in conn.execute("SELECT session_id, fingerprint FROM indexed_sessions").fetchall()
-            }
-
-        if target_session_id:
-            read_meta = getattr(store, "get_session_meta", store.get_session)
-            sids = [target_session_id] if read_meta(target_session_id) is not None else []
-        else:
-            listed = store.list_sessions(limit=10**9, include_archived=True)
-            sids = [str(r["id"]) for r in listed if r.get("id")]
-            live_set = set(sids)
-            stale_deleted = [sid for sid in stored_fps if sid not in live_set]
-            if stale_deleted:
-                with self._lock:
-                    self._delete_sessions_locked(self._connect(), stale_deleted)
-
-        dirty_set = set(dirty)
-        to_reindex: list[str] = []
-        for sid in sids:
-            if sid in dirty_set:
-                to_reindex.append(sid)
-                continue
-            cur_fp = _session_fingerprint(store, sid)
-            if stored_fps.get(sid) != cur_fp:
-                to_reindex.append(sid)
-
-        if target_session_id:
-            immediate = to_reindex
-            remaining: list[str] = []
-        else:
-            immediate = to_reindex[: max(1, sync_budget)]
-            remaining = to_reindex[max(1, sync_budget):]
-
-        for sid in immediate:
-            try:
-                self._reindex_one(store, sid, visible_extractor=visible_extractor)
-            except Exception:
-                _log.debug("search reindex failed for %s", sid, exc_info=True)
-        return remaining
-
-    def backfill_batch(
-        self,
-        store: "SessionStore",
-        *,
-        visible_extractor: Callable[["SessionStore", str], list[dict[str, Any]]],
-        batch_size: int = 25,
-    ) -> int:
-        """Index up to ``batch_size`` stale/unindexed sessions. Returns count indexed."""
-        remaining = self.sync_pending(
-            store,
-            target_session_id=None,
-            visible_extractor=visible_extractor,
-            sync_budget=batch_size,
-        )
-        # Note: sync_pending indexes up to batch_size and returns what remains;
-        # returning 1+ remaining indicator lets callers know whether more work awaits.
-        return len(remaining)
+    def unindexed(self, listed: Iterable[dict[str, Any]]) -> list[str]:
+        """Those of the ``listed`` sessions whose messages cannot be found yet, in their order."""
+        indexed = self.fingerprints()
+        return [str(row["id"]) for row in listed if row.get("id") and row["id"] not in indexed]
 
     def query_index(
         self,
@@ -790,226 +884,204 @@ class SessionSearchIndex:
         *,
         session_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        session_ids: Optional[Collection[str]] = None,
+        include_archived: bool = True,
         limit: int = 50,
+        cancelled: Optional[Cancelled] = None,
     ) -> list[dict[str, Any]]:
-        """Query the SQLite index and return hit dicts shaped like SessionStore messages."""
-        q = (query or "").strip()
-        if not q or limit <= 0:
+        """The newest ``limit`` matching messages, shaped like SessionStore messages."""
+        if limit <= 0:
             return []
+        accept = session_filter(
+            store, agent_id=agent_id, session_ids=session_ids, include_archived=include_archived)
+        return self._query(query, accept, session_id=session_id, limit=limit, cancelled=cancelled)
 
-        fts_expr, is_regex = build_fts_query(q)
-        regex_fts_expr: Optional[str] = None
-        regex_substrings: list[str] = []
-        if fts_expr is None and is_regex:
-            regex_fts_expr, regex_substrings = extract_regex_fts_literals(q)
-        active_fts_expr = fts_expr or regex_fts_expr
+    def query_sessions(
+        self, query: str, accept: SessionFilter, *, cancelled: Optional[Cancelled] = None,
+    ) -> list[dict[str, Any]]:
+        """One hit for every matching session ``accept`` lets through, newest hit first.
+
+        A session is represented by its newest matching user or assistant
+        message; by tool output only when nothing else in it matches.
+        """
+        return self._query(query, accept, per_session=True, cancelled=cancelled)
+
+    @contextlib.contextmanager
+    def _reading(self, stop: Optional[Cancelled] = None):
+        """A connection for one read, or None when there is no index to read.
+
+        ``stop`` returning true interrupts the statement. The file is read on a read-only
+        connection of its own, so a search waits neither for a session being indexed nor
+        for another search, and never creates or converts the file. An in-memory index and
+        Postgres have the one connection, under the lock.
+        """
+        if self._shares_connection():
+            with self._lock:
+                yield self._connect()
+            return
+        conn = self._open_to_read()
+        try:
+            if conn is not None and stop is not None:
+                conn.set_progress_handler(stop, _PROGRESS_STEPS)
+            yield conn
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def _shares_connection(self) -> bool:
+        from openprogram.state.relational import configured_relational_dialect
+
+        return self._ephemeral_conn is not None or configured_relational_dialect() == "postgres"
+
+    def _open_to_read(self) -> Optional[sqlite3.Connection]:
+        conn = None
+        try:
+            conn = sqlite3.connect(f"{self.db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=_READ_WAIT_SECONDS)
+            if self._schema_version(conn) == _SCHEMA_VERSION:
+                return conn
+        except sqlite3.Error:
+            pass  # No file, or a damaged one: the next refresh makes it.
+        if conn is not None:
+            conn.close()
+        return None
+
+    def _query(
+        self,
+        query: str,
+        accept: SessionFilter,
+        *,
+        session_id: Optional[str] = None,
+        limit: Optional[int] = None,
+        per_session: bool = False,
+        cancelled: Optional[Cancelled] = None,
+    ) -> list[dict[str, Any]]:
+        q = (query or "").strip()
+        if not q:
+            return []
         matcher = compile_matcher(q)
-        sess_cache: dict[str, Optional[dict[str, Any]]] = {}
+        is_regex = build_fts_query(q)[1]
+        deadline = float("inf")
 
-        def _sess(sid: str) -> Optional[dict[str, Any]]:
-            if sid not in sess_cache:
-                meta: Optional[dict[str, Any]] = None
-                if hasattr(store, "listed_session"):
-                    meta = store.listed_session(sid)
-                if meta is None:
-                    if hasattr(store, "get_session_meta"):
-                        meta = store.get_session_meta(sid)
-                    else:
-                        meta = store.get_session(sid)
-                sess_cache[sid] = meta
-            return sess_cache[sid]
-
-        def _row_matches(sid: str, content: str) -> Optional[dict[str, Any]]:
-            if not matcher.search(content):
-                return None
-            sess = _sess(sid)
-            if sess is None:
-                return None
-            if agent_id is not None and sess.get("agent_id") != agent_id:
-                return None
-            return sess
+        def stop() -> bool:
+            return time.monotonic() > deadline or (cancelled is not None and cancelled())
 
         hits: list[dict[str, Any]] = []
-        seen_pairs: set[tuple[str, str]] = set()
-        # Fetch headroom to survive agent filtering / punctuation verification.
-        sql_cap = max(limit * 8, 250)
-
-        with self._lock:
-            conn = self._connect()
-            if active_fts_expr:
-                if self._rel is not None:
-                    pg_source = " ".join(regex_substrings) if (is_regex and regex_substrings) else q
-                    pg_terms = tokenize_for_fts(pg_source) or pg_source
-                    if not is_regex or regex_substrings:
-                        sql = (
-                            "SELECT session_id, message_id, role, timestamp, content "
-                            "FROM messages_meta "
-                            "WHERE to_tsvector('simple', tokens) @@ plainto_tsquery('simple', ?) "
-                            + ("AND session_id = ? " if session_id else "")
-                            + "ORDER BY timestamp DESC LIMIT ?"
-                        )
-                        params: tuple[Any, ...] = (
-                            (pg_terms, session_id, sql_cap) if session_id else (pg_terms, sql_cap)
-                        )
-                    else:
-                        sql = ""
-                        params = ()
-                else:
-                    sql = (
-                        "SELECT m.session_id, m.message_id, m.role, m.timestamp, m.content "
-                        "FROM messages_fts f "
-                        "JOIN messages_meta m ON m.rowid = f.rowid "
-                        "WHERE messages_fts MATCH ? "
-                        + ("AND m.session_id = ? " if session_id else "")
-                        + "ORDER BY m.timestamp DESC LIMIT ?"
-                    )
-                    params = (
-                        (active_fts_expr, session_id, sql_cap)
-                        if session_id
-                        else (active_fts_expr, sql_cap)
-                    )
-                if sql:
-                    try:
-                        cur = conn.execute(sql, params)
-                        while True:
-                            batch = cur.fetchmany(128) if hasattr(cur, "fetchmany") else cur.fetchall()
-                            if not batch:
-                                break
-                            for row in batch:
-                                sid, mid, role, ts, content = row[0], row[1], row[2], row[3], row[4]
-                                sess = _row_matches(sid, content)
-                                if sess is None:
-                                    continue
-                                seen_pairs.add((sid, mid))
-                                hits.append({
-                                    "id": mid,
-                                    "session_id": sid,
-                                    "role": role,
-                                    "content": content,
-                                    "timestamp": ts,
-                                    "session_title": sess.get("title") or "",
-                                    "session_source": sess.get("source") or "",
-                                    "session_agent_id": sess.get("agent_id") or "",
-                                })
-                                if len(hits) >= limit:
-                                    return hits
-                            if not hasattr(cur, "fetchmany"):
-                                break
-                    except Exception:
-                        _log.debug("search index FTS query failed", exc_info=True)
-
-            # Fallback inside DB for pure regex queries without token literals,
-            # punctuation-only queries, or mid-word Latin substrings (e.g. "banji"
-            # in "doubanjiang") when FTS returned no hits — pushing required
-            # substring predicates into SQLite/Postgres and streaming cursor batches
-            # rather than materializing the whole table via .fetchall().
-            if not hits:
-                where_clauses: list[str] = []
-                scan_args: list[Any] = []
-                substr_fn = (
-                    "POSITION(? IN lower(content)) > 0"
-                    if self._rel is not None
-                    else "instr(lower(content), ?) > 0"
-                )
-                if is_regex:
-                    for sub in regex_substrings:
-                        where_clauses.append(substr_fn)
-                        scan_args.append(sub.lower())
-                else:
-                    where_clauses.append(substr_fn)
-                    scan_args.append(q.lower())
-                if session_id:
-                    where_clauses.append("session_id = ?")
-                    scan_args.append(session_id)
-                where_sql = ("WHERE " + " AND ".join(where_clauses) + " ") if where_clauses else ""
-                use_limit = not is_regex or bool(regex_substrings)
-                limit_sql = "LIMIT ?" if use_limit else ""
-                if use_limit:
-                    scan_args.append(sql_cap)
-                sql_scan = (
-                    "SELECT session_id, message_id, role, timestamp, content "
-                    "FROM messages_meta "
-                    + where_sql
-                    + "ORDER BY timestamp DESC"
-                    + (f" {limit_sql}" if limit_sql else "")
-                )
+        with self._reading(stop) as conn:
+            if conn is None:
+                return []
+            # The second source finds what token matching cannot: punctuation,
+            # regexes without literals and mid-word substrings ("banji" in "doubanjiang").
+            for source in (self._token_candidates, self._substring_candidates):
+                if is_regex or source == self._substring_candidates:
+                    # Many candidates may have to be read to find few matches.
+                    deadline = time.monotonic() + _SCAN_SECONDS
                 try:
-                    cur = conn.execute(sql_scan, tuple(scan_args))
-                    while True:
-                        batch = cur.fetchmany(128) if hasattr(cur, "fetchmany") else cur.fetchall()
-                        if not batch:
-                            break
-                        for row in batch:
-                            sid, mid, role, ts, content = row[0], row[1], row[2], row[3], row[4]
-                            if (sid, mid) in seen_pairs:
-                                continue
-                            sess = _row_matches(sid, content)
-                            if sess is None:
-                                continue
-                            seen_pairs.add((sid, mid))
-                            hits.append({
-                                "id": mid,
-                                "session_id": sid,
-                                "role": role,
-                                "content": content,
-                                "timestamp": ts,
-                                "session_title": sess.get("title") or "",
-                                "session_source": sess.get("source") or "",
-                                "session_agent_id": sess.get("agent_id") or "",
-                            })
-                            if len(hits) >= limit:
-                                break
-                        if len(hits) >= limit or not hasattr(cur, "fetchmany"):
+                    rows = source(conn, q, session_id=session_id, per_session=per_session)
+                    for hit in self._verified_hits(conn, rows, matcher, accept, per_session=per_session, stop=stop):
+                        hits.append(hit)
+                        if limit is not None and len(hits) >= limit:
                             break
                 except Exception:
-                    _log.debug("search index fallback scan failed", exc_info=True)
+                    _log.debug("search index query failed", exc_info=True)
+                if hits or (cancelled is not None and cancelled()):
+                    break
+        hits.sort(key=lambda node: (-_time_of(node.get("timestamp")), node["session_id"], node["id"]))
+        return hits
 
-        hits.sort(key=lambda node: _time_of(node.get("timestamp")), reverse=True)
-        return hits[:limit]
+    @staticmethod
+    def _verified_hits(
+        conn: Any,
+        rows: Iterable[Any],
+        matcher: re.Pattern[str],
+        accept: SessionFilter,
+        *,
+        per_session: bool,
+        stop: Cancelled,
+    ) -> Iterator[dict[str, Any]]:
+        """The candidates whose text really matches; only their text is read."""
+        found: set[str] = set()
+        for rowid, sid, mid, role, ts in rows:
+            if per_session and sid in found:
+                continue
+            sess = accept(sid)
+            if sess is None:
+                continue
+            if stop():
+                return
+            stored = conn.execute("SELECT content FROM messages_meta WHERE rowid = ?", (rowid,)).fetchone()
+            if stored is None or not matcher.search(stored[0]):
+                continue
+            found.add(sid)
+            yield {
+                "id": mid,
+                "session_id": sid,
+                "role": role,
+                "content": stored[0],
+                "timestamp": ts,
+                "session_title": sess.get("title") or "",
+                "session_source": sess.get("source") or "",
+                "session_agent_id": sess.get("agent_id") or "",
+            }
 
-
-async def run_search_index_backfill_loop(
-    stop_event: asyncio.Event,
-    *,
-    initial_delay_s: float = 20.0,
-    batch_size: int = 5,
-    idle_interval_s: float = 300.0,
-) -> None:
-    """Background loop that backfills older sessions into FTS5 without blocking."""
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return
-    try:
-        await asyncio.wait_for(stop_event.wait(), timeout=initial_delay_s)
-        return
-    except asyncio.TimeoutError:
-        pass
-
-    # This layer's own default store: the loop runs beside every turn, so it
-    # indexes the process-wide conversations and never reaches up to the runtime
-    # for the store a turn's context happens to hold.
-    from openprogram.state.store import default_store
-    from .search import _visible_searchable_rows
-
-    while not stop_event.is_set():
-        remaining = 0
-        try:
-            store = default_store()
-            index = store.get_search_index()
-            remaining = await asyncio.to_thread(
-                index.backfill_batch,
-                store,
-                visible_extractor=_visible_searchable_rows,
-                batch_size=batch_size,
+    def _token_candidates(
+        self, conn: Any, q: str, *, session_id: Optional[str], per_session: bool,
+    ) -> Iterable[Any]:
+        """Rows whose tokens match the query, or the literals of a regex."""
+        fts_expr, is_regex = build_fts_query(q)
+        substrings: list[str] = []
+        if is_regex:
+            fts_expr, substrings = extract_regex_fts_literals(q)
+        elif fts_expr is not None:
+            # The text matches only where the words stand next to each other.
+            fts_expr = _fts_quote(tokenize_for_fts(q)) + "*"
+        if fts_expr is None:
+            return ()
+        where = " AND m.session_id = ?" if session_id else ""
+        args = (session_id,) if session_id else ()
+        order = _candidate_order(per_session)
+        if self._rel is None:
+            return conn.execute(
+                "SELECT m.rowid, m.session_id, m.message_id, m.role, m.timestamp "
+                "FROM messages_fts f JOIN messages_meta m ON m.rowid = f.rowid "
+                f"WHERE messages_fts MATCH ?{where} {order}",
+                (fts_expr, *args),
             )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            _log.debug("search index backfill failed", exc_info=True)
-            remaining = 0
+        if is_regex and not substrings:
+            return ()
+        source = " ".join(substrings) if is_regex else q
+        return conn.execute(
+            "SELECT m.rowid, m.session_id, m.message_id, m.role, m.timestamp FROM messages_meta m "
+            f"WHERE to_tsvector('simple', m.tokens) @@ plainto_tsquery('simple', ?){where} {order}",
+            (tokenize_for_fts(source) or source, *args),
+        )
 
-        pause = 1.0 if remaining > 0 else idle_interval_s
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=pause)
-            break
-        except asyncio.TimeoutError:
-            pass
+    def _substring_candidates(
+        self, conn: Any, q: str, *, session_id: Optional[str], per_session: bool,
+    ) -> Iterable[Any]:
+        """User and assistant rows that contain the query, or the literals of a regex, anywhere."""
+        is_regex = build_fts_query(q)[1]
+        needles = extract_regex_fts_literals(q)[1] if is_regex else [q]
+        indexed = [needle for needle in needles if len(needle) >= _TRIGRAM_LENGTH]
+        columns = "SELECT m.rowid, m.session_id, m.message_id, m.role, m.timestamp FROM "
+        if indexed and _HAS_TRIGRAM and self._rel is None:
+            table = "conversation_trigrams t JOIN messages_meta m ON m.rowid = t.rowid "
+            where = ["conversation_trigrams MATCH ?"]
+            args = [" ".join(map(_fts_quote, indexed))]
+        else:
+            table = "messages_meta m "
+            contains = ("POSITION(? IN lower(m.content)) > 0" if self._rel is not None
+                        else "instr(lower(m.content), ?) > 0")
+            where = ["m.role <> 'tool'", *[contains] * len(needles)]
+            args = [needle.lower() for needle in needles]
+        if session_id:
+            where.append("m.session_id = ?")
+            args.append(session_id)
+        return conn.execute(
+            f"{columns}{table}WHERE {' AND '.join(where)} {_candidate_order(per_session)}", tuple(args))
+
+
+def _candidate_order(per_session: bool) -> str:
+    """Newest first, messages of one time in a fixed order, so that pages do not
+    overlap; when one row stands for a session, tool output after everything else."""
+    tool_last = "(m.role = 'tool'), " if per_session else ""
+    return f"ORDER BY {tool_last}m.timestamp DESC, m.session_id, m.message_id"

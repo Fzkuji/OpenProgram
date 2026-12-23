@@ -323,6 +323,25 @@ def test_prepare_web_clones_from_the_main_checkout_without_links(repository: Pat
     assert prepare_web(linked) is None and (linked / "node_modules/marker").exists()
 
 
+def test_a_link_to_the_main_checkouts_packages_is_in_no_clone(repository: Path) -> None:
+    """Resolved through it, every package exists twice and React's hooks fail."""
+    main = repository / "node_modules"
+    (main / "react").mkdir(parents=True)
+    (main / "node_modules").symlink_to(main)
+    linked = repository.parent / "linked"
+    assert _git(repository, "worktree", "add", "--quiet", "--detach", str(linked)).returncode == 0
+
+    assert prepare_web(linked) is None
+    assert (linked / "node_modules/react").is_dir()
+    assert not (linked / "node_modules/node_modules").is_symlink()
+
+    # A clone made before that is repaired; the main checkout is left alone.
+    (linked / "node_modules/node_modules").symlink_to(main)
+    assert prepare_web(linked) is None and prepare_web(repository) is None
+    assert not (linked / "node_modules/node_modules").is_symlink()
+    assert (main / "node_modules").is_symlink()
+
+
 def test_prepare_web_names_what_is_missing(repository: Path) -> None:
     linked = repository.parent / "linked"
     assert _git(repository, "worktree", "add", "--quiet", "--detach", str(linked)).returncode == 0

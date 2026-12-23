@@ -34,8 +34,10 @@ def _adapter_activation(node: ast.AST) -> bool:
 def test_no_caller_unpacks_an_activation_that_may_not_have_run():
     found = []
     for path in tracked_python_files(ROOT / "openprogram"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
+        source = path.read_text(encoding="utf-8")
+        if "activate" not in source:  # parsing the whole package takes seconds
+            continue
+        for node in ast.walk(ast.parse(source)):
             if (isinstance(node, ast.Assign) and _adapter_activation(node.value)
                     and any(isinstance(target, ast.Tuple) for target in node.targets)):
                 found.append(f"{path.relative_to(ROOT)}:{node.lineno}")

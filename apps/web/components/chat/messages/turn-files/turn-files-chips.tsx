@@ -272,7 +272,7 @@ export function TurnFilesChips({
       }
       return;
     }
-    void wsMutationRequest<{ session_id?: string; msg_id?: string; status?: string; errors?: string[]; error?: string; error_code?: string; request_id?: string }>(
+    void wsMutationRequest<{ session_id?: string; msg_id?: string; status?: string; errors?: string[]; observed?: string[]; error?: string; error_code?: string; request_id?: string }>(
       operationKey,
       (signal) => wsRequest(
         action,
@@ -326,6 +326,14 @@ export function TurnFilesChips({
           detail: { sessionId, assistantMsgId },
         }));
         setHistoryNonce((value) => value + 1);
+        const kept = data.observed?.length ?? 0;
+        if (kept) {
+          showToast(text(
+            `Done, except ${kept} ${kept === 1 ? "file" : "files"} that changed while a command ran and may be your own work`,
+            `已完成，但有 ${kept} 个文件在命令运行期间发生过变化，可能是你自己改的，保持原样`,
+          ));
+          return;
+        }
         showToast(direction === "undo"
           ? text("Changes reverted", "修改已撤回")
           : text("Changes reapplied", "修改已重做"));
@@ -434,7 +442,7 @@ export function TurnFilesChips({
         <span className="turn-files-heading">
           <span
             className="turn-files-count"
-            data-short={text(`${headerCount} files`, `${headerCount} 个文件`)}
+            data-short={text(`${headerCount} file${headerCount === 1 ? "" : "s"}`, `${headerCount} 个文件`)}
           >
             {text(`${headerCount} file${headerCount === 1 ? "" : "s"} changed`, `${headerCount} 个文件已修改`)}
           </span>

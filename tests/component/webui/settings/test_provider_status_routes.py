@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from openprogram.models.listing import provider_status
@@ -12,7 +12,7 @@ from openprogram.models.usage import quota, quota_fetchers
 from openprogram.models.usage.event import UsageEvent
 from openprogram.models.usage.ledger import UsageLedger
 from openprogram.models.usage.quota import QuotaLimit
-from openprogram.runtime.permissions.authority import owner_authority
+from tests.support.owner_client import owner_client
 
 ROWS = [{"id": "openrouter", "label": "OpenRouter", "enabled": True},
         {"id": "openai-codex", "label": "OpenAI Codex", "enabled": True}]
@@ -44,18 +44,32 @@ def client(tmp_path, monkeypatch):
                              total_tokens=1010, cost_total=2.0, cost_source="model_catalog"))
     app = FastAPI()
 
-    @app.middleware("http")
-    async def _as_owner(request: Request, call_next):
-        # the provider routes answer the host owner alone
-        request.scope.setdefault("state", {})["authority"] = owner_authority("owner/install/0123456789abcdef")
-        return await call_next(request)
-
     from openprogram.interfaces.server.routes.identity import providers as routes
     routes.register(app)
-    c = TestClient(app)
-    c.reads = reads  # type: ignore[attr-defined]
-    yield c
-    ledger.close()
+    try:
+        with owner_client(app) as c:
+            c.reads = reads  # type: ignore[attr-defined]
+            yield c
+    finally:
+        ledger.close()
+
+
+def test_unauthenticated_provider_reads_do_not_probe_accounts(monkeypatch):
+    from openprogram.interfaces.server.routes.identity import providers
+    from openprogram.models import listing
+
+    def rejected(*args, **kwargs):
+        pytest.fail("unauthorized status read")
+
+    monkeypatch.setattr(listing, "list_enabled_models", rejected)
+    monkeypatch.setattr(provider_status, "connected_providers", rejected)
+    monkeypatch.setattr(quota_fetchers, "refresh", rejected)
+    app = FastAPI()
+    providers.register(app)
+    with TestClient(app) as anonymous:
+        assert anonymous.get("/api/providers/status").status_code == 401
+        assert anonymous.get("/api/models/enabled").status_code == 401
+        assert anonymous.post("/api/providers/status/refresh", json={}).status_code == 401
 
 
 def test_status_lists_every_connected_provider(client):
@@ -84,7 +98,9 @@ def test_refresh_reads_now_and_answers_with_the_new_values(client):
 
 def test_refresh_refuses_a_bad_body(client):
     assert client.post("/api/providers/status/refresh", json={"providers": "openrouter"}).status_code == 400
+    assert client.post("/api/providers/status/refresh", json={"providers": [123]}).status_code == 400
     assert client.post("/api/providers/status/refresh", json={"other": 1}).status_code == 400
+    assert client.reads == []
 
 
 def test_one_provider_refreshes_on_its_own(client):

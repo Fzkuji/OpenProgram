@@ -9,7 +9,7 @@
    Unlayered app rules beat Tailwind's layered ones wherever they sit;
    the design files come after tailwindcss so their @theme values
    replace Tailwind's defaults. */
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 @import "tw-animate-css";
 
 /* All four bundled Latin variable faces (Google Sans Flex, Google Sans Code,

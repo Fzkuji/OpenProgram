@@ -4,24 +4,33 @@
 files) for the last days and groups each kind of record:
 
 - long frames by the script that ran longest in them, mapped through the
-  source maps (``source_maps``) when they are present, and by route;
+  source maps (``source_maps``) when they are present, by route and by the
+  control that was used, and what their time went to;
 - event-loop lag by the innermost product call the loop was seen in;
 - slow HTTP replies by method and route pattern;
-- slow WebSocket actions by action.
+- slow WebSocket actions by action;
+- conversation latency by stage and owner, with usage and outcomes;
+- what the Worker did on its own by owner, and how much of its processor time
+  no owner or thread explains.
 
 Each group shows its count and the 50th and 95th percentile and largest
-duration, ordered by the total time it cost. Each line at the top is a
-candidate for an interaction scenario or a lint rule
+duration, ordered by the total time it cost: for frames, by how long they kept
+input waiting, so that a long frame that blocked nothing never comes first.
+Development builds of the page are left out. Lines of every format of the log
+are read (``performance_fields``). Each line at the top is a candidate for an
+interaction scenario or a lint rule
 (``docs/reference/design/ui/performance-architecture.html``).
 """
 from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+from openprogram.operations.diagnostics.performance_fields import frame_fields, safe_fields
 from openprogram.operations.diagnostics.performance_log import log_files
 from openprogram.operations.diagnostics.source_maps import SourceMaps
 
@@ -29,8 +38,19 @@ DAYS = 7
 TOP = 10
 
 
-def read_records(directory: Path, since: float) -> Iterator[dict[str, Any]]:
-    """Every record at or after ``since`` in the log files of ``directory``."""
+def _of_use(entry: dict[str, Any]) -> bool:
+    """Whether somebody's use of the product made this line."""
+    if entry.get("kind") == "frame":
+        return not (frame_fields(entry) or {}).get("dev")
+    return entry.get("kind") not in ("background", "background_total")
+
+
+def read_records(directory: Path, since: float, *, everything: bool = False) -> Iterator[dict[str, Any]]:
+    """The records of use at or after ``since`` in the log files of ``directory``.
+
+    ``everything`` adds what the Worker writes when nobody uses it, and the
+    frames of development builds.
+    """
     for path in log_files(directory):
         try:
             stream = open(path, encoding="utf-8", errors="replace")
@@ -40,9 +60,11 @@ def read_records(directory: Path, since: float) -> Iterator[dict[str, Any]]:
             for line in stream:
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                    if not isinstance(entry, dict) or float(entry.get("t") or 0) < since:
+                        continue
+                except (TypeError, ValueError, OverflowError):
                     continue
-                if isinstance(entry, dict) and float(entry.get("t") or 0) >= since:
+                if everything or _of_use(entry):
                     yield entry
 
 
@@ -59,15 +81,23 @@ class Group:
     key: str
     durations: list[float] = field(default_factory=list)
     example: str = ""
+    #: What the group cost, where that is not how long it lasted.
+    blocked: float | None = None
 
-    def add(self, ms: float, example: str = "") -> None:
+    def add(self, ms: float, example: str = "", blocked: float | None = None) -> None:
         self.durations.append(ms)
+        if blocked is not None:
+            self.blocked = (self.blocked or 0.0) + blocked
         if example and not self.example:
             self.example = example
 
     @property
     def total(self) -> float:
         return sum(self.durations)
+
+    @property
+    def cost(self) -> tuple[float, float]:
+        return (self.total if self.blocked is None else self.blocked), self.total
 
     def stats(self) -> tuple[int, float, float, float]:
         ordered = sorted(self.durations)
@@ -78,11 +108,11 @@ class Grouping:
     def __init__(self) -> None:
         self.groups: dict[str, Group] = {}
 
-    def add(self, key: str, ms: float, example: str = "") -> None:
-        self.groups.setdefault(key, Group(key)).add(ms, example)
+    def add(self, key: str, ms: float, example: str = "", blocked: float | None = None) -> None:
+        self.groups.setdefault(key, Group(key)).add(ms, example, blocked)
 
     def worst(self, top: int) -> list[Group]:
-        return sorted(self.groups.values(), key=lambda group: group.total, reverse=True)[:top]
+        return sorted(self.groups.values(), key=lambda group: group.cost, reverse=True)[:top]
 
 
 def _ms(entry: dict) -> float:
@@ -209,12 +239,155 @@ class ComputerUseSummary:
         return sorted(self.causes.items(), key=lambda item: (-item[1], item[0]))[:limit]
 
 
+# A model with no visible text, a resumed run and a failed send have
+# different denominators. Never fill missing or overlapping stages by subtraction.
+_STAGES = {
+    "turn_attempt": (
+        ("ms", "attempt"), ("ack_ms", "send to acknowledgement"), ("queue_ms", "execution queue"),
+        ("request_ms", "acknowledgement to request"), ("frame_ms", "first content to first frame"),
+        ("tool_ms", "all tools of a turn"), ("compaction_ms", "compaction"), ("finish_ms", "finish"),
+        ("cpu_ms", "processor time of a turn"),
+    ),
+    "turn_context": (("ms", "context preparation"),),
+    "turn_model": (("ms", "model response"), ("first_token_ms", "first content"), ("first_text_ms", "first text")),
+    "turn_tool": (("ms", "tool wait"),),
+    "turn_delivery": (("queue_ms", "delivery queue"), ("ms", "terminal send")),
+}
+# A turn without tools or compaction has a zero here; it is no sample of them.
+_ONLY_WHEN_THERE = frozenset({"tool_ms", "compaction_ms"})
+
+
+@dataclass
+class TurnSummary:
+    stages: Grouping = field(default_factory=Grouping)
+    models: Grouping = field(default_factory=Grouping)
+    tools: Grouping = field(default_factory=Grouping)
+    counts: Counter = field(default_factory=Counter)
+    outcomes: Counter = field(default_factory=Counter)
+    retries: Counter = field(default_factory=Counter)
+    samples: dict[str, list[dict]] = field(default_factory=dict)
+
+    def add(self, kind: str, row: dict[str, Any]) -> None:
+        for name, stage in _STAGES[kind]:
+            if name in row and (row[name] or name not in _ONLY_WHEN_THERE):
+                self.stages.add(stage, row[name])
+        self.counts[kind] += 1
+        self.samples.setdefault(kind, []).append(row)
+        if "status" in row:
+            outcome = kind.removeprefix("turn_") + "." + row["status"]
+            if "reason" in row:
+                outcome += "/" + row["reason"]
+            self.outcomes[outcome] += 1
+        if kind == "turn_model":
+            if "model" in row:
+                self.models.add(row["model"], row["ms"])
+            self.counts["retries"] += row.get("retries", 0)
+            self.retries.update(row.get("retry_reasons", {}))
+            if "input_tokens" in row and "output_tokens" in row:
+                self.counts["usage"] += 1
+                for name in ("input", "output", "cache_read", "cache_write"):
+                    self.counts[name] += row.get(name + "_tokens", 0)
+        elif kind == "turn_attempt":
+            if "reused" in row:
+                self.counts["connections"] += 1
+                self.counts["reused"] += row["reused"]
+        elif kind == "turn_tool":
+            self.tools.add(row["tool"], row["ms"])
+        elif kind == "turn_delivery" and "bytes" in row:
+            self.counts["attempted"] += row["bytes"]
+            if row["status"] == "completed":
+                self.counts["sent"] += row["bytes"]
+
+
+def _turn_section(summary: TurnSummary, top: int) -> list[str]:
+    lines = _table("Conversation timings, by observed stage", summary.stages, len(summary.stages.groups))
+    if not summary.samples:
+        return lines
+    counts = summary.counts
+    if counts["turn_model"]:
+        usage = f"  Reported tokens  usage={counts['usage']}/{counts['turn_model']}"
+        if counts["usage"]:
+            usage += "  " + " ".join(f"{key}={counts[key]}" for key in ("input", "output", "cache_read", "cache_write"))
+        lines.append(usage + f"  retries={counts['retries']}")
+    if counts["connections"]:
+        lines.append(f"  First request over a connection already open  {counts['reused']}/{counts['connections']}")
+    if counts["turn_delivery"]:
+        lines.append(f"  Terminal frame bytes  sent={counts['sent']}  attempted={counts['attempted']}")
+    for title, counter in (("Outcomes", summary.outcomes), ("Retry reasons", summary.retries)):
+        if counter:
+            lines.append(f"  {title}  " + "  ".join(f"{key}={n}" for key, n in sorted(counter.items())))
+    lines += ["", "Slowest observations per kind (local ID digests)"]
+    for kind, rows in summary.samples.items():
+        for row in sorted(rows, key=lambda r: r["ms"], reverse=True)[:top]:
+            labels = "  ".join(f"{key}={row[key]}" for key in (
+                "task", "execution", "attempt", "turn", "request", "model", "tool", "occurrence",
+                "status", "reason", "steps", "tools", "ack_ms", "queue_ms", "request_ms", "frame_ms", "tool_ms",
+                "compaction_ms", "finish_ms", "cpu_ms", "process_cpu_ms", "reused", "load",
+                "first_token_ms", "first_text_ms",
+                "bytes", "input_tokens", "output_tokens", "retries",
+            ) if key in row)
+            lines.append(f"  {kind.removeprefix('turn_')}  {row['ms']:.2f} ms  {labels}")
+    lines.append("")
+    if summary.models.groups:
+        lines += _table("Model responses, by model digest", summary.models, top)
+    if summary.tools.groups:
+        lines += _table("Tool waits, by tool digest", summary.tools, top)
+    return lines
+
+
+@dataclass
+class Owner:
+    """What one owner, or a thread of that name outside its passes, used."""
+
+    passes: int = 0
+    cpu_ms: float = 0.0
+    reasons: Counter[str] = field(default_factory=Counter)
+
+
+@dataclass
+class BackgroundSummary:
+    owners: dict[str, Owner] = field(default_factory=dict)
+    totals: list[dict[str, Any]] = field(default_factory=list)
+
+    def add(self, row: dict[str, Any]) -> None:
+        owner = self.owners.setdefault(row.get("owner") or row["thread"], Owner())
+        owner.passes += int(row.get("count", 0))
+        owner.cpu_ms += row.get("cpu_ms", 0.0)
+        owner.reasons.update(row.get("reasons", {}))
+
+
+def _background_section(background: BackgroundSummary, top: int) -> list[str]:
+    lines = ["What the Worker did on its own, by owner"]
+    ms = sum(total.get("ms", 0) for total in background.totals)
+    if not ms:
+        return [*lines, "  none", ""]
+    cpu = sum(total["cpu_ms"] for total in background.totals)
+    rest = sum(total.get("rest_cpu_ms", 0) for total in background.totals)
+    quietest = min(total["cpu_ms"] / total["ms"] for total in background.totals if total.get("ms"))
+    lines.append(f"  {'% core':>7} {'per hour':>8} {'cpu ms':>7}  owner (passes for each hour; processor time of one)")
+    for name, owner in sorted(background.owners.items(), key=lambda item: item[1].cpu_ms, reverse=True)[:top]:
+        each = f"{owner.cpu_ms / owner.passes:.2f}" if owner.passes else "-"
+        why = ", ".join(f"{reason} {count}" for reason, count in owner.reasons.most_common(3))
+        lines.append(f"  {owner.cpu_ms / ms * 100:>7.2f} {owner.passes / ms * 3_600_000:>8.0f} {each:>7}  {name}"
+                     + (f" ({why})" if why else ""))
+    lines.append(f"  The Worker used {cpu / ms * 100:.2f}% of a core in {ms / 3_600_000:.1f} h, requests and turns included, and "
+                 f"{quietest * 100:.2f}% in the quietest stretch; no owner explains {rest / cpu * 100 if cpu else 0:.0f}% of it.")
+    return [*lines, ""]
+
+
 @dataclass
 class Summary:
     since: float
     until: float
+    turns: TurnSummary = field(default_factory=TurnSummary)
+    filtered: bool = False
     frames_by_script: Grouping = field(default_factory=Grouping)
     frames_by_route: Grouping = field(default_factory=Grouping)
+    frames_by_control: Grouping = field(default_factory=Grouping)
+    frame_parts: Counter = field(default_factory=Counter)
+    frames_with_parts: int = 0
+    development_frames: int = 0
+    background: BackgroundSummary = field(default_factory=BackgroundSummary)
     lag: Grouping = field(default_factory=Grouping)
     http: Grouping = field(default_factory=Grouping)
     ws: Grouping = field(default_factory=Grouping)
@@ -224,29 +397,54 @@ class Summary:
     attributed: int = 0
 
 
+_FRAME_PARTS = {"script": "scripts", "forced": "style and layout forced within them",
+                "style": "style and layout", "paint": "painting"}
+
+
 def summarize(records: Iterable[dict], *, since: float, until: float,
-              maps: SourceMaps | None = None) -> Summary:
-    summary = Summary(since, until)
+              maps: SourceMaps | None = None, execution: str | None = None) -> Summary:
+    summary = Summary(since, until, filtered=execution is not None)
+    if execution is not None:
+        from openprogram.runtime.events.turn_performance import digest
+        selected = {execution, digest(execution)}
     for entry in records:
         kind = entry.get("kind")
-        ms = _ms(entry)
+        if not isinstance(kind, str):
+            continue
+        if execution is not None and kind not in _STAGES:
+            continue
         dropped = entry.get("dropped_before")
+        entry = safe_fields(kind, entry)
+        if entry is None or (execution is not None and entry.get("execution") not in selected):
+            continue
+        if kind.startswith("turn_"):
+            summary.turns.add(kind, entry)
+        ms = _ms(entry)
         if isinstance(dropped, int) and dropped > 0:
             summary.dropped[str(kind)] = summary.dropped.get(str(kind), 0) + dropped
         if kind == "frame":
-            scripts = [s for s in entry.get("scripts") or [] if isinstance(s, dict)]
+            if entry.get("dev"):
+                summary.development_frames += 1
+                continue
+            scripts = entry.get("scripts") or []
             longest = max(scripts, key=_ms, default=None)
             key, mapped = script_key(longest, maps)
             if longest is not None and longest.get("url"):
                 summary.attributed += 1
                 summary.mapped += mapped
             invoker = str((longest or {}).get("invoker") or "")
-            summary.frames_by_script.add(key, ms, invoker)
-            summary.frames_by_route.add(str(entry.get("route") or "/"), ms)
+            blocked = entry["blocking"]
+            summary.frames_by_script.add(key, ms, invoker, blocked)
+            summary.frames_by_route.add(entry["route"], ms, blocked=blocked)
+            if "control" in entry:
+                summary.frames_by_control.add(entry["control"], ms, blocked=blocked)
+            if "script" in entry:  # The old format and a browser without them give no parts.
+                summary.frames_with_parts += 1
+                summary.frame_parts.update({part: entry[part] for part in ("ms", *_FRAME_PARTS) if part in entry})
         elif kind == "lag":
             looks = entry.get("looks") or []
             example = ""
-            if looks and isinstance(looks[0], dict) and looks[0].get("stack"):
+            if looks and looks[0].get("stack"):
                 example = str(looks[0]["stack"][-1])
             summary.lag.add(lag_key(entry), ms, example)
         elif kind == "http":
@@ -258,6 +456,10 @@ def summarize(records: Iterable[dict], *, since: float, until: float,
                            "side lane" if entry.get("side") else "")
         elif kind == "computer_use":
             summary.computer_use.add(entry)
+        elif kind == "background":
+            summary.background.add(entry)
+        elif kind == "background_total":
+            summary.background.totals.append(entry)
     return summary
 
 
@@ -267,10 +469,12 @@ def _table(title: str, grouping: Grouping, top: int) -> list[str]:
     lines = [f"{title} ({total})"]
     if not groups:
         return [*lines, "  none", ""]
-    lines.append(f"  {'count':>6} {'p50 ms':>8} {'p95 ms':>8} {'max ms':>8}  where")
+    blocked = any(group.blocked is not None for group in groups)
+    lines.append(f"  {'count':>6} {'p50 ms':>8} {'p95 ms':>8} {'max ms':>8}  " + ("blocked ms  " if blocked else "") + "where")
     for group in groups:
         count, p50, p95, largest = group.stats()
-        lines.append(f"  {count:>6} {p50:>8.0f} {p95:>8.0f} {largest:>8.0f}  {group.key}")
+        lines.append(f"  {count:>6} {p50:>8.0f} {p95:>8.0f} {largest:>8.0f}  "
+                     + (f"{group.blocked or 0:>10.0f}  " if blocked else "") + group.key)
         if group.example:
             lines.append(f"  {'':>6} {'':>8} {'':>8} {'':>8}    {group.example}")
     return [*lines, ""]
@@ -304,18 +508,33 @@ def _computer_use_section(cu: ComputerUseSummary, top: int) -> list[str]:
 def render(summary: Summary, *, top: int = TOP) -> str:
     start = time.strftime("%Y-%m-%d %H:%M", time.localtime(summary.since))
     end = time.strftime("%Y-%m-%d %H:%M", time.localtime(summary.until))
-    lines = [f"Performance log, {start} to {end}; groups ordered by the total time they cost.", ""]
+    lines = [f"Performance log, {start} to {end}; groups ordered by the total time they cost, "
+             "long frames by how long they kept input waiting.", ""]
+    lines += _turn_section(summary.turns, top)
+    if summary.filtered:
+        if summary.dropped:
+            lines.append("Sampling limits dropped observations across executions in this period.")
+        return "\n".join(lines).rstrip() + "\n"
     lines += _table("Long animation frames over 50 ms, by the script that ran longest",
                     summary.frames_by_script, top)
     if summary.attributed and summary.mapped < summary.attributed:
         lines += [f"  {summary.attributed - summary.mapped} of {summary.attributed} attributed frames "
                   "have no source map here; they show the minified position.", ""]
+    if summary.development_frames:
+        lines += [f"  {summary.development_frames} frames of development builds are left out.", ""]
     lines += _table("Long animation frames, by route", summary.frames_by_route, top)
+    if summary.frames_by_control.groups:
+        lines += _table("Long animation frames in which a control was used", summary.frames_by_control, top)
+    if summary.frame_parts["ms"]:
+        lines += [f"  Of the time of {summary.frames_with_parts} frame{'s'[:summary.frames_with_parts != 1]}: " + ", ".join(
+            f"{name} {summary.frame_parts[part] / summary.frame_parts['ms'] * 100:.0f}%"
+            for part, name in _FRAME_PARTS.items() if summary.frame_parts[part]) + ".", ""]
     lines += _table("Worker event-loop lag over 50 ms, by where the loop was",
                     summary.lag, top)
     lines += _table("HTTP replies over 100 ms (to their headers)", summary.http, top)
     lines += _table("WebSocket actions over 100 ms", summary.ws, top)
     lines += _computer_use_section(summary.computer_use, top)
+    lines += _background_section(summary.background, top)
     if summary.dropped:
         dropped = ", ".join(f"{kind} {count}" for kind, count in sorted(summary.dropped.items()))
         lines.append(f"Dropped by the per-minute cap: {dropped}.")
@@ -323,10 +542,10 @@ def render(summary: Summary, *, top: int = TOP) -> str:
 
 
 def report(directory: Path, map_roots: list[Path], *, days: float = DAYS, top: int = TOP,
-           now: float | None = None) -> str:
+           now: float | None = None, execution: str | None = None) -> str:
     """The summary of the last ``days`` of the log in ``directory``, as text."""
     until = time.time() if now is None else now
     since = until - days * 86400
-    summary = summarize(read_records(directory, since), since=since, until=until,
-                        maps=SourceMaps(map_roots))
+    summary = summarize(read_records(directory, since, everything=True), since=since, until=until,
+                        maps=SourceMaps(map_roots), execution=execution)
     return render(summary, top=top)

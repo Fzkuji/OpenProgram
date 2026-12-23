@@ -33,8 +33,9 @@ that no longer occurs, so the list only shrinks.
 """
 from __future__ import annotations
 
-import ast
 from pathlib import Path
+
+from scripts.testing.source_facts import Facts, module_name, package_modules
 
 _RUNTIME_ENTRYPOINT_PREFIXES = (
     # The runtime packages, before they were grouped under openprogram.runtime.
@@ -110,7 +111,6 @@ _RUNTIME_ENTRYPOINT_PREFIXES = (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-PACKAGE = ROOT / "openprogram"
 RUNTIME = "openprogram.runtime"
 
 # Old module paths, from the execution store's rename table.
@@ -148,42 +148,9 @@ def _within(name: str, prefixes: tuple[str, ...]) -> bool:
     return any(name == prefix or name.startswith(prefix + ".") for prefix in prefixes)
 
 
-def _module_name(path: Path) -> str:
-    parts = path.relative_to(ROOT).with_suffix("").parts
-    if parts[-1] == "__init__":
-        parts = parts[:-1]
-    return ".".join(parts)
-
-
-def _imported_modules(path: Path) -> set[str]:
-    """Every module ``path`` imports, resolved to absolute names."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    module = _module_name(path)
-    package = module if path.name == "__init__.py" else module.rpartition(".")[0]
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = package.split(".")[: len(package.split(".")) - (node.level - 1)]
-                source = ".".join(base + ([node.module] if node.module else []))
-            else:
-                source = node.module or ""
-            found.add(source)
-            # ``from openprogram.runtime import conversation`` imports a package.
-            found.update(f"{source}.{alias.name}" for alias in node.names)
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            callee = (
-                func.id if isinstance(func, ast.Name)
-                else func.attr if isinstance(func, ast.Attribute) else ""
-            )
-            first = node.args[0]
-            if callee in {"import_module", "__import__"} and isinstance(first, ast.Constant):
-                if isinstance(first.value, str):
-                    found.add(first.value)
-    return found
+def _imported_modules(facts: Facts) -> set[str]:
+    """Every module a file imports, resolved to absolute names."""
+    return {name for found in facts.imports for name in found.modules()}
 
 
 def _existing(names: set[str], modules: set[str]) -> set[str]:
@@ -192,14 +159,13 @@ def _existing(names: set[str], modules: set[str]) -> set[str]:
 
 
 def _scan() -> tuple[dict[tuple[str, str], str], list[str]]:
-    paths = [p for p in sorted(PACKAGE.rglob("*.py")) if "__pycache__" not in p.parts]
-    modules = {_module_name(p) for p in paths}
+    files = package_modules(ROOT)
+    modules = set(map(module_name, files))
     violations: dict[tuple[str, str], str] = {}
     removed: list[str] = []
-    for path in paths:
-        relative = path.relative_to(ROOT).as_posix()
-        importer = _module_name(path)
-        raw = _imported_modules(path)
+    for relative, facts in files.items():
+        importer = module_name(relative)
+        raw = _imported_modules(facts)
         removed += [f"{relative}: {name}" for name in sorted(raw) if _within(name, REMOVED)]
         imported = _existing(raw, modules)
         for package, forbidden in RULES:
@@ -218,10 +184,10 @@ def test_no_module_imports_a_removed_runtime_package():
 
 def test_runtime_and_state_do_not_import_the_server():
     offenders = sorted(
-        f"{_module_name(path)} imports {name}"
-        for top in ("runtime", "state")
-        for path in (PACKAGE / top).rglob("*.py")
-        for name in _imported_modules(path)
+        f"{module_name(relative)} imports {name}"
+        for relative, facts in package_modules(ROOT).items()
+        if relative.startswith(("openprogram/runtime/", "openprogram/state/"))
+        for name in _imported_modules(facts)
         if _within(name, ("openprogram.interfaces.server",))
     )
     assert offenders == []

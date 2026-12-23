@@ -45,10 +45,10 @@
 <tbody>
 <tr><th scope="row">保留到</th><td>匹配的已应用回执确认用户消息已持久化；仅进入安全点仍算应用中</td></tr>
 <tr><th scope="row">命令携带</th><td>只有消息、精确执行身份、版本、幂等键。不改权限、模型、工具或程序</td></tr>
-<tr><th scope="row">发送前</th><td>客户端保留不可变的信封</td></tr>
-<tr><th scope="row">确认丢失</th><td>投递未确认：该行保持可见，普通排空不能重发，确认重试复用信封</td></tr>
-<tr><th scope="row">确认</th><td>每行一个，在它的执行变化（<code translate="no">op:execution-update</code>）、会话的运行槽变化或连接重新打开时再问一次；只有传输失败才等定时器，翻倍到 30 秒。明确回执清除</td></tr>
-<tr><th scope="row">版本过期拒绝</th><td>针对同一执行的新快照发一个新信封</td></tr>
+<tr><th scope="row">发送前</th><td>保留命令编号、执行编号、操作和预期版本。仅首次提交需要消息内容和附件。</td></tr>
+<tr><th scope="row">确认丢失</th><td>保留可见条目。在原会话中按原命令编号查询。结果未知时，禁止重新提交或把该指令当作普通消息发送。会话空闲后，其余独立消息可以继续发送。</td></tr>
+<tr><th scope="row">确认</th><td>每行一个，在它的执行变化（<code translate="no">op:execution-update</code>）、会话的运行槽变化或连接重新打开时再问一次；传输失败或回合结束后仍未确认时使用定时器，翻倍到 30 秒。明确回执清除</td></tr>
+<tr><th scope="row">版本过期拒绝</th><td>首次提交收到明确拒绝时，可根据同一执行的最新快照重试一次。查询回执不会发送新命令。</td></tr>
 <tr><th scope="row">目标</th><td>在用户请求时绑定。版本重试只刷新版本，不能换成另一个执行</td></tr>
 <tr><th scope="row">不支持或已结束</th><td>条目保持排队；空闲对账按 FIFO 排空普通后续消息。执行结束时未投递的插话被拒绝，这些行可恢复排队</td></tr>
 <tr><th scope="row">停止</th><td>把在途指令保留为未发送草稿，即使尚未接纳。不确定的命令在明确回执前不可变；停止不能抹掉它，也不能允许普通发送</td></tr>
@@ -58,15 +58,87 @@
 </table>
 <p class="note">错误可见；传输失败后注入标记总是释放。参考：<a href="https://learn.chatgpt.com/docs/prompting#steering-and-queuing">Codex 提示</a>、<a href="https://learn.chatgpt.com/docs/app-server#steer-an-active-turn">App Server 插话</a>（绑定预期轮次，不接受运行时覆盖）。OpenProgram 用自己的执行命令服务和安全点，没有第二个会话收件箱、消息代理或模型专属传输。</p>
 
+<h2 id="branch-destination">分支归属</h2>
+<p>每条排队草稿归属于提交时选中的会话和分支。客户端在解析提及项前记录两者。切换分支会暂停发送原分支的草稿和附件，当前分支的队列仍可继续发送。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">事件</th><th scope="col">投递规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">第一轮</th><td>新会话发送 <code translate="no">expected_branch_id: null</code>。只有请求标识匹配的确认或接纳回执，才能把待发草稿绑定到 <code translate="no">admitted_branch_id</code>。迟到的回执不会改变用户后来选中的分支。</td></tr>
+<tr><th scope="row">切换分支</th><td>等待<a href="#branch-read">新分支读取完成</a>。权限版本只在同一分支内比较。普通消息用 <code translate="no">expected_branch_id</code> 指定提交时记录的分支。拒收、停止或重连都不会改变目标分支。</td></tr>
+<tr><th scope="row">追加指令</th><td>提交或重试前核对草稿所属分支、当前选中分支和执行快照。切换分支后，已提交的命令仍按原标识查询回执。</td></tr>
+<tr><th scope="row">恢复</th><td>切回原分支可继续发送符合条件的草稿。无法确定原分支的消息保持暂停，用户须先编辑，再明确选择“在当前分支排队”。</td></tr>
+</tbody>
+</table>
+<p>在终端客户端里，关于其他分支的响应或广播不改变显示的权限模式；选中的分支还在读取时，也不写入权限模式。终端不再等待某次修改之后才收到它的响应时，会重新读取权限模式。</p>
+<p>为新会话选好的模式一直保留，直到 Worker 报告该会话自己的模式；第一条消息被拒绝时也是如此。</p>
+
+<h3 id="branch-read">读取新分支</h3>
+<p>Worker 通过 WebSocket 或 HTTP 确认切换。网页随即发出一次 <code translate="no">load_session</code>，即使之前的读取还没有回答。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">从确认切换到这次读取返回</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">对原分支的读取</th><td>连同计时器一起取消。迟到的回答或错误不起作用</td></tr>
+<tr><th scope="row">发送、队列、权限、沙箱</th><td>暂停。不使用原分支的权限模式、版本和沙箱设置</td></tr>
+<tr><th scope="row">草稿、文件、排队的消息</th><td>保留，可以编辑和移除</td></tr>
+<tr><th scope="row">转录更新</th><td>忽略，因为读取的回答已包含这些内容</td></tr>
+<tr><th scope="row">读取失败</th><td>页面给出提示，并继续暂停，直到重新读取会话。新连接会自动读取</td></tr>
+<tr><th scope="row">切换本身没有回答</th><td>读取 Worker 当前显示的分支</td></tr>
+</tbody>
+</table>
+<p class="note">代码：<code translate="no">apps/web</code> 下的 <code translate="no">lib/runtime-bridge/session/checkout.ts</code>、<code translate="no">lib/runtime-bridge/session/session-load.ts</code> 和 <code translate="no">lib/agents/branch-settings.ts</code>。</p>
+
+<h2 id="reconciliation">并发投递</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">事件</th><th scope="col">队列处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">确认前拒收</th><td>只有匹配待确认请求的 <code translate="no">run_active</code> 才能自动将本地原文放回队首。执行开始后忽略迟到的拒收。已停止的消息、附件或录制需主动重试。有待发消息时查询当前运行状态。</td></tr>
+<tr><th scope="row">追加指令</th><td>在解析附件和提及项前记录目标回合。执行被替换或用户在本地停止时，追加指令保留为草稿。停止后新输入的消息独立排队，等服务端释放回合后发送，即使输入框已经恢复可用。解析提及项期间如果连接恢复，完成解析后再次检查队列。</td></tr>
+<tr><th scope="row">切换执行</th><td>准备、确认或重试期间一旦出现替代回合，即使它先于原回执结束，也要保留这项记录。待确认命令在重新加载后仍保留记录。收到已送达回执时移除对应队列项。</td></tr>
+<tr><th scope="row">确认空闲</th><td>执行快照显示已结束时，查询所选分支的运行状态。只有空闲响应或匹配的结束通知才能释放普通队列。停止检查时队列为空，随后到达的消息仍能触发这次检查。</td></tr>
+<tr><th scope="row">缺少结束通知</th><td>接收回执晚于回合结束通知到达时，使用原命令标识退避确认。投递结果不确定时，禁止作为普通聊天消息重发。</td></tr>
+<tr><th scope="row">延迟快照</th><td>异步应用会话加载结果或运行状态时再次比较帧序号。队列模块加载期间收到的更新开始或结束通知优先。</td></tr>
+<tr><th scope="row">撤回</th><td>撤回后保留草稿，只有保存编辑或明确重试才可发送。关闭编辑器和刷新页面都不会发送原消息。附件恢复后可以编辑。</td></tr>
+<tr><th scope="row">对话尚未读取</th><td>页面首次读取对话之前排队的消息没有分支，发往 Worker 首次给出的分支。如果用户在读取完成前切换了分支，消息保持暂停。</td></tr>
+</tbody>
+</table>
+
+<h2 id="send-refusal">处理程序之前的拒绝</h2>
+<p>一次发送有两个标识。<code translate="no">client_request_id</code> 标识消息，原样重发时不变。<code translate="no">request_id</code> 标识一次传输，每次写入都换新。处理程序没有接手时，Worker 用以下三种帧之一回答：</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">帧</th><th scope="col">标识和错误码的位置</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">error</code>，内容为 <code translate="no">error: forbidden</code></th><td>在帧的顶层，帧里没有 <code translate="no">data</code></td></tr>
+<tr><th scope="row"><code translate="no">action_error</code>、<code translate="no">operation_error</code></th><td>在 <code translate="no">data</code> 里</td></tr>
+</tbody>
+</table>
+<p>只有消息尚未确认，并且操作为 <code translate="no">chat</code>、<code translate="no">session_id</code> 和当前的 <code translate="no">request_id</code> 都相同时，这个帧才算数。帧里带有 <code translate="no">client_request_id</code> 时也必须相同。其他帧不起任何作用。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">帧说明的情况</th><th scope="col">客户端的处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">首次传输，错误码在 <code translate="no">SEND_REFUSALS</code> 中：没有运行</th><td>立即用该错误码的固定文字告知用户。文本和全部文件退回一次，与之后输入的内容并存。不自动发送。下一次发送是新的发送</td></tr>
+<tr><th scope="row">其他错误码：轮次可能正在运行</th><td>提示发送结果待确认。消息保留 <code translate="no">client_request_id</code></td></tr>
+<tr><th scope="row">重复发送收到任何错误码：之前的传输可能正在运行</th><td>与其他错误码相同</td></tr>
+</tbody>
+</table>
+<ul>
+<li>错误码有 <code translate="no">forbidden</code>、<code translate="no">invalid_request</code>、<code translate="no">machine_unreachable</code>、<code translate="no">ui_verification_active</code>、<code translate="no">unknown_action</code> 和 <code translate="no">worker_stopping</code>。</li>
+<li>不显示帧自带的 <code translate="no">detail</code> 或 <code translate="no">message</code>，其中可能有访问权限和其他会话的名称。</li>
+<li>文件或录制内容无法使用时，Worker 用 <code translate="no">chat_response</code> 拒绝整条消息。不会准入轮次，也不会保存消息。</li>
+<li>SDK 对拒绝抛出 <code translate="no">TurnRefused</code>，结果未知时抛出错误码为 <code translate="no">admission_unknown</code> 的 <code translate="no">RequestError</code>。打印模式分别报告 <code translate="no">not_started</code> 和 <code translate="no">admission_unknown</code>。</li>
+</ul>
+<p class="note">代码：<code translate="no">openprogram/interfaces/send_refusal.py</code>，其他客户端的列表也由它生成。每个客户端的测试都运行 <code translate="no">tests/fixtures/sending/refusal_frames.json</code> 里的帧。</p>
+
 <h2 id="repeated-send">重复发送</h2>
-<p>客户端在收到 <code translate="no">chat_ack</code> 之前断线，就无法判断发送是否到达。它用同一个 <code translate="no">client_request_id</code> 再发一次，由 Worker 判断。内容改过就用新的 id；Worker 不比较内容。</p>
+<p>收到 <code translate="no">chat_ack</code> 之前断线时，发送结果未知。Worker 声明支持 <code translate="no">repeat_send</code> 时，客户端可以用原 <code translate="no">client_request_id</code> 重试同一次发送。Worker 在该会话中核对原始输入、分支和设置。传输层更换 <code translate="no">request_id</code> 不影响核对结果。</p>
+<p>核对先于对消息的其他检查：第一次发送之后，录制、权限或分支即使已经失效，也不会让 Worker 改答为拒绝。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">第一次发送的状态</th><th scope="col">对重复发送的回答</th></tr></thead>
 <tbody>
-<tr><th scope="row">仍在准入</th><td>等待结果，最多一分钟。第一次被拒绝时，重复的这次按正常发送处理</td></tr>
-<tr><th scope="row">排队、运行中，或等待重启后继续</th><td><code translate="no">request_admitted</code>，带执行 id；不启动任何东西</td></tr>
+<tr><th scope="row">仍在准入</th><td>最多等一秒。超时后只查回执，尚无回执则返回 <code translate="no">request_pending</code>，<code translate="no">retry_after_ms</code> 为 1000。即使调用方已经断开，正在进行的写入也保留请求占用，直到写入结束。</td></tr>
+<tr><th scope="row">排队、运行中，或等待重启后继续</th><td><code translate="no">request_admitted</code> 带回原执行、消息、状态和版本。若已确定受理分支，<code translate="no">admitted_branch_id</code> 指明该分支。</td></tr>
+<tr><th scope="row">同一 ID 对应不同输入</th><td><code translate="no">request_conflict</code> 阻止第二次投递。先检查原消息，再提交修改后的草稿。</td></tr>
 <tr><th scope="row">已结束，消息或回复已保存</th><td>同上，Worker 重启后也一样；之后被删除也一样，例如重试会删除它所替代的失败轮次</td></tr>
-<tr><th scope="row">已结束，消息没有保存</th><td><code translate="no">send_not_saved</code>。客户端保留文本，用新的 id 再发</td></tr>
+<tr><th scope="row">已结束，消息没有保存</th><td><code translate="no">send_not_saved</code> 把内容退回原分支。用户明确重新发送时分配新 ID。</td></tr>
 <tr><th scope="row">会话已删除或正在删除</th><td><code translate="no">session_deleted</code>，第一次发送也是如此。不会重新创建会话，为这次发送保存的附件会被删除</td></tr>
 </tbody>
 </table>
@@ -85,6 +157,82 @@
 <li>轮次没有自动恢复时，消息在继续这个已暂停的轮次时出现。</li>
 </ul>
 <p class="note">遵循这些规则的 Worker 在能力列表里给出 <code translate="no">repeat_send</code>。客户端只对这样的 Worker 重复使用 id。代码：<code translate="no">websocket_actions/chat/turn_repeat.py</code>、<code translate="no">turn_runtime/__init__.py</code>。</p>
+<h3 id="client-request-id">Web 客户端里的请求 id</h3>
+<p>消息在第一次提交时得到 id。无论它在队列里、退回到输入框，还是停在标为“未发送”的行上，id 都跟着它。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">发生了什么</th><th scope="col">这条消息的下一次发送</th></tr></thead>
+<tbody>
+<tr><th scope="row">收到回答前连接断开，出现没有说明轮次是否已准入的内部错误，或重复发送被拒绝</th><td>正文、文件、录制内容、分支和设置均未改变时沿用原 ID。仅切换所选分支不能改变退回草稿的目的地。</td></tr>
+<tr><th scope="row"><a href="#send-refusal">明确拒绝</a>，或对这次发送按了停止</th><td>新的 id</td></tr>
+<tr><th scope="row">服务端带来该 id 的行，或回答 <code translate="no">request_admitted</code></th><td>仅清除同一会话、同一分支的匹配副本。已编辑的内容保留。确认过执行和消息身份后，后续回执也必须匹配。</td></tr>
+<tr><th scope="row">会话已删除</th><td>不再发送：先移除它排队的消息，所以它的运行结束时不会发出任何消息</td></tr>
+<tr><th scope="row">收到回答前页面被刷新或关闭</th><td>与连接断开相同。页面关闭时，文本、文件和 id 回到已存储的草稿或队列行；进程崩溃时仍可能丢失</td></tr>
+<tr><th scope="row">服务端回答不认识该会话，例如它在另一台尚未连接的电脑上</th><td>输入的文字和队列都保留。排队的消息只在点击重试后发出</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Worker 在读取一个连接的第一条命令之前公布能力。公布之前提交的重复发送在队列里等待。</li>
+<li>没有公布 <code translate="no">repeat_send</code> 的 Worker，每次重发都用新的 id。</li>
+<li>无论 Worker 是否支持复用请求 ID，第一次发送都可能已经启动回合。未确认送达的草稿不能转为插话或答复待处理请求。有请求待处理时，草稿保留在编辑框里。用户可以直接处理该请求，也可以修改正文后发送新的答复。</li>
+<li>新会话的第一条消息：重连后服务端列出该会话时，客户端读取它，已保存的行使这次发送落定。</li>
+</ul>
+<p class="note">代码：<code translate="no">apps/web</code> 下的 <code translate="no">lib/chat/send/returned-sends.ts</code> 和 <code translate="no">lib/net/ws/worker-capabilities.ts</code>。</p>
+
+<h3 id="terminal-repeat">终端客户端里的重复发送</h3>
+<p>终端客户端可以使用原来的请求 ID 重发同一条消息，连同首次发送在内最多发送三次。如果仍无法确认投递结果，客户端会保留消息和附件，供用户编辑。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">这次发送发生了什么</th><th scope="col">终端客户端的处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">收到回答前连接断开，下一个 Worker 公布了 <code translate="no">repeat_send</code></th><td>重复发送</td></tr>
+<tr><th scope="row"><code translate="no">request_admitted</code></th><td>继续跟踪原来的执行。查询执行状态失败或 20 秒内没有收到回答时，终端重新读取会话。</td></tr>
+<tr><th scope="row">明确拒绝</th><td>退回文本和文件，只退回一次；原因取自 <code translate="no">chat_response</code>，如果是<a href="#send-errors">错误帧</a>则显示固定的一句话；收到 <code translate="no">run_active</code> 时还会显示正在运行的那一轮</td></tr>
+<tr><th scope="row">收到回答前连接断开，而 Worker 没有公布 <code translate="no">repeat_send</code>、会话在另一台电脑上、已按过停止，或三次发送都丢失</th><td>退回文本，并说明它可能已经到达</td></tr>
+<tr><th scope="row">断开后两分钟没有新连接，或在没有连接时按 Esc 或 Ctrl-C</th><td>退回文本，不再自动发送。未经修改再次发送时，沿用原请求 ID 和内容。没有连接时输入的消息还不算发送：它在队列里等待，可以编辑或取回</td></tr>
+<tr><th scope="row">收到回答前离开了会话</th><td>消息留在原会话和分支的队列里，标记为 Delivery unconfirmed。无法确认 Worker 已有的新会话，把文本交给下一个新会话</td></tr>
+<tr><th scope="row">连接没有断开，但 10 秒没有回答</th><td>加载提示说明 Worker 还没有回答。客户端每 15 秒检查一次这些等待并 ping 这个连接，所以每项最多会再晚 15 秒</td></tr>
+<tr><th scope="row">一次 ping 25 秒没有回应</th><td>更换连接。这次发送随即按回答之前连接已断开处理；之后的连接再断开，两分钟也不会重新计算</td></tr>
+<tr><th scope="row">连接能回应 ping，但两分钟没有回答</th><td>退回文本，说明它可能已经送达；如果仍停留在这个会话，就重新读取它：有轮次在运行就显示</td></tr>
+</tbody>
+</table>
+<p>启动、<code translate="no">/resume</code>、切换分支和重新连接都通过同一套逻辑跟踪 <code translate="no">load_session</code> 请求。每次重试都使用新的请求 ID。旧请求的迟到响应无法覆盖当前分支或权限设置。队列会等到本次读取确认分支及其运行状态。</p>
+<p>Worker 展开斜杠命令期间，命令保留原来的排队位置。展开失败后，可以在队列中编辑原命令和附件。删除或编辑该行后，客户端会忽略迟到的展开结果。发送确认丢失后，直接重试未经修改的消息时会沿用上次展开的内容。</p>
+<p>在上述每种状态下，<code translate="no">/exit</code>、<code translate="no">/quit</code> 和连按两次 Ctrl-C 都能退出。无法确认 Worker 已收到的消息（包括队列）保存为该会话的草稿；如果会话本身也无法确认已存在，文本留给下一个新会话。</p>
+<p class="note">代码：<code translate="no">apps/cli/src/screens</code> 下的 <code translate="no">repl/turnLifecycle.ts</code>、<code translate="no">repl/sentMessage.ts</code>、<code translate="no">repl/useTurnQueue.ts</code> 和 <code translate="no">repl/useWsEvents.ts</code>。</p>
+
+<h3 id="send-errors">对应某次发送的错误</h3>
+<p>终端客户端和 iPhone App 每次传输都使用新的 <code translate="no">request_id</code>。重复发送时，<code translate="no">client_request_id</code> 在它的会话内保持不变。错误帧只有在以下各项都匹配时，才算是对一次尚未确认的发送的回答：</p>
+<ul>
+<li>动作 <code translate="no">chat</code>、会话，以及当前这次传输的 <code translate="no">request_id</code>。</li>
+<li><code translate="no">client_request_id</code>（帧里有这个字段时）。</li>
+<li>读取位置：内容为 <code translate="no">forbidden</code> 且没有 <code translate="no">data</code> 的 <code translate="no">error</code> 帧读顶层；<code translate="no">action_error</code> 和 <code translate="no">operation_error</code> 读 <code translate="no">data</code>。</li>
+</ul>
+<p>其他错误不改变任何等待中的消息。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">匹配的错误的代码</th><th scope="col">终端客户端</th><th scope="col">iPhone App</th></tr></thead>
+<tbody>
+<tr><th scope="row">在 <code translate="no">SEND_REFUSALS</code> 中，且是第一次传输：没有运行任何内容</th><td>退回文本和文件，只退回一次，并显示该代码固定的一句话</td><td>把消息标为未发送并显示这句话。Worker 正在停止时，排在后面的消息等待下一次连接</td></tr>
+<tr><th scope="row">其他代码，或重复传输收到的任何代码：轮次可能正在运行</th><td>把消息标为未确认，并读取会话</td><td>用同一个 <code translate="no">client_request_id</code> 再次询问，最多三次，之后说明消息可能已经送达。Worker 没有 <code translate="no">repeat_send</code> 时立即这样说明</td></tr>
+</tbody>
+</table>
+<p>这两个客户端都遵守<a href="#send-refusal">发送被拒绝时的规则</a>。重复传输是指 <code translate="no">request_pending</code>、连接断开或结果未确认之后的传输。</p>
+<p>收到 <code translate="no">request_pending</code> 后，两个客户端都在 <code translate="no">retry_after_ms</code> 之后再次询问：终端客户端只再问一次，计入次数；iPhone App 每次收到都再问，不计入次数。</p>
+<p class="note">代码：<code translate="no">repl/sendRefusal.ts</code> 和 <code translate="no">TelegramWorld.swift</code>。</p>
+
+<h2 id="restart-undecided">Worker 重启后的队列</h2>
+<p>重启后的 Worker 在启动数秒后才决定被中断的轮次是否继续。在此之前不会报告有轮次在运行，但此时发送的消息会取代被中断的轮次。因此 <code translate="no">session_loaded</code> 和 <code translate="no">run_state</code> 在决定之前带有 <code translate="no">restart_undecided: true</code>，其他时候不带这个字段。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">事件</th><th scope="col">Web、终端客户端和 iPhone App 的队列</th></tr></thead>
+<tbody>
+<tr><th scope="row">读取结果或运行状态带有该字段</th><td>等待</td></tr>
+<tr><th scope="row">作出决定：轮次继续、被取代、过期或放弃</th><td>Worker 向所有客户端发送不带该字段的 <code translate="no">run_state</code>。队列等继续的轮次结束，否则立即继续</td></tr>
+<tr><th scope="row">用户手动提交消息</th><td>立即发送，并取代被中断的轮次。在 iPhone 上，如果已有消息在等待，就排在它们后面</td></tr>
+<tr><th scope="row">重启后的 Worker 还没有查找被中断的轮次就回答了读取，结果里有一轮显示为正在运行</th><td>队列等待这一轮。确定它是否继续之后，Worker 向所有客户端发送 <code translate="no">run_state</code>；其中没有这一轮时，客户端结束它，终端客户端会重新读取会话</td></tr>
+<tr><th scope="row">没有收到决定</th><td>两种客户端都会在 15 秒后查询运行状态。60 秒内没有收到回答时，终端重新读取会话并等待结果，Web 客户端继续处理队列。</td></tr>
+<tr><th scope="row">Worker 不发送该字段</th><td>按会话空闲或正在运行处理</td></tr>
+</tbody>
+</table>
+<p>没有任何一次检查作出决定时，Worker 最多报告该字段 120 秒。只有用户能解决的意图，以及消息不会取代的定时任务和定期检查，都不报告该字段。</p>
+<p class="note">代码：<code translate="no">runtime/execution/recovery/restart.py</code>、<code translate="no">websocket_actions/session/run_state.py</code>、<code translate="no">lib/chat/send/send-queue.ts</code>、<code translate="no">TelegramWorld.swift</code>。</p>
 
 <h2 id="queue-card">队列卡片</h2>
 <p>输入框上方停靠的一张浮起卡片。标题显示行数和有多少加入当前轮，并可折叠卡片。</p>
@@ -103,8 +251,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">数据</th><th scope="col">位置</th></tr></thead>
 <tbody>
-<tr><th scope="row">普通队列项、附件</th><td>渲染进程内存</td></tr>
+<tr><th scope="row">队列项及其请求 id</th><td><code translate="no">localStorage</code>，按窗口保存；刷新后恢复。消息在发送前一刻离开存储</td></tr>
+<tr><th scope="row">输入框和队列的附件</th><td>IndexedDB 保留文件数据，直到确认送达或移除草稿。队列按顺序保存消息的附件标识。刷新页面或由其他窗口接管后，客户端在发送前核对附件是否齐全。读取失败时保留文件引用，后续消息仍可发送。重试时会重新读取附件，编辑时需重新添加附件。</td></tr>
+<tr><th scope="row">退回且没有回答的草稿的请求 id</th><td><code translate="no">localStorage</code>，最多 50 条；草稿发送或落定后移除</td></tr>
+<tr><th scope="row">录制发送被拒</th><td>录制引用和显示标记随草稿保留。用户主动重试时，录制随原消息一起发送。发送结果不确定时沿用原请求标识。向运行中的回合追加文字的命令不能发送录制。</td></tr>
 <tr><th scope="row">待确认的文本插话回执、已停止或结束的插话草稿</th><td>同窗口 session storage；刷新后恢复且不重放聊天；尽力而为，不是第二份命令日志</td></tr>
+<tr><th scope="row">待确认的追加指令</th><td>队列项保留命令标识。精简回执不含消息内容、操作者和结果数据。校验命令、执行、操作类型、预期版本和状态。完整读取和精简读取使用相同的权限检查。</td></tr>
 <tr><th scope="row">已接受的命令</th><td>服务端规范接受</td></tr>
 <tr><th scope="row">已应用的输入</th><td>持久化的用户消息</td></tr>
 </tbody>
@@ -125,7 +277,7 @@
 <ul>
 <li>排队两条后续消息，各自在上一轮结束后开始。</li>
 <li>工具运行时加入文本：同一执行和工具继续；指令进入之后的模型上下文。</li>
-<li>确认丢失：保留该行，重放同一命令且不重复投递。</li>
+<li>确认丢失或带附件刷新时，按编号查询，首次提交只发送一次。回执不匹配或不可用时，不放行原指令。</li>
 <li>已结束、不可用和不支持的目标保留输入并报告状态。</li>
 <li>切换范围不能插话到别的对话。</li>
 </ul>
@@ -134,13 +286,22 @@
 <tbody>
 <tr><th scope="row">输入准备</th><td>展开粘贴、附件、4,096 码点</td><td><code translate="no">submit-reliability.test.mjs</code></td></tr>
 <tr><th scope="row">目标归属</th><td>会话身份；快照替换；同执行版本重试</td><td><code translate="no">submit-reliability.test.mjs</code>、<code translate="no">test_execution_cursor_auth_audit.py</code></td></tr>
-<tr><th scope="row">重复和不确定命令</th><td>同信封重试；一个定时器；有界退避</td><td><code translate="no">submit-reliability.test.mjs</code></td></tr>
+<tr><th scope="row">重复和不确定命令</th><td>提交一次，根据回执查询状态进行有界退避</td><td><code translate="no">submit-reliability.test.mjs</code></td></tr>
 <tr><th scope="row">接纳前停止</th><td>快照和版本拒绝竞争时保留草稿</td><td><code translate="no">submit-reliability.test.mjs</code></td></tr>
-<tr><th scope="row">刷新和存储</th><td>已接受、确认丢失和已停止的命令；精确重放；存储被拒</td><td><code translate="no">test_queue_steer.py</code>、<code translate="no">submit-reliability.test.mjs</code></td></tr>
+<tr><th scope="row">发送期间停止</th><td>忙碌拒收、明确拒绝、停止回执迟到、空闲状态先到、重复事件、排队草稿及录制内容恢复</td><td><code translate="no">provisional-send.test.mjs</code></td></tr>
+<tr><th scope="row">刷新和存储</th><td>已接受、确认丢失和已停止的命令；按编号查询；存储被拒</td><td><code translate="no">test_queue_steer.py</code>、<code translate="no">submit-reliability.test.mjs</code></td></tr>
 <tr><th scope="row">流式</th><td>文本、推理和静默等待被打断；部分内容保留</td><td><code translate="no">test_streaming_steer.py</code></td></tr>
 <tr><th scope="row">工具和暂停</th><td>整批工具完成；暂停时的输入进入继续执行</td><td><code translate="no">test_safe_points.py</code>、<code translate="no">test_continue_step_steer.py</code></td></tr>
 <tr><th scope="row">持久命令</th><td>接受顺序、幂等、检查点回滚、持有者过期</td><td><code translate="no">test_safe_points.py</code>、<code translate="no">test_continue_step_steer.py</code></td></tr>
 <tr><th scope="row">重复发送</th><td>准入中、运行中、已结束和重启之后；随进程丢失的消息；已删除的会话</td><td><code translate="no">test_repeated_and_deleted_sends.py</code></td></tr>
+<tr><th scope="row">处理程序之前的拒绝</th><td>首次传输和重复发送时的全部共用帧；迟到、重复和不属于这次发送的帧</td><td><code translate="no">test_send_refusal_frames.py</code>、<code translate="no">test_turn_ownership.py</code>、<code translate="no">test_print_admission.py</code>、<code translate="no">returned-sends.test.mjs</code></td></tr>
+<tr><th scope="row">读取新分支</th><td>经 WebSocket 和 HTTP 切换后，原分支迟到的回答、错误和会话不存在；切换后再切回；读取失败；新连接；每次切换只读取一次</td><td><code translate="no">branch-switch.test.mjs</code>、<code translate="no">permission-mode.test.mjs</code></td></tr>
+<tr><th scope="row">重复发送，iOS</th><td>确认丢失、最多三次、没有 <code translate="no">repeat_send</code> 的 Worker、手动重发</td><td><code translate="no">test_ios_send.py</code></td></tr>
+<tr><th scope="row">对应某次发送的错误</th><td>全部共用的帧；两个会话同时发送，包括 <code translate="no">client_request_id</code> 相同的情况；迟到、重复和没有标识的错误；确认之后的错误</td><td><code translate="no">sendRefusal.test.tsx</code>、<code translate="no">test_ios_send.py</code></td></tr>
+<tr><th scope="row">各分支的权限，终端客户端</th><td>切换到另一分支再切回时的迟到响应；版本较低的分支；切换期间不写入；新会话的模式</td><td><code translate="no">permissionSetting.test.tsx</code></td></tr>
+<tr><th scope="row">重复发送，Web 客户端</th><td>接受前后连接断开；编辑过的副本；没有 <code translate="no">repeat_send</code> 的 Worker；回答丢失前后刷新页面；已删除和服务端不认识的会话</td><td><code translate="no">returned-sends.test.mjs</code>；浏览器中带文件刷新：<code translate="no">test_send_page_close.py</code></td></tr>
+<tr><th scope="row">重复发送，终端客户端</th><td>到达前、确认前和轮次结束后丢失，有无 <code translate="no">repeat_send</code>；最多三次；拒绝；每种状态下退出；连接没有断开却没有回答，连接有效或已失效</td><td><code translate="no">workerRestart.test.tsx</code></td></tr>
+<tr><th scope="row">重启后的队列</th><td>四种决定之前的字段；先继续轮次，再发排队的消息；手动提交的消息；没有收到决定；刷新后恢复的行</td><td><code translate="no">test_restart_undecided.py</code>、<code translate="no">workerRestart.test.tsx</code>、<code translate="no">send-queue.test.mjs</code>、<code translate="no">restored-queue-run-state.test.mjs</code></td></tr>
 <tr><th scope="row">历史</th><td>取消的部分回复；显式下一轮前驱；会话头不回退</td><td><code translate="no">test_streaming_steer.py</code>、<code translate="no">test_queue_steer.py</code></td></tr>
 </tbody>
 </table>

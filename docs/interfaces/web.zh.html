@@ -156,7 +156,7 @@
 <tr><th scope="row">插话长度</th><td>最多 4,096 字符，含每个附件的名称行；更长的留在队列</td></tr>
 <tr><th scope="row">插话附件</th><td>像已发送消息一样保存，按路径读取，支持图片的模型能看到</td></tr>
 <tr><th scope="row">排队文本</th><td>重新加载、关窗和重启后保留；下一个窗口在空闲时按序发送；两个窗口不会发送同一条</td></tr>
-<tr><th scope="row">排队附件</th><td>只在该窗口内存中</td></tr>
+<tr><th scope="row">排队附件</th><td>保存在本机。附件读取失败时，消息会保留在队列中。点击<strong>重试读取附件并发送</strong>，或编辑消息后重新添加附件。后续消息仍可发送。</td></tr>
 <tr><th scope="row">待处理插话、未确认投递</th><td>同样恢复，并复用原命令。重试绑定原执行；原执行被替换时指令保持未发送。</td></tr>
 <tr><th scope="row">停止后</th><td>队列等释放后按序发送。被停止取消的指令留作未发送草稿。</td></tr>
 <tr><th scope="row">已消费的补充</th><td>显示在回复前后两段之间；没有边界记录的旧历史显示在回复之前</td></tr>
@@ -180,7 +180,7 @@
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">发送的消息</th><td>立即显示，确认前为待定。随后出现占位（双环标记，减少动态时静止）；文本、thinking 和工具块按序流式显示。非默认 Agent 的回复带其名称。</td></tr>
-<tr><th scope="row">断开时</th><td>发送的消息进入队列。确认前连接断开时不自动重发。</td></tr>
+<tr><th scope="row">断开时</th><td>发送的消息进入队列。确认前连接断开时不自动重发：文本和文件回到输入框或队列。如果服务端其实已收到，退回的副本会自行移除。原样再发不会启动第二个轮次。</td></tr>
 <tr><th scope="row">刷新</th><td>恢复活动执行及其控件，包括审批等待后。没有输出不代表结束；过时的 Worker 注册不会让执行保持活动。</td></tr>
 <tr><th scope="row">历史读取失败</th><td>显示重试并保留缓存消息。读取 15 秒过期；重试不重新提交；迟到的响应不会替换更新的响应。</td></tr>
 <tr><th scope="row">快照过期</th><td><strong>Retry history</strong> 重读位置，<strong>Go to latest history</strong> 打开最新</td></tr>
@@ -370,7 +370,7 @@
 <tr><th scope="row"><strong>重新生成</strong></th><td>把用户轮次作为同级重新运行</td></tr>
 <tr><th scope="row"><strong>保存并重新发送</strong>，编辑消息后</th><td>分叉该轮。磁盘文件不变。</td></tr>
 <tr><th scope="row"><strong>回退到这里</strong>的可用性</th><td>每条已发送的用户消息都有；所在分支运行中或上传文件时不可用，提示里写明原因。消息和附件放回输入框，排在草稿之前。</td></tr>
-<tr><th scope="row">回退恢复什么</th><td>只恢复编辑工具的改动。只被 Shell 改过的文件和提交都保留。之后被另一段对话改过的文件不动，并会列出。</td></tr>
+<tr><th scope="row">回退恢复什么</th><td>恢复编辑工具的改动。Shell 命令运行期间发生变化的文件可能是你自己改的，对话框会列出它们，不勾选就保持原样。提交保留。之后被另一段对话改过的文件不动，并会列出。</td></tr>
 <tr><th scope="row"><strong>已回退到这里</strong>、<strong>撤销回退</strong>、<strong>重做回退</strong></th><td>回退的轮次保留，这一行标出位置。再次发送在旁边新增版本。撤销和重做只移动对话。</td></tr>
 <tr><th scope="row"><strong>从这里分叉</strong></th><td>新对话，含到这条消息及其回复为止的历史；这段对话不变。新对话顶部的<strong>分支自</strong>横幅引用这条消息，<strong>回到原会话</strong>回到它所在的位置。它和回退也在右键菜单里。</td></tr>
 <tr><th scope="row">‹ N / M ›</th><td>切换版本；不删除</td></tr>

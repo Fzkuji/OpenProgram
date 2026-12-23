@@ -30,7 +30,7 @@
 .diff{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0}
 /* Pending line comments float over the bottom of the diff until sent. */
 .diff:has(.commentBar) .diffBody{padding-bottom:64px}
-.commentBar{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 6px 6px 14px;border:1px solid var(--border-light);border-radius:var(--radius-full);background:var(--bg-primary);box-shadow:var(--shadow-popover);white-space:nowrap}
+.commentBar{position:absolute;left:50%;bottom:14px;z-index:var(--z-floating);transform:translateX(-50%);display:flex;align-items:center;gap:6px;max-width:calc(100% - 24px);overflow-x:auto;padding:6px 6px 6px 14px;border:1px solid var(--border-light);border-radius:calc(var(--radius-md) + 6px); /* shape: concentric around --radius-md buttons */ background:var(--bg-primary);box-shadow:var(--shadow-popover);white-space:nowrap}
 .commentCount{margin-right:6px;font-size:var(--fs-sm);color:var(--text-primary)}
 /* Review with agent at work: its mark breathes, nothing else announces it. */
 .busy{animation:reviewBusy 1.4s ease-in-out infinite}

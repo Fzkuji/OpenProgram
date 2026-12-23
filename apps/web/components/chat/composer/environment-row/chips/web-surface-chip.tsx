@@ -1,5 +1,6 @@
 "use client";
 
+import { useShallow } from "zustand/react/shallow";
 import { SolarIcon } from "@/components/solar-icons";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { hidePagePreview, restorePagePreview } from "@/lib/browser/browser-resource-projection";
@@ -24,30 +25,31 @@ import { cn } from "@/lib/utils";
  *  already, and leaves the preview of another page alone. */
 export function WebSurfaceChip({ sessionId }: { sessionId: string | null }) {
   const { text } = useTranslation();
-  const activeId = useCenterTabs((state) => state.activeId);
-  useCenterTabs((state) => state.splitWebTabId);
-  const tabs = useCenterTabs((state) => state.tabs);
-  const groups = useCenterTabs((state) => state.groups);
   const pipTabId = useWebTabPip((s) => s.tabId);
   const backgroundTabId = useWebTabPip((s) => s.backgroundTabId);
   const backgroundOwnerTabId = useWebTabPip((s) => s.backgroundOwnerTabId);
   const pipSessionId = useWebTabPip((s) => s.ownerSessionId);
-  const surface = surfaceRefForChat(sessionId);
-  const restoreId = !pipTabId && backgroundTabId && backgroundOwnerTabId
-    && activeId === backgroundOwnerTabId
-    && pipCoversCenter(backgroundTabId, backgroundOwnerTabId, { tabs, activeId, groups })
-    ? backgroundTabId
-    : null;
-  const floating = !!pipTabId && !!sessionId && pipSessionId === sessionId;
-  if (!surface && !restoreId && !floating) return null;
-
-  // The page the chip names, which the preview folds into (web-tab-pip-motion.ts).
-  const names = surface?.tab_id ?? restoreId ?? (floating ? pipTabId : null) ?? "";
-  const toggle = restoreId === names ? "restore" : floating && pipTabId === names ? "close" : null;
-  const restoreTab = toggle ? tabs.find((tab) => tab.id === names) : undefined;
-  const url = surface?.url || (restoreTab?.kind === "web" ? restoreTab.url : "");
-  const title =
-    surface?.title || restoreTab?.title || new URL(url || "about:blank").hostname || "Web";
+  // The chat, its paired page, and the preview may all change independently.
+  // A new tab list alone does not change the chip or what a click targets.
+  const page = useCenterTabs(useShallow(({ activeId, tabs, groups }) => {
+    const surface = surfaceRefForChat(sessionId);
+    const restoreId = !pipTabId && backgroundTabId && backgroundOwnerTabId
+      && activeId === backgroundOwnerTabId
+      && pipCoversCenter(backgroundTabId, backgroundOwnerTabId, { tabs, activeId, groups })
+      ? backgroundTabId
+      : null;
+    const floating = !!pipTabId && !!sessionId && pipSessionId === sessionId;
+    if (!surface && !restoreId && !floating) return null;
+    const names = surface?.tab_id ?? restoreId ?? (floating ? pipTabId : null) ?? "";
+    const toggle = restoreId === names ? "restore" : floating && pipTabId === names ? "close" : null;
+    const restoreTab = toggle ? tabs.find((tab) => tab.id === names) : undefined;
+    const url = surface?.url || (restoreTab?.kind === "web" ? restoreTab.url : "");
+    const title =
+      surface?.title || restoreTab?.title || new URL(url || "about:blank").hostname || "Web";
+    return { names, toggle, restoreId, title };
+  }));
+  if (!page) return null;
+  const { names, toggle, restoreId, title } = page;
   const className =
     `${cn(buttonVariants({ variant: "elevated", size: "sm" }))} status-badge ${styles.surfaceChip}`;
   const body = (

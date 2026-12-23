@@ -57,11 +57,12 @@ def test_runner_retries_interrupted_delivery_once(store_fixture, tmp_path, monke
     updates = SelfUpdateStore()
     updates.create(replace(_request(), session_id="p1", origin_assistant_id="a1"))
     updates.transition("su_test", UpdatePhase.ABORTED)
-    original_write = SessionLog.write_history if failure == "history" else SelfUpdateStore._write_json
+    original_write = SessionLog.append_records if failure == "history" else SelfUpdateStore._write_json
     failures = []
 
     def interrupted_write(self, *args, **kwargs):
-        relevant = (args[-1].get("metadata", {}).get("source") == "self_update_result"
+        relevant = (any((data.get("payload") or {}).get("metadata", {}).get("source") == "self_update_result"
+                        for _type, data in args[0])
                     if failure == "history" else args[0].name == "delivery.json")
         if relevant and not failures:
             failures.append(failure)
@@ -69,7 +70,7 @@ def test_runner_retries_interrupted_delivery_once(store_fixture, tmp_path, monke
         return original_write(self, *args, **kwargs)
 
     monkeypatch.setattr(SessionLog if failure == "history" else SelfUpdateStore,
-                        "write_history" if failure == "history" else "_write_json", interrupted_write)
+                        "append_records" if failure == "history" else "_write_json", interrupted_write)
     runner = JobRunner(max_workers=1)
     try:
         assert failures == [failure]

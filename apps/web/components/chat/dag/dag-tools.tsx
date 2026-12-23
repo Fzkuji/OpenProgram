@@ -13,8 +13,9 @@
  */
 
 import { capsOf, useKeybindings } from "@/lib/keybindings/use-keybindings";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import {
+  Check,
   Copy,
   Scan,
   Trash2,
@@ -22,6 +23,8 @@ import {
   X,
 } from "lucide-react";
 
+import { copyText } from "@/lib/clipboard";
+import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import {
   clearSelection,
@@ -46,6 +49,7 @@ function DagSelectionBar() {
   const bindings = useKeybindings().resolved;
   const caps = (id: string) => capsOf(bindings, id);
   useSelectionVersion();
+  const [copied, setCopied] = useState(false);
   const ids = selectedIds();
   const pending = deletionPending();
   const last = lastDeletion();
@@ -81,9 +85,23 @@ function DagSelectionBar() {
       </button>
       <button type="button" className="dag-select-act"
         data-tip={text("Copy node IDs", "复制节点 ID")}
-        onClick={() => { void navigator.clipboard?.writeText(ids.join("\n")); }}>
-        <Copy size={14} strokeWidth={2} />
-        <span>{text("Copy ID", "复制 ID")}</span>
+        onClick={() => {
+          void copyText(ids.join("\n")).then((ok) => {
+            if (!ok) {
+              showToast(text("Could not copy node IDs", "未能复制节点 ID"), { tone: "error" });
+              return;
+            }
+            setCopied(true);
+            showToast(
+              ids.length === 1
+                ? text("Node ID copied", "已复制节点 ID")
+                : text(`Copied ${ids.length} node IDs`, `已复制 ${ids.length} 个节点 ID`),
+            );
+            window.setTimeout(() => setCopied(false), 1200);
+          });
+        }}>
+        {copied ? <Check size={14} strokeWidth={2} /> : <Copy size={14} strokeWidth={2} />}
+        <span>{copied ? text("Copied", "已复制") : text("Copy ID", "复制 ID")}</span>
       </button>
       <button type="button" className="dag-select-act dag-select-danger"
         disabled={pending}

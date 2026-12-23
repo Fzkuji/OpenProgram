@@ -6,6 +6,7 @@ import type {
   RevisionChange,
   RevisionDraft,
 } from "@/lib/execution/execution-debugger";
+import type { WaitAnswerCommand, WaitDeclineCommand } from "@/lib/net/ws/wire.generated";
 
 export class ExecutionApiError extends Error {
   readonly status: number;
@@ -159,9 +160,7 @@ export async function getExecutionDebuggerState(
   );
 }
 
-export type WaitCommand = Omit<ExecutionCommand, "action"> & {
-  action: "execution.wait.answer" | "execution.wait.decline";
-};
+export type WaitCommand = WaitAnswerCommand | WaitDeclineCommand;
 
 export async function postExecutionCommand(
   command: ExecutionCommand | WaitCommand,
@@ -188,6 +187,25 @@ export async function postExecutionCommand(
     ...commandResult,
     execution: (body.execution || body.data && (body.data as Record<string, unknown>).execution) as ExecutionSnapshot | undefined,
   } as CommandResult;
+}
+
+/** Check the original command without sending its message or files again. */
+export async function getExecutionCommandReceipt(
+  identity: Omit<ExecutionCommand, "payload">,
+  signal: AbortSignal,
+  conversationSessionId: string,
+): Promise<CommandResult> {
+  const query = new URLSearchParams({ conversation_session_id: conversationSessionId, receipt_only: "1" });
+  const { command } = await request<{
+    command?: CommandResult & { execution_id: string; kind: string; expected_version: number };
+  }>(`/api/execution/command/${encodeURIComponent(identity.command_id)}?${query}`, { signal, cache: "no-store" });
+  if (!command || command.command_id !== identity.command_id
+      || command.execution_id !== identity.execution_id || command.kind !== identity.action
+      || command.expected_version !== identity.expected_version
+      || !["accepted", "applying", "applied", "rejected"].includes(command.status)) {
+    throw new ExecutionApiError(200, "invalid_command", "The command receipt does not match the request.");
+  }
+  return command;
 }
 
 /** Take back a steer that still waits for its safe point. `withdrawn` is
@@ -219,20 +237,17 @@ export async function postExecutionWait(input: {
   outcome: "answer" | "decline";
   value?: unknown;
 }): Promise<CommandResult> {
-  const action = input.outcome === "answer" ? "answer" : "decline";
-  const command: ExecutionCommand = {
-    type: "execution.command",
-    action: `execution.wait.${action}` as ExecutionCommand["action"],
+  const envelope = {
     command_id: crypto.randomUUID(),
     execution_id: input.execution_id,
     expected_version: input.expected_version,
-    payload: {
-      wait_id: input.wait_id,
-      generation: input.generation,
-      ...(input.outcome === "answer" ? { answer: input.value } : { reason: input.value }),
-    },
   };
-  return postExecutionCommand(command);
+  const wait = { wait_id: input.wait_id, generation: input.generation };
+  return postExecutionCommand(input.outcome === "answer"
+    ? { type: "execution.command", action: "execution.wait.answer", ...envelope,
+      payload: { ...wait, answer: input.value } }
+    : { type: "execution.command", action: "execution.wait.decline", ...envelope,
+      payload: { ...wait, reason: input.value as string | undefined } });
 }
 
 type RevisionAction =

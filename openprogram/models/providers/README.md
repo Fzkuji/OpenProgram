@@ -23,7 +23,7 @@ here hold only model, auth and wire code.
 - **`adapters/`** — Per-provider adapters: one directory per provider, each with a ``provider.json``
 - **`catalog/`** — Which providers and models exist and are enabled
 - **`failures/`** — Classifying a failed provider request and mending it or failing it
-- **`http_transport/`** — HTTP transport shared by the provider adapters: clients, timeouts, the
+- **`http_transport/`** — HTTP transport shared by the provider adapters: clients, the process's
 - **`oauth/`** — OAuth credential management for AI providers
 - **`recording/`** — Record, replay and capture provider requests
 - **`request_hygiene/`** — What a request is cleaned of before it leaves: secrets and email

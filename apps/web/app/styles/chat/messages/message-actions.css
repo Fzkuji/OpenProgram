@@ -64,21 +64,18 @@
     transform var(--motion-fast) var(--ease-standard);
 }
 /* Inside a burst there is no spacer (`is-grouped-next` omits the footer node
-   for the tight 6px gap), so the row floats on a surface under its bubble. */
+   for the tight 6px gap), so the row floats on a surface under its bubble.
+   Concentric: 12px outer (`--radius-xl`) = 4px padding + 8px button (`rounded-md`). */
 .message.user.is-grouped-next .message-actions.user-msg-actions {
   top: calc(100% + 2px);
-  padding: 2px 4px;
+  padding: 4px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-xl);
   background: var(--bg-input);
   box-shadow: var(--shadow-popover);
 }
 .message-actions.user-msg-actions .message-timestamp {
   padding: 0 4px 0 6px;
-}
-.message-actions.user-msg-actions .message-action-btn,
-.message-actions.user-msg-actions .message-nav-btn {
-  border-radius: var(--radius-full);
 }
 .message.user:hover .message-actions.user-msg-actions,
 .message.user:focus-within .message-actions.user-msg-actions {
@@ -87,9 +84,23 @@
   transform: translateY(0);
 }
 
+/* On touch tablets / hybrid touch devices (not the PhoneApp shell, which
+   surfaces actions via long-press PhoneMessageMenu), keep user message
+   actions visible and interactive instead of hiding them completely. */
 @media (hover: none) {
-  .message-actions.user-msg-actions {
+  .message.user .message-actions.user-msg-actions {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+  .message.user.is-grouped-next {
+    margin-bottom: calc(var(--ui-button-h-xs) + 12px);
+  }
+  .phone-app .message-actions.user-msg-actions {
     display: none;
+  }
+  .phone-app .message.user.is-grouped-next {
+    margin-bottom: 0;
   }
 }
 
@@ -138,17 +149,6 @@
 .message-action-btn[disabled] {
   opacity: 0.4;
   cursor: not-allowed;
-}
-
-/* ContextGit — run-active gating. When an agent run is in flight,
-   grey out Edit and Retry buttons so the user can't fork mid-run
-   (the server rejects it anyway with 409, but the UI should make
-   the rule obvious). Copy and Branch stay enabled — they don't
-   fork the DAG. */
-[data-run-active="true"] .message-action-btn[data-action="retry"],
-[data-run-active="true"] .message-action-btn[data-action="edit"] {
-  opacity: 0.35;
-  pointer-events: none;
 }
 
 /* < N / M > sibling navigator. Lives INSIDE .message-actions so it

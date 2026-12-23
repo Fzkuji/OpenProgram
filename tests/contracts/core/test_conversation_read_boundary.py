@@ -8,7 +8,9 @@ conversations may do it unless reading them is its purpose.
    A metadata method answers for a conversation that is not in memory with
    ``list_history`` raising.
 2. The lists the app shows (sidebar, projects, imports, search results) are
-   answered under the same condition.
+   answered under the same condition. What shows a number made from the messages
+   (memory status, the always-on inbox, ``list_agents``) is too, once the
+   conversations' facts are stored.
 3. Read from the source: no loop over conversations reaches a content method,
    except in the functions of ``MAY_READ_EACH``, each with its reason. An entry
    that no longer needs to be there fails, so the list only shrinks.
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -35,6 +38,7 @@ SID = "s1"
 METADATA = {
     "branch_entries": lambda store: store.branch_entries(SID),
     "close": lambda store: store.close(),
+    "facts_for": lambda store: store.facts_for([SID], wait=0),
     "count_sessions": lambda store: store.count_sessions(),
     "get_branch_meta": lambda store: store.get_branch_meta(SID, "a1"),
     "get_search_index": lambda store: store.get_search_index(),
@@ -50,23 +54,28 @@ METADATA = {
     "read_disk_meta": lambda store: store.read_disk_meta(SID),
     "read_run_rows": lambda store: store.read_run_rows(SID),
     "reading_cached_index": lambda store: store.reading_cached_index().__enter__(),
+    "reconcile_index": lambda store: (store._row_logs.clear(), store.reconcile_index()),
     "release_idle": lambda store: store.release_idle(0),
     "session_workdir": lambda store: store.session_workdir(SID),
     "sessions_with_binding": lambda store: store.sessions_with_binding("telegram", None),
+    "search_messages": lambda store: store.search_messages("zircon"),  # of conversations already indexed
+    "search_sessions": lambda store: store.search_sessions("zircon"),
     "state_file": lambda store: store.state_file(SID, "todo.json").exists(),
     "state_file_at": lambda store: store.state_file_at(store.session_workdir(SID), "todo.json").exists(),
+    "unindexed_count": lambda store: store.unindexed_count(),
 }
 
 #: Methods that read the messages.
 CONTENT = frozenset({
-    "branch_holding", "branch_tail", "get_branch", "get_branch_ids", "get_branch_since",
-    "get_branch_token_stats", "get_deepest_leaf", "get_descendants", "get_messages", "get_messages_by_id",
+    "branch_holding", "branch_tail", "conversation_facts", "get_branch", "get_branch_ids", "get_branch_outline",
+    "get_branch_since", "get_branch_token_stats", "get_deepest_leaf", "get_descendants", "get_messages", "get_messages_by_id",
     "get_node", "get_nodes", "get_tool_call_messages",
     "has_nodes",  # of a conversation that has one; a draft is recognised without
     "has_persisted_ancestor", "latest_user_text",
     "list_archived_branches",  # of a conversation with an archived branch
-    "list_branches", "message_exists", "message_was_written", "read_index", "read_turn_records", "search_messages",
-    "transcript_appended", "transcript_children", "transcript_rows", "transcript_state",
+    "list_branches", "message_exists", "message_was_written", "read_index", "read_turn_records",
+    "transcript_appended", "transcript_children", "transcript_outline", "transcript_rows", "transcript_shape",
+    "transcript_state",
 })
 
 #: Methods that change a conversation. What decides on a write reads what the
@@ -98,9 +107,7 @@ MAY_READ_EACH = {
     "openprogram.programs._authoring.reports.sources:conversation_candidates":
         "quotes what the owner wrote during the week, from the 20 latest conversations",
     "openprogram.programs.tools.agents.send_message.list_agents.list_agents:_list_agents_impl":
-        "shows an Agent the live branches of the conversations it may write to",
-    "openprogram.runtime.conversation.always_on.pending:items":
-        "a report counts as answered when a later message of the user is in its conversation",
+        "finds the branch of each agent a conversation started, by message ids; the others answer from their facts",
     "openprogram.runtime.conversation.always_on.runtime:recover_reports":
         "once per Worker start: looks for the message of a report under an hour old",
     "openprogram.runtime.execution.projections.dag:reconcile_interrupted_runs":
@@ -109,12 +116,10 @@ MAY_READ_EACH = {
         "finds a run whose conversation the caller did not name; stops at the first match",
     "openprogram.runtime.jobs.store:reconcile_orphans":
         "once per Worker start: writes a lost job's outcome into the conversation that started it",
-    "openprogram.state.memory.runtime.writer_status:pending_turn_count":
-        "counts the turns not yet written to memory, by the marker on each message",
+    "openprogram.state.store.session.reading.index_refresh:refresh":
+        "writes the search rows and the facts of the conversations that changed; keeps none in memory",
     "openprogram.state.memory.session_watcher:_scan_locked":
         "writes idle conversations to memory from their messages; keeps none in memory",
-    "openprogram.state.store.session.session_store.index:IndexOperations._rebuild_index":
-        "rebuilds a lost registry; a conversation without a stored preview shows its last question",
 }
 
 
@@ -131,17 +136,23 @@ def test_every_store_method_is_declared():
     assert _public_methods(SessionStore) == set(declared)
 
 
+def test_a_read_only_store_refuses_every_write():
+    assert SessionStore._WRITES == WRITE
+
+
 def test_an_undeclared_store_method_is_noticed():
     grown = type("Grown", (SessionStore,), {"peek": lambda self, session_id: None})
     assert _public_methods(grown) - {*METADATA, *CONTENT, *WRITE} == {"peek"}
 
 
 @pytest.fixture
-def written(tmp_path):
+def written(tmp_path, monkeypatch):
     """Conversations as an earlier process left them: branches, an archived
     conversation, one in a project; the last message of each is a reply."""
     from openprogram.state.store.project import project_store
 
+    # The projects and the agent made here are not left to the tests after this one, nor theirs taken.
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     (tmp_path / "work").mkdir()
     project = project_store.resolve_project(tmp_path / "work", name="Project")
     store = SessionStore(tmp_path / "sessions")
@@ -238,6 +249,50 @@ def test_a_list_reads_no_messages(cold, monkeypatch, name):
     shown = ask(cold)
     assert cold.read == [] and not cold._sessions
     assert sorted(shown) == sorted(expected(cold))
+
+
+@pytest.fixture
+def cold_with_facts(written, request):
+    """``cold``, after an earlier process stored each conversation's facts."""
+    store = SessionStore(written[0])
+    for sid in ("s0", SID, "s2"):
+        assert store.conversation_facts(sid)
+    store.close()
+    return request.getfixturevalue("cold")
+
+
+def _memory_status() -> None:
+    from openprogram.state.memory import store
+    from openprogram.state.memory.retrieval import inspect
+
+    writer = inspect.status(store.ensure())["writer"]
+    assert writer["pending_turns"] == 9 and "pending_turns_unknown" not in writer
+
+
+def _always_on_inbox() -> None:
+    from openprogram.runtime.agent_registry import manager
+    from openprogram.runtime.conversation.always_on import pending
+    from openprogram.runtime.conversation.always_on import store as reports
+
+    manager.create("main", name="Main", make_default=True)
+    manager.update("main", {"always_on": {"enabled": True}})
+    answered = reports.add_report(SID, title="Merge?", body="", kind="approval")
+    reports.update_report(SID, answered["id"], at=time.time() - 3600)
+    waiting = reports.add_report("s0", title="Deploy?", body="", kind="approval")
+    assert [item["report_id"] for item in pending.items()] == [waiting["id"]]
+
+
+def _list_agents() -> None:
+    from openprogram.programs.tools.agents.send_message.list_agents.list_agents import _list_agents_impl
+
+    lines = _list_agents_impl(scope="all", include_preview=True).splitlines()
+    assert f"  - to={SID}:a1 «first» — 2 turns, <1k chars" in lines and lines.count("      “found”") == 4
+
+
+@pytest.mark.parametrize("ask", [_memory_status, _always_on_inbox, _list_agents])
+def test_what_shows_a_number_made_from_the_messages_reads_the_stored_one(cold_with_facts, ask):
+    ask()
+    assert cold_with_facts.read == [] and not cold_with_facts._sessions
 
 
 def test_the_import_list_reads_no_messages(cold, tmp_path):

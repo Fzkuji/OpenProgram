@@ -1,6 +1,8 @@
 """SessionStore messages operations."""
 from __future__ import annotations
 from . import shared
+from .._message_adapter import TranscriptOutline, outline
+from ..nodes import with_texts
 from .preview import message_preview
 
 
@@ -163,16 +165,11 @@ class MessagesOperations:
                 advance_branch(meta, session_id, node.id, idx.nodes_by_id)
             elif not caller:
                 carry_branch(meta, predecessor, node.id)
-            activity_at = shared.time.time()
-            meta["updated_at"] = activity_at
-            self._store_meta(session_log, idx, meta)
-        # Registry: every appended message bumps updated_at（最新一次聊天
-        # 时间，侧栏排序键）；user 消息顺带刷新 preview（debounced to disk）。
-        fields: dict[str, shared.Any] = {"updated_at": activity_at}
-        if node.role == "user" and node.output:
-            fields["preview"] = message_preview(node.output)
-        self._update_index_entry(session_id, **fields)
-        self._schedule_index_flush()
+            meta["updated_at"] = shared.time.time()
+            # A message is what moves a conversation up the list, and the only
+            # thing that changes its preview line.
+            self._store_meta(session_log, idx, meta, lists=True, preview=(
+                message_preview(node.output) if node.role == "user" and node.output else None))
         self._mark_search_dirty(session_id)
 
 
@@ -190,8 +187,10 @@ class MessagesOperations:
         ``fields`` are the reply as it now stands, for this process's index.
         ``change`` is what was added since the last write
         (``session_log.apply_stream_changes``) and is all the log records;
-        without it the fields are recorded whole. ``quiet`` writes without
-        fsync and tells no observer: a reply's streaming text.
+        without it the fields are recorded whole. A change also advances the
+        reply's ``metadata.extra`` here, unless ``fields`` bring it whole; its
+        blocks must not be changed by the caller afterwards. ``quiet`` writes
+        without fsync and tells no observer: a reply's streaming text.
         """
         self._update_node(session_id, node_id, fields, quiet=quiet, stream=change)
 
@@ -235,20 +234,14 @@ class MessagesOperations:
         self, session_id: str, node_id: str, fields: dict[str, shared.Any], *, quiet: bool,
         stream: shared.Optional[dict] = None,
     ) -> None:
-        pair = self._open(session_id)
-        if pair is None:
-            return
-        session_log, idx = pair
-        old_path = session_log.path
         # The node is changed in the index and recorded under the
         # conversation's write lock: another thread of this process that
         # absorbs a foreign write rebuilds the index under the same lock,
         # and must not do so between this change and its line.
-        with self._head_file_lock(session_log):
-            if session_log.path != old_path:
-                idx.rebuild(session_log.list_history(), session_log.read_meta(),
-                                       shared._node_conv_predecessor, shared._node_caller,
-                                       skipped_lines=session_log.skipped_lines)
+        with self._opened_for_write(session_id, settled=stream is None) as pair:
+            if pair is None:
+                return
+            session_log, idx = pair
             node = idx.nodes_by_id.get(node_id)
             if node is None:
                 return
@@ -302,6 +295,8 @@ class MessagesOperations:
                 if "output" in fields:
                     self.spill_large_node(session_id, node)
                 if isinstance(metadata, dict):
+                    if "extra" in metadata:
+                        idx.settle_streams()  # Replaced whole: no earlier change may follow it.
                     current = node.metadata if isinstance(node.metadata, dict) else {}
                     node.metadata = {**current, **metadata}
                     if metadata:
@@ -320,6 +315,9 @@ class MessagesOperations:
                 )
                 payload = {**stream, **({"metadata": merged_meta} if merged_meta else {})}
                 session_log.stream_node(node_id, payload, quiet=quiet)
+                if not isinstance(metadata, dict) or "extra" not in metadata:
+                    # After the line: a caller whose write failed sends the same change again.
+                    idx.stream_changed(node_id, stream)
         if not quiet:
             self._mark_search_dirty(session_id)
 
@@ -337,14 +335,16 @@ class MessagesOperations:
             return
         session_log, idx = pair
         with self._head_file_lock(session_log):
-            for node_id, patch in patches.items():
-                node = idx.nodes_by_id.get(node_id)
-                if node is None:
-                    continue
+            idx.settle_streams()
+            selected = {key: value for key, value in patches.items() if key in idx.nodes_by_id}
+            # Publish no metadata in the live index until every patch
+            # has reached the same durable record.
+            session_log.patch_metadata_batch(selected)
+            for node_id, patch in selected.items():
+                node = idx.nodes_by_id[node_id]
                 current = node.metadata if isinstance(node.metadata, dict) else {}
                 node.metadata = {**current, **patch}
                 idx.metadata_patched(node)
-                session_log.patch_node(node_id, {}, patch)
 
 
     def merge_node_metadata(
@@ -356,11 +356,29 @@ class MessagesOperations:
 
     def transcript_state(self, session_id: str) -> shared.Optional[tuple]:
         """What a transcript view compares to know the store has not moved."""
-        pair = self._open(session_id)
+        pair = self._open(session_id, settled=False)
         if pair is None:
             return None
         idx = pair[1]
         return (idx.token, len(idx.nodes_by_seq), idx.next_seq, idx.head_id, idx.shape_version)
+
+    def transcript_outline(self, session_id: str) -> list[dict[str, shared.Any]]:
+        """``get_messages`` for a reader of the conversation's shape: the same
+        rows, whose texts are read from the log only when asked for."""
+        pair = self._open(session_id, settled=False)
+        if pair is None:
+            return []
+        idx = pair[1]
+        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+        return [shared._node_to_outline(n, session_id) for n in idx.all_nodes() if _is_conversation_node(n, hidden)]
+
+    def transcript_shape(self, session_id: str) -> TranscriptOutline:
+        """``transcript_outline`` with the plain calls of replies kept as ids only."""
+        pair = self._open(session_id, settled=False)
+        if pair is None:
+            return TranscriptOutline([], {}, {})
+        hidden = set(pair[1].meta.get("rewind_hidden_nodes") or [])
+        return outline(pair[1].all_nodes(), lambda node: _is_conversation_node(node, hidden), hidden, session_id)
 
     def transcript_appended(self, session_id: str, start: int, stop: int) -> list[dict[str, shared.Any]]:
         """The conversation rows among the nodes stored at positions ``start`` to ``stop``."""
@@ -373,23 +391,29 @@ class MessagesOperations:
 
     def transcript_rows(self, session_id: str, ids) -> list[dict[str, shared.Any]]:
         """The conversation rows among these ids; a hidden or unknown id is skipped."""
-        pair = self._open(session_id)
-        if pair is None:
-            return []
-        nodes = (pair[1].nodes_by_id.get(row_id) for row_id in ids)
-        hidden = set(pair[1].meta.get("rewind_hidden_nodes") or [])
-        return [shared._node_to_msg(n, session_id) for n in nodes if n is not None and _is_conversation_node(n, hidden)]
+        def found() -> list[shared.Call]:
+            pair = self._open(session_id)
+            if pair is None:
+                return []
+            nodes = (pair[1].nodes_by_id.get(row_id) for row_id in ids)
+            hidden = set(pair[1].meta.get("rewind_hidden_nodes") or [])
+            return [n for n in nodes if n is not None and _is_conversation_node(n, hidden)]
+
+        return [shared._node_to_msg(n, session_id) for n in with_texts(found)]
 
     def transcript_children(self, session_id: str, parent_id: str) -> list[dict[str, shared.Any]]:
         """The conversation rows hanging from ``parent_id`` by either edge."""
-        pair = self._open(session_id)
-        if pair is None:
-            return []
-        idx = pair[1]
-        hidden = set(pair[1].meta.get("rewind_hidden_nodes") or [])
-        ids = dict.fromkeys([*idx.children_by_predecessor.get(parent_id, ()), *idx.children_by_caller.get(parent_id, ())])
-        nodes = (idx.nodes_by_id.get(child) for child in ids)
-        return [shared._node_to_msg(n, session_id) for n in nodes if n is not None and _is_conversation_node(n, hidden)]
+        def found() -> list[shared.Call]:
+            pair = self._open(session_id)
+            if pair is None:
+                return []
+            idx = pair[1]
+            hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+            ids = dict.fromkeys([*idx.children_by_predecessor.get(parent_id, ()), *idx.children_by_caller.get(parent_id, ())])
+            nodes = (idx.nodes_by_id.get(child) for child in ids)
+            return [n for n in nodes if n is not None and _is_conversation_node(n, hidden)]
+
+        return [shared._node_to_msg(n, session_id) for n in with_texts(found)]
 
     def get_node(self, session_id: str, node_id: str) -> shared.Optional[shared.Call]:
         """One raw Call node from the session index, or None."""
@@ -398,13 +422,15 @@ class MessagesOperations:
 
     def get_messages_by_id(self, session_id: str, ids: tuple[str, ...] | list[str]) -> list[dict[str, shared.Any]]:
         """These rows as messages, in the order asked; an unknown id is skipped."""
-        pair = self._open(session_id)
-        if pair is None:
-            return []
-        nodes = pair[1].nodes_by_id
-        hidden = set(pair[1].meta.get("rewind_hidden_nodes") or [])
-        return [shared._node_to_msg(nodes[row_id], session_id) for row_id in ids
-                if row_id in nodes and row_id not in hidden]
+        def found() -> list[shared.Call]:
+            pair = self._open(session_id)
+            if pair is None:
+                return []
+            by_id = pair[1].nodes_by_id
+            hidden = set(pair[1].meta.get("rewind_hidden_nodes") or [])
+            return [by_id[row_id] for row_id in ids if row_id in by_id and row_id not in hidden]
+
+        return [shared._node_to_msg(n, session_id) for n in with_texts(found)]
 
     def get_tool_call_messages(self, session_id: str, function: str) -> list[dict[str, shared.Any]]:
         """Conversation messages for tool calls to ``function`` without materializing every node."""
@@ -429,12 +455,13 @@ class MessagesOperations:
         return out
 
     def get_messages(self, session_id: str, *, limit: shared.Optional[int] = None) -> list[dict[str, shared.Any]]:
-        pair = self._open(session_id)
-        if pair is None:
-            return []
-        _session_log, idx = pair
-        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
-        nodes = [n for n in idx.all_nodes() if _is_conversation_node(n, hidden)]
-        if limit is not None:
-            nodes = nodes[-limit:]
-        return [shared._node_to_msg(n, session_id) for n in nodes]
+        def found() -> list[shared.Call]:
+            pair = self._open(session_id)
+            if pair is None:
+                return []
+            _session_log, idx = pair
+            hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+            nodes = [n for n in idx.all_nodes() if _is_conversation_node(n, hidden)]
+            return nodes if limit is None else nodes[-limit:]
+
+        return [shared._node_to_msg(n, session_id) for n in with_texts(found)]

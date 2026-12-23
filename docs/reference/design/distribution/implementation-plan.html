@@ -53,7 +53,9 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Contract</th></tr></thead>
 <tbody>
 <tr><th scope="row">Capabilities</th><td><code translate="no">web</code>, <code translate="no">providers</code>, <code translate="no">mcp</code>, <code translate="no">memory</code>, <code translate="no">channels</code>, <code translate="no">search</code>, <code translate="no">tui.ink</code>, <code translate="no">browser.playwright</code></td></tr>
-<tr><th scope="row">Pinned</th><td>CPython 3.12.10 and uv 0.11.16 in <code translate="no">scripts/release/product-runtime.json</code></td></tr>
+<tr><th scope="row">Pinned</th><td>CPython 3.12.16 and uv 0.13.17 in <code translate="no">scripts/release/product-runtime.json</code></td></tr>
+<tr><th scope="row">Security releases of Python</th><td><code translate="no">python-pin.py</code> compares the pin with python.org's releases of the same minor version, and the release workflow stops before any build when more than one is missing. <code translate="no">verify-product-runtime.py</code> refuses a base whose interpreter is not the pinned one. The main CI jobs and the development runtime read the same pin, so what is tested and measured is what users run. A new pin makes a new base: every user downloads it once</td></tr>
+<tr><th scope="row">JSON</th><td><code translate="no">orjson</code>, a dependency of the product itself, used only through <code translate="no">openprogram/host/_platform/json_codec.py</code>. That module states the rules for integers past 64 bits, NaN, half surrogate pairs, key order and types JSON has no form for, and leaves such values to the standard module. The check of a built base fails without <code translate="no">orjson</code></td></tr>
 <tr><th scope="row">Programs</th><td>None bundled. Computer use is a built-in tool and needs no bundled model.</td></tr>
 <tr><th scope="row">Rejected distributions</th><td>PyTorch, torchvision, OpenCV, EasyOCR, sentence-transformers, triton, <code translate="no">nvidia-*</code>, <code translate="no">cuda-*</code></td></tr>
 <tr><th scope="row">Host requirement</th><td>System Git for Session and Memory history; no launcher bundles Git</td></tr>

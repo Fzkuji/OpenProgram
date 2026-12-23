@@ -446,7 +446,8 @@ writer=controller</pre>
 </tbody>
 </table>
 <dl class="pairs">
-<dt>恢复页</dt><dd><code translate="no">/healthz</code> 失败 120 秒、无切换和迁移、版本不在观察期或没有备选时显示。列出和设置页相同的版本，编号来自 <code translate="no">version-numbers.json</code>，不含从未提交的候选。选择后写 <code translate="no">writer=shell</code>。可重新播种代码，绝不覆盖非空 <code translate="no">repo/</code>；有更新的 App 时提供“下载”。不依赖 Python 和 worker。</dd>
+<dt>恢复页</dt><dd>worker <a href="#silent-worker">一直无应答</a>、无切换和迁移、版本不在观察期或没有备选时显示。列出和设置页相同的版本，编号来自 <code translate="no">version-numbers.json</code>，不含从未提交的候选。选择后写 <code translate="no">writer=shell</code>。可重新播种代码，绝不覆盖非空 <code translate="no">repo/</code>；有更新的 App 时提供“下载”。不依赖 Python 和 worker。</dd>
+<dt id="silent-worker">worker 无应答</dt><dd><code translate="no">/healthz</code> 失败满 120 秒；worker 进程还在时为 10 分钟。进程还在的，20 秒后等待页就说明这一点，并提供<strong>重启后台进程</strong>。满 10 分钟时，不是由这个 App 启动的存活 worker 先被重启一次，并重新计时。</dd>
 <dt>停止 worker</dt><dd>在恢复页移动 <code translate="no">current</code> 或完整 App 更新重启切换到新外壳之前。POSIX：<code translate="no">SIGTERM</code>，等 8 秒让它按顺序退出，然后 <code translate="no">SIGKILL</code>。Windows：写 worker 会读取的 <code translate="no">worker.stop</code> 请求，等 8 秒让它按顺序退出，然后 <code translate="no">taskkill /T /F</code>。20 秒后 worker 仍在则什么都不改。</dd>
 <dt><code translate="no">shell_compat</code></dt><dd>一个范围：shell 声明 min 和 max，每个新 shell 接受上一个 compat。<code translate="no">spawnWorker</code> 以及恢复和撤销列表按它过滤。</dd>
 <dt>切换期间</dt><dd><code translate="no">appInstallInProgress()</code> 在所有平台读 <code translate="no">switching</code>：pid 存活且在期限内时 shell 等待，不启动也不重启。</dd>
@@ -506,8 +507,8 @@ writer=controller</pre>
 </ol>
 <h3>部署</h3>
 <ol start="4">
-<li><code translate="no">openprogram dev deploy &lt;sha&gt;</code>，开发版已在服务该提交时跳过。这会重启发起请求的 worker。</li>
-<li>对 <code translate="no">18200</code> 运行 <code translate="no">system_probe</code> 和浏览器探测。通过：<code translate="no">succeeded</code>，由重启后的 worker 交付。失败：<code translate="no">aborted</code>；提交留在 <code translate="no">dev</code> 上，由下一个提交修复。</li>
+<li><code translate="no">openprogram dev deploy &lt;sha&gt;</code>，开发版已在服务该提交时跳过。<a href="../distribution/dev-instance.zh.html#what-a-deploy-restarts">代码变了</a>时会重启发起请求的 worker。</li>
+<li>对 <code translate="no">18200</code> 运行 <code translate="no">system_probe</code> 和浏览器探测。通过：<code translate="no">succeeded</code>，由那时运行的 worker 交付。失败：<code translate="no">aborted</code>；提交留在 <code translate="no">dev</code> 上，由下一个提交修复。</li>
 </ol>
 <p class="note">这里的撤销是在 <code translate="no">dev</code> 上 <code translate="no">git revert</code>，和其他改动一样提交。试运行引擎和版本布局由测试用临时 <code translate="no">HOME</code> 和临时端口运行。</p>
 

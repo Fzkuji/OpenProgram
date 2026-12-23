@@ -50,10 +50,17 @@ window.innerWidth = 1200;
 window.innerHeight = 800;
 const resizeObservers = new Set();
 window.ResizeObserver = class {
+  targets = new Set();
   constructor(callback) { this.callback = callback; resizeObservers.add(this); }
-  observe() {} disconnect() { resizeObservers.delete(this); } unobserve() {}
+  observe(el) { this.targets.add(el); } disconnect() { resizeObservers.delete(this); } unobserve(el) { this.targets.delete(el); }
 };
 globalThis.ResizeObserver = window.ResizeObserver;
+// Reported by hand, like the sizes: `mounted` stands for a change of the pane's content.
+const mutationObservers = new Map();
+globalThis.MutationObserver = window.MutationObserver = class {
+  constructor(callback) { this.callback = callback; }
+  observe(target, options) { mutationObservers.set(this, { target, options }); } disconnect() { mutationObservers.delete(this); }
+};
 window.requestAnimationFrame = () => 0;
 window.cancelAnimationFrame = () => {};
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
@@ -253,4 +260,99 @@ test("window release ends a drag when the native page consumes pointerup", async
       assert.ok(useWebTabPip.getState().rect.width < moved.width, "next resize must not be blocked by the old drag");
     });
   } finally { globalThis.Event = previousEvent; }
+});
+
+test("a free preview stands above the message input and beside the pane's controls, however the input grows", async () => {
+  const parent = document.body;
+  const chat = document.createElement("div");
+  chat.dataset.centerTabId = "s:a";
+  chat.className = "center-pane-chat";
+  const input = document.createElement("div");
+  input.setAttribute("data-composer-input-area", "");
+  const controls = document.createElement("div");
+  controls.className = "chat-view-controls";
+  chat.append(input, controls);
+  parent.append(chat);
+  let inputTop = 650;
+  const previousRect = parent.getBoundingClientRect;
+  parent.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 800);
+  chat.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 800);
+  input.getBoundingClientRect = () => new DOMRect(0, inputTop, 1000, 800 - inputTop);
+  controls.getBoundingClientRect = () => new DOMRect(948, 16, 36, 96);
+  const previousStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => ({ display: "flex" });
+  Object.defineProperty(window.HTMLElement.prototype, "offsetParent", { configurable: true, get() { return parent; } });
+  try {
+    await withPip(async ({ host }) => {
+      const pip = host.querySelector('[data-pip="true"]');
+      const place = () => Object.fromEntries(["left", "top", "width", "height"].map(key => [key, parseFloat(pip.style[key])]));
+      const report = () => act(async () => { for (const ro of [...resizeObservers]) ro.callback(); });
+      const clear = where => {
+        const { left, top, width, height } = place();
+        assert.ok(top + height <= inputTop, `${where}: over the message input (${JSON.stringify(place())})`);
+        assert.ok(left + width <= 948 || top >= 112, `${where}: over the controls (${JSON.stringify(place())})`);
+        assert.ok(left >= 0 && top >= 0 && left + width <= 1000, `${where}: outside the pane`);
+      };
+      await report();
+      clear("where it opens");
+      await act(async () => useWebTabPip.getState().setRect({ x: 678, y: 579, width: 300, height: 198.75 }));
+      await report();
+      clear("dropped in the bottom-right corner");
+      const rest = place();
+      assert.ok([...resizeObservers].some(ro => ro.targets?.has(input)), "the input's own height is watched");
+      inputTop = 420;
+      await report();
+      clear("with a long message in the input");
+      assert.equal(place().width, 300, "it moves up rather than shrink");
+      inputTop = 650;
+      await report();
+      assert.deepEqual(place(), rest, "and returns when the message is sent");
+      await act(async () => useWebTabPip.getState().setRect({ x: 678, y: 60, width: 300, height: 198.75 }));
+      await report();
+      clear("over the controls");
+      // The graph view's zoom column stands under the controls. The pane keeps its size.
+      const observers = () => [...mutationObservers].filter(([, { target }]) => target === chat);
+      const column = document.createElement("div");
+      column.className = "dag-zoom-column";
+      column.getBoundingClientRect = () => new DOMRect(948, 128, 36, 270);
+      const besideColumn = where => {
+        const { left, top, width } = place();
+        assert.ok(left + width <= 948 || top >= 398, `${where}: over the zoom column (${JSON.stringify(place())})`);
+      };
+      assert.deepEqual(observers().map(([, { options }]) => [options.attributeFilter, options.subtree]),
+        [[["data-center-view"], false]], "the transcript's own changes are not watched");
+      await act(async () => useWebTabPip.getState().setRect({ x: 678, y: 200, width: 300, height: 198.75 }));
+      await report();
+      chat.append(column);
+      for (const [ro] of observers()) ro.callback();
+      assert.ok([...resizeObservers].some(ro => ro.targets.has(column)), "the column is watched once the view shows it");
+      await report();
+      besideColumn("in the graph view");
+      column.remove();
+      await report();
+      assert.ok(![...resizeObservers].some(ro => ro.targets.has(column)));
+      assert.equal(place().left, 678, "and returns in the conversation view");
+      // A pane can mount its input after the preview (a split's pane loads late).
+      input.remove();
+      await report();
+      assert.equal(observers()[0][1].options.subtree, true, "the pane's content is watched while the input is absent");
+      await act(async () => useWebTabPip.getState().setRect({ x: 678, y: 579, width: 300, height: 198.75 }));
+      await report();
+      chat.append(input);
+      for (const [ro] of observers()) ro.callback();
+      assert.ok([...resizeObservers].some(ro => ro.targets.has(input)), "the input is watched as soon as it is there");
+      assert.equal(observers()[0][1].options.subtree, false);
+      await report();
+      clear("with an input mounted later");
+      // The header with Close stays reachable in a pane the input nearly fills.
+      inputTop = 10;
+      await report();
+      assert.ok(place().height >= 30);
+    });
+  } finally {
+    delete window.HTMLElement.prototype.offsetParent;
+    globalThis.getComputedStyle = previousStyle;
+    parent.getBoundingClientRect = previousRect;
+    chat.remove();
+  }
 });

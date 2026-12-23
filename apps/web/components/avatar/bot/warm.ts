@@ -6,12 +6,15 @@
  * result for the page's life. A menu that shows seventeen Agents for the
  * first time asked for all of that in one frame, over half a second with
  * the page frozen. Here the shapes are prepared one per task instead, with
- * frame-budget yielding between tasks and genuine-idle gating for background
- * catalogue pre-warming (skipping hidden documents and busy streaming frames).
- * Until its shape is ready a character shows as its flat glyph (./glyph.ts)
+ * frame-budget yielding between tasks, and only those somebody is about to
+ * see: the shapes of characters on the page, then, in genuine idle time, those
+ * a control will show once it is opened (warmShapes, called as the user goes
+ * for it). One shape cannot be split, and is longer than any idle period, so
+ * preparing the whole catalogue at every page load dropped frames for shapes
+ * most pages never draw. Hidden documents and busy streaming frames are
+ * skipped. Until its shape is ready a character shows as its flat glyph (./glyph.ts)
  * in its colours, the same size and place.
  */
-import { BOT_SHAPES } from "./catalog";
 import type { BotRuntime } from "./runtime";
 
 interface IdleDeadlineLike {
@@ -173,12 +176,17 @@ export function wantShape(shape: string): void {
   schedule();
 }
 
-/** Start preparing once the renderer is in: wanted shapes first, then the
- *  whole catalogue in idle time. */
+/** Prepare `shapes` in idle time, after those a character waits for: for a
+ *  control that will show them, when the pointer or the focus reaches it. */
+export function warmShapes(shapes: readonly string[]): void {
+  queue = [...queue, ...new Set(shapes.filter((shape) => !ready.has(shape) && !queue.includes(shape)))];
+  schedule();
+}
+
+/** Start preparing once the renderer is in. */
 export function startWarming(next: BotRuntime): void {
   if (runtime) return;
   runtime = next;
-  queue = [...queue, ...BOT_SHAPES.filter((shape) => !queue.includes(shape))];
   schedule();
 }
 

@@ -13,6 +13,7 @@ import {
   subscribeSeededSandboxState,
   writeSessionUiSnapshot,
 } from "@/lib/session-store/session-ui-snapshot";
+import { showsBranch } from "./shown-branch.ts";
 
 export { clearSeededSandboxState, seedSandboxState };
 
@@ -27,10 +28,12 @@ interface SandboxState {
 export function useSandboxToggle(sessionId: string | null, persisted = true) {
   const branchId = useSessionScope((s) => s.settings.active_branch_id ?? null);
   const rawSandbox = useSessionScope((s) => s.settings.sandbox);
+  // Until the branch switched to is read, its sandbox choice is unknown.
+  const switching = useSessionScope((s) => s.settings.branchSettingsPending === true);
   const snapshotSandbox = sessionId ? readSessionUiSnapshot(sessionId)?.sandbox : undefined;
   const sandbox = typeof rawSandbox === "boolean"
     ? rawSandbox
-    : typeof snapshotSandbox === "boolean"
+    : typeof snapshotSandbox === "boolean" && !switching
       ? snapshotSandbox
       : true;
   const patchSettings = useSessionScope((s) => s.patchSettings);
@@ -51,6 +54,7 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
 
   const apply = useCallback((d: SandboxState | null) => {
     if (!d || d.error || typeof d.sandbox !== "boolean") return false;
+    if (sessionId && !showsBranch(sessionId, branchId)) return true;
     setAvailable(d.sandbox_available !== false);
     setReason(d.sandbox_unavailable_reason ?? null);
     patchSettings({ sandbox: d.sandbox });
@@ -73,16 +77,18 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
     // received its authoritative sandbox flag and availability inside session_loaded.
     const maybeRequest = () => {
       if (!sessionId || !persisted || controller.signal.aborted) return;
+      // A load can select a branch before React replaces the old listener.
+      if (!showsBranch(sessionId, branchId)) return;
+      const settings = useSessionStore.getState?.().composerSettingsBySession?.[sessionId];
       const seededHit = readSeededSandboxState(sessionId, branchId);
-      const storeSandbox = useSessionStore.getState?.().composerSettingsBySession?.[sessionId]?.sandbox;
-      const hasSandbox = typeof rawSandboxRef.current === "boolean" || typeof storeSandbox === "boolean";
+      const hasSandbox = typeof rawSandboxRef.current === "boolean" || typeof settings?.sandbox === "boolean";
       if (seededHit && hasSandbox) return;
       void wsRequest<SandboxState>("set_sandbox", { session_id: sessionId, ...branchTarget(branchId) },
         "sandbox_changed", { requestId: true, signal: controller.signal },
       ).then((d) => { if (!controller.signal.aborted) apply(d); });
     };
     let unsubscribe: (() => void) | undefined;
-    if (sessionId && persisted && !(hit && typeof rawSandboxRef.current === "boolean")) {
+    if (sessionId && persisted && !switching && !(hit && typeof rawSandboxRef.current === "boolean")) {
       if (useSessionStore.getState?.().transcriptReadStatus?.[sessionId] === "loading" && typeof useSessionStore.subscribe === "function") {
         unsubscribe = useSessionStore.subscribe((s) => {
           if (s.transcriptReadStatus?.[sessionId] === "loading") return;
@@ -95,10 +101,10 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
       }
     }
     return () => { unsubscribe?.(); controller.abort(); operation.current?.abort(); };
-  }, [sessionId, branchId, persisted, apply]);
+  }, [sessionId, branchId, switching, persisted, apply]);
 
   const toggleSandbox = useCallback(() => {
-    if (!available || busy.current) return;
+    if (!available || busy.current || (sessionId && !showsBranch(sessionId, branchId))) return;
     operation.current?.abort();
     const controller = new AbortController();
     operation.current = controller;

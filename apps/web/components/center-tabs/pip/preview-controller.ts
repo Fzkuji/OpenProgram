@@ -1,6 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useCanvasOverview } from "@/lib/tabs/canvas/canvas-overview";
 import { useNativeWindows } from "@/lib/browser/control/native-window-store";
@@ -27,11 +28,19 @@ export function usePreviewController() {
   const app = usePreviewSelection(sessionId);
   const page = usePreviewSelection(ownerSessionId);
   const { target } = app;
-  const operated = useNativeWindows(s => sessionId ? s.windows[sessionId] : undefined);
-  const used = useUsedApplications(s => sessionId ? s.applications[sessionId] : undefined);
+  // Ownership depends on window identity. Only the desktop surface reads
+  // the image sequence, so a new frame cannot rerender the dock or page.
+  const appWindow = useNativeWindows(useShallow(s => {
+    if (overview || !sessionId || !target?.startsWith(NATIVE_WINDOW_TARGET)) return null;
+    const operated = s.windows[sessionId];
+    if (!operated || NATIVE_WINDOW_TARGET + operated.windowId !== target) return null;
+    const { windowId, pid, appName, windowTitle } = operated;
+    return { sessionId, windowId, pid, appName, windowTitle };
+  }));
+  const used = useUsedApplications(s => sessionId && target?.startsWith(APPLICATION_TARGET)
+    ? s.applications[sessionId] : undefined);
   const terminal = useTerminalResources(s => target?.startsWith(TERMINAL_TARGET)
     ? s.rows[target.slice(TERMINAL_TARGET.length)] : undefined);
-  const appWindow = operated && NATIVE_WINDOW_TARGET + operated.windowId === target ? operated : null;
   const shownTerminal = terminal && sessionId && terminal.session_ids.includes(sessionId)
     && terminal.status === "running" ? terminal : null;
   const application = used && APPLICATION_TARGET + used.instanceId === target ? used : null;
@@ -49,22 +58,21 @@ export function usePreviewController() {
   };
 }
 
-/** A split can leave the owner's graph mounted but without layout. Only
- * the visible frame observes its slot, and only a measured slot can dock. */
+/** PipFrame measures a newly bound slot before paint. A split can keep
+ * that slot mounted without layout. Watch for it disappearing or returning. */
 export function usePreviewDock(live: boolean, expanded: boolean, sessionId: string | null) {
   const docked = useWebTabPip(s => s.docked);
-  const dockSlot = useWebTabPip(s => live && !expanded ? s.dockSlot : null);
-  const [measured, setMeasured] = useState<HTMLElement | null>(null);
+  const dockSlot = useWebTabPip(s => live && !expanded && s.dockSlot?.sessionId === sessionId
+    ? s.dockSlot.element : null);
+  const [hidden, setHidden] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!dockSlot) return;
     const ro = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      setMeasured(width > 0 && height > 0 ? dockSlot : null);
+      setHidden(width > 0 && height > 0 ? null : dockSlot);
     });
     ro.observe(dockSlot);
     return () => ro.disconnect();
   }, [dockSlot]);
-  const dockedHere = docked && !!dockSlot && measured === dockSlot
-    && (!dockSlot.dataset.pipSession || dockSlot.dataset.pipSession === sessionId);
-  return { dockSlot, dockedHere };
+  return { dockSlot, dockedHere: docked && !!dockSlot && hidden !== dockSlot };
 }

@@ -1,8 +1,35 @@
-/** Preserve logical response order across fragments and live notifications.
- *  `onWhole` hears each reply as soon as its last fragment is in, also when
- *  an earlier transfer still holds it back from the ordered result. */
+type Notification = {
+  type?: string;
+  request_id?: unknown;
+  data?: {
+    type?: string; request_id?: unknown; session_id?: unknown;
+    run_seq?: unknown; run_active?: unknown; run_task?: Record<string, unknown> | null;
+  };
+};
+
+/** Mirror QueuedWebSocket's priority rules. Sequence numbers order run
+ * observations only. User messages, acknowledgements and execution updates
+ * are independent of that sequence and must retain their wire order. */
+function notificationOrder(message: Notification | null): "heartbeat" | "probe" | "progress" | "ordered" {
+  const data = message?.data;
+  if (message?.request_id || data?.request_id) return "ordered";
+  if (message?.type === "pong") return "heartbeat";
+  if (message?.type === "run_state" && data
+      && typeof data.session_id === "string" && data.session_id.trim()
+      && typeof data.run_seq === "number" && Number.isSafeInteger(data.run_seq) && data.run_seq > 0
+  ) {
+    const task = data.run_task;
+    if (data.run_active === false && task == null) return "probe";
+    if (data.run_active === true && task && [task.msg_id, task.execution_id, task.op_id]
+      .some(id => typeof id === "string" && id.trim())) return "probe";
+  }
+  const kind = message?.type === "chat_response" ? data?.type : message?.type;
+  return kind === "progress" || kind === "context_stats" ? "progress" : "ordered";
+}
+
+/** Preserve logical response order across fragments and live notifications. */
 export function createHistoryFragmentDecoder(onWhole?: (wire: string) => void) {
-  type Slot = { wire?: string; size: number };
+  type Slot = { wire?: string; size: number; barrier?: boolean };
   const order: Slot[] = [];
   const pending = new Map<string, { index: number; parts: string[]; slot: Slot }>();
   let total = 0;
@@ -30,8 +57,10 @@ export function createHistoryFragmentDecoder(onWhole?: (wire: string) => void) {
         const message = (parsed === undefined ? JSON.parse(wire) : parsed) as ReturnType<typeof JSON.parse>;
         if (message?.type !== 'history_fragment') {
           if (!order.length) return [wire];
+          const kind = notificationOrder(message);
+          if (kind === "heartbeat" || (kind === "probe" && !order.some(slot => slot.barrier))) return [wire];
           reserve(wire.length);
-          order.push({ wire, size: wire.length });
+          order.push({ wire, size: wire.length, barrier: kind !== "progress" });
           return drain();
         }
         const data = message.data;
@@ -64,7 +93,15 @@ export function createHistoryFragmentDecoder(onWhole?: (wire: string) => void) {
   };
 }
 
-export type WsFrame = { type?: unknown; data?: Record<string, unknown> };
+export type WsFrame = {
+  type?: unknown;
+  data?: Record<string, unknown>;
+  // Authorization runs before the action. Its error envelope is flat.
+  error?: unknown;
+  action?: unknown;
+  request_id?: unknown;
+  session_id?: unknown;
+};
 type FrameListener = (frame: WsFrame) => void;
 
 const readers = new WeakMap<WebSocket, Set<FrameListener>>();

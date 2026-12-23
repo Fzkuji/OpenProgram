@@ -27,6 +27,7 @@ import {
   writeSessionUiSnapshot,
 } from "@/lib/session-store/session-ui-snapshot";
 import { useTranslation } from "@/lib/i18n";
+import { showsBranch } from "./shown-branch.ts";
 
 export { clearSeededPermissionLoaded, seedAntigravityPreset, seedSessionPermissionLoaded };
 import { harnessOf } from "@/lib/models/harnesses";
@@ -245,7 +246,11 @@ export function usePermissionMode(): PermissionModeHook {
   const settings = useBoundComposerSettings();
   const sid = useSessionScope((s) => s.sid);
   const branchId = settings.active_branch_id ?? null;
-  const [pending, setPending] = useState(false);
+  // Until the branch switched to is read, its mode and the version a write
+  // must name are unknown.
+  const switching = settings.branchSettingsPending === true;
+  const [writing, setPending] = useState(false);
+  const pending = writing || switching;
   const [error, setError] = useState<string | null>(null);
   const [defaultMode, setDefaultMode] = useState<PermissionMode>(DEFAULT_MODE);
   const [externalPreset, setExternalPreset] = useState<string | null>(() => getAntigravityPreset());
@@ -266,7 +271,7 @@ export function usePermissionMode(): PermissionModeHook {
   const stored = (
     settings.effective_permission
     || settings.permission_mode
-    || validSnapshotMode
+    || (switching ? null : validSnapshotMode)
     || defaultMode
   ) as PermissionMode;
   const mode: PermissionMode = shownMode(harnessId, stored);
@@ -293,6 +298,7 @@ export function usePermissionMode(): PermissionModeHook {
   const apply = useCallback((data: { mode?: unknown; version?: unknown; external_permission_preset?: unknown } | null) => {
     if (!data) return;
     applyPreset(data);
+    if (sid && !showsBranch(sid, branchId)) return;
     const patch = permissionSnapshotPatch(settingsRef.current, data);
     if (patch) setComposerSettings(patch);
     if (sid && typeof data.mode === "string" && VALID_MODES.has(data.mode as PermissionMode)) {
@@ -303,7 +309,7 @@ export function usePermissionMode(): PermissionModeHook {
           : {}),
       });
     }
-  }, [sid, setComposerSettings, applyPreset]);
+  }, [sid, branchId, setComposerSettings, applyPreset]);
   useEffect(() => {
     let active = true;
     generation.current += 1;
@@ -311,9 +317,11 @@ export function usePermissionMode(): PermissionModeHook {
     setPending(false);
     const cachedPreset = getAntigravityPreset();
     if (isAntigravity) setExternalPreset(cachedPreset);
-    if (!sid) return () => { active = false; };
+    if (!sid || switching) return () => { active = false; };
     const maybeRequest = () => {
       if (!active) return;
+      // A load can select a branch before React replaces the old listener.
+      if (!showsBranch(sid, branchId)) return;
       const storeSettings = useSessionStore.getState?.().composerSettingsBySession?.[sid];
       const hasVersion =
         settingsRef.current.permission_version !== undefined
@@ -354,7 +362,7 @@ export function usePermissionMode(): PermissionModeHook {
     }
     maybeRequest();
     return () => { active = false; };
-  }, [sid, branchId, isAntigravity, apply, applyPreset]);
+  }, [sid, branchId, switching, isAntigravity, apply, applyPreset]);
   const refresh = useCallback(() => {
     if (!isAntigravity || pending) return;
     const operationGeneration = generation.current;
@@ -370,7 +378,8 @@ export function usePermissionMode(): PermissionModeHook {
     });
   }, [isAntigravity, pending, sid, branchId, apply, applyPreset]);
   const set = useCallback((m: PermissionMode) => {
-    if (pending) return;
+    // The store changes before this component draws the switch.
+    if (pending || (sid && !showsBranch(sid, branchId))) return;
     setError(null);
     setPending(true);
     const operationGeneration = generation.current;
@@ -381,7 +390,7 @@ export function usePermissionMode(): PermissionModeHook {
       const current = expectedVersion !== undefined ? { version: expectedVersion } : await wsRequest<{ mode?: unknown; version?: number; error?: string; external_permission_preset?: unknown }>(
         "set_permission", { session_id: sid, ...branchTarget(branchId) }, "permission_changed", { requestId: true },
       );
-      if (operationGeneration !== generation.current) return;
+      if (operationGeneration !== generation.current || (sid && !showsBranch(sid, branchId))) return;
       if (current?.error === "session_not_found") {
         setComposerSettings({ permission_mode: m, effective_permission: m });
         return;
@@ -394,7 +403,7 @@ export function usePermissionMode(): PermissionModeHook {
         "set_permission", { session_id: sid, ...branchTarget(branchId), mode: m, expected_version: expectedVersion ?? current.version },
         "permission_changed", { requestId: true },
       );
-      if (operationGeneration !== generation.current) return;
+      if (operationGeneration !== generation.current || (sid && !showsBranch(sid, branchId))) return;
       apply(result ?? current);
       if (sid && result && !result.error) {
         writeSessionUiSnapshot(sid, { permission_mode: m });

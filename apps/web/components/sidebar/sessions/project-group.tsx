@@ -29,6 +29,7 @@ export interface SidebarProject extends EditableProject {
   is_default: boolean;
   /** The machine the project's folder is on. */
   machine_id?: string;
+  machine_name?: string;
   session_count: number;
   unarchived_session_count?: number;
   session_ids?: string[];
@@ -133,6 +134,7 @@ const ProjectGroupBody = memo(function ProjectGroupBody({
           parent={parent}
           path={project.path}
           machineId={underMachine || project.is_default ? undefined : project.machine_id}
+          machineName={project.machine_name}
           collapsed={!expanded}
           onToggle={() => actions.toggle(key)}
           onNewSession={() => actions.newSession(id)}
@@ -205,18 +207,18 @@ export interface ProjectGroupProps extends ProjectBodyProps {
  */
 const itemKey = (item: Pick<ProjectBodyProps, "project" | "groupKey">): string => item.groupKey ?? item.project.id;
 
-const ProjectGroup = memo(function ProjectGroup({ offset, offsetX, dropSide, dragging, dropGrow, wide, skip, ...body }: ProjectGroupProps) {
+const ProjectGroup = memo(function ProjectGroup({ offset, offsetX, dropSide, dragging, dropGrow, wide, skip: _skip, ...body }: ProjectGroupProps) {
   const key = itemKey(body);
   return (
     <div data-project-id={key} data-flip={`project:${key}`}
       // In a wide sidebar's columns each project is a card.
-      className={`${styles.projectGroup} relative flex flex-col gap-px`
-        // Every card of a wide list is in the page; one out of view costs no layout or paint.
-        // Painting is clipped to the card then, so not while a drag draws past it.
-        + (skip ? " wide:[content-visibility:auto]" : "")}
+      // Do NOT apply `content-visibility: auto` / `contain: paint` here: it
+      // creates a stacking context that traps `.card` (z-index: -1) above
+      // `#convList`'s shared <HoverTrack /> (z-index: 0) and hard-clips
+      // <ActivePill /> (z-index: 1) when switching sessions across cards.
+      className={`${styles.projectGroup} relative flex flex-col gap-px`}
       style={{ zIndex: dragging ? 5 : undefined,
         transform: offset || offsetX || dragging ? `translate(${offsetX}px, ${offset}px)${dragging ? " scale(1.02)" : ""}` : undefined,
-        ...(skip ? { containIntrinsicBlockSize: `${cardHeight(body)}px` } : null),
         // The drop frame (::after) reaches past the box to take in the gap the rows opened.
         ...(dropGrow ? { "--drop-grow-top": `${dropGrow.top}px`, "--drop-grow-bottom": `${dropGrow.bottom}px` } as React.CSSProperties : {}) }}
       data-dragging={dragging || undefined}

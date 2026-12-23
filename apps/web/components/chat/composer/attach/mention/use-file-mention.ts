@@ -143,17 +143,23 @@ export function useFileMention({
   // field can report caret coordinates (the markdown editor can).
   useLayoutEffect(() => {
     if (!atToken || !activeToken) { setFileMenuPos(null); return; }
-    const ta = textareaRef.current as (HTMLTextAreaElement & {
-      coordsAt?: (pos: number) => { left: number; top: number } | null;
-    }) | null;
-    if (!ta) return;
-    const rect = ta.getBoundingClientRect();
-    const at = ta.coordsAt?.(atToken.start);
-    setFileMenuPos({
-      left: Math.max(8, Math.min(at?.left ?? rect.left + 8, window.innerWidth - 268)),
-      top: 0,
-      bottom: Math.max(8, window.innerHeight - rect.top + 6),
-    });
+    const place = () => {
+      const ta = textareaRef.current as (HTMLTextAreaElement & {
+        coordsAt?: (pos: number) => { left: number; top: number } | null;
+      }) | null;
+      if (!ta) return;
+      const rect = ta.getBoundingClientRect();
+      const at = ta.coordsAt?.(atToken.start);
+      const minW = Math.min(260, Math.max(160, window.innerWidth - 16));
+      setFileMenuPos({
+        left: Math.max(8, Math.min(at?.left ?? rect.left + 8, window.innerWidth - minW - 8)),
+        top: 0,
+        bottom: Math.max(8, window.innerHeight - rect.top + 6),
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
   }, [atToken, activeToken, fileMatches.length, textareaRef]);
 
   const pickFile = useCallback(

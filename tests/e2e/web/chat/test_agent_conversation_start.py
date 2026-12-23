@@ -122,7 +122,8 @@ def conversation_browser(conversation_bundle, rejected_agent_frame):
         page.on('pageerror', lambda error: errors.append(str(error)))
         def route(request):
             url = request.request.url
-            if url == 'https://agent-conversation.test/':
+            # A draft names the chat page in the address, so a refresh asks for that one.
+            if url in ('https://agent-conversation.test/', 'https://agent-conversation.test/chat'):
                 request.fulfill(content_type='text/html', body='<!doctype html><html lang="en"><meta charset="utf-8"><body><script src="/fixture.js"></script></body></html>')
             elif url == 'https://agent-conversation.test/fixture.js':
                 request.fulfill(content_type='application/javascript', body=conversation_bundle)

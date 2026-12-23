@@ -12,10 +12,10 @@ export async function run(testContext) {
   (testContext.values = new StoredValues());
 
   globalThis.window = {
-    fetch: globalThis.fetch,
     addEventListener: () => {},
     dispatchEvent: () => {},
-    location: { pathname: "/chat", hash: "" },
+    location: new URL("http://localhost/chat"),
+    fetch: () => { throw new Error("Unexpected request during tab transfer"); },
   };
 
   globalThis.localStorage = {

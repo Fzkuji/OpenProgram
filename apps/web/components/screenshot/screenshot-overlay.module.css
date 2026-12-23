@@ -58,20 +58,22 @@
 /* Fixed dark chips: they sit on the picture, whatever the App's theme. */
 .size {
   position: absolute;
-  left: 0;
-  bottom: calc(100% + 6px);
+  z-index: 2;
   padding: 3px 6px;
   border-radius: var(--radius-xs);
   background: rgb(20 20 22 / 0.88);
   color: #eee;
   font-size: var(--fs-xs);
   white-space: nowrap;
+  pointer-events: none;
 }
 
-.size[data-below] {
-  bottom: auto;
-  top: 6px;
-  left: 6px;
+.actionDivider {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  flex-shrink: 0;
+  background: var(--border-light);
 }
 
 .toolbar {

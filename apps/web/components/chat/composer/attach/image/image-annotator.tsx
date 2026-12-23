@@ -8,10 +8,10 @@
  * image's own size.
  */
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 
 import { AnnotateToolbar, TOOL_KEYS } from "@/components/annotate/annotate-toolbar";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   COLORS, WIDTHS, commit, drawMarks, emptyHistory, isEmpty, nextNumber, redo, textSize, undo,
   type History, type Mark, type Point, type Tool,
@@ -22,6 +22,33 @@ import styles from "./image-annotator.module.css";
 /** Image pixels per CSS px a mark is drawn at: a large screenshot gets proportionally thicker marks. */
 function markScale(image: HTMLImageElement): number {
   return Math.max(1, Math.max(image.naturalWidth, image.naturalHeight) / 1200);
+}
+
+/** Whether a stroke colour is dark enough that the inline text box needs a light scrim for readability. */
+export function isDarkInk(hex: string): boolean {
+  const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!match) return false;
+  const value = Number.parseInt(match[1], 16);
+  const r = (value >> 16) & 0xff;
+  const g = (value >> 8) & 0xff;
+  const b = value & 0xff;
+  return 0.299 * r + 0.587 * g + 0.114 * b < 96;
+}
+
+/** Clamp text overlay coordinates so the inline input never overflows the image frame. */
+export function clampTextOrigin(
+  x: number,
+  y: number,
+  frameWidth: number,
+  frameHeight: number,
+  minWidth = 132,
+  minHeight = 36,
+): Point {
+  const pad = 4;
+  return {
+    x: Math.max(pad, Math.min(x, Math.max(pad, frameWidth - minWidth))),
+    y: Math.max(pad, Math.min(y, Math.max(pad, frameHeight - minHeight))),
+  };
 }
 
 export function ImageAnnotator({ src, filename, onCancel, onSave }: {
@@ -82,7 +109,6 @@ export function ImageAnnotator({ src, filename, onCancel, onSave }: {
     function onKey(event: KeyboardEvent) {
       if (typing) return;
       const mod = event.metaKey || event.ctrlKey;
-      if (event.key === "Escape") { event.stopPropagation(); onCancel(); return; }
       if (mod && event.key.toLowerCase() === "z") {
         event.preventDefault();
         setHistory((h) => (event.shiftKey ? redo(h) : undo(h)));
@@ -94,7 +120,7 @@ export function ImageAnnotator({ src, filename, onCancel, onSave }: {
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onCancel, typing]);
+  }, [typing]);
 
   function toImage(event: React.PointerEvent): Point {
     const canvas = canvasRef.current!;
@@ -119,7 +145,8 @@ export function ImageAnnotator({ src, filename, onCancel, onSave }: {
     if (tool === "text") {
       commitText();
       const box = event.currentTarget.parentElement!.getBoundingClientRect();
-      setTyping({ at, screen: { x: event.clientX - box.left, y: event.clientY - box.top }, value: "" });
+      const screen = clampTextOrigin(event.clientX - box.left, event.clientY - box.top, box.width, box.height);
+      setTyping({ at, screen, value: "" });
       return;
     }
     if (tool === "number") {
@@ -176,45 +203,55 @@ export function ImageAnnotator({ src, filename, onCancel, onSave }: {
     const canvas = canvasRef.current;
     return canvas ? canvas.getBoundingClientRect().width / Math.max(1, canvas.width) : 1;
   })();
-  return createPortal(
-    // Rendered from inside the preview, whose backdrop closes on click; a
-    // portal still bubbles React events to it.
-    <div className={styles.overlay} data-native-view-occluder="true" role="dialog" aria-modal="true"
-      aria-label={text("Annotate image", "标注图片")} onClick={(event) => event.stopPropagation()}>
-      <div className={styles.toolbar}>
-        <AnnotateToolbar
-          layout="inline"
-          tool={tool} onToolChange={(next) => { commitText(); setTool(next); }}
-          color={color} onColorChange={setColor} width={width} onWidthChange={setWidth}
-          canUndo={history.past.length > 0} canRedo={history.future.length > 0}
-          onUndo={() => setHistory(undo)} onRedo={() => setHistory(redo)}
-        />
-        <span className={styles.spacer} />
-        <Button variant="elevated" size="xs" onClick={onCancel}>{text("Cancel", "取消")}</Button>
-        <Button size="xs" disabled={!image || saving || (!marks.length && !typing?.value.trim())}
-          onClick={save}>
-          {text("Done", "完成")}
-        </Button>
-      </div>
-      <div className={styles.stage}>
-        <div className={styles.frame}>
-          <canvas ref={canvasRef} className={styles.canvas} data-tool={tool ?? undefined}
-            onPointerDown={onPointerDown} onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp} onPointerCancel={onPointerUp} />
-          {typing && (
-            <input autoFocus className={styles.textInput}
-              style={{ left: typing.screen.x, top: typing.screen.y, color, fontSize: textSize(width) * scale * displayScale }}
-              value={typing.value} aria-label={text("Annotation text", "标注文字")}
-              onChange={(event) => setTyping({ ...typing, value: event.target.value })}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") { event.preventDefault(); commitText(); }
-                if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setTyping(null); }
-              }}
-              onBlur={commitText} />
-          )}
+  const inkTone = isDarkInk(color) ? "dark" : "light";
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onCancel(); }}>
+      <DialogContent
+        showCloseButton={false}
+        data-native-view-occluder="true"
+        className={styles.overlay}
+        onClick={(event) => event.stopPropagation()}
+        onEscapeKeyDown={(event) => { if (typing) event.preventDefault(); }}
+        onInteractOutside={(event) => event.preventDefault()}
+      >
+        <DialogTitle className="sr-only">{text("Annotate image", "标注图片")}</DialogTitle>
+        <DialogDescription className="sr-only">
+          {text("Draw annotations on the staged image before sending.", "发送前在暂存图片上绘制标注。")}
+        </DialogDescription>
+        <div className={styles.toolbar}>
+          <AnnotateToolbar
+            layout="inline"
+            tool={tool} onToolChange={(next) => { commitText(); setTool(next); }}
+            color={color} onColorChange={setColor} width={width} onWidthChange={setWidth}
+            canUndo={history.past.length > 0} canRedo={history.future.length > 0}
+            onUndo={() => setHistory(undo)} onRedo={() => setHistory(redo)}
+          />
+          <span className={styles.spacer} />
+          <Button variant="elevated" size="sm" onClick={onCancel}>{text("Cancel", "取消")}</Button>
+          <Button size="sm" disabled={!image || saving || (!marks.length && !typing?.value.trim())}
+            onClick={save}>
+            {text("Done", "完成")}
+          </Button>
         </div>
-      </div>
-    </div>,
-    document.body,
+        <div className={styles.stage}>
+          <div className={styles.frame}>
+            <canvas ref={canvasRef} className={styles.canvas} data-tool={tool ?? undefined}
+              onPointerDown={onPointerDown} onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp} onPointerCancel={onPointerUp} />
+            {typing && (
+              <input autoFocus className={styles.textInput} data-ink-tone={inkTone}
+                style={{ left: typing.screen.x, top: typing.screen.y, color, fontSize: textSize(width) * scale * displayScale }}
+                value={typing.value} aria-label={text("Annotation text", "标注文字")}
+                onChange={(event) => setTyping({ ...typing, value: event.target.value })}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") { event.preventDefault(); commitText(); }
+                  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setTyping(null); }
+                }}
+                onBlur={commitText} />
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }

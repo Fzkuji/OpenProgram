@@ -324,3 +324,53 @@ def test_a_keyword_query_still_matches_several_tools():
     text, loaded = _tool_search_run("scheduler recurring")
     assert len(loaded) > 1
     assert "matching 'scheduler recurring'" in text
+
+
+def _mcp_tool(name, server, instructions="", *, defer=True):
+    from openprogram.models.providers.types import AgentToolResult
+    from openprogram.programs._host.runtime import _build_and_register_tool
+
+    async def execute(*_args):
+        return AgentToolResult(content=[])
+
+    tool = _build_and_register_tool(name=name, description="d", parameters={"type": "object", "properties": {}},
+                                    label=name, execute=execute, toolsets=["mcp", f"mcp:{server}"], defer=defer)
+    setattr(tool, "_mcp_server", server)
+    setattr(tool, "_mcp_instructions", instructions)
+    return tool
+
+
+@pytest.fixture
+def _own_registry():
+    from openprogram.programs._host.runtime import restore_registry, snapshot_registry
+
+    agent_tools(toolset="full")
+    before = snapshot_registry()
+    yield
+    restore_registry(before)
+
+
+def test_an_mcp_servers_instructions_come_with_its_first_loaded_tool(_own_registry):
+    for tool in ("tracker__a", "tracker__b"):
+        _mcp_tool(tool, "tracker", "Ask for the project first.")
+    first = _search("tracker__a")
+    assert "MCP server 'tracker'" in first.content[0].text and "Ask for the project first." in first.content[0].text
+    # A provider that sends the definitions alone sends the note beside them.
+    assert "Ask for the project first." in first.details["note"]
+    note_request_loaded(loaded_tools([first]))
+    assert "Ask for the project first." not in _search("tracker__b").content[0].text
+
+
+def test_mcp_tools_have_the_same_place_whichever_server_connects_first(_own_registry):
+    from openprogram.programs._host.runtime import unregister
+
+    names = ["bash", "zeta__x", "alpha__y", "read"]
+    orders = []
+    for connected in (("zeta__x", "alpha__y"), ("alpha__y", "zeta__x")):
+        for name in connected:
+            _mcp_tool(name, name.split("__")[0], defer=False)
+        orders.append([t.name for t in agent_tools(names)])
+        for name in connected:
+            unregister(name)
+    assert orders[0] == orders[1]
+    assert orders[0][-2:] == ["alpha__y", "zeta__x"]

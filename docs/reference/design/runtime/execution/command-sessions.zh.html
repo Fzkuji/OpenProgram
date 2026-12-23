@@ -68,24 +68,47 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">谁在等</th><th scope="col">被什么唤醒</th></tr></thead>
 <tbody>
-<tr><th scope="row">supervisor 的控制循环</th><td>命令结束：进程组组长的 <code translate="no">SIGCHLD</code> 经 <code translate="no">signal.set_wakeup_fd</code> 送来（POSIX）；作业对象的 I/O 完成端口，由一个线程跟着（Windows）。停止、中断或 stdin 行：写入方插入后连上门铃。stdin 管道重新有空间（POSIX）或写线程写完（Windows）。唯一的截止时间：停止后到 SIGKILL 前的 5 秒宽限</td></tr>
-<tr><th scope="row"><code translate="no">collect</code></th><td>supervisor 每写一段输出、每改一次状态后的响铃；它的连接关闭（supervisor 已结束：仍为活动状态的记录转为 <code translate="no">unknown</code>，调用返回）；这一轮被停止（<code translate="no">cancellation.on_cancel</code>）；等待时间到；10 秒一次的重新同步</td></tr>
+<tr><th scope="row">supervisor 的控制循环</th><td>命令结束：一个线程先等 shell、再等进程组最后一个成员（<code translate="no">_ShellGroup</code>，POSIX）；带终端时是 <code translate="no">group_guard</code> 的 <code translate="no">SIGCHLD</code> 经 <code translate="no">signal.set_wakeup_fd</code> 送来；作业对象的 I/O 完成端口，由一个线程跟着（Windows）。停止、中断或 stdin 行：写入方插入后连上门铃。stdin 管道重新有空间（POSIX）。唯一的截止时间：停止后到 SIGKILL 前的 5 秒宽限</td></tr>
+<tr><th scope="row"><code translate="no">collect</code></th><td>supervisor 每存入一批输出、每改一次状态后的响铃；它的连接关闭（supervisor 已结束：仍为活动状态的记录转为 <code translate="no">unknown</code>，调用返回）；这一轮被停止（<code translate="no">cancellation.on_cancel</code>）；等待时间到；10 秒一次的重新同步</td></tr>
 <tr><th scope="row">等待确认的 <code translate="no">control</code></th><td>supervisor 执行完后的响铃；停止最多 8 秒，其他 3 秒</td></tr>
 <tr><th scope="row"><code translate="no">processes.start</code></th><td>supervisor 在继承来的 stdout 上写的 <code translate="no">ready</code> 行，或这条管道关闭；最多 10 秒</td></tr>
-<tr><th scope="row">命令的 shell 结束后的 <code translate="no">group_guard</code></th><td>进程组里其余每个成员都交给操作系统看住（kqueue <code translate="no">NOTE_EXIT</code>、pidfd）并等它们退出；然后再列一次进程组，因为成员可能又启动了别的进程。两者都没有时才每 0.1 秒列一次</td></tr>
+<tr><th scope="row">命令的 shell 结束后，进程组的结束</th><td>进程组里其余每个成员都交给操作系统看住（kqueue <code translate="no">NOTE_EXIT</code>、pidfd）并等它们退出；然后再列一次进程组，因为成员可能又启动了别的进程。两者都没有时才每 0.1 秒列一次</td></tr>
 </tbody>
 </table>
 
 <p>门铃（<code translate="no">channel.py</code>）是每个 supervisor 自己监听的一个回环 TCP 端口，和一个随机令牌一起记在它的私有记录里。不带令牌的连接被断开。</p>
+
+<p>记录转为 <code translate="no">unknown</code> 或过保留期被删除之前，先确认它的 supervisor 是否还在：比对 PID 和内核给出的进程启动时间，并询问门铃，门铃回一个字节。读不到身份不代表它已结束。</p>
+
+<p>supervisor 醒来发现自己的记录已被删除时，停止命令并退出。旧版本留下的、没有记录却仍在运行的命令，由 <code translate="no">openprogram doctor</code> 列出并给出各自的停止方法；它自己不停止任何命令。</p>
 
 <p>等待方先连接再读取，连接时发令牌；supervisor 每写一次就给它发一个字节。写入方插入行之后再连接，它的令牌行唤醒 supervisor 去读命令。</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">方案</th><th scope="col">为什么不用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">processes.db</code> 的文件事件</th><td>只到得了 Worker（到不了 <code translate="no">--print</code> 或脚本），而且要等 <code translate="no">watchfiles</code> 的去抖，约 0.7 秒：每条很快的命令都得等这么久。它仍然服务窗口和退出通知循环</td></tr>
+<tr><th scope="row"><code translate="no">processes.db</code> 的文件事件</th><td>只到得了 Worker（到不了 <code translate="no">--print</code> 或脚本），而且要等中心攒完，约 0.7 秒：每条很快的命令都得等这么久。它仍然服务窗口和退出通知循环</td></tr>
 <tr><th scope="row">Unix 套接字或 FIFO</th><td>Windows 上的 Python 没有 <code translate="no">AF_UNIX</code>，macOS 上路径限 104 字节；FIFO 只有 POSIX 有</td></tr>
-<tr><th scope="row">一个线程阻塞在 <code translate="no">waitpid</code></th><td><code translate="no">SIGCHLD</code> 写进循环自己的套接字，不需要线程；Windows 上完成端口还能数到比组长活得久的成员，进程句柄做不到</td></tr>
+<tr><th scope="row">shell 一结束就用 <code translate="no">waitpid</code> 回收</th><td>命令的子进程还在运行时，它的进程号（也就是进程组号）可能被分给别的进程，停止就会发到错误的组。线程只等待、不回收（<code translate="no">waitid</code> 加 <code translate="no">WNOWAIT</code>；Python 没有 <code translate="no">waitid</code> 时用 <code translate="no">kqueue</code>）；Windows 上完成端口还能数到比组长活得久的成员，进程句柄做不到</td></tr>
+</tbody>
+</table>
+
+<h2 id="output">输出</h2>
+
+<p><code translate="no">output.py</code> 把命令打印的内容存进 <code translate="no">process_output</code>：每行最多 64 KiB，以它在输出中的位置为键。每批只在末尾插入，不改写已有的行；只有最后一行在短于 8 KiB 或所在文本行未结束时会重写。</p>
+
+<p>因此一批的开销只取决于新内容，与之前打印了多少无关。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">规则</th><th scope="col">取值</th></tr></thead>
+<tbody>
+<tr><th scope="row">保留</th><td>最前和最后各 1 MiB。中间写着 <code translate="no">... N bytes omitted ...</code>，Agent 的回复和界面里都是如此。不限行数</td></tr>
+<tr><th scope="row">写入时机</th><td>第一段立即写，之后每 50 毫秒或攒到 256 KiB 写一次。每次是所有会话共用的数据库上的一个事务</td></tr>
+<tr><th scope="row">比磁盘快</th><td>等待写入的达到 1 MiB 时不再读管道，命令等待；不丢内容</td></tr>
+<tr><th scope="row">命令结束之后</th><td>再读管道 2 秒，因为离开了进程组的进程可能还占着它；读到的内容先存下，再记录结束，数据库被锁时最多等 20 秒。其中任何一步没做完，记录里标 <code translate="no">truncated</code></td></tr>
+<tr><th scope="row">写入失败</th><td>不再存储，管道读到结束但不保留内容，记录里标 <code translate="no">truncated</code></td></tr>
+<tr><th scope="row">重绘的行</th><td>按终端显示的样子存：只留最后一帧。超过 64 KiB 的行就此结束，之后的重绘只改后面的部分</td></tr>
+<tr><th scope="row">进度</th><td>从一批的最后 8 KiB 读取，另加其中最后一个 <code translate="no">##progress</code> 行或 OSC 9;4 序列</td></tr>
 </tbody>
 </table>
 
@@ -120,11 +143,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">group_guard</code>，管道</th><td>以 <code translate="no">/dev/null</code> 作 stdin 运行命令</td></tr>
+<tr><th scope="row">不带终端</th><td>命令的 shell 自己领导进程组，stdin 接 <code translate="no">/dev/null</code>；不再启动第二个解释器。worker 启动时忽略了 SIGINT 和 SIGTERM（脚本里的 <code translate="no">&amp;</code>）时，命令照样收得到。每条命令都要付 supervisor 的启动开销，所以它用 <code translate="no">python -S</code> 在本包所在的文件夹里运行，只加载标准库和用到的模块（用 Postgres 时不加 <code translate="no">-S</code>：驱动是安装的包；设了 <code translate="no">PYTHONSAFEPATH</code> 时也不加，它不让这个文件夹进入搜索路径）</td></tr>
+<tr><th scope="row">Windows</th><td>没有 <code translate="no">group_guard</code>：supervisor 在作业对象里启动命令，stdin 接空设备；supervisor 自己运行在没有窗口的控制台里</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>，tty</th><td>打开 pty 作为自身会话的控制终端，把进程组置前台，设 30×120，并泵送 master 与 supervisor 管道。进程组和会话里其他进程组（<code translate="no">set -m</code> 的作业、调用过 setpgid 的子进程）都空了以后停止读取，最晚在进程组结束两秒后：macOS 上 guard 持有终端时不会报告输出结束，而完全关闭的 pty 会丢弃未读输出</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>，信号</th><td>忽略 SIGINT 和 SIGTERM，因此中断到达命令</td></tr>
 <tr><th scope="row">Supervisor</th><td><code translate="no">write</code> 不加换行；<code translate="no">interrupt</code> 向进程组发 SIGINT（Windows：终止进程树）。写入 <code translate="no">running</code> 时一并记下门铃的端口和令牌（从不进 <code translate="no">public_record</code>）</td></tr>
-<tr><th scope="row"><code translate="no">ProcessStore</code></th><td>记录 <code translate="no">tty</code>、<code translate="no">sandboxed</code>、<code translate="no">background</code>、<code translate="no">reported</code>、<code translate="no">last_used</code>。<code translate="no">take()</code> 返回未读输出和读取前丢弃的字节数。</td></tr>
+<tr><th scope="row"><code translate="no">ProcessStore</code></th><td>记录 <code translate="no">tty</code>、<code translate="no">sandboxed</code>、<code translate="no">background</code>、<code translate="no">reported</code>、<code translate="no">last_used</code>。<code translate="no">take()</code> 返回未读输出（省略处已标出）和省略的字节数。</td></tr>
 <tr><th scope="row">tty 支持</th><td>macOS 或 Linux 的本地后端</td></tr>
 </tbody>
 </table>

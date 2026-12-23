@@ -91,7 +91,6 @@ from openprogram.state.secrets.removal import PIIRedactionPolicy
 @pytest.fixture(autouse=True)
 def _clean_singletons(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     monkeypatch.delenv("OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", raising=False)
     monkeypatch.delenv("OPENPROGRAM_RELATIONAL_BACKEND", raising=False)
     monkeypatch.delenv("OPENPROGRAM_POSTGRES_DSN", raising=False)

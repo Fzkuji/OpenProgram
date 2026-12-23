@@ -50,6 +50,7 @@ import threading
 import time
 from urllib.parse import quote
 
+from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 _log = logging.getLogger(__name__)
@@ -273,7 +274,7 @@ async def handle_list_projects(ws, cmd: dict):
                                        local_only=cmd.get("local_only") is True)
     await ws.send_text(json.dumps({
         "type": "projects_list",
-        "data": {**snapshot, "session_id": session_id},
+        "data": {**snapshot, "session_id": session_id, **request_reference(cmd, "list_projects")},
     }, default=str))
     if snapshot["status"] != "ready":
         return
@@ -514,7 +515,7 @@ async def handle_move_session_to_project(ws, cmd: dict):
         broadcast_session_upsert(session_id)
     await ws.send_text(json.dumps({
         "type": "session_moved",
-        "data": {"ok": ok, "session_id": session_id, "from_project_id": from_project_id,
+        "data": {**request_reference(cmd, "move_session_to_project"), "ok": ok, "session_id": session_id, "from_project_id": from_project_id,
                  "project_id": project_id, "node_id": node_id, "error": error},
     }, default=str))
     if ok:

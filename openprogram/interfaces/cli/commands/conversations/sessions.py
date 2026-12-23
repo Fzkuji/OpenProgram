@@ -1,6 +1,7 @@
 """``openprogram sessions`` handlers."""
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import sys
@@ -14,19 +15,30 @@ from typing import Any
 
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
-from openprogram.interfaces.cli.commands.conversations import targets
+from openprogram.interfaces.cli.commands.conversations import session_receipts, targets
 
 _log = logging.getLogger(__name__)
 
 
 def _try_worker_endpoint():
     """Return the verified running Worker endpoint, or None when stopped."""
-    from openprogram.host.security.backend_endpoint import OwnerAuthError, resolve_backend_endpoint
+    from openprogram.host.security.backend_endpoint import OwnerAuthError
+    from openprogram.host.worker.ports import resolve_optional_backend
 
     try:
-        return resolve_backend_endpoint()
-    except OwnerAuthError:
-        return None
+        return resolve_optional_backend()
+    except OwnerAuthError as exc:
+        raise session_receipts.WorkerError(f"Worker authentication failed. {exc}") from exc
+
+
+def _session_http(endpoint, method: str, path: str, body: dict | None = None, *, target: str = "",
+                  query: dict | None = None, timeout: float = 120.0) -> dict:
+    """Return only confirmed replies. The caller selects a transport once, before this call."""
+    action = path.partition("?")[0].rsplit("/", 1)[-1]
+    if query:
+        path += "?" + urllib.parse.urlencode(query)
+    code, payload = _worker_http(endpoint, method, path, body, timeout=timeout)
+    return session_receipts.checked(action, code, payload, target=target, request=query or body)
 
 
 def _worker_http(
@@ -61,16 +73,16 @@ def _worker_http(
             except json.JSONDecodeError:
                 return resp.status, {"detail": text}
     except urllib.error.HTTPError as exc:
-        text = exc.read().decode("utf-8", errors="replace")
         try:
-            payload = json.loads(text)
-        except Exception:  # noqa: BLE001
-            payload = {"error": text}
+            payload = json.loads(exc.read().decode("utf-8", errors="replace"))
+        except (ValueError, OSError, http.client.HTTPException):
+            payload = None
         return exc.code, payload
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return 0, None
 
 
+@session_receipts.report_errors(exit_on_error=True)
 def _cmd_session_archive(session_id: str, archived: bool) -> None:
     """Set or clear a chat session's archive flag.
 
@@ -81,11 +93,9 @@ def _cmd_session_archive(session_id: str, archived: bool) -> None:
     without one the flag is set in the store.
     """
     from openprogram.runtime.context.session_database import default_db
-    from openprogram.host.security.backend_endpoint import OwnerAuthError, resolve_backend_endpoint
     verb = "Archived" if archived else "Unarchived"
-    try:
-        resolve_backend_endpoint()
-    except OwnerAuthError:
+    endpoint = _try_worker_endpoint()
+    if endpoint is None:
         from openprogram.interfaces.server.routes.sessions import _session_meta
 
         db = default_db()
@@ -97,15 +107,11 @@ def _cmd_session_archive(session_id: str, archived: bool) -> None:
             archive_changed(session_id, archived)
             schedule_sync(session_id, archived)
     else:
-        from .execution import _worker_request
-        status, payload = _worker_request(
-            "POST", "/api/sessions/archive" if archived else "/api/sessions/unarchive",
-            {"session_id": session_id},
+        _session_http(
+            endpoint, "POST", "/api/sessions/archive" if archived else "/api/sessions/unarchive",
+            {"session_id": session_id}, target=session_id,
         )
-        if status not in (200, 404):
-            print(f"[error] worker refused: {payload}")
-            sys.exit(1)
-        found = status == 200
+        found = True
     if not found:
         print(f"[error] no session {session_id!r} found.")
         sys.exit(1)
@@ -166,6 +172,7 @@ def _cmd_sessions_export(session_id, export_format="md", output=None):
 _IMPORT_BATCH = 8
 
 
+@session_receipts.report_errors(exit_on_error=True)
 def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=False,
                          dry_run=False):
     """Import Claude Code / Codex conversations, or list what is importable.
@@ -178,7 +185,6 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
     land; without one the store is written directly.
     """
     from openprogram.state.store.session import external_import as ext
-    from openprogram.host.security.backend_endpoint import OwnerAuthError, resolve_backend_endpoint
 
     agents = list(ext.AGENTS) if import_from == "all" else [import_from]
     since = time.time() - since_days * 86400 if since_days else None
@@ -224,20 +230,13 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
             print(f"          {p['path']}")
         return
 
-    try:
-        resolve_backend_endpoint()
-    except OwnerAuthError:
+    endpoint = _try_worker_endpoint()
+    if endpoint is None:
         def run(batch):
             return ext.import_transcripts(agents, paths=batch)
     else:
-        from .execution import _worker_request
-
         def run(batch):
-            status, payload = _worker_request(
-                "POST", "/api/sessions/import", {"agents": agents, "paths": batch})
-            if status != 200:
-                print(f"[error] worker refused: {payload}", file=sys.stderr)
-                sys.exit(1)
+            payload = _session_http(endpoint, "POST", "/api/sessions/import", {"agents": agents, "paths": batch})
             return payload["results"]
 
     counts: dict[str, int] = {}
@@ -249,20 +248,19 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
             elif r["status"] == "failed":
                 print(f"  {'failed':>8}  {r['title'][:60]}: {r.get('error')}", file=sys.stderr)
     print("\n" + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
+    if counts.get("failed"):
+        sys.exit(1)
 
 
 def _session_has_active_run(session_id: str) -> bool:
     """Return True if any job/execution on ``session_id`` appears active."""
     try:
-        from openprogram.runtime.jobs import get_runner
-        jobs = get_runner().list_jobs(session_id, limit=20)
-        for job in jobs:
-            status_val = getattr(getattr(job, "status", None), "value", None) or str(getattr(job, "status", ""))
-            if status_val in {"running", "paused", "queued", "admitted", "waiting"}:
-                return True
+        from openprogram.runtime.execution import default_store
+
+        return bool(default_store().list_nonterminal(session_id=session_id))
     except Exception:
-        _log.debug("failed to check active runs for session %s", session_id, exc_info=True)
-    return False
+        _log.warning("Could not verify active runs for session %s", session_id, exc_info=True)
+        return True
 
 
 def _parse_optional_model_spec(model_spec: str | None) -> tuple[str | None, str | None]:
@@ -315,6 +313,7 @@ def _cmd_session_show(session_id: str, *, as_json: bool = False) -> int:
     return 0
 
 
+@session_receipts.report_errors
 def _cmd_session_new(
     *,
     title: str = "",
@@ -327,12 +326,11 @@ def _cmd_session_new(
     as_json: bool = False,
 ) -> int:
     endpoint = _try_worker_endpoint()
-    created: dict[str, Any] | None = None
     if endpoint is not None:
         resolved_cwd = str(Path(cwd).expanduser().resolve()) if cwd else None
         if cwd and not Path(cwd).expanduser().is_dir():
             return emit_error(f"Working directory {cwd!r} does not exist or is not a directory", as_json=as_json)
-        code, resp = _worker_http(
+        created = _session_http(
             endpoint,
             "POST",
             "/api/sessions/cross/new",
@@ -347,12 +345,7 @@ def _cmd_session_new(
                 "source": "cli",
             },
         )
-        if code == 200 and isinstance(resp, dict) and resp.get("id"):
-            created = resp
-        elif code in (400, 404, 409) and isinstance(resp, dict):
-            return emit_error(str(resp.get("error") or "Failed to create session"), as_json=as_json)
-
-    if created is None:
+    else:
         from openprogram.interfaces.server.routes.sessions import create_configured_session
         from openprogram.runtime.context.session_database import default_db
 
@@ -384,6 +377,7 @@ def _cmd_session_new(
     return 0
 
 
+@session_receipts.report_errors
 def _cmd_session_send(args, parser) -> int:
     from openprogram.interfaces.cli.commands.conversations.chat import _cmd_cli_chat
     from openprogram.interfaces.cli.print_mode import print_turn
@@ -391,6 +385,10 @@ def _cmd_session_send(args, parser) -> int:
     from openprogram.runtime.context.session_database import default_db
 
     as_json = bool(getattr(args, "json", False)) or getattr(args, "send_output_format", None) in ("json", "stream-json")
+    wait_reply = bool(getattr(args, "wait_reply", True))
+    timeout = min(3600, int(getattr(args, "timeout", 300)))
+    if wait_reply and timeout < 1:
+        parser.error("--timeout must be a positive number of seconds")
     raw_prompt = getattr(args, "prompt", None)
     if raw_prompt is None:
         raw_prompt = "-"
@@ -403,17 +401,29 @@ def _cmd_session_send(args, parser) -> int:
     target = getattr(args, "session_id", "")
     from_session = getattr(args, "from_session", None)
     steer = bool(getattr(args, "steer", False))
-    wait_reply = bool(getattr(args, "wait_reply", True))
-    timeout = max(1, int(getattr(args, "timeout", 300) or 300))
-
-    # Standalone mode runs directly through _cmd_cli_chat in this process.
-    if getattr(args, "send_standalone", False) or getattr(args, "send_output_format", None) == "stream-json":
+    standalone = bool(getattr(args, "send_standalone", False))
+    output = getattr(args, "send_output_format", None)
+    stream = output == "stream-json"
+    # Streaming uses the print relay, which owns its endpoint decision.
+    endpoint = None if standalone or stream else _try_worker_endpoint()
+    if endpoint is None:
+        # A print turn can only resume a whole session and deliver an ordinary prompt.
+        if from_session or steer or not wait_reply or ":" in target:
+            return emit_error(
+                "Sending to a branch or using --from, --steer or --no-wait requires the Worker "
+                "without --standalone or --output-format stream-json.", as_json=as_json,
+            )
         from openprogram.interfaces.server.routes.sessions import _session_meta
+        from openprogram.runtime.conversation.peer_agents.addressing import addressable_conversation
 
-        db = default_db()
-        if _session_meta(db, target) is None:
-            return emit_error(f"Session {target!r} not found", as_json=as_json)
-        options: dict[str, Any] = {}
+        row = _session_meta(default_db(), target)
+        if not row or row.get("id") != target or not addressable_conversation(row):
+            return emit_error(f"Print turns require an active session ID. Check {target!r}.", as_json=as_json)
+        options: dict[str, Any] = {"wait_timeout": timeout}
+        if standalone or not stream:
+            options["standalone"] = True
+        if output or as_json:
+            options["output_format"] = output or "json"
         model_arg = getattr(args, "model", None)
         if model_arg:
             try:
@@ -422,92 +432,45 @@ def _cmd_session_send(args, parser) -> int:
                 parser.error(str(exc))
                 return 2
             options["model"] = f"{provider}/{model_id}"
-        if getattr(args, "effort", None):
-            options["effort"] = args.effort
-        if getattr(args, "permission_mode", None):
-            options["permission_mode"] = args.permission_mode
-        if getattr(args, "send_output_format", None):
-            options["output_format"] = args.send_output_format
-        if getattr(args, "send_standalone", False):
-            options["standalone"] = True
-        _cmd_cli_chat(
-            oneshot=prompt_text,
-            resume=target,
-            tui=False,
-            **options,
-        )
+        for key in ("effort", "permission_mode"):
+            if getattr(args, key, None):
+                options[key] = getattr(args, key)
+        try:
+            _cmd_cli_chat(oneshot=prompt_text, resume=target, tui=False, **options)
+        except SystemExit as exc:
+            # Print mode already emitted its terminal record. Return its exit
+            # code to the sessions dispatcher without printing a second one.
+            if not isinstance(exc.code, int):
+                raise
+            return exc.code
         return 0
 
-    endpoint = _try_worker_endpoint()
-    if endpoint is not None:
-        http_timeout = float(timeout + 30) if wait_reply else 30.0
-        code, resp = _worker_http(
-            endpoint,
-            "POST",
-            "/api/sessions/cross/send",
-            {
-                "to": target,
-                "message": prompt_text,
-                "from_session": from_session,
-                "wait": wait_reply,
-                "steer": steer,
-                "timeout": timeout,
-            },
-            timeout=http_timeout,
-        )
-        if code != 0 and isinstance(resp, dict):
-            if code >= 400 or (not resp.get("ok", True) and not resp.get("failed")):
-                return targets.missing(target, str(resp.get("error") or f"Worker returned HTTP {code}"), as_json=as_json)
-            if as_json:
-                emit_json(resp)
-            elif not wait_reply and terminal.is_tty(sys.stdout):
-                where = str(resp.get("target_session_id") or target)
-                terminal.say("done", f"Sent to {_title(where)}. It goes on.",
-                             hint=f"openprogram sessions watch {targets.short_id(where)}")
-            elif resp.get("reply"):
-                print(resp["reply"])
-            elif resp.get("output"):
-                print(resp["output"])
-            else:
-                print(
-                    f"[{resp.get('status', 'sent')}] execution_id={resp.get('execution_id') or '-'} "
-                    f"target={resp.get('target_session_id') or target}"
-                )
-            return 1 if (resp.get("failed") or resp.get("timed_out") or resp.get("status") == "stopped") else 0
-
-    # Local fallback when the Worker is stopped.
-    from openprogram.interfaces.server.routes.sessions import resolve_cross_target
-
-    db = default_db()
-    run_sid, _tip, err = resolve_cross_target(db, target, from_session or "", allow_archived=False)
-    if err or not run_sid:
-        return targets.missing(target, err or f"Session {target!r} not found", as_json=as_json)
-    if not wait_reply:
-        return emit_error("Not sent: OpenProgram is not running.", as_json=as_json, hint="openprogram restart")
-    options = {"standalone": True}
-    if as_json:
-        options["output_format"] = "json"
-    model_arg = getattr(args, "model", None)
-    if model_arg:
-        try:
-            provider, model_id = print_turn.parse_model(model_arg)
-        except ValueError as exc:
-            parser.error(str(exc))
-            return 2
-        options["model"] = f"{provider}/{model_id}"
-    if getattr(args, "effort", None):
-        options["effort"] = args.effort
-    if getattr(args, "permission_mode", None):
-        options["permission_mode"] = args.permission_mode
-    _cmd_cli_chat(
-        oneshot=prompt_text,
-        resume=run_sid,
-        tui=False,
-        **options,
+    if any(getattr(args, key, None) for key in ("model", "effort", "permission_mode")):
+        return emit_error("Use --standalone for model, effort or permission overrides.", as_json=as_json)
+    resp = _session_http(
+        endpoint, "POST", "/api/sessions/cross/send",
+        {"to": target, "message": prompt_text, "from_session": from_session,
+         "wait": wait_reply, "steer": steer, "timeout": timeout},
+        target=target, timeout=float(timeout + 30) if wait_reply else 30.0,
     )
-    return 0
+    if as_json:
+        emit_json(resp)
+    elif not wait_reply and terminal.is_tty(sys.stdout):
+        where = resp["target_session_id"]
+        terminal.say("done", f"Sent to {_title(where)}. It goes on.",
+                     hint=f"openprogram sessions watch {resp['execution_id']}")
+    elif resp.get("failed") or resp.get("timed_out"):
+        print(f"[{resp['status']}] execution_id={resp['execution_id']} {resp.get('error') or ''}".rstrip())
+    elif resp.get("reply"):
+        print(resp["reply"])
+    elif resp.get("output"):
+        print(resp["output"])
+    else:
+        print(f"[{resp['status']}] execution_id={resp['execution_id']} target={resp['target_session_id']}")
+    return 1 if resp.get("failed") or resp.get("timed_out") else 0
 
 
+@session_receipts.report_errors
 def _cmd_session_read(args) -> int:
     as_json = bool(getattr(args, "json", False))
     target = getattr(args, "target", "")
@@ -518,7 +481,6 @@ def _cmd_session_read(args) -> int:
     no_tools = bool(getattr(args, "no_tools", False))
     max_chars = int(getattr(args, "max_chars", 60000) or 60000)
 
-    payload: dict[str, Any] | None = None
     endpoint = _try_worker_endpoint()
     if endpoint is not None:
         params: dict[str, Any] = {
@@ -532,15 +494,8 @@ def _cmd_session_read(args) -> int:
             params["head_id"] = head_id
         if last is not None:
             params["last"] = int(last)
-        qs = urllib.parse.urlencode(params)
-        code, resp = _worker_http(endpoint, "GET", f"/api/sessions/cross/read?{qs}")
-        if code == 200 and isinstance(resp, dict):
-            payload = resp
-        elif code in (400, 403, 404) and isinstance(resp, dict):
-            return targets.missing(target, str(resp.get("error") or f"Target {target!r} not found"),
-                                   as_json=as_json, partial=True)
-
-    if payload is None:
+        payload = _session_http(endpoint, "GET", "/api/sessions/cross/read", target=target, query=params)
+    else:
         from openprogram.interfaces.server.routes.sessions import read_target_summary
         from openprogram.runtime.context.session_database import default_db
 
@@ -572,6 +527,7 @@ def _cmd_session_read(args) -> int:
     return 0
 
 
+@session_receipts.report_errors
 def _cmd_session_stop(args) -> int:
     as_json = bool(getattr(args, "json", False))
     target = getattr(args, "target", "")
@@ -579,41 +535,25 @@ def _cmd_session_stop(args) -> int:
     reason = str(getattr(args, "reason", "") or "")
 
     endpoint = _try_worker_endpoint()
-    if endpoint is not None:
-        code, resp = _worker_http(
-            endpoint,
-            "POST",
-            "/api/sessions/cross/stop",
-            {"target": target, "archive": archive, "reason": reason},
-        )
-        if code == 200 and isinstance(resp, dict):
-            if as_json:
-                emit_json(resp)
-            else:
-                ident = resp.get("execution_id") or resp.get("session_id") or target
-                if resp.get("head_id") and resp.get("kind") == "branch":
-                    ident = f"{ident}:{resp['head_id']}"
-                arc_note = " (archived)" if resp.get("archived") else ""
-                print(f"Stopped {ident}{arc_note}")
-            return 0
-        if code >= 400 and isinstance(resp, dict):
-            return targets.missing(target, str(resp.get("error") or f"Failed to stop {target!r}"), as_json=as_json)
-
-    # Local fallback when Worker is stopped.
-    from openprogram.interfaces.server.routes.sessions import _cross_stop_sync
-
-    payload, code = _cross_stop_sync({"target": target, "archive": archive, "reason": reason})
-    if code >= 400 or not payload.get("ok"):
-        return targets.missing(target, str(payload.get("error") or f"Target {target!r} not found"), as_json=as_json)
+    if endpoint is None:
+        return emit_error("Stopping a run requires a running Worker.", as_json=as_json, hint="openprogram restart")
+    payload = _session_http(
+        endpoint, "POST", "/api/sessions/cross/stop",
+        {"target": target, "archive": archive, "reason": reason}, target=target,
+    )
+    stopped = payload.get("stopped") or payload.get("stopped_count") or payload.get("discarded_inbox")
     if as_json:
         emit_json(payload)
     else:
-        ident = payload.get("execution_id") or payload.get("session_id") or target
-        arc_note = " (archived)" if payload.get("archived") else ""
-        print(f"Stopped {ident}{arc_note}")
-    return 0
+        ident = payload.get("execution_id") or payload["session_id"]
+        if payload["kind"] == "branch":
+            ident = f"{ident}:{payload['head_id']}"
+        note = " (archived)" if payload["archived"] else ""
+        print(f"Stop requested for {ident}{note}" if stopped else f"No active run for {ident}{note}")
+    return 0 if stopped or (archive and payload["archived"]) else 1
 
 
+@session_receipts.report_errors
 def _cmd_session_update(args) -> int:
     as_json = bool(getattr(args, "json", False))
     target = getattr(args, "target", "")
@@ -634,7 +574,7 @@ def _cmd_session_update(args) -> int:
 
     endpoint = _try_worker_endpoint()
     if endpoint is not None:
-        code, resp = _worker_http(
+        resp = _session_http(
             endpoint,
             "POST",
             "/api/sessions/cross/update",
@@ -648,16 +588,14 @@ def _cmd_session_update(args) -> int:
                 "permission_mode": permission_mode,
                 "archived": archived,
             },
+            target=target,
         )
-        if code == 200 and isinstance(resp, dict):
-            if as_json:
-                emit_json(resp)
-            else:
-                changes = ", ".join(resp.get("changes") or ()) or "no changes"
-                print(f"Updated session {resp.get('session_id', target)} ({changes})")
-            return 0
-        if code >= 400 and isinstance(resp, dict):
-            return emit_error(str(resp.get("error") or f"Failed to update {target!r}"), as_json=as_json)
+        if as_json:
+            emit_json(resp)
+        else:
+            changes = ", ".join(resp["changes"]) or "no changes"
+            print(f"Updated session {resp['session_id']} ({changes})")
+        return 0
 
     from openprogram.interfaces.server.routes.sessions import update_configured_session
     from openprogram.runtime.context.session_database import default_db
@@ -765,6 +703,7 @@ def _confirm_delete(session_id: str) -> int | None:
     return 1
 
 
+@session_receipts.report_errors
 def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool = False, yes: bool = False) -> int:
     """Delete a chat session permanently, once the user said yes.
 
@@ -775,16 +714,10 @@ def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool =
     and would write a row deleted by this process back into the list.
     Without one the store deletes it here.
     """
-    from openprogram.host.security.backend_endpoint import OwnerAuthError, resolve_backend_endpoint
     from openprogram.runtime.context.session_database import default_db
 
-    try:
-        resolve_backend_endpoint()
-    except OwnerAuthError:
-        worker = False
-    else:
-        worker = True
-    if not worker and default_db().get_session(session_id) is None:
+    endpoint = _try_worker_endpoint()
+    if endpoint is None and default_db().get_session(session_id) is None:
         return emit_error(f"Session {session_id!r} not found", as_json=as_json)
     if not force and _session_has_active_run(session_id):
         return emit_error(
@@ -797,13 +730,8 @@ def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool =
         stop = _confirm_delete(session_id)
         if stop is not None:
             return stop
-    if worker:
-        from .execution import _worker_request
-        status, payload = _worker_request("POST", "/api/sessions/delete", {"session_id": session_id})
-        if status == 404:
-            return emit_error(f"Session {session_id!r} not found", as_json=as_json)
-        if status != 200:
-            return emit_error(f"Worker refused the delete: {payload}", as_json=as_json)
+    if endpoint is not None:
+        _session_http(endpoint, "POST", "/api/sessions/delete", {"session_id": session_id}, target=session_id)
     else:
         default_db().delete_session(session_id)
         try:
@@ -834,7 +762,10 @@ def _cmd_session_search(
     if not needle:
         return emit_error("Search query cannot be empty", as_json=as_json, code=2)
 
-    msg_matches = db.search_messages(needle, session_id=session_id, agent_id=agent_id, limit=limit)
+    # A running Worker keeps the index up to date; a second process would only repeat its work.
+    msg_matches = db.search_messages(needle, session_id=session_id, agent_id=agent_id, limit=limit,
+                                     refresh=_try_worker_endpoint() is None)
+    index_pending = db.unindexed_count(agent_id=agent_id, session_ids=None if session_id is None else [session_id])
     title_matches: list[dict] = []
     if session_id is None:
         lowered = needle.lower()
@@ -849,12 +780,15 @@ def _cmd_session_search(
         "query": needle,
         "title_matches": title_matches,
         "message_matches": msg_matches,
+        **({"index_pending": index_pending} if index_pending else {}),
     }
     if as_json:
         emit_json(payload)
         return 1 if payload.get("failed") else 0
+    pen = terminal.style(sys.stdout)
+    if index_pending:
+        print(pen.dim(f"Not searched yet, because they are still being indexed: {index_pending} conversation(s)."))
     if not title_matches and not msg_matches:
-        pen = terminal.style(sys.stdout)
         print(f'No conversation mentions "{needle}".')
         if not archived:
             print(f"  {pen.dim('Archived titles are left out. Look there too:')} {pen.bold('--archived')}")
@@ -993,6 +927,7 @@ def _cmd_session_settings(args) -> int:
     return 0
 
 
+@session_receipts.report_errors
 def _cmd_session_branches(args, parser) -> int:
     from openprogram.interfaces.server.routes.sessions import (
         list_branches_summary,
@@ -1008,19 +943,13 @@ def _cmd_session_branches(args, parser) -> int:
 
     if verb == "list":
         archived = bool(getattr(args, "archived", False))
-        payload: dict[str, Any] | None = None
         endpoint = _try_worker_endpoint()
         if endpoint is not None:
             qs = urllib.parse.urlencode(
                 {"target": args.session_id, "archived": "true" if archived else "false"}
             )
-            code, resp = _worker_http(endpoint, "GET", f"/api/sessions/cross/branches?{qs}")
-            if code == 200 and isinstance(resp, dict):
-                payload = resp
-            elif code == 404 and isinstance(resp, dict):
-                return emit_error(str(resp.get("error") or f"Session {args.session_id!r} not found"), as_json=as_json)
-
-        if payload is None:
+            payload = _session_http(endpoint, "GET", f"/api/sessions/cross/branches?{qs}", target=args.session_id)
+        else:
             payload, err = list_branches_summary(default_db(), args.session_id, archived=archived)
             if err or payload is None:
                 return emit_error(err or f"Session {args.session_id!r} not found", as_json=as_json)

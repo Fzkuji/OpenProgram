@@ -117,8 +117,7 @@ def oauth_client() -> tuple[str, str]:
     return (cid or disc_id, csec or disc_sec)
 #: How recently a conversation written to counts as a turn under way (magpie ``agyBusyWindow``).
 BUSY_WINDOW = 60.0
-#: How long a reading of agy's keyring is reused (magpie ``agyOnFor``): on
-#: macOS each read runs ``security``.
+#: How long a reading of agy's keyring is reused (magpie ``agyOnFor``).
 ON_FOR = 15.0
 #: An access token with more than this to run is taken as it is when Google can't be reached.
 RENEW_GRACE = 300.0
@@ -171,6 +170,12 @@ def backup_path() -> Path:
     """What the keyring held before OpenProgram last switched agy's account:
     the JSON as agy stores it, readable by the user alone."""
     return state_dir() / "keyring-backup.json"
+
+
+def _seen_path() -> Path:
+    """Who agy was on when its sign-in was last read or written, where it is
+    reached only by an act of the person (:func:`seen`)."""
+    return state_dir() / "seen.json"
 
 
 def _switched_path() -> Path:
@@ -245,8 +250,8 @@ def _same(a: str, b: str) -> bool:
 
 def switch_only() -> bool:
     """A switch of the accounts is a switch of agy's own sign-in: the user
-    turned on Only switch agy's sign-in. Off, it isn't: the keyring is
-    written, and read, only on the user's word (magpie ``agySwitchesKeyring``)."""
+    turned on Only switch agy's sign-in. Off, the keyring is neither read nor
+    written (magpie ``agySwitchesKeyring``)."""
     from ..kept_picks import kept
     return kept("agy").get(SWITCH_ONLY) == "on"
 
@@ -454,6 +459,8 @@ def agy_on() -> tuple[str, str]:
     try:
         live = keyring.read()
     except NoEntry:
+        if by_act():
+            _note_seen("")
         return "", keyring.where()
     except KeyringError as exc:
         raise KeyringError(f"{keyring.where()}: {exc}") from exc
@@ -462,7 +469,58 @@ def agy_on() -> tuple[str, str]:
     except ValueError as exc:
         raise KeyringError(f"{keyring.where()}: it isn't a sign-in OpenProgram can read") from exc
     _note_own(stored.email, live)
+    if by_act():
+        _note_seen(stored.email)
     return stored.email, keyring.where()
+
+
+# Who agy was seen on, where its sign-in is in macOS' keychain
+
+def by_act() -> bool:
+    """agy's sign-in is in macOS' keychain, which is reached only as the
+    person turns on Only switch agy's sign-in or picks an account: the row
+    shows who agy was seen on then."""
+    try:
+        return bool(getattr(agy_keyring.keyring_here(), "by_act", False))
+    except KeyringError:
+        return False
+
+
+def seen() -> Optional[str]:
+    """The account agy was last seen on, ``""`` when that couldn't be told,
+    ``None`` when nobody has looked since the permission was given."""
+    try:
+        data = json.loads(_seen_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # kept by an OpenProgram that read it for the row: agy's own account in the list
+        return next((a.email for a in load() if not a.home and a.email), None)
+    except (OSError, ValueError):
+        return ""
+    email = data.get("email") if isinstance(data, dict) else None
+    return email if isinstance(email, str) else None
+
+
+def _note_seen(email: Optional[str]) -> None:
+    write_private(_seen_path(), (json.dumps({"email": email}) + "\n").encode("utf-8"))
+
+
+def look() -> None:
+    """Read who agy is on as the person gives the permission, once: another
+    act on the row reads nothing."""
+    from openprogram.host._platform.keychain import in_act
+    if not in_act() or not by_act() or seen() is not None:
+        return
+    try:
+        agy_on()
+    except KeyringError as exc:
+        _note_seen("")  # refused: not asked for again until an account is picked
+        _log.info("agy: who it is signed in to wasn't read: %s", exc)
+
+
+def withdraw() -> None:
+    """The permission is taken back: the next time it is given is a new look."""
+    if by_act() and seen() is not None:
+        _note_seen(None)
 
 
 _held: dict[str, Any] = {"at": 0.0, "on": "", "where": "", "err": None, "gen": 0}
@@ -471,10 +529,13 @@ _held_lock = threading.Lock()
 
 def agy_on_held() -> tuple[str, str]:
     """:func:`agy_on`, read again once :data:`ON_FOR` has gone by: the row asks
-    on every poll. A switch forgets it (:func:`forget_agy_on`), so one made here
+    on every poll. In macOS' keychain it isn't read for the row: who agy was
+    last seen on (:func:`seen`). A switch forgets it (:func:`forget_agy_on`), so one made here
     shows at once, one made elsewhere within :data:`ON_FOR`."""
     if not switch_only():
         return "", ""
+    if by_act():
+        return seen() or "", agy_keyring.keyring_here().where()
     with _held_lock:
         if _held["at"] and time.monotonic() - _held["at"] < ON_FOR:
             if _held["err"] is not None:
@@ -660,6 +721,8 @@ def switch(user: str) -> None:
         write_private(_switched_path(), (go_time(datetime.now(timezone.utc)) + "\n").encode("utf-8"))
     except OSError:
         pass
+    if by_act():
+        _note_seen(want.email)
     # with no line for this switch, the next one finds agy on an account the
     # record doesn't know, and the calls between go unnamed
     try:
@@ -794,7 +857,7 @@ def add_signed_in(email: str, raw: str) -> str:
         entry = next((a for a in listed if _same(a.email, email)), None)
         if entry is not None and not entry.home:
             try:
-                on, _ = agy_on()
+                on, _ = agy_on_held()
             except KeyringError:
                 on = ""
             if not on or _same(on, email):

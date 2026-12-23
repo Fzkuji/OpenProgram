@@ -96,3 +96,80 @@ test("ABIL-01 & ABIL-06: SkillDetailPage uses ManagePageHeader, responsive break
   assert.match(css, /@media\s*\(max-width:\s*1024px\)\s*\{[\s\S]*?\.bodyDetail\s*\{[\s\S]*?260px/);
   assert.match(css, /@media\s*\(max-width:\s*760px\)\s*\{[\s\S]*?\.bodyDetail\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)/);
 });
+
+test("PROD-01 & PROD-12: Files tab stacks below 1100px with scrollable code, CopyButton on Install, and awaited edit mode", async () => {
+  forgetKept();
+  const detail = {
+    name: "long-skill",
+    description: "Skill with resources",
+    source: "user",
+    version: "1.2.0",
+    path: "/tmp/long-skill/SKILL.md",
+    enabled: true,
+    body: "# Body fallback",
+    resources: ["scripts/helper.py"],
+    category: "devops",
+    optional: false,
+  };
+  let resolveRaw;
+  const rawPromise = new Promise((resolve) => { resolveRaw = resolve; });
+  globalThis.fetch = async (url) => {
+    if (url.endsWith("/invoke-trace")) return answer(200, []);
+    if (url.includes("/file?path=SKILL.md")) return rawPromise;
+    if (url.includes("/file?path=scripts%2Fhelper.py")) return answer(200, { content: "print('hello world from helper')" });
+    return answer(200, detail);
+  };
+
+  const view = await render(createElement(SkillDetailPage, { name: "long-skill" }));
+  await flush(view);
+
+  // PROD-01: Install block uses shared CopyButton (aria-label "Copy install command") and scrollable pre.
+  const copyBtn = view.container.querySelector('button[aria-label="Copy install command"]');
+  assert.ok(copyBtn, "Install block uses CopyButton");
+  const installPre = view.container.querySelector("pre");
+  assert.match(installPre.className, /overflow-x-auto/);
+  assert.match(installPre.className, /whitespace-pre/);
+
+  // PROD-01: Switch to Files tab -> responsive stacking container, rounded-md text-fs-sm FileButton, min-w-0 flex-1 overflow-x-auto pre.
+  const filesTab = [...view.container.querySelectorAll('[role="tab"]')].find((el) => el.textContent.includes("Files"));
+  await view.act(() => filesTab.click());
+  const stackBox = view.container.querySelector(".max-\\[1100px\\]\\:flex-col");
+  assert.ok(stackBox, "Files tab stacks vertically below 1100px");
+  const helperBtn = [...view.container.querySelectorAll("button")].find((el) => el.textContent.trim() === "scripts/helper.py");
+  assert.ok(helperBtn, "FileButton renders resource entry");
+  assert.match(helperBtn.className, /rounded-md/);
+  assert.match(helperBtn.className, /text-fs-sm/);
+
+  await view.act(async () => {
+    helperBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  const codePres = [...view.container.querySelectorAll("pre")];
+  const filePre = codePres.find((el) => el.textContent.includes("hello world from helper"));
+  assert.ok(filePre, "selected file preview renders");
+  assert.match(filePre.className, /min-w-0/);
+  assert.match(filePre.className, /flex-1/);
+  assert.match(filePre.className, /overflow-x-auto/);
+
+  // PROD-12: Clicking Edit awaits SKILL.md fetch before opening textarea and disables non-skill tabs while editing.
+  const editBtn = [...view.container.querySelectorAll("button")].find((el) => el.textContent.trim() === "Edit");
+  await view.act(() => { editBtn.click(); });
+  assert.equal(view.container.querySelector("textarea"), null, "textarea stays closed while raw SKILL.md is fetching");
+  await view.act(async () => {
+    resolveRaw(answer(200, { content: "---\nname: long-skill\n---\n# Raw Frontmatter Body" }));
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  const textarea = view.container.querySelector("textarea");
+  assert.ok(textarea, "textarea opens after raw SKILL.md resolves");
+  assert.equal(textarea.value, "---\nname: long-skill\n---\n# Raw Frontmatter Body");
+  const disabledTabs = [...view.container.querySelectorAll('[role="tab"]')].filter((el) => el.disabled);
+  assert.equal(disabledTabs.length, 2, "Files and Versions tabs are disabled while editing");
+  await view.unmount();
+
+  // PROD-01 & PROD-12 source contracts: Chinese full-width colon + NewSkillDialog max-h-[86vh] scrollable body.
+  const detailSrc = readFileSync(new URL("../../components/skills/skill-detail-page.tsx", import.meta.url), "utf8");
+  assert.match(detailSrc, /最近：/);
+  const newDialogSrc = readFileSync(new URL("../../components/skills/new-skill-dialog.tsx", import.meta.url), "utf8");
+  assert.match(newDialogSrc, /max-h-\[86vh\]/);
+  assert.match(newDialogSrc, /role="alert"/);
+});

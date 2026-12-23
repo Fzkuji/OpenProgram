@@ -8,16 +8,24 @@ import { activityTs } from "@/lib/session-store/conversation-views";
 import type { ConvSummary } from "@/lib/session-store/types";
 import { ConvRow, type ConvRowActivity } from "./conv-item";
 import { labelFor, type LegacyConv } from "./helpers";
-import { ListContext, type NamedProject } from "./list-context";
+import { projectKeeper } from "@/lib/projects/machine-sections";
+import { ListContext, type MoveTarget } from "./list-context";
 
-/** A project's chats move to every project but their own. */
-const otherProjects = new WeakMap<readonly NamedProject[], Map<string, NamedProject[]>>();
-function projectsBut(projects: readonly NamedProject[], home: string): NamedProject[] {
+/** A project's chats move to every project but their own that the same OpenProgram keeps. */
+const otherProjects = new WeakMap<readonly MoveTarget[], Map<string, MoveTarget[]>>();
+function projectsBut(projects: readonly MoveTarget[], home: string, keeper: string): MoveTarget[] {
   let byHome = otherProjects.get(projects);
   if (!byHome) otherProjects.set(projects, byHome = new Map());
-  let others = byHome.get(home);
-  if (!others) byHome.set(home, others = projects.filter((project) => project.id !== home));
+  const key = `${keeper}\n${home}`;
+  let others = byHome.get(key);
+  if (!others) byHome.set(key, others = projects.filter(({ id }) => id !== home && projectKeeper(id) === keeper));
   return others;
+}
+
+/** Where a selection can go together: nowhere when more than one OpenProgram keeps its chats. */
+function projectsForAll(projects: readonly MoveTarget[], keepers: readonly string[]): MoveTarget[] {
+  const [keeper, ...others] = new Set(keepers);
+  return others.length ? [] : projects.filter(({ id }) => projectKeeper(id) === keeper);
 }
 
 /** One conversation of the list: its row, with what the list knows about it. */
@@ -58,7 +66,7 @@ export const SessionRow = memo(function SessionRow({ conv: row }: { conv: ConvSu
       selected={selected}
       bulk={selected && selection.ids.length > 1 ? {
         count: selection.ids.length,
-        projects: list.projects as NamedProject[] | undefined,
+        projects: list.projects && projectsForAll(list.projects, selection.ids.map(list.keeperOf)),
         onMoveToProject: actions.moveSelectionToProject,
         onMoveToGroup: actions.moveSelectionToGroup,
         onArchive: actions.archiveSelection,
@@ -67,10 +75,11 @@ export const SessionRow = memo(function SessionRow({ conv: row }: { conv: ConvSu
       } : undefined}
       running={running}
       groups={list.groups as string[]}
-      projects={list.projects && projectsBut(list.projects, home?.id ?? "")}
+      projects={list.projects && projectsBut(list.projects, home?.id ?? "", list.keeperOf(id))}
       dragProps={conv.pinned ? undefined : list.dragProps?.(id, home?.id ?? "")}
       activity={activity}
       machineId={(list.rowMachines || conv.pinned) && conv.machine_id && conv.machine_id !== LOCAL_ID ? conv.machine_id : undefined}
+      machineName={home?.machine_name}
       {...handlers}
     />
   );

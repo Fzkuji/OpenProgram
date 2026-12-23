@@ -35,8 +35,8 @@ def register(**providers: Callable[..., Any]) -> None:
 
 
 def turn_engine(req: Any) -> Any:
-    """The outside agent's engine a turn runs in (its ``run_turn``), or None
-    for OpenProgram's own agent loop."""
+    """The selected external turn with its capabilities and governed dispatch,
+    or None for OpenProgram's own agent loop."""
     provider = _providers.get("turn_engine")
     return provider(req) if provider is not None else None
 

@@ -790,6 +790,7 @@ def _announce_stop(continuations_timeout: float = 1.0) -> None:
     """Tell what runs in the Worker's threads that it is stopping, before anything is let go.
 
     Passes over many items end at their next one (``host/_platform/stopping``),
+    the Utility host's processes end and who waits for them is answered,
     and a failed Goal turn's continuation still waiting out its delay is
     stopped instead of resuming the Goal after the Worker let go of it. The
     Goal module is not imported for this: if it was never loaded, no
@@ -798,6 +799,7 @@ def _announce_stop(continuations_timeout: float = 1.0) -> None:
     from openprogram.host._platform import stopping
 
     stopping.begin()
+    _utility_host("begin_stop")
     goals = sys.modules.get(_GOAL_CONTINUATIONS)
     stop_waiting = getattr(goals, "stop_waiting_continuations", None)
     if stop_waiting is not None:
@@ -805,6 +807,17 @@ def _announce_stop(continuations_timeout: float = 1.0) -> None:
             stop_waiting(timeout=continuations_timeout)
         except Exception as exc:  # noqa: BLE001 - the stop goes on
             worker_print(f"goal continuations not stopped: {exc}")
+
+
+def _utility_host(step: str) -> None:
+    """Take ``step`` of ending the Utility host, when this process has loaded it."""
+    service = sys.modules.get("openprogram.operations.utility_host.service")
+    if service is None:
+        return
+    try:
+        getattr(service, step)()
+    except Exception as exc:  # noqa: BLE001 - the stop goes on
+        worker_print(f"utility host {step}: {exc}")
 
 
 #: Once the worker has saved everything and let the profile go, what is
@@ -1035,6 +1048,7 @@ def _after_bind() -> None:
     first page's wait for :mod:`services_ready` until this returns; the
     channels, scheduler and daemons start after it.
     """
+    from openprogram.interfaces.server.server_runtime import first_page
     from openprogram.operations.worker import services_ready
 
     try:
@@ -1048,7 +1062,14 @@ def _after_bind() -> None:
         import openprogram.interfaces.speech  # noqa: F401
         from openprogram.runtime.jobs import get_runner
 
+        # Its start reads the log of every conversation that ran a Job, which
+        # takes the interpreter and the run tables' lock from the page.
+        first_page.wait(timeout=first_page.SERVICES_UNOPENED_SECONDS,
+                        settle=first_page.SERVICES_SETTLE_SECONDS)
         get_runner()
+        # Before anything looks for a moved project.
+        from openprogram.operations.utility_host import service as utility_host
+        utility_host.install()
         from openprogram.operations.worker import subsystems as _subsystems
         _subsystems.record("job_runner", _subsystems.RUNNING)
         worker_print("job dispatcher: running")
@@ -1075,11 +1096,12 @@ def _start_programs_watcher() -> None:
 
 def run_foreground() -> int:
     """Run the worker in the current process. Blocks until SIGTERM / Ctrl-C."""
-    from openprogram.host.process_logging import configure_process_logging
+    from openprogram.host.process_logging import configure_process_logging, date_every_line
     from openprogram.operations.worker.lifecycle import rotate_worker_log
 
     trial = trial_mode()
     rotated = rotate_worker_log()  # before this start's lines: the log stays bounded
+    date_every_line()
     configure_process_logging("INFO")  # records join the worker log beside its status lines
     if rotated:
         worker_print("worker log rotated (previous contents in worker.log.1)")
@@ -1387,11 +1409,12 @@ def run_foreground() -> int:
                     logging.getLogger(__name__).debug("active job count probe failed", exc_info=True)
                 return total
 
-            fleet_reg.start_heartbeat_loop(
-                fleet_worker_id,
-                interval_s=10.0,
-                active_jobs_fn=_live_active_jobs,
-            )
+            from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+            if distributed_coordination_enabled():
+                fleet_reg.start_heartbeat_loop(fleet_worker_id, interval_s=10.0, active_jobs_fn=_live_active_jobs)
+            else:
+                fleet_reg.keep(fleet_worker_id, active_jobs_fn=_live_active_jobs)
             subsystems.record("worker_fleet", subsystems.RUNNING)
         except Exception as exc:  # noqa: BLE001
             subsystems.record("worker_fleet", subsystems.FAILED, f"{type(exc).__name__}: {exc}")
@@ -1567,6 +1590,9 @@ def run_foreground() -> int:
         )
         shutdown_telemetry()
         shutdown_trace_analytics()
+        from openprogram.host._platform.changes import stop_watching
+        stop_watching()
+        _utility_host("stop")
         _clear_boot_attempts()
         # The lock goes last: whoever holds it next writes these files again.
         clear_pid_file()

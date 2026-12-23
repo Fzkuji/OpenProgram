@@ -133,13 +133,50 @@ function play(body: HTMLElement, from: Box, to: Box, ms: number, land: () => voi
   };
 }
 
-export function setCanvasFullscreen(on: boolean): void {
+export type FullscreenTarget =
+  | { host: "chat" }
+  | { host: "peer"; tabId: string }
+  | null;
+
+/** Decide which `.center-body` child owns fullscreen for the active tab:
+ *  the singleton `.center-pane-chat` host when it displays the single session
+ *  or an active peer's DAG perspective, or the active split `PeerSessionPane`
+ *  wrapper when a split session is in transcript perspective. */
+export function resolveFullscreenTarget(
+  panes: readonly { kind: "session" | "peer" | "tab"; tabId?: string }[],
+  activeId: string | null | undefined,
+  activeTabDagView: boolean,
+): FullscreenTarget {
+  const sessionPaneIndex = panes.findIndex((pane) => pane.kind === "session");
+  if (sessionPaneIndex >= 0) return { host: "chat" };
+  const activePeer = activeId
+    ? panes.find((pane) => pane.kind === "peer" && pane.tabId === activeId)
+    : undefined;
+  if (activePeer) {
+    return activeTabDagView
+      ? { host: "chat" }
+      : { host: "peer", tabId: activePeer.tabId! };
+  }
+  const fallbackPeer = panes.find((pane) => pane.kind === "peer" && pane.tabId);
+  if (fallbackPeer) {
+    return activeTabDagView
+      ? { host: "chat" }
+      : { host: "peer", tabId: fallbackPeer.tabId! };
+  }
+  return null;
+}
+
+export function setCanvasFullscreen(on: boolean, sourcePane?: HTMLElement | null): void {
   if (on === _on) return;
   _on = on;
   if (typeof document !== "undefined") {
     const root = document.documentElement;
     const body = document.querySelector<HTMLElement>(".center-col .center-body");
-    const pane = body?.querySelector<HTMLElement>(":scope > .center-pane-chat") ?? null;
+    const pane =
+      sourcePane ??
+      body?.querySelector<HTMLElement>(':scope > [data-fullscreen-target="true"]') ??
+      body?.querySelector<HTMLElement>(":scope > .center-pane-chat") ??
+      null;
     const dropBack = () => {
       // Focusing the composer while the body is lifted out scrolls its
       // column (overflow: hidden, so nothing shows it) to "reveal" it;

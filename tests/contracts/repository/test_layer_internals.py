@@ -40,16 +40,16 @@ ASSEMBLY = "lower_layers"
 
 
 def _parts() -> tuple[dict[str, list[tuple[str, int]]], set[str]]:
-    paths = [p for p in sorted(layers.PACKAGE.rglob("*.py")) if "__pycache__" not in p.parts]
-    modules = {layers._module_name(p) for p in paths}
+    package = layers.package_modules(layers.ROOT)
+    modules = set(map(layers.module_name, package))
     imports = {}
-    for path in paths:
-        if path.relative_to(layers.ROOT).as_posix() in layers.COMPOSITION_ROOTS:
+    for relative, facts in package.items():
+        if relative in layers.COMPOSITION_ROOTS:
             continue
-        found = {(name, line) for name, line in layers._imported_modules(path) if name in modules}
+        found = {(name, line) for name, line in layers._imported_modules(facts) if name in modules}
         # ``from openprogram.runtime import jobs`` names the layer package only on
         # the way to its part.
-        imports[path.relative_to(layers.ROOT).as_posix()] = sorted(
+        imports[relative] = sorted(
             (name, line) for name, line in found
             if name not in layers.LAYERS
             or not any(other.startswith(name + ".") and at == line for other, at in found)
@@ -84,7 +84,7 @@ def graph() -> tuple[dict[tuple[str, str], list[str]], list[str]]:
     edges: dict[tuple[str, str], list[str]] = defaultdict(list)
     assembly: list[str] = []
     for relative, found in imports.items():
-        module = layers._module_name(layers.ROOT / relative)
+        module = layers.module_name(relative)
         source = part(module)
         if source is None or _is_assembly(source[1]) or _is_assembly(module):
             continue

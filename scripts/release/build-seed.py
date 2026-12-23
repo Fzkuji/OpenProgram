@@ -14,13 +14,17 @@ import argparse
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 BOOTSTRAP = ("install_seed.py", "versions.py", "restore_version.py", "bin-openprogram.sh", "bin-openprogram.cmd")
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+signing_keychain = SimpleNamespace(**runpy.run_path(str(
+    REPOSITORY_ROOT / "openprogram/operations/self_update/delivery/signing_keychain.py")))
 MACH_O = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
 
 
@@ -86,12 +90,15 @@ def _sign_base(base: Path, identity: str) -> None:
     """Binaries in a base are only ever signed here, before it is packed."""
     entitlements = REPOSITORY_ROOT / "apps/desktop/build/entitlements.mac.inherit.plist"
     binaries = [item for item in base.rglob("*") if item.is_file() and not item.is_symlink() and _macho(item)]
-    for binary in sorted(binaries, key=lambda item: len(item.parts), reverse=True):
-        subprocess.run(
-            ["codesign", "--force", "--sign", identity, "--timestamp", "--options", "runtime",
-             "--entitlements", str(entitlements), str(binary)],
-            check=True, capture_output=True,
-        )
+    keychain = signing_keychain.release_keychain(os.environ.get("OPENPROGRAM_NOTARY_KEYCHAIN"))
+    source = ["--keychain", str(keychain)] if keychain else []
+    with signing_keychain.release_signing(keychain):
+        for binary in sorted(binaries, key=lambda item: len(item.parts), reverse=True):
+            subprocess.run(
+                ["codesign", "--force", "--sign", identity, *source, "--timestamp", "--options", "runtime",
+                 "--entitlements", str(entitlements), str(binary)],
+                check=True, capture_output=True,
+            )
 
 
 def build(arguments: argparse.Namespace) -> Path:

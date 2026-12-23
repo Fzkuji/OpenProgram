@@ -178,13 +178,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">只改 <code translate="no">apps/web</code></th><td>任何非空改动都构建图并运行全部 27 个契约文件，579 项测试，21 秒</td></tr>
+<tr><th scope="row">只改 <code translate="no">apps/web</code></th><td>默认情况下，任何非空改动都会构建依赖图并选中契约测试。共享的快捷键或 Vim 模块发生改动时，还会选中 CLI 测试套件。</td></tr>
 <tr><th scope="row">只改文档</th><td><code translate="no">Selection.docs_check</code> 运行入口命令。<code translate="no">docs/_site</code> 不存在时 <code translate="no">checklinks</code> 失败。</td></tr>
 <tr><th scope="row">代码改动</th><td>每次改动都运行入口命令看影响</td></tr>
-<tr><th scope="row">worktree 没有 <code translate="no">node_modules</code></th><td><code translate="no">--run</code> 用 <code translate="no">cp -c</code> 从主检出克隆两份 <code translate="no">node_modules</code>，与 <code translate="no">stage-release-assets.sh</code> 相同：10 秒，160 MB。绝不建链接。</td></tr>
+<tr><th scope="row">worktree 没有 <code translate="no">node_modules</code></th><td><code translate="no">--run</code> 从主检出复制仓库根目录和所选工作区缺失的 <code translate="no">node_modules</code> 目录。macOS 上使用 <code translate="no">cp -c</code>，不创建链接。</td></tr>
 <tr><th scope="row">选中的 Python 测试要运行 <code translate="no">node</code></th><td>按源码标记识别，同样触发克隆；克隆不了就排除并计数，退出码 2</td></tr>
 <tr><th scope="row">无处可克隆，或没有 <code translate="no">node</code></th><td>退出码 2，说明多少测试无法运行及原因</td></tr>
-<tr><th scope="row">Web 运行报告 <code translate="no">tests 0</code>，或真实改动一个都没选中</th><td>算失败，绝不算成功</td></tr>
+<tr><th scope="row">Web 运行报告 <code translate="no">tests 0</code>，或真实改动一个都没选中</th><td>检查失败。CLI 改动还会在隔离的主目录中运行完整的 Vitest 测试套件和 TypeScript 检查。CLI 测试套件必须报告至少一项通过。</td></tr>
 </tbody>
 </table>
 <h2 id="status">实现状态</h2>

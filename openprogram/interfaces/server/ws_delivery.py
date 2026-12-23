@@ -4,45 +4,31 @@ from __future__ import annotations
 
 import logging
 import asyncio
-import json
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Literal
+from itertools import count
+from typing import Any, Callable, Iterable, Iterator, Literal
 
 from starlette.websockets import WebSocketDisconnect
 
-try:
-    import orjson as _orjson
-except ImportError:
-    _orjson = None
-
-
-def _json_loads(raw: str | bytes) -> Any:
-    if _orjson is not None:
-        try:
-            return _orjson.loads(raw)
-        except ValueError:
-            pass
-    return json.loads(raw)
-
-
-def _json_dumps(value: Any) -> str:
-    if _orjson is not None:
-        try:
-            return _orjson.dumps(
-                value, default=str, option=_orjson.OPT_NON_STR_KEYS,
-            ).decode("utf-8")
-        except (TypeError, ValueError):
-            pass
-    return json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
+from openprogram.host._platform.json_codec import dumps_text as _json_dumps, loads as _json_loads
 
 _log = logging.getLogger(__name__)
 
 
 MAX_QUEUE_FRAMES = 256
 MAX_QUEUE_BYTES = 4 * 1024 * 1024
+# The limits above find a client that does not read. One reply larger than
+# them says nothing about that: a connection takes one at a time, up to this.
+MAX_LONE_FRAME_BYTES = 32 * 1024 * 1024
 DEFAULT_SEND_TIMEOUT_S = 15.0
+# A producer waits once per batch. The sender generates only one wire
+# fragment at a time, so writes still yield to queued controls and probes.
+HISTORY_BATCH_CHARS = 128 * 1024
+# Even zero-byte or malformed frames allocate queue entries. Limit the
+# same-turn allowance independently of the slow-peer and wire-byte budgets.
+MAX_BURST_FRAMES = 4096
 CRITICAL_RESERVE_FRAMES = 64
 CRITICAL_RESERVE_BYTES = 1024 * 1024
 CONTROL_RESERVE_FRAMES = 8
@@ -51,6 +37,12 @@ CONTROL_QUEUE_FRAMES = MAX_QUEUE_FRAMES - CRITICAL_RESERVE_FRAMES
 CONTROL_QUEUE_BYTES = MAX_QUEUE_BYTES - CRITICAL_RESERVE_BYTES
 NORMAL_QUEUE_FRAMES = CONTROL_QUEUE_FRAMES - CONTROL_RESERVE_FRAMES
 NORMAL_QUEUE_BYTES = CONTROL_QUEUE_BYTES - CONTROL_RESERVE_BYTES
+HISTORY_FRAGMENT_BYTES = 16 * 1024
+MAX_MERGED_BYTES = 32 * 1024
+_HISTORY_RESPONSES = {
+    "session_loaded", "session_history_page", "sub_agent_transcript", "branches_list", "full_tool_output",
+}
+_DEFERABLE_UPDATES = {"progress", "context_stats"}
 
 _TERMINAL_JOB_STATUSES = {"completed", "cancelled", "errored"}
 _TERMINAL_CHAT_TYPES = {"result", "error", "cancelled"}
@@ -94,6 +86,22 @@ class _Frame:
     key: tuple[str, ...]
     enqueued_at: float
     waiters: list[asyncio.Future[None]]
+    fragments: Iterator[PreparedFrame] | None = None
+    burst: bool = False
+    prioritized: bool = False
+    timing_ids: dict[str, str] | None = None
+
+
+def _record_terminal_send(frame: _Frame, started: float, elapsed: float, status: str) -> None:
+    if frame.timing_ids is None:
+        return
+    try:
+        from openprogram.operations.diagnostics.performance_log import record
+
+        record("turn_delivery", **frame.timing_ids, status=status, bytes=frame.size,
+               queue_ms=round((started - frame.enqueued_at) * 1000, 3), ms=round(elapsed * 1000, 3))
+    except Exception:
+        return  # Delivery must never depend on the local log.
 
 
 @dataclass(frozen=True)
@@ -244,7 +252,7 @@ def _frame_metadata_from_envelope(envelope: Any) -> tuple[str, tuple[str, ...]]:
 def _frame_metadata(payload: str) -> tuple[str, tuple[str, ...]]:
     """Classify a wire frame conservatively; unknown frames are critical."""
     try:
-        envelope = json.loads(payload)
+        envelope = _json_loads(payload)
     except (TypeError, ValueError):
         return "critical", ("invalid",)
     return _frame_metadata_from_envelope(envelope)
@@ -295,6 +303,59 @@ def prepare_frame(payload: str | dict[str, Any] | PreparedFrame) -> PreparedFram
     )
 
 
+def _history_fragments(
+    batch: str, transfer: str, indices: Iterator[int], final_batch: bool,
+) -> Iterator[PreparedFrame]:
+    """Encode each physical frame once, including the second layer of escaping."""
+    # The compact envelope with a 32-digit id, 19-digit index and false
+    # occupies 128 bytes. A parsed JSON document can only contain tab, CR
+    # and LF as literal control characters. They, quotes and backslashes
+    # each gain exactly one byte when embedded in a JSON string.
+    target = HISTORY_FRAGMENT_BYTES - 128
+    escaped = b'"\\\t\r\n'
+    start, step = 0, target
+    while start < len(batch):
+        text = batch[start:start + step]
+        raw = text.encode("utf-8")
+        # Removing them all is one pass; counting each took longer than encoding.
+        size = 2 * len(raw) - len(raw.translate(None, escaped))
+        step = max(1, min(target, len(text) * target // size))
+        if size > target:
+            continue
+        start += len(text)
+        yield prepare_frame({"type": "history_fragment", "data": {
+            "id": transfer, "index": next(indices), "text": text,
+            "final": final_batch and start == len(batch),
+        }})
+
+
+def _is_run_probe(prepared: PreparedFrame) -> bool:
+    """Keep the bypass rules in sync with the web history fragment decoder."""
+    if prepared.key[0] != "run_state" or not prepared.envelope:
+        return False
+    data = prepared.envelope.get("data")
+    if not isinstance(data, dict) or data.get("request_id") or prepared.envelope.get("request_id"):
+        return False
+    seq, sid, active = data.get("run_seq"), data.get("session_id"), data.get("run_active")
+    if type(seq) is not int or not 0 < seq < 2**53 or not isinstance(sid, str) or not sid.strip():
+        return False
+    task = data.get("run_task")
+    if active is False:
+        return task is None
+    return active is True and isinstance(task, dict) and any(
+        isinstance(task.get(name), str) and task[name].strip() for name in ("msg_id", "execution_id", "op_id")
+    )
+
+
+def _probe_can_pass(queued: _Frame) -> bool:
+    if queued.key[0] == "history_fragment":
+        return queued.key[1] != "reply"
+    if queued.kind != "replace":
+        return False
+    name = queued.key[1] if queued.key[0] == "chat_response" else queued.key[0]
+    return name in _DEFERABLE_UPDATES
+
+
 def _text_frames_continue(old_data: dict, new_data: dict) -> bool:
     """Whether a text frame starts exactly where the one before it ends.
 
@@ -314,6 +375,10 @@ def _text_frames_continue(old_data: dict, new_data: dict) -> bool:
 
 def _merge_adjacent(previous: _Frame, current: _Frame) -> _Frame | None:
     if previous.kind != "append" or previous.key != current.key:
+        return None
+    # Bound repeated JSON decode/encode work while a long reply is parked.
+    # Once this chunk fills, the next delta starts a fresh contiguous chunk.
+    if previous.size + current.size > MAX_MERGED_BYTES:
         return None
     try:
         old = _json_loads(previous.payload)
@@ -370,7 +435,7 @@ def frame_is_for_older_clients(ws: Any, payload: str) -> bool:
     if '"chat_response"' not in payload:
         return False
     try:
-        envelope = json.loads(payload)
+        envelope = _json_loads(payload)
     except ValueError:
         return False
     if not isinstance(envelope, dict):
@@ -403,6 +468,7 @@ class ReadParking:
         self._depth: dict[str, int] = {}
         self._frames: dict[str, list[_Frame]] = {}
         self._overflowed: set[str] = set()
+        self._held_bytes = 0
 
     def begin(self, session_id: str) -> Callable[[], None]:
         """Park from now; the returned call ends this read, once."""
@@ -429,7 +495,7 @@ class ReadParking:
         else:
             raw_payload = payload
             try:
-                envelope = json.loads(raw_payload)
+                envelope = _json_loads(raw_payload)
             except ValueError:
                 return False
             if not isinstance(envelope, dict):
@@ -442,16 +508,25 @@ class ReadParking:
         session_id = str(data.get("session_id") or envelope.get("session_id") or "")
         if self._depth.get(session_id, 0) <= 0:
             return False
+        if session_id in self._overflowed:
+            return True
         frame = _Frame(raw_payload, size, kind, key, time.monotonic(), [])  # type: ignore[arg-type]
         parked = self._frames.setdefault(session_id, [])
-        merged = _merge_adjacent(parked[-1], frame) if parked and kind == "append" else None
-        if merged is not None:
-            parked[-1] = merged
-        elif session_id not in self._overflowed:
-            parked.append(frame)
-            if len(parked) > MAX_PARKED_FRAMES:
-                self._overflowed.add(session_id)
-                parked.clear()
+        if self._held_bytes + size <= NORMAL_QUEUE_BYTES:
+            merged = _merge_adjacent(parked[-1], frame) if parked and kind == "append" else None
+            if merged is not None:
+                self._held_bytes += merged.size - parked[-1].size
+                parked[-1] = merged
+            else:
+                self._held_bytes += size
+                parked.append(frame)
+            if len(parked) <= MAX_PARKED_FRAMES and self._held_bytes <= NORMAL_QUEUE_BYTES:
+                return True
+        # A single merged text frame can be arbitrarily large. Release only
+        # this read's bytes and request one authoritative recovery on completion.
+        self._overflowed.add(session_id)
+        self._held_bytes -= sum(item.size for item in parked)
+        parked.clear()
         return True
 
     def _end(self, session_id: str) -> None:
@@ -461,6 +536,7 @@ class ReadParking:
             return
         self._depth.pop(session_id, None)
         frames = self._frames.pop(session_id, [])
+        self._held_bytes -= sum(item.size for item in frames)
         if session_id in self._overflowed:
             self._overflowed.discard(session_id)
             self._deliver(_json_dumps({"type": "transcript_gap", "data": {"session_id": session_id}}))
@@ -472,6 +548,7 @@ class ReadParking:
         self._depth.clear()
         self._frames.clear()
         self._overflowed.clear()
+        self._held_bytes = 0
 
 
 class QueuedWebSocket:
@@ -482,7 +559,10 @@ class QueuedWebSocket:
         "_loop",
         "_queue",
         "_queue_bytes",
+        "_burst_frames",
         "_inflight",
+        "_lone",
+        "_sent_one",
         "_wake",
         "_sender_task",
         "_closing",
@@ -491,6 +571,9 @@ class QueuedWebSocket:
         "coalesced",
         "dropped",
         "send_failures",
+        "priority_deliveries",
+        "max_queue_wait_s",
+        "max_send_s",
         "disconnect_reason",
         "recovery_mode",
         "_parking",
@@ -509,7 +592,12 @@ class QueuedWebSocket:
         object.__setattr__(self, "_loop", loop)
         object.__setattr__(self, "_queue", [])
         object.__setattr__(self, "_queue_bytes", 0)
+        object.__setattr__(self, "_burst_frames", 0)
         object.__setattr__(self, "_inflight", None)
+        #: The frame over the queue's limit that waits or is being sent.
+        object.__setattr__(self, "_lone", None)
+        #: Set after each frame that leaves the queue.
+        object.__setattr__(self, "_sent_one", asyncio.Event())
         object.__setattr__(self, "_wake", asyncio.Event())
         object.__setattr__(self, "_sender_task", None)
         object.__setattr__(self, "_closing", False)
@@ -518,6 +606,9 @@ class QueuedWebSocket:
         object.__setattr__(self, "coalesced", 0)
         object.__setattr__(self, "dropped", 0)
         object.__setattr__(self, "send_failures", 0)
+        object.__setattr__(self, "priority_deliveries", 0)
+        object.__setattr__(self, "max_queue_wait_s", 0.0)
+        object.__setattr__(self, "max_send_s", 0.0)
         object.__setattr__(self, "disconnect_reason", None)
         object.__setattr__(self, "recovery_mode", None)
         object.__setattr__(self, "_parking", ReadParking(self._enqueue))
@@ -577,50 +668,66 @@ class QueuedWebSocket:
             )
 
     async def send_text(self, payload: str) -> None:
-        v3 = getattr(self, "_history_protocol", 0) == 3
-        envelope = None
-        if v3 and '"branches_list"' in payload[:256]:
-            try:
-                envelope = _json_loads(payload)
-                data = envelope.get("data") or {}
-                if (envelope.get("type") == "branches_list" and isinstance(data, dict)
-                        and data.get("session_id") != getattr(self, "_history_graph_session", None)):
-                    data.pop("graph", None)
-                    payload = _json_dumps(envelope)
-            except (ValueError, AttributeError):
-                envelope = None
-        if v3 and len(payload) > 32 * 1024 and len(payload.encode("utf-8")) > 128 * 1024:
-            kind = envelope.get("type") if isinstance(envelope, dict) else None
-            if kind is None:
-                head = payload[:256]
-                if any(marker in head for marker in (
-                    '"session_loaded"', '"session_history_page"',
-                    '"sub_agent_transcript"', '"branches_list"', '"full_tool_output"',
-                )):
-                    try:
-                        kind = _json_loads(payload).get("type")
-                    except (ValueError, AttributeError):
-                        kind = None
-            if kind in {"session_loaded", "session_history_page", "sub_agent_transcript", "branches_list", "full_tool_output"}:
-                transfer = uuid.uuid4().hex
-                for index, start in enumerate(range(0, len(payload), 16 * 1024)):
-                    end = start + 16 * 1024
-                    fragment = _json_dumps({"type": "history_fragment", "data": {
-                        "id": transfer, "index": index, "text": payload[start:end],
-                        "final": end >= len(payload),
-                    }})
-                    await self._send_frame(fragment)
-                return
-        await self._send_frame(payload)
-
-    async def _send_frame(self, payload: str) -> None:
         if self._closing:
             raise WebSocketDisconnect(1013)
+        prepared = prepare_frame(payload)
+        if getattr(self, "_history_protocol", 0) == 3:
+            # Read the envelope once. A long request id may precede its type.
+            if prepared.key[0] == "branches_list" and prepared.envelope:
+                data = prepared.envelope.get("data")
+                if (isinstance(data, dict) and "graph" in data
+                        and data.get("session_id") != getattr(self, "_history_graph_session", None)):
+                    data.pop("graph")
+                    prepared = prepare_frame(prepared.envelope)
+                del data
+            if prepared.size > 128 * 1024 and prepared.key[0] in _HISTORY_RESPONSES:
+                payload = prepared.payload
+                del prepared  # Release the parsed copy before waiting for the wire.
+                transfer, indices = uuid.uuid4().hex, count()
+                for start in range(0, len(payload), HISTORY_BATCH_CHARS):
+                    if self._closing:
+                        raise WebSocketDisconnect(1013)
+                    end = start + HISTORY_BATCH_CHARS
+                    fragments = _history_fragments(payload[start:end], transfer, indices, end >= len(payload))
+                    await self._send_frame(next(fragments), fragments)
+                return
+        await self._send_frame(prepared)
+
+    async def _send_frame(
+        self, payload: PreparedFrame, fragments: Iterator[PreparedFrame] | None = None,
+    ) -> None:
+        if self._closing:
+            raise WebSocketDisconnect(1013)
+        limit = self._limits(payload.kind)[1]
+        paced = limit < payload.size <= MAX_LONE_FRAME_BYTES
+        if paced:
+            await self._sent_before(time.monotonic())
         waiter = self._loop.create_future()
-        if not self._enqueue(payload, waiter):
-            if not waiter.done():
-                waiter.set_exception(WebSocketDisconnect(1013))
-        await waiter
+        if not self._enqueue(payload, waiter, fragments=fragments, paced=paced) and not waiter.done():
+            raise WebSocketDisconnect(1013)
+        try:
+            await waiter
+        except asyncio.CancelledError:
+            # A blocked write cannot be interrupted independently. Drop a
+            # pending continuation and never refill a cancelled transfer.
+            if fragments is not None:
+                for index, frame in enumerate(self._queue):
+                    if frame.fragments is fragments:
+                        self._remove_at(index)
+                        break
+            raise
+
+    async def _sent_before(self, moment: float) -> None:
+        """Wait until the frames queued up to ``moment`` and any lone frame have left the queue.
+
+        Two large replies may wait here at once: the second goes after the first.
+        """
+        while not self._closing and (self._lone is not None or any(
+                frame.enqueued_at <= moment for frame in (*self._queue, self._inflight) if frame is not None)):
+            self._sent_one.clear()
+            await self._sent_one.wait()
+        if self._closing:
+            raise WebSocketDisconnect(1013)
 
     def park_read(self, session_id: str) -> Callable[[], None]:
         """Park this session's row frames; call the result when the read is queued."""
@@ -656,6 +763,9 @@ class QueuedWebSocket:
             "coalesced": self.coalesced,
             "dropped": self.dropped,
             "send_failures": self.send_failures,
+            "priority_deliveries": self.priority_deliveries,
+            "max_queue_wait_s": self.max_queue_wait_s,
+            "max_send_s": self.max_send_s,
             "disconnect_reason": self.disconnect_reason,
             "recovery_mode": self.recovery_mode,
         }
@@ -664,10 +774,23 @@ class QueuedWebSocket:
         self,
         payload: str | PreparedFrame,
         waiter: asyncio.Future[None] | None = None,
+        *,
+        fragments: Iterator[PreparedFrame] | None = None,
+        paced: bool = False,
     ) -> bool:
+        """Queue a frame. ``paced``: its producer waited for the frames before it."""
         if self._closing:
             return False
         prepared = payload if isinstance(payload, PreparedFrame) else prepare_frame(payload)
+        # Direct, parked and queue-generated gaps must all suppress the
+        # same rows until the single sender takes the recovery notification.
+        gap = prepared.key[1] if prepared.key[0] == "transcript_gap" else None
+        if gap is not None:
+            self._discard_queued_rows(gap)
+            if gap in self._transcript_gaps:
+                if waiter is not None and not waiter.done():
+                    waiter.set_result(None)
+                return True
         if self._parking.offer(prepared):
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
@@ -676,6 +799,8 @@ class QueuedWebSocket:
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
             return True
+        if gap is not None:
+            self._transcript_gaps.add(gap)
         kind, key = prepared.kind, prepared.key
         frame = _Frame(
             payload=prepared.payload,
@@ -684,82 +809,133 @@ class QueuedWebSocket:
             key=key,
             enqueued_at=time.monotonic(),
             waiters=[waiter] if waiter is not None else [],
+            fragments=fragments,
         )
 
-        if kind == "transcript":
-            return self._enqueue_transcript(frame)
+        if key[0] == "chat_response" and prepared.envelope:
+            data = prepared.envelope.get("data")
+            if isinstance(data, dict) and isinstance(data.get("type"), str) and data["type"] in _TERMINAL_CHAT_TYPES:
+                from openprogram.runtime.events.turn_performance import delivery_ids
+
+                frame.timing_ids = delivery_ids(data.get("session_id"), data.get("msg_id"))
 
         if kind == "append" and self._queue:
             merged = _merge_adjacent(self._queue[-1], frame)
             if merged is not None:
                 queued_bytes = self._queue_bytes + merged.size - self._queue[-1].size
-                total_bytes = self._total_bytes() + merged.size - self._queue[-1].size
-                if total_bytes <= NORMAL_QUEUE_BYTES:
+                counted_bytes = self._counted_bytes() + merged.size - self._queue[-1].size
+                if counted_bytes <= NORMAL_QUEUE_BYTES:
                     self._queue_bytes = queued_bytes
                     self._queue[-1] = merged
                     self.coalesced += 1
                     self._wake.set()
                     return True
-                self.dropped += 1
-                if frame.waiters:
-                    self._require_recovery()
-                self._reject(frame, 1013)
-                return False
+
+        row_session = self._row_session(frame)
+        if row_session is not None:
+            return self._enqueue_transcript(frame, row_session)
 
         if kind in {"replace", "snapshot", "control"}:
+            execution = key[0] == "execution.updated" or key[:2] == ("chat_response", "execution.updated")
             for index in range(len(self._queue) - 1, -1, -1):
                 queued = self._queue[index]
                 if queued.kind == kind and queued.key == key:
-                    self._queue_bytes -= queued.size
+                    self._remove_at(index)
                     frame.waiters = [*queued.waiters, *frame.waiters]
-                    del self._queue[index]
                     self.coalesced += 1
                     break
+                # Replacing an execution update across a probe would also
+                # reorder them, even when neither frame was prioritized.
+                if execution and not _probe_can_pass(queued):
+                    break
 
-        if kind == "control":
-            if (
-                self._total_frames() >= CONTROL_QUEUE_FRAMES
-                or self._total_bytes() + frame.size > CONTROL_QUEUE_BYTES
-            ):
+        if kind != "critical":
+            if not self._takes(frame, paced):
                 self.dropped += 1
-                if frame.waiters:
-                    self._require_recovery()
-                self._reject(frame, 1013)
-                return False
-        elif kind != "critical":
-            if (
-                self._total_frames() >= NORMAL_QUEUE_FRAMES
-                or self._total_bytes() + frame.size > NORMAL_QUEUE_BYTES
-            ):
-                self.dropped += 1
+                self._note_refusal(frame)
                 if frame.waiters:
                     self._require_recovery()
                 self._reject(frame, 1013)
                 return False
         else:
-            self._evict_replaceable_for(frame.size)
-            if (
-                self._total_frames() >= MAX_QUEUE_FRAMES
-                or self._total_bytes() + frame.size > MAX_QUEUE_BYTES
-            ):
-                self._require_recovery()
-                self._reject(frame, 1013)
-                return False
+            if not self._takes(frame, paced):
+                self._evict_replaceable_for(frame.size)
+                # A transcript gap inserted during eviction can itself overflow.
+                if self._closing:
+                    self._reject(frame, 1013)
+                    return False
+                if not self._takes(frame, paced):
+                    self._note_refusal(frame)
+                    self._require_recovery()
+                    self._reject(frame, 1013)
+                    return False
+            # History is already paced by its producer. In particular,
+            # refilling from the sender must not manufacture burst credit.
+            if fragments is None and self._inflight is None and self._burst_frames < MAX_BURST_FRAMES:
+                frame.burst = True
+                self._burst_frames += 1
 
-        self._queue.append(frame)
+        # Never interrupt an in-flight write. Only independent heartbeats
+        # can pass everything. A numbered probe may pass a trailing batch
+        # of progress and history, never an acknowledgement or run event.
+        index = len(self._queue)
+        if kind == "control":
+            index = 0
+        elif getattr(self, "_history_protocol", 0) == 3 and _is_run_probe(prepared):
+            while index and _probe_can_pass(self._queue[index - 1]):
+                index -= 1
+        frame.prioritized = index < len(self._queue)
+        self._queue.insert(index, frame)
         self._queue_bytes += frame.size
         self._wake.set()
         return True
 
-    def _enqueue_transcript(self, frame: _Frame) -> bool:
-        session_id = frame.key[1]
+    @staticmethod
+    def _limits(kind: str) -> tuple[int, int]:
+        """(frames, bytes) that may wait for a frame of this kind to be queued."""
+        if kind == "critical":
+            return MAX_QUEUE_FRAMES, MAX_QUEUE_BYTES
+        if kind == "control":
+            return CONTROL_QUEUE_FRAMES, CONTROL_QUEUE_BYTES
+        return NORMAL_QUEUE_FRAMES, NORMAL_QUEUE_BYTES
+
+    def _takes(self, frame: _Frame, paced: bool) -> bool:
+        """Whether the queue has room for this frame; notes one over the limit as the lone one."""
+        frames, size = self._limits(frame.kind)
+        if self._waiting_frames() >= frames:
+            return False
+        if self._counted_bytes() + frame.size <= size:
+            return True
+        # Nothing waits, or what waited has been sent: the client reads. The
+        # send timeout ends the connection of one that stops at this frame.
+        if (size < frame.size <= MAX_LONE_FRAME_BYTES and self._lone is None
+                and (paced or not self._total_bytes())):
+            self._lone = frame
+            return True
+        return False
+
+    def _note_refusal(self, frame: _Frame) -> None:
+        if self._counted_bytes() + frame.size > self._limits(frame.kind)[1]:
+            _log.warning("refused a %s frame of %d bytes while %d bytes in %d frames wait for this client",
+                         frame.key[0], frame.size, self._total_bytes(), self._waiting_frames())
+
+    def _row_session(self, frame: _Frame) -> str | None:
+        """Protocol 3 row deltas share recovery with their transcript view."""
+        if frame.kind == "transcript":
+            return frame.key[1]
+        if (frame.kind == "append" and frame.key[1] in {"text", "thinking"}
+                and getattr(self, "_history_protocol", 0) == 3):
+            return frame.key[2] or None
+        return None
+
+    def _enqueue_transcript(self, frame: _Frame, session_id: str) -> bool:
         if session_id in self._transcript_gaps:
             self.dropped += 1
             self._resolve(frame)
             return True
         if (
-            self._total_frames() >= NORMAL_QUEUE_FRAMES
-            or self._total_bytes() + frame.size > NORMAL_QUEUE_BYTES
+            self._waiting_frames() >= NORMAL_QUEUE_FRAMES
+            or self._counted_bytes() + frame.size > NORMAL_QUEUE_BYTES
         ):
             self._resolve(frame)
             self._collapse_to_gap(session_id)
@@ -769,51 +945,72 @@ class QueuedWebSocket:
         self._wake.set()
         return True
 
-    def _collapse_to_gap(self, session_id: str) -> None:
-        """Replace a session's queued updates with the one frame that makes it read."""
+    def _unaccount(self, frame: _Frame) -> None:
+        self._queue_bytes -= frame.size
+        self._burst_frames -= int(frame.burst)
+        self._sent_one.set()
+        if self._lone is frame:
+            self._lone = None
+        if frame.key[0] == "transcript_gap":
+            self._transcript_gaps.discard(frame.key[1])
+
+    def _remove_at(self, index: int) -> _Frame:
+        frame = self._queue.pop(index)
+        self._unaccount(frame)
+        return frame
+
+    def _discard_queued_rows(self, session_id: str) -> None:
         kept: list[_Frame] = []
         for frame in self._queue:
-            if frame.kind == "transcript" and frame.key[1] == session_id:
-                self._queue_bytes -= frame.size
+            if self._row_session(frame) == session_id:
+                self._unaccount(frame)
                 self.dropped += 1
                 self._resolve(frame)
             else:
                 kept.append(frame)
         self._queue = kept
-        if session_id in self._transcript_gaps:
-            return
-        self._transcript_gaps.add(session_id)
-        payload = _json_dumps({"type": "transcript_gap", "data": {"session_id": session_id}})
-        self._enqueue(payload)
+
+    def _collapse_to_gap(self, session_id: str) -> None:
+        """Replace a session's queued updates with the one frame that makes it read."""
+        self._enqueue(prepare_frame({"type": "transcript_gap", "data": {"session_id": session_id}}))
 
     def _evict_replaceable_for(self, incoming_bytes: int) -> None:
         index = 0
         while (
-            self._total_frames() >= MAX_QUEUE_FRAMES
-            or self._total_bytes() + incoming_bytes > MAX_QUEUE_BYTES
+            self._waiting_frames() >= MAX_QUEUE_FRAMES
+            or self._counted_bytes() + incoming_bytes > MAX_QUEUE_BYTES
         ) and index < len(self._queue):
             frame = self._queue[index]
             if frame.kind == "critical":
                 index += 1
                 continue
-            if frame.kind == "transcript":
-                self._collapse_to_gap(frame.key[1])
+            row_session = self._row_session(frame)
+            if row_session is not None:
+                self._collapse_to_gap(row_session)
                 continue
-            self._queue_bytes -= frame.size
-            del self._queue[index]
+            self._remove_at(index)
             self.dropped += 1
             self._reject(frame, 1013)
+
+    def _clear_queue(self, code: int) -> None:
+        self._closing = True
+        self._parking.clear()
+        self._transcript_gaps.clear()
+        for frame in self._queue:
+            self._reject(frame, code)
+        self._queue.clear()
+        self._burst_frames = 0
+        self._queue_bytes = 0
+        self._lone = None
+        self._sent_one.set()
+        self._wake.set()
 
     def _require_recovery(self) -> None:
         self.disconnect_reason = "queue_overflow"
         self.recovery_mode = "state_recovery_required"
-        self._closing = True
-        for frame in self._queue:
-            self._reject(frame, 1013)
-        self._queue.clear()
-        self._queue_bytes = 0
-        self._wake.set()
-        if self._sender_task is not None and not self._sender_task.done():
+        self._clear_queue(1013)
+        if (self._sender_task is not None and self._sender_task is not asyncio.current_task()
+                and not self._sender_task.done()):
             self._sender_task.cancel()
         self._close_task = self._loop.create_task(self._close_for_recovery())
 
@@ -834,30 +1031,51 @@ class QueuedWebSocket:
                 if self._closing:
                     return
                 while self._queue:
-                    frame = self._queue.pop(0)
-                    self._queue_bytes -= frame.size
-                    if frame.key[:1] == ("transcript_gap",):
-                        self._transcript_gaps.discard(frame.key[1])
+                    lone = self._queue[0] is self._lone
+                    frame = self._remove_at(0)
+                    if frame.fragments is not None and frame.waiters[0].done():
+                        del frame
+                        continue
                     self._inflight = frame
+                    if lone:
+                        self._lone = frame
+                    started = time.monotonic()
+                    self.max_queue_wait_s = max(self.max_queue_wait_s, started - frame.enqueued_at)
                     try:
-                        await asyncio.wait_for(
-                            self._raw_websocket.send_text(frame.payload),
-                            timeout=self._send_timeout_s,
-                        )
+                        write = self._raw_websocket.send_text(frame.payload)
+                        if frame.fragments is None:
+                            await asyncio.wait_for(write, timeout=self._send_timeout_s)
+                        else:
+                            # No task hand-off per fragment on a writable socket.
+                            # Slow writes still yield and have individual deadlines.
+                            async with asyncio.timeout(self._send_timeout_s):
+                                await write
+                        elapsed = time.monotonic() - started
+                        self.max_send_s = max(self.max_send_s, elapsed)
+                        _record_terminal_send(frame, started, elapsed, "completed")
+                        if frame.prioritized:
+                            self.priority_deliveries += 1
+                        if frame.fragments is not None and not frame.waiters[0].done():
+                            following = next(frame.fragments, None)
+                            if following is not None:
+                                # Charge only the new frame. Append behind any
+                                # notifications that arrived during the write.
+                                self._inflight = None
+                                if not self._enqueue(following, frame.waiters[0], fragments=frame.fragments):
+                                    self._reject(frame, 1013)
+                                continue
                         self._resolve(frame)
                     except asyncio.CancelledError:
+                        _record_terminal_send(frame, started, time.monotonic() - started, "cancelled")
                         self._reject(frame, 1001)
                         raise
                     except Exception:
+                        _record_terminal_send(frame, started, time.monotonic() - started, "failed")
                         self.send_failures += 1
                         self.disconnect_reason = "send_failure"
                         self.recovery_mode = "state_recovery_required"
-                        self._closing = True
                         self._reject(frame, 1011)
-                        for queued in self._queue:
-                            self._reject(queued, 1011)
-                        self._queue.clear()
-                        self._queue_bytes = 0
+                        self._clear_queue(1011)
                         try:
                             await self._raw_websocket.close(
                                 code=1011, reason="state_recovery_required"
@@ -870,17 +1088,15 @@ class QueuedWebSocket:
                         return
                     finally:
                         self._inflight = None
+                        if self._lone is frame:
+                            self._lone = None
+                        self._sent_one.set()
+                        del frame  # Do not retain a cancelled batch on an idle socket.
         except asyncio.CancelledError:
             return
 
     async def stop(self) -> None:
-        self._parking.clear()
-        self._closing = True
-        for frame in self._queue:
-            self._reject(frame, 1001)
-        self._queue.clear()
-        self._queue_bytes = 0
-        self._wake.set()
+        self._clear_queue(1001)
         task = self._sender_task
         if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()
@@ -895,13 +1111,24 @@ class QueuedWebSocket:
             if not waiter.done():
                 waiter.set_result(None)
 
-    def _total_frames(self) -> int:
-        return len(self._queue) + int(self._inflight is not None)
+    def _waiting_frames(self) -> int:
+        """How many frames wait because the peer has not taken the ones before.
+
+        Critical frames posted while the event loop was held are queued in one
+        of its turns, before the sender runs: their number says nothing about
+        the peer. Exempt at most MAX_BURST_FRAMES until they are sent.
+        The byte limit and per-write timeout still apply to all frames.
+        """
+        return len(self._queue) + int(self._inflight is not None) - self._burst_frames
 
     def _total_bytes(self) -> int:
         return self._queue_bytes + (
             self._inflight.size if self._inflight is not None else 0
         )
+
+    def _counted_bytes(self) -> int:
+        """What counts toward the byte limits: all but the frame that is over them by itself."""
+        return self._total_bytes() - (self._lone.size if self._lone is not None else 0)
 
     @staticmethod
     def _reject(frame: _Frame, code: int) -> None:

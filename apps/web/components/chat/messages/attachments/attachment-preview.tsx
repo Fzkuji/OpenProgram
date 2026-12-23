@@ -14,71 +14,146 @@
  * overlay keeps the reading position in the transcript. Files worth
  * living with belong in the project tree, which already has tabs.
  */
-import { createPortal } from "react-dom";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 
 import { DocumentWindow } from "@/components/files/surfaces/lazy-document-window";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
-import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
 import { absRawFileUrl } from "@/lib/files/files-shared";
 import { useRowSessionId } from "../list/transcript-view-scope";
+
+export interface PreviewAttachmentItem {
+  path: string;
+  filename: string;
+}
 
 export function AttachmentPreview({
   path,
   sessionId: ownerSessionId,
   filename,
+  items,
+  initialIndex = 0,
   onClose,
 }: {
   path: string;
   sessionId?: string | null;
   filename: string;
+  /** Optional sibling attachment list for Previous/Next switching. */
+  items?: readonly PreviewAttachmentItem[];
+  initialIndex?: number;
   onClose: () => void;
 }) {
   const { text } = useTranslation();
   const sessionId = useRowSessionId();
   const [capturedSessionId] = useState(ownerSessionId === undefined ? sessionId : ownerSessionId);
+  const list = items && items.length > 0 ? items : [{ path, filename }];
+  const [index, setIndex] = useState(() =>
+    Math.max(0, Math.min(initialIndex, list.length - 1)),
+  );
+  const total = list.length;
+  const active = list[Math.max(0, Math.min(index, total - 1))] ?? { path, filename };
 
-  // Replaces the old window-level Escape listener: same Escape, plus
-  // the Tab trap and focus-return to the chip that opened the preview.
-  const modal = useModalA11y(onClose, filename);
+  const goPrev = useCallback(() => {
+    setIndex((cur) => (cur - 1 + total) % total);
+  }, [total]);
 
-  if (typeof document === "undefined") return null;
-  return createPortal(
-    <div
-      className="attach-preview-backdrop"
-      data-native-view-occluder="true"
-      onClick={onClose}
-    >
-      <div
-        {...modal}
-        className="attach-preview-panel"
-        onClick={(e) => e.stopPropagation()}
+  const goNext = useCallback(() => {
+    setIndex((cur) => (cur + 1) % total);
+  }, [total]);
+
+  useEffect(() => {
+    if (total <= 1) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable]")) return;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        goPrev();
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        goNext();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [total, goPrev, goNext]);
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent
+        showCloseButton={false}
+        className="attach-preview-panel gap-0 p-0 sm:max-w-[min(900px,92vw)]"
       >
         <div className="attach-preview-head">
-          <span className="attach-preview-name">
-            {filename}
-          </span>
-          <a
-            className="attach-preview-download"
-            href={absRawFileUrl(path, capturedSessionId ?? undefined)}
-            download={filename}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {text("Download", "下载")}
-          </a>
-          <button
-            type="button"
-            className="attach-preview-close"
-            onClick={onClose}
-            aria-label={text("Close preview", "关闭预览")}
-          >
-            ×
-          </button>
+          <DialogTitle className="attach-preview-name">
+            {active.filename}
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            {text("Attachment preview", "附件预览")}
+          </DialogDescription>
+          {total > 1 ? (
+            <div className="attach-preview-nav">
+              <HoverTip label={text("Previous attachment", "上一个附件")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={text("Previous attachment", "上一个附件")}
+                  onClick={goPrev}
+                >
+                  <ChevronLeft size={14} />
+                </Button>
+              </HoverTip>
+              <span className="attach-preview-count">
+                {index + 1} / {total}
+              </span>
+              <HoverTip label={text("Next attachment", "下一个附件")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={text("Next attachment", "下一个附件")}
+                  onClick={goNext}
+                >
+                  <ChevronRight size={14} />
+                </Button>
+              </HoverTip>
+            </div>
+          ) : null}
+          <Button asChild variant="elevated" size="xs">
+            <a
+              href={absRawFileUrl(active.path, capturedSessionId ?? undefined)}
+              download={active.filename}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {text("Download", "下载")}
+            </a>
+          </Button>
+          <HoverTip label={text("Close preview", "关闭预览")}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onClose}
+              aria-label={text("Close preview", "关闭预览")}
+            >
+              <X size={14} />
+            </Button>
+          </HoverTip>
         </div>
         <div className="attach-preview-body">
           <DocumentWindow
+            key={active.path}
             projectId=""
-            path={path}
+            path={active.path}
             sessionId={capturedSessionId ?? undefined}
             readOnly
             previewSessionId={capturedSessionId ?? undefined}
@@ -86,8 +161,7 @@ export function AttachmentPreview({
             onGone={onClose}
           />
         </div>
-      </div>
-    </div>,
-    document.body,
+      </DialogContent>
+    </Dialog>
   );
 }

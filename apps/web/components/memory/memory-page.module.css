@@ -200,11 +200,14 @@
   background: var(--bg-primary);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   line-height: 1.7;
   padding: 20px 24px;
   min-height: 0;
   tab-size: 2;
+}
+.textarea:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--focus-ring);
 }
 
 .previewContent {
@@ -219,7 +222,8 @@
 }
 
 .previewEmpty {
-  color: var(--text-primary);
+  padding: 24px;
+  color: var(--text-muted);
   font-style: italic;
 }
 
@@ -526,6 +530,9 @@
 }
 
 .markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 10px 0;
   font-size: var(--fs-xs);
@@ -573,7 +580,7 @@
   border-radius: var(--radius-md);
   border: 1px solid transparent;
 }
-.sourceTurn { color: var(--muted-foreground); }
+.sourceTurn { color: var(--text-muted); }
 .sourceTurnCited { border-color: var(--border); background: var(--muted); }
 .sourceTurnMeta {
   display: flex;
@@ -581,7 +588,7 @@
   margin-bottom: 4px;
   font-size: var(--fs-xs);
   font-weight: 500;
-  color: var(--muted-foreground);
+  color: var(--text-muted);
 }
 
 /* ─── Writer health — shown while the background writer is failing ─── */

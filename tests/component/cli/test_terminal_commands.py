@@ -156,6 +156,7 @@ def test_delete_refuses_where_nobody_can_answer(store, capsys):
 
 def watched(monkeypatch, payload, **options):
     asked = []
+    payload = {"ok": True, "kind": "session", "timed_out": False, **payload}
     monkeypatch.setattr(sessions, "_try_worker_endpoint", lambda: object())
     monkeypatch.setattr(sessions, "_worker_http",
                         lambda _end, _method, _path, body, timeout: asked.append(body) or (200, payload))

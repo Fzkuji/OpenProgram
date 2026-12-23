@@ -231,6 +231,14 @@
 .swatchCustom[data-active] {
   color: var(--ink-on-fill);
 }
+.swatchCustom[data-active][data-ink="dark"] {
+  color: light-dark(var(--text-bright), var(--bg-primary));
+}
+.swatch:focus-visible,
+.swatchCustom:has(:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 .effectsPreviewBackground {
   position: relative;
   display: grid;

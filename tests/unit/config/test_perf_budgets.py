@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from scripts.testing.perf import budgets, coverage, sanitize
+from scripts.testing.perf.replay import Backend
 from scripts.testing.perf.scenarios import declared, forced_counts, metrics
 from scripts.testing.perf.world import SCALES, World
 
@@ -183,3 +184,15 @@ def test_the_sanitizer_keeps_shapes_and_drops_personal_text() -> None:
 def test_the_stored_fixture_holds_no_words_of_this_computer() -> None:
     text = sanitize.FIXTURE.read_text(encoding="utf-8")
     assert sanitize.leaks(text) == []
+
+
+def test_project_replay_correlates_only_identified_requests(tmp_path: Path) -> None:
+    world = World(SCALES["N"])
+    backend = Backend(tmp_path, world)
+    session = world.session_ids()[0]
+    command = {"action": "list_projects", "session_id": session}
+    plain = backend.reply(command)[0]["data"]
+    assert "request_id" not in plain and "action" not in plain
+    reply = backend.reply({**command, "request_id": "the-request"})[0]["data"]
+    assert reply == {**plain, "request_id": "the-request", "action": "list_projects"}
+    assert backend.reply({**command, "request_id": "bad\nvalue"})[0]["data"] == plain

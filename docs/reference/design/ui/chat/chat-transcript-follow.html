@@ -209,14 +209,14 @@
 <tr><th scope="row">KaTeX</th><td><code translate="no">typesetMath</code> on the observed column, inside the pin path; no document scan</td></tr>
 </tbody>
 </table>
-<p class="note">Not followed: DAG strip expand, compaction fold <code translate="no">easeScrollBy</code> / <code translate="no">pinWhile</code>, parent-return <code translate="no">scrollIntoView</code>, message-rail seek, task-block seek (from outside the area it announces itself with <code translate="no">chat-reader-seek</code>, handled like a wheel), branch checkout <code translate="no">_postCheckoutScrollTo</code>. The CLI <code translate="no">ScrollBox</code> is separate. No backend protocol change, and occupancy, queue admission and ack pairing are unaffected.</p>
+<p class="note">Not followed: DAG strip expand, parent-return <code translate="no">scrollIntoView</code>, message-rail seek, task-block seek (from outside the area it announces itself with <code translate="no">chat-reader-seek</code>, handled like a wheel), branch checkout <code translate="no">_postCheckoutScrollTo</code>. The CLI <code translate="no">ScrollBox</code> is separate. No backend protocol change, and occupancy, queue admission and ack pairing are unaffected.</p>
 
 <details id="api">
 <summary>Interfaces</summary>
 <pre translate="no" tabindex="0"><code>latestScrollTop(area: ScrollMetrics): number
 snapToLatest(area: HTMLElement): void
-animateJumpToLatest(area, onDone?, {getTarget?, reducedMotion?}): () =&gt; void
-readComposerOverlay(area, composerRoot?): number
+animateJumpToLatest(area, onDone?, {getTarget?, reducedMotion?, durationMs?}): () =&gt; void
+visibleComposerHeight(composerRoot): number
 
 type TakeLatestNote = {
   sessionId: string
@@ -279,7 +279,7 @@ subscribeTakeLatest(listener): () =&gt; void</code></pre>
 <table class="stack">
 <thead><tr><th scope="col">Entry</th><th scope="col">Setup</th><th scope="col">Observed</th></tr></thead>
 <tbody>
-<tr><th scope="row">Composer submit</th><td>Far up on latest window</td><td>User bubble (and pending indicator) above the composer at 0 ms after append; instant; attached; Jump hides at the snap</td></tr>
+<tr><th scope="row">Composer submit</th><td>Far up on latest window</td><td>A 280 ms glide (instant with reduced motion) puts the user bubble 16 px from the top, the pending indicator under it; attached; Jump hides at landing</td></tr>
 <tr><th scope="row">Composer submit</th><td>Attached</td><td>Same; the stream stays pinned</td></tr>
 <tr><th scope="row">Welcome first send</th><td>Overflow locked</td><td>Welcome hides at 0 ms; after unlock the first row is in the live band</td></tr>
 <tr><th scope="row">Queue drain</th><td>Another session focused</td><td>Same as send, key from captured session; enqueue alone does not move</td></tr>
@@ -309,7 +309,7 @@ subscribeTakeLatest(listener): () =&gt; void</code></pre>
 <tr><th scope="row">F04</th><td>Scroll then send inside 600 ms; delayed growth follows once. Send then scroll up: no snap back</td></tr>
 <tr><th scope="row">F05</th><td>Detached growth keeps top; only the bottom reattaches; growth, an older page and wheel inertia never detach or show Jump</td></tr>
 <tr><th scope="row">F06</th><td><code translate="no">after</code> send: no stale write, Jump visible, success snaps; failure and cancellation stay detached</td></tr>
-<tr><th scope="row">F07</th><td>Send during older or around load with no <code translate="no">after</code>: settle, then fetch latest; stale responses never beat newer gestures</td></tr>
+<tr><th scope="row">F07</th><td>When the newest page is present, Send and Jump move immediately during <code translate="no">older</code> prefetch and keep the newest row when it arrives. With <code translate="no">after</code> set or an <code translate="no">around</code> read pending, they wait for the read and request the newest page once. A later gesture cancels that intent.</td></tr>
 <tr><th scope="row">F08</th><td>Strict Mode send and latest cleanup: no lost intent, duplicate send or stranded pending state</td></tr>
 <tr><th scope="row">F09</th><td>Send, detach, switch away and back: lands on the latest with no replay; switching mid-request leaves the incoming chat alone</td></tr>
 <tr><th scope="row">F10</th><td>Welcome send before readiness and provisional binding; one valid retry; a cancelled retry writes nothing</td></tr>

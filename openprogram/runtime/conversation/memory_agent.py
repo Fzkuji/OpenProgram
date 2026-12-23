@@ -36,6 +36,47 @@ from openprogram.state.memory.writer_agent import (
 
 logger = logging.getLogger(__name__)
 
+# One detached trajectory can span many tool rounds. Keep a hung endpoint
+# from consuming a post-turn worker and a session reservation indefinitely.
+WRITER_TIMEOUT_SECONDS = 300.0
+
+
+async def _run_detached(session: AgentSession, prompt: str, system_prompt: str):
+    from openprogram.models.providers.failures.recovery import RecoveryState, current_recovery
+
+    # SessionJobs copies context variables, including mutable foreground
+    # recovery state. Give this independent invocation its own allowances.
+    token = current_recovery.set(RecoveryState())
+    loop = asyncio.get_running_loop()
+    expires = loop.time() + WRITER_TIMEOUT_SECONDS
+    deadline = asyncio.timeout_at(expires)
+    abort = loop.call_at(expires, session.abort)
+    try:
+        async with deadline:
+            final = await session.run(prompt)
+        if not deadline.expired():
+            if loop.time() < expires:
+                return final
+            # A provider that returned without yielding prevented both
+            # timers from firing. Its result is still beyond the deadline.
+            session.abort()
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+    finally:
+        abort.cancel()
+        current_recovery.reset(token)
+    # Also reject a late answer from a stream that handled cancellation.
+    reported = [msg.usage for msg in session.messages
+                if isinstance(msg, AssistantMessage) and msg.usage.tokens_reported]
+    raise AgentExecutionError(
+        "Memory writer exceeded its invocation deadline",
+        _turn_records(session.messages), system_prompt=system_prompt, prompt=prompt,
+        reason="timeout", retryable=True,
+        input_tokens=sum(usage.input for usage in reported) if reported else None,
+        output_tokens=sum(usage.output for usage in reported) if reported else None,
+    )
+
 
 def _default_model(override: str | None) -> Model:
     """The model a writer runs on.
@@ -354,7 +395,7 @@ class OpenProgramAgent:
         )
         # Every memory write, organize and verify pass comes through here.
         with usage_scope(call_kind=CALL_KIND_MEMORY):
-            final = asyncio.run(session.run(prompt))
+            final = asyncio.run(_run_detached(session, prompt, system_prompt))
         messages = session.messages
 
         turns = _turn_records(messages)

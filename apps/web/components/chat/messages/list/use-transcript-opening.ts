@@ -1,5 +1,5 @@
 "use client";
-import { startTransition, useEffect, useState } from "react";
+import { startTransition, useEffect, useMemo, useState } from "react";
 import { afterNextPaint } from "@/lib/nav/after-paint";
 import { rowsToFill, type WindowOptions } from "@/lib/chat/history/message-window";
 
@@ -9,7 +9,7 @@ import { rowsToFill, type WindowOptions } from "@/lib/chat/history/message-windo
  * so the first frame after a switch is the latest screen and not the whole
  * conversation; once that frame is painted, the rest the window paints
  * follow in one transition a click can interrupt. Infinity from then on
- * for that conversation: rows read later (an older page) paint as the
+ * for that visit: rows read later (an older page) paint as the
  * window says, never held back. Two steps whatever the length, so a longer
  * conversation costs no more commits to open.
  *
@@ -17,10 +17,12 @@ import { rowsToFill, type WindowOptions } from "@/lib/chat/history/message-windo
  * while the list paints no rows (a tab in the background).
  */
 export function useTranscriptOpening(chatKey: string | null, opts: WindowOptions | null): number {
-  // The conversation whose opening is over. Nothing is set while rendering:
-  // the first screen is counted each render until the effect below ends it.
-  const [openedKey, setOpenedKey] = useState<string | null>(null);
-  const fill = opts && chatKey && openedKey !== chatKey && opts.nodes.length > 0
+  // A short or empty conversation in between never needs a second paint.
+  // Returning through it still starts a new visit, even for the same key.
+  const visibleKey = opts ? chatKey : null;
+  const visit = useMemo(() => ({ key: visibleKey }), [visibleKey]);
+  const [opened, setOpened] = useState<typeof visit | null>(null);
+  const fill = opts && chatKey && opened !== visit && opts.nodes.length > 0
     ? rowsToFill(opts.nodes, opts.heights, opts.viewH)
     : Infinity;
   // A view the rows already fill opens at once.
@@ -28,7 +30,7 @@ export function useTranscriptOpening(chatKey: string | null, opts: WindowOptions
   const opening = Number.isFinite(rows);
   useEffect(() => {
     if (!opening) return;
-    return afterNextPaint(() => startTransition(() => setOpenedKey(chatKey)));
-  }, [opening, chatKey]);
+    return afterNextPaint(() => startTransition(() => setOpened(visit)));
+  }, [opening, visit]);
   return rows;
 }

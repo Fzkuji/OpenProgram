@@ -50,18 +50,23 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
     if (records.get(entry.id) !== entry || ended(entry)) return;
     const data = String(chunk);
     entry.end += data.length;
-    entry.buffer = (entry.buffer + data).slice(-MAX_OUTPUT);
-    if (/^[\uDC00-\uDFFF]/.test(entry.buffer)) entry.buffer = entry.buffer.slice(1);
+    entry.buffer += data;
+    // Trimming copies the whole text, so it waits until twice the limit is
+    // held instead of running for every chunk; snapshot() reads only the limit.
+    if (entry.buffer.length > 2 * MAX_OUTPUT) entry.buffer = entry.buffer.slice(-MAX_OUTPUT);
     try { emit(entry.host, "data", { id: entry.id, generation: entry.generation, data }); } catch { /* view is optional */ }
   }
   function snapshot(entry, cursor = 0) {
     if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > entry.end) return fail("invalid_cursor");
-    const start = entry.end - entry.buffer.length;
+    const held = entry.end - entry.buffer.length;
+    let start = Math.max(held, entry.end - MAX_OUTPUT);
+    // A window that begins inside a surrogate pair begins after it.
+    if (/[\uDC00-\uDFFF]/.test(entry.buffer.charAt(start - held))) start += 1;
     let from = Math.max(cursor, start);
-    if (from > start && /[\uDC00-\uDFFF]/.test(entry.buffer.charAt(from - start))) from += 1;
+    if (from > start && /[\uDC00-\uDFFF]/.test(entry.buffer.charAt(from - held))) from += 1;
     let to = Math.min(entry.end, from + MAX_READ);
-    if (to < entry.end && /[\uD800-\uDBFF]/.test(entry.buffer.charAt(to - start - 1))) to -= 1;
-    return { ok: true, ...state(entry), data: entry.buffer.slice(from - start, to - start),
+    if (to < entry.end && /[\uD800-\uDBFF]/.test(entry.buffer.charAt(to - held - 1))) to -= 1;
+    return { ok: true, ...state(entry), data: entry.buffer.slice(from - held, to - held),
       next_cursor: to, truncated: cursor < start, has_more: to < entry.end };
   }
   function beginStop(entry, reason) {

@@ -68,6 +68,7 @@
 <tr><th scope="row">已有打开的 PR</th><td>“查看拉取请求 #N”，在系统浏览器打开</td></tr>
 <tr><th scope="row">没有</th><td>“创建拉取请求”：<code translate="no">git push -u origin HEAD</code>，对默认分支 <code translate="no">gh pr create --fill</code>，然后打开</td></tr>
 <tr><th scope="row">禁用</th><td>附原因：没有 <code translate="no">gh</code>、没有 <code translate="no">origin</code>、分离 HEAD、在默认分支。后端还拒绝没有领先提交的分支。</td></tr>
+<tr><th scope="row"><code translate="no">gh</code> 的登录信息在 macOS 钥匙串里</th><td>“查找此分支的 PR”，并说明原因。菜单打开时不查找：<code translate="no">gh</code> 只在点击这一行或“创建拉取请求”时运行</td></tr>
 <tr><th scope="row">有未提交改动</th><td>“提交并让 Agent 开 PR……”把指令放进输入框，不发送</td></tr>
 </tbody>
 </table>
@@ -85,15 +86,25 @@
 </table>
 
 <h2>刷新时机</h2>
-<p>不轮询。胶囊在挂载和文件夹变化、菜单打开（唯一列分支和查 PR 的读取）、轮次结束、窗口获得焦点、项目变化，以及同一检出发生变更（<code translate="no">op:git-changed</code>）时读取。</p>
+<p>不轮询。胶囊在挂载和文件夹变化、菜单打开（唯一列分支和 worktree 的读取；PR 是另一个请求，菜单不等 GitHub）、轮次结束、窗口获得焦点、项目变化，以及同一检出发生变更（包括被拒绝的；<code translate="no">op:git-changed</code>）时读取。</p>
+<p>答案不留作下次使用：文件可以改变，而索引、<code translate="no">HEAD</code> 和引用都不变。共享的是请求：每个文件夹的每种读取同时只运行一个。</p>
+<table class="stack">
+<thead><tr><th scope="col">请求到达时</th><th scope="col">得到</th></tr></thead>
+<tbody>
+<tr><th scope="row">读取还没开始</th><td>这次读取的答案，与其他等待的请求共用</td></tr>
+<tr><th scope="row">读取正在运行</th><td>下一次读取的答案，同样共用：正在运行的那次可能没有看到这个请求之前的切换或编辑</td></tr>
+</tbody>
+</table>
+<p>git 没能完成的读取不改变胶囊。</p>
 
 <details>
 <summary>后端</summary>
-<p>逻辑在 <code translate="no">openprogram/state/worktree/folder_git.py</code>；<code translate="no">websocket_actions/folder_git.py</code> 把它移出事件循环。每个回复都带 <code translate="no">path</code>。</p>
+<p>逻辑在 <code translate="no">openprogram/state/worktree/folder_git.py</code>；<code translate="no">websocket_actions/folder_git.py</code> 负责回复，<code translate="no">websocket_actions/git_reads.py</code> 合并读取，并在默认线程池之外的通道里运行 git：一个文件夹的读取、变更和 GitHub 请求各有两个线程。每个回复都带 <code translate="no">path</code>；两种读取按 <code translate="no">request_id</code> 认回复。</p>
 <table class="stack">
 <thead><tr><th scope="col">Action</th><th scope="col">回复</th><th scope="col">做什么</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">git_folder_status</code></th><td><code translate="no">git_folder_status</code></td><td>检出的 <code translate="no">status --porcelain=v2 --branch</code>、文件夹的 <code translate="no">diff --numstat HEAD</code>、<code translate="no">worktree list</code>（含这个文件夹在每个 worktree 里的位置）、默认分支、<code translate="no">origin</code>、<code translate="no">gh</code>；带 <code translate="no">include_branches</code>、<code translate="no">include_pr</code> 时列分支、<code translate="no">gh pr view</code></td></tr>
+<tr><th scope="row"><code translate="no">git_folder_status</code></th><td><code translate="no">git_folder_status</code></td><td>三条命令：<code translate="no">rev-parse</code> 取文件夹的位置，检出的 <code translate="no">status --porcelain=v2 --branch</code>，对它列出的文件做 <code translate="no">diff --numstat HEAD</code>（没有修改时不运行）。带 <code translate="no">include_branches</code> 时再读只有菜单显示的内容：分支、<code translate="no">worktree list</code>（含这个文件夹在每个 worktree 里的位置）、默认分支、<code translate="no">origin</code>、<code translate="no">gh</code>。<code translate="no">include_pr</code> 供旧版本的页面使用，另加 PR</td></tr>
+<tr><th scope="row"><code translate="no">git_folder_pull_request</code></th><td><code translate="no">git_folder_pull_request</code></td><td><code translate="no">gh pr view &lt;branch&gt;</code> 及其检查，只接受本地分支：<code translate="no">gh</code> 也接受其他仓库的 URL。在 macOS 上，如果环境变量和 <code translate="no">hosts.yml</code> 里都没有 <code translate="no">gh</code> 的令牌（状态里的 <code translate="no">gh_asks_keychain</code>），不带 <code translate="no">asked</code> 的请求不查找，并以 <code translate="no">asks_keychain</code> 说明</td></tr>
 <tr><th scope="row"><code translate="no">git_switch_branch</code></th><td><code translate="no">git_switch_branch_result</code></td><td><code translate="no">git switch [-c] &lt;branch&gt;</code>；带 <code translate="no">carry</code> 时前后 stash。拒绝帧：<code translate="no">code</code>（<code translate="no">overwrite</code> 加 <code translate="no">files</code>，或 <code translate="no">stash_conflict</code>）、<code translate="no">detail</code></td></tr>
 <tr><th scope="row"><code translate="no">git_create_worktree</code></th><td><code translate="no">git_worktree_created</code></td><td><code translate="no">git worktree add [-b]</code>；回复的是要打开的那个文件夹的状态</td></tr>
 <tr><th scope="row"><code translate="no">git_create_pr</code></th><td><code translate="no">git_pr_created</code></td><td>推送、<code translate="no">gh pr create --fill</code>，返回 URL 或已打开的 PR</td></tr>

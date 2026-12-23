@@ -1,9 +1,9 @@
 <title>Harness Engines</title>
 <meta name="description" content="How a chat runs on Codex, Claude Code, DeepSeek Harness, Gemini CLI, Hermes, Cursor's CLI or Antigravity (its app or its headless agy) instead of OpenProgram's own agent loop: the Harness chip, where a turn is handed over, how Codex's items become cards, live approvals, Stop and steering, threads per branch and the handoff when the engine changes. Decisions taken from T3 Code and Paseo.">
-<meta name="covers" content="openprogram/runtime/harnesses/ openprogram/runtime/permissions/approvals/live.py openprogram/interfaces/server/routes/execution/harnesses.py">
+<meta name="covers" content="openprogram/runtime/harnesses/ openprogram/runtime/harness_link.py openprogram/runtime/permissions/approvals/live.py openprogram/interfaces/server/routes/execution/harnesses.py">
 <h1>Harness Engines</h1>
 
-<p>A conversation can be run by an outside coding agent instead of OpenProgram's own agent loop. The agent makes the model calls and runs its own tools in its own sandbox; OpenProgram shows what it does, asks the person its approvals and keeps the record.</p>
+<p>An outside coding agent can run a conversation. It calls models and tools and decides which actions to submit for approval. OpenProgram displays and records the activity the agent reports and handles the approvals it sends.</p>
 <p>The engines are Codex, Claude Code, DeepSeek Harness, Gemini CLI and Hermes (over ACP), Cursor's <code translate="no">cursor-agent</code>, and Antigravity, through its app or its <code translate="no">agy</code> CLI run headless; other ACP agents follow the same shape.</p>
 <p>The person's messages reach the agent as typed. Messages that came through a channel, the owner's there included, keep OpenProgram's speaker envelope, so the agent can tell who spoke and no one passes for the owner; the agent's own app shows those as the envelope.</p>
 
@@ -81,6 +81,33 @@
 </tbody>
 </table>
 <p>The harness is a run setting of the branch beside model, effort and permission. Switching to Codex takes its default model and agent and remembers the OpenProgram model and effort; switching back restores them.</p>
+
+<h2 id="capabilities">Execution capabilities</h2>
+<p>Chat and Job admission read the selected engine's capabilities from <code translate="no">runtime/harnesses/capabilities.py</code>. Before dispatch, <code translate="no">ExternalTurn</code> checks the task requirements and the controls already offered. A refusal names the engine and the unmet requirement so the person can select OpenProgram for that task.</p>
+<table class="stack">
+<thead><tr><th scope="col">Engine</th><th scope="col">Approvals visible to OpenProgram</th><th scope="col">Steering</th><th scope="col">Stop request</th><th scope="col">Usage evidence</th></tr></thead>
+<tbody>
+<tr><th scope="row">Codex</th><td>App server requests</td><td>Yes</td><td>Interrupt the turn</td><td>Reported model calls</td></tr>
+<tr><th scope="row">Claude Code</th><td>Control requests</td><td>Yes</td><td>Interrupt the turn</td><td>Result usage when available</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td>ACP permission requests</td><td>No</td><td>Cancel the prompt</td><td>Context occupancy</td></tr>
+<tr><th scope="row">Gemini CLI</th><td>ACP permission requests</td><td>No</td><td>Cancel the prompt</td><td>Optional prompt usage</td></tr>
+<tr><th scope="row">Hermes</th><td>ACP permission requests</td><td>No</td><td>Cancel the prompt</td><td>Optional prompt usage</td></tr>
+<tr><th scope="row">Cursor</th><td>Engine settings only</td><td>No</td><td>Stop the CLI process</td><td>No token receipt</td></tr>
+<tr><th scope="row">Antigravity</th><td>Engine settings only</td><td>Yes</td><td>Cancel in the app or stop the CLI process</td><td>Optional step or result usage</td></tr>
+</tbody>
+</table>
+
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Condition</th><th scope="col">Execution contract</th></tr></thead>
+<tbody>
+<tr><th scope="row">Steering</th><td>Only engines that consume corrections offer steering. Other engines reject the command before saving attachments, so the client can keep the message for the next turn. An engine selected after admission must still support the controls already offered.</td></tr>
+<tr><th scope="row">Stop</th><td>A stop before dispatch skips the engine. Only a matching interrupted Codex turn or a cancelled ACP prompt confirms the engine acknowledged the stop. Other local stops remain unconfirmed. Process exit cannot establish what happened to tools or remote work.</td></tr>
+<tr><th scope="row">Resume and isolation</th><td>External threads can continue conversations. A native checkpoint pins its model and requires the native loop. A new helper gets a thread keyed by its own root even when it inherits its parent's history. Later deliveries continue their target thread. Thread separation protects conversation history only.</td></tr>
+<tr><th scope="row">Tools, permissions and output</th><td>Delegation with explicit tool selections runs on the native loop. Engines expose only selected approvals. A host sandbox, mandatory host deny or ask rules, or a required <code translate="no">response_format</code> prevent external dispatch. Ordinary conversations still use engine permission modes.</td></tr>
+<tr><th scope="row">Resource limits</th><td>External agents cannot reserve tokens or cost for every request or guarantee termination at a deadline. Job runtime or idle limits, a Goal elapsed limit, or a token or cost limit on either prevent dispatch. Scheduler limits on the number of Jobs apply independently.</td></tr>
+<tr><th scope="row">Usage</th><td>Results and saved replies retain the engine and its reported usage. Context occupancy cannot establish a bill. Missing usage stays unknown, including in Goal totals. The host never sends a transcript to another provider for counting. <a href="third-party-harnesses.html">Imported sessions</a> keep separate accounts from native provider requests.</td></tr>
+</tbody>
+</table>
 
 <h2 id="turn">One Codex turn</h2>
 <table class="stack fixed">
@@ -199,7 +226,9 @@
 <tr><th scope="row">The app's server</th><td>Its address and token from <code translate="no">~/.gemini/antigravity/daemon/hub_&lt;port&gt;.json</code> (a live process only); Connect JSON posts with the token in <code translate="no">x-antigravity-csrf-token</code>. A closed app is opened in the background</td></tr>
 <tr><th scope="row">Sending</th><td>A new conversation: an empty one from <code translate="no">ConversationService/CreateConversation</code>, whose prompt takes no pictures. Every message, the first with the handoff: <code translate="no">SendUserCascadeMessage</code>, written as the person's own; the <code translate="no">agentapi send-message</code> command writes a system note instead, so it is not used</td></tr>
 <tr><th scope="row">Pictures</th><td>Saved in the conversation's <code translate="no">.user_uploaded</code> folder and named in the message's <code translate="no">media</code>, as the app keeps its own; inline data is accepted and never reaches the model</td></tr>
-<tr><th scope="row">The reply</th><td>Read from the conversation's transcript as the app writes it, step by step: thinking and text as frames, calls as cards under OpenProgram's tool names, each result paired in order. A reply with no call ends the turn; the app's error message fails it</td></tr>
+<tr><th scope="row">The reply</th><td>Read from the conversation's transcript as the app writes it, step by step: thinking and text as frames, calls as cards under OpenProgram's tool names, each result paired in order. A reply with no call ends the turn once no message sent meanwhile is waiting; the app's error message fails it</td></tr>
+<tr><th scope="row">Steering</th><td>A message sent mid-turn goes into the running conversation at once with <code translate="no">SendUserCascadeMessage</code>, its pictures too. The app decides when the model reads it: between two steps or after the reply. The turn goes on until the transcript has the message (<code translate="no">USER_INPUT</code>, matched by its text; messages that waited may come as one) and its reply; one the app refuses is sent again after the reply, or told with the next turn when Stop comes first. A message typed in the app itself, and its answer, stay out of the turn and come with the sync</td></tr>
+<tr><th scope="row">A message that does not arrive</th><td>The turn fails when the transcript shows neither the message nor a step under way for 120 s; what the model already said stays</td></tr>
 <tr><th scope="row">Stop</th><td><code translate="no">CancelCascadeInvocation</code>; open cards end as stopped</td></tr>
 <tr><th scope="row">Kept apart</th><td>Each turn run here is kept by the step of the person's message (<code translate="no">step:&lt;n&gt;</code>), so the sync does not write it twice; turns made in the app later come to the conversation that started it</td></tr>
 <tr><th scope="row">Model</th><td>A new conversation starts on Flash, Pro or Flash Lite; a synced one goes on with the model its database names for its steps (the transcript's own field may be a <code translate="no">MODEL_…</code> placeholder), as the app model that name stands for. With only agy installed, the menu lists the models <code translate="no">agy models</code> names</td></tr>
@@ -214,8 +243,9 @@
 <tr><th scope="row">Which agy</th><td><code translate="no">AGY_BINARY</code>, else <code translate="no">agy</code> on PATH, on the login shell's PATH, or in <code translate="no">~/.local/bin</code>, where its installer puts it. Only a file counts, so the shell function that starts agy on OpenProgram's gateway is passed over and a turn runs on the person's own sign-in</td></tr>
 <tr><th scope="row">A turn</th><td><code translate="no">agy -p &lt;message&gt; --output-format json --print-timeout 360m</code> in the conversation's folder, the first with the handoff; later turns add <code translate="no">-r &lt;conversation id&gt;</code>. The picked model goes as <code translate="no">--model</code> when agy lists it, the app's Flash and Pro mapped onto agy's names; Default leaves agy's own. Pictures are not passed on, and the message says so</td></tr>
 <tr><th scope="row">While it runs</th><td>The conversation's transcript in <code translate="no">~/.gemini/antigravity-cli/brain/&lt;id&gt;/</code> is shown as it is written, by the reader the app's uses. A first turn's conversation is the folder that appears with the message in it, or the envelope's <code translate="no">conversation_id</code></td></tr>
-<tr><th scope="row">The envelope</th><td>Settles the reply (<code translate="no">response</code>, added when the transcript did not show it), the usage (thinking tokens counted as output) and <code translate="no">denied_actions</code>, listed in the reply as agy reports them. Status <code translate="no">ERROR</code> fails the turn; exit 3 is its time limit; a missing sign-in says to run <code translate="no">agy</code> once in a terminal</td></tr>
+<tr><th scope="row">The envelope</th><td>Settles the reply (<code translate="no">response</code>, added when the transcript did not show it), the usage (thinking tokens counted as output, the runs of one turn added up) and <code translate="no">denied_actions</code>, listed in the reply as agy reports them. Status <code translate="no">ERROR</code> fails the turn; exit 3 is its time limit; a missing sign-in says to run <code translate="no">agy</code> once in a terminal</td></tr>
 <tr><th scope="row">Permission</th><td>agy's own <code translate="no">settings.json</code> (<code translate="no">permissions.allow</code>). A headless run cannot ask, so the rest is denied and listed. <code translate="no">Plan</code> mode adds <code translate="no">--mode plan</code>; execution shows As set in Antigravity alongside <code translate="no">Plan</code></td></tr>
+<tr><th scope="row">Steering</th><td>A headless run reads nothing once started. A message sent meanwhile goes to another <code translate="no">agy -p … -r &lt;conversation id&gt;</code> as soon as it ends, in the same turn; several that waited go together. One whose run ends before agy reads it is told with the next turn</td></tr>
 <tr><th scope="row">Stop</th><td>Ends the process group: a terminate, then a kill after 3 s; open cards end as stopped</td></tr>
 <tr><th scope="row">As a helper</th><td><code translate="no">agent(agent="antigravity")</code> (or <code translate="no">agy</code>) when no saved Agent has that name, listed with the Agents while agy is installed: the brief in, agy's reply out. The helper's thread is kept under <code translate="no">agent:&lt;its first message&gt;</code>, apart from its caller's branch, so a message sent to it later resumes the same conversation with <code translate="no">-r</code></td></tr>
 <tr><th scope="row">From magpie</th><td>Where agy and its data are found and how its transcript reads; magpie itself does not run agy headless</td></tr>
@@ -228,7 +258,7 @@
 <thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Cursor</th><td>A turn is <code translate="no">cursor-agent -p --output-format stream-json --resume &lt;chat&gt;</code> in the chat's folder (<code translate="no">runtime/harnesses/cursor/</code>); a new conversation first makes a chat with <code translate="no">create-chat</code>. Its lines become frames and cards under OpenProgram's tool names. Only its own chats: the editor's cannot be resumed by it</td></tr>
-<tr><th scope="row">Cursor's permission and sign-in</th><td>Full access adds <code translate="no">--force</code>; otherwise a command it may not run is refused, and the card says so. Without a sign-in (no <code translate="no">CURSOR_API_KEY</code>, keychain item or saved login, values never read) the turn says to run <code translate="no">cursor-agent login</code>. Stop ends its process. Pictures are not passed on, and the message says so</td></tr>
+<tr><th scope="row">Cursor's permission and sign-in</th><td>Full access adds <code translate="no">--force</code>; otherwise a command it may not run is refused, and the card says so. Signed in is read from <code translate="no">CURSOR_API_KEY</code>, <code translate="no">auth.json</code> and the account in <code translate="no">cli-config.json</code>, no value of a credential; without one the turn says to run <code translate="no">cursor-agent login</code>, also to a person whose sign-in is only in <a href="../providers/auth/credential-file-hardening.html#macos-keychain">macOS' keychain</a>: that command writes the account. Stop ends its process. Pictures are not passed on, and the message says so</td></tr>
 <tr><th scope="row">Hermes</th><td><code translate="no">hermes acp</code> (<code translate="no">runtime/harnesses/hermes/</code>), with DeepSeek Harness's ACP turn. A saved conversation reopens with <code translate="no">session/load</code>, which also restores one from <code translate="no">state.db</code> after a restart; <code translate="no">session/resume</code> would start a new one silently for an unknown id. Its permission requests are answered as DeepSeek Harness's. Pictures go when its <code translate="no">initialize</code> says it reads them</td></tr>
 <tr><th scope="row">Kept apart</th><td>Cursor's turns by the id of the person's message in the chat's <code translate="no">store.db</code>, Hermes's by its row in <code translate="no">state.db</code>, so the sync writes neither twice</td></tr>
 </tbody>
@@ -237,6 +267,18 @@
 <h2 id="claude-code">Claude Code</h2>
 <p>The person's own Claude Code runs the turn (<code translate="no">runtime/harnesses/claude_code/</code>): <code translate="no">claude -p</code> in stream-JSON mode, the protocol Anthropic's Agent SDK speaks to it. Claude Code signs in and calls the model itself; OpenProgram never reads its credentials or calls Anthropic for it.</p>
 <p>Without a sign-in of its own, it is started with the Anthropic API key set in Model Services, billed to that API account. This is checked at every turn: after a <code translate="no">claude auth login</code>, or when the key changes, the conversation's Claude Code starts again without it or with the new one.</p>
+<p>How it is signed in is what Claude Code itself says in its <code translate="no">initialize</code> answer (<code translate="no">account</code>), read for the config folder the session runs on and kept in <code translate="no">claude_code/account.py</code>. A sign-in of its own is never overridden by the key; while it is not known, no key is handed over. Nor is one when the project's <code translate="no">.claude/settings.json</code> or <code translate="no">settings.local.json</code> names a key helper or a token.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Read again</th><th scope="col">Seen</th></tr></thead>
+<tbody>
+<tr><th scope="row">After a sign-in started here, or a refresh that was asked for</th><td>At once</td></tr>
+<tr><th scope="row">The account Claude Code notes in its own files is another one</th><td>At the next turn or status request</td></tr>
+<tr><th scope="row">A turn failed for its sign-in</th><td>The next turn starts on a new reading</td></tr>
+<tr><th scope="row">"Not signed in" is older than five minutes</th><td>At the next turn that would hand over the key. A sign-in none of its files tells of is seen here, or after one failed turn</td></tr>
+<tr><th scope="row">Claude Code did not answer</th><td>Its last answer holds while its files name the same account; asked again at the first turn after 15 seconds</td></tr>
+</tbody>
+</table>
+<p>A reading starts one Claude Code for a second or two; a turn and a status request with a current one start none.</p>
 <table class="stack">
 <thead><tr><th scope="col">Question</th><th scope="col">T3 Code</th><th scope="col">Paseo</th><th scope="col">magpie</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
@@ -264,6 +306,7 @@
 <tr><th scope="row">Config folder</th><td>A session kept in another Claude config folder (another account's, <code translate="no">~/.claude-work</code>) is resumed and forked with <code translate="no">CLAUDE_CONFIG_DIR</code> set to that folder, the only place Claude Code looks for it; the sign-in checked is that folder's</td></tr>
 <tr><th scope="row">Lost session</th><td>When Claude Code says it has no such session, the turn starts a new one with the handoff, and later turns go on in it once it begins. Any other failure keeps the old session's record.</td></tr>
 <tr><th scope="row">Steering</th><td>A message sent mid-turn may be answered as a turn of its own, and the turn waits for that one's result. A process that took steering is not reused, so nothing queued in it reaches a later turn.</td></tr>
+<tr><th scope="row">Background work</th><td>Closing the process would end the commands and subagents Claude Code left in the background, so the turn waits for them and adds its answer to them to the reply: up to 10 minutes for a command (a server never ends by itself), one hour for a subagent or workflow. A message sent meanwhile is answered at once. When the limit or a Stop ends the wait, the reply names what was stopped. A failed turn does not wait.</td></tr>
 <tr><th scope="row">Effort</th><td>No request unsets an effort, so going back to Claude Code's own default starts another process. A model change sets the effort again.</td></tr>
 <tr><th scope="row">Written turns</th><td>The person's message goes in with a uuid of its own. That uuid and the record uuids a turn writes are kept while it runs and when it fails, so the app sync never copies them back, even after a Stop. Claude Code's interruption note is not a message.</td></tr>
 <tr><th scope="row">Unanswered messages</th><td>A DeepSeek Harness message stopped before any answer has no id. The sync skips such a message when the conversation here already shows it. An app's last unanswered message waits a minute for an answer, then is written as stopped.</td></tr>

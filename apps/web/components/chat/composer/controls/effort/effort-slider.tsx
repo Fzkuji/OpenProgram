@@ -1,7 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState } from "react";
-import * as Slider from "@radix-ui/react-slider";
+import { SliderRoot, SliderThumb, SliderTrack } from "@/components/ui/slider";
 import { EffortField } from "./effort-field";
 import { formatEffortLabel } from "@/lib/effort/effort-color";
 import type { ThinkingOption } from "./use-thinking-effort";
@@ -37,7 +37,7 @@ export function EffortSlider({ options, index, onPreview, onCommit, label }: {
     drag.current = null; root.current?.style.removeProperty("--effort-lean"); setDragging(false);
   }
   useLayoutEffect(() => { current.current = index; lean(); });
-  return <Slider.Root ref={root} className="effort-slider" value={[index]} min={0} max={maximum} step={1}
+  return <SliderRoot ref={root} className="effort-slider" value={[index]} min={0} max={maximum} step={1}
     style={{ "--effort-position": ratio } as React.CSSProperties}
     data-dragging={dragging ? "true" : undefined} data-thumb-tip={hover || dragging ? "true" : undefined}
     onValueChange={([next]) => { if (next !== undefined) onPreview(next); }}
@@ -61,11 +61,11 @@ export function EffortSlider({ options, index, onPreview, onCommit, label }: {
     onPointerUp={end}
     onPointerCancel={() => { end(); onPreview(null); }}
     onLostPointerCapture={() => { const interrupted = drag.current !== null; end(); if (interrupted) onPreview(null); }}>
-    <Slider.Track className="effort-slider-track">
+    <SliderTrack className="effort-slider-track">
       <span className="effort-fill-window" aria-hidden="true">
         <span className="effort-fill-surface"><EffortField active={index === maximum} /></span>
       </span>
-    </Slider.Track>
+    </SliderTrack>
     <span className="effort-stop-row" aria-hidden="true">
       {options.map((option) => <span key={option.value} className="effort-stop-target">
         <span className="effort-stop" data-recommended={option.recommended ? "true" : undefined} />
@@ -75,6 +75,6 @@ export function EffortSlider({ options, index, onPreview, onCommit, label }: {
     <span className="effort-handle-rail" aria-hidden="true"><span className="effort-handle-carriage">
       <span ref={handle} className="effort-handle"><span className="effort-thumb-tip">{formatEffortLabel(options[index]?.value ?? "")}</span></span>
     </span></span>
-    <Slider.Thumb className="effort-input-thumb" aria-label={label} aria-valuetext={formatEffortLabel(options[index]?.value ?? "")} />
-  </Slider.Root>;
+    <SliderThumb className="effort-input-thumb" aria-label={label} aria-valuetext={formatEffortLabel(options[index]?.value ?? "")} />
+  </SliderRoot>;
 }

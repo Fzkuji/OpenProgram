@@ -228,6 +228,10 @@ class TextContent(BaseModel):
     # providers that support explicit caching (Anthropic). ``None`` means the
     # provider's default behaviour is unchanged.
     cache_control: dict | None = None
+    # What the next call of the same kind sends again ends here, and its own
+    # part begins: a cache breakpoint on wires that need one placed. Not part
+    # of the text, so it is neither stored nor sent.
+    cache_boundary: bool = Field(default=False, exclude=True, repr=False)
 
 
 class ThinkingContent(BaseModel):

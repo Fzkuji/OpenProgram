@@ -136,6 +136,15 @@ export async function run(testContext) {
       ...testContext.journalEntry("t7-orphan"),
       role: "destination",
     };
+    const hint = { sources: { web_search: "agent" }, values: { web_search: true }, inherited: { web_search: true } };
+    const controls = { webSearch: true, active_branch_id: "branch-owned", futureOption: { enabled: true } };
+    orphanEntry.afterSession = {
+      ...orphanEntry.afterSession,
+      composerSettingsBySession: {
+        ...orphanEntry.afterSession.composerSettingsBySession,
+        local_one: { ...controls, resolved: { ...hint, values: { ...hint.values, model: "remote" } } },
+      },
+    };
     testContext.assert.equal(testContext.writeTransferJournal(orphanEntry, "win-orphan"), true);
     const { bridge, calls } = testContext.makeTransferBridge(testContext.t5Payload, {
       pendingTerminal: async () => [{
@@ -155,6 +164,11 @@ export async function run(testContext) {
       JSON.parse(testContext.values.get("openprogram.sessionDraftState:win-orphan"))
         .composerDrafts.local_one,
       orphanEntry.afterSession.composerDrafts.local_one,
+    );
+    testContext.assert.deepEqual(
+      JSON.parse(testContext.values.get("openprogram.sessionDraftState:win-orphan"))
+        .composerSettingsBySession.local_one,
+      { ...controls, resolved: hint },
     );
     testContext.assert.deepEqual(testContext.readTransferJournal("win-orphan"), { version: 1, entries: {} });
     testContext.assert.deepEqual(

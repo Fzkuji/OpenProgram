@@ -3,6 +3,8 @@ belongs to, how it came out, why it did not finish, what it cost, and the
 tips its line leaves, on data shaped like a real hourly monitor."""
 from __future__ import annotations
 
+import json
+from collections import OrderedDict
 from types import SimpleNamespace
 
 import pytest
@@ -140,6 +142,9 @@ def test_why_a_run_did_not_finish_reads_in_both_languages():
     }
     assert failure_reason("stopped", "time_limit", 3600)["en"] == "It reached its time limit and was stopped after 1 h."
     assert failure_reason("interrupted", "owner_lost_before_checkpoint", 50)["zh"].startswith("运行中 OpenProgram 停止了")
+    # Both name a run whose turn did not start: its admission, or its driver, failed.
+    for code in ("scheduled_run_start_failed", "activation_failed"):
+        assert failure_reason("failed", code, 0) == {"en": "It could not start.", "zh": "没能启动。"}
     assert failure_reason("failed", None, 42) == {"en": "It failed after 42 s.", "zh": "运行 42 秒 后失败。"}
     assert failure_reason("unable", None, 10, "验证码拦截。") == {"en": "验证码拦截。", "zh": "验证码拦截。"}
     assert failure_reason("quiet", None, 10) is None
@@ -227,6 +232,28 @@ def test_reading_a_conversation_gives_each_task_its_runs_newest_first(monkeypatc
     assert found[TASK][3].note == "The page asked for a captcha."
     # A conversation the schedule never ran in is not read further.
     assert read_runs(SESSION, Store([records[5]], inputs[5:], {"exec_ask": {"source": "web"}}), index) == {}
+
+
+def test_a_stored_run_of_an_always_on_agent_is_judged_by_its_last_round(monkeypatch):
+    from openprogram.runtime.scheduler import task_runs
+
+    index = SessionMemoryIndex()
+    add(index, Call(id="ask", role="user", created_at=T0, predecessor="ROOT", output="Watch the stock."))
+    said = "I will look at both pages now.[nothing new]"
+    run_nodes(index, "r1", "ask", T0 + HOUR, reply=said)
+    rounds = [{"type": "text", "text": text, "round_start": True} for text in ("I will look at both pages now.", "[nothing new]")]
+    index.nodes_by_id["r1_reply"].metadata["extra"] = json.dumps({"tool_calls": [], "blocks": rounds})
+    ended = [record("exec_1", "completed", T0 + HOUR, T0 + 2 * HOUR)]
+    inputs = [SimpleNamespace(execution_id="exec_1", user_message_id="r1", assistant_message_id="r1_reply")]
+    turns = {"exec_1": {"source": "scheduler", "scheduled_task": {"id": TASK}}}
+    monkeypatch.setattr(task_runs, "recent", lambda _task_id: [])
+    outcomes = {}
+    for always_on in (True, False):
+        monkeypatch.setattr(task_activity, "_outcomes", OrderedDict())
+        monkeypatch.setattr(task_activity, "_always_on", lambda _session_id, on=always_on: on)
+        found = read_runs(SESSION, Store(ended, inputs, turns), index)
+        outcomes[always_on] = [run.outcome for run in found[TASK]]
+    assert outcomes == {True: ["quiet"], False: ["notified"]}
 
 
 def test_the_task_page_reads_one_page_of_one_filter(monkeypatch):

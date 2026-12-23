@@ -1,6 +1,8 @@
 "use client";
 
 import { Braces, ChevronsDownUp, ChevronsUpDown, Minimize2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { PreviewToolbar, ToolbarButton, ToolbarFilter, ToolbarSeparator, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
@@ -117,7 +119,7 @@ function JsonNode({
       >
         {label !== undefined ? <span className="shrink-0 text-(--text-secondary)">{label}:</span> : null}
         {editingValue !== null ? (
-          <input
+          <Input
             autoFocus
             aria-label={text(`Edit ${formatJsonPath(path)}`, `编辑 ${formatJsonPath(path)}`)}
             value={editingValue}
@@ -127,7 +129,7 @@ function JsonNode({
               if (event.key === "Enter") commitEdit(editingValue);
               if (event.key === "Escape") setEditingValue(null);
             }}
-            className="min-w-32 flex-1"
+            className="h-(--ui-button-h-xs) min-w-32 flex-1 font-mono text-fs-xs"
           />
         ) : (
           <span
@@ -145,16 +147,18 @@ function JsonNode({
           </span>
         )}
         <span className="ml-auto inline-flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             onClick={() => copyText("val", typeof value === "string" ? value : JSON.stringify(value))}
           >
             {copiedKey === "val" ? text("Copied", "已复制") : text("Copy", "复制")}
-          </button>
+          </Button>
           {path.length > 0 ? (
-            <button type="button" onClick={() => copyText("path", formatJsonPath(path))}>
+            <Button type="button" variant="ghost" size="xs" onClick={() => copyText("path", formatJsonPath(path))}>
               {copiedKey === "path" ? text("Copied", "已复制") : text("Path", "路径")}
-            </button>
+            </Button>
           ) : null}
         </span>
       </div>
@@ -169,7 +173,7 @@ function JsonNode({
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent py-0.5 text-left font-mono text-fs-xs text-(--text-primary)"
+          className="flex min-w-0 flex-1 cursor-pointer items-center justify-start gap-1.5 border-0 bg-transparent py-0.5 text-left font-mono text-fs-xs text-(--text-primary)"
           style={{ paddingLeft: depth * 14 }}
         >
           <span className="w-3 shrink-0 text-(--text-muted)">{open ? "▾" : "▸"}</span>
@@ -177,13 +181,15 @@ function JsonNode({
           <span className="text-(--text-muted)">{summarizeValue(value)}</span>
         </button>
         {path.length > 0 ? (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
             onClick={() => copyText("path", formatJsonPath(path))}
           >
             {copiedKey === "path" ? text("Copied", "已复制") : text("Path", "路径")}
-          </button>
+          </Button>
         ) : null}
       </div>
       {open
@@ -203,7 +209,7 @@ function JsonNode({
         : null}
       {open && entries.length > 500 ? (
         <div className="py-0.5 font-mono text-fs-xs text-(--text-muted)" style={{ paddingLeft: (depth + 1) * 14 }}>
-          … {entries.length - 500} more items
+          {text(`… ${entries.length - 500} more items`, `… 还有 ${entries.length - 500} 项`)}
         </div>
       ) : null}
     </div>
@@ -234,7 +240,7 @@ export function StructuredDataPreview({
     return (
       <div className="flex h-full min-h-0 flex-col">
         {parsed.error ? (
-          <div role="alert" className="border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-1.5 text-fs-xs">
+          <div role="alert" className="border-b border-(--border-light) bg-(--bg-secondary) px-3 py-1.5 text-fs-xs">
             {text("Syntax error:", "语法错误：")} {parsed.error}
           </div>
         ) : null}

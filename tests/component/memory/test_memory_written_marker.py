@@ -324,7 +324,7 @@ def test_shared_prefix_is_written_once_across_live_branches(
         assert sent.count(f"/s/shared#{node_id}") == 1
 
 
-def test_merge_marker_preserves_updated_at_and_refreshes_one_stale_index(
+def test_merge_marker_preserves_updated_at_and_reaches_another_store_without_a_rebuild(
     environment,
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
@@ -358,13 +358,14 @@ def test_merge_marker_preserves_updated_at_and_refreshes_one_stale_index(
     assert meta_log.read_meta()["updated_at"] == before
     assert writer.get_session("visible")["updated_at"] == before
     assert writer.list_sessions(limit=10)[0]["updated_at"] == registry_before
+    # The other store reads the appended line alone; the index is not rebuilt.
     assert reader.get_branch("visible")[0][MARKER] == store.workspace_id()
-    assert rebuilds == 1
+    assert rebuilds == 0
     assert reader.get_branch("visible")[0][MARKER] == store.workspace_id()
-    assert rebuilds == 1
+    assert rebuilds == 0
 
 
-def test_batch_metadata_merge_rebuilds_each_store_once_after_the_batch(
+def test_batch_metadata_merge_reaches_both_stores_without_a_rebuild(
     environment,
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
@@ -439,9 +440,9 @@ def test_batch_metadata_merge_rebuilds_each_store_once_after_the_batch(
     assert [row["added"] for row in written] == [1, 2, 3, 4]
 
     external = reader.get_branch("batch-api")
-    assert reader_rebuilds == 1
+    assert reader_rebuilds == 0
     assert reader.get_branch("batch-api") == external
-    assert reader_rebuilds == 1
+    assert reader_rebuilds == 0
     assert [row[MARKER] for row in external] == [workspace_id] * 4
 
 

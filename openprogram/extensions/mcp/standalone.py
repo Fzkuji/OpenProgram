@@ -184,7 +184,7 @@ def _resolve_server_configs(
 ) -> list[config.MCPServerConfig]:
     if all(isinstance(server, config.MCPServerConfig) for server in servers):
         # Only inline servers: the configuration file is not opened.
-        return [replace(cfg, timeout_seconds=timeout) if timeout != _DEFAULT_TIMEOUT else cfg
+        return [replace(cfg, timeout_seconds=timeout, tool_timeout_seconds=timeout) if timeout != _DEFAULT_TIMEOUT else cfg
                 for cfg in servers]
     enabled_configs = config.load_configs()
     all_configs = _load_all_configs_best_effort(enabled_configs)
@@ -198,7 +198,7 @@ def _resolve_server_configs(
     resolved: list[config.MCPServerConfig] = []
     for name in servers:
         if isinstance(name, config.MCPServerConfig):
-            resolved.append(replace(name, timeout_seconds=timeout) if timeout != _DEFAULT_TIMEOUT else name)
+            resolved.append(replace(name, timeout_seconds=timeout, tool_timeout_seconds=timeout) if timeout != _DEFAULT_TIMEOUT else name)
             continue
         cfg = enabled_by_name.get(name)
         if cfg is None:
@@ -221,7 +221,7 @@ def _resolve_server_configs(
                 f"Available enabled servers: {available_desc}.{disabled_hint}"
             )
         if timeout != _DEFAULT_TIMEOUT:
-            cfg = replace(cfg, timeout_seconds=timeout)
+            cfg = replace(cfg, timeout_seconds=timeout, tool_timeout_seconds=timeout)
         if cfg.is_remote and cfg.auth_kind == config.AUTH_OAUTH:
             if not FileTokenStorage(cfg.name).has_tokens():
                 raise RuntimeError(

@@ -1,0 +1,929 @@
+"""One SQLite file that several processes read and write.
+
+The record of a conversation, the catalog and the search index are each one
+:class:`Database`. It owns everything about the file: the lock, the
+connections, when the journal is folded into the file, when what was written
+reaches the disk, and when an idle file is closed.
+
+**The lock.** Every commit and every fold happens inside the lock file beside
+the database. SQLite releases from 3.7.0 to 3.51.2 can damage the file when two
+connections commit and checkpoint at the same instant (sqlite.org/wal.html).
+
+**Three guards** against what a POSIX system does to SQLite's own locks: when
+any code of this process opens and closes the database file or its ``-shm``,
+every lock this process has on it is gone.
+
+1. No connection folds or removes the journal when it closes. Only
+   :meth:`Database.rest` removes it, inside the lock, once it is empty.
+2. Before a write and around a read the identity of the journal is compared
+   with the one that was opened. If it differs, the connection is replaced.
+3. The lock file counts the folds, before and after each. A read compares the
+   count before and after and runs again when it changed; the third time it
+   runs inside the lock.
+
+**The disk.** A commit is in the journal, but a power failure can still take
+it. A durable write waits until the journal is on the drive; writers that wait
+together share one flush. What is not durable is flushed within a second.
+"""
+from __future__ import annotations
+
+import atexit
+import errno
+import logging
+import os
+import sqlite3
+import threading
+import time
+import weakref
+from contextlib import AbstractContextManager, contextmanager
+from typing import Any, Callable, Iterator, Protocol, Sequence, TypeVar
+from urllib.parse import quote
+
+import zstandard
+
+from openprogram.host._platform import locking
+from openprogram.host._platform.filesystem import O_BINARY, replace_file, restrict_directory_to_user, sync_directory
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
+_log = logging.getLogger(__name__)
+T = TypeVar("T")
+
+WAIT = 30.0          # how long a write waits for the lock
+FLUSH_WITHIN = 1.0   # a write that is not durable is on the disk after this long
+REST_AFTER = 30.0    # an unused database is folded into its one file and closed
+MOST_OPEN = 32       # databases with open connections in one process
+LONGEST_READ = 1.0   # an open read keeps the journal from being folded
+_READERS = 4         # idle read connections kept for each database
+
+
+class StoreError(Exception):
+    """A database could not do what was asked. Full disks and the like stay ``sqlite3`` errors."""
+
+
+class Deleted(StoreError):
+    """The owner removed it. What was being written has not been saved."""
+
+
+class Purged(StoreError):
+    """The owner purged the message that is being written: the turn has nowhere to go on."""
+
+
+class Busy(StoreError, TimeoutError):
+    """Another process held the lock for the whole wait. Nothing was written."""
+
+
+class NotSaved(StoreError):
+    """The disk refused the flush: what was written may or may not survive a power failure."""
+
+
+class NeedsNewer(StoreError):
+    """A newer version wrote something here that this one would get wrong."""
+
+
+class Damaged(StoreError):
+    """SQLite cannot read the file. ``salvage`` reads what is left of it."""
+
+
+def flush_file(descriptor: int) -> None:
+    """Bring a file to the disk itself. On macOS ``fsync`` leaves it in the cache of the drive."""
+    if fcntl is not None and hasattr(fcntl, "F_FULLFSYNC"):
+        try:
+            fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)
+            return
+        except OSError as error:
+            if error.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOTTY):
+                raise  # a file system without it, such as a network volume, takes the plain call
+    os.fsync(descriptor)
+
+
+def _identity(status: os.stat_result) -> tuple[int, int]:
+    return status.st_dev, status.st_ino
+
+
+def _identity_at(path: str) -> tuple[int, int] | None:
+    try:
+        return _identity(os.stat(path))
+    except FileNotFoundError:
+        return None
+
+
+def _size_of(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except FileNotFoundError:
+        return 0
+
+
+def _is_damage(error: BaseException) -> bool:
+    code = getattr(error, "sqlite_errorcode", None)
+    return isinstance(error, zstandard.ZstdError) or (
+        code is not None and code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB))
+
+
+def _content_of(status: os.stat_result) -> tuple[int, int, int]:
+    """What tells one content of a journal from another."""
+    return status.st_ino, status.st_size, status.st_mtime_ns
+
+
+class Watcher(Protocol):
+    """Told when this process begins and ends to write a database: what keeps a list of those that are in use.
+
+    Both are called inside the lock of the database, with the connection that
+    writes it, and only read there.
+    """
+
+    def begins(self, database: "Database", connection: sqlite3.Connection) -> bool:
+        """Before the first write since it was opened or closed. ``False``: ask again at the next write."""
+
+    def ends(self, database: "Database", connection: sqlite3.Connection) -> bool:
+        """It is about to be closed at rest, with everything on the disk. ``False``: it is still counted as in use."""
+
+
+class Transaction:
+    """What ``with database.write() as w`` gives: one transaction, valid until the block ends."""
+
+    def __init__(self, database: "Database", connection: sqlite3.Connection, stamp: int) -> None:
+        self.database = database
+        self.stamp = stamp
+        self._connection: sqlite3.Connection | None = connection
+
+    @property
+    def _db(self) -> sqlite3.Connection:
+        if self._connection is None:
+            raise RuntimeError("this write is over")
+        return self._connection
+
+    def sql(self, statement: str, values: Sequence[Any] | dict[str, Any] = ()) -> sqlite3.Cursor:
+        return self._db.execute(statement, values)
+
+    def _finish(self) -> None:
+        """What a subclass has to add before the commit."""
+
+
+class Database:
+    """One file with its lock, for all threads of this process.
+
+    A subclass names its tables in ``STEPS`` and may check each transaction in
+    :meth:`_begin_write` and :meth:`_begin_read`.
+    """
+
+    #: Statements that make the tables. A later version appends a step that adds
+    #: a column, a table or an index; ``user_version`` counts the steps a file has.
+    STEPS: tuple[str, ...] = ()
+    APPLICATION = 0
+    PAGE = 2048
+    #: The journal is folded when it is longer: 4,000 pages.
+    LONGEST_JOURNAL = 4000 * (PAGE + 24)
+    TRANSACTION: type[Transaction] = Transaction
+    #: Whether a file that is gone is made again at the next use: one that holds only what can be derived.
+    MADE_AGAIN = False
+
+    watcher: Watcher | None = None
+
+    # A test switches guard 1 or 2 off to show what it is for.
+    _keeps_journal = True
+    _checks_journal = True
+
+    def __init__(self, path: str | os.PathLike[str], *, create: bool = False) -> None:
+        self.path = os.path.abspath(os.fspath(path))
+        self.folder = os.path.dirname(self.path)
+        self._journal = self.path + "-wal"
+        self._lock_path = os.path.splitext(self.path)[0] + ".lock"
+        self._create = create or self.MADE_AGAIN
+        self._writer_connection: sqlite3.Connection | None = None
+        self._written_journal: tuple[int, int] | None = None   # what the writer connection has open
+        self._flushed_journal: tuple[int, int] | None = None   # what a flush has found in its folder
+        self._flushed_content: tuple[int, int, int] | None = None   # of the journal, whoever wrote it
+        self._fold_from = self.LONGEST_JOURNAL
+        self._commits = self._flushed = 0
+        self._unsure = False           # a flush failed: only a complete fold proves anything again
+        self._reset_locks()
+        _databases.add(self)
+        if create:
+            self._make_folder()
+            with self._locked():
+                self._writer()
+        elif not os.path.exists(self.path):
+            raise FileNotFoundError(self.path)
+
+    def _reset_locks(self) -> None:
+        self._readers: list[tuple[sqlite3.Connection, tuple[int, int]]] = []
+        self._thread = threading.RLock()
+        self._flushing = threading.Lock()
+        self._inside = False
+        self._watched = False          # the watcher counts this process among those that write
+        self._gate: int | None = None
+
+    def _make_folder(self) -> None:
+        if not os.path.isdir(self.folder):
+            os.makedirs(self.folder, exist_ok=True)
+            restrict_directory_to_user(self.folder)
+
+    # -- writing ---------------------------------------------------------------
+
+    def write(self, durable: bool = True, *, wait: float = WAIT) -> AbstractContextManager[Any]:
+        """One fact in one transaction, seen by others whole or not at all.
+
+        With ``durable`` it has reached the disk when the block ends without
+        an error; otherwise it does within a second. Nothing slow belongs
+        inside: no model call, no network, no packing of a large value.
+        ``wait`` is how long another writer is waited for.
+        """
+        return self._write(durable, self._begin_write, wait)
+
+    @contextmanager
+    def _write(self, durable: bool, begin: Callable[[sqlite3.Connection], int], wait: float = WAIT) -> Iterator[Any]:
+        with self._locked(wait):
+            if self.watcher is not None and not self._watched:
+                self._watched = self.watcher.begins(self, self._writer())
+            with self._transaction(begin) as transaction:
+                yield transaction
+            mine = self._commits
+            self._fold_when_long()
+        _upkeep.used(self)
+        if durable:
+            self.flush(mine)
+        else:
+            _upkeep.flush_soon(self)
+
+    @contextmanager
+    def _transaction(self, begin: Callable[[sqlite3.Connection], int]) -> Iterator[Any]:
+        """The transaction of a write, inside the lock."""
+        process = os.getpid()
+        connection = self._writer()
+        transaction = None
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            transaction = self.TRANSACTION(self, connection, 0)
+            transaction.stamp = begin(connection)
+            yield transaction
+            transaction._finish()
+            if os.getpid() != process:
+                raise RuntimeError("a forked child cannot end the write of its parent")
+            connection.execute("COMMIT")
+        except BaseException as error:
+            if os.getpid() == process:
+                self._roll_back(connection)
+            named = self._named(error)
+            if named is not error:
+                raise named from error
+            raise
+        finally:
+            if transaction is not None:
+                transaction._connection = None
+        self._commits += 1
+
+    def _roll_back(self, connection: sqlite3.Connection) -> None:
+        try:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass  # the caller gets the error that made this necessary
+        if connection.in_transaction:
+            self._drop()
+
+    def _begin_write(self, connection: sqlite3.Connection) -> int:
+        """Check that this program may write here, and give the transaction its stamp."""
+        return time.time_ns() // 1_000_000
+
+    def _begin_read(self, connection: sqlite3.Connection) -> None:
+        """Check that this program may read here."""
+
+    def _before_creation(self) -> None:
+        """Check, inside the lock, that this file may be made."""
+
+    # -- reading ---------------------------------------------------------------
+
+    def read(self, fn: Callable[[sqlite3.Connection], T], *, long: bool = False) -> T:
+        """``fn(connection)`` on one state of the file. It waits for no writer.
+
+        ``fn`` may run again, so it only reads and returns. A read takes at
+        most a second: while it runs the journal cannot be folded. Read a long
+        conversation in pieces. ``long`` is for a check or a copy of the whole file.
+        """
+        began = time.monotonic()
+        try:
+            for _ in range(2):
+                folds = self._folds()
+                connection, journal = self._reader()
+                error = None
+                try:
+                    connection.execute("BEGIN")
+                    self._begin_read(connection)
+                    result = fn(connection)
+                except Exception as failure:  # what a torn state makes of it is not known
+                    error = failure
+                except BaseException:
+                    connection.close()
+                    raise
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                if self._folds() == folds and _identity_at(self._journal) == journal:
+                    self._keep(connection, journal)
+                    if error is None:
+                        return result
+                    named = self._named(error)
+                    raise named from (None if named is error else error)
+                connection.close()
+            return self._read_locked(fn)
+        finally:
+            _upkeep.used(self)
+            took = time.monotonic() - began
+            if took > LONGEST_READ and not long:
+                _log.warning("a read of %s took %.1f s; read it in pieces", self.path, took)
+
+    def _read_locked(self, fn: Callable[[sqlite3.Connection], T]) -> T:
+        with self._locked():
+            return self._read_inside(fn)
+
+    def _read_inside(self, fn: Callable[[sqlite3.Connection], T]) -> T:
+        connection = self._writer()
+        try:
+            connection.execute("PRAGMA query_only=1")
+            connection.execute("BEGIN")
+            self._begin_read(connection)
+            return fn(connection)
+        except Exception as error:
+            named = self._named(error)
+            if named is not error:
+                raise named from error
+            raise
+        finally:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            connection.execute("PRAGMA query_only=0")
+
+    def visit(self, fn: Callable[[sqlite3.Connection], T], *, hold: bool = False) -> T:
+        """:meth:`read` for a look at a database that is likely at rest: it leaves no file beside it.
+
+        It holds the lock meanwhile, so nobody starts to write. One that is in
+        use is read without the lock, unless ``hold`` says that nobody may
+        write until ``fn`` has returned: for what is compared and then noted elsewhere.
+        """
+        with self._locked():
+            if self._writer_connection is None and not self._readers and not _size_of(self._journal):
+                try:
+                    connection = sqlite3.connect(self._address("immutable=1"), uri=True, isolation_level=None)
+                    try:
+                        if self._ready(connection) >= len(self.STEPS):
+                            self._begin_read(connection)
+                            return fn(connection)
+                    finally:
+                        connection.close()
+                        self._close_gate()
+                except sqlite3.DatabaseError as error:
+                    raise self._named(error) from error
+            if hold:
+                try:
+                    return self._read_inside(fn)
+                finally:
+                    _upkeep.used(self)
+        return self.read(fn)
+
+    def _named(self, error: BaseException) -> BaseException:
+        """What an error of SQLite means for the caller, where that is known."""
+        if _is_damage(error):
+            return Damaged(self.path)
+        if isinstance(error, sqlite3.OperationalError) and not os.path.exists(self.path):
+            return Deleted(self.folder)
+        return error
+
+    # -- the disk --------------------------------------------------------------
+
+    def flush(self, upto: int | None = None, *, of_all: bool = False) -> None:
+        """Return when everything committed so far survives a power failure.
+
+        With ``of_all`` also what other processes committed, such as what this
+        one has read and is about to note in another database.
+        """
+        upto = self._commits if upto is None else upto
+        with self._flushing:
+            if self._flushed >= upto and not (of_all and self._journal_grew()):
+                return
+            commits = self._commits
+            try:
+                self._flush_more()
+                if self._unsure:
+                    self._settle()
+                else:
+                    self._flush_journal()
+            except (OSError, sqlite3.Error) as error:
+                self._unsure = True
+                with self._thread:
+                    self._drop()
+                raise NotSaved(f"{self.path}: {error}") from error
+            self._flushed = commits
+
+    def _journal_grew(self) -> bool:
+        """Whether the journal holds anything that no flush of this process covered."""
+        try:
+            status = os.stat(self._journal)
+        except FileNotFoundError:
+            return False    # folded into the file, and the fold flushed it
+        return status.st_size > 0 and _content_of(status) != self._flushed_content
+
+    def _flush_journal(self) -> None:
+        try:
+            descriptor = os.open(self._journal, os.O_RDWR | O_BINARY)
+        except FileNotFoundError:
+            return  # folded into the file meanwhile; the fold flushed it
+        try:
+            status = os.fstat(descriptor)
+            journal = _identity(status)
+            if journal != self._flushed_journal:
+                # A new file is found after a power failure only when its folder is on the disk too.
+                sync_directory(self.folder)
+            flush_file(descriptor)
+            self._flushed_journal, self._flushed_content = journal, _content_of(status)
+        finally:
+            os.close(descriptor)
+
+    def _flush_more(self) -> None:
+        """What a subclass has to bring to the disk before the journal that mentions it."""
+
+    def _settle(self) -> None:
+        """After a failed flush: a second one that succeeds proves nothing, a complete fold does."""
+        with self._locked():
+            self._writer()
+            busy, length, folded = self._fold("PASSIVE")
+            if busy or length != folded:
+                raise OSError("a reader keeps the journal from being folded")
+        self._unsure = False
+
+    def _fold_when_long(self) -> None:
+        size = _size_of(self._journal)
+        if size <= self.LONGEST_JOURNAL:
+            self._fold_from = self.LONGEST_JOURNAL
+        elif size > self._fold_from:
+            # A reader may keep part of it: try again when it has grown, not at each write.
+            self._fold_from = size + self.LONGEST_JOURNAL // 4
+            try:
+                self._fold("PASSIVE")
+            except (sqlite3.Error, OSError):
+                pass  # the write is committed; a full disk stops the fold, not the write
+
+    def _fold(self, mode: str) -> tuple[int, int, int]:
+        """Copy the journal into the file, inside the lock. ``(busy, pages in it, pages copied)``.
+
+        It waits for no reader: what one still needs stays for the next time.
+        """
+        assert self._inside and self._gate is not None and self._writer_connection is not None
+        connection = self._writer_connection
+        self._count_fold()
+        connection.execute("PRAGMA busy_timeout=0")
+        try:
+            busy, length, folded = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            # A read that began during the copying may still look into the journal, which can be written over
+            # from now on. One that begins after a complete copy reads only the file.
+            self._count_fold()
+            if mode == "PASSIVE" or busy or length != folded:
+                return busy or int(mode != "PASSIVE" and length != folded), length, folded
+            return connection.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()
+        except sqlite3.OperationalError as error:
+            if (error.sqlite_errorcode or 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                return 1, -1, -1
+            raise
+        finally:
+            connection.execute("PRAGMA busy_timeout=10000")
+
+    def _count_fold(self) -> None:
+        assert self._gate is not None
+        os.lseek(self._gate, 0, os.SEEK_SET)
+        count = int.from_bytes(os.read(self._gate, 8), "big") + 1
+        os.lseek(self._gate, 0, os.SEEK_SET)
+        os.write(self._gate, count.to_bytes(8, "big"))
+
+    def rest(self, wait: float = WAIT) -> bool:
+        """Fold the journal into the file and close it: at rest a database is one file and its lock.
+
+        ``False`` when somebody still reads it; the journal then stays for the next time.
+        """
+        with self._locked(wait):
+            commits = self._commits
+            if self._writer_connection is None and not os.path.exists(self._journal) and not self._watched:
+                self._drop()
+                self._close_gate()
+                return True
+            try:
+                connection = self._writer()
+                self._close_readers()
+                done = not self._fold("TRUNCATE")[0]
+                if done:
+                    # The journal is empty, so the last connection that closes may remove it.
+                    connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
+                    self._flushed = max(self._flushed, commits)
+                    self._unsure = False
+                    if self._watched:
+                        self._watched = self.watcher is not None and not self.watcher.ends(self, connection)
+            finally:
+                self._drop()
+                self._close_gate()
+        return done
+
+    def _used(self) -> None:
+        _upkeep.used(self)
+
+    def close(self) -> None:
+        """Close what this object has open, without folding. The next use opens it again."""
+        _upkeep.forget(self)
+        with self._thread:
+            self._drop()
+            self._close_gate()
+
+    # -- the lock --------------------------------------------------------------
+
+    @contextmanager
+    def _locked(self, wait: float = WAIT) -> Iterator[None]:
+        end = time.monotonic() + wait
+        thread = self._thread  # a forked child gets a new one
+        if not thread.acquire(timeout=max(0.0, wait)):
+            raise Busy(f"another thread holds {self.path}")
+        try:
+            if self._inside:
+                raise RuntimeError("a write inside a write")
+            self._take_gate(end)
+            self._inside = True
+            try:
+                yield
+            finally:
+                self._inside = False
+                if self._gate is not None:
+                    locking.flock(self._gate, locking.LOCK_UN)
+        finally:
+            thread.release()
+
+    def _take_gate(self, end: float) -> None:
+        while True:
+            if self._gate is None:
+                # The lock file of a database that is there may have been left out of a backup.
+                make = os.O_CREAT if self._create or os.path.exists(self.path) else 0
+                try:
+                    self._gate = os.open(self._lock_path, os.O_RDWR | O_BINARY | make, 0o600)
+                except FileNotFoundError:
+                    self._drop()
+                    raise Deleted(self.folder) from None
+            pause = 0.0005
+            while True:
+                try:
+                    locking.flock(self._gate, locking.LOCK_EX | locking.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= end:
+                        raise Busy(f"another process holds {self.path}") from None
+                time.sleep(pause)
+                pause = min(pause * 1.5, 0.01)
+            if _identity(os.fstat(self._gate)) == _identity_at(self._lock_path):
+                return
+            self._close_gate()  # the folder was removed or replaced while this waited
+
+    def _close_gate(self) -> None:
+        gate, self._gate = self._gate, None
+        if gate is not None:
+            os.close(gate)
+
+    def _folds(self) -> tuple[int, int, bytes] | None:
+        """How often the journal was folded, and in which lock file that is counted."""
+        try:
+            descriptor = os.open(self._lock_path, os.O_RDONLY | O_BINARY)
+        except FileNotFoundError:
+            return None
+        try:
+            return *_identity(os.fstat(descriptor)), os.read(descriptor, 8)
+        finally:
+            os.close(descriptor)
+
+    # -- connections -----------------------------------------------------------
+
+    def _address(self, options: str) -> str:
+        return "file:" + quote(self.path) + "?" + options
+
+    def _connect(self, mode: str) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self._address(f"mode={mode}"), uri=True, isolation_level=None, check_same_thread=False,
+            timeout=10, cached_statements=256)
+        try:
+            if self._keeps_journal:
+                connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            for setting in ("wal_autocheckpoint=0", "journal_size_limit=0", "synchronous=NORMAL",
+                            "checkpoint_fullfsync=ON", "secure_delete=ON", "cache_size=-2000", "temp_store=MEMORY"):
+                connection.execute("PRAGMA " + setting)
+        except BaseException:
+            connection.close()
+            raise
+        return connection
+
+    def _writer(self) -> sqlite3.Connection:
+        """The one connection that writes, opened again when the journal is no longer the one it has."""
+        if self._writer_connection is not None and self._checks_journal \
+                and _identity_at(self._journal) != self._written_journal:
+            self._drop()
+        if self._writer_connection is None:
+            try:
+                connection = self._open_writer()
+            except sqlite3.DatabaseError as error:
+                raise self._named(error) from error
+            self._writer_connection = connection
+            self._written_journal = _identity_at(self._journal)
+            self._create = self.MADE_AGAIN
+        return self._writer_connection
+
+    def _open_writer(self) -> sqlite3.Connection:
+        if self._create and not os.path.exists(self.path):
+            self._before_creation()
+            self._make()
+        connection = self._connect("rw")
+        try:
+            self._step_up(connection, self._ready(connection))
+            return connection
+        except BaseException:
+            connection.close()
+            raise
+
+    def _make(self) -> None:
+        """Make the file beside its place and then give it its name: one that is there has its tables."""
+        made = self.path + ".new"
+        for left in (made, made + "-journal"):
+            try:
+                os.unlink(left)     # by a process that was killed here
+            except FileNotFoundError:
+                pass
+        os.close(os.open(made, os.O_RDWR | os.O_CREAT | O_BINARY, 0o600))
+        connection = sqlite3.connect(made, isolation_level=None)
+        try:
+            for setting in ("synchronous=OFF", f"page_size={self.PAGE}", "auto_vacuum=INCREMENTAL"):
+                connection.execute("PRAGMA " + setting)
+            self._step_up(connection, 0)
+            connection.execute("PRAGMA journal_mode=WAL")
+        finally:
+            connection.close()
+        with open(made, "rb+") as handle:
+            flush_file(handle.fileno())
+        for beside in (self._journal, self.path + "-shm"):
+            try:
+                os.unlink(beside)   # of a file that was deleted alone: it would be applied to the new one
+            except FileNotFoundError:
+                pass
+        replace_file(made, self.path)
+        # Its name and those of its folders, or a power failure takes the file with all that is flushed into it.
+        for folder in (self.folder, os.path.dirname(self.folder), os.path.dirname(os.path.dirname(self.folder))):
+            sync_directory(folder)
+
+    def _step_up(self, connection: sqlite3.Connection, have: int) -> None:
+        if have < len(self.STEPS):
+            steps = ";".join(self.STEPS[have:])
+            connection.executescript(
+                f"BEGIN IMMEDIATE;{steps};PRAGMA application_id={self.APPLICATION};"
+                f"PRAGMA user_version={len(self.STEPS)};COMMIT;")
+
+    def _ready(self, connection: sqlite3.Connection) -> int:
+        """Make SQLite open the journal. The steps the file has; a file without any is not one of this program."""
+        have = connection.execute("PRAGMA user_version").fetchone()[0]
+        if not have:
+            raise Damaged(self.path)
+        return have
+
+    def _reader(self) -> tuple[sqlite3.Connection, tuple[int, int] | None]:
+        journal = _identity_at(self._journal)
+        while journal is not None:
+            try:
+                connection, opened = self._readers.pop()
+            except IndexError:
+                break
+            if opened == journal:
+                return connection, journal
+            connection.close()
+        try:
+            connection = self._connect("rw")  # SQLite may have to make the -shm file
+            try:
+                if self._ready(connection) < len(self.STEPS):
+                    with self._locked():
+                        self._writer()  # brings an older file up to date
+                connection.execute("PRAGMA query_only=1")
+            except BaseException:
+                connection.close()
+                raise
+        except sqlite3.DatabaseError as error:
+            raise self._named(error) from error
+        return connection, _identity_at(self._journal)
+
+    def _keep(self, connection: sqlite3.Connection, journal: tuple[int, int] | None) -> None:
+        if journal is not None and len(self._readers) < _READERS:
+            self._readers.append((connection, journal))
+        else:
+            connection.close()
+
+    def _close_readers(self) -> None:
+        while self._readers:
+            try:
+                self._readers.pop()[0].close()
+            except IndexError:
+                return  # another thread took the last one
+
+    def _drop(self) -> None:
+        """Close every connection that is not in use."""
+        connection, self._writer_connection = self._writer_connection, None
+        # A later journal may get the number of this one, once nobody has it open.
+        self._flushed_journal = self._flushed_content = None
+        if connection is not None:
+            connection.close()
+        self._close_readers()
+
+    def _forget(self) -> None:
+        """In a forked child: a connection belongs to the process that opened it, so it is not even closed."""
+        _left_by_fork.append((self._writer_connection, self._readers))
+        self._writer_connection = None
+        gate = self._gate
+        self._reset_locks()
+        if gate is not None:
+            # A copy kept here would hold the lock on after the parent died in a write.
+            os.close(gate)
+
+
+class _Upkeep:
+    """The one thread of a process that flushes what is not durable and closes what is idle.
+
+    It starts with the first use and ends when no database is open.
+    """
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._flushes: dict[Database, float] = {}
+        self._uses: dict[Database, float] = {}      # in the order of their last use
+        self._thread: threading.Thread | None = None
+        self._ending = False    # the process ends: whoever is used now is closed by that, not by a new thread
+
+    def used(self, database: Database) -> None:
+        with self._changed:
+            self._uses.pop(database, None)
+            self._uses[database] = time.monotonic()
+            if self._ending:
+                return
+            if self._thread is None:
+                self._start()
+            elif len(self._uses) > MOST_OPEN:
+                self._changed.notify()
+
+    def flush_soon(self, database: Database) -> None:
+        with self._changed:
+            if database not in self._flushes:
+                self._flushes[database] = time.monotonic() + FLUSH_WITHIN
+                self._changed.notify()
+            if self._thread is None and not self._ending:
+                self._start()
+
+    def forget(self, database: Database) -> None:
+        with self._changed:
+            self._uses.pop(database, None)
+            self._flushes.pop(database, None)
+
+    def _start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="record-upkeep", daemon=True)
+        self._thread.start()
+
+    def _due(self) -> tuple[Database, bool] | float | None:
+        """A database and whether it is to be flushed (else closed), or how long until one is, or nothing at all."""
+        now = time.monotonic()
+        wait = None
+        for database, at in self._flushes.items():
+            if at <= now:
+                return database, True
+            wait = at - now if wait is None else min(wait, at - now)
+        for database, at in self._uses.items():
+            if at + REST_AFTER <= now or len(self._uses) > MOST_OPEN:
+                return database, False
+            return at + REST_AFTER - now if wait is None else min(wait, at + REST_AFTER - now)
+        return wait
+
+    def _run(self) -> None:
+        while True:
+            with self._changed:
+                due = self._due()
+                if due is None:
+                    self._thread = None
+                    return
+                if isinstance(due, float):
+                    self._changed.wait(due)
+                    continue
+                database, flush = due
+                self._flushes.pop(database, None)
+                if not flush:
+                    self._uses.pop(database, None)
+            self._do(database, flush)
+            del database, due  # the thread is not what keeps it alive
+
+    def _do(self, database: Database, flush: bool) -> None:
+        try:
+            if flush:
+                database.flush()
+            elif not database.rest(wait=1.0) or database._watched:
+                self.used(database)  # a reader kept the journal, or the watcher was not told: try again later
+        except Deleted:
+            pass
+        except Busy:
+            self.used(database)
+        except Exception:
+            # Its next durable write, or closing it, folds the journal and so makes up for a failed flush.
+            _log.warning("could not %s %s", "flush" if flush else "close", database.path, exc_info=True)
+
+    def close_all(self, wait: float) -> None:
+        with self._changed:
+            open_now, self._uses = self._uses, {}
+            self._flushes.clear()
+            self._ending = True
+            thread = self._thread
+            self._changed.notify()
+        while open_now:
+            # A watched one is noted in another database as it closes, so that one comes after it.
+            database = next((database for database in open_now if database.watcher is not None), next(iter(open_now)))
+            del open_now[database]
+            try:
+                database.rest(wait)
+            except Deleted:
+                pass
+            except (StoreError, OSError, sqlite3.Error):
+                _log.warning("could not close %s", database.path, exc_info=True)
+            with self._changed:
+                open_now.update(self._uses)
+                self._uses.clear()
+        with self._changed:
+            self._ending = False
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(wait)
+
+
+def close_all(wait: float = 5.0) -> None:
+    """Flush and close every database this process has open. A process does this as it ends."""
+    _upkeep.close_all(wait)
+
+
+_databases: "weakref.WeakSet[Database]" = weakref.WeakSet()
+_left_by_fork: list[Any] = []
+_upkeep = _Upkeep()
+atexit.register(close_all, 1.0)
+
+
+def _after_fork() -> None:
+    global _upkeep
+    _upkeep = _Upkeep()
+    for database in list(_databases):
+        database._forget()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
+def close_here(path: str) -> None:
+    """Close what this process has open of one database. Windows moves and replaces no file that is open."""
+    for database in list(_databases):
+        if database.path == path:
+            database.close()
+
+
+class _Unopened(Database):
+    """A place for a database: its folder and its lock, without a file being made in it."""
+
+    def _writer(self) -> Any:
+        return None
+
+
+@contextmanager
+def taking_place(path: str | os.PathLike[str]) -> Iterator[Callable[[str | os.PathLike[str]], None]]:
+    """Hold the lock of ``path`` and get the function that makes another file the database there."""
+    database = _Unopened(path, create=True)
+    close_here(database.path)
+
+    def put(file: str | os.PathLike[str]) -> None:
+        with open(file, "rb+") as handle:
+            flush_file(handle.fileno())
+        database._count_fold()
+        for beside in (database._journal, database.path + "-shm"):
+            try:
+                os.unlink(beside)   # an old journal would be applied to the new file
+            except FileNotFoundError:
+                pass
+        replace_file(file, database.path)
+        sync_directory(database.folder)
+        sync_directory(os.path.dirname(database.folder))
+
+    try:
+        with database._locked():
+            yield put
+    finally:
+        database._close_gate()
+
+
+def put_in_place(file: str | os.PathLike[str], path: str | os.PathLike[str]) -> None:
+    """Make ``file``, which is on the same volume and is moved, the database at ``path``: a restored backup, say."""
+    with taking_place(path) as put:
+        put(file)
+
+
+__all__ = [
+    "Busy", "Damaged", "Database", "Deleted", "NeedsNewer", "NotSaved", "Purged", "StoreError", "Transaction",
+    "Watcher", "close_all", "close_here", "flush_file", "put_in_place", "taking_place",
+]

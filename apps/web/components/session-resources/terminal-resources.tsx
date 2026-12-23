@@ -11,6 +11,7 @@ import { followTerminalOutput, outputFor, type OutputFollower, type OutputRead }
 import { processIsActive, type ManagedProcess } from "@/lib/net/execution/process-client";
 import styles from "./terminal-resources.module.css";
 import { Button } from "@/components/ui/button";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 /** How soon a view that could not be drawn, or whose input may have been
  *  lost, connects again; and the longest wait between failed reads. Output
@@ -50,6 +51,42 @@ export function terminalTheme(): ITheme {
   probe.remove(); return theme;
 }
 
+function readTerminalFontFamily(): string {
+  return getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || "monospace";
+}
+
+function observeTerminalTheme(
+  getTerminal: () => Terminal | undefined,
+  isDisposed: () => boolean,
+): MutationObserver {
+  const apply = () => {
+    const terminal = getTerminal();
+    if (!terminal || isDisposed()) return;
+    terminal.options.theme = terminalTheme();
+    terminal.options.fontFamily = readTerminalFontFamily();
+  };
+  const observer = new MutationObserver(apply);
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class", "style", "data-theme", "data-theme-mode"],
+  });
+  if (document.head) {
+    observer.observe(document.head, { childList: true, subtree: true, characterData: true });
+  }
+  return observer;
+}
+
+function formatTerminalResourceStatus(status: string, text: (en: string, zh: string) => string): string {
+  if (status === "running") return text("Running", "运行中");
+  if (status === "starting") return text("Starting", "启动中");
+  if (status === "waiting") return text("Waiting", "等待");
+  if (status === "exited") return text("Exited", "已退出");
+  if (status === "closed") return text("Closed", "已关闭");
+  if (status === "stopped") return text("Stopped", "已停止");
+  if (status === "error") return text("Error", "错误");
+  return status;
+}
+
 /** Attaches a view to the SAME native PTY. Never creates a shell or replays input. */
 export function TerminalResourceView({ resource, sessionId, active = true, onHide }: {
   resource: TerminalResource; sessionId: string;
@@ -60,7 +97,6 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
 }) {
   const { text } = useTranslation();
   const host = useRef<HTMLDivElement>(null);
-  const [confirmClose, setConfirmClose] = useState(false);
   const [retry, setRetry] = useState(0);
   const [viewReady, setViewReady] = useState(false);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -99,8 +135,20 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
     try {
       const result = await send(action, extra);
       if (!result?.ok) setError(action === "input" ? "terminal_input_unconfirmed" : result?.error || "terminal_unavailable");
-      else { setError(""); setConfirmClose(false); }
+      else setError("");
     } catch { setError(action === "input" ? "terminal_input_unconfirmed" : "terminal_result_unconfirmed"); }
+  };
+  const requestClose = async () => {
+    if (!(await confirmAction({
+      title: text("Terminate terminal?", "终止终端？"),
+      description: text(
+        "Terminate this terminal and its running processes?",
+        "终止此终端及其中运行的进程？",
+      ),
+      confirmLabel: text("Terminate terminal", "终止终端"),
+      destructive: true,
+    }))) return;
+    await control("close");
   };
 
   // Input that may not have arrived blocks more input: the reader is told,
@@ -133,7 +181,7 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
       const [{ Terminal: XTerm }, { FitAddon }] = await loadXterm();
       if (disposed || !host.current) return;
       terminal = new XTerm({ allowProposedApi: false, disableStdin: true, cursorBlink: true,
-        fontSize: 13, scrollback: 5000, theme: terminalTheme() });
+        fontFamily: readTerminalFontFamily(), fontSize: 13, scrollback: 5000, theme: terminalTheme() });
       const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current); fit.fit();
       xterm.current = terminal;
       terminal.onData(input);
@@ -144,8 +192,7 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
         void api.resource("resize", { ...identity, cols: terminal.cols, rows: terminal.rows }).catch(() => {});
       };
       resize = new ResizeObserver(fitView); resize.observe(host.current); fitView();
-      theme = new MutationObserver(() => { if (terminal && !disposed) terminal.options.theme = terminalTheme(); });
-      theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+      theme = observeTerminalTheme(() => terminal, () => disposed);
       // A read that fails is tried again a little later each time, without a
       // word; input waits until output flows again. A terminal that became
       // another instance is redrawn by its row, so this view stops reading.
@@ -207,7 +254,7 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
   return <section className={styles.viewer}
     aria-label={text("Terminal resource", "终端资源")}>
     <header><TerminalSquare size={16} /><strong>{resource.preset === "claude" ? "Claude Code" : text("Terminal", "终端")}</strong>
-      <span>{resource.status} · PID {resource.pid ?? "—"}</span>
+      <span>{formatTerminalResourceStatus(resource.status, text)} · PID {resource.pid ?? "—"}</span>
       <Button type="button" variant="ghost" size="icon-sm" onClick={onHide} aria-label={text("Hide terminal view", "隐藏终端视图")}><X size={16} /></Button>
     </header>
     <p className={styles.location}>{text("Starting directory", "起始目录")}: {resource.start_cwd}</p>
@@ -224,14 +271,9 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
       <Button type="button" variant="elevated" size="sm" disabled={resource.status !== "running" || !viewReady || !!error} onClick={() => void control("input", { data: "\x03" })}>Ctrl+C</Button>
       <Button type="button" variant="elevated" size="sm" onClick={() => void control("share", { shared: !resource.shared, session_id: sessionId })}>
         {resource.shared ? text("Make private", "设为私有") : text("Share terminal", "共享终端")}</Button>
-      <Button type="button" variant="elevated" size="sm" disabled={["closed", "exited"].includes(resource.status)} onClick={() => setConfirmClose(true)}>
+      <Button type="button" variant="destructive" size="sm" disabled={["closed", "exited"].includes(resource.status)} onClick={() => void requestClose()}>
         {text("Close terminal", "关闭终端")}</Button>
     </footer>
-    {confirmClose && <div role="alert">
-      <p>{text("Terminate this terminal and its running processes?", "终止此终端及其中运行的进程？")}</p>
-      <Button type="button" variant="destructive" size="sm" onClick={() => void control("close")}>{text("Terminate terminal", "终止终端")}</Button>
-      <Button type="button" variant="elevated" size="sm" onClick={() => setConfirmClose(false)}>{text("Cancel", "取消")}</Button>
-    </div>}
   </section>;
 }
 
@@ -254,14 +296,16 @@ export function TerminalMirror({ resource, interactive = false }: { resource: Te
     let disposed = false, terminal: Terminal | undefined, cursor = 0, typing = Promise.resolve();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let resize: ResizeObserver | undefined;
+    let theme: MutationObserver | undefined;
     let follower: OutputFollower | undefined, stopPush: (() => void) | undefined;
     void (async () => {
       const [{ Terminal: XTerm }, { FitAddon }] = await loadXterm();
       if (disposed || !host.current) return;
       terminal = new XTerm({ allowProposedApi: false, disableStdin: !interactive, cursorBlink: interactive,
-        fontSize: 11, scrollback: 1000, theme: terminalTheme() });
+        fontFamily: readTerminalFontFamily(), fontSize: 11, scrollback: 1000, theme: terminalTheme() });
       const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current); fit.fit();
       resize = new ResizeObserver(() => { if (!disposed) fit.fit(); }); resize.observe(host.current);
+      theme = observeTerminalTheme(() => terminal, () => disposed);
       xterm.current = terminal;
       if (interactive) terminal.onData((data) => {
         // One at a time, so keys reach the terminal in the order typed.
@@ -308,7 +352,7 @@ export function TerminalMirror({ resource, interactive = false }: { resource: Te
     });
     return () => {
       disposed = true; clearTimeout(timer); follower?.dispose(); stopPush?.();
-      resize?.disconnect(); terminal?.dispose(); xterm.current = null;
+      resize?.disconnect(); theme?.disconnect(); terminal?.dispose(); xterm.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, resource.terminal_id, resource.generation, interactive, attempt]);
@@ -337,14 +381,15 @@ export function BackgroundTerminalView({ process, output, onStop, onHide }: {
 
   useEffect(() => {
     if (!host.current) return;
-    let disposed = false, resize: ResizeObserver | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false, resize: ResizeObserver | undefined, theme: MutationObserver | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     void (async () => {
       const [{ Terminal: XTerm }, { FitAddon }] = await loadXterm();
       if (disposed || !host.current) return;
       const terminal = new XTerm({ allowProposedApi: false, disableStdin: true, cursorBlink: false,
-        convertEol: !process.tty, fontSize: 13, scrollback: 5000, theme: terminalTheme() });
+        convertEol: !process.tty, fontFamily: readTerminalFontFamily(), fontSize: 13, scrollback: 5000, theme: terminalTheme() });
       const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current); fit.fit();
       resize = new ResizeObserver(() => { if (!disposed) fit.fit(); }); resize.observe(host.current);
+      theme = observeTerminalTheme(() => view.current?.terminal, () => disposed);
       view.current = { terminal, written: "" };
       setDrawn(value => value + 1);
     })().catch(reason => {
@@ -352,7 +397,7 @@ export function BackgroundTerminalView({ process, output, onStop, onHide }: {
       console.warn("Terminal: could not draw the view", reason);
       timer = setTimeout(() => setAttempt(value => value + 1), RECONNECT_MS);
     });
-    return () => { disposed = true; clearTimeout(timer); resize?.disconnect(); view.current?.terminal.dispose(); view.current = null; };
+    return () => { disposed = true; clearTimeout(timer); resize?.disconnect(); theme?.disconnect(); view.current?.terminal.dispose(); view.current = null; };
     // One view per command; output updates are appended below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [process.id, attempt]);
@@ -381,7 +426,7 @@ export function BackgroundTerminalView({ process, output, onStop, onHide }: {
       <div className="flex-1 min-h-0 overflow-hidden" ref={host} />
     </TerminalContextMenu>
     <footer>
-      <span>{text("The agent started this command and reads its output.", "这条命令是 agent 启动的，它会读取输出。")}</span>
+      <span>{text("The agent started this command and reads its output.", "这条命令是 Agent 启动的，它会读取输出。")}</span>
       <Button type="button" variant="destructive" size="sm" disabled={!active || process.can_stop === false} onClick={onStop}>{text("Stop", "停止")}</Button>
     </footer>
   </section>;

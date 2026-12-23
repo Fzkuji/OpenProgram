@@ -1,7 +1,7 @@
 "use client";
 
 import { create } from "zustand";
-import { followNativeWindow } from "../../chat/resources/session-resources.ts";
+import { followNativeWindow, restoreNativeWindowFollow, viewedBranchFor } from "../../chat/resources/session-resources.ts";
 import type { NativeActionCue, NativeControl } from "../../desktop/bridge/bridge-api.ts";
 import { showActionsEnabled } from "./browser-control.ts";
 
@@ -15,6 +15,9 @@ export type NativeWindow = {
   windowTitle?: string;
   sequence: number;
   hasFrame: boolean;
+  /** The capture changes independently of the window observation sequence. */
+  frameId?: string;
+  connectionEpoch: number;
 };
 
 export const useNativeWindows = create<{ windows: Record<string, NativeWindow> }>(() => ({
@@ -22,21 +25,24 @@ export const useNativeWindows = create<{ windows: Record<string, NativeWindow> }
 }));
 
 const activeControlSessions = new Set<string>();
-const hydratingWindows = new Map<string, { epoch: number; promise: Promise<NativeWindow | null> }>();
-const hydratedEpoch = new Map<string, number>();
+const hydratingWindows = new Map<string, { controller: AbortController; promise: Promise<NativeWindow | null> }>();
 const installedTargets = new WeakSet<object>();
 let connectionEpoch = 0;
-let watchedSessionId: string | null = null;
-let watchedFetcher: ((url: string, init?: RequestInit) => Promise<unknown>) | undefined;
+type WindowFetcher = (url: string, init?: RequestInit) => Promise<unknown>;
+let watch: { sessionId: string; get?: WindowFetcher; epoch: number } | null = null;
+
+function advanceConnectionEpoch(): void {
+  connectionEpoch++;
+  const pending = [...hydratingWindows.values()];
+  hydratingWindows.clear();
+  for (const { controller } of pending) controller.abort();
+}
 
 export function resetNativeWindowStore(): void {
+  advanceConnectionEpoch();
   useNativeWindows.setState({ windows: {} });
   activeControlSessions.clear();
-  hydratingWindows.clear();
-  hydratedEpoch.clear();
-  connectionEpoch = 0;
-  watchedSessionId = null;
-  watchedFetcher = undefined;
+  watch = null;
 }
 
 /** Resolve which conversation's native window preview is currently on screen:
@@ -57,11 +63,19 @@ export function resolveWatchedNativeWindowSession(
 }
 
 export function ingestNativeWindow(data: unknown): NativeWindow | null {
+  return recordNativeWindow(data);
+}
+
+function recordNativeWindow(
+  data: unknown,
+  recovery?: { sessionId: string; branchId: string | null },
+): NativeWindow | null {
   if (!data || typeof data !== "object") return null;
   const item = data as Record<string, unknown>;
   if (typeof item.session_id !== "string" || !item.session_id
       || !Number.isInteger(item.window_id) || typeof item.app_name !== "string"
       || !Number.isInteger(item.sequence)) return null;
+  if (recovery && item.session_id !== recovery.sessionId) return null;
   const next: NativeWindow = {
     sessionId: item.session_id,
     executionId: typeof item.execution_id === "string" ? item.execution_id : "",
@@ -71,68 +85,63 @@ export function ingestNativeWindow(data: unknown): NativeWindow | null {
     ...(typeof item.window_title === "string" && item.window_title ? { windowTitle: item.window_title } : {}),
     sequence: item.sequence as number,
     hasFrame: item.has_frame === true,
+    ...(typeof item.frame_id === "string" && item.frame_id ? { frameId: item.frame_id } : {}),
+    connectionEpoch,
   };
-  const previousEpoch = hydratedEpoch.get(next.sessionId);
   const previous = useNativeWindows.getState().windows[next.sessionId];
   // Within the same connection epoch, ignore repeated or out-of-order events;
   // across a new epoch (e.g. a restarted Worker whose sequence resets to 1), accept the new sequence.
-  if (previous && previousEpoch === connectionEpoch && previous.sequence >= next.sequence) {
+  if (previous?.connectionEpoch === connectionEpoch && previous.sequence >= next.sequence) {
     return previous;
   }
-  hydratedEpoch.set(next.sessionId, connectionEpoch);
   useNativeWindows.setState(state => ({ windows: { ...state.windows, [next.sessionId]: next } }));
-  followNativeWindow(next.sessionId, next.windowId);
+  if (recovery) restoreNativeWindowFollow(next.sessionId, recovery.branchId, next.windowId, previous?.windowId);
+  else followNativeWindow(next.sessionId, next.windowId);
   return next;
 }
 
 /** Recover the conversation's latest operated native window for the current connection epoch. */
 export async function hydrateNativeWindow(
   sessionId: string,
-  get?: (url: string, init?: RequestInit) => Promise<unknown>,
+  get?: WindowFetcher,
   opts?: { force?: boolean },
 ): Promise<NativeWindow | null> {
   if (!sessionId) return null;
   const force = opts?.force === true;
   const cached = useNativeWindows.getState().windows[sessionId];
-  if (!force && cached && hydratedEpoch.get(sessionId) === connectionEpoch) return cached;
+  if (!force && cached?.connectionEpoch === connectionEpoch) return cached;
   const startEpoch = connectionEpoch;
+  const branchId = viewedBranchFor(sessionId);
   const inflight = hydratingWindows.get(sessionId);
-  if (inflight && inflight.epoch === startEpoch) return inflight.promise;
-  const beforeSeq = hydratedEpoch.get(sessionId) === startEpoch ? (cached?.sequence ?? -1) : -1;
+  if (inflight) return inflight.promise;
+  const controller = new AbortController();
+  const beforeSeq = cached?.connectionEpoch === startEpoch ? cached.sequence : -1;
   const run = async (): Promise<NativeWindow | null> => {
     try {
       const send = get ?? (await import("../../net/fetch-client.ts")).jsonFetch;
+      if (controller.signal.aborted) return null;
       const data = await send(
         `/api/session/${encodeURIComponent(sessionId)}/native-window`,
-        { cache: "no-store" },
+        { cache: "no-store", signal: controller.signal },
       ) as { window?: unknown } | null;
-      if (connectionEpoch !== startEpoch) {
-        return useNativeWindows.getState().windows[sessionId] ?? null;
-      }
+      const current = useNativeWindows.getState().windows[sessionId];
+      const liveUpdate = current?.connectionEpoch === startEpoch && current.sequence > beforeSeq;
+      if (controller.signal.aborted || connectionEpoch !== startEpoch || liveUpdate) return current ?? null;
       if (!data || typeof data !== "object" || !data.window) {
-        const hadSameEpochLiveUpdate =
-          hydratedEpoch.get(sessionId) === startEpoch
-          && (useNativeWindows.getState().windows[sessionId]?.sequence ?? -1) > beforeSeq;
-        hydratedEpoch.set(sessionId, startEpoch);
-        if (!hadSameEpochLiveUpdate) {
-          useNativeWindows.setState((state) => {
-            if (!state.windows[sessionId]) return state;
-            const nextWindows = { ...state.windows };
-            delete nextWindows[sessionId];
-            return { windows: nextWindows };
-          });
+        if (current) {
+          const windows = { ...useNativeWindows.getState().windows };
+          delete windows[sessionId];
+          useNativeWindows.setState({ windows });
         }
-        return useNativeWindows.getState().windows[sessionId] ?? null;
+        return null;
       }
-      const ingested = ingestNativeWindow(data.window);
-      hydratedEpoch.set(sessionId, startEpoch);
-      return ingested;
+      return recordNativeWindow(data.window, { sessionId, branchId });
     } catch {
       return useNativeWindows.getState().windows[sessionId] ?? null;
     }
   };
   const promise = run();
-  const entry = { epoch: startEpoch, promise };
+  const entry = { controller, promise };
   hydratingWindows.set(sessionId, entry);
   void promise.finally(() => {
     if (hydratingWindows.get(sessionId) === entry) {
@@ -142,25 +151,36 @@ export async function hydrateNativeWindow(
   return promise;
 }
 
-/** Track the active conversation so switching or reconnecting hydrates its native window preview. */
-export function watchNativeWindowSession(
-  sessionId: string | null,
-  get?: (url: string, init?: RequestInit) => Promise<unknown>,
-): void {
-  watchedSessionId = sessionId || null;
-  watchedFetcher = get;
-  if (!watchedSessionId) return;
-  const staleEpoch = hydratedEpoch.get(watchedSessionId) !== connectionEpoch;
-  if (!useNativeWindows.getState().windows[watchedSessionId] || staleEpoch) {
-    void hydrateNativeWindow(watchedSessionId, get, { force: staleEpoch });
-  }
+function retireRead(sessionId: string): void {
+  const pending = hydratingWindows.get(sessionId);
+  hydratingWindows.delete(sessionId);
+  pending?.controller.abort();
 }
 
-/** Cache-busted address of the latest frame the Agent saw of this window. */
+/** The shell tracks one focused conversation. A late cleanup must not
+ * cancel a subsequent watch, including one of the same conversation. */
+export function watchNativeWindowSession(sessionId: string | null, get?: WindowFetcher): () => void {
+  if (watch && watch.sessionId !== sessionId) retireRead(watch.sessionId);
+  // "No window" is an answer too: from then on the socket tells of one.
+  const watched = watch?.sessionId === sessionId && watch?.epoch === connectionEpoch;
+  const current = sessionId ? { sessionId, get, epoch: connectionEpoch } : null;
+  watch = current;
+  if (sessionId && !watched) void hydrateNativeWindow(sessionId, get);
+  return () => {
+    if (!current || current !== watch) return;
+    watch = null;
+    retireRead(current.sessionId);
+  };
+}
+
+/** Use the capture ID. A sequence-only observation also needs the
+ * connection epoch that supplied the snapshot. */
 export function nativeWindowFrameUrl(operated: NativeWindow): string | null {
   if (!operated.hasFrame) return null;
   const session = encodeURIComponent(operated.sessionId);
-  return `/api/session/${session}/native-window/frame?window_id=${operated.windowId}&v=${operated.sequence}`;
+  const epoch = operated.frameId ? "" : `epoch=${operated.connectionEpoch}&`;
+  const version = encodeURIComponent(operated.frameId ?? operated.sequence);
+  return `/api/session/${session}/native-window/frame?${epoch}window_id=${operated.windowId}&v=${version}`;
 }
 
 /** Hand an Agent step's screen point to the desktop shell's agent cursor,
@@ -223,16 +243,9 @@ export function installNativeWindowBridge(): void {
   });
   window.addEventListener("op:browser-connection", (event) => {
     const connected = (event as CustomEvent<{ connected?: boolean }>).detail?.connected;
-    if (connected === false) {
-      connectionEpoch += 1;
-      return;
-    }
-    if (connected === true) {
-      connectionEpoch += 1;
-      if (watchedSessionId) {
-        void hydrateNativeWindow(watchedSessionId, watchedFetcher, { force: true });
-      }
-    }
+    if (typeof connected !== "boolean") return;
+    advanceConnectionEpoch();
+    if (connected && watch) void hydrateNativeWindow(watch.sessionId, watch.get, { force: true });
   });
 }
 

@@ -130,7 +130,7 @@ export function ModelList({
         <DropdownMenu>
           <HoverTip label={text("Model actions", "模型操作")}>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={text("Model actions", "模型操作")}><MoreHorizontal /></Button>
+              <Button variant="ghost" size="icon" aria-label={text("Model actions", "模型操作")}><MoreHorizontal /></Button>
             </DropdownMenuTrigger>
           </HoverTip>
           <DropdownMenuContent align="end" className={cn(MENU_PANEL, "min-w-[170px] text-text-primary")}>

@@ -1,7 +1,8 @@
 "use client";
 
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { MachineSystem } from "@/lib/machines/store";
+import { moveWhileSeen } from "@/lib/motion/while-seen";
 
 /** Standard monochrome Apple silhouette split into body and leaf so the leaf can sway while running. */
 const MAC_BODY = "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09z";
@@ -32,14 +33,113 @@ const OFFLINE_SLASH: Record<MachineSystem, readonly [number, number, number, num
   linux:   [3.7, 5.7, 20.7, 22.7],
 };
 
-function WindowsPanes() {
+function WindowsPanes({ first = 1 }: { first?: number }) {
   return (
     <>
-      <rect className="op-win-p1" x="1" y="1" width="10" height="10" rx="1.8" ry="1.8" />
+      <rect x="1" y="1" width="10" height="10" rx="1.8" ry="1.8" opacity={first} />
       <rect x="13" y="1" width="10" height="10" rx="1.8" ry="1.8" />
       <rect x="13" y="13" width="10" height="10" rx="1.8" ry="1.8" />
       <rect x="1" y="13" width="10" height="10" rx="1.8" ry="1.8" />
     </>
+  );
+}
+
+/** Tux with his feet turned by these angles: the body is cut away where a
+ *  foot is, so it does not show through the foot's white. */
+function WalkingTux({ left, right }: { left: number; right: number }) {
+  const id = useId();
+  const turnLeft = `rotate(${left} 192 436)`;
+  const turnRight = `rotate(${right} 338 436)`;
+  return (
+    <>
+      <defs>
+        <clipPath id={`${id}-fl`}><polygon points={FL_CLIP} /></clipPath>
+        <clipPath id={`${id}-fr`}><polygon points={FR_CLIP} /></clipPath>
+        <mask id={`${id}-bm`} maskUnits="userSpaceOnUse" x="-40" y="-40" width="592" height="592">
+          <rect x="-40" y="-40" width="592" height="592" fill="white" />
+          <polygon points={FL_CUT} fill="black" />
+          <polygon points={FR_CUT} fill="black" />
+          <path d={LINUX_FOOT_L} fill="black" transform={turnLeft} />
+          <path d={LINUX_FOOT_R} fill="black" transform={turnRight} />
+        </mask>
+      </defs>
+      <g mask={`url(#${id}-bm)`}>
+        <path d={LINUX_TUX} />
+        <path d={LINUX_HIP_BASE} />
+      </g>
+      <g transform={turnLeft}><g clipPath={`url(#${id}-fl)`}><path d={LINUX_TUX} /></g></g>
+      <g transform={turnRight}><g clipPath={`url(#${id}-fr)`}><path d={LINUX_TUX} /></g></g>
+    </>
+  );
+}
+
+interface Drawing {
+  /** Side of the square it is drawn in. */
+  box: number;
+  rest: ReactNode;
+  /** Steps of one swing there and back; thirty a second (lib/motion/while-seen.ts). */
+  steps: number;
+  /** The logo at a moment of its swing: 1 at one end, -1 at the other. */
+  at: (swing: number) => ReactNode;
+}
+
+const DRAWINGS: Record<MachineSystem, Drawing> = {
+  // One pane dims.
+  windows: { box: 24, rest: <WindowsPanes />, steps: 45, at: (swing) => <WindowsPanes first={0.61 + 0.39 * swing} /> },
+  // The leaf sways.
+  macos: {
+    box: 24, rest: <><path d={MAC_BODY} /><path d={MAC_LEAF} /></>, steps: 45,
+    at: (swing) => <><path d={MAC_BODY} /><path d={MAC_LEAF} transform={`rotate(${-12 * swing} 12.05 5.45)`} /></>,
+  },
+  // Tux walks on the spot.
+  linux: {
+    box: 512, rest: <path d={LINUX_TUX} />, steps: 33,
+    at: (swing) => <WalkingTux left={6 - 12 * swing} right={-6 - 12 * swing} />,
+  },
+};
+
+/** Least room around the logo, in px: a swinging leaf or foot leaves its box. */
+const BLEED = 3;
+/** A drawing's width is a multiple of this: whole display pixels at 125, 150
+ *  and 175 % scaling. On half a pixel every other drawing would be blurred. */
+const WHOLE = 4;
+
+/** The logo in motion. A part that moves inside an svg is laid out and
+ *  painted by the page at every step, so each position is drawn once, side by
+ *  side, and a strip of them moves behind a window one drawing wide, which
+ *  the compositor does alone. The first drawing is the logo at rest: it
+ *  stands while nothing may move. */
+function MovingLogo({ system, size, drawn }: { system: MachineSystem; size: number; drawn: number }) {
+  const view = useRef<HTMLSpanElement>(null);
+  const { box, rest, steps, at } = DRAWINGS[system];
+  const cell = Math.ceil((size + 2 * BLEED) / WHOLE) * WHOLE;
+  const room = (cell - size) / 2;
+  // There and back pass the same positions.
+  const positions = Math.ceil(steps / 2);
+  useLayoutEffect(() => {
+    const seen = view.current;
+    if (!seen) return;
+    return moveWhileSeen(seen, () => [{
+      target: seen.firstElementChild!,
+      keyframes: Array.from({ length: steps + 1 }, (_, step) => {
+        const moment = step % steps;
+        return { transform: `translateX(${-(1 + Math.min(moment, steps - 1 - moment)) * cell}px)` };
+      }),
+      steps,
+    }]);
+  }, [cell, steps]);
+  const place = room + (size - drawn) / 2;
+  const drawings = [rest, ...Array.from({ length: positions }, (_, index) => at(Math.cos((2 * Math.PI * (index + 0.5)) / steps)))];
+  return (
+    <span ref={view} style={{ position: "absolute", inset: -room, overflow: "hidden" }}>
+      <span style={{ display: "block", width: drawings.length * cell, height: cell }}>
+        <svg width={drawings.length * cell} height={cell} fill="currentColor" aria-hidden="true" style={{ display: "block" }}>
+          {drawings.map((drawing, index) => (
+            <g key={index} transform={`translate(${index * cell + place} ${place}) scale(${drawn / box})`}>{drawing}</g>
+          ))}
+        </svg>
+      </span>
+    </span>
   );
 }
 
@@ -54,7 +154,7 @@ export function SystemLogo({
   size?: number;
   /** Dim the glyph and cut an optically centered diagonal slash through it via an SVG mask. */
   offline?: boolean;
-  /** Play this platform's monochrome running micro-animation (motion.css). */
+  /** Play this platform's monochrome running micro-animation. */
   running?: boolean;
   className?: string;
 }) {
@@ -93,62 +193,13 @@ export function SystemLogo({
     );
   }
 
-  if (system === "windows") {
-    return (
-      <span className={[className, running ? "op-machine-run-win" : ""].filter(Boolean).join(" ") || undefined} data-machine-system={system}
-        style={{ display: "inline-flex", width: size, height: size, alignItems: "center", justifyContent: "center" }}>
-        <svg viewBox="0 0 24 24" width={drawn} height={drawn} fill="currentColor" aria-hidden="true">
-          <WindowsPanes />
-        </svg>
-      </span>
-    );
-  }
-
-  if (system === "macos") {
-    return (
-      <span className={[className, running ? "op-machine-run-mac" : ""].filter(Boolean).join(" ") || undefined} data-machine-system={system}
-        style={{ display: "inline-flex", width: size, height: size, alignItems: "center", justifyContent: "center" }}>
-        <svg viewBox="0 0 24 24" width={drawn} height={drawn} fill="currentColor" aria-hidden="true" style={{ overflow: "visible" }}>
-          <path d={MAC_BODY} />
-          <path className="op-mac-leaf" d={MAC_LEAF} />
-        </svg>
-      </span>
-    );
-  }
-
-  if (!running) {
-    return (
-      <span className={className} data-machine-system={system}
-        style={{ display: "inline-flex", width: size, height: size, alignItems: "center", justifyContent: "center" }}>
-        <svg viewBox="0 0 512 512" width={drawn} height={drawn} fill="currentColor" aria-hidden="true">
-          <path d={LINUX_TUX} />
-        </svg>
-      </span>
-    );
-  }
-
+  const { box, rest } = DRAWINGS[system];
   return (
-    <span className={[className, "op-machine-run-linux"].filter(Boolean).join(" ")} data-machine-system={system}
-      style={{ display: "inline-flex", width: size, height: size, alignItems: "center", justifyContent: "center" }}>
-      <svg viewBox="0 0 512 512" width={drawn} height={drawn} aria-hidden="true" style={{ overflow: "visible" }}>
-        <defs>
-          <clipPath id={`${id}-fl`}><polygon points={FL_CLIP} /></clipPath>
-          <clipPath id={`${id}-fr`}><polygon points={FR_CLIP} /></clipPath>
-          <mask id={`${id}-bm`} maskUnits="userSpaceOnUse" x="-40" y="-40" width="592" height="592">
-            <rect x="-40" y="-40" width="592" height="592" fill="white" />
-            <polygon points={FL_CUT} fill="black" />
-            <polygon points={FR_CUT} fill="black" />
-            <g className="op-tux-foot-l"><path d={LINUX_FOOT_L} fill="black" /></g>
-            <g className="op-tux-foot-r"><path d={LINUX_FOOT_R} fill="black" /></g>
-          </mask>
-        </defs>
-        <g mask={`url(#${id}-bm)`} fill="currentColor">
-          <path d={LINUX_TUX} />
-          <path d={LINUX_HIP_BASE} />
-        </g>
-        <g className="op-tux-foot-l"><g clipPath={`url(#${id}-fl)`}><path d={LINUX_TUX} fill="currentColor" /></g></g>
-        <g className="op-tux-foot-r"><g clipPath={`url(#${id}-fr)`}><path d={LINUX_TUX} fill="currentColor" /></g></g>
-      </svg>
+    <span className={className} data-machine-system={system}
+      style={{ position: "relative", display: "inline-flex", width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      {running ? <MovingLogo system={system} size={size} drawn={drawn} /> : (
+        <svg viewBox={`0 0 ${box} ${box}`} width={drawn} height={drawn} fill="currentColor" aria-hidden="true" style={{ overflow: "visible" }}>{rest}</svg>
+      )}
     </span>
   );
 }

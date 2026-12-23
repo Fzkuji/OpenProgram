@@ -4,10 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Newest OpenProgram download</title>
-<script src="latest.js"></script>
+<title>OpenProgram</title>
+<style>
+:root{color-scheme:light dark;font:normal 17px/1.55 system-ui,sans-serif}
+body{margin:0;background:light-dark(#f5f5f7,#171719)}
+main{max-width:30rem;margin:9vh auto;padding:1.5rem}
+a{color:light-dark(#314f87,#b6d0fc);font-weight:600}
+html[lang=en] section[lang=zh],html[lang=zh] section[lang=en]{display:none}
+html:not([data-started]) .started,html[data-started] .finding{display:none}
+</style>
+<script src="latest.js" defer></script>
 </head>
-<body>
-<p>Finding the newest file. If nothing happens, open <a href="https://github.com/Fzkuji/OpenProgram/releases/latest">the newest release</a>.</p>
-</body>
+<body><main>
+<strong>OpenProgram</strong>
+<section lang="en">
+<p class="finding">Finding the newest file. If nothing happens, open <a href="https://github.com/Fzkuji/OpenProgram/releases/latest">the newest release</a>.</p>
+<p class="started">The download has started. If it has not, open <a data-file href="https://github.com/Fzkuji/OpenProgram/releases/latest">the file</a>. You can go back to <a href="./">OpenProgram</a>.</p>
+</section>
+<section lang="zh">
+<p class="finding">正在查找最新版文件。如果没有反应，请打开<a href="https://github.com/Fzkuji/OpenProgram/releases/latest">最新发行版</a>。</p>
+<p class="started">下载已开始。如果没有开始，请打开<a data-file href="https://github.com/Fzkuji/OpenProgram/releases/latest">这个文件</a>。可以返回 <a href="./">OpenProgram</a>。</p>
+</section>
+</main></body>
 </html>

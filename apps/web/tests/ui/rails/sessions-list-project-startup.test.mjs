@@ -34,7 +34,7 @@ const stubs = {
   ].join('\n'),
 };
 
-test('project mode waits for list_projects instead of flashing all sessions flat on startup', async () => {
+test('project mode waits for list_projects instead of flashing all sessions flat on startup', async (t) => {
   const outfile = join(dir, 'test.mjs');
   await build({
     absWorkingDir: web,
@@ -94,13 +94,17 @@ test('project mode waits for list_projects instead of flashing all sessions flat
 
   const now = Math.floor(Date.now() / 1000);
   useSessionStore.getState().setConversations([
-    { id: 'c0', title: 'Alpha Zero', created_at: now - 10, updated_at: now - 10 },
-    { id: 'c1', title: 'Alpha One', created_at: now - 20, updated_at: now - 20 },
+    { id: 'c0', title: 'Alpha Zero', harness: 'claude-code', created_at: now - 10, updated_at: now - 10 },
+    { id: 'c1', title: 'Alpha One', channel: 'telegram', harness: 'unknown-agent', created_at: now - 20, updated_at: now - 20 },
   ]);
 
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
 
   await act(async () => {
     root.render(createElement(SessionsList, { onNewChat: () => 'draft' }));
@@ -131,6 +135,24 @@ test('project mode waits for list_projects instead of flashing all sessions flat
   assert.ok(group, 'project group renders once list_projects arrives');
   assert.equal(group.querySelectorAll('[data-conv-row]').length, 2, 'both sessions render inside their project group');
 
-  await act(async () => root.unmount());
-  host.remove();
+  // An idle row needs just its real button. A second, empty trigger at
+  // the pointer position only belongs to a menu that is actually open.
+  const plain = group.querySelector('[data-conv-row="c0"]');
+  const channel = group.querySelector('[data-conv-row="c1"]');
+  for (const row of [plain, channel]) {
+    assert.equal(row.querySelectorAll('[aria-haspopup="menu"]').length, 1);
+    const button = row.querySelector('button[aria-haspopup="menu"]');
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    assert.ok(button.querySelector('svg'));
+    assert.ok(row.querySelector('[data-flip-point] [data-flip-glyph]'));
+  }
+  assert.equal(plain.querySelector('.title-fade').parentElement, plain, 'the title fills the row without a channel slot');
+  assert.equal(plain.querySelector('.title-fade').textContent, 'Alpha Zero');
+  const mark = plain.querySelector('[data-agent-logo="claude-code"]');
+  assert.ok(mark.hasAttribute('data-flip-end'), 'the logo itself follows the right edge');
+  assert.equal(mark.getAttribute('width'), '14');
+  assert.ok(channel.querySelector('[data-flip-end] svg'), 'the fallback glyph also follows the right edge');
+  assert.ok(channel.querySelector('[data-channel-logo="telegram"]'));
+  assert.equal(channel.querySelector('.title-fade').textContent, 'Alpha One');
+  assert.match(channel.querySelector('button[aria-haspopup="menu"]').getAttribute('aria-label'), /Telegram: Alpha One/);
 });

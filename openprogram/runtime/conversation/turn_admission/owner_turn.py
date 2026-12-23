@@ -62,6 +62,7 @@ def start_owner_turn(
     on_event: Callable[[dict], None] | None = None,
     attachments: list[dict[str, Any]] | None = None,
     notify_on_pause: bool = False,
+    guide_note: str | None = None,
 ) -> str:
     """Admit the turn now and run it in the background; return its execution id.
 
@@ -76,7 +77,8 @@ def start_owner_turn(
     authority it is admitted under (the local owner's by default) and
     ``unattended`` adds the run note for a turn no one watches
     (``turn_input.build_turn_request``). ``on_event`` receives every frame
-    the turn sends, after the frame has gone to the App.
+    the turn sends, after the frame has gone to the App. ``guide_note`` is
+    the tool guide the asked call requires (``TurnRequest.guide_note``).
 
     The turn takes the conversation's run slot like a typed message does and
     holds it until it ends. Raises :class:`RunSlotBusy` when another turn
@@ -100,7 +102,7 @@ def start_owner_turn(
             authority=authority, unattended=unattended,
             run_config=("thinking_effort", "additional_working_dirs"),
             tools_override=tools, quiet_finish=quiet_finish, automation=automation,
-            attachments=attachments,
+            attachments=attachments, guide_note=guide_note,
         )
 
         def sink(frame: dict) -> None:

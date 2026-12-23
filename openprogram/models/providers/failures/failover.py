@@ -29,7 +29,9 @@ from ..streaming.routing import (
     get_adaptive_model_router,
 )
 from .circuit_breaker import get_circuit_breaker
-from .errors import ErrorReason, classify_error
+from .errors import ErrorReason, ExecInterrupt, classify_error
+from ..streams.progress import StreamProgress, event_field
+from ..streams.stream_retry import check_dispatch, ProviderStreamError
 
 _log = logging.getLogger(__name__)
 
@@ -112,6 +114,8 @@ def should_failover(
     error_text: str = "",
 ) -> bool:
     """True when retrying on a different provider/model could plausibly help."""
+    if getattr(exc, "replay_blocked", False):
+        return False
     return failover_category(
         exc, http_status=http_status, error_text=error_text
     ) is not FailoverCategory.NONE
@@ -125,19 +129,6 @@ def should_failover(
 # overrides it) picks ``same-provider`` for up to two other enabled models
 # of the same provider, or a provider/model list to cross providers.
 # ---------------------------------------------------------------------------
-
-# Event types that mean real output has begun — once any of these has been
-# forwarded we are "committed" and must NOT switch models (it would dupe or
-# drop tokens). A text/thinking ``*_start`` is deliberately not substantive:
-# Responses providers announce an empty block before sending any delta, and a
-# stream can die immediately afterwards. Treating that placeholder as output
-# disabled the fallback chain exactly when it was most useful.
-_CONTENT_EVENT_TYPES = frozenset({
-    "text_delta", "text_end",
-    "thinking_delta", "thinking_end",
-    "toolcall_start", "toolcall_delta", "toolcall_end",
-})
-
 
 # How many implicit (same-provider) fallbacks to try. Small on purpose: a
 # rate-limited provider shouldn't turn one failure into a long serial retry
@@ -337,7 +328,12 @@ def stream_with_failover(
         last_exc: Optional[BaseException] = None
         skipped: list[dict[str, str]] = []
         for idx, cand in enumerate(candidates):
-            committed = False
+            progress = StreamProgress()
+            try:
+                check_dispatch(event_field(options, "signal"))
+            except (ExecInterrupt, ProviderStreamError) as stopped:
+                out.fail(stopped)
+                return
             is_last = idx == len(candidates) - 1
             inner = None
             cand_prov = str(getattr(cand, "provider", "") or "")
@@ -355,19 +351,11 @@ def stream_with_failover(
             try:
                 inner = base_stream_fn(cand, context, options)
                 async for ev in inner:
-                    etype = getattr(ev, "type", None) or (
-                        ev.get("type") if isinstance(ev, dict) else None
-                    )
+                    etype = progress.observe(ev)
                     if etype == "start":
                         if started_forwarded:
                             continue  # avoid a duplicate partial in the consumer
                         started_forwarded = True
-                    elif etype in _CONTENT_EVENT_TYPES:
-                        committed = True
-                    elif etype == "retry" and getattr(ev, "restart", False):
-                        # The candidate re-sends its request and the consumer
-                        # drops what it streamed: nothing is committed again.
-                        committed = False
                     elif etype == "done":
                         breaker.record_success(cand_prov, cand_id)
                         router.record_outcome(
@@ -385,9 +373,10 @@ def stream_with_failover(
                                 message.failover = list(skipped)
                     out.push(ev)
                     if etype in ("done", "error"):
+                        await close_stream(inner, timeout=0.5)
                         return  # terminal event already ends `out`
                 # Inner exhausted without a terminal event — defensive.
-                out.fail(RuntimeError("stream ended without a final message"))
+                out.fail(progress.failure(RuntimeError("stream ended without a final message")))
                 return
             except BaseException as exc:  # noqa: BLE001
                 last_exc = exc
@@ -398,6 +387,11 @@ def stream_with_failover(
                     out.fail(exc)
                     await close_stream(inner, timeout=0.5)
                     raise
+                try:
+                    check_dispatch(event_field(options, "signal"))
+                except (ExecInterrupt, ProviderStreamError) as stopped:
+                    out.fail(stopped)
+                    return
                 # Switch models only when nothing streamed yet, the failure is
                 # failover-worthy, and another candidate remains.
                 if should_failover(exc):
@@ -409,12 +403,12 @@ def stream_with_failover(
                         ok=False,
                     )
                     if failover_category(exc).value == "rate_limit":
-                        raw_ra = getattr(exc, "retry_after", None)
+                        raw_ra = getattr(exc, "retry_after_s", None) or getattr(exc, "retry_after", None)
                         ra_s = float(raw_ra) if isinstance(raw_ra, (int, float)) and raw_ra > 0 else 30.0
                         router.record_rate_limit(cand_prov, cand_id, retry_after_s=ra_s)
                     probe_settled = True
-                if committed or is_last or not should_failover(exc):
-                    out.fail(exc)
+                if progress.committed or is_last or not should_failover(exc):
+                    out.fail(progress.failure(exc))
                     return
                 nxt = candidates[idx + 1]
                 skipped.append({

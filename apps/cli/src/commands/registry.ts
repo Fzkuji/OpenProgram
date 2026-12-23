@@ -28,7 +28,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'branch', description: 'Switch, rename, or delete a conversation branch' },
   { name: 'branches', description: 'List, checkout, rename, or delete conversation branches' },
   { name: 'worktree', description: 'List, keep, discard, or merge isolated git worktrees' },
-  { name: 'goal', description: 'Inspect or control the autonomous session goal and budget' },
+  { name: 'goal', description: '/goal set <objective> starts a Goal. /goal help lists controls and budgets' },
   { name: 'rename', description: 'Rename the active conversation' },
   { name: 'delete', description: 'Delete the active (or named) conversation' },
   { name: 'jobs', description: 'Show canonical resource state for background jobs' },
@@ -128,6 +128,7 @@ export async function invokeBackendCommand(
   try {
     const r = await backendFetch(`${backendBase()}/api/commands/invoke`, {
       method: 'POST',
+      signal: AbortSignal.timeout(20_000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, session_id: sessionId ?? '' }),
     });

@@ -47,7 +47,7 @@
 <tr><th scope="row"><code translate="no">interfaces</code></th><td>—</td></tr>
 </tbody>
 </table>
-<p>每个上层在自己的 <code translate="no">lower_layers.py</code> 里填下面各层的端口。只有三个组合根可以导入任意层：<code translate="no">openprogram/__init__.py</code>（安装 Programs 的加载方式）、<code translate="no">__main__.py</code> 和 worker 的 <code translate="no">runner.py</code>。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/repository/test_layer_order.py">合约测试</a>扫描所有导入，包括函数内的导入和字符串导入，不留例外。</p>
+<p>每个上层在自己的 <code translate="no">lower_layers.py</code> 里填下面各层的端口。只有三个组合根可以导入任意层：<code translate="no">openprogram/__init__.py</code>（安装 Programs 的加载方式和记忆判断等待轮次的规则）、<code translate="no">__main__.py</code> 和 worker 的 <code translate="no">runner.py</code>。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/repository/test_layer_order.py">合约测试</a>扫描所有导入，包括函数内的导入和字符串导入，不留例外。</p>
 <p>每层内部的组成部分（它的直接子包和模块）之间的导入也没有环，并且都不导入本层的 <code translate="no">__init__</code> 或 <code translate="no">lower_layers</code>（<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/repository/test_layer_internals.py">合约测试</a>）。</p>
 <ul>
 <li>Programs：<code translate="no">_authoring</code> &lt; <code translate="no">_host</code> &lt; <code translate="no">tools</code> &lt; <code translate="no">applications</code>；<code translate="no">_authoring</code> 里的报告辅助通过 <code translate="no">reports.tool_port</code> 使用工具。</li>
@@ -91,7 +91,7 @@
 <table class="stack">
 <thead><tr><th scope="col">文件</th><th scope="col">状态</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">apps/desktop/main.js</code></th><td>组合根，约 2000 行；纯逻辑在 <code translate="no">main/windows/menu-geometry.js</code>、<code translate="no">main/worker/worker-recovery-state.js</code>、<code translate="no">main/web-views/tab-transfer-validation.js</code></td><td>HTTP 探测、进程和窗口生命周期、原生 WebView 归属、传输协调和菜单托管，都要有执行级验收才移动</td></tr>
+<tr><th scope="row"><code translate="no">apps/desktop/main.js</code></th><td>组合根，约 3500 行；纯逻辑在 <code translate="no">main/windows/menu-geometry.js</code>、<code translate="no">main/worker/worker-recovery-state.js</code>、<code translate="no">main/web-views/tab-transfer-validation.js</code></td><td>HTTP 探测、进程和窗口生命周期、原生 WebView 归属、传输协调和菜单托管，都要有执行级验收才移动</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/desktop/desktop-bridge.ts</code></th><td>小的聚合入口；状态、恢复、传输、菜单、事件和表面在 <code translate="no">bridge/</code>；类型在 <code translate="no">desktop-bridge-types.ts</code> 和 <code translate="no">desktop-transfer-types.ts</code></td><td>保留聚合入口</td></tr>
 <tr><th scope="row">运行时状态机模块</th><td>不变量集中</td><td>不按长度拆；只因职责可独立验证或存在重复实现才拆。不引入 mixin 层。</td></tr>
 <tr><th scope="row">大型 Web 和 Desktop 检查脚本</th><td>夹具、场景和结构断言混在一起</td><td>先提取共享夹具和可独立执行的场景；保留命令入口；不为缩短文件引入测试框架</td></tr>

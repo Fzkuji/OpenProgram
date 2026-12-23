@@ -74,29 +74,35 @@ export function consumeOperationError(
 
 /** Consume command-error frames at the WebSocket dispatch boundary. */
 export function consumeCommandErrorFrame(
-  frame: { type?: string; data?: Record<string, unknown> },
+  frame: { type?: string; error?: unknown; data?: Record<string, unknown> },
   translate: (...variants: string[]) => string,
 ): boolean {
-  if (frame.type !== "operation_error" && frame.type !== "action_error") {
+  // The refusal of access names the command at the top of the frame.
+  const forbidden = frame.type === "error" && frame.error === "forbidden" && frame.data === undefined;
+  if (!forbidden && frame.type !== "operation_error" && frame.type !== "action_error") {
     return false;
   }
+  const data = forbidden ? { ...(frame as Record<string, unknown>), code: "forbidden" } as Record<string, unknown> : frame.data;
   // wsRequest owns correlated failures.  The global dispatcher must leave
   // those frames available to the request listener and avoid a duplicate
   // toast; uncorrelated errors remain user-visible here.
-  if (isWsRequestPending(frame.data?.request_id, frame.data?.action)) return false;
+  if (isWsRequestPending(data?.request_id, data?.action)) return false;
+  // The waiting send took the answer to its own transmission already
+  // (settleSendAnswer). Any other is about a send that has ended.
+  if (data?.action === "chat") return true;
   // A read the page sent by itself (loading a conversation, listing
   // branches, replaying a run) is not something the user did: its failure
   // is logged and the page keeps what it shows; the next read tries again.
-  const action = typeof frame.data?.action === "string" ? frame.data.action : "";
+  const action = typeof data?.action === "string" ? data.action : "";
   if (isBackgroundAction(action)) {
     // A computer on a version without `changes_since` cannot tell what the
     // page missed: everything is read again now instead of after the wait.
     if (action === "changes_since") missedSinceLoad(null);
-    const notice = operationErrorNotice(frame.data);
+    const notice = operationErrorNotice(data);
     console.warn("[useWS] background read failed:", notice.action, notice.code);
     return true;
   }
-  consumeOperationError(frame.data, translate);
+  consumeOperationError(data, translate);
   return true;
 }
 

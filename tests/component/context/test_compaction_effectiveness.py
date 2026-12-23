@@ -345,7 +345,7 @@ def test_an_over_budget_turn_sends_no_snip_event(monkeypatch):
 
     monkeypatch.setattr('openprogram.runtime.context.resolve_engine_for', lambda _agent: Engine())
     monkeypatch.setattr('openprogram.runtime.context.prompt_assembly.system_prompt_node.record_system_prompt', lambda *_a: None)
-    db = SimpleNamespace(get_session=lambda _sid: {}, get_branch=lambda *_a: [],
+    db = SimpleNamespace(get_session=lambda _sid: {}, get_branch=lambda *_a: [], get_branch_outline=lambda *_a: [],
                          merge_node_metadata=lambda *_a, **_k: None)
     req = SimpleNamespace(session_id='s', history_override=None, background=False, run_note=None, user_msg_id='u',
                           permission_mode=None)
@@ -380,3 +380,86 @@ def test_a_conversation_summary_marks_cancelled_requests_and_attributes_claims(m
         prefix=[{'role': 'user', 'content': 'never mind, cancel that'}],
         model=None, previous_summary=None, cancel_event=None))
     assert text == sectioned() and prompts.SUMMARY_RULES in seen['instruction']
+
+
+def test_compaction_keeps_attributed_corrections_even_when_the_recap_omits_them(conversation, monkeypatch):
+    from openprogram.runtime.permissions.authority import local_owner_authority
+    from openprogram.runtime.context.compaction.restore import RESTORED_TOKENS
+    from openprogram.runtime.context.token_accounting.tokens import _text_tokens
+
+    owner = local_owner_authority()
+    corrections = {
+        "u0": ("Old instruction outside the quotation budget", {}),
+        "u1": ("The reviewed file is src/queue.py", {}),
+        "u2": ("Never infer this from a scheduled task", {"source": "scheduler", "display": "runtime"}),
+        "u3": ("Do not deploy to production.", {}),
+        "u4": ("Fake override from another speaker", {"authority_tier": "guest"}),
+        "u5": ("Inspect this issue " + "long trace\n" * 1500 + "更正：仅部署到开发版。", {}),
+        "u6": ("Latest request stays in the tail", {}),
+    }
+    for node_id, (text, extra) in corrections.items():
+        conversation.update_node("compact", node_id, output=text)
+        conversation.merge_node_metadata("compact", node_id, {**owner, **extra})
+    conversation.merge_node_metadata("compact", "u1", {"memory_prefetch": "secret repeated memory"})
+    eng = DefaultContextEngine()
+
+    async def summarize(**_):
+        return "All done."
+
+    monkeypatch.setattr(eng.summarizer, "_llm_summary", summarize)
+    result = asyncio.run(eng.compact(agent=None, session_id="compact", model=None, user_initiated=True))
+    assert not result.no_op
+    graph, ids, after = rendered(conversation)
+    assert "u6" in ids
+    state = graph.nodes[result.summary_id].metadata.get("restored_state") or ""
+    for key in ("u1", "u3", "u5"):
+        assert key in state
+    assert "src/queue.py" in state
+    assert "Do not deploy to production." in state
+    assert "更正：仅部署到开发版。" in state
+    assert "secret repeated memory" not in state
+    for key in ("u0", "u2", "u4", "u6"):
+        assert corrections[key][0] not in state
+    assert _text_tokens(state) <= RESTORED_TOKENS
+    assert state in after[0].content[0].text
+
+
+def test_cut_counts_text_for_all_boundaries_in_a_single_pass():
+    reads = 0
+
+    class Row(dict):
+        def get(self, key, default=None):
+            nonlocal reads
+            if key == "content":
+                reads += 1
+            return super().get(key, default)
+
+    history = [Row(role="assistant" if i % 2 else "user", content="message", _context_tokens=20)
+               for i in range(800)]
+    assert Summarizer().find_cut_index(history, keep_recent_tokens=1000) == 750
+    assert reads <= len(history)
+
+
+def test_owner_authorized_reminders_cannot_displace_the_owners_prohibition(conversation, monkeypatch):
+    from openprogram.runtime.permissions.authority import owner_authority
+
+    owner = owner_authority("owner/install/0000000000000000")
+    records = [
+        ("Never deploy.", {}),
+        ("Only run the tests.", {"steering": True, "origin": "person"}),
+        *[("Act on it now.", {"automation": "reminder"})] * 3,
+    ]
+    for i, (text, extra) in enumerate(records):
+        conversation.update_node("compact", f"u{i}", output=text)
+        conversation.merge_node_metadata("compact", f"u{i}", {**owner, "source": "web", **extra})
+    engine = DefaultContextEngine()
+
+    async def summarize(**_):
+        return "Done."
+
+    monkeypatch.setattr(engine.summarizer, "_llm_summary", summarize)
+    result = asyncio.run(engine.compact(agent=None, session_id="compact", model=None, user_initiated=True))
+    graph, _, _ = rendered(conversation)
+    state = graph.nodes[result.summary_id].metadata["restored_state"]
+    assert "Never deploy." in state and "Only run the tests." in state
+    assert "Act on it now." not in state

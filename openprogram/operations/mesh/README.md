@@ -26,8 +26,10 @@
 - **`scheduler.py`** — Constraint-aware heterogeneous multi-computer compute scheduler & GPU/RAM lease bin-packer
 - **`session_sync.py`** — Bidirectional secret-scrubbed SessionStore DAG replication across paired mesh computers
 - **`telemetry.py`** — Hardware, runtime toolchain, GPU, battery & local LLM prober for multi-computer mesh scheduling
+- **`transport.py`** — The connections of the mesh in the Worker, held only while the mesh has to run
 - **`turn_stream.py`** — Live token-by-token cross-computer turn streaming and mirror fanout for unified multi-computer UX
 - **`unified_exec.py`** — Unified mesh:// URI resolver and cross-computer command/file orchestrator
+- **`use.py`** — Whether the mesh has to run here now, and until when
 - **`visual_proxy.py`** — Cross-mesh remote visual runtime proxy & peer-hosted visual driver lifecycle
 - **`workspace_sync.py`** — Continuous Content-Addressed Merkle Delta Sync for paired project workspaces
 - **`workspace_watcher.py`** — Event-driven local filesystem watcher for sub-second P2P bidirectional workspace sync

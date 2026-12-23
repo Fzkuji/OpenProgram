@@ -104,7 +104,6 @@ def test_three_computer_symmetric_mesh_transitive_join_messaging_crdt_outbox_and
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "data"))
     reset_api_key_store()
 
     nodes: dict[str, _NodeHarness] = {}

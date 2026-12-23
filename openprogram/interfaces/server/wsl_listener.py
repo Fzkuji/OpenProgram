@@ -158,12 +158,8 @@ async def _close(address: str, auth) -> None:
 
 
 def _server(app: Any, address: str, port: int) -> Any:
-    import uvicorn
-    config = uvicorn.Config(
-        Gate(app, address, nets), host=address, port=port, lifespan="off", log_level="warning",
-        access_log=False, ws_max_size=128 * 1024 * 1024, proxy_headers=False, timeout_graceful_shutdown=1.0,
-    )
-    return uvicorn.Server(config)
+    from openprogram.interfaces.server.ws_protocol import listener, listener_config
+    return listener(listener_config(Gate(app, address, nets), address, port, lifespan="off"))
 
 
 #: Makes the server for ``(app, address, port)``; tests stand one in.

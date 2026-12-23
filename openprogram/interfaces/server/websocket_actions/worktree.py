@@ -41,6 +41,9 @@ import asyncio
 import json
 from typing import Any
 
+from openprogram.interfaces.server.websocket_actions.replies import request_reference
+from .git_reads import run_git, shared_git_read
+
 
 def _serialise(wt) -> dict[str, Any]:
     return wt.to_dict()
@@ -72,6 +75,7 @@ async def handle_list_worktrees(ws, cmd: dict) -> None:
     await ws.send_text(json.dumps({
         "type": "worktrees_list",
         "data": {
+            **request_reference(cmd, "list_worktrees"),
             "session_id": session_id,
             "worktrees": [_serialise(w) for w in rows],
         },
@@ -109,7 +113,7 @@ async def handle_merge_worktree(ws, cmd: dict) -> None:
     if not worktree_id:
         await ws.send_text(json.dumps({
             "type": "merge_worktree_result",
-            "data": {"worktree_id": None, "status": None,
+            "data": {**request_reference(cmd, "merge_worktree"), "worktree_id": None, "status": None,
                      "error": "worktree_id is required"},
         }, default=str))
         return
@@ -128,12 +132,12 @@ async def handle_merge_worktree(ws, cmd: dict) -> None:
             cur = mgr.get_worktree(worktree_id)
             return {"worktree": cur, "error": str(e)}
 
-    loop = asyncio.get_event_loop()
-    result = await loop.run_in_executor(None, _merge)
+    result = await run_git(worktree_id, _merge)
     wt = result.get("worktree")
     await ws.send_text(json.dumps({
         "type": "merge_worktree_result",
         "data": {
+            **request_reference(cmd, "merge_worktree"),
             "worktree_id": worktree_id,
             "status": (wt.status.value if wt else None),
             "merge_sha": (getattr(wt, "merge_sha", None) if wt else None),
@@ -152,7 +156,7 @@ async def handle_discard_worktree(ws, cmd: dict) -> None:
     if not worktree_id:
         await ws.send_text(json.dumps({
             "type": "discard_worktree_result",
-            "data": {"worktree_id": None, "status": None,
+            "data": {**request_reference(cmd, "discard_worktree"), "worktree_id": None, "status": None,
                      "error": "worktree_id is required"},
         }, default=str))
         return
@@ -170,12 +174,12 @@ async def handle_discard_worktree(ws, cmd: dict) -> None:
             cur = mgr.get_worktree(worktree_id)
             return {"worktree": cur, "error": str(e)}
 
-    loop = asyncio.get_event_loop()
-    result = await loop.run_in_executor(None, _discard)
+    result = await run_git(worktree_id, _discard)
     wt = result.get("worktree")
     await ws.send_text(json.dumps({
         "type": "discard_worktree_result",
         "data": {
+            **request_reference(cmd, "discard_worktree"),
             "worktree_id": worktree_id,
             "status": (wt.status.value if wt else None),
             "error": result.get("error"),
@@ -188,7 +192,7 @@ async def handle_keep_worktree(ws, cmd: dict) -> None:
     if not worktree_id:
         await ws.send_text(json.dumps({
             "type": "keep_worktree_result",
-            "data": {"worktree_id": None, "status": None,
+            "data": {**request_reference(cmd, "keep_worktree"), "worktree_id": None, "status": None,
                      "error": "worktree_id is required"},
         }, default=str))
         return
@@ -209,6 +213,7 @@ async def handle_keep_worktree(ws, cmd: dict) -> None:
     await ws.send_text(json.dumps({
         "type": "keep_worktree_result",
         "data": {
+            **request_reference(cmd, "keep_worktree"),
             "worktree_id": worktree_id,
             "status": (wt.status.value if wt else None),
             "error": result.get("error"),
@@ -220,18 +225,12 @@ def _source_repo_for(session_id: str) -> str | None:
     """The git repository a branch of this conversation can get its own
     worktree of: the top level of the conversation's project folder, or
     ``None`` when that folder is not in a repository."""
-    import subprocess
     from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
+    from openprogram.state.worktree.folder_git import checkout_root
     folder = project_workdir_for(session_id)
     if folder is None:
         return None
-    try:
-        proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(folder),
-                              capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    top = proc.stdout.strip() if proc.returncode == 0 else ""
-    return top or None
+    return checkout_root(str(folder))
 
 
 def session_worktrees_payload(session_id: str) -> dict[str, Any]:
@@ -264,8 +263,9 @@ async def handle_session_worktrees(ws, cmd: dict) -> None:
                      "error": "session_id is required"},
         }, default=str))
         return
-    loop = asyncio.get_event_loop()
-    data = await loop.run_in_executor(None, session_worktrees_payload, session_id)
+    # Every window re-reads it on a ``worktree_status`` broadcast.
+    data = await shared_git_read(
+        ("session_worktrees", session_id), session_id, lambda: session_worktrees_payload(session_id))
     await ws.send_text(json.dumps({"type": "session_worktrees", "data": data}, default=str))
 
 
@@ -302,10 +302,7 @@ async def handle_create_branch_worktree(ws, cmd: dict) -> None:
     if not session_id:
         result = {"worktree": None, "error": "session_id is required"}
     else:
-        loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(
-            None, create_branch_worktree, session_id, branch_id, label,
-        )
+        result = await run_git(f"{session_id}\x00change", create_branch_worktree, session_id, branch_id, label)
     await ws.send_text(json.dumps({
         "type": "create_branch_worktree_result",
         "data": {"session_id": session_id, "branch_id": branch_id, **result},

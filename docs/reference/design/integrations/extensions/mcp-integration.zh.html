@@ -34,7 +34,7 @@
 </ol>
 </figure>
 <ul>
-<li>在 worker 的事件循环上等待完成。会话过期的调用重连后重试一次。</li>
+<li>在 worker 的事件循环上等待完成。没有得到回答的调用：<a href="#unanswered">见下</a>。</li>
 <li>只有模型发起这些调用。<code translate="no">programs run</code> 和 <code translate="no">/programs</code> 页面用于本地函数。</li>
 </ul>
 
@@ -58,7 +58,8 @@
 <tr><th scope="row"><code translate="no">command</code></th><td>子进程命令和参数</td></tr>
 <tr><th scope="row"><code translate="no">env</code></th><td>对继承环境的覆盖和追加</td></tr>
 <tr><th scope="row"><code translate="no">enabled</code></th><td><code translate="no">false</code> 停用但不删除</td></tr>
-<tr><th scope="row"><code translate="no">timeout_seconds</code></th><td>启动等待和单次调用的读取超时</td></tr>
+<tr><th scope="row"><code translate="no">timeout_seconds</code></th><td>启动、列表、读取资源或 prompt 的最长时间，默认 30</td></tr>
+<tr><th scope="row"><code translate="no">tool_timeout_seconds</code></th><td>运行中的工具调用最长可以多久没有动静，进度通知也算动静。默认 300；<code translate="no">timeout_seconds</code> 更长时用它</td></tr>
 </tbody>
 </table>
 
@@ -90,7 +91,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col"><code translate="no">openprogram/extensions/mcp/</code></th><th scope="col">职责</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">__init__.py</code></th><td>重新导出 <code translate="no">load_mcp_servers</code>、<code translate="no">shutdown_mcp_servers</code>、<code translate="no">server_status</code></td></tr>
+<tr><th scope="row"><code translate="no">__init__.py</code></th><td>重新导出 <code translate="no">load_mcp_servers</code>、<code translate="no">shutdown_mcp_servers</code>；在用到注册表之前，<code translate="no">server_status</code> 回答没有服务器，不加载 SDK</td></tr>
 <tr><th scope="row"><code translate="no">config.py</code></th><td><code translate="no">MCPServerConfig</code>、<code translate="no">load_configs</code>、<code translate="no">save_configs</code></td></tr>
 <tr><th scope="row"><code translate="no">client.py</code></th><td><code translate="no">MCPClient</code>：单个服务的传输、<code translate="no">ClientSession</code>、supervisor 任务</td></tr>
 <tr><th scope="row"><code translate="no">adapter.py</code></th><td>MCP 类型与 <code translate="no">AgentTool</code> 的无状态转换</td></tr>
@@ -119,12 +120,28 @@
 <details>
 <summary>背后的规则</summary>
 <ul>
-<li>服务器 lifespan 把 <code translate="no">load_mcp_servers()</code> 作为受管后台任务运行；服务按顺序连接，使用各自配置的超时。</li>
+<li>服务器 lifespan 把 <code translate="no">load_mcp_servers()</code> 作为受管后台任务运行；最多同时连接六个服务，各自使用自己的超时。</li>
 <li>每个客户端在等待连接前就发布到注册表：<code translate="no">ready=false</code>，没有工具。掩码管理 API 保持可用。</li>
 <li>排队的服务轮到时读取当前持久化的配置。</li>
 <li>不在首次用工具时才连接。不等待所有连接，因为认证可能超过健康检查期限。也不另起 worker、改所有者超时、压制认证错误或把未完成的客户端标为就绪。</li>
 </ul>
 </details>
+
+<h2 id="unanswered">没有得到回答的调用</h2>
+<p>工具可能会写入、发送或付款，所以一次调用只执行一次：只有确定第一次什么也没做，才会再发一次。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">已知的情况</th><th scope="col">表现</th><th scope="col">连接</th><th scope="col">是否再发</th></tr></thead>
+<tbody>
+<tr><th scope="row">被拒绝</th><td>server 不认识这个会话（重启后的 HTTP 404）、没连上、401</td><td>重新建立</td><td>一次</td></tr>
+<tr><th scope="row">已断开</th><td>server 在回答之前结束或断开</td><td>重新建立</td><td>工具声明了 <code translate="no">readOnlyHint</code> 或 <code translate="no">idempotentHint</code> 时一次；读取资源和 prompt 总是可以</td></tr>
+<tr><th scope="row">没有动静</th><td>限定时间内没有回答也没有进度</td><td>server 能回应 ping 就保留，否则重新建立</td><td>从不</td></tr>
+<tr><th scope="row">回答了错误</th><td>server 返回的任何错误，不管文字写了什么；结果不符合工具声明的 schema</td><td>保留</td><td>从不</td></tr>
+</tbody>
+</table>
+<p>对断开或没有动静的调用，模型会读到：它可能已经执行，没有再发一次。不管是到了时限还是这一轮被停止，只要放弃一次调用，就向 server 发 <code translate="no">notifications/cancelled</code>。</p>
+<p>server 结束是从连接关闭得知的，不必等到下一次调用：正在等待的调用立即返回，supervisor 重新启动它。这期间发起的调用最多等新连接 15 秒，还在排队、没有轮到的调用也一样。</p>
+<p>远程调用用同样的时限。HTTP 客户端不给响应设时限：server 处理调用时不发送任何内容，而使用 SSE 时，一个响应就是整条连接。</p>
+<p>SDK 不会报告正在进行的调用的流已经中断，所以有调用在进行时，每 30 秒向远程 server 发一次 ping；如果它回答不认识这个会话（说明它重新启动过），这些调用按断开处理。这时 ping 没有回应不说明问题：server 可能正忙于这次调用。</p>
 
 <h2 id="decisions">机制</h2>
 <h3 id="tool-namespace">工具名</h3>
@@ -136,10 +153,14 @@
 <tbody>
 <tr><th scope="row"><code translate="no">TextContent</code></th><td><code translate="no">providers.types.TextContent</code></td></tr>
 <tr><th scope="row"><code translate="no">ImageContent</code></th><td><code translate="no">providers.types.ImageContent</code></td></tr>
-<tr><th scope="row"><code translate="no">EmbeddedResource</code></th><td>文本 <code translate="no">[resource: &lt;uri&gt;]</code>；原始字节不进聊天</td></tr>
+<tr><th scope="row"><code translate="no">EmbeddedResource</code></th><td><code translate="no">[resource: &lt;uri&gt;]</code> 和其中的文本；图片作为图片；其他字节只写明类型和大小</td></tr>
+<tr><th scope="row"><code translate="no">ResourceLink</code>、<code translate="no">AudioContent</code></th><td>用一行写明</td></tr>
 <tr><th scope="row">未知类型</th><td><code translate="no">repr(block)</code> 文本</td></tr>
 </tbody>
 </table>
+<h3 id="instructions">server 的说明与工具顺序</h3>
+<p>server 在 <code translate="no">initialize</code> 中返回的 <code translate="no">instructions</code>，随第一次加载它的工具的 <code translate="no">tool_search</code> 交给模型，最多 2,048 个字符，并写明是 server 的话。放在系统提示里的话，每次有 server 连上都会改变已缓存的前缀。</p>
+<p>各个 server 连上的先后不固定，所以它们的工具按名字排在工具列表最后：重启后发送的列表不变。</p>
 <p class="note"><code translate="no">isError=True</code> 写入 <code translate="no">details["is_error"]</code>；模型看到结果文本，与本地工具一致。</p>
 
 <details>
@@ -149,9 +170,9 @@
     async with stdio_client(params) as (r, w):
         async with ClientSession(r, w) as session:
             await session.initialize()
-            result = await session.list_tools()
+            tools = await _every_page(session.list_tools, "tools")
             self._session = session
-            self.tools = list(result.tools)
+            self.tools = tools
             self._ready.set()
             await self._shutdown.wait()</code></pre>
 <ul>
@@ -181,8 +202,8 @@
 <tr><th scope="row">工具、资源、prompt、采样</th><td>已实现。资源和 prompt 元工具复用持久客户端；MCP prompt 与斜杠命令注册表同步。没有配置宿主模型时采样返回结构化错误。</td></tr>
 <tr><th scope="row">MCP Apps</th><td><code translate="no">ui://</code> 资源提供的工具视图显示在网页工具卡片里：<a href="mcp-apps.zh.html">MCP Apps</a>。</td></tr>
 <tr><th scope="row">管理</th><td>添加、移除、重启作用于选中的客户端，不必重启 worker。<code translate="no">server_status()</code> 和服务详情给出就绪、错误、认证状态、工具数和掩码凭据。</td></tr>
-<tr><th scope="row">并发限制</th><td><code translate="no">MCPClient._call_lock</code> 把同一服务的调用串行化；一个慢工具会阻塞同服务的其他调用。</td></tr>
-<tr><th scope="row">工具列表限制</th><td>启动时读一次，不处理 <code translate="no">tools/list_changed</code>。</td></tr>
+<tr><th scope="row">并发限制</th><td>本地 server 最多同时 2 个调用，远程 4 个（<code translate="no">OPENPROGRAM_MCP_MAX_CONCURRENCY</code>）；其余等待。</td></tr>
+<tr><th scope="row">工具列表</th><td>每次连接时和收到 <code translate="no">notifications/tools/list_changed</code> 时读取全部分页，并同步注册表。</td></tr>
 <tr><th scope="row"><code translate="no">_loaded</code></th><td>模块全局变量；测试通过 <code translate="no">tests/integration/programs/test_mcp_client.py::_reset_mcp_loader_flag</code> 重置。</td></tr>
 </tbody>
 </table>

@@ -1,14 +1,37 @@
-.image {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  display: block;
-  object-fit: fill;
+.frame {
+  box-sizing: border-box;
+  border: 1px solid var(--border-light);
+  box-shadow: inset 0 0 0 1px var(--popover-ring);
+  background: transparent;
   user-select: none;
   cursor: grab;
+  outline: none;
 }
 
-.image:active {
+.frame:active {
   cursor: grabbing;
+}
+
+.frame:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: -1.5px;
+}
+
+.image {
+  display: block;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.toolbar {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+
+.frame:hover .toolbar,
+.frame:focus-within .toolbar {
+  opacity: 1;
+  pointer-events: auto;
 }

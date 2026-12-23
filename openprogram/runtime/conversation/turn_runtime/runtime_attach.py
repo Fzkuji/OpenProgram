@@ -356,7 +356,6 @@ def _wrap_agentic_runtime_block(
                     cleanup_result, dict,
                 ):
                     try:
-                        db.invalidate_cache(req.session_id)
                         cleanup_node_id = out.get("runtime_msg_id")
                         if not cleanup_node_id:
                             candidates = [
@@ -524,23 +523,7 @@ def _wrap_agentic_runtime_block(
             except Exception:
                 _log.debug("execution_stream transport reset failed", exc_info=True)
 
-        # The Agent method ran in a spawn()'d subprocess (see
-        # process_runner.py). That child wrote every nested code /
-        # tool / LLM Call directly to the session's log history via
-        # its OWN SessionStore. The parent worker's cached
-        # SessionMemoryIndex never observed those writes, so any
-        # subsequent build_branches_payload / get_messages would
-        # return the pre-subprocess snapshot — missing the Agent method's
-        # square and all of its sub-call children, leaving the
-        # mini-DAG showing only the conv chain (user / llm reply /
-        # runtime placeholder). Drop the cache so later readers (the
-        # broadcast list_branches, a refresh) see the on-disk truth.
-        try:
-            db.invalidate_cache(req.session_id)
-        except Exception:
-            _log.debug("session cache invalidation failed for %s",
-                       req.session_id, exc_info=True)
-        # DEBUG: inspect the session's nodes after invalidate_cache.
+        # DEBUG: inspect the session's nodes after the run.
         # Gated behind ``OPENPROGRAM_DEBUG_DISPATCHER`` because the
         # ``[dispatcher.debug]`` line was landing in the user-facing chat
         # transcript on every tool call. Useful for debugging the

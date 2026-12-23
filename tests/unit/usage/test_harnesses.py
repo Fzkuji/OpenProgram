@@ -11,6 +11,7 @@ import pytest
 from openprogram.models.usage import harnesses as oa
 from openprogram.models.usage.harnesses import pricing
 from openprogram.models.usage.harnesses.store import Store
+from openprogram.state.store.appended_lines import read_new
 
 
 @pytest.fixture
@@ -271,33 +272,31 @@ def test_a_session_moved_with_cd_is_the_folder_it_moved_to(homes):
     assert s1["cwd"] == "/new/place"
 
 
-def test_the_first_scan_after_a_start_runs_in_a_process_of_its_own(homes, tmp_path, monkeypatch):
-    """Parsing months of session files in the Worker would take the interpreter from its requests."""
-    import time
+def test_a_scan_in_steps_reads_each_file_once_and_ends(homes, monkeypatch):
+    """The Worker's first scan after a start is made of short steps in its Utility host
+    (tests/component/worker/test_utility_host.py); every step gets at least one file further."""
     claude, _ = homes
-    state = tmp_path / "profile"
-    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    _write(claude / "projects" / "-work-app" / "s1.jsonl", [_assistant("m1", "r1")])
-    monkeypatch.setattr(oa, "scan", lambda: pytest.fail("scanned in this process"))
+    for index in range(3):
+        _write(claude / "projects" / "-work-app" / f"s{index}.jsonl", [_assistant(f"m{index}", f"r{index}")])
+    read = []
+    monkeypatch.setattr(oa, "read_new", lambda path, prev: read.append(path) or read_new(path, prev))
 
-    oa._warm()
+    assert [oa.scan_step(seconds=0) for _ in range(3)] == [{"more": True}, {"more": True}, {"more": False}]
+    assert len(read) == len(set(read)) == 3
 
-    assert time.time() - oa._last_scan < 60
-    index = [path for path in state.rglob("*.db") if path.name.startswith("harnesses")]
-    assert index and Store(index[0]).connection() is not None
-    monkeypatch.setattr(oa, "_store", Store(index[0]))
-    assert _agent(oa.report(since=0, until=time.time() + 10**10), "claude_code")["calls"] == 1
+    # The page shows what is there and reads on with its next request.
+    _write(claude / "projects" / "-work-app" / "s0.jsonl", [_assistant("m8", "r8")])
+    _write(claude / "projects" / "-work-app" / "s1.jsonl", [_assistant("m9", "r9")])
+    oa._last_scan = 0.0
+    span = {"since": 0, "until": 4_100_000_000}
+    assert _agent(oa.report(**span, seconds=0), "claude_code")["calls"] == 4
+    assert oa._last_scan == 0.0
+    assert _agent(oa.report(**span, seconds=0), "claude_code")["calls"] == 5
 
 
-def test_a_first_scan_that_fails_is_made_again_by_the_page(homes, monkeypatch):
-    class Failed:
-        pid, returncode = 0, 1
-
-        def wait(self):
-            return 1
-
-    monkeypatch.setattr(oa.subprocess, "Popen", lambda *_args, **_options: Failed())
-    monkeypatch.setattr(oa.os, "setpriority", lambda *_args: None, raising=False)
-    oa._warm()
-    assert oa._last_scan == 0.0 and oa.refresh() is True
+def test_a_file_left_out_of_a_scan_is_not_read(homes):
+    claude, _ = homes
+    for name in ("s1", "s2"):
+        _write(claude / "projects" / "-work-app" / f"{name}.jsonl", [_assistant(name, name, sid=name)])
+    report = oa.report(since=0, until=4_100_000_000, starting=lambda path: path is None or not path.endswith("s2.jsonl"))
+    assert [row["id"] for row in report["sessions"]] == ["s1"]

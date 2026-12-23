@@ -89,20 +89,26 @@ def test_frames_of_one_read_action_answer_in_order_and_ordered_actions_wait(monk
 
     async def exercise():
         done = asyncio.Event()
+        chat_seen = asyncio.Event()
 
         async def listing(ws, cmd):
-            # The first listing is the slower one; it still answers first.
-            await asyncio.sleep(0.05 if cmd["n"] == 1 else 0)
+            # The first listing is held until the chat sent after it is
+            # handled, so it is the slower one; it still answers first.
+            if cmd["n"] == 1:
+                await asyncio.wait_for(chat_seen.wait(), 5)
             events.append(f"list {cmd['n']}")
             if cmd["n"] == 2:
                 done.set()
 
         async def bind(ws, cmd):
-            await asyncio.sleep(0.02)
+            # Turns of the loop in which a chat that did not wait would run.
+            for _ in range(20):
+                await asyncio.sleep(0)
             events.append("bind")
 
         async def chat(ws, cmd):
             events.append("chat")
+            chat_seen.set()
 
         monkeypatch.setitem(server.WS_ACTIONS, "project_file_tree", listing)
         monkeypatch.setitem(server.WS_ACTIONS, "set_session_project", bind)
@@ -113,9 +119,7 @@ def test_frames_of_one_read_action_answer_in_order_and_ordered_actions_wait(monk
 
     asyncio.run(exercise())
     # bind and chat keep their order; the listings keep theirs.
-    assert events.index("bind") < events.index("chat")
-    assert events.index("list 1") < events.index("list 2")
-    assert events.index("chat") < events.index("list 1")
+    assert events == ["bind", "chat", "list 1", "list 2"]
 
 
 def test_a_failing_read_is_answered_with_an_operation_error(monkeypatch):
@@ -199,6 +203,11 @@ def test_a_flood_of_slow_reads_is_held_back_by_the_socket(monkeypatch):
         monkeypatch.setitem(server.WS_ACTIONS, "project_file_info", slow)
         ws = _WS(frames, done)
         handler = asyncio.create_task(websocket_dispatch._websocket_handler(ws))
+        # Each frame is authorized off the loop, so how long the first four
+        # take depends on the machine. Whether a fifth follows does not.
+        async with asyncio.timeout(10):
+            while total - len(ws.frames) < 4:
+                await asyncio.sleep(0.005)
         await asyncio.sleep(0.05)
         peak["reads"] = total - len(ws.frames)
         gate.set()

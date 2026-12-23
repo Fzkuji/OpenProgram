@@ -23,6 +23,7 @@ from openprogram.state.authority import (
     SCOPED_SPEAKER_KINDS,
     authority_has_scope,
     extract_tenant_context,
+    is_scoped_principal,
     normalize_authority,
 )
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
@@ -95,6 +96,7 @@ WS_READ_ACTIONS = frozenset({
     "get_session_glance",
     "get_settings",
     "get_worktree",
+    "git_folder_pull_request",
     "git_folder_status",
     "list_agents",
     "list_branches",
@@ -237,6 +239,7 @@ WS_FILE_WRITE_ACTIONS = frozenset({
     "project_file_reveal",
 })
 WS_CHANNEL_MANAGE_ACTIONS = frozenset({
+    "application_windows",
     "add_channel_account",
     "remove_channel_account",
     "add_binding",
@@ -896,6 +899,25 @@ def reset_api_key_store() -> None:
         st.close()
 
 
+def limited_access(scope: Any) -> bool:
+    """Whether the request or connection of an ASGI ``scope`` has less than the owner's access.
+
+    The owner's token, cookie and paired devices have all of it. An API key
+    and the other scoped identities do not, whatever their scopes, nor does a
+    connection bound to one conversation, nor a request without an authority:
+    it came in by a public path or by a token of its own that the route checks.
+    """
+    state = scope.get("state") if isinstance(scope, dict) else None
+    authority = state.get("authority") if isinstance(state, dict) else None
+    if not isinstance(authority, dict) or not authority:
+        return True
+    return bool(
+        state.get("session_id")
+        or is_scoped_principal(authority)
+        or ("scopes" in authority and "*" not in (authority.get("scopes") or ()))
+    )
+
+
 def authorize_route_actor(
     request: Request,
     required_scope: str,
@@ -1095,6 +1117,21 @@ def authorize_session_tenant(
     return True, None
 
 
+def named_session_ids(cmd: Any) -> list[str]:
+    """Every conversation a WebSocket command names."""
+    named = [cmd.get(key) for key in (
+        "session_id",
+        "source_session_id",
+        "target_session_id",
+        "anchor_session_id",
+        "current_session_id",
+    )]
+    listed = cmd.get("session_ids")
+    if isinstance(listed, (list, tuple)):
+        named.extend(listed)
+    return [sid.strip() for sid in named if isinstance(sid, str) and sid.strip()]
+
+
 def authorize_ws_action(
     ws_scope: Any,
     action: str,
@@ -1166,22 +1203,7 @@ def authorize_ws_action(
                 if not _has_org_hierarchy_store() or not workspace_belongs_to_org(eff_ws, actor_org):
                     return False, "forbidden: cross-org project"
 
-        target_sids: list[str] = []
-        for key in (
-            "session_id",
-            "source_session_id",
-            "target_session_id",
-            "anchor_session_id",
-            "current_session_id",
-        ):
-            val = cmd.get(key)
-            if isinstance(val, str) and val.strip():
-                target_sids.append(val.strip())
-        raw_sids = cmd.get("session_ids")
-        if isinstance(raw_sids, (list, tuple)):
-            for item in raw_sids:
-                if isinstance(item, str) and item.strip():
-                    target_sids.append(item.strip())
+        target_sids = named_session_ids(cmd)
 
         raw_wt = cmd.get("worktree_id")
         if isinstance(raw_wt, str) and raw_wt.strip():
@@ -1278,6 +1300,8 @@ __all__ = [
     "authorize_session_tenant",
     "authorize_ws_action",
     "get_api_key_store",
+    "limited_access",
+    "named_session_ids",
     "request_usage_scope",
     "require_owner_route",
     "require_route_scope",

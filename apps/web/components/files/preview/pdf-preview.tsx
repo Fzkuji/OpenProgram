@@ -139,8 +139,8 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hi
       onChange={(value) => { setQuery(value); activeSearch.current = false; setMatches({ current: 0, total: 0 }); runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); }}
       onNext={() => search()} onPrevious={() => search(true)}
       onClose={() => { setFindOpen(false); setQuery(""); setSearchedFor(""); activeSearch.current = false; runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); host.current?.focus(); }} />}
-    {error && <div role="alert">{error} <a href={sourceUrl} download={path.split("/").pop()}>{text("Download original", "下载原文件")}</a></div>}
-    <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+    {error && <div role="alert" className={styles.alert}>{error} <a href={sourceUrl} download={path.split("/").pop()} className="underline">{text("Download original", "下载原文件")}</a></div>}
+    <div style={{ position: "relative", flex: 1, minHeight: 0, display: "flex" }}>
       {sidebar && <aside className={styles.sidebar} aria-label={text("PDF navigation", "PDF 导航")}><div className="mb-2 flex"><ToolbarChoice label={text("Navigation view", "导航视图")} value={sidebarMode} onChange={setSidebarMode} showLabels options={[{ value: "pages", label: text("Pages", "页面"), icon: GalleryVertical }, { value: "outline", label: text("Outline", "目录"), icon: ListTree }]} /></div>{sidebarMode === "outline" ? (outline?.length ? renderOutline(outline) : outline ? <p>{text("No outline", "没有目录")}</p> : null) : Array.from({ length: total }, (_, index) => <Thumbnail key={index} pdf={runtime.current?.pdf} page={index + 1} selected={page === index + 1} onClick={() => go(index + 1)} />)}</aside>}
       <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
         <div ref={host} className={`${styles.viewport} ${inverted ? styles.inverted : ""}`} style={{ position: "absolute", inset: 0, overflow: "auto" }} tabIndex={0} aria-label={text("PDF pages", "PDF 页面")}><div ref={pages} className="pdfViewer" /></div>
@@ -222,6 +222,7 @@ function PdfToolbarBody(props: {
 }
 
 function Thumbnail({ pdf, page, selected, onClick }: { pdf?: PDFDocumentProxy; page: number; selected: boolean; onClick(): void }) {
+  const { text } = useTranslation();
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const element = canvas.current;
@@ -242,7 +243,7 @@ function Thumbnail({ pdf, page, selected, onClick }: { pdf?: PDFDocumentProxy; p
     observer.observe(element);
     return () => { cancelled = true; observer.disconnect(); task?.cancel(); };
   }, [pdf, page]);
-  return <button type="button" className={`${styles.thumbnail} flex flex-col items-center gap-[6px] w-full m-[8px_0]`} aria-label={`Page ${page}`} aria-current={selected ? "page" : undefined} onClick={onClick}><canvas ref={canvas} style={{ maxWidth: 120, maxHeight: 160 }} /><span>{page}</span></button>;
+  return <button type="button" className={`${styles.thumbnail} flex flex-col items-center gap-[6px] w-full m-[8px_0] cursor-pointer rounded-sm border-0 bg-transparent p-1 text-fs-xs text-text-secondary`} aria-label={text(`Page ${page}`, `第 ${page} 页`)} aria-current={selected ? "page" : undefined} onClick={onClick}><canvas ref={canvas} style={{ maxWidth: 120, maxHeight: 160 }} /><span>{page}</span></button>;
 }
 
 export { PdfPreview };

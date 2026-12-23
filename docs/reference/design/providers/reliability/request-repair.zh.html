@@ -18,7 +18,7 @@
 <tr><th scope="row">事件</th><td>不扣留；消费方只看到回复开始一次</td></tr>
 <tr><th scope="row">重发</th><td>去掉第一个 <code translate="no">start</code>；拒绝本身不传出</td></tr>
 <tr><th scope="row">已有 <code translate="no">start</code> 之外的内容</th><td>事件直接透传，不再重发</td></tr>
-<tr><th scope="row">取消</th><td><code translate="no">RepairingStream.cancel_producer</code> 关闭当前提供商流，等待上限相同</td></tr>
+<tr><th scope="row">修复与取消</th><td>快照中已包含服务端工具执行记录时，即使拒绝消息紧跟 <code translate="no">start</code>，也直接返回。重发修复后的请求前重新检查取消信号和期限。<code translate="no">RepairingStream.cancel_producer</code> 在限定时间内关闭当前提供商流。</td></tr>
 <tr><th scope="row">没有修复认识的拒绝</th><td>继续交给<a href="llm-fault-tolerance.zh.html">重试和故障转移</a></td></tr>
 </tbody>
 </table>

@@ -14,6 +14,8 @@ import pytest
 
 from openprogram.host.worker import paths
 from openprogram.operations.worker import lifecycle, runner
+from tests.support.file_notices import tell
+from tests.support.waiting import wait_until
 
 
 @pytest.fixture
@@ -112,32 +114,31 @@ def test_without_file_events_the_request_is_read_often_enough(monkeypatch) -> No
     assert timeouts == [runner._STOP_POLL_SECONDS] and runner._STOP_POLL_SECONDS <= 0.5
 
 
-def test_the_request_file_event_wakes_the_wait_at_once(request_file) -> None:
-    """With file events the main thread sleeps until the request is written."""
+def test_the_notice_of_the_request_file_wakes_the_wait_at_once(request_file, monkeypatch) -> None:
+    """Where file events are taken the main thread sleeps until the request is written."""
     import threading
-    import time
 
-    from openprogram.host._platform import changes
+    from openprogram.host._platform import changes, file_events
 
-    changes.start_watching()
+    monkeypatch.setattr(changes, "file_events_available", lambda: True)
+    monkeypatch.setattr(runner, "_STOP_WAKE_SECONDS", 600.0)
+    stopped = threading.Event()
+
+    def main():
+        try:
+            runner._wait_for_stop()
+        except KeyboardInterrupt:
+            stopped.set()
+
     try:
-        stopped = threading.Event()
-        elapsed = []
-
-        def main():
-            started = time.monotonic()
-            try:
-                runner._wait_for_stop()
-            except KeyboardInterrupt:
-                elapsed.append(time.monotonic() - started)
-                stopped.set()
-
         threading.Thread(target=main, daemon=True).start()
-        time.sleep(1.5)  # the watcher has started on the request's folder
+        assert wait_until(lambda: any(entry.topic == runner._STOP_TOPIC for entry in file_events._watched)
+                          and runner._STOP_TOPIC in changes._listeners)
         request_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        assert stopped.wait(5.0), "the request's file event did not wake the wait"
+        assert not stopped.wait(0.2)
+        tell(request_file)
+        assert stopped.wait(30.0), "the notice of the request did not wake the wait"
     finally:
-        changes.stop_watching()
         changes.unwatch(request_file.parent, runner._STOP_TOPIC)
 
 

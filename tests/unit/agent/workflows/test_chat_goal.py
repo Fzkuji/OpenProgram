@@ -489,3 +489,48 @@ def test_budget_exhausted_resume_does_not_reactivate(session):
     assert not result["send_text"]
     assert "budget" in result["text"]
     assert goals.load_goal("chat-goal")["status"] == "budget_exhausted"
+
+
+@pytest.mark.parametrize(("line", "objective"), [
+    ("/goal --set cancel stale imports", "cancel stale imports"),
+    ("/goal --set status", "status"),
+    ("/goal set up a workspace", "set up a workspace"),
+    ("/goal ship the release", "ship the release"),
+    ("/goal help me organize data", "help me organize data"),
+])
+def test_goal_operator_explicit_objective_and_existing_prompt(session, line, objective):
+    from openprogram.runtime.conversation.turn_admission import local_commands
+
+    goals, _ = session
+    resolved = local_commands.resolve(line, "chat-goal")
+    assert resolved is not None
+    result = local_commands.run(resolved, "chat-goal")
+    assert result.starts_goal and result.send_text == objective
+    assert goals.load_goal("chat-goal")["text"] == objective
+
+
+@pytest.mark.parametrize("args", ["--set", "--set   "])
+def test_goal_operator_incomplete_control_does_not_start_a_goal(session, args):
+    goals, _ = session
+    result = goals.handle_goal_command("chat-goal", args)
+    assert result["text"] and result["send_text"] is None
+    assert goals.load_goal("chat-goal") is None
+
+
+def test_goal_operator_budget_aliases_validate_the_entire_update_and_allow_zero(session):
+    goals, db = session
+
+    def command(args):
+        return goals.handle_goal_command("chat-goal", args)
+
+    command("an objective")
+    assert command("budget tokens=2 elapsed=5.25 cost=1.5")["text"] == "Goal limits saved."
+    before = db.read_disk_meta("chat-goal")["goal"]
+    assert before["budget"] == {"max_tokens": 2, "max_elapsed_s": 5.25, "max_cost_usd": 1.5}
+    for invalid in ("tokens=2.1", "cost=nan", "max_tokens=", "elapsed=-2", "cost=3 max_cost_usd=4",
+                    "max_tokens=20 tokens=10", "max_tokens=1 typo=3", "cost=2 elapsed=bad", "cost='"):
+        result = command("budget " + invalid)
+        assert result["send_text"] is None and result["text"] != "Goal limits saved."
+        assert db.read_disk_meta("chat-goal")["goal"] == before
+    assert command("budget max_elapsed_s=0 cost=0 tokens=0")["text"] == "Goal limits saved."
+    assert all(value is None for value in goals.load_goal("chat-goal")["budget"].values())

@@ -72,7 +72,7 @@ test("multiple outstanding hosts retain the latest detail in either commit order
  }
 });
 
-test("a new chat from a session URL moves the URL to /chat at once, without a router push",()=>{
+test("a new chat moves the URL to /chat synchronously from both session and non-chat routes without a router push",()=>{
  requested.length=0;
  window.location.pathname="/s/old";
  route.showNewChatRoute();
@@ -80,7 +80,12 @@ test("a new chat from a session URL moves the URL to /chat at once, without a ro
  assert.deepEqual(requested,[],"a Next transition would leave /s/old in the address bar until it commits");
  route.showNewChatRoute();
  assert.equal(window.location.pathname,"/chat");
+ window.location.pathname="/applications";
+ route.showNewChatRoute();
+ assert.equal(window.location.pathname,"/chat");
+ assert.deepEqual(requested,[],"non-chat shell routes switch back to /chat synchronously via pushPath");
  window.location.pathname="/settings/general";
  route.showNewChatRoute();
- assert.deepEqual(requested,["/chat"],"a non-chat page still loads the chat page through the router");
+ assert.equal(window.location.pathname,"/chat");
+ assert.deepEqual(requested,[],"settings routes also switch back to /chat synchronously via pushPath");
 });

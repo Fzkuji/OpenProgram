@@ -15,6 +15,7 @@ import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { SecretInput } from "@/components/ui/secret-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { SimpleSelect } from "@/components/ui/select";
@@ -131,7 +132,7 @@ export function EditDialog({
   }
 
   function buildBody(): { ok: true; body: Record<string, unknown> } | { ok: false; err: string } {
-    if (!state.name.trim()) return { ok: false, err: text("name is required", "名称为必填项") };
+    if (!state.name.trim()) return { ok: false, err: text("Name is required.", "名称为必填项。") };
     const base = {
       name: state.name.trim(),
       type: state.transport,
@@ -141,7 +142,7 @@ export function EditDialog({
     };
     if (state.transport === "local") {
       const cmd = splitCommand(state.command);
-      if (cmd.length === 0) return { ok: false, err: text("command is required", "命令为必填项") };
+      if (cmd.length === 0) return { ok: false, err: text("Command is required.", "命令为必填项。") };
       const body: Record<string, unknown> = { ...base, command: cmd };
       const env = parseEnv(state.env);
       // Omit the whole field when the user typed nothing, so every
@@ -149,13 +150,13 @@ export function EditDialog({
       if (Object.keys(env).length > 0 || isAdd) body.env = env;
       return { ok: true, body };
     }
-    if (!state.url.trim()) return { ok: false, err: text("url is required", "URL 为必填项") };
+    if (!state.url.trim()) return { ok: false, err: text("URL is required.", "URL 为必填项。") };
     const auth: Record<string, unknown> = { kind: state.authKind };
     if (state.authKind === "bearer") {
       // On edit, an empty box means "keep the stored token", so it is
       // only required when there is nothing stored to keep.
       if (!state.bearerToken.trim() && !state.hasStoredBearerToken)
-        return { ok: false, err: text("bearer token is required", "Bearer token 为必填项") };
+        return { ok: false, err: text("Bearer token is required.", "Bearer 令牌为必填项。") };
       if (state.bearerToken.trim()) auth.token = state.bearerToken.trim();
     } else if (state.authKind === "oauth") {
       auth.client_name = state.oauthClientName.trim() || "OpenProgram";
@@ -226,7 +227,7 @@ export function EditDialog({
       const data = await r.json() as McpTestReply;
       if (!r.ok || !data.ok) {
         const why = errorDetailText(data.error || data.detail, `HTTP ${r.status}`);
-        setErr(text(`test failed: ${why}`, `测试失败：${why}`));
+        setErr(text(`Test failed: ${why}`, `测试失败：${why}`));
         return;
       }
       const tools = Array.isArray(data.tools) ? data.tools.filter((tool): tool is string => typeof tool === "string") : [];
@@ -333,7 +334,7 @@ export function EditDialog({
                 <Label htmlFor="mcp-auth">{text("Authentication", "认证")}</Label>
                 <SimpleSelect label={text("Authentication", "认证")}
                   id="mcp-auth"
-                  className="w-full max-w-none font-mono"
+                  className="w-full max-w-none"
                   value={state.authKind}
                   onValueChange={(value) => setState({ ...state, authKind: value })}
                   options={[
@@ -347,9 +348,8 @@ export function EditDialog({
               {state.authKind === "bearer" && (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="mcp-bearer">{text("Bearer token", "Bearer 令牌")}</Label>
-                  <Input
+                  <SecretInput
                     id="mcp-bearer"
-                    type="password"
                     value={state.bearerToken}
                     onChange={(e) => setState({ ...state, bearerToken: e.target.value })}
                     placeholder={
@@ -357,7 +357,6 @@ export function EditDialog({
                         ? text("stored — leave blank to keep", "已保存 — 留空则保持不变")
                         : text("paste token", "粘贴 token")
                     }
-                    className="font-mono"
                   />
                 </div>
               )}
@@ -397,9 +396,8 @@ export function EditDialog({
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="mcp-oa-csec">{text("Client secret (optional)", "Client secret（可选）")}</Label>
-                    <Input
+                    <SecretInput
                       id="mcp-oa-csec"
-                      type="password"
                       value={state.oauthClientSecret}
                       onChange={(e) =>
                         setState({ ...state, oauthClientSecret: e.target.value })}
@@ -408,7 +406,6 @@ export function EditDialog({
                           ? text("stored — leave blank to keep", "已保存 — 留空则保持不变")
                           : ""
                       }
-                      className="font-mono"
                     />
                   </div>
                   <div className="flex flex-col gap-1.5">
@@ -429,7 +426,7 @@ export function EditDialog({
             </>
           )}
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-end gap-4">
             <div className="flex flex-1 flex-col gap-1.5">
               <Label htmlFor="mcp-timeout">{text("Timeout (s)", "超时（秒）")}</Label>
               <Input
@@ -440,7 +437,7 @@ export function EditDialog({
                   setState({ ...state, timeout_seconds: Number(e.target.value) || 30 })}
               />
             </div>
-            <div className="flex items-center gap-2 pt-7">
+            <div className="flex h-(--ui-button-h) items-center gap-2">
               <Switch
                 id="mcp-enabled"
                 checked={state.enabled}
@@ -473,18 +470,18 @@ export function EditDialog({
               </div>
             </div>
           </div>
-
-          {err && (
-            <div className="rounded-md border border-accent-red p-2 text-fs-xs text-accent-red">
-              {err}
-            </div>
-          )}
-          {note && (
-            <div className="rounded-md border border-accent-green p-2 text-fs-xs text-accent-green">
-              {note}
-            </div>
-          )}
         </div>
+
+        {err && (
+          <div role="alert" className="rounded-md border border-accent-red p-2 text-fs-xs text-accent-red">
+            {err}
+          </div>
+        )}
+        {note && (
+          <div role="status" className="rounded-md border border-accent-green p-2 text-fs-xs text-accent-green">
+            {note}
+          </div>
+        )}
 
         <DialogFooter>
           <Button variant="elevated" className="sm:mr-auto" onClick={() => void testRun()} disabled={saving}>

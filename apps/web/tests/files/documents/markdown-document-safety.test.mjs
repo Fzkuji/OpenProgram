@@ -12,6 +12,7 @@ const base=new URL('../../../',import.meta.url);
 globalThis.__mdOpens=[];globalThis.__mdMath=[];
 const mocks={
  '@/lib/i18n':'export const useTranslation=()=>({text:en=>en});',
+ '@/components/animated-icons':'export const SearchIcon=()=>null;export const XIcon=()=>null;',
  '@/lib/runtime-bridge/dom/markdown-render':'export const typesetMath=e=>globalThis.__mdMath.push(e.textContent);',
  '@/lib/tabs/center-tabs-store':'export const useCenterTabs={getState:()=>({openFileTab:(...a)=>globalThis.__mdOpens.push(["tab",...a]),openFilePreview:(...a)=>globalThis.__mdOpens.push(["preview",...a])})};',
  '@/lib/files/files-shared':'export const rawFileUrl=(id,path)=>"/raw?project="+encodeURIComponent(id)+"&path="+encodeURIComponent(path);export const absRawFileUrl=(path,sid)=>"/raw?session="+encodeURIComponent(sid)+"&path="+encodeURIComponent(path);',
@@ -19,8 +20,8 @@ const mocks={
 registerHooks({resolve(s,c,next){
  if(Object.hasOwn(mocks,s))return {url:'data:text/javascript,'+encodeURIComponent(mocks[s]),shortCircuit:true};
  if(s.endsWith('.css'))return {url:'data:text/javascript,export default {}',shortCircuit:true};
- if(s.startsWith('@/')){const b=new URL(s.slice(2),base);for(const ext of ['.ts','.tsx'])if(existsSync(fileURLToPath(b)+ext))return {url:b.href+ext,shortCircuit:true};}
- if(s.startsWith('.')&&!/\.[a-z]+$/.test(s)){const b=new URL(s,c.parentURL);for(const ext of ['.ts','.tsx'])if(existsSync(fileURLToPath(b)+ext))return {url:b.href+ext,shortCircuit:true};}
+ if(s.startsWith('@/')){const b=new URL(s.slice(2),base);for(const ext of ['.ts','.tsx','/index.ts','/index.tsx'])if(existsSync(fileURLToPath(b)+ext))return {url:b.href+ext,shortCircuit:true};}
+ if(s.startsWith('.')&&!/\.[a-z]+$/.test(s)){const b=new URL(s,c.parentURL);for(const ext of ['.ts','.tsx','/index.ts','/index.tsx'])if(existsSync(fileURLToPath(b)+ext))return {url:b.href+ext,shortCircuit:true};}
  return next(s,c);
 },load(url,c,next){if(url.endsWith('.tsx'))return {format:'module',source:ts.transpileModule(readFileSync(new URL(url),'utf8'),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText,shortCircuit:true};return next(url,c);}});
 const {MarkdownPreview}=await import('../../../components/files/preview/markdown-preview.tsx');

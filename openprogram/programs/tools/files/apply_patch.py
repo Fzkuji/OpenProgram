@@ -33,6 +33,7 @@ Rules:
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from typing import Any
 
 from openprogram.host._platform.filesystem import replace_file
@@ -83,7 +84,8 @@ SPEC: dict[str, Any] = {
 
 def _parse_sections(patch: str) -> list[tuple[str, str, list[str]]]:
     """Return a list of (op, path, body_lines) tuples."""
-    lines = patch.splitlines()
+    # Any other character ``str.splitlines`` breaks at belongs to a patch line.
+    lines = [line.removesuffix("\r") for line in patch.removesuffix("\n").split("\n")]
     if not lines or lines[0].strip() != "*** Begin Patch":
         raise ValueError("patch must start with '*** Begin Patch'")
     if lines[-1].strip() != "*** End Patch":
@@ -139,6 +141,24 @@ def _extract_move_target(body: list[str], path: str) -> tuple[str | None, list[s
             seen_hunk_content = True
         remaining.append(ln)
     return move_to, remaining
+
+
+def _read_patch(patch: str) -> list[tuple[str, str, str | None, list[str]]]:
+    """``(op, path, move target, body)`` of every section; ``ValueError`` when malformed.
+
+    The permission checks learn the files a patch changes from here too, so
+    a header one of them accepts is one the other sees.
+    """
+    parsed: list[tuple[str, str, str | None, list[str]]] = []
+    for op, path, body in _parse_sections(patch):
+        if op == "update":
+            move_to, body = _extract_move_target(body, path)
+            parsed.append((op, path, move_to, body))
+            continue
+        if any(ln.startswith("*** Move to:") for ln in body):
+            raise ValueError(f"'*** Move to:' is only valid inside '*** Update File:' ({path})")
+        parsed.append((op, path, None, body))
+    return parsed
 
 
 def _emit_file_changed(path: str, op: str, *, content: str | None = None) -> str:
@@ -204,17 +224,18 @@ def _apply_delete(path: str) -> str:
 
 def _replace_line_span(
     text: str, before_lines: list[str], after_lines: list[str],
-    context_of: list[int | None] | None = None,
+    context_of: list[int | None],
 ) -> tuple[int, str, list[str], list[int]]:
     """Replace one consecutive line sequence. Mid-line substrings do not match.
+    ``context_of`` names, for each after-line, the before-line it repeats.
 
     Exact lines first, then the deterministic fallbacks of
-    ``_edit_match.find_line_window``; the file's line endings are kept.
+    ``_edit_match.find_line_window``. Every line outside the span keeps its
+    bytes, and a new line ends as the line it replaces or follows does.
     """
-    from ._edit_match import find_line_window, line_ending
-    lines = text.splitlines()
-    trailing = text.endswith("\n")
-    eol = line_ending(text) or "\n"
+    from ._edit_match import find_line_window, line_ending, split_lines
+    rows = split_lines(text)
+    lines = [line for line, _end in rows]
     n = len(before_lines)
     if n == 0:
         return 0, text, [], []
@@ -223,14 +244,26 @@ def _replace_line_span(
         hit_lines = [h + 1 for h in hits[:10]] if len(hits) > 1 else []
         return len(hits), text, notes, hit_lines
     i = hits[0]
-    if context_of is not None:
-        after_lines = [lines[i + c] if c is not None else a
-                       for a, c in zip(after_lines, context_of)]
-    lines[i:i + n] = after_lines
-    if not lines:
-        return 1, eol if trailing else "", notes, []
-    out = eol.join(lines)
-    return 1, out + (eol if trailing else ""), notes, []
+    span = rows[i:i + n]
+    new_rows: list[tuple[str, str]] = []
+    at = 0  # The span's line that the next added line replaces.
+    for line, kept in zip(after_lines, context_of):
+        if kept is not None:
+            new_rows.append(span[kept])
+            at = kept
+        else:
+            new_rows.append((line, span[min(at, n - 1)][1]))
+        at += 1
+    if new_rows and context_of[-1] is None and i + n == len(rows):
+        # The file still ends with a line break, or without one, as before.
+        new_rows[-1] = (new_rows[-1][0], span[-1][1])
+    out = rows[:i] + new_rows + rows[i + n:]
+    for index in range(i, i + len(new_rows)):
+        # The file's last line had no terminator, and a line follows it now.
+        if index < len(out) - 1 and not out[index][1]:
+            near = out[index - 1][1] if index else ""
+            out[index] = (out[index][0], near or line_ending(text) or "\n")
+    return 1, "".join(line + end for line, end in out), notes, []
 
 
 def _apply_hunks_to_text(
@@ -240,7 +273,7 @@ def _apply_hunks_to_text(
 
     Returns (new_text, error, applied, normalizations used by any hunk).
     """
-    from ._edit_match import format_line_list, format_line_window_diagnostic
+    from ._edit_match import format_line_list, format_line_window_diagnostic, line_texts
 
     hunks: list[list[str]] = []
     current: list[str] = []
@@ -304,7 +337,7 @@ def _apply_hunks_to_text(
             text, before_lines, after_lines, context_of,
         )
         if count == 0:
-            diag = format_line_window_diagnostic(text.splitlines(), before_lines)
+            diag = format_line_window_diagnostic(line_texts(text), before_lines)
             base_err = f"Error: hunk #{idx + 1} not found in {path}"
             return None, f"{base_err}\n{diag}" if diag else base_err, applied, used
         if count > 1:
@@ -482,25 +515,12 @@ def _add_content(body: list[str]) -> str:
 
 def execute(patch: str, **_: Any) -> str:
     try:
-        sections = _parse_sections(patch)
+        parsed_ops = _read_patch(patch)
     except ValueError as e:
         return f"Error parsing patch: {e}"
-    if not sections:
+    if not parsed_ops:
         return "Error: patch contains no file operations"
-
-    # Extract optional `*** Move to:` targets before remote/local dispatch.
-    parsed_ops: list[tuple[str, str, str | None, list[str]]] = []
-    try:
-        for _op, _path, _body in sections:
-            if _op == "update":
-                _move_to, _clean_body = _extract_move_target(_body, _path)
-                parsed_ops.append((_op, _path, _move_to, _clean_body))
-            else:
-                if any(ln.startswith("*** Move to:") for ln in _body):
-                    raise ValueError(f"'*** Move to:' is only valid inside '*** Update File:' ({_path})")
-                parsed_ops.append((_op, _path, None, _body))
-    except ValueError as e:
-        return f"Error parsing patch: {e}"
+    sections = [(_op, _path, _body) for _op, _path, _move, _body in parsed_ops]
 
     # An SSH conversation patches the remote disk.
     from ._remote import is_mesh_uri, remote_target
@@ -707,25 +727,24 @@ def execute(patch: str, **_: Any) -> str:
     return "\n".join(outside + results)
 
 
+def _file_changes(args: Mapping[str, Any]) -> list[tool_profiles.FileChange]:
+    return [
+        tool_profiles.FileChange(op, path, move_to)
+        for op, path, move_to, _body in _read_patch(str(args.get("patch", "")))
+    ]
+
+
 def _written_paths(args: dict[str, Any]) -> list[str]:
     from openprogram.state.worktree.path_resolve import resolve_path
 
     try:
-        sections = _parse_sections(str(args.get("patch", "")))
+        changes = _file_changes(args)
     except ValueError:
         return []
     out: list[str] = []
     seen: set[str] = set()
-    for op, raw_path, body in sections:
-        candidates = [raw_path]
-        if op == "update":
-            try:
-                move_to, _ = _extract_move_target(body, raw_path)
-            except ValueError:
-                move_to = None
-            if move_to:
-                candidates.append(move_to)
-        for candidate in candidates:
+    for change in changes:
+        for candidate in (change.path, change.moved_to):
             if not candidate:
                 continue
             resolved = resolve_path(candidate)[0]
@@ -736,9 +755,11 @@ def _written_paths(args: dict[str, Any]) -> list[str]:
     return out
 
 
-# The files a patch writes, whose state an approval of it pins.
+# The files a patch writes, whose state an approval of it pins, and what it
+# does to each, which rules and the limits of outside turns are checked against.
 tool_profiles.register(NAME, tool_profiles.ToolProfile(
     written_paths=_written_paths,
+    file_changes=_file_changes,
 ))
 
 

@@ -11,10 +11,10 @@ default-clearing helper.
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from openprogram.runtime.permissions.authority import owner_authority
+from tests.support.owner_client import owner_client
 
 
 # ---- 3. GET /api/agent_settings gates on the enabled set ----------------
@@ -124,14 +124,21 @@ def providers_client(monkeypatch):
 
     app = FastAPI()
 
-    @app.middleware("http")
-    async def _as_owner(request: Request, call_next):
-        # the provider routes answer the host owner alone
-        request.scope.setdefault("state", {})["authority"] = owner_authority("owner/install/0123456789abcdef")
-        return await call_next(request)
-
     _providers.register(app)
-    return TestClient(app), _s.runtime_management, frames, updates
+    with owner_client(app) as client:
+        yield client, _s.runtime_management, frames, updates
+
+
+def test_unauthenticated_provider_toggle_is_refused_before_change(monkeypatch):
+    from openprogram.interfaces.server.routes.identity import providers
+    from openprogram.models import listing
+
+    monkeypatch.setattr(listing, "toggle_provider", lambda *a, **kw: pytest.fail("unauthorized provider change"))
+    app = FastAPI()
+    providers.register(app)
+    with TestClient(app) as client:
+        response = client.post("/api/providers/openai/toggle", json={"enabled": False})
+    assert response.status_code == 401 and response.json() == {"error": "unauthorized"}
 
 
 def test_clear_stale_defaults_clears_disabled_default(providers_client, monkeypatch):
@@ -175,8 +182,8 @@ def test_clear_stale_defaults_leaves_unrelated_default(providers_client, monkeyp
     # must not touch it.
     monkeypatch.setattr(_rm, "_default_is_enabled", lambda p, m: True)
 
-    c.post("/api/providers/anthropic/models/claude/toggle",
-           json={"enabled": False})
+    reply = c.post("/api/providers/anthropic/models/claude/toggle", json={"enabled": False})
+    assert reply.status_code == 200
     assert _rm._chat_provider == "openai" and _rm._chat_model == "gpt-5.5"
     assert _rm._exec_provider == "openai"
     assert updates == []  # agent.json untouched
@@ -197,11 +204,21 @@ def test_toggle_routes_broadcast_settings_changed(providers_client, monkeypatch,
     monkeypatch.setattr(_rm, "_default_is_enabled", lambda p, m: True)
 
     if method == "post":
-        c.post(path, json={"enabled": True})
+        response = c.post(path, json={"enabled": True})
     else:
-        c.delete(path)
+        response = c.delete(path)
 
+    assert response.status_code == 200
     assert any(f.get("type") == "agent_settings_changed" for f in frames), frames
+
+
+def test_rejects_a_non_boolean_toggle_before_changing_the_default(providers_client, monkeypatch):
+    from openprogram.models import listing
+
+    client, _, frames, updates = providers_client
+    monkeypatch.setattr(listing, "toggle_provider", lambda *a, **kw: pytest.fail("invalid provider toggle"))
+    reply = client.post("/api/providers/openai/toggle", json={"enabled": "false"})
+    assert reply.status_code == 400 and not frames and not updates
 
 
 def test_delete_custom_provider_no_broadcast_on_failure(providers_client, monkeypatch):

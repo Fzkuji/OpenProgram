@@ -14,7 +14,7 @@ from openprogram.runtime.jobs.resource_governance.limits import (
     ResourceLimits,
 )
 from openprogram.runtime.jobs.resource_governance.usage import (
-    _cost_to_microusd,
+    _total_cost_microusd,
     _durable_job_time_limits,
     _job_scope_chain,
     _microusd_text,
@@ -27,6 +27,7 @@ def _shared_remaining(ledger: UsageLedger, job_id: str) -> dict[str, Any]:
     tables = ledger.run_tables().handle
     token_remaining: list[int] = []
     cost_remaining: list[int] = []
+    tokens_known = True
     unknown_cost_events = 0
     for scope in _job_scope_chain(ledger, tables, job_id)[1:]:
         usage = _scope_usage_breakdown(ledger, tables, scope["budget_scope_id"])
@@ -34,6 +35,8 @@ def _shared_remaining(ledger: UsageLedger, job_id: str) -> dict[str, Any]:
             unknown_cost_events, usage["unknown_cost_events"],
         )
         if scope["max_total_tokens"] is not None:
+            if usage["unknown_token_scopes"]:
+                tokens_known = False
             token_remaining.append(max(
                 0,
                 int(scope["max_total_tokens"])
@@ -48,7 +51,7 @@ def _shared_remaining(ledger: UsageLedger, job_id: str) -> dict[str, Any]:
                 - usage["reserved_cost_microusd"],
             ))
     return {
-        "tokens": min(token_remaining) if token_remaining else None,
+        "tokens": min(token_remaining) if tokens_known and token_remaining else None,
         "cost_usd": (
             None
             if unknown_cost_events or not cost_remaining
@@ -103,15 +106,12 @@ def build_job_resource_view(
     counts["session_queued"]["limit"] = limits["max_queued_per_session"]
     counts["session_jobs"]["limit"] = limits["max_jobs_per_session"]
     legacy = not job.admission_id
-    has_actual_usage = usage["events"] > 0
-    cost_known: bool | None = (
-        usage["unknown_cost_events"] == 0
-        if has_actual_usage or not legacy else None
-    )
+    external = usage.get("external_usage_unavailable", False)
+    tracked = usage["events"] > 0 or external or not legacy
+    unknown_cost_events = usage["unknown_cost_events"] + int(external)
+    cost_known = unknown_cost_events == 0 if tracked else None
     actual_cost = (
-        _microusd_text(sum(
-            _cost_to_microusd(value) for value in usage["cost_values"]
-        ))
+        _microusd_text(_total_cost_microusd(usage["cost_values"]))
         if cost_known is True
         else None
     )
@@ -167,9 +167,7 @@ def build_job_resource_view(
         budget={
             "scope": "legacy/unmetered" if legacy else "job_with_shared_ancestors",
             "tokens": {
-                "actual": (
-                    usage["total_tokens"] if has_actual_usage or not legacy else None
-                ),
+                "actual": usage["total_tokens"] if tracked and not external else None,
                 "reserved": None if legacy else counts["reserved_tokens"],
                 "limit": local_token_limit,
             },
@@ -182,10 +180,7 @@ def build_job_resource_view(
                 ),
                 "limit": local_cost_limit,
                 "known": cost_known,
-                "unknown_events": (
-                    usage["unknown_cost_events"]
-                    if has_actual_usage or not legacy else None
-                ),
+                "unknown_events": unknown_cost_events if tracked else None,
             },
             "runtime_seconds": {
                 "used": runtime_used,

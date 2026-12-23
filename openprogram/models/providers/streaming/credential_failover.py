@@ -13,14 +13,19 @@ raised and the next turn chooses again):
 429                         ``Retry-After`` of 5 s or less: once more on the same
                             key. Otherwise it cools down until the provider's
                             reset, else 60 s doubling per repeat up to 15 min,
-                            and the next one is tried
+                            and the next one is tried. Requests refused
+                            together count as one (``selection.rate_limited``)
 402 / spent quota           cools down until the quota reader's reset, else
                             24 h (a passing check clears it); next one
 401 / 403                   a sign-in is refreshed once and retried; a refused
                             refresh marks it ``needs_login``, a key
                             ``invalid_key``; next one
 model not allowed           only that model is blocked on that key for 24 h
-5xx                         the key is left alone; two more tries with backoff
+5xx, overload               the key is left alone; two more tries with backoff.
+                            After content it is left to the stream's re-send
+                            (``streaming/resend.py``)
+refresh not reached         the sign-in keeps its state; next one. With none
+                            left the failure is the network's, not a limit
 network                     left to the stream's re-send (``streaming/resend.py``)
 none usable                 the earliest back within 60 s is waited for, with a
                             notice; else the error lists every credential's
@@ -47,6 +52,8 @@ from typing import Any, AsyncIterator, Callable, Optional
 from urllib.parse import unquote, urlsplit
 
 from openprogram.models.auth.selection import (
+    COOLDOWN_BASE_MS,
+    COOLDOWN_MAX_MS,
     QUOTA_HOLD_MS,
     NoUsableCredential,
     block_model,
@@ -54,15 +61,17 @@ from openprogram.models.auth.selection import (
     conversation_of,
     lease,
     mark,
+    rate_limited,
     succeeded,
+    without_secrets,
 )
 from openprogram.models.auth.store import canonical_provider, get_store
 from openprogram.models.auth.types import Credential
+from ..streams.progress import StreamProgress
+from ..streams.stream_retry import check_dispatch
 
 _log = logging.getLogger(__name__)
 
-COOLDOWN_BASE_MS = 60_000
-COOLDOWN_MAX_MS = 15 * 60_000
 SHORT_RETRY_AFTER_S = 5.0
 WAIT_FOR_RECOVERY_MS = 60_000
 SERVER_RETRIES = 2
@@ -105,14 +114,16 @@ _KEY_REFUSED_MARKERS = ("invalid api key", "incorrect api key", "invalid_api_key
 def classify(exc: BaseException) -> Outcome:
     """What a failed request says about the credential that sent it."""
     from openprogram.models.providers.failures.errors import (
-        ErrorReason, LLMError, _PERMANENT_MARKERS_QUOTA, _chain, classify_error,
-        is_billing_exhausted, parse_retry_after, web_page_text,
+        ErrorReason, LLMError, _chain, _daily_quota, classify_error,
+        is_quota_spent, parse_retry_after, web_page_text,
     )
     chain = _chain(exc)
     status = next((s for e in chain for s in (getattr(e, "http_status", None),
                                               getattr(e, "status_code", None),
                                               getattr(e, "code", None))
-                   if isinstance(s, int) and 100 <= s < 600), None)
+                   # An error event of an open stream arrives with that
+                   # stream's 200, which says nothing about the failure.
+                   if isinstance(s, int) and 400 <= s < 600), None)
     text = " ".join(str(e) + " " + str(getattr(e, "error_text", "") or "") for e in chain)
     low = text.lower()
     retry_after = next((float(getattr(e, "retry_after_s")) for e in chain
@@ -126,14 +137,14 @@ def classify(exc: BaseException) -> Outcome:
     if any(getattr(e, "web_page", False) for e in chain) or (
             status == 403 and web_page_text(text) is not None):
         return Outcome("other", status, text=text)
-    if status == 402 or is_billing_exhausted(low) or any(m in low for m in _PERMANENT_MARKERS_QUOTA):
+    if status == 402 or is_quota_spent(low):
         from openprogram.models.providers.failures.errors import _body_reset
         resets_at, _plan = _body_reset(text, time.time())
-        if resets_at is None and retry_after:
+        if resets_at is None and retry_after and not _daily_quota(text):
             resets_at = time.time() + retry_after
         return Outcome("quota", status, retry_after, resets_at, text)
     if status == 429:
-        return Outcome("rate_limit", status, retry_after, text=text)
+        return Outcome("rate_limit", status, retry_after or parse_retry_after(None, text), text=text)
     if status in (403, 404) and "model" in low and any(m in low for m in _MODEL_MARKERS):
         return Outcome("model", status, text=text)
     if status == 401 or (status == 403 and any(m in low for m in _KEY_REFUSED_MARKERS)):
@@ -154,7 +165,7 @@ def classify(exc: BaseException) -> Outcome:
         if reason == ErrorReason.RATE_LIMIT:
             if "overloaded" in low:
                 return Outcome("server", None, retry_after, text=text)
-            return Outcome("rate_limit", None, retry_after, text=text)
+            return Outcome("rate_limit", None, retry_after or parse_retry_after(None, text), text=text)
         if reason == ErrorReason.AUTHENTICATION:
             return Outcome("auth", None, text=text)
         if reason == ErrorReason.PROVIDER_INTERNAL:
@@ -251,10 +262,9 @@ def _is_verified_mesh_inference_url(dep: Any, base_url: str) -> bool:
 def _classify_stream_error_event(final: Any) -> Outcome:
     """Classify a yielded ``EventError`` payload into a credential failover ``Outcome``."""
     from openprogram.models.providers.failures.errors import (
-        _PERMANENT_MARKERS_QUOTA,
         ErrorReason,
         LLMError,
-        is_billing_exhausted,
+        is_quota_spent,
     )
 
     err_msg = str(getattr(final, "error_message", "") or "")
@@ -269,8 +279,7 @@ def _classify_stream_error_event(final: Any) -> Outcome:
 
     cred_or_quota_issue = (
         status in (401, 402, 403)
-        or is_billing_exhausted(low)
-        or any(marker in low for marker in _PERMANENT_MARKERS_QUOTA)
+        or is_quota_spent(low)
         or any(marker in low for marker in _KEY_REFUSED_MARKERS)
         or any(marker in low for marker in _MODEL_MARKERS)
     )
@@ -373,6 +382,7 @@ def with_credential(model: Any, opts: Any,
     All disk, SQLite, file-lock, and refresh operations run off the event loop
     once the caller iterates. A provider with no credential at all (a local
     server, a cloud credential chain) is passed through unchanged."""
+    check_dispatch(getattr(opts, "signal", None))
     if getattr(opts, "credential", None) is not None:
         return attempt(opts)
 
@@ -424,6 +434,7 @@ def with_credential(model: Any, opts: Any,
 
         run = _Run(provider, model, model_id, opts, attempt, defer_init=True)
         has_pool_creds = await asyncio.to_thread(run._init_sync)
+        check_dispatch(getattr(opts, "signal", None))
         target_events = run.events() if has_pool_creds else attempt(opts)
         target_exhausted = False
         try:
@@ -640,13 +651,15 @@ class _TenantPoolRun:
                 update={"api_key": sent_lease.auth_value, "credential": sent_lease}
             )
             shown = False
+            progress = StreamProgress()
             failed_over = False
+            check_dispatch(getattr(self.opts, "signal", None))
             inner_stream = self.attempt(eff_opts)
             inner_exhausted = False
             try:
                 try:
                     async for event in inner_stream:
-                        kind = _kind_of(event)
+                        kind = progress.observe(event)
                         final = _final_of(event)
                         if kind == "start":
                             if self.started:
@@ -654,7 +667,8 @@ class _TenantPoolRun:
                             self.started = True
                         elif kind not in {"retry", "error"}:
                             shown = True
-                        if kind == "error" and final is not None and not shown and not _cancelled(self.opts):
+                        if (kind == "error" and final is not None and not shown
+                                and not progress.irreversible and not _cancelled(self.opts)):
                             outcome = _classify_stream_error_event(final)
                             if outcome.kind in {"rate_limit", "quota", "auth", "model", "server", "network"}:
                                 _record_tenant_failure(dep.deployment_id, outcome)
@@ -698,7 +712,7 @@ class _TenantPoolRun:
                 if not failed_over:
                     return
             except Exception as exc:
-                if _cancelled(self.opts) or shown:
+                if _cancelled(self.opts) or shown or progress.irreversible or getattr(exc, "replay_blocked", False):
                     raise
                 outcome = classify(exc)
                 if outcome.kind in {"rate_limit", "quota", "auth", "model", "server", "network"}:
@@ -739,7 +753,14 @@ class _Run:
         self.effort = str(getattr(reasoning, "value", reasoning) or "")
         self.effort_refusal: Optional[tuple[Credential, list[str], str]] = None
         self.notices = 0
+        # One wait per request; a hold that grew while it was waited for is
+        # waited out within the same allowance.
         self.waited = False
+        self.waited_ms = 0
+        self.sent_at_ms = 0
+        # A sign-in that could not be renewed for the network or the token
+        # endpoint, which says nothing about the sign-in itself.
+        self.refresh_failure: Optional[tuple[Credential, BaseException]] = None
         self.started = False
         self.pending: Optional[NoUsableCredential] = None
         self.first: Optional[Credential] = None
@@ -807,16 +828,38 @@ class _Run:
             except AuthError as err:
                 if isinstance(err, (AuthNeedsReauthError, AuthReadOnlyError)):
                     mark(self.provider, cred.id, "needs_login", message=str(err))
+                self._note_refresh_failure(cred, err)
+                self.tried.add(cred.id)
+            except TimeoutError as err:
+                # Another process held the refresh lock for its whole timeout.
+                self.refresh_failure = (cred, err)
                 self.tried.add(cred.id)
 
-    def _start(self, cred: Credential):
-        sent = lease(cred)
-        opts = self.opts.model_copy(update={"api_key": sent.auth_value, "credential": sent})
-        return sent, self.attempt(opts)
+    def _note_refresh_failure(self, cred: Credential, err: BaseException) -> bool:
+        from openprogram.models.auth.credential_provider import is_transient_refresh_failure
+        if not is_transient_refresh_failure(err):
+            return False
+        self.refresh_failure = (cred, err)
+        return True
+
+    def _refresh_error(self, cred: Credential, err: BaseException):
+        """The network failure a request ends with when only its sign-in's
+        renewal stood in the way; the stream's re-send tries it again."""
+        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+        # Shown on the retry row and the error card, as ``last_error`` is.
+        said = without_secrets(cred, str(err)) or type(err).__name__
+        return LLMError(
+            message=f"The {self.provider} sign-in {cred.display_label()} could not be renewed: {said}",
+            # The lock was already waited for longer than a refresh takes.
+            reason=ErrorReason.TRANSPORT, retryable=not isinstance(err, TimeoutError),
+            provider=self.provider, model=self.model_id, cause=err)
 
     async def _start_async(self, cred: Credential):
         sent = await asyncio.to_thread(lease, cred)
         opts = self.opts.model_copy(update={"api_key": sent.auth_value, "credential": sent})
+        self.waited = self.waited_ms > 0
+        self.sent_at_ms = _now_ms()
+        check_dispatch(getattr(opts, "signal", None))
         return sent, self.attempt(opts)
 
     def _show(self, notice):
@@ -832,7 +875,7 @@ class _Run:
 
     async def _wait_for(self, none: NoUsableCredential):
         """Wait, with a notice, for the credential back soonest."""
-        self.waited = True
+        self.waited_ms += max(1, none.wait_ms)
         seconds = max(1, round(none.wait_ms / 1000))
         self.notices += 1
         for event in self._show(_notice(self.notices, "credential_wait",
@@ -840,8 +883,16 @@ class _Run:
                                         int(none.wait_ms), {"to": none.wait_label})):
             yield event
         # A little past the time, so the clock has surely passed it.
-        await asyncio.sleep((none.wait_ms + 50) / 1000)
+        from ..http_transport.deadline import remaining
+        from ..streams.stream_retry import ProviderStreamError, _sleep_unless_aborted
+
+        wait_s = (none.wait_ms + 50) / 1000
+        left = remaining()
+        if left is not None and left <= wait_s:
+            raise ProviderStreamError("credential unavailable before deadline", retryable=False)
+        await _sleep_unless_aborted(wait_s, getattr(getattr(self.opts, "signal", None), "is_set", None))
         self.tried = set(self.outside)
+        self.refresh_failure = None
 
     async def _pick_after(self, failed: Optional[Credential], outcome: Optional[Outcome],
                           first: Optional[Credential] = None):
@@ -857,11 +908,14 @@ class _Run:
             except NoUsableCredential as none:
                 if self.effort_refusal is not None:
                     raise self._effort_error() from none
-                if none.wait_ms is not None and none.wait_ms <= WAIT_FOR_RECOVERY_MS and not self.waited:
+                if none.wait_ms is not None and not self.waited \
+                        and none.wait_ms <= WAIT_FOR_RECOVERY_MS - self.waited_ms:
                     async for event in self._wait_for(none):
                         yield event
                     first = None
                     continue
+                if self.refresh_failure is not None:
+                    raise self._refresh_error(*self.refresh_failure) from self.refresh_failure[1]
                 raise _llm_error(self.provider, self.model, none) from none
         if failed is not None and outcome is not None and cred.id != failed.id:
             self.notices += 1
@@ -907,10 +961,11 @@ class _Run:
             cred, lease, inner = self.cred, self.lease, self.inner
             shown = False
             inner_exhausted = False
+            progress = StreamProgress()
             try:
                 try:
                     async for event in inner:
-                        kind = _kind_of(event)
+                        kind = progress.observe(event)
                         if kind == "start":
                             if self.started:
                                 continue
@@ -937,14 +992,18 @@ class _Run:
                         await close_stream(inner)
                 return
             except Exception as exc:
-                if _cancelled(self.opts):
+                if _cancelled(self.opts) or getattr(exc, "replay_blocked", False):
                     raise
                 outcome = classify(exc)
                 action = await asyncio.to_thread(self._settle, cred, outcome,
                                                  rate_retry_used, refresh_used)
                 # After the reply has shown something the failure is the
                 # caller's; the state recorded above makes the next turn switch.
-                if action == "raise" or shown:
+                if action == "raise" or shown or progress.irreversible:
+                    if action == "server":
+                        # The tries spent here count against the re-send's.
+                        with contextlib.suppress(AttributeError):
+                            exc.server_retries = server_tries  # type: ignore[attr-defined]
                     raise
                 if action == "same":
                     rate_retry_used = True
@@ -967,7 +1026,7 @@ class _Run:
                     self.cred = await asyncio.to_thread(_prepare_refreshed, cred)
                     self.lease, self.inner = await self._start_async(self.cred)
                 elif action == "server":
-                    if governed or server_tries >= SERVER_RETRIES:
+                    if governed or server_tries >= SERVER_RETRIES or getattr(exc, "transport_exhausted", False):
                         raise
                     from ..http_transport.deadline import expired, remaining
                     from ..streams.stream_retry import _sleep_unless_aborted, stream_backoff_seconds
@@ -1010,7 +1069,6 @@ class _Run:
         """Record what ``outcome`` says about ``cred`` and name what comes next:
         ``same`` / ``refreshed`` (send again on it), ``server`` (back off and
         send again), ``next`` (another credential), ``raise``."""
-        now = _now_ms()
         provider = self.provider
         refused = self._effort_refused(cred, outcome)
         if refused is not None:
@@ -1024,17 +1082,9 @@ class _Run:
             if outcome.retry_after_s is not None and outcome.retry_after_s <= SHORT_RETRY_AFTER_S \
                     and not rate_retry_used:
                 return "same"
-            stored = get_store().find(provider, cred.id) or cred
-            if outcome.retry_after_s is not None and math.isfinite(outcome.retry_after_s) and outcome.retry_after_s > 0:
-                until = now + int(outcome.retry_after_s * 1000)
-            else:
-                until = now + min(COOLDOWN_MAX_MS, COOLDOWN_BASE_MS * (2 ** min(stored.strikes, 8)))
-
-            def _strike(row: Credential) -> None:
-                row.strikes += 1
-            get_store().update(provider, cred.id, _strike)
-            mark(provider, cred.id, "cooling", until_ms=until, code="rate_limit",
-                 message=outcome.text)
+            asked = outcome.retry_after_s
+            hold_ms = int(asked * 1000) if asked is not None and math.isfinite(asked) and asked > 0 else None
+            rate_limited(provider, cred.id, sent_at_ms=self.sent_at_ms, hold_ms=hold_ms, message=outcome.text)
             return "next"
         if outcome.kind == "quota":
             mark(provider, cred.id, "quota", until_ms=_quota_until(provider, cred, outcome),
@@ -1057,8 +1107,10 @@ class _Run:
                     refreshed = get_credential_provider().force_refresh_sync(cred)
                     if refreshed.payload.auth_value and refreshed.payload.auth_value != cred.payload.auth_value:
                         return "refreshed"
-                except Exception:
+                except Exception as err:
                     _log.info("%s: refresh after a refusal failed", provider, exc_info=True)
+                    if self._note_refresh_failure(cred, err):
+                        return "next"
             elif cred.kind == "import" and provider == "gemini-subscription" and not refresh_used:
                 try:
                     from openprogram.models.providers.adapters.google_gemini_cli.auth_adapter import (
@@ -1110,7 +1162,7 @@ def _llm_error(provider: str, model: Any, none: NoUsableCredential):
         else:
             reason = ErrorReason.AUTHENTICATION
     else:
-        waiting = any(r["state"] in _WAITING + ("failed",) for r in none.rows)
+        waiting = any(r["state"] in _WAITING for r in none.rows)
         reason = ErrorReason.RATE_LIMIT if waiting else ErrorReason.AUTHENTICATION
     err = LLMError(message=str(none), reason=reason, retryable=False, provider=provider,
                    model=getattr(model, "id", None))

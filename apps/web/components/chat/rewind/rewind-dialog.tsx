@@ -6,6 +6,7 @@
 import { useEffect, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -16,10 +17,12 @@ import {
 } from "@/components/ui/dialog";
 import { SimpleSelect } from "@/components/ui/select";
 import { useTranslation } from "@/lib/i18n";
-import { cancelRewind, confirmRewind, setRewindMode, stopBlockingThenRewind } from "@/lib/chat/rewind/rewind-actions";
+import { cancelRewind, confirmRewind, setObservedSelected, setRewindMode, stopBlockingThenRewind } from "@/lib/chat/rewind/rewind-actions";
 import {
   noCodeLine,
+  observedLabels,
   promptPreview,
+  shellGapLine,
   skippedLine,
   statsLine,
   type RewindMode,
@@ -58,6 +61,9 @@ export function RewindDialog() {
         ? noCodeLine(preview.reason, text)
         : "";
   const skipped = !checking && preview.kind === "files" ? skippedLine(preview.skipped, text) : noCode ? skippedLine(flow.plan?.skipped ?? [], text) : "";
+  const observed = !checking && preview.kind === "files" ? flow.plan?.observed ?? [] : [];
+  const labels = observedLabels(observed, text);
+  const gap = checking || noCode ? "" : shellGapLine(flow.plan?.shell_gaps ?? [], text);
   // The block keeps its height when hidden, so changing the option does not
   // resize the dialog under the pointer.
   const statsHidden = mode === "conversation" && !noCode;
@@ -107,10 +113,33 @@ export function RewindDialog() {
           <div className={statsHidden ? "invisible grid gap-1" : "grid gap-1"}>
             <p className="min-h-5 text-fs-sm text-text-muted">{stats}</p>
             {skipped ? <p className="text-fs-xs text-text-muted">{skipped}</p> : null}
+            {observed.length ? (
+              <fieldset className="grid gap-1" disabled={running || slow || flow.replanning}>
+                <legend className="pb-1 text-fs-xs text-text-muted">
+                  {text(
+                    "These files changed while a command ran, maybe by you or another program. They stay as they are unless selected.",
+                    "这些文件在命令运行期间发生了变化，可能是你或其他程序改的。不勾选就保持原样。",
+                  )}
+                </legend>
+                <div className="grid max-h-40 gap-1 overflow-y-auto">
+                  {observed.map(row => (
+                    <label key={row.path} data-tip={row.path} className="flex min-w-0 items-center gap-2 text-fs-sm">
+                      <Checkbox
+                        checked={flow.observed.includes(row.path)}
+                        disabled={row.action === "skip"}
+                        onCheckedChange={next => void setObservedSelected(row.path, next === true)}
+                      />
+                      <span className="truncate">{labels.get(row.path)}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            ) : null}
+            {gap ? <p className="text-fs-xs text-text-muted">{gap}</p> : null}
             <p className={noCode ? "hidden" : checking ? "invisible text-fs-xs text-text-muted" : "text-fs-xs text-text-muted"}>
               {text(
-                "Only changes made by edit tools are put back. Files changed only by shell commands stay, and commits stay.",
-                "只恢复编辑工具做的改动。只被 Shell 命令改过的文件保持原样，提交也会保留。",
+                "Only changes made by edit tools are put back by themselves. Commits stay.",
+                "只自动恢复编辑工具做的改动，提交会保留。",
               )}
             </p>
           </div>
@@ -133,7 +162,7 @@ export function RewindDialog() {
               {text("Stop it, then rewind", "停止它再回退")}
             </Button>
           ) : (
-            <Button disabled={checking || running || slow} onClick={() => void confirmRewind()}>
+            <Button disabled={checking || running || slow || flow.replanning} onClick={() => void confirmRewind()}>
               {running ? text("Rewinding…", "正在回退…") : text("Rewind", "回退")}
             </Button>
           )}

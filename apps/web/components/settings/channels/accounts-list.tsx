@@ -4,6 +4,7 @@ import { settingsSend } from "@/lib/settings/settings-request";
 import { useState } from "react";
 
 import styles from "./channels.module.css";
+import { SettingsHeading } from "../settings-ui";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PlusIcon } from "@/components/animated-icons";
@@ -114,30 +115,29 @@ export function AccountsList({ accounts, statuses, onChange }: Props) {
 
   return (
     <>
-      <div className="flex items-start justify-between gap-[16px]">
-        <div>
-          <div className={styles.sectionTitle}>{text("Step 1 - Bot accounts", "步骤 1 - Bot 账号")}</div>
-          <div className={styles.sectionSub}>
-            {text(
-              "Add your bot tokens (Telegram / Discord / Slack). One platform can hold multiple bots. Give each one a short name to tell them apart.",
-              "添加 bot token（Telegram / Discord / Slack）。一个平台可以有多个 bot，请给每个 bot 一个短名称方便区分。",
-            )}
-          </div>
-        </div>
-        <Button
-          variant={accounts.length === 0 ? "default" : "elevated"}
-          onClick={() => setAddOpen(true)}
-          type="button"
-        >
-          <PlusIcon size={16} aria-hidden />{text("Add bot", "添加 bot")}
-        </Button>
-      </div>
+      <SettingsHeading
+        title={text("Step 1 - Bot accounts", "步骤 1 - Bot 账号")}
+        description={text(
+          "Add your bot accounts (Telegram / Discord / Slack / WeChat). One platform can hold multiple bots. Give each one a short name to tell them apart.",
+          "添加 bot 账号（Telegram / Discord / Slack / WeChat）。一个平台可以有多个 bot，请给每个 bot 一个短名称方便区分。",
+        )}
+        action={(
+          <Button
+            variant={accounts.length === 0 ? "default" : "elevated"}
+            onClick={() => setAddOpen(true)}
+            type="button"
+          >
+            <PlusIcon size={16} aria-hidden />{text("Add bot", "添加 bot")}
+          </Button>
+        )}
+      />
 
       {accounts.length === 0 ? (
         <div className={styles.emptyHint}>
-          {text("No bots yet. Click \"Add bot\" to paste a token, or run ", "还没有 bot。点击“添加 bot”粘贴 token，或运行 ")}
-          <code>openprogram channels accounts login wechat</code>{" "}
-          {text("to scan a WeChat QR.", "扫描 WeChat 二维码。")}
+          {text(
+            'No bots yet. Click "Add bot" to paste a token or scan a WeChat QR code.',
+            "还没有 bot。点击“添加 bot”粘贴 token 或扫描微信二维码登录。",
+          )}
         </div>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-border">
@@ -162,9 +162,9 @@ export function AccountsList({ accounts, statuses, onChange }: Props) {
                     const shown = describeStatus(status, text);
                     return (
                       <tr key={key}>
-                        <td>{PLATFORM_LABEL[a.channel] || a.channel}</td>
-                        <td><code>{a.account_id}</code></td>
-                        <td>
+                        <td data-label={text("Platform", "平台")}>{PLATFORM_LABEL[a.channel] || a.channel}</td>
+                        <td data-label={text("Account name", "账号名称")}><code>{a.account_id}</code></td>
+                        <td data-label={text("Status", "状态")}>
                           {shown ? (
                             <>
                               <Badge variant={shown.variant} dot>{shown.label}</Badge>
@@ -173,7 +173,7 @@ export function AccountsList({ accounts, statuses, onChange }: Props) {
                             </>
                           ) : null}
                         </td>
-                        <td>
+                        <td className={styles.actionCell}>
                           <Button
                             variant="destructive" size="xs"
                             onClick={() => handleDelete(a.channel, a.account_id)}

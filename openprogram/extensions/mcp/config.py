@@ -86,6 +86,12 @@ _KNOWN_QUOTA_KEYS = (
 )
 
 
+#: A tool call without an answer or progress for this long is given up. A
+#: person can stop it earlier; a build or a query is not cut at the 30 s a
+#: start may take.
+DEFAULT_CALL_SECONDS = 300.0
+
+
 @dataclass
 class OAuthSettings:
     """Optional knobs for the OAuth 2.1 PKCE flow.
@@ -157,7 +163,12 @@ class MCPServerConfig:
     oauth: Optional[OAuthSettings] = None
     # shared ----------------------------------------------------------
     enabled: bool = True
+    # A start, a list, a resource or prompt read may take this long.
     timeout_seconds: float = 30.0
+    # A tool may work longer: how long it may stay silent, a progress
+    # notification being a sign of life. None takes ``DEFAULT_CALL_SECONDS``,
+    # or ``timeout_seconds`` when that is longer.
+    tool_timeout_seconds: Optional[float] = None
     # Catalog provenance — set when the server was installed via
     # ``POST /api/mcp/servers`` carrying ``source_catalog_url``. Used by
     # the update-check path (``/api/mcp/catalog/diff``) to detect when
@@ -191,6 +202,13 @@ class MCPServerConfig:
         return SANDBOX_AUTO if limited else SANDBOX_OFF
 
     @property
+    def call_limit_seconds(self) -> float:
+        """How long a tool call may go without a sign of the server."""
+        if self.tool_timeout_seconds is not None:
+            return self.tool_timeout_seconds
+        return max(DEFAULT_CALL_SECONDS, self.timeout_seconds)
+
+    @property
     def is_remote(self) -> bool:
         return self.type in (HTTP, SSE)
 
@@ -201,6 +219,8 @@ class MCPServerConfig:
             "timeout_seconds": self.timeout_seconds,
             "always_load": self.always_load,
         }
+        if self.tool_timeout_seconds is not None:
+            out["tool_timeout_seconds"] = self.tool_timeout_seconds
         if self.source_catalog_url:
             out["source_catalog_url"] = self.source_catalog_url
         if self.source_entry_hash:
@@ -516,6 +536,8 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
 
     enabled = bool(entry.get("enabled", True))
     timeout = float(entry.get("timeout_seconds", 30.0))
+    raw_tool_timeout = entry.get("tool_timeout_seconds")
+    tool_timeout = float(raw_tool_timeout) if raw_tool_timeout else None
     always_load = bool(entry.get("always_load", False))
     source_catalog_url = entry.get("source_catalog_url")
     source_entry_hash = entry.get("source_entry_hash")
@@ -571,6 +593,7 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
             resource_quotas=quotas_clean,
             enabled=enabled,
             timeout_seconds=timeout,
+            tool_timeout_seconds=tool_timeout,
             always_load=always_load,
             source_catalog_url=source_catalog_url,
             source_entry_hash=source_entry_hash,
@@ -618,6 +641,7 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
         oauth=oauth,
         enabled=enabled,
         timeout_seconds=timeout,
+        tool_timeout_seconds=tool_timeout,
         always_load=always_load,
         source_catalog_url=source_catalog_url,
         source_entry_hash=source_entry_hash,
@@ -651,6 +675,7 @@ _CATALOG_HASHED_KEYS: tuple[str, ...] = (
     "headers",
     "auth",
     "timeout_seconds",
+    "tool_timeout_seconds",
 )
 
 

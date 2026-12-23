@@ -124,6 +124,18 @@ def transform_messages(
     Transform messages for cross-provider compatibility.
     Mirrors transformMessages() in TypeScript.
     """
+    from .media_budget import bound_images
+
+    return bound_images(transform_segment(messages, model, normalize_tool_call_id))
+
+
+def transform_segment(
+    messages: list[Message],
+    model: Model,
+    normalize_tool_call_id: NormalizeToolCallIdFn | None = None,
+) -> list[Message]:
+    """:func:`transform_messages` without the size bound of a request's images,
+    the one rule that reads the whole conversation (``wire_history``)."""
     tool_call_id_map: dict[str, str] = {}
 
     # First pass: transform content blocks
@@ -265,6 +277,6 @@ def transform_messages(
     # Each group of tool results is followed by the instructions its calls
     # brought along (``tool_attachments``), the same in the turn and after.
     from .tool_attachments import with_attachment_messages
-    from .media_budget import bound_images, without_unsupported_images
+    from .media_budget import without_unsupported_images
     # Then the media the request cannot carry (``media_budget``).
-    return bound_images(without_unsupported_images(with_attachment_messages(transformed), model))
+    return without_unsupported_images(with_attachment_messages(transformed), model)

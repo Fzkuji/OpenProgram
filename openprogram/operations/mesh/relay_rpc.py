@@ -307,6 +307,7 @@ def required_permission_for_mesh_path(method: str, path: str) -> str | None:
         "/api/mesh/events/ingest",
         "/api/mesh/p2p/signal",
         "/api/mesh/continuity/push",
+        "/api/mesh/continuity/ports",
         "/api/mesh/search/federated",
     }:
         return "read_projects"
@@ -2739,6 +2740,11 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     allowed_permissions=peer.permissions,
                 )
                 return 200, {"ok": True, **c_res}
+
+            if clean_path == "/api/mesh/continuity/ports" and clean_method == "POST":
+                from openprogram.operations.mesh.continuity import collect_listening_ports
+
+                return 200, {"ports": await asyncio.to_thread(collect_listening_ports, st)}
 
             if clean_path == "/api/mesh/search/federated" and clean_method == "POST":
                 raw_limit = req.get("limit")

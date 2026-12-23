@@ -26,6 +26,7 @@ from typing import Any, Optional
 
 from . import conversion as cv
 from .conversion import GatewayError
+from .native import client_options
 
 _DEFAULT_BASE = "https://api.openai.com/v1"
 #: How many compactions' sealers are kept, and for how long (magpie
@@ -118,12 +119,10 @@ async def compact(body: Any, *, harness: str = "openai-responses") -> tuple[int,
         raise _refused(name, "OpenProgram holds no API key for its provider")
     import httpx
 
-    from openprogram.host.security.safe_http import safe_async_client
-    from openprogram.host.security.url_policy import normalize_origin
     base = (getattr(model, "base_url", None) or _DEFAULT_BASE).rstrip("/")
     sent = {**body, "model": model.id}
-    async with safe_async_client("provider.configured_api", configured_origin=normalize_origin(base),
-                                 timeout=httpx.Timeout(600.0, connect=30.0), overall_timeout=600.0) as client:
+    from openprogram.host.security.safe_http import configured_safe_async_client
+    async with configured_safe_async_client("provider.configured_api", base, **client_options(600.0)) as client:
         try:
             reply = await client.post(f"{base}/responses/compact", json=sent,
                                       headers={"Authorization": f"Bearer {key}"})

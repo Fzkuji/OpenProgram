@@ -236,7 +236,7 @@ def test_google_stream_preserves_fc_id_and_uses_unique_fallback(monkeypatch):
             prompt_feedback=None,
             candidates=[
                 SimpleNamespace(
-                    finish_reason=None,
+                    finish_reason="STOP",
                     grounding_metadata=None,
                     content=SimpleNamespace(parts=[
                         SimpleNamespace(function_call=SimpleNamespace(id="fc_provider_123", name="read", args={"path": "a"}), text=None, thought=False),
@@ -298,27 +298,24 @@ def test_overflow_includes_cache_write_error_text_and_413_and_responses_clamps()
     assert is_overflow_error(RuntimeError("processed 413 tokens")) is False
 
 
-def test_http_client_cleanup_loop_ignores_gc_on_foreign_loop():
-    from openprogram.models.providers.http_transport import http_client as hc
+def test_a_reader_whose_loop_closed_disturbs_neither_the_connections_nor_another_loop():
+    from openprogram.models.providers.http_transport.provider_loop import Inbox
 
     loop_a = asyncio.new_event_loop()
     foreign = asyncio.new_event_loop()
-    fake = object()
-    key = ("test-gc", "consumer", "https://example.invalid", None, False, loop_a)
+    inbox = Inbox()
     try:
-        hc._shared[key] = fake
         asyncio.set_event_loop(loop_a)
-        coro = hc._cleanup_loop(loop_a)
-        coro.send(None)
+        reader = loop_a.create_task(inbox.take())
+        loop_a.run_until_complete(asyncio.sleep(0))
         loop_a.close()
+        inbox.put(b"late", 4)
+        inbox.flush()  # wakes a reader that cannot be woken any more
         asyncio.set_event_loop(foreign)
-        # Closing the unawaited coroutine while another loop is active must not raise.
-        coro.close()
-        assert key not in hc._shared
+        # What is left of the reader is collected while another loop is active.
+        reader.get_coro().close()
+        assert foreign.run_until_complete(inbox.take()) == [b"late"]
     finally:
-        with hc._shared_lock:
-            hc._shared.pop(key, None)
-            hc._loop_cleanup_tasks.pop(loop_a, None)
         asyncio.set_event_loop(None)
         if not loop_a.is_closed():
             loop_a.close()

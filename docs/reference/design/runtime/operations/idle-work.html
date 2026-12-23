@@ -1,0 +1,109 @@
+<title>Idle work</title>
+<meta name="description" content="What a Worker does while nobody uses it: when the mesh, the control plane, helper processes and monitors run, what wakes them, and the counts a test holds them to.">
+<meta name="covers" content="openprogram/state/mesh_use.py openprogram/operations/mesh/use.py openprogram/operations/mesh/transport.py openprogram/operations/mesh/continuity.py openprogram/operations/mesh/lan_discovery.py openprogram/operations/worker/control_plane_daemons.py openprogram/operations/worker/fleet.py openprogram/operations/worker/config_reloader.py openprogram/state/work.py openprogram/interfaces/server/ws_protocol.py openprogram/programs/_host/ui/windows.py openprogram/programs/_host/ui/service.py openprogram/models/gateway/agents/lifecycle.py openprogram/models/gateway/codex/app.py tests/component/worker/test_idle_worker_limits.py">
+<h1>Idle work</h1>
+
+<p>A Worker runs all day and is used for minutes of it. A part of it that costs something at rest (a socket, a timer, a helper process, a write) needs a stated condition for running, and stops when the condition ends. That a file or a table exists is not such a condition.</p>
+
+<h2 id="limits">Limits</h2>
+
+<p>A test starts the whole Worker with a new home and counts ten seconds once it rests (<code translate="no">test_idle_worker_limits.py</code>).</p>
+
+<table>
+<thead><tr><th scope="col">In ten seconds</th><th scope="col">Measured</th><th scope="col">Limit</th><th scope="col">With loops that look by the clock</th></tr></thead>
+<tbody>
+<tr><th scope="row">Turns of event loops</th><td>80</td><td>110</td><td>532</td></tr>
+<tr><th scope="row">Wakes of other threads</th><td>40</td><td>60</td><td>166</td></tr>
+<tr><th scope="row">Database statements</th><td>0</td><td>5</td><td>205</td></tr>
+<tr><th scope="row">Processes started</th><td>0</td><td>0</td><td>1 or 2</td></tr>
+<tr><th scope="row">Packets and connections</th><td>0</td><td>0</td><td>34</td></tr>
+<tr><th scope="row">Sockets besides the port</th><td>0</td><td>0</td><td>10</td></tr>
+</tbody>
+</table>
+
+<p>What is left is the heartbeat that measures the event loop, four times a second (<a href="../../ui/performance-architecture.html#watch">Watch</a>). Over minutes a resting Worker used 0.3 s of processor time per minute, against 1.07 s and 0.43 s more in child processes. That was on a computer whose file events came late, where watched folders are also looked at (<a href="../reliability/change-notification.html#file-events">File events</a>).</p>
+
+<h2 id="mesh">The mesh</h2>
+
+<p>The mesh connects this computer to other computers of the owner. Its sockets, its announcements on the local network, NAT probes and the synchronisation every 10 s run while it is in use.</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">In use while</th><th scope="col">Until</th></tr></thead>
+<tbody>
+<tr><th scope="row">A computer is paired, reachable or not</th><td>The last one is revoked</td></tr>
+<tr><th scope="row">A pairing code waits</th><td>It is redeemed or expires</td></tr>
+<tr><th scope="row">Somebody looks for computers or pairs with one</th><td>5 minutes after the last request (<code translate="no">ASKED_SECONDS</code>)</td></tr>
+<tr><th scope="row">A relay is configured, in the environment or connected by hand</th><td>It is removed</td></tr>
+<tr><th scope="row">The setting <code translate="no">mesh.discoverable</code> is on</th><td>It is turned off</td></tr>
+</tbody>
+</table>
+
+<ul>
+<li>The store signals <code translate="no">mesh.use</code> after a commit that may change the answer (<code translate="no">state/mesh_use.py</code>). The transport opens or closes everything at that moment, in a running Worker. A synchronisation in progress ends first, or it would open again what is closed. Every 5 minutes it reads the answer afresh, for a change another process made. While the database cannot be read, the connections stay as they are and it asks again after 5 s, then ever less often.</li>
+<li>Two Workers paired while they ran were connected both ways within 2 s of the code being entered, and both closed their sockets once the unpaired one had heard of it at its next synchronisation.</li>
+<li>A computer that was never paired makes no <code translate="no">mesh_federation.db</code>. It is found on the local network only while somebody looks for computers on it, or with <code translate="no">mesh.discoverable</code>. Pairing therefore needs the page open on both computers, or that setting on one of them.</li>
+<li>The listening ports of a computer are collected when a page or a paired computer asks. A snapshot of its installed runtimes is written and sent when it differs.</li>
+<li>Leases that others hold on this computer run out at their time, also when the mesh is not in use.</li>
+<li>With a computer that is unpaired go its lists of conversations and projects.</li>
+</ul>
+
+<h2 id="control-plane">The control plane</h2>
+
+<p>The control plane takes work from the stores: audit deliveries, timers, workflows, swarms, batches, forge webhooks and idle sandboxes. Each queue has a follower of its own, so a long workflow holds up no other queue. A follower looks when:</p>
+
+<ul>
+<li>a store announces work after its commit (<code translate="no">work.added</code>, topic <code translate="no">work.&lt;queue&gt;</code>);</li>
+<li>the next of it falls due (<code translate="no">next_due</code> of the store);</li>
+<li>5 minutes have passed.</li>
+</ul>
+
+<p>Empty queues cost two looks in five minutes and no write; added work begins within 0.2 s. Work that is due and cannot be taken is tried again after 5 s. While work is due later, a follower looks at the time of day every minute: the clock of a wait may stand still while the computer sleeps.</p>
+
+<p>Webhook deliveries follow the same way in their own thread, and the configuration watcher waits for a write of <code translate="no">config.json</code>.</p>
+
+<p>Workers that share their stores (Redis coordination or PostgreSQL) do not hear each other's commits. They look every second, as they report to each other every few seconds.</p>
+
+<h2 id="fleet">A Worker alone</h2>
+
+<p>The registry of Workers exists for several that share a store. A Worker alone keeps its entry in memory and writes it at its start, a drain and its stop. Another process recognises it by its process, not by the age of a report. A drain ordered from the command line reaches it through a watch on the database file, within 2 s.</p>
+
+<h2 id="agent-apps">Connected agent apps</h2>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Part</th><th scope="col">Runs</th></tr></thead>
+<tbody>
+<tr><th scope="row">The Codex app's watcher</th><td>While a Codex is connected to the gateway. It waits for a written file or the end of the app-server; while an app-server is to end or to come back, it looks every 3 s</td></tr>
+<tr><th scope="row">The connected agents' keeper</th><td>Waits for an agent to be connected; then every 10 s, for apps that write their settings back over</td></tr>
+<tr><th scope="row">Codex's rollouts made portable</th><td>By the keeper while Codex is off the gateway, 2 minutes after the start and every 10 minutes</td></tr>
+</tbody>
+</table>
+
+<h2 id="helpers">Helper processes</h2>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Process</th><th scope="col">Ends</th></tr></thead>
+<tbody>
+<tr><th scope="row">Playwright's process of the <a href="../../integrations/browser/tab-driver.html#connection">tab driver</a></th><td>30 minutes after the last action, or after an action once it holds more than 768 MB. A held tab, a waiting file chooser, a recording and a running script keep it. The next action starts it again</td></tr>
+<tr><th scope="row">Ready runners of an <a href="../programs/application-runtime.html">application</a></th><td>5 minutes after the last window that shows the application closed, or after an Agent's last operation without a window. At most 2 per application and 6 in all</td></tr>
+<tr><th scope="row">The <a href="worker-processes.html#utility-host">utility host</a></th><td>60 s after its last job</td></tr>
+</tbody>
+</table>
+
+<p>A window names all applications it shows, on each change and each time its socket opens (<code translate="no">application_windows</code>); the end of its connection takes them back.</p>
+
+<h2 id="decisions">Decisions</h2>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Decision</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">In use is asked of the rows, not of the file</th><td>Opening the store makes the database, and the Worker opened it at each start: from then on every computer counted as one of a mesh</td></tr>
+<tr><th scope="row">Not findable by default</th><td>Announcing every Worker on every network it joins tells others of it for a function most never use. Whoever pairs has the page open</td></tr>
+<tr><th scope="row">A follower for each queue, not one loop</th><td>One loop has to wait for the longest piece of work before it hears of the next</td></tr>
+<tr><th scope="row">A listener without uvicorn's timer</th><td>uvicorn wakes ten times a second to see <code translate="no">should_exit</code> and to write down the time for the Date header. Setting <code translate="no">should_exit</code> wakes it instead, and an answer takes the time when it is made (<code translate="no">ws_protocol.listener</code>)</td></tr>
+<tr><th scope="row">Limits in counts</th><td>Processor time depends on the computer and its load. One loop that looks every second adds ten turns to each window of the test</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">Implementation status</h2>
+
+<p>The tab driver attaches to every page of the App, not only to the operated one: Playwright's connection over CDP has no way to choose, and dialogs, downloads and new tabs are told through the same attachment.</p>

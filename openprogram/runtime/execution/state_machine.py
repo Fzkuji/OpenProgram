@@ -55,6 +55,8 @@ _TRANSITIONS: dict[ExecutionStatus, frozenset[ExecutionStatus]] = {
             ExecutionStatus.PAUSED,
             ExecutionStatus.CANCELLING,
             ExecutionStatus.RECONCILIATION_REQUIRED,
+            # The pause came after the last safe point: the run ends instead.
+            ExecutionStatus.COMPLETED,
             ExecutionStatus.FAILED,
             ExecutionStatus.INTERRUPTED,
         }

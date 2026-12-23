@@ -29,6 +29,7 @@ from openprogram.host.backend.sandbox_snapshots import (
     get_sandbox_snapshot_registry,
 )
 from openprogram.host.sandbox.network_policy import EgressPolicyEvaluator, parse_domains
+from openprogram.state import work
 from openprogram.state.safeguards.dlp import get_dlp_engine
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
@@ -872,6 +873,7 @@ class SandboxManager:
                     workspace_id=clean_ws,
                     allow_local_loopback=allow_local_loopback,
                 )
+        work.added(work.SANDBOXES)
         rec = self.get_sandbox(sandbox_id, workspace_id=clean_ws)
         assert rec is not None
         return rec
@@ -928,6 +930,18 @@ class SandboxManager:
             (*params, lim),
         )
         return [_row_to_sandbox_dict(r) for r in rows]
+
+    def next_hibernation(self) -> float | None:
+        """When the next ready sandbox has been idle for its limit, if nobody uses it until then."""
+        row = self._store.fetchone(
+            """
+            SELECT MIN(COALESCE(last_activity_at, created_at) + idle_hibernate_s) AS due
+            FROM managed_sandboxes
+            WHERE status = 'ready' AND idle_hibernate_s > 0 AND expires_at > ?
+            """,
+            (float(self._clock()),),
+        )
+        return float(row["due"]) if row is not None and row["due"] is not None else None
 
     def list_idle_hibernate_candidates(
         self,
@@ -1612,6 +1626,7 @@ class SandboxManager:
                         parent.get("image_id"),
                     ),
                 )
+        work.added(work.SANDBOXES)
         rec = self.get_sandbox(child_id, workspace_id=parent["workspace_id"])
         assert rec is not None
         return rec
@@ -2352,6 +2367,7 @@ class SandboxManager:
                         sandbox_id,
                     ),
                 )
+            work.added(work.SANDBOXES)
             fresh = self.get_sandbox(sandbox_id, workspace_id=str(rec["workspace_id"]))
             assert fresh is not None
             return {"sandbox": fresh, "woke": True, "checkpoint": ckpt}

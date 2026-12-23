@@ -9,6 +9,7 @@
 <tbody>
 <tr><th scope="row">运行中（桌面 App、<code translate="no">openprogram worker start</code>、前台 <code translate="no">openprogram web</code>）</th><td>该 Worker，在对应的 Web UI 会话里实时显示</td><td>内置浏览器、频道桥接、会话设置</td></tr>
 <tr><th scope="row">没有，或用了 <code translate="no">--standalone</code>（<code translate="no">OPENPROGRAM_PRINT_IN_PROCESS=1</code>）</th><td>当前进程</td><td>没有浏览器和频道</td></tr>
+<tr><th scope="row">无法验证 Worker</th><td>未提交回合</td><td>以状态码 1 退出，错误类型为 <code translate="no">worker_unverified</code>。请核对当前 profile 及 <code translate="no">openprogram worker status</code> 的结果。</td></tr>
 </tbody>
 </table>
 <table class="stack">
@@ -18,6 +19,7 @@
 <tr><th scope="row">Ctrl-C 或 SIGTERM</th><td>像 Web UI 的停止键一样在 Worker 上停止这一轮，最多等 30 秒让它结束（再来一个信号后等 2 秒）；退出码 130，SIGTERM 为 143。等待中 Worker 重启也不会丢掉这次停止：命令重新连接，在回来的 Worker 上停止这一轮。Worker 没有确认停止时，stderr 会说明这一轮可能仍在运行</td></tr>
 <tr><th scope="row">在 Web UI 里停止</th><td>stderr 打印 <code translate="no">[cancelled]</code>，退出码 130；已输出的部分回复留在会话里</td></tr>
 <tr><th scope="row">Worker 报错</th><td>打印到 stderr，退出码 1</td></tr>
+<tr><th scope="row">这一轮的结束写不进去（磁盘已满）</th><td>30 秒后把原因写到 stderr，退出码 1；worker 继续重试</td></tr>
 <tr><th scope="row">Worker 重启（部署、更新）</th><td>命令重新连接，跟随同一轮次直到结束</td></tr>
 <tr><th scope="row">三分钟内没有 Worker 回来，或轮次已被中断</th><td>命令会说明；Web UI 会话显示停在哪里</td></tr>
 </tbody>
@@ -58,7 +60,11 @@ openprogram sessions send a41c "use the new one"</code></pre>
 <tr><th scope="row"><code translate="no">·</code></th><td>空闲</td></tr>
 </tbody>
 </table>
-<p><code translate="no">sessions watch</code> 的退出码：会话做完为 0；到 <code translate="no">--timeout</code> 还在运行或失败为 1；需要你回答时立即结束，为 3。</p>
+<p><code translate="no">sessions send</code> 默认等待回复。<code translate="no">--timeout</code> 指定等待秒数，须为正整数，默认 300，超过 3600 按 3600 计算。<code translate="no">--output-format stream-json</code> 也使用这个时限。</p>
+<p>超时返回退出码 1。Worker 上的回合可能仍在运行，重发前请先核对会话或执行状态。在独立进程模式下，CLI 只停止本次启动的回合，并留出清理时间。</p>
+<p>用 <code translate="no">sessions send --no-wait</code> 发送消息，Worker 接收后会返回 <code translate="no">execution_id</code>。用 <code translate="no">sessions watch</code> 跟踪这个 ID 对应的运行。如果发送结果无法确认，请先用 <code translate="no">sessions read</code> 检查会话再决定是否重发。Worker 可能已经接收了消息。</p>
+<p><code translate="no">sessions watch</code> 和 <code translate="no">sessions stop</code> 需要正在运行的 Worker。等待结束时，运行完成返回 0，需要你回答返回 3，超时、失败、取消或结果无法确认返回 1。超时仅结束等待，任务仍可继续运行。</p>
+<p>Worker 已停止时，仍可读取历史记录，也可以向整个会话发送普通消息。用 <code translate="no">--standalone</code> 指定在当前进程中运行。向分支发送消息或使用 <code translate="no">--from</code>、<code translate="no">--steer</code>、<code translate="no">--no-wait</code> 都需要 Worker 的会话命令，不能与 <code translate="no">--standalone</code> 或 <code translate="no">--output-format stream-json</code> 一起使用。</p>
 <p><code translate="no">sessions delete</code> 在永久删除前先询问。脚本里或用 <code translate="no">--json</code> 时要加 <code translate="no">--yes</code>；不加则什么都不删，退出码为 2。</p>
 <h2>隔离环境</h2>
 <pre translate="no"><code>openprogram --profile ci --print "..."</code></pre>

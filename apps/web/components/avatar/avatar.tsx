@@ -94,6 +94,8 @@ export interface AvatarProps {
    *  its box. Either way the box grows to exactly 18 px on its
    *  control's hover (HOVER_POP_FILL). */
   fit?: BotFitRule;
+  /** ``bot`` only: one of a set to pick from, prepared when the page is idle. */
+  sample?: boolean;
 }
 
 /** Best-effort one-char extraction from a display name. Handles
@@ -167,6 +169,7 @@ export function Avatar({
   mood,
   decorative,
   fit,
+  sample,
 }: AvatarProps) {
   const kind: AvatarKind = config?.kind ?? "dicebear";
   const style: AvatarStyle = config?.style ?? "shapes";
@@ -277,6 +280,7 @@ export function Avatar({
         label={decorative ? "" : name}
         className={className}
         fit={fit}
+        sample={sample}
       />
     );
   }

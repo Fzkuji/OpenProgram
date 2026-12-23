@@ -109,7 +109,9 @@ jobs:
           ref: ${{ env.RELEASE_REF }}
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: "0.11.16"
+          version: "0.13.17"
+      - name: Check that the pinned Python has its security releases
+        run: python3 scripts/release/python-pin.py
       # A key the released code does not trust is as good as none: an App built
       # against it could never accept an update.
       - name: Check the update signing key
@@ -121,7 +123,7 @@ jobs:
           if [ -n "$UPDATE_SIGNING_KEY" ]; then
             key_file="$RUNNER_TEMP/update-signing-key.pem"
             (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key_file")
-            if public_key="$(uv run --no-project --with zstandard --with cryptography \
+            if public_key="$(uv run --no-project --with zstandard --with cryptography --with orjson \
                 python scripts/release/publish-updates.py public-key --signing-key "$key_file")" \
               && [ -n "$public_key" ] \
               && grep -qF "$public_key" openprogram/operations/self_update/official/signing.py \
@@ -166,7 +168,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: "0.11.16"
+          version: "0.13.17"
       - name: Verify version
         run: python scripts/release/verify-release-version.py --tag "${RELEASE_TAG}"
       - name: Build developer Python distributions
@@ -212,7 +214,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: "0.11.16"
+          version: "0.13.17"
       # The embedded Tailscale sidecar (apps/tailnet) goes into the runtime.
       - uses: actions/setup-go@v6
         with:
@@ -330,7 +332,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: "0.11.16"
+          version: "0.13.17"
       - uses: actions/setup-go@v6
         with:
           go-version-file: apps/tailnet/go.mod
@@ -360,6 +362,7 @@ jobs:
       - name: Build the base
         env:
           OPENPROGRAM_RELEASE_SIGN_IDENTITY: ${{ matrix.signing == 'signed' && vars.MAC_SIGNING_IDENTITY || '' }}
+          OPENPROGRAM_NOTARY_KEYCHAIN: ${{ matrix.signing == 'signed' && format('{0}/openprogram-ci-signing/signing.keychain-db', runner.temp) || '' }}
         run: bash scripts/release/build-release-seed.sh "$RUNNER_TEMP/layer-build"
       - name: Remove macOS signing keychain
         if: always() && matrix.signing == 'signed'
@@ -381,7 +384,7 @@ jobs:
               fi
             done
           done
-          uv run --no-project --python 3.12 --with zstandard --with cryptography --with httpx \
+          uv run --no-project --python 3.12 --with zstandard --with cryptography --with httpx --with orjson \
             python scripts/release/publish-updates.py upload-runtime-layer \
             --base "$base" --platform "${{ matrix.platform }}-${{ matrix.arch }}" ${tailnet[@]+"${tailnet[@]}"}
 
@@ -412,7 +415,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: "0.11.16"
+          version: "0.13.17"
       # Every sealed version carries the embedded Tailscale sidecar (bin/openprogram-tailnet).
       - uses: actions/setup-go@v6
         with:
@@ -448,6 +451,7 @@ jobs:
       - name: Build the seed
         env:
           OPENPROGRAM_RELEASE_SIGN_IDENTITY: ${{ matrix.signing == 'signed' && vars.MAC_SIGNING_IDENTITY || '' }}
+          OPENPROGRAM_NOTARY_KEYCHAIN: ${{ matrix.signing == 'signed' && format('{0}/openprogram-ci-signing/signing.keychain-db', runner.temp) || '' }}
         run: bash scripts/release/build-release-seed.sh "$RUNNER_TEMP/seed-build"
       - name: Remove macOS signing keychain
         if: always() && matrix.signing == 'signed'
@@ -514,7 +518,7 @@ jobs:
         run: python scripts/release/verify-release-version.py --tag "${RELEASE_TAG}"
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: "0.11.16"
+          version: "0.13.17"
       - name: Show the Windows toolchain
         if: matrix.platform == 'win'
         continue-on-error: true
@@ -762,7 +766,7 @@ jobs:
             fi
             seed=(--seed apps/desktop/build/seed)
           fi
-          uv run --no-project --python 3.12 --with zstandard --with cryptography --with httpx \
+          uv run --no-project --python 3.12 --with zstandard --with cryptography --with httpx --with orjson \
             python scripts/release/publish-updates.py upload-shell-layer \
             --app "$app" --platform "${{ matrix.runtime_platform }}-${{ matrix.arch }}" "${seed[@]}" \
             ${{ inputs.rehearse && '--no-upload' || '' }}

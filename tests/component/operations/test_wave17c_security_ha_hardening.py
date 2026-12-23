@@ -89,7 +89,6 @@ def _isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(home / ".openprogram"))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(home / ".openprogram"))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     state = home / ".openprogram"
@@ -604,7 +603,7 @@ def test_wave17c_workflow_fork_hijack_parallel_diagram_injection_and_trigger_dlq
     assert client.get("/api/triggers/dlq?workspace_id=ws-a", headers={"Authorization": f"Bearer {tok_unbound}"}).status_code == 403
     assert client.get("/api/evals/tests/quarantine?workspace_id=ws-a", headers={"Authorization": f"Bearer {tok_unbound}"}).status_code == 403
     assert client.post(f"/api/triggers/dlq/{dlq_id}/replay", headers={"Authorization": f"Bearer {tok_unbound}"}).status_code == 403
-    assert not _routes_webhooks._actor_can_access_trigger_ws({"speaker_kind": "api_key", "scopes": ["triggers:read"]}, "default")
+    assert not _routes_webhooks._may_use_workspace({"speaker_kind": "api_key", "scopes": ["triggers:read"]}, "default")
     assert not _routes_workflows._actor_can_access_wf_workspace({"speaker_kind": "api_key", "scopes": ["workflows:read"]}, "default")
 
     engine.registry.register(

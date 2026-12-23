@@ -79,7 +79,7 @@
 <tr><th scope="row">Delta merge</th><td>Same block, within 25 ms and under 16 KiB. Never across nodes or blocks.</td></tr>
 <tr><th scope="row">Checkpoint</th><td>To <code translate="no">Call.metadata.stream</code> every 0.25 s or 64 KiB of new content, skipped for ephemeral streams</td></tr>
 <tr><th scope="row">Frame size</th><td>Target 64 KiB, inline preview 32 KiB. The parent rejects a child frame over 96 KiB.</td></tr>
-<tr><th scope="row">Send queue</th><td>256 frames and 4 MiB per connection. Adjacent <code translate="no">block_delta</code> frames of one block with continuous revisions merge; other operations are critical.</td></tr>
+<tr><th scope="row">Send queue</th><td>Each connection holds at most 256 frames and 4 MiB. The queue merges adjacent <code translate="no">block_delta</code> frames only for the same session, node and block, with consecutive revisions and a combined serialized size of at most 32 KiB. A larger pair stays separate. Other execution stream operations are critical.</td></tr>
 </tbody>
 </table>
 </details>

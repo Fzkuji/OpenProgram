@@ -88,14 +88,13 @@ button.user-attach-chip {
   border-radius: var(--radius-2xl);
   overflow: hidden;
   box-shadow: var(--composer-shadow);
-  transition: box-shadow var(--motion-medium) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+  transition: box-shadow var(--motion-medium) var(--ease-standard);
 }
 button.user-attach-photo-single {
   cursor: zoom-in;
 }
 button.user-attach-photo-single:hover {
   box-shadow: var(--composer-shadow-focus);
-  transform: translateY(-1px);
 }
 .user-attach-photo-single::after,
 .user-attach-photo-tile::after {
@@ -142,7 +141,7 @@ button.user-attach-photo-single:hover {
   overflow: hidden;
   box-shadow: var(--composer-shadow);
   cursor: zoom-in;
-  transition: box-shadow var(--motion-medium) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+  transition: box-shadow var(--motion-medium) var(--ease-standard);
 }
 .user-attach-photo-grid.is-count-3 .user-attach-photo-tile {
   height: 94px;
@@ -153,7 +152,6 @@ button.user-attach-photo-single:hover {
 }
 .user-attach-photo-tile:hover {
   box-shadow: var(--composer-shadow-focus);
-  transform: scale(1.01);
   z-index: 1;
 }
 .user-attach-photo-tile img {
@@ -180,13 +178,14 @@ button.user-attach-photo-single:hover {
   gap: 6px;
   max-width: 100%;
 }
+/* Concentric: 12px outer (`--radius-xl`) = 6px padding + 6px inner icon well (`--radius-sm`). */
 .user-attach-file-card {
   display: inline-flex;
   align-items: center;
   gap: 10px;
   min-width: 184px;
   max-width: 260px;
-  padding: 9px 12px;
+  padding: 6px 10px 6px 6px;
   border: 1px solid color-mix(in srgb, var(--border) 42%, transparent);
   border-radius: var(--radius-xl);
   background: var(--user-msg-bg);
@@ -194,7 +193,7 @@ button.user-attach-photo-single:hover {
   text-align: left;
   color: inherit;
   font: inherit;
-  transition: box-shadow var(--motion-medium) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+  transition: box-shadow var(--motion-medium) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
 }
 button.user-attach-file-card {
   cursor: pointer;
@@ -202,7 +201,6 @@ button.user-attach-file-card {
 button.user-attach-file-card:hover {
   box-shadow: var(--composer-shadow-focus);
   border-color: color-mix(in srgb, var(--border) 75%, transparent);
-  transform: translateY(-1px);
 }
 .user-attach-file-icon {
   display: flex;
@@ -211,7 +209,7 @@ button.user-attach-file-card:hover {
   flex-shrink: 0;
   width: 34px;
   height: 34px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--bg-primary);
 }
 .user-attach-file-copy {
@@ -238,23 +236,15 @@ button.user-attach-file-card:hover {
   text-overflow: ellipsis;
 }
 
-/* Attachment preview overlay (components/chat/messages/attachments/attachment-preview.tsx) */
-.attach-preview-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: calc(var(--z-fullscreen) + 1);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--scrim-attachment-preview);
-  backdrop-filter: blur(2px);
-  animation: overlayIn 140ms ease-out;
-}
+/* Attachment preview dialog (components/chat/messages/attachments/attachment-preview.tsx) */
 .attach-preview-panel {
   display: flex;
   flex-direction: column;
   width: min(900px, 92vw);
+  max-width: min(900px, 92vw);
   height: min(760px, 86vh);
+  padding: 0;
+  gap: 0;
   overflow: hidden;
   background: var(--bg-secondary);
   border: 1px solid var(--border);
@@ -263,41 +253,40 @@ button.user-attach-file-card:hover {
 .attach-preview-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
   border-bottom: 1px solid var(--border);
 }
 .attach-preview-name {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   color: var(--text-primary);
   font-size: var(--fs-sm);
+  font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.attach-preview-download {
-  color: var(--text-muted);
+.attach-preview-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.attach-preview-count {
   font-size: var(--fs-xs);
-  text-decoration: none;
-}
-.attach-preview-download:hover {
-  color: var(--text-primary);
-}
-.attach-preview-close {
-  width: var(--ui-button-h-xs);
-  height: var(--ui-button-h-xs);
-  border: none;
-  border-radius: var(--radius-xl);
-  background: transparent;
   color: var(--text-muted);
-  font-size: var(--fs-title);
-  line-height: 1;
-  cursor: pointer;
+  padding: 0 2px;
 }
 .attach-preview-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+/* Suppress DocumentWindow's inner toolbar inside AttachmentPreview so the
+   modal never stacks a second header or exposes hashed temp filenames. */
+.attach-preview-body [data-document-window="true"] > [role="toolbar"] {
+  display: none;
 }
 .attach-preview-body > iframe {
   width: 100%;

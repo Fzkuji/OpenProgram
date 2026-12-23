@@ -1,0 +1,210 @@
+"""What a command prints is stored once, in full up to the kept size, and in
+transactions short enough for the other conversations sharing the database."""
+from __future__ import annotations
+
+import io
+import sqlite3
+import threading
+import time
+
+import pytest
+
+from openprogram.host.processes import output, progress
+from openprogram.host.processes.store import ProcessStore
+
+MIB = 1024 * 1024
+
+
+@pytest.fixture
+def store(tmp_path):
+    return ProcessStore(tmp_path / "processes.db")
+
+
+@pytest.fixture
+def record(store):
+    return store.create(session_id="conversation", execution_id=None, tool_call_id=None,
+                        command="make", cwd="/work", backend_id="local")
+
+
+def _numbers(count):
+    return b"".join(b"%07d\n" % number for number in range(count))
+
+
+def _rows(store):
+    with sqlite3.connect(store.path) as db:
+        return db.execute("SELECT position,length(body) FROM process_output ORDER BY position").fetchall()
+
+
+def test_an_output_of_two_mebibytes_is_kept_whole(store, record):
+    printed = _numbers(2 * MIB // 8)
+    for at in range(0, len(printed), 100_000):
+        assert store.append_output(record["id"], printed[at:at + 100_000])
+    read, missing = store.take(record["id"])
+    assert (read, missing) == (printed, 0)
+    assert store.take(record["id"]) == (b"", 0)
+    assert store.output(record["id"]) == printed.decode()
+    assert store.output(record["id"], last=16) == printed[-16:].decode()
+    assert not store.get(record["id"])["truncated"]
+
+
+def test_a_longer_output_keeps_both_ends_and_says_what_is_missing(store, record):
+    printed = _numbers(5 * MIB // 8)
+    for at in range(0, len(printed), 200_000):
+        store.append_output(record["id"], printed[at:at + 200_000])
+    read, missing = store.take(record["id"])
+    head, tail = read.split(output.omitted(missing))
+    assert printed.startswith(head) and len(head) >= output.HEAD_BYTES
+    assert printed.endswith(tail) and len(tail) >= output.TAIL_BYTES
+    assert len(head) + missing + len(tail) == len(printed)
+    assert store.get(record["id"])["truncated"]
+    kept = sum(length for _, length in _rows(store))
+    assert kept <= output.HEAD_BYTES + output.TAIL_BYTES + output.TRIM_STEP_BYTES + 2 * output.ROW_BYTES
+
+
+def test_more_output_does_not_rewrite_what_is_stored(store, record):
+    """The cost of a flush may not grow with what was printed before it."""
+    store.append_output(record["id"], _numbers(MIB // 8))
+    written = []
+    connect = sqlite3.connect
+
+    class Counted(sqlite3.Connection):
+        def execute(self, sql, params=()):
+            written.append(sum(len(value) for value in params if isinstance(value, bytes)))
+            return super().execute(sql, params)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sqlite3, "connect", lambda *args, **kw: connect(*args, factory=Counted, **kw))
+        for _ in range(20):
+            store.append_output(record["id"], b"one more line\n")
+    assert sum(written) <= 20 * (output.SHORT_ROW_BYTES + 100)
+
+
+def test_twenty_mebibytes_cost_little_processor_time(store, record):
+    chunk = _numbers(output.FLUSH_BYTES // 8)
+    started = time.thread_time()
+    for _ in range(20 * MIB // len(chunk)):
+        store.append_output(record["id"], chunk)
+    # 0.2 s here; storing every chunk by rewriting the kept output took 25 s.
+    assert time.thread_time() - started < 2.5
+
+
+def test_the_middle_is_not_looked_at_on_every_flush(store, record):
+    store.append_output(record["id"], _numbers(3 * MIB // 8))
+    deletions = []
+    connect = sqlite3.connect
+
+    class Counted(sqlite3.Connection):
+        def execute(self, sql, params=()):
+            deletions.append("position>=" in sql)
+            return super().execute(sql, params)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sqlite3, "connect", lambda *args, **kw: connect(*args, factory=Counted, **kw))
+        for _ in range(40):
+            store.append_output(record["id"], _numbers(output.TRIM_STEP_BYTES // 8 // 20))
+    assert 1 <= sum(deletions) <= 3
+
+
+def test_one_line_without_an_end_is_stored_in_rows(store, record):
+    for _ in range(12):
+        store.append_output(record["id"], b"x" * output.FLUSH_BYTES)
+    assert max(length for _, length in _rows(store)) <= output.ROW_BYTES
+    read, missing = store.take(record["id"])
+    assert len(read.replace(output.omitted(missing), b"")) + missing == 12 * output.FLUSH_BYTES
+
+
+def test_output_of_a_supervisor_of_an_earlier_version_is_still_read(store, record):
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE processes SET output=?,output_start=5,poll_offset=8", (b"earlier\n",))
+    assert store.output(record["id"]) == output.omitted(5).decode() + "earlier\n"
+    assert store.take(record["id"]) == (b"lier\n", 0)
+
+
+def test_deleting_the_record_deletes_its_output(store, record):
+    store.append_output(record["id"], b"text\n")
+    store.update(record["id"], status="exited")
+    store.remove(record["id"])
+    assert _rows(store) == []
+    assert store.append_output(record["id"], b"more") is False
+
+
+def test_a_marker_followed_by_much_output_is_still_found():
+    noise = b"compiling something\n" * 5000
+    found = progress.latest(b"##progress 45/100 samples\n" + noise)
+    assert (found["source"], found["current"]) == ("marker", 45)
+    assert progress.latest(b"\x1b]9;4;1;62\x07" + noise)["current"] == 62
+    assert progress.latest(noise + b"Epoch 3/10\n")["label"] == "epochs"
+
+
+def test_the_pump_stores_lines_that_arrive_together_at_once():
+    source = io.BytesIO(b"line\n" * 100_000)
+    stored = []
+    pump = output.OutputPump(lambda _size: source.read(5), stored.append)
+    assert pump.finish(20)
+    assert b"".join(stored) == b"line\n" * 100_000
+    # 100,000 reads of one line each.
+    assert len(stored) <= 200, len(stored)
+
+
+def test_a_command_waits_while_its_output_is_not_stored():
+    may_store = threading.Event()
+    read = []
+
+    def source(size):
+        if len(read) == 100:
+            return b""
+        read.append(size)
+        return b"x" * size
+
+    pump = output.OutputPump(source, lambda _chunk: may_store.wait(10))
+    with pump._changed:
+        assert pump._changed.wait_for(lambda: len(pump._pending) >= output.PENDING_BYTES, 10)
+        waiting = len(read)
+    may_store.set()
+    assert pump.finish(10) and len(read) == 100
+    assert waiting * 64 * 1024 <= 2 * output.PENDING_BYTES + output.FLUSH_BYTES
+
+
+def test_a_failed_write_does_not_hold_the_command():
+    source = io.BytesIO(b"x" * (4 * MIB))
+
+    def store_nothing(_chunk):
+        raise OSError("disk full")
+
+    pump = output.OutputPump(source.read, store_nothing)
+    assert pump.finish(10) is False and pump.error == "OSError"
+    assert source.read() == b"", "the pipe is read to its end"
+
+
+def test_output_nobody_can_store_is_not_kept_in_memory():
+    left = iter([b"x" * MIB] * 20)
+
+    def store_nothing(_chunk):
+        raise OSError("disk full")
+
+    pump = output.OutputPump(lambda _size: next(left, b""), store_nothing)
+    assert pump.finish(10) is False
+    assert len(pump._pending) <= 2 * output.PENDING_BYTES
+
+
+def test_what_was_read_is_stored_though_the_disk_is_slow_and_the_pipe_stays_open():
+    """The command ended; a process that left its group still holds the pipe."""
+    released, made, writing = threading.Event(), threading.Event(), threading.Event()
+    parts = iter([b"last words"])
+    stored = []
+
+    def store_slowly(chunk):
+        writing.set()
+        made.wait(10)
+        with pump._changed:  # not before the time for reading is over
+            assert pump._changed.wait_for(lambda: pump._ended, 10)
+        stored.append(chunk)
+
+    pump = output.OutputPump(lambda _size: next(parts, None) or (released.wait(10), b"")[1], store_slowly)
+    made.set()
+    try:
+        assert writing.wait(10)
+        assert pump.finish(0.1) is False, "more could have come"
+        assert stored == [b"last words"]
+    finally:
+        released.set()

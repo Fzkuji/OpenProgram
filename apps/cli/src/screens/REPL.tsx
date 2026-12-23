@@ -1,12 +1,13 @@
 import { usePermissionSetting } from './repl/usePermissionSetting.js';
 import { useVimSetting } from '../utils/vimSetting.js';
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { watch, writeFileSync } from 'fs';
 import { basename, dirname } from 'path';
 import { Box, Text, useApp, useInput } from '../runtime/index';
 import type { ScrollBoxHandle } from '../runtime/index';
 import { Shell, ModalHost, ToastHost } from '../ui/index.js';
 import { StatsEnvelope, ConnectionState } from '../ws/client.js';
+import type { ChatCommand, SteerCommand } from '../ws/wire.generated.js';
 import { BottomBar } from '../components/BottomBar.js';
 import { GoalStatus } from '../components/GoalStatus.js';
 import { Messages } from '../components/Messages.js';
@@ -15,12 +16,14 @@ import { Turn } from '../components/Turn.js';
 import { TranscriptViewport } from '../components/TranscriptViewport.js';
 import { PromptInput } from '../components/PromptInput/PromptInput.js';
 import { handleSlash } from '../commands/handler.js';
-import { handleDomainSlash, isUrgentSlashCommand } from '../commands/domainCommands.js';
+import { handleDomainSlash, isUrgentSlashCommand, type SessionPickerContext } from '../commands/domainCommands.js';
 import {
   loadBackendCommands,
   findBackendCommand,
   invokeBackendCommand,
 } from '../commands/registry.js';
+import { getDraft, setDraft } from '../utils/draftStore.js';
+import { LEFT_UNANSWERED, MAY_HAVE_ARRIVED, NOT_SENT, type QueueHold, type SentMessage } from './repl/sentMessage.js';
 import { loadHistory, appendHistory } from '../utils/history.js';
 import { copyToClipboard } from '../utils/clipboard.js';
 import { exportTarget } from '../utils/fileCompletions.js';
@@ -49,8 +52,10 @@ import { ChannelActivityFeed } from '../components/ChannelActivityFeed.js';
 import type { SettingRow } from '../components/SettingsPanel.js';
 import type { JobRow } from '../ws/client.js';
 import { randomLocalId, renderModel } from './repl/helpers.js';
-import { stopForeground, type PendingSend, type StopState } from './repl/cancelExecution.js';
-import { compactionOperation } from './repl/wsHandlers/handleChatResponse.js';
+import { stopForeground } from './repl/cancelExecution.js';
+import { useTurnQueue } from './repl/useTurnQueue.js';
+import { TurnLifecycle } from './repl/turnLifecycle.js';
+import { compactionOperation, selectBranch } from './repl/wsHandlers/handleChatResponse.js';
 import { buildPickerNode } from './repl/pickerRouter.js';
 import { EMPTY_LIST, type ConversationList } from './repl/conversationList.js';
 import { useWsEvents } from './repl/useWsEvents.js';
@@ -58,7 +63,7 @@ import { makeCredentialsClient } from '../utils/providerAccounts.js';
 import { KeybindingsProvider } from '../keybindings/KeybindingsContext.js';
 import { bindingMatches, keybindingsPath, loadBindings } from '../keybindings/resolve.js';
 import { ToolExpansionContext } from '../components/tools/ToolRow.js';
-import { enqueue, nextToSend, removeAt, takeAt, type QueuedMessage } from '../utils/messageQueue.js';
+import { nextToSend, removeAt, takeAt, type QueuedMessage } from '../utils/messageQueue.js';
 import {
   attachmentFromPath,
   buildOutgoing,
@@ -70,6 +75,21 @@ import { EMPTY_CREDENTIALS, type CredentialList, type AddStarted } from '../util
 
 export type { REPLProps } from './repl/types.js';
 
+// An earlier visit to the same branch is still a different selection.
+// Retire outstanding listeners synchronously, before React paints again.
+function useControlScope() {
+  const controller = useRef<AbortController | null>(null);
+  controller.current ??= new AbortController();
+  useEffect(() => () => controller.current?.abort(), []);
+  return {
+    signal: controller.current.signal,
+    invalidate() {
+      controller.current?.abort();
+      controller.current = new AbortController();
+    },
+  };
+}
+
 export const REPL: React.FC<REPLProps> = ({
   client,
   initialAgent,
@@ -79,10 +99,21 @@ export const REPL: React.FC<REPLProps> = ({
 }) => {
   const app = useApp();
   const [committed, setCommitted] = useState<Turn[]>([]);
-  const [streaming, setStreaming] = useState<Turn | null>(null);
+  const [streaming, setStreamingState] = useState<Turn | null>(null);
+  // Several frames can arrive before the next render: the ref already holds
+  // what the last of them made of the turn.
+  const streamingRef = useRef<Turn | null>(null);
+  const setStreaming = useCallback((next: React.SetStateAction<Turn | null>) => {
+    streamingRef.current = typeof next === 'function' ? next(streamingRef.current) : next;
+    setStreamingState(streamingRef.current);
+  }, []);
   const [agent, setAgent] = useState<string | undefined>(initialAgent);
   const [model, setModel] = useState<string | undefined>(undefined);
-  const [conversationId, setConversationId] = useState<string | undefined>(initialConversation);
+  const [conversationId, selectConversation] = useState<string | undefined>(initialConversation);
+  const selectedId = useRef(initialConversation);
+  const sessionScope = useControlScope();
+  const viewScope = useControlScope();
+  const pickerScope = useRef<SessionPickerContext | undefined>(undefined);
   const [activity, setActivity] = useState<Activity | null>(null);
   const [stats, setStats] = useState<StatsEnvelope['data'] | undefined>(undefined);
   const [tick, setTick] = useState(0);
@@ -188,9 +219,21 @@ export const REPL: React.FC<REPLProps> = ({
     return () => { if (timer) clearTimeout(timer); watcher?.close(); };
   }, []);
   // Messages typed while the turn runs; sent one per turn when it ends.
-  const [queued, setQueued] = useState<QueuedMessage[]>([]);
+  const queue = useTurnQueue(conversationId);
+  const { queued, setQueued } = queue;
   const queuedRef = useRef(queued);
   queuedRef.current = queued;
+  // The conversation whose queue waits (`QueueHold`).
+  const [heldConversation, setHeldConversation] = useState<string | undefined>(undefined);
+  const holdRef = useRef<QueueHold | null>(null);
+  const setHold = useCallback((hold: QueueHold | null) => {
+    holdRef.current = hold;
+    setHeldConversation(hold?.sessionId);
+  }, []);
+  const typedTextRef = useRef('');
+  // The conversation made here that no Worker is known to have.
+  const unstoredRef = useRef<string | undefined>(undefined);
+  const [endedTurns, setEndedTurns] = useState(0);
   // Tool output shown whole (the expand key) or folded.
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const agentSetRef = useRef(false);
@@ -234,14 +277,6 @@ export const REPL: React.FC<REPLProps> = ({
     void loadBackendCommands();
   }, []);
 
-  useEffect(() => {
-    return client.on((ev) => {
-      if (ev.type === 'projects_list' && Array.isArray(ev.data.projects)) {
-        setProjectsList(ev.data.projects as ProjectRow[]);
-      }
-    });
-  }, [client]);
-
   const pushSystem = (text: string) =>
     setCommitted((m) => [
       ...m,
@@ -251,46 +286,137 @@ export const REPL: React.FC<REPLProps> = ({
   const startTurn = (verb: string) =>
     setActivity({ verb, startedAt: Date.now() });
 
-  const executionIdRef = useRef<string | undefined>(undefined);
-  const executionVersionRef = useRef<number | undefined>(undefined);
-  // The send the current turn started from: a stop names it until the ack
-  // names the execution.
-  const pendingSendRef = useRef<PendingSend | null>(null);
-  // The stop of the turn in progress: every press sends it again with the
-  // same command id; the next turn starts a new one.
-  const stopRef = useRef<StopState>({ commandId: null });
-
-  const finishTurn = () => {
+  const [turn] = useState(() => new TurnLifecycle());
+  const leaveView = () => {
+    retirePermission();
+    viewScope.invalidate();
+    setPickerKind(kind => kind === 'branch' || kind === 'project' || kind === 'harness' ? null : kind);
+  };
+  const leaveSelection = () => {
+    leaveView();
+    sessionScope.invalidate();
+  };
+  const selectQueueBranch: typeof queue.selectBranch = (sid, branch, source) => {
+    const previous = queue.expectedBranch(sid);
+    queue.selectBranch(sid, branch, source);
+    if (previous !== queue.expectedBranch(sid)) leaveView();
+  };
+  const setConversationId: React.Dispatch<React.SetStateAction<string | undefined>> = update => {
+    const value = typeof update === 'function' ? update(selectedId.current) : update;
+    if (value === selectedId.current) {
+      if (value && !turn.pending) reads.reload();
+      return;
+    }
+    reads.retire();
+    const left = turn.unanswered;
+    if (left && selectedId.current === unstoredRef.current) {
+      // No list names this conversation unless the Worker has stored it, so
+      // its queue may never be seen again.
+      turn.finish();
+      queue.giveBack([{ id: left.rowId, text: left.text, attachments: left.attachments }], null);
+    } else {
+      turn.reject('unconfirmed');
+    }
+    turn.detach();
+    setHold(null);
+    if (value) turn.waitForView();
+    leaveSelection();
+    selectedId.current = value;
     setActivity(null);
-    stopRef.current = { commandId: null };
-    executionIdRef.current = undefined;
-    executionVersionRef.current = undefined;
-    pendingSendRef.current = null;
+    setStreaming(null);
+    selectConversation(value);
+  };
+  const newConversation = () => {
+    const unanswered = turn.unanswered && selectedId.current === unstoredRef.current;
+    setConversationId(undefined);
+    setConversationTitle(undefined);
+    setStreaming(null);
+    setCommitted([]);
+    if (unanswered) pushSystem(LEFT_UNANSWERED);
+  };
+  const controls: SessionPickerContext = {
+    client, pushSystem, currentConversation: conversationId,
+    branchId: queue.expectedBranch(),
+    signal: sessionScope.signal,
+    viewSignal: viewScope.signal,
+    waitingForView: () => turn.waitingForView,
+    isCurrent: () => selectedId.current === conversationId,
+    startCheckout: () => {
+      reads.retire();
+      leaveView();
+      queue.checkoutStarted();
+      turn.checkoutStarted();
+    },
+    finishCheckout: (outcome, branch) => {
+      if (!conversationId || client.getState() !== 'connected') return;
+      if (outcome === 'refused' || outcome === 'unchanged') {
+        turn.viewed();
+        if (queue.expectedBranch() === undefined) reads.reload();
+        return;
+      }
+      // The previous branch may keep running. Only a matching read of
+      // the destination can release input, including after a lost reply.
+      if (outcome === 'switched') {
+        selectBranch(conversationId, branch);
+        queue.selectBranch(conversationId, branch, 'checkout');
+      }
+      turn.reject('unconfirmed');
+      turn.detach();
+      setHold(null);
+      setStreaming(null);
+      setActivity(null);
+      reads.reload();
+    },
+  };
+  const finishTurn = () => {
+    if (turn.executionId && unstoredRef.current === selectedId.current) unstoredRef.current = undefined;
+    turn.finish();
+    setEndedTurns(count => count + 1);
+    setActivity(null);
   };
 
-
   const vimEnabled = useVimSetting(client);
-  const { setPermissionMode, permissionForSubmit } = usePermissionSetting(
+  const {
+    setPermissionMode, restorePermission, retirePermission, permissionForSubmit, assignSession: keepChosenPermission,
+  } = usePermissionSetting(
     client, conversationId, permissionMode, setPermissionModeState, pushSystem,
+    () => selectedId.current === conversationId && !turn.waitingForView ? queue.expectedBranch() : undefined,
   );
-  useWsEvents({
+  const reads = useWsEvents({
     client,
-    pushSystem, finishTurn,
+    pushSystem, finishTurn, selectQueueBranch,
+    identifyAdmittedBranch(sid, branch) {
+      // An admission names the original turn, never the current selection
+      // of another client. Only a branchless draft needs that identity.
+      if (typeof branch !== 'string' || !branch || selectedId.current !== sid
+        || turn.waitingForView || queue.expectedBranch(sid) !== null) return;
+      selectBranch(sid, branch);
+      selectQueueBranch(sid, branch, 'admission');
+    },
     bellEnabled, conversationId, chosenChannel, chosenAccount,
     setConversationId, setStreaming, setActivity, setCommitted,
     setTokensByConv, setWindowByConv, setTokenStatsByConv,
-    setStats, setModel, setAgent, setAgentsList, setModelsList, setBranchesList,
+    setStats, setModel, setAgent, setAgentsList, setModelsList,
     setSettingsRows, setJobsList, setSelectedJob,
     setChannelAccounts, setConversations, listOpen: pickerKind === 'resume',
     setQrAscii, setQrStatus,
     setPickerKind, setPendingDecisions, setChosenChannel, setChosenAccount,
-    setConversationTitle, setConnState,
-    setThinkingEffort, setPermissionMode: setPermissionModeState,
+    setConversationTitle,
+    setConnState: next => {
+      if (next === 'disconnected') leaveView();
+      setConnState(next);
+    },
+    setThinkingEffort, restorePermission,
     setSearchResults, setContextSearchQuery, setSessionLiveByConv,
     setChannelActivityByConv,
     agentSetRef, sessionAliasesPrintRef, sessionAliasesRef,
-    executionIdRef,
-    executionVersionRef,
+    turn, streamingRef, holdRef, setHold,
+    isDraft: id => id === unstoredRef.current,
+    stored: id => { if (id === unstoredRef.current) unstoredRef.current = undefined; },
+    isElsewhere: (id) => {
+      const machine = conversations.rows.find((row) => row.id === id)?.machine_id;
+      return Boolean(machine && machine !== 'local');
+    },
   });
 
   // ``openprogram --resume <id>`` seeds the id through the launcher
@@ -298,19 +424,51 @@ export const REPL: React.FC<REPLProps> = ({
   // transcript and the session's settings show before the user types.
   // Ctrl-C and Esc stop the branch's foreground operation on the first
   // press: a turn that streams or has been sent, else a /compact.
-  const stopCurrent = () => stopForeground({
-    client,
-    running: Boolean(streaming) || pendingSendRef.current !== null,
-    executionId: executionIdRef.current || streaming?.executionId,
-    expectedVersion: executionVersionRef.current,
-    pendingSend: pendingSendRef.current,
-    sessionId: conversationId,
-    operationId: compactionOperation(conversationId),
-    state: stopRef.current,
-    pushSystem,
-    newCommandId: randomLocalId,
-  });
+  const stopCurrent = () => {
+    if (client.getState() !== 'connected') {
+      if (turn.unanswered) {
+        turn.reject('unconfirmed', MAY_HAVE_ARRIVED);
+        return 'turn';
+      }
+      // A disconnected socket cannot own a chat. Take back only messages
+      // not yet written, keeping held retries under their original keys.
+      const unwritten = queuedRef.current.filter(row => !row.delivery);
+      if (unwritten.length && !turn.busy) {
+        queue.giveBack(unwritten);
+        setQueued(rows => rows.filter(row => !!row.delivery));
+        pushSystem(NOT_SENT);
+        return 'turn';
+      }
+    }
+    turn.stopAdmission();
+    return stopForeground({
+      client,
+      running: Boolean(streamingRef.current) || turn.busy,
+      executionId: turn.executionId,
+      expectedVersion: turn.version,
+      pendingSend: turn.pending,
+      sessionId: conversationId,
+      operationId: compactionOperation(conversationId),
+      state: turn.stop,
+      pushSystem,
+      newCommandId: randomLocalId,
+    });
+  };
 
+  const leave = () => {
+    const send = turn.unanswered;
+    const unsent = [...(send?.lost ? [send] : []), ...(queue.returned ?? []), ...queuedRef.current];
+    const from = queue.selected;
+    const to = conversationId && conversationId === unstoredRef.current && (!send || send.lost)
+      ? queue.newDraft : from;
+    const typed = pickerKind ? getDraft(from) : typedTextRef.current;
+    const text = [...unsent.map(row => row.text), typed, to !== from ? getDraft(to) : ''].filter(Boolean).join('\n\n');
+    // The mounted editor also saves on unmount.
+    typedTextRef.current = from === to ? text : '';
+    if (to !== from) setDraft(from, '');
+    setDraft(to, text);
+    app.exit();
+  };
 
   // Double-press Ctrl+C to exit (Claude Code / Hermes pattern).
   // First press: surface a "Press Ctrl+C again to exit" hint in
@@ -328,8 +486,8 @@ export const REPL: React.FC<REPLProps> = ({
     // While a new shortcut is recorded every key is the recorder's.
     if (pickerKind === 'shortcut_record') return;
     if (key.ctrl && input === 'c') {
-      // Running: the first press stops it (Claude Code, Codex).
-      if (stopCurrent()) return;
+      const unanswered = client.getState() !== 'connected' || !!turn.unanswered;
+      if (stopCurrent() && !unanswered) return;
       // Idle: double Ctrl-C exits the app (unchanged).
       const now = Date.now();
       const recent = now - lastCtrlCRef.current <= 800
@@ -338,7 +496,7 @@ export const REPL: React.FC<REPLProps> = ({
         if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
         exitTimerRef.current = null;
         setExitPending(false);
-        app.exit();
+        leave();
         return;
       }
       lastCtrlCRef.current = now;
@@ -381,13 +539,26 @@ export const REPL: React.FC<REPLProps> = ({
     }
   });
 
-  const onSubmit = (text: string, attachments: PendingAttachment[] = []) => {
+  const onSubmit = (text: string, attachments: PendingAttachment[] = [], queuedRow?: QueuedMessage) => {
     if (!text.trim()) return;
-    const sendChat = (chatText: string, placed: PendingAttachment[] = []) => {
+    const expanding = !queuedRow && queuedRef.current.some(row => row.rendering && !row.delivery);
+    const sendChat = (chatText: string, placed: PendingAttachment[] = [], typed?: string) => {
+      if (expanding || selectedId.current !== conversationId || !queue.stillSelected()
+        || client.getState() !== 'connected' || turn.waitingForView || turn.busy) {
+        queue.park(chatText, placed, queuedRow);
+        return;
+      }
+      const expectedBranch = queue.expectedBranch();
+      if (expectedBranch === undefined) {
+        queue.park(chatText, placed, queuedRow);
+        pushSystem('Message queued until the conversation’s branch loads.');
+        return;
+      }
       // `@path` to an image or PDF attaches it, like a pasted path.
+      const retry = queuedRow ? queuedRow.retry : queue.takeEdit(chatText, placed);
       let shown = chatText;
       const files = [...placed];
-      for (const { token, path } of mentionedAttachmentPaths(chatText)) {
+      for (const { token, path } of retry ? [] : mentionedAttachmentPaths(chatText)) {
         const made = attachmentFromPath(path, nextAttachmentNumber(files));
         if ('error' in made) {
           pushSystem(made.error);
@@ -397,7 +568,8 @@ export const REPL: React.FC<REPLProps> = ({
         shown = shown.replace(token, made.label);
       }
       const outgoing = buildOutgoing(shown, files);
-      setCommitted((m) => [...m, { id: `u-${Date.now()}`, role: 'user', text: shown }]);
+      const rowId = `u-${randomLocalId()}`;
+      setCommitted((m) => [...m, { id: rowId, role: 'user', text: shown }]);
       if (!conversationTitle && committed.length === 0) {
         // Mirror server-side behaviour: first user message becomes the title.
         setConversationTitle(chatText.slice(0, 50) + (chatText.length > 50 ? '…' : ''));
@@ -406,20 +578,52 @@ export const REPL: React.FC<REPLProps> = ({
       // A new conversation gets its id here, as a Web draft does, so the
       // first turn can be stopped by its send before the ack names it.
       const sessionId = conversationId ?? `local_${randomLocalId()}`;
-      if (!conversationId) setConversationId(sessionId);
-      const requestId = `${randomLocalId()}${randomLocalId()}`;
-      pendingSendRef.current = { sessionId, requestId };
-      client.send({
+      if (!conversationId) {
+        unstoredRef.current = sessionId;
+        queue.assignSession(sessionId);
+        keepChosenPermission(sessionId);
+        leaveSelection();
+        selectedId.current = sessionId;
+        selectConversation(sessionId);
+      }
+      const requestId = retry?.client_request_id ?? `${randomLocalId()}${randomLocalId()}`;
+      const frame: ChatCommand = retry ?? {
         action: 'chat',
         session_id: sessionId,
         client_request_id: requestId,
         agent_id: agent,
+        expected_branch_id: expectedBranch,
         text: outgoing.text,
-        ...(outgoing.attachments.length ? { attachments: outgoing.attachments } : {}),
+        attachments: outgoing.attachments.length ? outgoing.attachments : undefined,
         thinking_effort: thinkingEffort,
-        permission_mode: permissionForSubmit(),
-      } as never);
+        permission_mode: permissionForSubmit(sessionId),
+      };
+      const message: SentMessage = {
+        frame, text: typed ?? shown, attachments: files, rowId, attempts: 1, resent: !!retry,
+        lost: false, waitingSince: Date.now(),
+      };
+      const recover = queue.recover(frame, message.text, files);
+      reads.cancelRefresh();
+      if (holdRef.current?.sessionId === sessionId) setHold(null);
+      turn.submit({ sessionId, requestId }, request_id => client.sendNow({ ...frame, request_id }), (issue, reason) => {
+        setCommitted(rows => rows.filter(row => row.id !== rowId));
+        if (reason && selectedId.current === sessionId && queue.expectedBranch(sessionId) === expectedBranch) {
+          queue.giveBack([{
+            id: requestId, text: message.text, attachments: files,
+            retry: issue === 'unconfirmed' ? frame : undefined,
+          }], sessionId);
+          pushSystem(reason);
+        } else recover(issue);
+        setActivity(null);
+        setStreaming(null);
+      }, message);
     };
+    // Expansion, command registration and local files may have changed
+    // since an unconfirmed send. Its frozen frame is the only safe retry.
+    if (queuedRow?.command || queuedRow?.retry || (!queuedRow && queue.editedRetry(text, attachments))) {
+      sendChat(text, attachments, queuedRow?.command);
+      return;
+    }
     // Save EVERY submitted line — chat messages and slash commands —
     // to up-arrow history. Previously only non-slash-handled inputs
     // landed in history; slash commands like `/channel` would
@@ -429,7 +633,9 @@ export const REPL: React.FC<REPLProps> = ({
       appendHistory(text);
       return [...h, text].slice(-500);
     });
-    if (text.startsWith('/')) {
+    // The Worker strips leading spaces before resolving a command. Apply
+    // Ink’s explicit Goal start rule to the same inputs.
+    if (text.startsWith('/') || /^\s+\/goal(?:\s|$)/i.test(text)) {
       if (text.trim().startsWith('/search')) setSearchBaseDraft('');
       // Open the in-TUI account manager for a provider: prefetch the list so the
       // panel paints populated; open it even if the fetch fails (Add still works
@@ -447,17 +653,29 @@ export const REPL: React.FC<REPLProps> = ({
           });
       };
       const handledDomain = handleDomainSlash(text, {
-        client,
-        pushSystem,
-        openPicker: (kind) => setPickerKind(kind),
-        currentConversation: conversationId,
-        setConversationTitle,
-        resetConversation: () => {
-          setConversationId(undefined);
-          setConversationTitle(undefined);
-          setStreaming(null);
-          setCommitted([]);
+        ...controls,
+        openPicker: kind => {
+          pickerScope.current = controls;
+          setPickerKind(kind);
         },
+        setBranchesList,
+        submitGoal: (command, startsTurn) => {
+          if (startsTurn) {
+            sendChat(command, attachments);
+            return;
+          }
+          if (!conversationId || selectedId.current !== conversationId || !queue.stillSelected()
+            || queue.expectedBranch() === undefined || turn.waitingForView || client.getState() !== 'connected') {
+            pushSystem('Goal command not sent. Wait for this conversation to load and try again.');
+            return;
+          }
+          turn.submitControl(conversationId, id => client.sendNow({
+            action: 'chat', session_id: conversationId, expected_branch_id: queue.expectedBranch(),
+            text: command, client_request_id: id, request_id: id,
+          }), pushSystem);
+        },
+        setConversationTitle,
+        resetConversation: newConversation,
         setHarnessesList,
         setProjectsList,
       });
@@ -468,13 +686,8 @@ export const REPL: React.FC<REPLProps> = ({
         clearCommitted: () => {
           setCommitted([]);
         },
-        newSession: () => {
-          setConversationId(undefined);
-          setConversationTitle(undefined);
-          setStreaming(null);
-          setCommitted([]);
-        },
-        exit: () => app.exit(),
+        newSession: newConversation,
+        exit: leave,
         openPicker: (kind) => setPickerKind(kind),
         openProviderAccounts: openAccountsPanel,
         openClaudeAccounts: () => openAccountsPanel('claude-code'),
@@ -552,18 +765,19 @@ export const REPL: React.FC<REPLProps> = ({
         currentAgent: agent,
         currentModel: model,
         currentConversation: conversationId,
-        submitExecutionCommand: (operation, payload) => {
-          const executionId = executionIdRef.current || streaming?.executionId;
-          const expectedVersion = executionVersionRef.current;
+        submitExecutionCommand: (...[operation, payload]) => {
+          const executionId = turn.executionId;
+          const expectedVersion = turn.version;
           if (!executionId || typeof expectedVersion !== 'number') return false;
-          client.send({
+          const target: Omit<SteerCommand, 'action' | 'payload'> = {
             type: 'execution.command',
-            action: `execution.${operation}` as 'execution.steer' | 'execution.fork' | 'execution.retry',
             command_id: randomLocalId(),
             execution_id: executionId,
             expected_version: expectedVersion,
-            payload,
-          });
+          };
+          if (operation === 'steer') client.send({ ...target, action: 'execution.steer', payload });
+          else if (operation === 'fork') client.send({ ...target, action: 'execution.fork', payload });
+          else client.send({ ...target, action: 'execution.retry', payload });
           return true;
         },
         setTheme: (name: string) => {
@@ -581,13 +795,21 @@ export const REPL: React.FC<REPLProps> = ({
       // composer's expansion semantics.
       const head = text.trim().split(/\s+/)[0]!.slice(1);
       if (findBackendCommand(head)) {
+        if (expanding) {
+          queue.park(text, attachments);
+          return;
+        }
+        const complete = queue.renderCommand(text, attachments, queuedRow);
         void invokeBackendCommand(text, conversationId).then((res) => {
-          if (res?.ok && res.kind === 'prompt' && res.rendered) {
-            sendChat(res.rendered);
+          if (res?.ok && res.kind === 'prompt' && typeof res.rendered === 'string' && res.rendered.trim()) {
+            complete(res.rendered);
           } else if (res?.ok && res.kind === 'local') {
-            sendChat(text);
+            complete(text);
           } else {
-            pushSystem(res?.error || `/${head}: command failed to render.`);
+            complete();
+            if (selectedId.current === conversationId && queue.stillSelected()) {
+              pushSystem(res?.error || `/${head}: command failed to render.`);
+            }
           }
         });
         return;
@@ -599,12 +821,14 @@ export const REPL: React.FC<REPLProps> = ({
   // The branch is free again (the turn finished or was stopped): the
   // oldest queued message becomes the next turn.
   useEffect(() => {
-    if (activity || pickerKind || !queued.length) return;
+    if (activity || turn.busy || turn.waitingForView || connState !== 'connected' || pickerKind || !queued.length) return;
+    if (queue.expectedBranch() === undefined || (heldConversation && heldConversation === conversationId)) return;
     const [next, rest] = nextToSend(queuedRef.current);
+    if (!next) return;
     setQueued(rest);
-    if (next) onSubmit(next.text, next.attachments);
+    onSubmit(next.text, next.attachments, next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activity, pickerKind, queued.length]);
+  }, [activity, pickerKind, queued, connState, turn.waitingForView, heldConversation, conversationId, endedTurns]);
 
   const onCancel = () => { stopCurrent(); };
 
@@ -627,6 +851,7 @@ export const REPL: React.FC<REPLProps> = ({
   // wires the same set of REPL setters and the WS client, so we
   // bundle them through a single ctx object.
   const pickerNode = buildPickerNode({
+    controls: pickerScope.current ?? controls,
     client, colors, pushSystem,
     pickerKind, pendingAttach, pendingDecisions,
     chosenChannel, chosenAccount, conversationId,
@@ -686,6 +911,7 @@ export const REPL: React.FC<REPLProps> = ({
         pickerNode
       ) : (
         <PromptInput
+          key={queue.selected}
           onSubmit={onSubmit}
           busy={!!activity}
           onCancel={onCancel}
@@ -695,10 +921,11 @@ export const REPL: React.FC<REPLProps> = ({
               onSubmit(text, files);
               return;
             }
-            setQueued((q) => enqueue(q, text, files));
+            queue.park(text, files);
           }}
           onTakeQueued={(index) => {
             const [row, rest] = takeAt(queuedRef.current, index);
+            queue.edit(row);
             setQueued(rest);
             return row;
           }}
@@ -707,10 +934,11 @@ export const REPL: React.FC<REPLProps> = ({
           history={history}
           initialDraft={promptDraft}
           onDraftApplied={() => setPromptDraft(undefined)}
-          // Per-session draft persistence keyed by the active
-          // conversation id (or the "__new__" slot before one
-          // exists). See apps/cli/src/utils/draftStore.ts.
-          draftKey={conversationId ?? null}
+          typedText={typedTextRef}
+          returned={queue.returned}
+          onReturnedApplied={queue.clearReturned}
+          draftKey={queue.selected}
+          drafts={queue.drafts}
           onContextSearch={(draft) => {
             setSearchBaseDraft(draft);
             setContextSearchQuery('');

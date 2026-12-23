@@ -60,7 +60,7 @@ export function ProviderRows({
         </td>
         <td>
           <div className={cx(`${styles.qcell} flex items-center gap-[10px] min-w-0`, q.tone !== "normal" && styles[q.tone], p.quota?.stale && styles.stale)} data-form={q.form}>
-            {!p.fix && q.left != null ? <Bar left={q.left} tone={q.tone} className="w-[72px] flex-none" /> : null}
+            {!p.fix && q.left != null ? <Bar left={q.left} tone={q.tone} className="w-[56px] flex-none" /> : null}
             {q.parts.length ? (
               <HoverTip label={quotaText}>
                 <span className={cx(styles.qvalue, styles.num)}>

@@ -17,6 +17,8 @@ from openprogram.models.providers.streaming.bandit_router import (
 )
 from openprogram.models.providers.streaming.cascade_executor import verify_draft_response
 from openprogram.models.providers.streaming.routing import get_adaptive_model_router
+from openprogram.models.providers.streams.progress import StreamProgress
+from openprogram.models.providers.streams.stream_retry import check_dispatch
 from openprogram.models.providers.types import (
     AssistantMessage,
     AssistantMessageEvent,
@@ -282,6 +284,7 @@ async def bandit_stream_simple(
     """Execute draft-then-verify cascade over ``deliver_fn`` with bandit & prefix-cache logging."""
     rt = router or get_bandit_model_router()
     opts = options or SimpleStreamOptions()
+    check_dispatch(opts.signal)
     decision = select_native_bandit_decision(model, context, opts, router=rt)
     if decision is None:
         async for ev in deliver_fn(model, context, options):
@@ -305,6 +308,7 @@ async def bandit_stream_simple(
 
     try:
         for idx, arm in enumerate(arms_to_try):
+            check_dispatch(opts.signal)
             final_arm = arm
             cand_model = resolve_arm_to_model(arm, model)
             is_last = idx == len(arms_to_try) - 1
@@ -375,10 +379,18 @@ async def bandit_stream_simple(
             draft_exc: BaseException | None = None
             draft_stream = deliver_fn(cand_model, context, opts)
             draft_exhausted = False
+            progress = StreamProgress()
             try:
                 async for ev in draft_stream:
-                    ev_type = ev.get("type") if isinstance(ev, Mapping) else getattr(ev, "type", None)
-                    if ev_type == "retry" and (
+                    ev_type = progress.observe(ev)
+                    if progress.irreversible:
+                        # The draft is now the selected reply. Flush its prefix
+                        # once, then stream directly, without a buffer limit or
+                        # verifier-triggered second provider request.
+                        for previous in buffered:
+                            yield previous
+                        buffered.clear()
+                    elif ev_type == "retry" and (
                         ev.get("restart") if isinstance(ev, Mapping) else getattr(ev, "restart", False)
                     ):
                         buffered = [
@@ -388,11 +400,12 @@ async def bandit_stream_simple(
                         text_chunks.clear()
                         seen_tool_calls.clear()
                         char_total = 0
-                    if len(buffered) >= _MAX_DRAFT_BUFFER_EVENTS:
-                        draft_ok = False
-                        escalation_reason = "draft_buffer_event_limit"
-                        break
-                    buffered.append(ev)
+                    if not progress.irreversible:
+                        if len(buffered) >= _MAX_DRAFT_BUFFER_EVENTS:
+                            draft_ok = False
+                            escalation_reason = "draft_buffer_event_limit"
+                            break
+                        buffered.append(ev)
                     if ev_type == "text_delta":
                         delta = ev.get("delta", "") if isinstance(ev, Mapping) else getattr(ev, "delta", "")
                         if isinstance(delta, str) and char_total < _MAX_DRAFT_BUFFER_CHARS:
@@ -409,9 +422,15 @@ async def bandit_stream_simple(
                     elif ev_type == "error":
                         draft_msg = ev.get("error") if isinstance(ev, Mapping) else getattr(ev, "error", None)
                         draft_ok = False
+                    if progress.irreversible:
+                        if ev_type in ("done", "error"):
+                            final_msg, final_ok = draft_msg, draft_ok
+                        yield ev
                 else:
                     draft_exhausted = True
             except Exception as exc:
+                if progress.irreversible or getattr(exc, "replay_blocked", False):
+                    raise progress.failure(exc)
                 draft_exc = exc
                 draft_ok = False
             finally:
@@ -442,6 +461,10 @@ async def bandit_stream_simple(
             )
             if idx == 0:
                 draft_conf = ver.confidence
+
+            if progress.irreversible:
+                final_q = ver.confidence if final_ok else 0.0
+                break
 
             if ver.passed and draft_ok and draft_exc is None:
                 final_msg = draft_msg

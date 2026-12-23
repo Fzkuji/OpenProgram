@@ -99,6 +99,9 @@ import {
 } from './termio/osc.js'
 import { TerminalWriteProvider } from './useTerminalNotification.js'
 
+// Effects that go on causing updates must not hold a key back for ever.
+const MAX_PENDING_PASSES = 10
+
 // Alt-screen: renderer.ts sets cursor.visible = !isTTY || screen.height===0,
 // which is always false in alt-screen (TTY + content fills screen).
 // Reusing a frozen object saves 1 allocation per frame.
@@ -156,6 +159,7 @@ export default class Ink {
   private isUnmounted = false
   private isPaused = false
   private readonly container: FiberRoot
+  private tree: ReactNode = null
   private rootNode: dom.DOMElement
   readonly focusManager: FocusManager
   private renderer: Renderer
@@ -1953,6 +1957,7 @@ export default class Ink {
         onSelectionDrag={this.handleSelectionDrag}
         onSelectionEnd={() => { this.copySelectionNoClear() }}
         onStdinResume={this.reassertTerminalModes}
+        renderPending={this.renderPending}
         selection={this.selection}
         stderr={this.options.stderr}
         stdin={this.options.stdin}
@@ -1964,8 +1969,22 @@ export default class Ink {
       </App>
     )
 
+    this.tree = tree
     reconciler.updateContainerSync(tree, this.container, null, noop)
     reconciler.flushSyncWork()
+  }
+  /**
+   * Render what is pending now, the updates that effects make included. A
+   * synchronous update of the root takes the updates of normal priority with
+   * it, which flushSyncWork() alone leaves to the scheduler. The same tree
+   * renders nothing by itself.
+   */
+  private renderPending = (): void => {
+    reconciler.flushPassiveEffects()
+    for (let pass = 0; pass < MAX_PENDING_PASSES && !this.isUnmounted && this.container.pendingLanes !== 0; pass++) {
+      reconciler.updateContainerSync(this.tree, this.container, null, noop)
+      reconciler.flushSyncWork()
+    }
   }
   unmount(error?: Error | number | null): void {
     if (this.isUnmounted) {

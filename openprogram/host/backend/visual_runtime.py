@@ -25,6 +25,7 @@ import zlib
 
 import httpx
 
+from openprogram.host._platform.own_browser import own_profile_arguments
 from openprogram.host.sandbox.network_policy import EgressPolicyEvaluator
 from openprogram.host.security.url_policy import URLPolicyError, resolve_all
 from openprogram.state.secrets.removal import SECRET_PATTERNS, remove_secrets
@@ -721,7 +722,6 @@ class CDPBrowserDriver(VirtualViewportDriver):
         chromium_binary: str | None = None,
         cdp_transport: CdpTransportFn | None = None,
         auto_launch: bool = False,
-        user_data_dir: str | None = None,
         ws_timeout_s: float = 10.0,
     ) -> None:
         super().__init__(
@@ -740,7 +740,6 @@ class CDPBrowserDriver(VirtualViewportDriver):
         )
         self._cdp_transport = cdp_transport
         self._auto_launch = bool(auto_launch)
-        self._user_data_dir = user_data_dir
         self._owned_tmp_dir: Path | None = None
         self._ws_timeout_s = max(1.0, float(ws_timeout_s))
         self._ws_conn: Any = None
@@ -758,14 +757,11 @@ class CDPBrowserDriver(VirtualViewportDriver):
         if not self._chromium_binary:
             raise RuntimeError("no chromium/chrome binary found on PATH")
         port = _pick_loopback_port()
-        if self._user_data_dir:
-            uda = Path(self._user_data_dir)
-            uda.mkdir(parents=True, exist_ok=True, mode=0o700)
-        else:
-            tmp = Path(tempfile.mkdtemp(prefix="op_cdp_"))
-            os.chmod(tmp, 0o700)
-            uda = tmp
-            self._owned_tmp_dir = tmp
+        # A profile for this browser alone, removed by stop(); what outlives it is
+        # exported as state (export_profile_state), never kept as an encrypted profile.
+        uda = Path(tempfile.mkdtemp(prefix="op_cdp_"))
+        os.chmod(uda, 0o700)
+        self._owned_tmp_dir = uda
         cmd = [
             self._chromium_binary,
             "--headless=new",
@@ -773,9 +769,13 @@ class CDPBrowserDriver(VirtualViewportDriver):
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-extensions",
+            # its profile holds nothing to keep secret: no key of the person's keychain
+            "--use-mock-keychain",
+            "--password-store=basic",
             "--remote-debugging-address=127.0.0.1",
             f"--remote-debugging-port={port}",
             f"--user-data-dir={uda}",
+            *own_profile_arguments(),  # --use-mock-keychain or --password-store=basic
             f"--window-size={self._width},{self._height}",
             "about:blank",
         ]

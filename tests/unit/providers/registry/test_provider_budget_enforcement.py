@@ -325,6 +325,17 @@ def test_budgeted_call_settles_actual_usage_once(wired):
     assert set(_reservation_states(env["ledger"])) == {"settled"}
 
 
+@pytest.mark.parametrize("usage", [
+    Usage(), Usage(input=0, output=0), Usage(total_tokens=11),
+    Usage(provider_cost_usd=0.03), Usage(total_tokens=11, provider_cost_usd=0.03),
+])
+def test_ordinary_usage_evidence_cannot_release_a_job_reservation(wired, usage):
+    env = wired(limits=ResourceLimits(max_total_tokens=100_000), usage=usage)
+    _drain(env["model"], SimpleStreamOptions(session_id="s1"))
+    assert env["ledger"].query()[0].events == 0
+    assert set(_reservation_states(env["ledger"])) == {"started"}
+
+
 def test_actual_usage_over_reservation_is_authoritatively_settled(wired):
     """Provider usage, not the estimate, is the one usage-ledger fact."""
     env = wired(
@@ -739,3 +750,58 @@ def test_concurrent_budgeted_calls_share_one_job_budget(wired):
         state=("reserved", "started"),
     ))
     assert reserved <= 400
+
+
+def test_replay_boundary_expired_job_cannot_construct_an_eager_provider(wired, monkeypatch):
+    from openprogram.models.providers.streaming.stream import stream_simple_with_provider
+
+    env = wired(limits=ResourceLimits(max_total_tokens=100_000))
+    calls = []
+
+    def get_key(_provider):
+        with env["ledger"].run_tables().transaction() as tables:
+            tables.update("usage_reservations", {"expires_at": 1.0}, state="reserved")
+        return "fake-test-key"
+
+    original = env["provider"].stream_simple
+
+    def construct(*args):
+        calls.append("constructed")
+        return original(*args)
+
+    monkeypatch.setattr(env["provider"], "stream_simple", construct)
+
+    async def read():
+        events = stream_simple_with_provider(
+            env["provider"], env["model"], Context(messages=[]), SimpleStreamOptions(session_id="s1"),
+            get_api_key=get_key,
+        )
+        return [event async for event in events]
+
+    with pytest.raises(QuotaExceeded, match="expired"):
+        asyncio.run(read())
+    assert calls == []
+    assert set(_reservation_states(env["ledger"])) == {"released"}
+
+
+@pytest.mark.parametrize("observed,terminal", [
+    (Usage(provider_cost_usd=0.03), Usage(total_tokens=11)),
+    (Usage(input=5, output=6), Usage(provider_cost_usd=0.03)),
+])
+def test_job_settlement_never_combines_partial_data_with_terminal_evidence(wired, observed, terminal):
+    env = wired(limits=ResourceLimits(max_total_tokens=100_000), usage=terminal.model_copy())
+    provider = env["provider"]
+    stream = provider.stream_simple
+
+    async def with_observation(model, context, opts):
+        async for event in stream(model, context, opts):
+            if event.type == "start":
+                event.partial.usage = observed
+            yield event
+
+    provider.stream_simple = with_observation
+    events = _drain(env["model"], SimpleStreamOptions(session_id="s1"))
+    assert events[-1].message.usage.provider_cost_usd == terminal.provider_cost_usd
+    assert events[-1].message.usage.input == terminal.input
+    assert env["ledger"].query()[0].events == 0
+    assert set(_reservation_states(env["ledger"])) == {"started"}

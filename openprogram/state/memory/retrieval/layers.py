@@ -17,6 +17,7 @@ where something came from, and can read it back.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -208,13 +209,17 @@ class LayeredMemory:
             return inspect.search(self.default.root, query, top_k=top_k, **kwargs)
         targets, within = self._targets(path_prefix or "")
         per_layer: list[list[dict[str, Any]]] = []
+        # ``wait`` is for the whole search, not for each layer.
+        wait = kwargs.pop("wait", None)
+        until = None if wait is None else time.monotonic() + wait
         method = kwargs.get("method", "bm25")
         error: Exception | None = None
         for layer in targets:
             try:
                 data = inspect.search(
                     layer.root, query, top_k=top_k,
-                    path_prefix=within or None, **kwargs,
+                    path_prefix=within or None,
+                    wait=None if until is None else max(0.0, until - time.monotonic()), **kwargs,
                 )
             except Exception as exc:  # noqa: BLE001
                 # EMBEDDING_UNAVAILABLE and friends must surface if no

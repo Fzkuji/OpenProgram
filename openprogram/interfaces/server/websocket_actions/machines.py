@@ -27,6 +27,8 @@ import asyncio
 import json
 import logging
 
+from openprogram.interfaces.server.websocket_actions.replies import request_reference
+
 _log = logging.getLogger(__name__)
 
 
@@ -99,7 +101,8 @@ def _id(cmd: dict) -> str:
 
 
 async def handle_list_machines(ws, cmd: dict):
-    await _reply(ws, "machines", await asyncio.to_thread(_snapshot))
+    snapshot = await asyncio.to_thread(_snapshot)
+    await _reply(ws, "machines", {**snapshot, **request_reference(cmd, "list_machines")})
 
 
 def _save_machine(payload: dict):
@@ -204,7 +207,7 @@ async def handle_connect_openprogram(ws, cmd: dict):
 
         try:
             coord = get_mesh_coordinator()
-            _rpc, p2p = _ensure_p2p(coord, asyncio.get_running_loop())
+            _rpc, p2p = await _ensure_p2p(coord, asyncio.get_running_loop())
             res = await accept_serverless_p2p_invite(coord, p2p, link.strip())
         except (P2PPairingError, MeshCoordinatorError, PermissionError, ValueError, OSError) as exc:
             await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)

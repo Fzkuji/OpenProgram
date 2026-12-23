@@ -223,3 +223,139 @@ def test_alternating_capture_sources_are_not_one_recurring_target():
                      {"actions": [{"action": "stop_audio_recording", "args": {"app": app}}]}):
             asked = _asked(("computer_use", step))
             assert guard.observe(asked, _results(asked, f"changed {n}")) is None
+
+
+def _loop_with_messages(monkeypatch, *, steering=None, follow_up=None, max_iterations=20, fail=False, hook=None):
+    """Run a bounded fake provider through the production agent loop."""
+    monkeypatch.setenv("OPENPROGRAM_TOOL_CACHE", "0")
+    requests = []
+    completed = []
+
+    async def execute(call_id, _args, _cancel, _on_update):
+        completed.append(call_id)
+        return AgentToolResult(content=[TextContent(text="unchanged")], is_error=fail)
+
+    def stream_fn(_model, _context, _options):
+        requests.append(1)
+        if (follow_up is not None and len(requests) % 4 == 0) or len(completed) >= 13:
+            message = AssistantMessage(
+                content=[TextContent(text="done")], api="completion", provider="fake", model="stub",
+                stop_reason="stop", timestamp=1,
+            )
+        else:
+            message = _asked(("read", {"path": "same"}), round_no=len(requests))
+
+        async def events():
+            yield EventStart(partial=message)
+            yield EventDone(reason=message.stop_reason, message=message)
+
+        return events()
+
+    async def steer():
+        return steering(len(completed)) if steering else []
+
+    async def follow():
+        return follow_up(len(completed)) if follow_up and len(completed) < 13 else []
+
+    async def run():
+        tool = AgentTool(name="read", label="read", description="read",
+                         parameters={"type": "object"}, execute=execute)
+        stream = agent_loop(
+            [UserMessage(content="inspect", timestamp=1)],
+            AgentContext(tools=[tool], memory_prefetch=""),
+            AgentLoopConfig(
+                model=Model(id="stub", name="stub", api="completion", provider="fake",
+                            base_url="https://example.invalid"),
+                convert_to_llm=lambda messages: messages,
+                get_steering_messages=steer, get_follow_up_messages=follow,
+                max_iterations=max_iterations, safe_point_hook=hook,
+            ),
+            stream_fn=stream_fn,
+        )
+        async for _ in stream:
+            pass
+        return await stream.result()
+
+    messages = asyncio.run(asyncio.wait_for(run(), 10))
+    return len(completed), messages[-1]
+
+
+def test_synthetic_steering_cannot_erase_tool_history(monkeypatch):
+    def steering(n):
+        return [UserMessage(content="runtime note", timestamp=n, synthetic_note=True)] if 0 < n < 13 else []
+
+    count, last = _loop_with_messages(monkeypatch, steering=steering)
+    assert count == TOOL_LOOP_REPEATS
+    assert last.stop_reason == "error" and last.error_retryable is False
+
+
+def test_synthetic_follow_ups_share_history_until_a_user_correction(monkeypatch):
+    def follow(n):
+        # Only the first follow-up is human. The next notes continue the same work.
+        return [UserMessage(content="more", timestamp=n, synthetic_note=(n != 3))]
+
+    count, last = _loop_with_messages(monkeypatch, follow_up=follow)
+    assert count == 3 + TOOL_LOOP_REPEATS
+    assert last.stop_reason == "error" and last.error_retryable is False
+
+
+def test_synthetic_follow_up_keeps_failure_results_until_new_user_input(monkeypatch):
+    # Three identical failures per provider decision group. A synthetic
+    # continuation still sees the earlier failures, a user correction starts over.
+    counts = []
+
+    def follow(n):
+        counts.append(n)
+        if len(counts) == 3:
+            return []
+        return [UserMessage(content="more", timestamp=n, synthetic_note=len(counts) == 1)]
+
+    checkpoints = []
+
+    async def record(kind, payload):
+        if kind == "tool.after":
+            failures = payload["repeat_failures"]
+            results = payload["failure_results"]
+            assert failures.keys() == results.keys()
+            assert next(iter(results.values()))["error"] == "unchanged"
+            checkpoints.append(next(iter(failures.values())))
+        return False
+
+    count, last = _loop_with_messages(monkeypatch, follow_up=follow, fail=True, hook=record)
+    assert counts == [2, 2, 4]
+    assert checkpoints == [1, 2, 2, 2, 2, 2, 1, 2, 2]
+    assert count == 4 and last.stop_reason == "stop"
+
+
+def test_iteration_rejection_does_not_charge_an_unstarted_turn(monkeypatch):
+    import pytest
+
+    from openprogram.state.subagent_envelope import (
+        SubagentBudgetEnvelope, SubagentEnvelopeTracker, bind_subagent_envelope,
+    )
+
+    tracker = SubagentEnvelopeTracker(SubagentBudgetEnvelope(max_turns=3))
+    with bind_subagent_envelope(tracker), pytest.raises(RuntimeError, match="pending work"):
+        _loop_with_messages(monkeypatch, max_iterations=1)
+    assert tracker.turns_used == 1
+
+
+def test_longer_exact_cycle_with_a_repeated_step_stops_without_blocking_batches():
+    guard = ToolLoopGuard()
+    cycle = ("read", "index", "read", "search")
+    for step in range(12):
+        asked = _asked((cycle[step % 4], {"target": "same"}), round_no=step)
+        stopped = guard.observe(asked, _results(asked, "unchanged"))
+        if step < 11:
+            assert stopped is None
+    assert stopped and stopped.rounds == 3
+    guard.reset()
+    for step in range(500):
+        asked = _asked((cycle[step % 4], {"target": step // 4}), round_no=step)
+        assert guard.observe(asked, _results(asked, "processed")) is None
+
+
+def test_zero_time_polling_cannot_disable_repetition_checks():
+    for name in ("sleep", "poll", "inspect"):
+        guard = ToolLoopGuard()
+        assert _rounds(guard, TOOL_LOOP_REPEATS, calls=((name, {"duration_ms": 0}),)) is not None

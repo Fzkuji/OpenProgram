@@ -81,3 +81,12 @@ def test_an_application_note_rides_beside_the_message():
     assert note in tc.notes_text(items, tc.CONVERSATION)
     assert note in tc.block(tc.node_metadata(items), tc.CONVERSATION)
     assert tc.put([], tc.ATTACHMENT, "application", "") == []
+
+
+def test_a_tool_guide_rides_beside_the_message():
+    guide = '<guide name="self_update.undo">\nUse undo.\n</guide>'
+    items = tc.put([], tc.ATTACHMENT, "date", DATE)
+    items = tc.put(items, tc.ATTACHMENT, "tool_guide", guide)
+    assert guide in tc.notes_text(items, tc.CONVERSATION)
+    assert guide in tc.block(tc.node_metadata(items), tc.CONVERSATION)
+    assert tc.put([], tc.ATTACHMENT, "tool_guide", "") == []

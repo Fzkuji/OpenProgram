@@ -8,7 +8,7 @@ Spawns a tiny FastMCP server as a real subprocess and verifies:
     the ``{server}__{tool}`` namespace and forwards execute() to MCP
   * ``shutdown`` releases the subprocess cleanly
 
-The tests need the ``mcp`` Python package and Python 3.11+; both are
+The tests need the ``mcp`` Python package and Python 3.12+; both are
 required by the framework itself.
 """
 from __future__ import annotations

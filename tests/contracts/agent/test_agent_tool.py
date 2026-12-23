@@ -377,6 +377,7 @@ def test_no_function_tool_declares_a_parameter_the_runtime_drops():
     """
     import ast
     import pathlib
+    import re
     import subprocess
 
     repo = pathlib.Path(__file__).resolve().parents[3]
@@ -410,7 +411,10 @@ def test_no_function_tool_declares_a_parameter_the_runtime_drops():
     swept = 0
     for path in paths:
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            source = path.read_text(encoding="utf-8")
+            if not re.search(r"@[\w.]*\bfunction\b", source):  # parsing every file takes seconds
+                continue
+            tree = ast.parse(source)
         except (SyntaxError, UnicodeDecodeError, OSError):
             continue
         for node in ast.walk(tree):

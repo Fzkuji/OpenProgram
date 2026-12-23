@@ -141,7 +141,7 @@
 </tbody>
 </table>
 <p>打开着的页面保持它加载时的版本，脚本也仍从那一版取。页面被隐藏，或 30 秒没有输入时，换成新版本；有正在输入的文字就一直等，正在看对话较早的部分则等 10 分钟。</p>
-<p>无法比较的版本按 <code translate="no">app</code> 处理。worker 20 秒内没有接管新页面时，就重启它。</p>
+<p>无法比较的版本按 <code translate="no">app</code> 处理。worker 20 秒内没有接管新页面时，就重启它。<a href="dev-instance.zh.html#what-a-deploy-restarts">开发版的部署</a>用同一套比较。</p>
 
 <h2 id="never-stuck">更新器坏了也能更新</h2>
 <p>上面每一步都在被替换的那个版本里运行：它的 <code translate="no">main.js</code> 和它的 Python 更新程序。那一版的更新程序出错时，修好它的新版本就到不了，以前只能手动重装。下面四条路不靠它：</p>

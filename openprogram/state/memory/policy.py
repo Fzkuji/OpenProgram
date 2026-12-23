@@ -254,7 +254,12 @@ def stamp(req) -> dict:
 
 
 def restrict_history(policy: MemoryPolicy, history: list[dict]) -> MemoryPolicy:
-    if any(not eligible(row) for row in history):
+    # What ``eligible`` reads of a row is the same in most of them, and each
+    # answer reads the settings and the Agent: one answer per distinct stamp.
+    stamps: dict[tuple, dict] = {}
+    for row in history:
+        stamps.setdefault((repr(node_policy(row)), row.get('agent_id'), bool(row.get('always_on_report'))), row)
+    if any(not eligible(row) for row in stamps.values()):
         return replace(policy, eligible=False)
     return policy
 

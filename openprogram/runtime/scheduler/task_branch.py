@@ -19,6 +19,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from openprogram.state.store.session.reading.parts import parts_of, responses_of
+
 TASK_FIELD = "scheduled_task_id"
 QUIET_MARK = "[nothing new]"
 UNABLE_MARK = "[could not check]"
@@ -85,11 +87,14 @@ def judged_text(session_id: str, reply: str, last_round: str) -> str:
     return last_round if agent_for_session(session_id) else reply
 
 
-def _last_round(message: dict[str, Any]) -> str:
-    """A saved reply's last model round: its last text block, if it kept blocks."""
-    texts = [str(block["text"]) for block in message.get("blocks") or []
-             if isinstance(block, dict) and block.get("type") == "text" and block.get("text")]
-    return texts[-1] if texts else ""
+def last_round_of(reply: Any) -> str:
+    """What a saved reply said in its last model round with a text; "" for one that kept no parts."""
+    if reply is None:
+        return ""
+    for response in reversed(responses_of(reply) or []):
+        if said := "".join(part.text for part in response if part.type == "text" and part.text):
+            return said
+    return next((part.text for part in reversed(parts_of(reply)) if part.type == "text" and part.text), "")
 
 
 def last_result(session_id: str, tip: str | None, db: Any = None) -> str:
@@ -102,7 +107,7 @@ def last_result(session_id: str, tip: str | None, db: Any = None) -> str:
         if message.get("role") != "assistant":
             continue
         content = str(message.get("content") or "").strip()
-        judged = judged_text(session_id, content, _last_round(message))
+        judged = judged_text(session_id, content, last_round_of(message))
         quiet = is_quiet(judged) and not find_markers(content)
         if content and not quiet and unable_reason(judged) is None:
             return content[:LAST_RESULT_CHARS]

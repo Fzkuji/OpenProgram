@@ -11,8 +11,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { MenuCheck } from "@/components/ui/menu/menu-check";
-import { CHECK_SLOT_PAD, itemCls, MENU_ITEM_STATES, MENU_PANEL } from "@/components/ui/menu/menu-styles";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { itemCls, MENU_ITEM_STATES, MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { useTranslation } from "@/lib/i18n";
 import { useLiveControlStore } from "@/lib/live-control/live-control-store";
 import { cn } from "@/lib/utils";
@@ -114,10 +114,7 @@ export function LiveControlStrip() {
     <div className={styles.strip} data-live-control-strip="" data-floating={floatingSurface ? "true" : undefined}>
       {floatingSurface ? (
         <HoverTip label={text("Drag to move", "按住拖动位置")}>
-          <span
-            className={styles.dragGrip}
-            aria-hidden="true"
-          >
+          <span className={styles.dragGrip} aria-hidden="true">
             <GripVertical size={14} />
           </span>
         </HoverTip>
@@ -160,9 +157,11 @@ export function LiveControlStrip() {
                     className={cn(itemCls(selected), MENU_ITEM_STATES)}
                     onSelect={() => void setPlannerModel(opt.id)}
                   >
-                    <span className="min-w-0 flex-1 truncate">{opt.name || shortModelName(opt.id)}</span>
-                    <span className="text-fs-2xs text-text-muted shrink-0">{opt.provider || ""}</span>
-                    {selected ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
+                    <MenuRow
+                      label={opt.name || shortModelName(opt.id)}
+                      trail={opt.provider || undefined}
+                      checked={selected}
+                    />
                   </DropdownMenuItem>
                 );
               })}

@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from openprogram.interfaces.server.ws_errors import safe_operation_metadata
+
 from .sanitize import http_key
 from .world import World
 
@@ -126,7 +128,11 @@ class Backend:
         if action == "list_sessions":
             return [world.sessions_list()]
         if action == "list_projects":
-            return [world.projects_list(session)]
+            frame = world.projects_list(session)
+            identifier = safe_operation_metadata(request_id)
+            if identifier is not None:
+                frame["data"].update(request_id=identifier, action=action)
+            return [frame]
         if action == "get_running_sessions":
             return [{"type": "running_sessions", "data": {"sessions": []}}]
         if action == "load_session":

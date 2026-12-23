@@ -16,6 +16,9 @@ BACKUP_FILE = "openprogram/operations/backup.py"
 SCANNED_ROOT = "openprogram"
 _STATE_CALLS = re.compile(r"^(?:get_state_dir|_state_dir|dev_state_dir)$")  # memory's own state_dir() is not this directory
 _STATE_NAMES = re.compile(r"^(?:state_dir|state_root)$")
+#: Every expression the scan takes for the directory starts from one of these
+#: names, so a file without them needs no parsing.
+_MENTION = re.compile(r"state_dir|state_root")
 _NAME = re.compile(r"^[\w.+-]+$")
 
 
@@ -116,7 +119,10 @@ def scan(root: Path) -> dict[str, set[str]]:
         if "node_modules" in path.parts or "__pycache__" in path.parts:
             continue
         try:
-            names = names_in_source(path.read_text(encoding="utf-8"))
+            source = path.read_text(encoding="utf-8")
+            if not _MENTION.search(source):
+                continue
+            names = names_in_source(source)
         except (SyntaxError, UnicodeDecodeError, OSError):
             continue
         for name in names:

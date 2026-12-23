@@ -3,7 +3,7 @@
 // needs Python, the worker, or any code from a version.
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
+const { execFile, execFileSync } = require("node:child_process");
 const pointers = require("./pointer");
 const store = require("./store");
 const { adopt, restoreBuiltIn, seed } = require("./seed");
@@ -15,29 +15,49 @@ const ORDERLY_STOP_MS = 8_000;
 const REASONS = new Set(["failed", "menu", "shift"]);
 const THEME_PREFS = "theme-prefs.json";
 
+/** The command line of `pid`, or "" when it cannot be read. */
+function processCommandLine(pid, platform = process.platform) {
+  if (platform === "linux") {
+    try {
+      return Promise.resolve(fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim());
+    } catch {
+      return Promise.resolve("");
+    }
+  }
+  const windows = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const [command, args] = platform === "win32"
+    ? [windows, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+      `[Console]::OutputEncoding=[Text.Encoding]::UTF8;(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CommandLine`]]
+    : ["/bin/ps", ["-ww", "-p", String(pid), "-o", "command="]];
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: "utf8", timeout: 5_000, windowsHide: true }, (error, stdout) => {
+      resolve(error ? "" : String(stdout).trim());
+    });
+  });
+}
+
 /**
  * The live process to stop. `worker.lock` comes first: a worker writes its PID
  * there when it starts, and to `worker.pid` only once its web server runs. Until
  * then `worker.pid` can still name a crashed worker whose PID another program
- * now uses.
+ * now uses. Both files survive a crash, so a process whose command line is
+ * readable and does not name OpenProgram is such a program and is left alone.
  */
-function workerPid(state, isAlive = store.processAlive) {
-  try {
-    const raw = fs.readFileSync(path.join(state, "worker.lock"), "utf8").trim();
-    let parsedPid = Number.parseInt(raw.split(/\s+/)[0], 10);
-    if (!Number.isInteger(parsedPid) && raw.startsWith("{")) {
-      parsedPid = Number(JSON.parse(raw)?.pid);
+async function workerPid(state, isAlive, commandLine) {
+  for (const file of ["worker.lock", "worker.pid"]) {
+    let pid = NaN;
+    try {
+      const raw = fs.readFileSync(path.join(state, file), "utf8").trim();
+      pid = Number.parseInt(raw.split(/\s+/)[0], 10);
+      if (!Number.isInteger(pid) && raw.startsWith("{")) pid = Number(JSON.parse(raw)?.pid);
+    } catch {
+      continue; // No readable file: the next one may still name the worker.
     }
-    if (Number.isInteger(parsedPid) && parsedPid > 0 && isAlive(parsedPid)) return parsedPid;
-  } catch {
-    // No readable lock file: worker.pid may still name the worker.
+    if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) continue;
+    const command = await commandLine(pid);
+    if (!command || /openprogram/i.test(command)) return pid;
   }
-  try {
-    const pid = Number.parseInt(fs.readFileSync(path.join(state, "worker.pid"), "utf8").trim().split(/\s+/)[0], 10);
-    return Number.isInteger(pid) && pid > 0 && isAlive(pid) ? pid : null;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 function waitFor(condition, timeoutMs, intervalMs = 100) {
@@ -99,10 +119,11 @@ function signalPosix(pid, signal) {
  */
 async function stopWorker(root, platform = process.platform, {
   isAlive = store.processAlive, endTree = endWindowsTree,
+  commandLine = (pid) => processCommandLine(pid, platform),
   orderlyMs = ORDERLY_STOP_MS, waitMs = STOP_WAIT_MS, pollMs = 100,
 } = {}) {
   const state = path.dirname(root);
-  const pid = workerPid(state, isAlive);
+  const pid = await workerPid(state, isAlive, commandLine);
   if (pid === null) return;
   const gone = () => !isAlive(pid);
   if (platform === "win32") {

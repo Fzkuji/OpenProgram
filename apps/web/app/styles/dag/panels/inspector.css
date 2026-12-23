@@ -7,19 +7,14 @@
    can cross the pane edge instead of being clipped by it. */
 .dag-inspector {
   position: fixed;
-  z-index: 200;
+  z-index: var(--z-popover);
   color: var(--text-primary);
   font-size: var(--fs-xs);
-  /* Glass popover recipe (app/styles/themes/fallback.css --glass-*). */
-  background: var(--glass-surface);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  backdrop-filter: var(--glass-backdrop);
-  border: 0.5px solid var(--glass-ring);
-  border-radius: var(--glass-radius);
-  box-shadow: var(--glass-shadow);
-}
-.dag-inspector {
-  width: 250px;
+  background: var(--surface-popover);
+  border: 1px solid var(--border-popover);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-popover);
+  width: min(250px, calc(100vw - 16px));
   padding: 11px 13px;
 }
 .dag-inspector-title {
@@ -52,7 +47,7 @@
 /* Raw JSON reuses the inspector shell — same card, one scrolling
    <pre> instead of the field rows. A modal would take the graph away
    to show you one node from it. */
-.dag-inspector-raw { width: 420px; }
+.dag-inspector-raw { width: min(420px, calc(100vw - 24px)); }
 .dag-inspector-raw-body {
   margin: 0;
   max-height: 340px;
@@ -73,19 +68,21 @@
   margin: 0 -3px -3px;
 }
 .dag-menu-item {
-  display: block;
+  display: flex;
+  align-items: center;
   width: 100%;
+  min-height: var(--ui-button-h-sm);
   text-align: left;
   border: none;
   background: transparent;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  border-radius: var(--radius-md);
   font-size: var(--fs-xs);
   color: var(--text-primary);
   cursor: pointer;
 }
 .dag-menu-item.is-muted { color: var(--text-secondary); }
-.dag-menu-item:hover { background: var(--bg-secondary); }
+.dag-menu-item:hover { background: var(--bg-hover); color: var(--text-bright); }
 .dag-menu-sep {
   height: 1px;
   background: var(--border);

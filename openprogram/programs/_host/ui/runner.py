@@ -38,6 +38,8 @@ def _warm(value: str) -> tuple[str, str]:
 
 
 def main():
+    from openprogram.host._platform import process_launcher
+    process_launcher.install()  # before the application starts a command
     channel = sys.stdout
     warmed = _warm(os.environ["OPENPROGRAM_APPLICATION_WARM"]) if os.environ.get("OPENPROGRAM_APPLICATION_WARM") else None
     line = sys.stdin.readline()

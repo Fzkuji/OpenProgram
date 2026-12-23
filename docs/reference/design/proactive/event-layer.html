@@ -108,6 +108,7 @@ class Event:
 <tr><th scope="row">Session whose directory exists</th><td><code translate="no">~/.openprogram/projects/&lt;project-id&gt;/chats/&lt;sid&gt;/events.jsonl</code></td></tr>
 <tr><th scope="row">Otherwise</th><td><code translate="no">~/.openprogram/logs/events.jsonl</code></td></tr>
 <tr><th scope="row">Rotation</th><td>Past 5 MB to <code translate="no">.1</code>, replacing the previous one</td></tr>
+<tr><th scope="row">Frames for windows</th><td>Counted by type, not written: another event or the conversation's store holds the same. One <code translate="no">ws.frame.counts</code> line for every 5 minutes in which frames were sent</td></tr>
 <tr><th scope="row">Gate verdict</th><td><code translate="no">gate: {allowed, reasons, duration_ms, subscribers}</code> on the event's own line</td></tr>
 <tr><th scope="row">Writer</th><td>Only the singleton; <code translate="no">create_event_bus()</code> buses stay silent</td></tr>
 </tbody>

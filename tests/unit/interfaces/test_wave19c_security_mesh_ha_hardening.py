@@ -47,7 +47,6 @@ from openprogram.state.protocols.oauth21 import get_oauth21_store, reset_oauth21
 
 def _reset_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     reset_api_key_store()
     reset_oauth21_store()
     reset_mcp_task_store()

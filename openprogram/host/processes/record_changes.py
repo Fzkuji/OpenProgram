@@ -36,23 +36,67 @@ def watch_records(store=None) -> None:
     changes.watch_database((store or ProcessStore()).path, TOPIC)
 
 
+def supervisor_runs(record: dict) -> bool:
+    """Whether the supervisor of ``record`` still runs. An identity that
+    cannot be read, or one an earlier version wrote as text, does not decide:
+    the supervisor's doorbell does."""
+    from openprogram.host._platform.processes import is_start_token, process_alive, process_started_as
+    from . import channel
+    from .store import process_identity
+
+    pid, identity = record.get("supervisor_pid"), record.get("supervisor_start") or record.get("supervisor_identity")
+    if not pid or not process_alive(pid):
+        return False
+    same = process_started_as(pid, identity, process_identity) if identity else None
+    if same is False and is_start_token(identity):
+        return False
+    answered = channel.answers(record)
+    return same is not False if answered is None else answered
+
+
+def find_supervisor(store, record: dict) -> bool:
+    """Whether the supervisor of ``record`` runs; a record that says
+    otherwise is corrected."""
+    from .store import process_identity
+
+    if not supervisor_runs(record):
+        return False
+    pid = record["supervisor_pid"]
+    store.supervisor_found(record["id"], pid, process_identity(pid))
+    return True
+
+
+def supervisor_gone(store, process_id: str, pid: int) -> bool:
+    """The supervisor ``pid`` seems to have ended: its live record turns
+    ``unknown``, unless it still runs. Whether the record did."""
+    from .store import LIVE
+
+    record = store.get(process_id)
+    if record is None or record["status"] not in LIVE or record.get("supervisor_pid") != pid:
+        return False
+    return not find_supervisor(store, record) and store.supervisor_ended(process_id, pid)
+
+
 def follow_supervisors(store, ended=()) -> int:
     """Mark the records whose supervisor ``ended`` (keys signalled on
-    :data:`SUPERVISORS_TOPIC`), then follow the supervisor of every live
-    record. Following one already followed changes nothing, and one that
-    already ended is announced at once. Returns how many records turned
-    ``unknown``."""
+    :data:`SUPERVISORS_TOPIC`), find again those marked while theirs still
+    runs, then follow the supervisor of every live record. Following one
+    already followed changes nothing, and one that already ended is announced
+    at once. Returns how many records turned ``unknown``."""
     from openprogram.host._platform.process_exits import watch_process
     from .store import process_identity
 
     lost = 0
     for key in ended:
         process_id, _, pid = key.rpartition("/")
-        if process_id and pid.isdigit() and store.supervisor_ended(process_id, int(pid)):
+        if process_id and pid.isdigit() and supervisor_gone(store, process_id, int(pid)):
             lost += 1
+    for record in store.lost_supervisors():
+        find_supervisor(store, record)
     for process_id, pid, identity in store.live_supervisors():
         watch_process(pid, identity, SUPERVISORS_TOPIC, f"{process_id}/{pid}", identify=process_identity)
     return lost
 
 
-__all__ = ["SUPERVISORS_TOPIC", "TOPIC", "follow_supervisors", "watch_records"]
+__all__ = ["SUPERVISORS_TOPIC", "TOPIC", "find_supervisor", "follow_supervisors", "supervisor_gone",
+           "supervisor_runs", "watch_records"]

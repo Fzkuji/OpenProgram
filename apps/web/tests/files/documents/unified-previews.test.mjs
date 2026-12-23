@@ -11,6 +11,7 @@ import { parseHTML } from "linkedom";
 const base = new URL("../../../", import.meta.url);
 const mocks = {
   "@/lib/i18n": "export const useTranslation = () => ({ text: (en) => en });",
+  "@/components/animated-icons": "export const SearchIcon = () => null; export const XIcon = () => null;",
   "@/lib/runtime-bridge/dom/markdown-render": "export const typesetMath = () => {};",
 };
 
@@ -27,13 +28,13 @@ registerHooks({
     }
     if (specifier.startsWith("@/")) {
       const target = new URL(specifier.slice(2), base);
-      for (const ext of [".ts", ".tsx"]) {
+      for (const ext of [".ts", ".tsx", "/index.ts", "/index.tsx"]) {
         if (existsSync(fileURLToPath(target) + ext)) return { url: target.href + ext, shortCircuit: true };
       }
     }
     if (specifier.startsWith(".") && !/\.[a-z]+$/.test(specifier)) {
       const target = new URL(specifier, context.parentURL);
-      for (const ext of [".ts", ".tsx"]) {
+      for (const ext of [".ts", ".tsx", "/index.ts", "/index.tsx"]) {
         if (existsSync(fileURLToPath(target) + ext)) return { url: target.href + ext, shortCircuit: true };
       }
     }

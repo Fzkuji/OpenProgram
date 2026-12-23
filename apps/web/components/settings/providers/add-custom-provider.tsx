@@ -1,7 +1,7 @@
 "use client";
 
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -29,12 +29,25 @@ function slugify(name: string): string {
  *  POST /api/providers/custom. The user gives a Name and Base URL; the id is
  *  derived server-side. On success calls onCreated(id) with the id from the
  *  response so the parent reloads the list and selects the new provider. */
-export function AddCustomProvider({ onCreated, defaultOpen = false, onCancel }: {
+export function AddCustomProvider({
+  onCreated,
+  defaultOpen = false,
+  onCancel,
+  embedded = false,
+  formId,
+  onStateChange,
+}: {
   onCreated: (id: string) => void;
   /** Start with the form open (Add provider's Custom tile). */
   defaultOpen?: boolean;
   /** Cancel leaves the form this way instead of folding it. */
   onCancel?: () => void;
+  /** Rendered inside a dialog that owns its own title and DialogFooter. */
+  embedded?: boolean;
+  /** Optional form id so an external DialogFooter submit button can submit this form. */
+  formId?: string;
+  /** Report submit readiness / busy state to a parent dialog footer. */
+  onStateChange?: (state: { canSubmit: boolean; busy: boolean }) => void;
 }) {
   const { text } = useTranslation();
   const [open, setOpen] = useState(defaultOpen);
@@ -43,6 +56,13 @@ export function AddCustomProvider({ onCreated, defaultOpen = false, onCancel }: 
   const [local, setLocal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const derivedId = slugify(label);
+  const canSubmit = label.trim().length > 0 && baseUrl.trim().length > 0;
+
+  useEffect(() => {
+    onStateChange?.({ canSubmit, busy });
+  }, [canSubmit, busy, onStateChange]);
 
   function reset() {
     setLabel("");
@@ -87,12 +107,17 @@ export function AddCustomProvider({ onCreated, defaultOpen = false, onCancel }: 
     );
   }
 
-  const derivedId = slugify(label);
-  const canSubmit = label.trim().length > 0 && baseUrl.trim().length > 0;
-
   return (
-    <div className={styles.addCustomForm}>
-      <FieldTitle>{text("Add custom provider", "添加自定义服务商")}</FieldTitle>
+    <form
+      id={formId}
+      className={styles.addCustomForm}
+      data-embedded={embedded ? "" : undefined}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (canSubmit && !busy) void submit();
+      }}
+    >
+      {!embedded && <FieldTitle>{text("Add custom provider", "添加自定义服务商")}</FieldTitle>}
       <Input
         placeholder={text("Name (e.g. Frontier Intelligence)", "名称（如 Frontier Intelligence）")}
         value={label}
@@ -112,15 +137,17 @@ export function AddCustomProvider({ onCreated, defaultOpen = false, onCancel }: 
         onChange={(e) => setBaseUrl(e.target.value)}
       />
       <label className="flex items-center gap-2 text-fs-xs"><Checkbox checked={local} onCheckedChange={(checked) => setLocal(checked === true)} />{text("Local server (API key optional)", "本地服务（API key 可选）")}</label>
-      {error && <FieldError>{error}</FieldError>}
-      <div className="flex justify-end gap-1.5">
-        <Button variant="ghost" onClick={() => { reset(); onCancel?.(); }} disabled={busy}>
-          {text("Cancel", "取消")}
-        </Button>
-        <Button onClick={submit} disabled={!canSubmit || busy}>
-          {busy ? text("Adding…", "添加中…") : text("Add", "添加")}
-        </Button>
-      </div>
-    </div>
+      {error && <FieldError role="alert">{error}</FieldError>}
+      {!embedded && (
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="elevated" onClick={() => { reset(); onCancel?.(); }} disabled={busy}>
+            {text("Cancel", "取消")}
+          </Button>
+          <Button type="submit" disabled={!canSubmit || busy}>
+            {busy ? text("Adding…", "添加中…") : text("Add", "添加")}
+          </Button>
+        </div>
+      )}
+    </form>
   );
 }

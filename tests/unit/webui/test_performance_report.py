@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 
-from openprogram.operations.diagnostics import performance_report, source_maps
+from openprogram.interfaces.cli.application import build_parser
+from openprogram.interfaces.cli.commands.maintenance.performance import _cmd_performance as performance_command
+from openprogram.operations.diagnostics import performance_comparison, performance_report, source_maps
 from openprogram.operations.diagnostics.performance_report import report, summarize
 
 _B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -54,6 +56,25 @@ def test_a_character_position_maps_to_its_source(tmp_path):
     assert original.label() == "render (components/list.tsx:20)"
     assert maps.resolve("/_next/static/chunks/other.js", 13) is None
     assert maps.resolve("/_next/static/chunks/page-abc.js", None) is None
+
+
+def test_a_map_put_together_from_parts_is_read(tmp_path):
+    """Turbopack writes an index map for a chunk it joins from parts, and names sources by the repository."""
+    chunk = tmp_path / "_next" / "static" / "chunks" / "3-v_t8m0.js"
+    chunk.parent.mkdir(parents=True)
+    chunk.write_text("a();b()\nc()\n", encoding="utf-8")
+
+    def part(line: int, column: int, source: str, *segments: str) -> dict:
+        return {"offset": {"line": line, "column": column}, "map": {
+            "version": 3, "sources": [source], "names": [source[-1]], "mappings": ";".join(segments)}}
+
+    (chunk.parent / "3-v_t8m0.js.map").write_text(json.dumps({"version": 3, "sections": [
+        part(0, 0, "turbopack:///[project]/apps/web/lib/a", _vlq(0, 0, 4, 0, 0)),
+        part(0, 4, "turbopack:///[project]/node_modules/x/b", _vlq(0, 0, 9, 0, 0), _vlq(0, 0, 1, 0)),
+    ]}), encoding="utf-8")
+    maps = source_maps.SourceMaps([tmp_path])
+    found = [maps.resolve("/_next/static/chunks/3-v_t8m0.js", position) for position in (0, 5, 8)]
+    assert [each.label() for each in found] == ["a (lib/a:5)", "b (node_modules/x/b:10)", "node_modules/x/b:11"]
 
 
 def test_line_starts_count_utf16_units():
@@ -185,3 +206,132 @@ def test_computer_use_top_causes_caps_at_five():
     text = performance_report.render(summary)
     causes_block = text.split("Top failure causes:", 1)[1].split("Note:", 1)[0]
     assert "timeout" not in causes_block
+
+
+def test_turn_statistics_count_each_observed_stage_and_omit_unknown_samples():
+    ids = {"task": "1"*20, "turn": "2"*20, "execution": "3"*20, "attempt": "4"*20}
+    records = [
+        {**ids, "kind": "turn_model", "request": f"{i:020x}", "model": "5"*20, "status": "completed",
+         "ms": i + 100, "first_text_ms": i, "retries": 0}
+        for i in range(1, 101)
+    ]
+    records += [
+        {**ids, "kind": "turn_model", "request": "6"*20, "ms": 150, "status": "cancelled",
+         "input_tokens": 0, "output_tokens": 0, "retries": 1, "retry_reasons": {"rate_limit": 1}},
+        {**ids, "kind": "turn_attempt", "ms": 120, "queue_ms": 10, "finish_ms": 0,
+         "status": "cancelled", "reason": "cancel.user"},
+        {**ids, "kind": "turn_delivery", "ms": 11, "queue_ms": 8, "bytes": 108, "status": "completed"},
+        {**ids, "kind": "turn_delivery", "ms": 25, "queue_ms": 0, "bytes": 321, "status": "failed"},
+        {**ids, "kind": "turn_tool", "ms": -2, "status": "completed", "tool": "/Users/secret"},
+        {**ids, "kind": "turn_model", "ms": float("nan"), "reason": "raw message"},
+    ]
+    summary = summarize(records, since=0, until=100)
+    groups = summary.turns.stages.groups
+    assert groups["first text"].stats() == (100, 50, 95, 100)
+    assert groups["model response"].stats() == (101, 150, 195, 200)
+    assert groups["finish"].stats() == (1, 0, 0, 0)
+    assert groups["delivery queue"].stats() == (2, 0, 8, 8)
+    assert groups["terminal send"].stats() == (2, 11, 25, 25)
+    assert "tool wait" not in groups
+    text = performance_report.render(summary)
+    assert "input=0" in text and "usage=1/101" in text and "retries=1" in text
+    assert "cancel.user" in text and "rate_limit" in text
+    assert "sent=108" in text and "attempted=429" in text
+    assert "secret" not in text and "raw message" not in text
+
+
+def test_turn_log_boundary_discards_untrusted_strings_and_invalid_numbers(tmp_path):
+    from openprogram.operations.diagnostics.performance_log import PerfLog
+
+    log = PerfLog(tmp_path / "performance.jsonl", start=False)
+    try:
+        common = {"execution": "1"*20, "turn": "2"*20, "attempt": "3"*20, "task": "4"*20}
+        assert log.record(
+            "turn_model", **common, request="5"*20, status="completed", ms=5,
+            model="/Users/private/model", reason="private reason", input_tokens=True, output_tokens=-20,
+            first_text_ms=float("inf"), retry_reasons={"private request": 1, "rate_limit": 1},
+            prompt="private prompt", arguments={"file": "private"}, result="private",
+        )
+        assert not log.record("turn_tool", **common, tool="private tool", ms=float("nan"))
+        assert not log.record("turn_context", **{**common, "execution": "private"}, ms=2)
+    finally:
+        log.close()
+    wire = log.path.read_text()
+    assert "private" not in wire
+    row = json.loads(wire)
+    assert row["request"] == "5"*20 and row["ms"] == 5
+    assert "input_tokens" not in row and "output_tokens" not in row and "first_text_ms" not in row
+    assert row["retry_reasons"] == {"rate_limit": 1}
+
+
+def test_tool_sample_pressure_leaves_attempts_observable_and_counts_drops(tmp_path):
+    from openprogram.operations.diagnostics.performance_log import PerfLog
+
+    now = 11
+    log = PerfLog(tmp_path / "performance.jsonl", start=False, clock=lambda: now,
+                  per_minute={"turn_tool": 1, "turn_attempt": 1})
+    ids = {"task": "1"*20, "turn": "2"*20, "execution": "3"*20, "attempt": "4"*20}
+    tool = {**ids, "occurrence": "5"*20, "tool": "6"*20, "ms": 1, "status": "completed"}
+    try:
+        assert log.record("turn_tool", **tool)
+        assert not log.record("turn_tool", **tool)
+        assert log.record("turn_attempt", **ids, ms=20, status="completed")
+        now += 60
+        assert log.record("turn_tool", **tool)
+    finally:
+        log.close()
+    summary = summarize(performance_report.read_records(tmp_path, 0), since=0, until=100)
+    assert summary.dropped == {"turn_tool": 1}
+    assert summary.turns.stages.groups["attempt"].stats() == (1, 20, 20, 20)
+HOUR = 3600
+DEPLOYED = 1000 * 24 * HOUR
+
+
+def _in_use(start: float, hours: int, each: float, **entry) -> list[dict]:
+    """``each`` ms of ``entry`` in every ten minutes of ``hours``."""
+    return [{"t": start + index * 600, "ms": each, **entry} for index in range(hours * 6)]
+
+
+def test_the_comparison_sets_slow_time_for_each_hour_in_use_beside_the_days_before(tmp_path):
+    switch = {"kind": "ws_load", "cold": True}
+    records = [*_in_use(DEPLOYED - 40 * HOUR, 10, 500, **switch),
+               *_in_use(DEPLOYED - 40 * HOUR, 10, 900, kind="ws", action="search_messages"),
+               # A twentieth of the time, twice as slow: the total alone would look faster.
+               *_in_use(DEPLOYED + HOUR, 2, 1000, **switch),
+               {"t": DEPLOYED - 9 * 24 * HOUR, "kind": "ws", "ms": 999999, "action": "too_old"}]
+    (tmp_path / "performance.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in records))
+
+    text = performance_comparison.compare(tmp_path, DEPLOYED, days=7, top=5)
+
+    assert "(2.0 h in use), beside the 7 days before (10.0 h in use)" in text
+    slower, faster = text.split("Slower most:")[1].split("Faster most:")
+    assert slower.split() == "3.0 6.0 +100% opening a conversation: first read".split()
+    assert faster.split() == "5.4 0.0 -100% socket action: search_messages".split()
+    assert "500 -> 1000" in text and "too_old" not in text
+
+
+def test_too_little_use_is_not_compared(tmp_path):
+    (tmp_path / "performance.jsonl").write_text(json.dumps({"t": DEPLOYED + 5, "kind": "ws", "ms": 900, "action": "a"}) + "\n")
+    assert "too little use on one side to compare yet" in performance_comparison.compare(tmp_path, DEPLOYED, days=7, top=5)
+
+
+def test_the_command_compares_the_running_deploy_and_only_that_when_asked(tmp_path, monkeypatch, capsys):
+    from openprogram.operations.worker import dev_instance
+
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    monkeypatch.setattr("openprogram.state.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(dev_instance, "dev_state_dir", lambda: tmp_path)
+    (tmp_path / "logs").mkdir()
+    parser = build_parser()
+
+    def printed(*arguments: str) -> str:
+        assert performance_command(parser.parse_args(["performance", "report", *arguments])) == 0
+        return capsys.readouterr().out
+
+    assert printed("--since-deploy") == "No deploy is recorded for this profile, so there is nothing to compare.\n"
+    assert "Since the deploy" not in printed()
+    (tmp_path / dev_instance.DEPLOY_RESULT_FILE).write_text(json.dumps({"finished_at": DEPLOYED}))
+    assert printed("--since-deploy").startswith("Since the deploy of ")
+    assert "Long animation frames" not in printed("--since-deploy")
+    whole = printed()
+    assert whole.index("Since the deploy of ") < whole.index("Long animation frames")

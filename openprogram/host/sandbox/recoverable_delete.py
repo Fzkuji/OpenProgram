@@ -18,7 +18,9 @@ import contextvars
 import errno
 import json
 import os
+import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -373,6 +375,21 @@ def _write_all(fd: int, data: bytes) -> None:
         offset += written
 
 
+def _refusal(target: str) -> str | None:
+    """Why this path is never deleted, or None: ``rm`` and ``rmdir`` take no
+    root and neither ``.`` nor ``..`` (POSIX). A root is also a Windows drive
+    or network share.
+
+    ``target`` is as given: made absolute, ``..`` is an ordinary folder.
+    """
+    bare = target.rstrip("/\\" if os.name == "nt" else "/")
+    if target and not os.path.splitdrive(bare)[1]:
+        return "refusing to remove /"
+    if os.path.basename(bare) in {".", ".."}:
+        return "refusing to remove '.' or '..'"
+    return None
+
+
 def move_to_trash(
     path: str | os.PathLike[str],
     *,
@@ -381,11 +398,16 @@ def move_to_trash(
     trash_root: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any] | None:
     """Move one path into the run trash and append its recovery record."""
-    source = os.path.abspath(os.fsdecode(path))
-    if not _exists(source):
+    given = os.fsdecode(path)
+    reason = _refusal(given)
+    if reason is not None:
+        raise OSError(errno.EINVAL, reason, given)
+    source = os.path.abspath(given)
+    # An empty path names nothing; made absolute it is the current folder.
+    if not given or not _exists(source):
         if missing_ok:
             return None
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), source)
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), source if given else given)
 
     root = _trash_root(trash_root)
     source_location = os.path.join(
@@ -688,8 +710,22 @@ _SHELL_REAL = (
 )
 
 
+#: The environment variable that names arguments MSYS leaves as they are when
+#: it starts a native Windows program; it rewrites the ones that look like
+#: POSIX paths otherwise.
+_MSYS_KEEP_ARGUMENTS = "MSYS2_ARG_CONV_EXCL"
+#: What the user had in it, given back to what ``find`` itself starts.
+_MSYS_KEPT_BEFORE = "OPENPROGRAM_ARG_CONV_EXCL"
+
+
 def _shell_shim(name: str) -> str:
-    helper = (f'exec env OPENPROGRAM_DELETE_HELPER=1 "$OPENPROGRAM_DELETE_PYTHON" '
+    # MSYS leaves out names holding ``[``, ``'``, ``;`` or ``~`` and patterns
+    # such as ``/tmp/p/keep/*``, so a command would get both spellings; and
+    # ``/tmp`` made longer takes a full batch from ``find`` past the length
+    # Windows allows. ``find`` reads POSIX paths itself, and the others are
+    # converted by :func:`_native_operands`. Git keeps the conversion.
+    keep = f"{_MSYS_KEPT_BEFORE}=\"${{{_MSYS_KEEP_ARGUMENTS}-}}\" {_MSYS_KEEP_ARGUMENTS}='*' " if os.name == "nt" and name != "git" else ""
+    helper = (f'exec env OPENPROGRAM_DELETE_HELPER=1 {keep}"$OPENPROGRAM_DELETE_PYTHON" '
               f'-m openprogram.host.sandbox.recoverable_delete shell {name} "$@"\n')
     pattern = _SHELL_FILTERS.get(name)
     if pattern is None:
@@ -800,6 +836,72 @@ def install_python_shims() -> None:
     pathlib.Path.rmdir = path_rmdir
 
 
+def _msys_mounts() -> dict[str, str]:
+    """Where MSYS mounts each POSIX root, from its own ``mount``; {} when
+    that can't be read."""
+    program = _real_command("mount")
+    if program is None:
+        return {}
+    done = subprocess.run([program], stdin=subprocess.DEVNULL, capture_output=True,
+                          env={**os.environ, "LC_ALL": "C.UTF-8"})
+    lines = done.stdout.decode("utf-8", "replace").split("\n") if done.returncode == 0 else []
+    found = (re.match(r"([A-Za-z]:.*|//.*) on (/.*) type \S+ \(", line) for line in lines)
+    return {match[2]: match[1].rstrip("/") for match in found if match}
+
+
+def _native_path(path: str, mounts: dict[str, str]) -> str | None:
+    """A POSIX path of MSYS as a Windows one, None when its root is unknown.
+
+    Only text is compared: a link stays the link, and a name keeps every
+    character it has.
+    """
+    trailing = "/" if path.endswith("/") else ""
+    # ``..`` is taken out first: above ``/tmp`` is ``/``, not the folder
+    # that holds the one ``/tmp`` is mounted on.
+    clean = "/" + posixpath.normpath(path).lstrip("/")
+    root = max((root for root in mounts if clean == root or clean.startswith(root.rstrip("/") + "/")),
+               key=len, default=None)
+    if root in (None, "/") and re.match(r"/[A-Za-z](/|$)", clean):
+        # A drive that is not ready is in no mount, and Cygwin has its
+        # drives below another folder, where ``/c`` is a folder like others.
+        if not mounts or any(len(name) == 2 for name in mounts):
+            return f"{clean[1].upper()}:{clean[2:] or '/'}{trailing if len(clean) > 2 else ''}"
+    if root is None:
+        return None
+    rest = clean[len(root):].lstrip("/")
+    return f"{mounts[root]}/{rest}{trailing if rest else ''}"
+
+
+def _native_operands(command: str, targets: list[str]) -> tuple[list[str], bool]:
+    """The operands of a shim with MSYS's POSIX paths as Windows ones, and
+    whether one had to be left out.
+
+    One that can't be converted is reported and left out: Windows would take
+    ``/tmp/x`` for ``x`` in a folder ``tmp`` of the current drive. So is one
+    of :func:`_refusal`, since the conversion takes ``..`` out before
+    :func:`move_to_trash` could see it. Unchanged off Windows.
+    """
+    if os.name != "nt":
+        return targets, False
+    posix = [target.startswith("/") and (target.startswith("///") or not target.startswith("//"))
+             for target in targets]
+    mounts = _msys_mounts() if any(posix) else {}
+    out = []
+    refused = False
+    for target, convert in zip(targets, posix):
+        if not convert:
+            out.append(target)
+            continue
+        reason = _refusal(target)
+        native = _native_path(target, mounts) if reason is None else None
+        if native is None:
+            refused = True
+            print(f"{command}: {target}: {reason or 'no Windows path found for it'}", file=sys.stderr)  # noqa: T201 - command output
+        else:
+            out.append(native)
+    return out, refused
+
+
 def _shell_rm(args: list[str]) -> int:
     force = recursive = allow_dir = False
     targets: list[str] = []
@@ -831,7 +933,7 @@ def _shell_rm(args: list[str]) -> int:
             return 0
         print("rm: missing operand", file=sys.stderr)  # noqa: T201 - command output
         return 1
-    failed = False
+    targets, failed = _native_operands("rm", targets)
     for target in targets:
         try:
             is_dir = os.path.isdir(target) and not os.path.islink(target)
@@ -845,11 +947,14 @@ def _shell_rm(args: list[str]) -> int:
 
 def _shell_rmdir(args: list[str]) -> int:
     parents = False
+    options = True
     targets: list[str] = []
     for arg in args:
-        if arg in {"-p", "--parents"}:
+        if options and arg == "--":
+            options = False
+        elif options and arg in {"-p", "--parents"}:
             parents = True
-        elif arg.startswith("-"):
+        elif options and arg.startswith("-"):
             print(f"rmdir: unsupported option {arg}", file=sys.stderr)  # noqa: T201 - command output
             return 1
         else:
@@ -857,7 +962,7 @@ def _shell_rmdir(args: list[str]) -> int:
     if not targets:
         print("rmdir: missing operand", file=sys.stderr)  # noqa: T201 - command output
         return 1
-    failed = False
+    targets, failed = _native_operands("rmdir", targets)
     for target in targets:
         # ``-p`` removes the components named in the operand, as rmdir
         # does (``a/b/c``, then ``a/b``, then ``a``), never the folders
@@ -883,8 +988,11 @@ def _shell_unlink(args: list[str]) -> int:
     if len(args) != 1:
         print("unlink: expected exactly one operand", file=sys.stderr)  # noqa: T201 - command output
         return 1
+    targets, failed = _native_operands("unlink", args)
+    if failed:
+        return 1
     try:
-        move_to_trash(args[0], expect="file")
+        move_to_trash(targets[0], expect="file")
         return 0
     except OSError as exc:
         print(f"unlink: {args[0]}: {exc.strerror or exc}", file=sys.stderr)  # noqa: T201 - command output
@@ -903,20 +1011,54 @@ def _real_command(name: str) -> str | None:
     return None
 
 
+def _msys_invocation(real: str, args: list[str], env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    """How to start the MSYS program ``real`` with exactly ``args``.
+
+    Started by a native program, MSYS expands wildcards in its command line
+    against the current folder, so ``-name *.py`` became the one file that
+    matched there. The shell beside it starts it instead and reads the
+    arguments from the environment, which MSYS passes on as they are.
+    """
+    from openprogram.host._platform.terminal import git_bash_invocation
+
+    folder = os.path.dirname(real)
+    shell = next((path for path in (os.path.join(folder, name) for name in ("bash.exe", "sh.exe"))
+                  if os.path.isfile(path)), None)
+    if shell is None:
+        return [real, *args], env
+    source = shlex.join([real.replace("\\", "/"), *args])
+    # The command's own bash already read BASH_ENV. Read again here it could
+    # change the folder a relative start is taken from.
+    env = dict(env)
+    startup = env.pop("BASH_ENV", None)
+    if startup is not None:
+        source = f"export BASH_ENV={shlex.quote(startup)}; {source}"
+    return git_bash_invocation(shell, source, env)
+
+
 def _run_real(name: str, args: list[str]) -> int:
     real = _real_command(name)
     if real is None:
         print(f"{name}: command not found", file=sys.stderr)  # noqa: T201 - command output
         return 127
-    env = {key: value for key, value in os.environ.items() if key != "OPENPROGRAM_DELETE_HELPER"}
-    return subprocess.run([real, *args], env=env).returncode
+    env = {key: value for key, value in os.environ.items()
+           if key not in {"OPENPROGRAM_DELETE_HELPER", _MSYS_KEPT_BEFORE}}
+    if _MSYS_KEPT_BEFORE in os.environ:
+        env.pop(_MSYS_KEEP_ARGUMENTS, None)
+        if os.environ[_MSYS_KEPT_BEFORE]:
+            env[_MSYS_KEEP_ARGUMENTS] = os.environ[_MSYS_KEPT_BEFORE]
+    command = [real, *args]
+    if os.name == "nt" and name == "find":
+        command, env = _msys_invocation(real, args, env)
+    return subprocess.run(command, env=env).returncode
 
 
 def find_delete_arguments(args: list[str], rm: str) -> list[str] | None:
     """``find`` arguments with each ``-delete`` replaced by the trash's ``rm -d``.
 
     ``-delete`` implies ``-depth`` (children before their folder), so that
-    is added after the starting points. None when nothing is deleted.
+    is added after the starting points, and it passes over the starting point
+    ``.``, which ``rm`` refuses. None when nothing is deleted.
     """
     if "-delete" not in args:
         return None
@@ -932,11 +1074,17 @@ def find_delete_arguments(args: list[str], rm: str) -> list[str] | None:
         index += 1
     out = [*args[:index], "-depth"]
     for arg in args[index:]:
-        out += ["-exec", rm, "-d", "--", "{}", "+"] if arg == "-delete" else [arg]
+        out += ["(", "-path", ".", "-o", "-exec", rm, "-d", "--", "{}", "+", ")"] if arg == "-delete" else [arg]
     return out
 
 
 def _shell_find(args: list[str]) -> int:
+    # GNU find refuses this pair: -delete works depth first, where -prune
+    # keeps nothing out. Rewritten, it would delete what the user left out.
+    if sys.platform != "darwin" and "-prune" in args and "-delete" in args and not {"-depth", "-d"} & set(args):
+        print("find: The -delete action automatically turns on -depth, but -prune does nothing when -depth is in "  # noqa: T201 - command output
+              "effect.  If you want to carry on anyway, just explicitly use the -depth option.", file=sys.stderr)
+        return 1
     rewritten = find_delete_arguments(args, os.path.join(os.environ.get(SHIMS_ENV, ""), "rm"))
     return _run_real("find", rewritten if rewritten is not None else args)
 

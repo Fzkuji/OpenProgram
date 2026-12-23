@@ -255,7 +255,7 @@ def test_navigation_custom_multi_shortcuts_and_collapse(decision_page):
     expect(card.get_by_role("button", name="Beta", exact=True)).to_have_count(0)
     other = card.get_by_placeholder("Type your own answer here")
     other.fill("Custom first")
-    card.get_by_role("button", name="Hide request", exact=True).click()
+    card.get_by_role("button", name="Collapse request", exact=True).click()
     expect(other).to_have_count(0)
     card.get_by_role("button", name="Expand request", exact=True).click()
     expect(other).to_have_value("Custom first")

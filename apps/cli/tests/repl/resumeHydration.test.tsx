@@ -8,6 +8,7 @@ import {
 } from '../../src/screens/repl/useWsEvents.js';
 import { TurnRow } from '../../src/components/Turn.js';
 import type { ConnectionState } from '../../src/ws/client.js';
+import { TurnLifecycle } from '../../src/screens/repl/turnLifecycle.js';
 
 const stripAnsi = (s: string): string => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 
@@ -17,7 +18,8 @@ it.each(['connecting', 'connected'] as const)('loads the selected session on %s 
   let changed: (state: ConnectionState) => void = () => {};
   const send = vi.fn();
   const ctx = {
-    conversationId: 'saved-goal-session', setConnState: vi.fn(),
+    conversationId: 'saved-goal-session', setConnState: vi.fn(), pendingSendRef: { current: null },
+    turn: new TurnLifecycle(), holdRef: { current: null }, setHold: vi.fn(),
     client: {
       getState: () => initial,
       send,
@@ -30,14 +32,18 @@ it.each(['connecting', 'connected'] as const)('loads the selected session on %s 
   try {
     await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ action: 'stats' }));
     if (initial === 'connecting') changed('connected');
-    expect(send).toHaveBeenCalledWith({ action: 'load_session', session_id: 'saved-goal-session' });
+    expect(send).toHaveBeenCalledWith({
+      action: 'load_session', session_id: 'saved-goal-session', request_id: expect.any(String),
+    });
     expect(send.mock.calls.filter(([request]) => request.action === 'load_session')).toHaveLength(1);
     send.mockClear();
     ctx.conversationId = 'newly-selected-session';
     changed('disconnected');
     expect(send).not.toHaveBeenCalled();
     changed('connected');
-    expect(send).toHaveBeenCalledExactlyOnceWith({ action: 'load_session', session_id: 'newly-selected-session' });
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      action: 'load_session', session_id: 'newly-selected-session', request_id: expect.any(String),
+    });
   } finally { view.unmount(); }
 });
 

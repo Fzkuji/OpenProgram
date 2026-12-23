@@ -27,7 +27,9 @@
  *
  * State is read on demand — on mount, when the menu opens, when a turn
  * ends, when the window regains focus and after any pill's mutation —
- * never polled. Folders sharing one checkout show a single pill
+ * never polled. The pill's own read leaves out what only the menu shows; the
+ * branch's pull request comes from GitHub and is a request of its own, so
+ * the menu does not wait for it. Folders sharing one checkout show a single pill
  * (git-chip-registry).
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -91,10 +93,13 @@ export interface GitFolderStatus {
     files: number; untracked: number; conflicts: number; insertions: number; deletions: number; outside?: number;
   };
   is_worktree?: boolean;
+  /** From here on what only the menu shows: absent until it is read. */
   worktrees?: GitWorktree[];
   default_branch?: string | null;
   has_remote?: boolean;
   gh_available?: boolean;
+  /** `gh` would take its token from macOS' keychain: it runs as the person asks only. */
+  gh_asks_keychain?: boolean;
   branches?: string[];
   pr?: {
     number?: number; url: string; state?: string; title?: string; isDraft?: boolean;
@@ -143,27 +148,46 @@ export function GitChip({
   const [query, setQuery] = useState("");
   const generation = useRef(0);
 
-  const refresh = useCallback(async (full = false) => {
-    if (!path) return;
-    const mine = ++generation.current;
-    const data = await wsRequest<{ path: string; status: GitFolderStatus }>(
-      "git_folder_status",
-      { path, include_branches: full, include_pr: full },
-      "git_folder_status",
-      (d) => d.path === path,
-      full ? 15000 : 6000,
-    );
-    if (mine !== generation.current || !data?.status) return;
+  /** Take in a new read. What it leaves out stays as read before: the menu's
+   *  facts of this repository, and the pull request of this branch. A read
+   *  git did not finish leaves all of it. */
+  const show = useCallback((read: GitFolderStatus) => {
+    if (read.is_repo && read.error) return;
     setStatus((prev) => {
-      // A light read leaves out branches and the pull request; the ones
-      // read before stay until a full read replaces them.
-      const next = !full && prev && prev.root === data.status.root
-        ? { ...data.status, branches: data.status.branches ?? prev.branches, pr: data.status.pr ?? prev.pr }
-        : data.status;
+      const next = prev && prev.root === read.root
+        ? { ...prev, ...read, pr: read.pr ?? (prev.branch === read.branch ? prev.pr : undefined) }
+        : read;
+      if (path) gitStatusRead.set(path, next);
+      return next;
+    });
+  }, [path]);
+
+  const readPr = useCallback(async (read: GitFolderStatus, asked: boolean) => {
+    if (!path) return;
+    const found = await wsRequest<{ pr: GitFolderStatus["pr"]; asks_keychain?: boolean }>(
+      "git_folder_pull_request", { path, branch: read.branch, ...(asked ? { asked } : {}) }, "git_folder_pull_request",
+    );
+    if (found?.pr === undefined || found.asks_keychain) return;
+    setStatus((prev) => {
+      if (prev?.path !== read.path || prev.branch !== read.branch) return prev;
+      const next = { ...prev, pr: found.pr };
       gitStatusRead.set(path, next);
       return next;
     });
   }, [path]);
+
+  const refresh = useCallback(async (full = false) => {
+    if (!path) return;
+    const mine = ++generation.current;
+    const data = await wsRequest<{ path: string; status: GitFolderStatus }>(
+      "git_folder_status", { path, include_branches: full }, "git_folder_status",
+    );
+    const read = data?.status;
+    if (mine !== generation.current || !read) return;
+    show(read);
+    if (!full || !read.branch || !read.has_remote || !read.gh_available || read.gh_asks_keychain) return;
+    await readPr(read, false);
+  }, [path, show, readPr]);
 
   // The folder read before (another conversation in it, this chip drawn
   // again) shows at once; the read below brings it up to date.
@@ -175,9 +199,9 @@ export function GitChip({
   // A turn just ended: the agent may have edited, committed or switched.
   const wasRunning = useRef(running);
   useEffect(() => {
-    if (wasRunning.current && !running) void refresh();
+    if (wasRunning.current && !running) void refresh(open);
     wasRunning.current = running;
-  }, [running, refresh]);
+  }, [running, refresh, open]);
 
   useEffect(() => {
     const onChanged = (event: Event) => {
@@ -234,6 +258,9 @@ export function GitChip({
       action, { path, ...payload }, responseType, (d) => d.path === path, timeoutMs,
     );
     setBusy(null);
+    // It may have changed the checkout all the same: a carried switch whose
+    // changes conflict is on the new branch, a push may precede gh's refusal.
+    if (!reply?.ok) notifyGitChanged(status?.root);
     if (!reply) {
       fail({ message: text("No reply from the worker.", "后端没有响应。") });
       return null;
@@ -256,7 +283,7 @@ export function GitChip({
       create ? "create" : branch, "git_switch_branch", { branch, create, carry }, "git_switch_branch_result", 60000,
     );
     if (reply?.status) {
-      setStatus((prev) => ({ ...reply.status!, pr: undefined, branches: reply.status!.branches ?? prev?.branches }));
+      show(reply.status);
       setQuery("");
       notifyGitChanged(reply.status.root);
       void refresh(true);
@@ -296,6 +323,14 @@ export function GitChip({
   function goToBranch(branch: string, create: boolean) {
     if (mode === "worktree") void createWorktree(branch);
     else void switchBranch(branch, create);
+  }
+
+  async function lookUpPr() {
+    if (!status) return;
+    setBusy("pr");
+    setError(null);
+    await readPr(status, true);
+    setBusy(null);
   }
 
   async function createPr() {
@@ -345,7 +380,9 @@ export function GitChip({
   const worktreeByBranch = new Map(
     (status.worktrees ?? []).filter((w) => w.branch && !w.is_current).map((w) => [w.branch!, w]),
   );
-  const prBlocked = !status.gh_available
+  const prBlocked = status.has_remote === undefined
+    ? text("Reading the repository…", "正在读取仓库…")
+    : !status.gh_available
     ? text("Install and sign in to the GitHub CLI (gh) to create pull requests.", "安装并登录 GitHub CLI（gh）后才能创建 PR。")
     : !status.has_remote
       ? text("This repository has no origin remote.", "此仓库没有 origin 远端。")
@@ -543,6 +580,24 @@ export function GitChip({
               <span className="min-w-0 flex-1 truncate">{text("Create pull request", "创建 PR")}</span>
             </div>
           )}
+          {status.gh_asks_keychain && !prBlocked ? (
+            <>
+              <div className={itemCls(false)} onClick={() => !busy && void lookUpPr()}>
+                <SolarIcon name="refresh" size={16} fit="fill" className="opacity-70" />
+                <span className="min-w-0 flex-1 truncate">
+                  {status.pr === undefined
+                    ? text("Look up this branch's pull request", "查找此分支的 PR")
+                    : text("Look up the pull request again", "重新查找 PR")}
+                </span>
+              </div>
+              <div className="git-menu-note">
+                {status.pr === null
+                  ? text("No pull request found for this branch.", "没有找到此分支的 PR。")
+                  : text("The GitHub CLI reads its sign-in from the macOS keychain, so it runs only when you ask.",
+                    "GitHub CLI 会从 macOS 钥匙串读取登录信息，因此只在你要求时运行。")}
+              </div>
+            </>
+          ) : null}
           {openPr?.checks ? (
             <div className="git-menu-note" aria-live="polite">{checksLabel(openPr.checks, text)}</div>
           ) : null}

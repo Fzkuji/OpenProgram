@@ -11,6 +11,7 @@ from typing import Any
 from openprogram.state.safeguards.dlp import get_dlp_engine
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
 from openprogram.state.secrets.removal import remove_secrets
+from openprogram.state.store.session.reading.parts import written_form
 from openprogram.state.safeguards.taint_ledger import contains_secret_material
 
 _log = logging.getLogger(__name__)
@@ -160,6 +161,8 @@ def export_session_to_mesh(
     for msg in msgs:
         if not isinstance(msg, dict):
             continue
+        # The list of calls goes as it was written; the mesh's copy has the same key.
+        msg = {**msg, "tool_calls": written_form(msg)["tool_calls"]}
         role = str(msg.get("role") or "").strip().lower()
         if role not in _REPL_ROLES:
             continue

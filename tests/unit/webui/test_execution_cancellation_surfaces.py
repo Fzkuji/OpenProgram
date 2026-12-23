@@ -64,14 +64,22 @@ def test_surfaces_send_execution_cancel_and_use_cancel_copy():
         ROOT / "apps/cli/src/screens/repl/cancelExecution.ts"
     ).read_text(encoding="utf-8")
     assert "pushSystem('Cancel execution')" in tui_cancel
-    assert "action: 'execution.cancel' as const" in tui_cancel
+    assert "action: 'execution.cancel'" in tui_cancel
     assert "command_id: commandId" in tui_cancel
     assert "expected_version: version" in tui_cancel
     assert "stopForeground({" in tui
     assert "cancelCurrentExecution(" in tui_cancel
     assert "newCommandId: randomLocalId," in tui
     assert "execution_id: streaming.id" not in tui
-    assert "executionIdRef.current" in tui
+    # Both pending sends and admitted executions belong to the selected
+    # turn. The displayed message is never the cancellation target.
+    stop = tui.split("stopForeground({", 1)[1].split("});", 1)[0]
+    assert "executionId: turn.executionId," in stop
+    assert "expectedVersion: turn.version," in stop
+    assert "pendingSend: turn.pending," in stop
+    assert "state: turn.stop," in stop
+    assert "c.turn.acknowledge({" in tui_events
+    assert "c.turn.observe(execution)" in tui_events
     assert "execution.updated" in tui_events
     assert "ev.data.execution_id" in tui_events
     assert '"cancel": "/api/execution/cancel"' in cli_cmd

@@ -15,7 +15,7 @@
 /* The heading and the row text are plain buttons; the actions are Buttons. */
 .heading, .text { font: inherit; cursor: pointer; }
 .heading:disabled { opacity: .4; cursor: not-allowed; }
-.heading:focus-visible, .text:focus-visible { outline: 2px solid var(--accent-orange); outline-offset: -2px; }
+.heading:focus-visible, .text:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 
 .heading {
   display: flex;
@@ -34,8 +34,8 @@
 .chevron {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: var(--ui-button-h-xs);
+  height: var(--ui-button-h-xs);
   border-radius: var(--radius-md);
   color: var(--text-muted);
 }

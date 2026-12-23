@@ -113,7 +113,6 @@ def _isolated(tmp_path: Path, monkeypatch):
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state_dir))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state_dir))
     monkeypatch.delenv("OPENPROGRAM_RELATIONAL_BACKEND", raising=False)
     monkeypatch.delenv("OPENPROGRAM_POSTGRES_DSN", raising=False)
     reset_worker_registry()

@@ -130,14 +130,16 @@ class ResourceUseStore:
         with self.connect() as db:
             rows = db.execute("SELECT * FROM resource_uses WHERE session_id=?" + suffix +
                               " ORDER BY started_at DESC", (session_id, *ids)).fetchall()
+        from openprogram.host._platform.processes import process_started_as
+
         owners = {}
         result = []
         stale: list[tuple[str, str, str | None]] = []
         for row in rows:
-            pid = row["owner_pid"]
-            if pid not in owners:
-                owners[pid] = process_identity(pid)
-            if owners[pid] != row["owner_identity"]:
+            owner = (row["owner_pid"], row["owner_identity"])
+            if owner not in owners:
+                owners[owner] = process_started_as(*owner, process_identity)
+            if owners[owner] is False:
                 stale.append((row["id"], row["session_id"], row["execution_id"]))
                 continue
             result.append({key: row[key] for key in (

@@ -123,7 +123,6 @@ def test_wave19d_mesh_fs_exec_handoff_daemon_and_sdk_e2e(
     _dlp_policy_removed: None,
 ) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-must-be-scrubbed")
     reset_api_key_store()
     reset_dlp_engine()

@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .message_history import history
+
 #: The ``details`` key of a load record.
 LOADS = "loads"
 
@@ -101,6 +103,39 @@ def carried_records(message: Any) -> list[dict[str, Any]]:
     return records
 
 
+class _Loaded(dict):
+    """``{name: definition}`` in load order. Adding what a later message loads
+    keeps the first definition of a name, and is the same object when that
+    message loads nothing new, so a history keeps one per message at no cost."""
+
+    def __add__(self, later: "_Loaded") -> "_Loaded":
+        return self if later.keys() <= self.keys() else _Loaded(
+            {**self, **{name: later[name] for name in later if name not in self}})
+
+    def __radd__(self, _nothing: int) -> "_Loaded":
+        return self
+
+
+_NOTHING = _Loaded()
+
+
+def _loaded_by(message: Any) -> _Loaded:
+    """What one message loads: what a summary carries, or what the result of a
+    call loaded. A name whose summary kept no definition has an empty one."""
+    role = getattr(message, "role", None)
+    if role in ("assistant", "user"):
+        entries = carried_records(message)
+    elif role == "toolResult" and not getattr(message, "is_error", False):
+        entries = load_records(getattr(message, "details", None))
+    else:
+        return _NOTHING
+    loaded = _Loaded()
+    for entry in entries:
+        definition = entry.get("definition")
+        loaded.setdefault(entry["name"], definition if isinstance(definition, dict) else {})
+    return loaded or _NOTHING
+
+
 def loaded_tools(messages: Any) -> list[str]:
     """Names of the deferred tools loaded in a request's ``messages``.
 
@@ -110,16 +145,7 @@ def loaded_tools(messages: Any) -> list[str]:
     its own messages loaded: a nested run reads its own messages, a branch
     its own history, and a resumed turn the history it resumes.
     """
-    names: dict[str, None] = {}
-    for message in messages or ():
-        role = getattr(message, "role", None)
-        if role in ("assistant", "user"):
-            for entry in carried_records(message):
-                names.setdefault(entry["name"], None)
-        elif role == "toolResult" and not getattr(message, "is_error", False):
-            for name in loaded_names(getattr(message, "details", None)):
-                names.setdefault(name, None)
-    return list(names)
+    return list(history(messages).total(_loaded_by) or ())
 
 
 def loaded_records(messages: Any) -> dict[str, dict[str, Any]]:
@@ -128,17 +154,7 @@ def loaded_records(messages: Any) -> dict[str, dict[str, Any]]:
     record, or from what a compaction summary carries. A carried name whose
     summary kept no definition maps to ``{}``. Same order as
     :func:`loaded_tools`."""
-    found: dict[str, dict[str, Any]] = {}
-    for message in messages or ():
-        role = getattr(message, "role", None)
-        if role in ("assistant", "user"):
-            for entry in carried_records(message):
-                definition = entry.get("definition")
-                found.setdefault(entry["name"], dict(definition) if isinstance(definition, dict) else {})
-        elif role == "toolResult" and not getattr(message, "is_error", False):
-            for entry in load_records(getattr(message, "details", None)):
-                found.setdefault(entry["name"], dict(entry["definition"]))
-    return found
+    return {name: dict(definition) for name, definition in (history(messages).total(_loaded_by) or {}).items()}
 
 
 def durable_details(details: Any) -> dict[str, Any] | None:

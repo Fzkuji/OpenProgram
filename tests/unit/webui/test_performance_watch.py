@@ -12,9 +12,8 @@ import threading
 
 import pytest
 
-from openprogram.interfaces.server.routes import performance_frames
 from openprogram.interfaces.server.server_runtime import loop_lag, slow_replies
-from openprogram.operations.diagnostics import performance_log
+from openprogram.operations.diagnostics import performance_fields, performance_log
 from openprogram.operations.diagnostics.performance_log import PerfLog, log_files
 
 
@@ -137,6 +136,19 @@ def test_the_outside_thread_sleeps_until_the_loop_would_be_late():
     assert monitor.until_next_look() == 0.1, "every look is taken: until it wakes"
 
 
+def test_the_heartbeat_slows_down_while_the_loop_rests():
+    cpu = _Clock()
+    monitor = loop_lag.LoopLagMonitor(lambda kind, **f: None, 1, clock=_Clock(), cpu=cpu)
+    assert monitor.next_interval(0.0) == loop_lag.INTERVAL
+    for _ in range(loop_lag.REST_AFTER - 1):
+        cpu.now += 0.001
+        assert monitor.next_interval(0.1) == loop_lag.INTERVAL, "not yet: a pause between two requests"
+    cpu.now += 0.001
+    assert monitor.next_interval(0.1) == loop_lag.REST_INTERVAL
+    cpu.now += 0.05
+    assert monitor.next_interval(0.25) == loop_lag.INTERVAL, "it works again"
+
+
 def test_a_look_names_other_threads_when_the_loop_only_waits(monkeypatch):
     monkeypatch.setattr(loop_lag, "thread_calls", lambda _t: ["asyncio/base_events.py:1 _run_once",
                                                               "selectors.py:2 select"])
@@ -176,14 +188,14 @@ def test_frames_keep_bounded_fields_only():
     frame = {"ms": 120.5, "blocking": 70, "route": "/chat", "at": 5,
              "scripts": [{"url": "/_next/static/chunks/a.js", "fn": "f" * 999, "pos": 10, "ms": 90,
                           "invoker": "onclick", "extra": "dropped"}] * 9}
-    fields = performance_frames.frame_fields(frame)
+    fields = performance_fields.frame_fields(frame)
     assert fields["ms"] == 120.5 and fields["route"] == "/chat"
     assert fields["entry"] == "long-animation-frame"
-    assert len(fields["scripts"]) == performance_frames.MAX_SCRIPTS
+    assert len(fields["scripts"]) == performance_fields.MAX_SCRIPTS
     assert len(fields["scripts"][0]["fn"]) == 300 and "extra" not in fields["scripts"][0]
-    assert performance_frames.frame_fields({"ms": "x"}) is None
-    assert performance_frames.frame_fields({"ms": float("nan")}) is None
-    assert performance_frames.frame_fields("junk") is None
+    assert performance_fields.frame_fields({"ms": "x"}) is None
+    assert performance_fields.frame_fields({"ms": float("nan")}) is None
+    assert performance_fields.frame_fields("junk") is None
 
 
 def test_a_long_collection_is_logged_and_a_short_one_is_not():
@@ -240,6 +252,7 @@ def _pass(state, seconds: float, *, busy: bool) -> None:
 
 def test_a_full_collection_waits_for_its_time_and_for_a_quiet_moment():
     collections, state = _full_collections()
+    state["pending"] = 10  # enough reached the oldest generation
 
     _pass(state, 299.0, busy=False)
     assert not collections.look()  # not due yet, however quiet
@@ -254,12 +267,65 @@ def test_a_full_collection_waits_for_its_time_and_for_a_quiet_moment():
 
 def test_a_process_that_never_goes_quiet_still_gets_its_full_collection():
     collections, state = _full_collections()
+    state["pending"] = 10
 
     for _ in range(419):
         _pass(state, 1.0, busy=True)
         assert not collections.look()
     _pass(state, 1.0, busy=True)
     assert collections.look()
+
+
+def test_an_idle_process_runs_no_full_collection_and_one_that_promotes_does():
+    collections, state = _full_collections()
+    looks = 0
+    while state["now"] < 1800.0:
+        _pass(state, collections.until_next_look(), busy=False)
+        looks += 1
+        assert not collections.look()
+    assert state["ran"] == 0 and looks <= 7, "and it does not look every second either"
+
+    state["pending"] = 10
+    _pass(state, 301.0, busy=False)
+    assert collections.look()
+    assert state["ran"] == 1
+
+
+def test_the_collector_wakes_the_thread_when_enough_has_piled_up():
+    collections, state = _full_collections()
+    state["pending"] = 299
+    collections.collected("stop", {"generation": 1})
+    assert collections._look_now.empty()
+    state["pending"] = 300
+    collections.collected("stop", {"generation": 1})
+    collections.collected("stop", {"generation": 1})
+    assert collections._look_now.qsize() == 1 and collections.look()
+
+
+def test_what_is_loaded_after_the_start_is_set_aside_once(monkeypatch):
+    from openprogram.interfaces.server.server_runtime import collection_pauses
+
+    frozen = []
+    monkeypatch.setattr(collection_pauses.gc, "freeze", lambda: frozen.append(1))
+    collections, state = _full_collections()
+    collections.set_aside()
+    assert not collections._look_now.empty()
+    assert collections.look() and (state["ran"], len(frozen)) == (1, 1)
+    assert not collections.look() and len(frozen) == 1
+
+
+@pytest.mark.parametrize("counts, answer", [(True, True), (False, False)])
+def test_the_collector_is_judged_by_what_it_does_and_not_by_the_version(counts, answer):
+    """3.14.0's incremental collector counts nothing for the oldest generation."""
+    from openprogram.interfaces.server.server_runtime.collection_pauses import collects_by_generations
+
+    passed = [0]
+
+    def collect(generation):
+        assert generation == 1
+        passed[0] += counts
+
+    assert collects_by_generations(collect, lambda: passed[0]) is answer
 
 
 def test_piled_up_young_collections_call_for_a_full_one_at_once():
@@ -275,14 +341,14 @@ def test_piled_up_young_collections_call_for_a_full_one_at_once():
 
 def test_scheduling_takes_full_collections_from_the_collector_and_stopping_gives_them_back():
     import gc
-    import sys
 
     from openprogram.interfaces.server.server_runtime import collection_pauses
 
     before = gc.get_threshold()
+    generations = collection_pauses.collects_by_generations()
     collections = collection_pauses.schedule()
     try:
-        if sys.version_info >= (3, 14):
+        if not generations:
             assert collections is None
             return
         assert collections is not None
@@ -298,11 +364,10 @@ def test_scheduling_takes_full_collections_from_the_collector_and_stopping_gives
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this system")
 def test_a_forked_child_collects_by_the_collectors_own_rule():
     import gc
-    import sys
 
     from openprogram.interfaces.server.server_runtime import collection_pauses
 
-    if sys.version_info >= (3, 14):
+    if not collection_pauses.collects_by_generations():
         pytest.skip("the collector is left alone")
     before = gc.get_threshold()
     collections = collection_pauses.schedule()

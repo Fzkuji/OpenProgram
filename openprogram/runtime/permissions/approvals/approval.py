@@ -346,6 +346,15 @@ def wrap_with_approval(
         return value if isinstance(value, dict) else None
 
     async def _run_original(call_id, args, cancel, on_update):
+        from openprogram.runtime.permissions.execution import current_execution
+        from openprogram.runtime.permissions.file_reservations import reserve
+
+        # A user may take time to answer. Acquire only once the call is allowed,
+        # then recheck the files the approval pinned under that reservation.
+        async with reserve(current_execution.get() or object(), agent_tool, args, cancel):
+            return await _run_approved(call_id, args, cancel, on_update)
+
+    async def _run_approved(call_id, args, cancel, on_update):
         try:
             from openprogram.runtime.permissions.approvals.file_state import check_current, current_files
             check_current()
@@ -358,6 +367,8 @@ def wrap_with_approval(
         from openprogram.runtime.permissions.approvals.file_state import file_scope
         from openprogram.runtime.permissions.execution import mark_started
         await mark_started()
+        from openprogram.runtime.permissions.file_reservations import check_stop
+        check_stop(cancel)
         from openprogram.runtime.permissions.recovery import uncertain_notice
         notice = uncertain_notice(req, agent_tool)
         with file_scope():
@@ -527,7 +538,7 @@ def wrap_with_approval(
     # triggered for LLM-invoked Agent method calls.
     for _attr in (
         "_is_agent_method", "_python_callable", "_method_options", "_dag_expose", "_defer", "_tier", "_program_owner", "_package_owner", "_run_in_worker", "_mcp_server",
-        "_runtime_implementation", "_requires_approval", "_accept_edits_safe",
+        "_runtime_implementation", "_requires_approval", "_accept_edits_safe", "_path_params",
         "_openprogram_mcp_standalone", "_sends_on_behalf", "_mcp_annotations",
     ):
         setattr(wrapped, _attr, getattr(agent_tool, _attr, None))

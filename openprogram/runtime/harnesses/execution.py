@@ -1,0 +1,120 @@
+"""Admission and dispatch for the selected external conversation engine."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, NoReturn
+
+from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for
+from .capabilities import ENGINES, EngineCapabilities
+
+
+def external_turn(request: Any) -> ExternalTurn | None:
+    """Select without starting a client or checking a not-yet-resolved continuation."""
+    provider = _harness_provider(request)
+    return ExternalTurn(provider, ENGINES[provider]) if provider else None
+
+
+@dataclass(frozen=True)
+class ExternalTurn:
+    """The same resolved capabilities govern command admission and execution."""
+
+    provider: str
+    capabilities: EngineCapabilities
+
+    def _refuse(self, requirement: str) -> NoReturn:
+        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+
+        raise LLMError(
+            message=(f"{self.provider} cannot enforce {requirement}. "
+                     "Select OpenProgram to run this task with these requirements."),
+            provider=self.provider, reason=ErrorReason.INVALID_REQUEST,
+        )
+
+    def _check(self, req, history: list[dict], continuation, execution_context) -> None:
+        from openprogram.host.sandbox import resolve_policy
+        from openprogram.state.subagent_envelope import current_subagent_envelope
+
+        from .handoff import branch_key, thread_key
+
+        if continuation is not None:
+            self._refuse("a native execution checkpoint")
+        missing = getattr(req, "_admitted_controls", frozenset()) - self.capabilities.controls
+        if missing:
+            self._refuse(f"previously admitted controls ({', '.join(sorted(missing))})")
+        if getattr(req, "response_format", None) is not None:
+            self._refuse("the required response_format")
+        if not self.capabilities.steer and (execution_context or {}).get("steer_inputs"):
+            self._refuse("pending steering instructions")
+        if (getattr(req, "advance_head", True) is False and getattr(req, "source", None) == HELPER_SPAWN_SOURCE
+                and getattr(req, "message_origin", None) != "agent_delivery"
+                and (not getattr(req, "user_msg_id", None) or thread_key(req, history) == branch_key(req))):
+            self._refuse("a separate helper thread")
+        # A vendor sandbox and approval requests for a subset of tools cannot
+        # enforce host policy over every action the engine takes.
+        enabled = getattr(req, "sandbox_enabled", None)
+        if enabled is True or resolve_policy(session_enabled=enabled) is not None:
+            self._refuse("the host sandbox")
+        requests = [req]
+        if getattr(req, "authority_tier", None) == "owner":
+            from openprogram.runtime.permissions.approvals.lifecycle import current_permission_request
+
+            try:
+                requests.append(current_permission_request(req))
+            except Exception:  # a failed policy read cannot authorize opaque work
+                self._refuse("host permission rules while the active policy is unavailable")
+        for request in requests:
+            rules = getattr(request, "permission_rules", None)
+            for kind in ("deny", "ask"):
+                if _field(rules, kind):
+                    self._refuse(f"host {kind} rules for all tool calls")
+        tracker = current_subagent_envelope()
+        if tracker and (restrictions := tracker.envelope.restricted_fields()):
+            self._refuse("subagent restrictions " + ", ".join(restrictions))
+
+    def run_turn(
+        self, *, req, history: list[dict], cancel_event, execution_context, continuation=None, **kwargs,
+    ) -> tuple[str, dict, list[dict]]:
+        from openprogram.models.usage.request import begin_external_work
+        from openprogram.state.facts.execution import current_job_resource_context
+
+        from .usage import external_usage
+
+        def stopped() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
+
+        def admit_job() -> bool:
+            # The claim snapshot can contain stale session limits. The governor
+            # refreshes every owner and checks the frozen Job constraints together.
+            job = current_job_resource_context()
+            if job is not None and not stopped():
+                try:
+                    reason = job.governor.start_external_turn(job.job_id, stopped=stopped)
+                except Exception:
+                    self._refuse("Job accounting while its limits are unavailable")
+                if reason:
+                    self._refuse(reason)
+            return not stopped()
+
+        if stopped():
+            return "", external_usage(self.provider, {}, cancellation="not_started"), []
+        self._check(req, history, continuation, execution_context)
+        engine = engine_for(self.provider)
+        if engine is None or engine.provider != self.provider:
+            self._refuse("the selected engine registration")
+        if not stopped():
+            limit = begin_external_work(req.session_id, admit_job=admit_job)
+            if limit is not None:
+                self._refuse(f"Goal limit {limit}")
+        if stopped():
+            return "", external_usage(self.provider, {}, cancellation="not_started"), []
+        text, usage, tools = engine.run_turn(
+            req=req, history=history, cancel_event=cancel_event, execution_context=execution_context, **kwargs,
+        )
+        usage = usage or {}
+        cancellation = None
+        if stopped():
+            # A local stop or a process exit is not a remote acknowledgement.
+            confirmed = self.capabilities.confirms_stop and usage.get("cancellation") == "acknowledged"
+            cancellation = "acknowledged" if confirmed else "unconfirmed"
+        return text, external_usage(self.provider, usage, cancellation=cancellation), tools

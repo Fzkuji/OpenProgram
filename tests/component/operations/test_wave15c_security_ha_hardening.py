@@ -59,7 +59,6 @@ def _test_auth_state() -> OwnerAuthState:
 @pytest.fixture(autouse=True)
 def _clean_wave15c_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     monkeypatch.delenv("OPENPROGRAM_RELATIONAL_BACKEND", raising=False)
     monkeypatch.delenv("OPENPROGRAM_POSTGRES_DSN", raising=False)
     reset_sandbox_manager()

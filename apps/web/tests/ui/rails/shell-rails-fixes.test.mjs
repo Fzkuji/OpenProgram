@@ -32,16 +32,16 @@ test("SHELL-11: CommandPalette category hint switches dynamically to Option/Alt 
   assert.match(palette, /categoryShortcutKeys\(search\.length > 0,\s*resolved\.platform\)/);
 });
 
-test("SHELL-04: UserMenuFooter caps menu width, localizes Docs, and wires ARIA & rail tooltip", () => {
-  const css = read("components/user-menu-footer.module.css");
-  assert.match(css, /width:\s*min\(272px,\s*calc\(100% - 16px\)\);/);
-  assert.match(css, /right:\s*auto;/);
-
+test("SHELL-04 & SHL2-06: UserMenuFooter uses Radix DropdownMenu with capped width, Docs localization, Escape focus return & rail tooltip", () => {
   const tsx = read("components/user-menu-footer.tsx");
-  assert.match(tsx, /aria-haspopup="menu"/);
-  assert.match(tsx, /aria-expanded=\{open\}/);
+  assert.match(tsx, /from "@\/components\/ui\/dropdown-menu"/);
+  assert.match(tsx, /MENU_PANEL/);
+  assert.match(tsx, /MENU_ITEM_STATES/);
+  assert.match(tsx, /w-\[min\(272px,calc\(100vw-16px\)\)\]/);
+  assert.match(tsx, /onEscapeKeyDown/);
   assert.match(tsx, /data-rail-tip=/);
   assert.match(tsx, /text\("Docs",\s*"文档"\)/);
+  assert.match(tsx, /<Radio size=\{16\}/);
 });
 
 test("SHELL-05 & SHELL-15: RightSidebar auto-collapses on narrow viewports, supports shortcut/collapse, and keeps Resources mounted", () => {
@@ -70,8 +70,8 @@ test("SHELL-08, SHELL-09, SHELL-10, SHELL-14: concentric geometry, no wide-rail 
   assert.doesNotMatch(css, /\.detail\[data-wide-list="true"\] \.detailHead/);
   assert.doesNotMatch(css, /\.detail\[data-wide-list="true"\] \.detailBody\s*\{\s*padding-inline:/);
   assert.doesNotMatch(css, /\.toolbar:hover::before/);
-  assert.match(css, /\.frame\s*\{[^}]*border-radius:\s*var\(--radius-md\);/);
-  assert.match(css, /--ui-card-radius:\s*var\(--radius-sm\);/);
+  assert.match(css, /\.frame\s*\{[^}]*border-radius:\s*calc\(var\(--ui-card-radius\) \+ var\(--lane-gap\)\);/);
+  assert.match(css, /--ui-card-radius:\s*calc\(var\(--radius-lg\) \+ var\(--card-pad\)\);/);
   assert.match(css, /@media \(hover: none\),\s*\(max-width:\s*760px\)/);
 });
 

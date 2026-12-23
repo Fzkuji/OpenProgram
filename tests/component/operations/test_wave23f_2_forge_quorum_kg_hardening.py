@@ -120,7 +120,6 @@ def _clean_wave23f2_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state = home / ".openprogram"
     state.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
 

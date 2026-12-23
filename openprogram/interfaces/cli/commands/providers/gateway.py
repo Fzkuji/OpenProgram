@@ -76,9 +76,13 @@ def _cmd_connect(agent_id: str, *, model: str | None = None, as_json: bool = Fal
     agent = find(agent_id)
     if agent is None:
         return emit_error(f"Gateway agent {agent_id!r} not found", as_json=as_json)
-    values = {"model": model} if model else {}
+    from openprogram.host._platform.keychain import explicit_act
+    from openprogram.models.gateway.kept_picks import kept
+
+    values = {**kept(agent.id), **({"model": model} if model else {})}  # the agent's own choices stay
     try:
-        res = engine.connect(agent.id, values)
+        with explicit_act():
+            res = engine.connect(agent.id, values)
     except Exception as exc:
         return emit_error(str(exc), as_json=as_json)
     if as_json:
@@ -94,8 +98,11 @@ def _cmd_disconnect(agent_id: str, *, as_json: bool = False) -> int:
     agent = find(agent_id)
     if agent is None:
         return emit_error(f"Gateway agent {agent_id!r} not found", as_json=as_json)
+    from openprogram.host._platform.keychain import explicit_act
+
     try:
-        res = engine.disconnect(agent.id)
+        with explicit_act():
+            res = engine.disconnect(agent.id)
     except Exception as exc:
         return emit_error(str(exc), as_json=as_json)
     if as_json:
@@ -108,7 +115,10 @@ def _cmd_disconnect(agent_id: str, *, as_json: bool = False) -> int:
 def _cmd_disconnect_all(*, as_json: bool = False) -> int:
     from openprogram.models.gateway.agents import engine
 
-    errors = engine.disconnect_all()
+    from openprogram.host._platform.keychain import explicit_act
+
+    with explicit_act():
+        errors = engine.disconnect_all()
     if errors:
         return emit_error("; ".join(errors), as_json=as_json)
     if as_json:

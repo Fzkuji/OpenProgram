@@ -520,6 +520,10 @@ class AgentContinuation:
         return dict(self.journal.repeat_failures)
 
     @property
+    def failure_results(self) -> dict[str, dict[str, str]]:
+        return dict(self.journal.failure_results)
+
+    @property
     def loaded_deferred_tools(self) -> list[str]:
         return list(self.journal.loaded_deferred_tools)
 

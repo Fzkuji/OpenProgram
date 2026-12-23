@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -185,6 +186,109 @@ async def test_http_proxy_forwards_execution_steer_by_body_or_query(clean_remote
         resp2 = await client.post("/api/execution/command/cmd-created/withdraw", headers=headers)
         assert resp2.status_code == 200
         assert proxied[-1]["url"] == "https://studio.example.ts.net/api/execution/command/cmd-created/withdraw"
+
+
+def _answer(execution_id: str) -> dict:
+    """An answer as the phone and the terminal client send it: it names only the execution."""
+    return {
+        "type": "execution.command", "action": "execution.wait.answer", "command_id": "answer-1",
+        "execution_id": execution_id, "expected_version": 3,
+        "payload": {"wait_id": "wait-1", "generation": 0, "answer": "Yes"},
+    }
+
+
+@pytest.mark.anyio
+async def test_an_answer_over_the_socket_goes_to_the_computer_that_asked(clean_remote_state, monkeypatch):
+    links._store("studio", "sessions", [{"id": "s-remote", "title": "Remote"}])
+    page = _FakeWs()
+    await forward.Upstream(page, "studio")._relay(json.dumps({
+        "type": "question.asked", "data": {"id": "wait-1", "session_id": "s-remote", "execution_id": "exec-remote"}}))
+    assert [frame["type"] for frame in page.sent] == ["question.asked"]
+
+    assert forward.target(_answer("exec-remote")) == ("studio", _answer("exec-remote"))
+    assert forward.target({"action": "execution.cancel", "execution_id": "exec-remote"})[0] == "studio"
+    # One of this computer's own executions is answered here.
+    assert forward.target(_answer("exec-here")) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("state, sent", [
+    ({"authority": {"speaker_kind": "owner", "authority_tier": "owner"}}, True),
+    ({"authority": {"speaker_kind": "api_key", "scopes": ["executions:write"], "workspace_id": "team"}}, False),
+    ({"authority": {"speaker_kind": "owner", "authority_tier": "owner"}, "session_id": "s-other"}, False),
+], ids=["owner", "api-key", "one-conversation"])
+async def test_only_the_owner_reaches_a_remote_execution_by_its_id_alone(clean_remote_state, monkeypatch, state, sent):
+    """The other computer takes what arrives as the owner's, and no conversation is named to check access against."""
+    machines.save_machine({"name": "Studio", "connection": {
+        "kind": "openprogram", "url": "https://studio.example.ts.net", "routes": [],
+        "token": "opd1.0123456789abcdef.secret", "device_id": "0123456789abcdef"}})
+    links.claim_execution("exec-remote", "studio")
+    there: list[dict] = []
+
+    async def send(_self, text):
+        there.append(json.loads(text))
+        return forward.SENT
+
+    monkeypatch.setattr(forward.Upstream, "send", send)
+    page = _FakeWs()
+    page.scope = {"state": state}
+    assert await forward.forward(page, _answer("exec-remote")) is sent
+    assert there == ([_answer("exec-remote")] if sent else [])
+
+
+@pytest.mark.anyio
+async def test_an_execution_of_this_computer_is_answered_here_whatever_another_computer_names(
+    clean_remote_state, monkeypatch,
+):
+    """A frame from another computer that names this computer's execution does not move its answers there."""
+    from openprogram.runtime import execution
+
+    async def send(_self, _text):
+        raise AssertionError("sent to the other computer")
+
+    monkeypatch.setattr(forward.Upstream, "send", send)
+    monkeypatch.setattr(execution, "default_store", lambda: SimpleNamespace(
+        get_execution=lambda execution_id: object() if execution_id == "exec-here" else None))
+    links.claim_execution("exec-here", "studio")
+    assert await forward.forward(_FakeWs(), _answer("exec-here")) is False
+
+
+@pytest.mark.anyio
+async def test_a_question_read_after_a_reconnect_can_be_answered(clean_remote_state, monkeypatch):
+    """This Worker restarted and knows no execution there; the client reads the open questions first."""
+    machines.save_machine({"name": "Studio", "connection": {
+        "kind": "openprogram", "url": "https://studio.example.ts.net", "routes": [],
+        "token": "opd1.0123456789abcdef.secret", "device_id": "0123456789abcdef"}})
+    links._store("studio", "sessions", [{"id": "s-remote", "title": "Remote"}])
+    auth_state = OwnerAuthState.from_raw_token(
+        bytes(range(32)), owner_principal_id="owner/install/0123456789abcdef",
+        bind_host="127.0.0.1", port=18100, allowed_origins=())
+    app = FastAPI()
+    app.add_middleware(RemoteMachineHttpProxyMiddleware)
+    app.add_middleware(OwnerAuthMiddleware, auth_state=auth_state)
+    there = FastAPI()
+
+    @there.get("/api/questions")
+    async def questions():
+        return {"questions": [{"id": "wait-1", "session_id": "s-remote", "execution_id": "exec-remote"}]}
+
+    @there.post("/api/execution/wait/answer")
+    async def answered(request: Request):
+        body = await request.json()
+        return {"command": {"command_id": body["command_id"], "status": "applied"}}
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_kwargs: real_client(
+        transport=httpx.ASGITransport(app=there), base_url="https://studio.example.ts.net"))
+    monkeypatch.setattr(peer, "_trust_env", lambda _route: False)
+    async with real_client(transport=httpx.ASGITransport(app=app), base_url="http://localhost:18100",
+                           headers={"Authorization": f"Bearer {auth_state.token}"}) as client:
+        listed = await client.get("/api/questions", params={"session_id": "s-remote"})
+        assert listed.json()["questions"][0]["id"] == "wait-1"
+        response = await client.post("/api/execution/wait/answer", json=_answer("exec-remote"))
+    assert response.status_code == 200
+    assert response.json()["command"]["status"] == "applied"
+    assert forward.target(_answer("exec-remote"))[0] == "studio"
 
 
 @pytest.mark.anyio

@@ -18,8 +18,10 @@ import weakref
 from openprogram.models.providers.shared.openai_responses import (
     convert_responses_messages,
     convert_responses_tools,
-    process_responses_stream,
+    read_responses_reply,
+    with_reported_status,
 )
+from openprogram.models.providers.shared.request_body import prebuilt
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.shared.simple_options import apply_on_payload, build_base_options
 from openprogram.models.providers.streams.event_stream import EventStream
@@ -79,9 +81,9 @@ def stream_azure_openai_responses(
             # as openai_responses.py. The async client is mandatory here: a
             # sync ``AzureOpenAI`` blocks the event loop on .create() and its
             # sync Stream then TypeErrors under ``async for``.
-            openai_stream = await client.responses.create(**params)
+            openai_stream = await client.responses.create(**prebuilt(params))
 
-            await process_responses_stream(
+            await read_responses_reply(
                 openai_stream, output, ev_stream, model,
                 signal=opts.get("signal"),
             )
@@ -105,6 +107,7 @@ def stream_azure_openai_responses(
                 ev_stream.push({"type": "error", "reason": "aborted", "error": output})
                 ev_stream.end(output)
                 return
+            exc = with_reported_status(exc, model.provider)
             output.stop_reason = "error"
             output.error_message = str(exc)
             # ev_stream.fail() so agent_loop raises instead of seeing

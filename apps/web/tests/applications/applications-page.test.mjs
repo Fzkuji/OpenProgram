@@ -25,22 +25,26 @@ const browser = { id: "browser", enabled: true, loaded: true, entries: [], title
 await build({
   absWorkingDir: web,
   stdin: {
-    contents: 'export { ApplicationsPage } from "./components/applications/applications-page.tsx"; export { artFor, toneFor } from "./components/applications/application-icon.tsx";',
+    contents: `
+      export { ApplicationsPage } from "./components/applications/applications-page.tsx";
+      export { artFor, toneFor } from "./components/applications/application-icon.tsx";
+      export { useLiveControlStore } from "./lib/live-control/live-control-store.ts";
+      export { markListArrived } from "./lib/net/startup-ready.ts";
+    `,
     resolveDir: web, loader: "ts",
   },
   outfile: join(temp, "page.mjs"),
   bundle: true, packages: "external", format: "esm", platform: "node", jsx: "automatic",
   loader: { ".css": "empty" }, plugins: [{ name: "services", setup(b) {
-    b.onResolve({ filter: /(?:net\/applications$|net\/application-list|lib\/i18n|center-tabs-store|use-application-launcher|ui\/folder-picker|animated-icons|live-control-store|^next\/navigation$)/ }, a => ({ path: a.path, namespace: "mock" }));
+    b.onResolve({ filter: /(?:net\/applications$|net\/application-list|lib\/i18n|center-tabs-store|use-application-launcher|ui\/folder-picker|animated-icons|^next\/navigation$)/ }, a => ({ path: a.path, namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, a => ({ resolveDir: web, contents:
       a.path.endsWith("net/applications") ? 'export const applicationRequest = async (...args) => { globalThis.calls.push(args); return {}; };'
       : a.path.includes("application-list") ? 'export const useApplicationList=()=>globalThis.applicationList; export const refreshApplications=async()=>[];'
-      : a.path.includes("i18n") ? 'const text=(en)=>en; export const useTranslation=()=>({text,t:(k)=>k});'
+      : a.path.includes("i18n") ? 'const text=(en)=>en; export const useTranslation=()=>({text,t:(k)=>k}); export const translateText=text;'
       : a.path.includes("center-tabs-store") ? 'export const useCenterTabs={getState:()=>({openBuiltinTab:(page)=>globalThis.tabs.push(page)})};'
       : a.path.includes("use-application-launcher") ? 'export const useApplicationLauncher=()=>({launch:async(app)=>{globalThis.launched.push(app.id)},error:"",dialog:null});'
       : a.path.includes("folder-picker") ? 'export const useFolderPicker=()=>({pickFolder:async()=>"",folderPickerDialog:null});'
       : a.path.includes("animated-icons") ? 'const Icon=()=>null; export const BoxesIcon=Icon, FolderOpenIcon=Icon, PlusIcon=Icon, RefreshCwIcon=Icon, SearchIcon=Icon, XIcon=Icon, PanelLeftOpenIcon=Icon;'
-      : a.path.includes("live-control-store") ? 'export const useLiveControlStore={getState:()=>({start:async()=>{globalThis.startedLive.push("live");}})};'
       : 'export const useRouter=()=>({push(path){globalThis.pushed.push(path)}});'
     }));
   } }],
@@ -53,7 +57,8 @@ globalThis.requestAnimationFrame = fn => setTimeout(fn, 0);
 globalThis.cancelAnimationFrame = clearTimeout;
 const { createElement, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { ApplicationsPage, artFor, toneFor } = await import(pathToFileURL(join(temp, "page.mjs")));
+const pageUrl = pathToFileURL(join(temp, "page.mjs")).href;
+const { ApplicationsPage, artFor, toneFor } = await import(pageUrl);
 const settle = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
 const click = async element => act(async () => element.dispatchEvent(new window.Event("click", { bubbles: true })));
 
@@ -172,34 +177,119 @@ test("the Applications page lists every application with Open, a switch and a me
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
-test("Live Control shows an Open action on macOS desktop, reserves Pin slot, and navigates to chat", async () => {
-  window.openprogramDesktop = { platform: "darwin" };
-  const liveControlRow = {
-    id: "live_control",
-    enabled: true,
-    loaded: true,
-    entries: [],
-    title: "Live Control",
-    description: "Stream your screen and voice.",
-    icon: "live-control",
-  };
-  Object.assign(globalThis, { calls: [], tabs: [], launched: [], pushed: [], startedLive: [], applicationList: { loaded: true, applications: [], builtin: [liveControlRow] } });
-  const host = document.createElement("div"); document.body.append(host);
+const supportedUrl = "/api/live-control/supported";
+const statusUrl = "/api/live-control/status";
+const sessionsUrl = "/api/live-control/sessions";
+
+async function liveControlPage(t, { platform, enabled = true, supported = false, status = { available: false } }) {
+  const enterFloating = t.mock.fn(async () => true);
+  const openBar = t.mock.fn(async () => true);
+  const requests = [];
+  const streams = [];
+  const previousSource = globalThis.EventSource;
+  if (platform) {
+    window.openprogramDesktop = {
+      platform, liveControl: platform === "darwin" ? { enterFloating, openBar } : undefined,
+    };
+  }
+  const live = { id: "live_control", enabled, loaded: true, entries: [], title: "Live Control", icon: "live-control" };
+  Object.assign(globalThis, {
+    calls: [], tabs: [], launched: [], pushed: [],
+    applicationList: { loaded: true, applications: [], builtin: [live] },
+    EventSource: class {
+      constructor(url) { streams.push(url); }
+      close() {}
+    },
+  });
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    requests.push([init.method ?? "GET", url]);
+    if (url === supportedUrl) return Response.json({ supported });
+    if (url === statusUrl) return Response.json(status);
+    if (url === sessionsUrl) return Response.json({ id: "sample", state: "listening" });
+    if (url === sessionsUrl + "/sample/stop") return Response.json({});
+    return new Response(null, { status: 404 });
+  });
+
+  // The support probe caches its answer for the page lifetime. Each browser
+  // or desktop in this test needs a fresh instance of the real hook and store.
+  const { ApplicationsPage, useLiveControlStore, markListArrived } = await import(pageUrl + "?" + encodeURIComponent(t.name));
+  const start = t.mock.fn(useLiveControlStore.getState().start);
+  useLiveControlStore.setState({ start });
+  const host = document.createElement("div");
+  document.body.append(host);
   const root = createRoot(host);
-  try {
-    await act(async () => root.render(createElement(ApplicationsPage)));
-    await settle();
-    const row = host.querySelector('[role="group"][aria-label="Live Control"]');
-    assert.ok(row);
-    const openBtn = [...row.querySelectorAll("button")].find(button => button.textContent === "Open");
-    assert.ok(openBtn, "Open button rendered for Live Control when desktop bridge is present");
-    assert.ok(row.querySelector('span[aria-hidden="true"]'), "non-pinnable row reserves fixed-width Pin slot");
-    await click(openBtn);
-    assert.deepEqual(globalThis.startedLive, ["live"]);
-    assert.deepEqual(globalThis.pushed, ["/chat"]);
-  } finally {
-    delete window.openprogramDesktop;
+  t.after(async () => {
     await act(async () => root.unmount());
     host.remove();
+    if (useLiveControlStore.getState().active) await useLiveControlStore.getState().stop();
+    delete window.openprogramDesktop;
+    if (previousSource === undefined) delete globalThis.EventSource;
+    else globalThis.EventSource = previousSource;
+  });
+
+  await act(async () => root.render(createElement(ApplicationsPage)));
+  await settle();
+  assert.deepEqual(requests, [], "support is read once the first screen has its content");
+  await act(async () => markListArrived(null));
+  await act(async () => new Promise(resolve => setTimeout(resolve, 200)));
+  const row = host.querySelector('[role="group"][aria-label="Live Control"]');
+  assert.ok(row, "the built-in stays listed independently of platform support");
+  assert.ok(row.querySelector('span[aria-hidden="true"][class~="size-(--ui-button-h-xs)"]'),
+    "the non-pinnable Live Control row reserves the Pin button's width");
+  assert.equal(start.mock.callCount(), 0);
+  assert.equal(enterFloating.mock.callCount(), 0);
+  assert.equal(openBar.mock.callCount(), 0);
+  assert.deepEqual(globalThis.pushed, []);
+  assert.deepEqual(requests, enabled && platform !== "darwin" ? [["GET", supportedUrl]] : []);
+  const open = [...row.querySelectorAll("button")].find(button => button.textContent === "Open");
+  async function launch() {
+    assert.ok(open && !open.disabled);
+    await click(open);
+    await start.mock.calls[0]?.result;
+    await settle();
+    assert.deepEqual(start.mock.calls.map(call => call.arguments), [[]]);
+    assert.deepEqual(globalThis.pushed, ["/chat"]);
+    assert.deepEqual(globalThis.launched, []);
+    assert.deepEqual(globalThis.tabs, []);
+    assert.equal(openBar.mock.callCount(), 0);
+    assert.equal(enterFloating.mock.callCount(), platform === "darwin" ? 1 : 0);
+    return useLiveControlStore.getState();
   }
+  return { open, requests, streams, launch };
+}
+
+test("Open starts the Live Control composer once on macOS and routes to chat", async t => {
+  const page = await liveControlPage(t, { platform: "darwin" });
+  const state = await page.launch();
+  assert.ok(state.active && state.floatingRemote);
+  assert.deepEqual(page.requests, []);
 });
+
+test("Open uses the supported Web server to start one Live Control session", async t => {
+  const page = await liveControlPage(t, { supported: true, status: { available: true } });
+  const state = await page.launch();
+  assert.ok(state.active && !state.floatingRemote);
+  assert.equal(state.snapshot.id, "sample");
+  assert.deepEqual(page.requests, [["GET", supportedUrl], ["GET", statusUrl], ["POST", sessionsUrl]]);
+  assert.deepEqual(page.streams, [sessionsUrl + "/sample/events"]);
+});
+
+test("a supported Web host awaiting permission can open Live Control without starting capture", async t => {
+  const status = { available: false, capability: "screen_recording" };
+  const page = await liveControlPage(t, { supported: true, status });
+  const state = await page.launch();
+  assert.equal(state.missingPermission.capability, status.capability);
+  assert.deepEqual(page.requests, [["GET", supportedUrl], ["GET", statusUrl]]);
+  assert.deepEqual(page.streams, []);
+});
+
+for (const [name, options] of [
+  ["an unsupported desktop", { platform: "win32" }],
+  ["an unsupported Web server", {}],
+  ["macOS when disabled", { platform: "darwin", enabled: false }],
+]) {
+  test("Live Control hides Open on " + name, async t => {
+    const page = await liveControlPage(t, options);
+    assert.ok(!page.open, "Live Control must not offer an Open button");
+  });
+}

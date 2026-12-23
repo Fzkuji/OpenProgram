@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
+from openprogram.host._platform import own_browser
+from openprogram.host.backend import visual_runtime
 from openprogram.host.backend.mesh import get_mesh_relay_rpc_hook, register_mesh_relay_rpc_hook
 from openprogram.host.backend.visual_runtime import (
     CDPBrowserDriver,
@@ -95,7 +97,6 @@ def _isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     state = home / ".openprogram"
     state.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     monkeypatch.setattr(_ss_shared, "_default_store", None)
@@ -246,6 +247,23 @@ def test_wave23b_live_cdp_browser_driver_and_security_guards(monkeypatch: pytest
         assert frame is not None
     finally:
         fallback_drv.stop()
+
+
+def test_the_browser_it_starts_has_a_new_profile_and_asks_for_no_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+
+    def _not_started(command: list[str], **_options: Any) -> None:
+        commands.append(command)
+        raise OSError("not started in a test")
+
+    monkeypatch.setattr(visual_runtime.subprocess, "Popen", _not_started)
+    monkeypatch.setattr(own_browser.sys, "platform", "darwin")
+    for _ in range(2):
+        with pytest.raises(OSError):
+            CDPBrowserDriver(chromium_binary="/browser", auto_launch=True).start()
+    profiles = [word.partition("=")[2] for command in commands for word in command if word.startswith("--user-data-dir=")]
+    assert all("--use-mock-keychain" in command for command in commands)
+    assert len(set(profiles)) == 2 and not any(Path(profile).exists() for profile in profiles)
 
 
 def test_wave23b_live_xvfb_desktop_driver_and_validation() -> None:

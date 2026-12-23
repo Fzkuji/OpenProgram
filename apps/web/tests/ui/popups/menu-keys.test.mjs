@@ -26,6 +26,8 @@ installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
     "@/components/solar-icons": "export const SolarIcon = () => null;",
+    "@/lib/machines/store": "export const useMachines = (pick) => pick({ items: [] });",
+    "@/components/machines/machine-group-label": "export const MachineGroupLabel = () => null;",
     "@/components/ui/tooltip": "export const HoverTip = ({ children }) => children; export const TipBody = () => null;",
     "@/lib/clipboard": "export const copyText = async (text) => { (globalThis.__copied ??= []).push(text); return true; };",
     "@/lib/chat/session-auto-rename": "export const autoRenameSession = () => {};",

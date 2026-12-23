@@ -25,6 +25,8 @@ from contextlib import asynccontextmanager
 from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from openprogram.host import runtime_facts
+
 
 class _HostModule:
     """A module of the application host, imported on its first use."""
@@ -123,6 +125,8 @@ CSP = "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inli
 def _build_service():
     """The application service, and the catalog watched for the CLI's changes."""
     from openprogram.host._platform import changes
+    # First, so this thread's import and a request's cannot wait for each other.
+    runtime_facts.load_programs()
     from openprogram.programs._host.ui.service import ApplicationService
 
     service = ApplicationService()

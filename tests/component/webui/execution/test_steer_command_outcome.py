@@ -144,3 +144,20 @@ def test_only_a_known_steer_can_be_taken_back(client):
     assert client.post("/api/execution/command/pause-read/withdraw").status_code == 404
     assert store.get_command("pause-read").status is CommandStatus.ACCEPTED
     assert store.withdraw_steer("missing") == (None, False)
+
+
+def test_receipt_read_retains_identity_without_the_submitted_data(client):
+    response = client.get("/api/execution/command/steer-read", params={"receipt_only": "1"})
+    assert response.status_code == 200
+    command = client.app.state.store.get_command("steer-read")
+    assert response.json() == {"command": {
+        "command_id": "steer-read",
+        "execution_id": command.execution_id,
+        "expected_version": command.expected_version,
+        "kind": "execution.steer",
+        "status": "accepted",
+        "rejection_code": None,
+    }}
+    assert response.headers.get("cache-control") == "no-store"
+    assert client.get("/api/execution/command/missing?receipt_only=1").status_code == 404
+    assert client.app.state.store.get_command("steer-read") == command

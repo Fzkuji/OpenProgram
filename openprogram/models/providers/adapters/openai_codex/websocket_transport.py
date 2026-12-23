@@ -22,12 +22,17 @@ Two things make it worth having:
 Anything the socket cannot do falls back to HTTP, before any of the reply
 is handed on (:class:`SocketUnavailable`): a refused handshake (that host
 is then spoken HTTP for :data:`SHUN_S`), a connection limit, a socket that
-ends or will not take the message, and a message as big as one the host
-closed 1009 (message too big) on. A kept socket that fails before the reply
-starts (closed while kept, ``previous_response_not_found``) is dropped and
-the turn goes whole on a new socket.
+the backend closes or that will not take the message, and a message as big as
+one the host closed 1009 (message too big) on.
 
-Sockets are per event loop: a socket belongs to the loop that opened it.
+The sockets live on the process's provider loop (``http_transport/sockets.py``)
+and are read there all the time, so a socket the backend closed between two
+turns, or one the computer slept or changed networks on, is known to be gone
+before a turn is written, and the turn goes whole on a new socket. It does so
+too when the backend answers that it did not take the turn
+(``previous_response_not_found``, a close). A socket, kept or new, that breaks
+without such an answer once the turn is written may have delivered it: that is
+a lost connection for the retry policy, never a second silent send.
 
 Each turn tells where its time went (``safe_http.tell_network``), as
 magpie's ``socketTrace`` tells its client trace: on a new socket the dial's
@@ -53,13 +58,17 @@ import logging
 import os
 import socket
 import time
-import weakref
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from openprogram.models.providers.http_transport.http_client import register_loop_closer
+from openprogram.models.providers.adapters.openai_codex.read_budget import StreamTotalTimeout
+from openprogram.models.providers.failures.errors import StreamAborted
+from openprogram.models.providers.http_transport.accounts import account_of
+from openprogram.models.providers.http_transport.provider_loop import provider_loop
+from openprogram.models.providers.http_transport.sockets import SocketPool, compression, open_socket, tls_options
+from openprogram.models.providers.shared.wire_history import item_values
 from openprogram.models.providers.streams.stream_retry import ProviderStreamError
 
 _log = logging.getLogger(__name__)
@@ -71,7 +80,7 @@ DIAL_TIMEOUT_S = 30.0
 KEEP_IDLE_S = 10 * 60.0
 # How long a socket is used from its handshake (the backend ends one at 60 minutes).
 KEEP_AGE_S = 55 * 60.0
-# Sockets kept at most per event loop; the least recently used goes first.
+# Sockets kept at most; the least recently used goes first.
 KEEP_MAX = 32
 # How long a host that refused the socket is spoken HTTP before it is tried again.
 SHUN_S = 10 * 60.0
@@ -99,8 +108,17 @@ class SocketUnavailable(Exception):
     """The turn goes over HTTP: nothing of it has reached the caller."""
 
 
+class NewSocketBroke(ProviderStreamError):
+    """A new socket took the turn and broke, or stayed silent, before the reply.
+
+    The backend may have the turn, so another send is the retry policy's
+    decision. That one goes over HTTP: on some networks a socket opens and
+    then carries nothing.
+    """
+
+
 class _Again(Exception):
-    """A kept socket failed before the reply began: try a new socket."""
+    """A kept socket did not take the turn: try a new socket."""
 
 
 def enabled() -> bool:
@@ -218,7 +236,7 @@ class TurnShape:
         """The body's shape; ``None`` for one that cannot be continued from."""
         if "previous_response_id" in body or not isinstance(body.get("input"), list):
             return None
-        digests = [item_digest(item) for item in body["input"]]
+        digests = item_values(body["input"], item_digest)
         if any(digest is None for digest in digests):
             return None
         fields = {
@@ -252,6 +270,7 @@ class _Kept:
     key: str
     host: str
     opened: float
+    account: frozenset[str] = frozenset()
     used: float = 0.0
     fields: dict[str, str] | None = None
     input: list[str] = field(default_factory=list)
@@ -273,93 +292,39 @@ class _Kept:
         }
 
     async def close(self) -> None:
-        try:
-            await self.connection.close()
-        except Exception:
-            _log.debug("closing a Codex WebSocket failed", exc_info=True)
+        await self.connection.close()
+
+    def close_soon(self) -> None:
+        """Close it without waiting for the backend's answer."""
+        self.connection.close_soon()
 
 
-_pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _Kept]]" = weakref.WeakKeyDictionary()
+def _codex_sockets(owner: Any) -> SocketPool:
+    return SocketPool(owner, idle_s=KEEP_IDLE_S, age_s=KEEP_AGE_S, maximum=KEEP_MAX)
 
 
-def _pool() -> dict[str, _Kept]:
-    loop = asyncio.get_running_loop()
-    pool = _pools.get(loop)
-    if pool is None:
-        pool = _pools[loop] = {}
-    return pool
+def _pool() -> SocketPool:
+    return provider_loop().part(_codex_sockets)
 
 
-#: Closes started without waiting for them, per loop; :func:`drain` awaits
-#: what is left of them before the loop closes.
-_closing: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, set[asyncio.Task]]" = weakref.WeakKeyDictionary()
-
-
-def _close_later(kept: _Kept) -> None:
-    """Close ``kept`` without making the caller wait for the round trip."""
-    loop = asyncio.get_running_loop()
-    task = loop.create_task(kept.close())
-    tasks = _closing.setdefault(loop, set())
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
-
-
-def keep_key(url: str, headers: dict[str, str], body: dict[str, Any]) -> str:
+def keep_key(url: str, headers: dict[str, str], body: dict[str, Any], proxy: str | None = None) -> str:
     """The conversation's key among kept sockets; ``""`` for a turn that names none.
 
-    It covers the sign-in, so another account's turn never finds the socket.
+    It covers the sign-in, so another account's turn never finds the socket,
+    and the proxy, so a changed one is used from the next turn on.
     """
     conversation = body.get("prompt_cache_key") or ""
     if not conversation:
         return ""
     lowered = {name.lower(): value for name, value in headers.items()}
-    parts = [url, lowered.get("authorization", ""), lowered.get("chatgpt-account-id", ""), str(conversation)]
+    parts = [url, lowered.get("authorization", ""), lowered.get("chatgpt-account-id", ""), proxy or "",
+             str(conversation)]
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
 
-def _take(key: str) -> _Kept | None:
-    if not key:
-        return None
-    kept = _pool().pop(key, None)
-    if kept is None:
-        return None
-    now = time.monotonic()
-    if now - kept.opened >= KEEP_AGE_S or now - kept.used >= KEEP_IDLE_S:
-        _close_later(kept)
-        return None
-    return kept
-
-
-def _put(kept: _Kept) -> None:
-    now = time.monotonic()
-    if not kept.key or now - kept.opened >= KEEP_AGE_S:
-        _close_later(kept)
-        return
-    kept.used = now
-    pool = _pool()
-    previous = pool.pop(kept.key, None)
-    if previous is not None and previous is not kept:
-        _close_later(previous)
-    pool[kept.key] = kept
-    for stale_key in [k for k, v in pool.items() if now - v.used >= KEEP_IDLE_S or now - v.opened >= KEEP_AGE_S]:
-        _close_later(pool.pop(stale_key))
-    while len(pool) > KEEP_MAX:
-        oldest = min(pool, key=lambda k: pool[k].used)
-        _close_later(pool.pop(oldest))
-
-
 async def drain() -> None:
-    """Close every socket kept on the running loop, and finish the closes
-    already under way."""
-    pool = _pool()
-    kept = list(pool.values())
-    pool.clear()
-    closing = list(_closing.pop(asyncio.get_running_loop(), ()))
-    await asyncio.gather(*(k.close() for k in kept), *closing, return_exceptions=True)
-
-
-# Kept sockets close with the loop's shared HTTP clients.
-register_loop_closer(drain)
+    """Close every kept socket."""
+    await provider_loop().call(_pool().close)
 
 
 # ---------------------------------------------------------------------------
@@ -408,12 +373,12 @@ class SocketTurn:
                 self._kept.input = self._shape.digests
                 self._kept.output = self._output
                 self._kept.reply_id = reply_id
-                _put(self._kept)
+                _pool().put(self._kept)
             else:
-                _close_later(self._kept)
+                self._kept.close_soon()
         elif kind in _TERMINAL or kind == "error":
             self._finished = True
-            _close_later(self._kept)
+            self._kept.close_soon()
 
     async def events(self, receive_next) -> AsyncIterator[dict[str, Any]]:
         """The reply's events; ``receive_next`` reads one frame under the caller's budgets.
@@ -428,7 +393,7 @@ class SocketTurn:
                 try:
                     raw = await receive_next(self._kept.connection)
                 except Exception as exc:
-                    if type(exc).__name__.startswith("ConnectionClosed"):
+                    if type(exc).__name__.startswith("Connection"):
                         raise ProviderStreamError(
                             "Codex WebSocket ended before a terminal response event",
                             retryable=True,
@@ -443,7 +408,7 @@ class SocketTurn:
         finally:
             if not self._finished:
                 self._finished = True
-                await self._kept.close()
+                self._kept.close_soon()
 
 
 def _hand_on(frame: dict[str, Any] | None, on_frame: Any) -> None:
@@ -481,19 +446,14 @@ def _connection() -> Any:
     7.1.1 lets a client do so). A close the backend started is answered and
     left to the backend to end, as before.
 
-    Through an HTTP proxy websockets hands the tunnel to this connection and
-    starts TLS inside it before it calls ``connection_made``; asyncio's TLS
-    layer counts the connection as made from the start, so a tunnel that
-    ends during that handshake (the far end refuses) calls
-    ``connection_lost`` on a connection that never began. The dial has
-    already failed with that error and nothing was set up, so there is
-    nothing to end.
+    A tunnel lost before the connection was made is left to
+    ``host.security.websocket_proxy``, whose class this one extends.
     """
     global _connection_class
     if _connection_class is None:
-        from websockets.asyncio.client import ClientConnection
+        from openprogram.host.security.websocket_proxy import client_connection
 
-        class _Connection(ClientConnection):
+        class _Connection(client_connection()):
             # Made once the TCP connection is (asyncio makes the protocol
             # before TLS begins); ``connection_made`` comes once TLS is done.
             def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -508,11 +468,6 @@ def _connection() -> Any:
                 self.made_at = time.monotonic()
                 super().connection_made(transport)
 
-            def connection_lost(self, exc: Exception | None) -> None:
-                if not hasattr(self, "recv_messages"):
-                    return
-                super().connection_lost(exc)
-
             def data_received(self, data: bytes) -> None:
                 super().data_received(data)
                 protocol = self.protocol
@@ -526,56 +481,6 @@ def _connection() -> Any:
 
         _connection_class = _Connection
     return _connection_class
-
-
-def _install_proxy_protocol() -> None:
-    """Make a given-up CONNECT through an HTTP proxy end cleanly.
-
-    websockets 16 waits for the proxy's answer on a future and closes the
-    proxy connection only when that wait raises an ``Exception``. A dial
-    cancelled while it waits (the turn stopped, the open timeout) cancels
-    the future and leaves the connection open, so the proxy's late
-    ``200 Connection established`` sets a result on the cancelled future and
-    asyncio logs ``InvalidStateError`` from ``data_received`` and again from
-    ``connection_lost``. This protocol closes the connection as soon as
-    nothing waits for it and leaves a settled future alone; a proxy that
-    refuses, times out or drops the connection while the dial waits still
-    fails the dial, which then goes over HTTP. The answer's stream is ended
-    once: a proxy that closes before answering is seen ending by
-    ``eof_received`` and again by ``connection_lost``.
-    """
-    from websockets.asyncio import client
-
-    if getattr(client.HTTPProxyConnection, "_settles_once", False):
-        return
-
-    class _ProxyConnection(client.HTTPProxyConnection):
-        _settles_once = True
-
-        def connection_made(self, transport: Any) -> None:
-            super().connection_made(transport)
-            self.response.add_done_callback(self._given_up)
-
-        def _given_up(self, response: asyncio.Future) -> None:
-            if response.cancelled() and not self.transport.is_closing():
-                self.transport.close()
-
-        def run_parser(self) -> None:
-            if not self.response.done():
-                super().run_parser()
-
-        def eof_received(self) -> None:
-            if not self.reader.eof:
-                self.reader.feed_eof()
-            self.run_parser()
-
-        def connection_lost(self, exc: Exception | None) -> None:
-            if not self.reader.eof:
-                self.reader.feed_eof()
-            if exc is not None and not self.response.done():
-                self.response.set_exception(exc)
-
-    client.HTTPProxyConnection = _ProxyConnection
 
 
 #: The connections a dial made, in its task: one is made once its TCP
@@ -632,12 +537,11 @@ async def _connect(url: str, options: dict[str, Any], dialed: _Dialed) -> Any:
     raise last or TimeoutError("the socket's dial timed out")
 
 
-async def _dial(url: str, headers: dict[str, str], key: str, host: str) -> _Kept:
+async def _dial(url: str, headers: dict[str, str], key: str, host: str, proxy: str | None = None) -> _Kept:
     from websockets.exceptions import InvalidStatus
 
     from openprogram.host.security.http_proxy import proxy_for_url
 
-    _install_proxy_protocol()
     handshake = {
         name: value for name, value in headers.items()
         if name.lower() not in _HTTP_ONLY_HEADERS
@@ -645,18 +549,19 @@ async def _dial(url: str, headers: dict[str, str], key: str, host: str) -> _Kept
     handshake["OpenAI-Beta"] = BETA
     options = {
         "additional_headers": handshake,
-        "proxy": proxy_for_url(url),
+        "proxy": proxy or proxy_for_url(url),
         "open_timeout": DIAL_TIMEOUT_S,
         "max_size": None,
-        # The backend's own pings keep the socket; ours would time out
-        # a socket parked in the pool between turns.
+        # The backend pings, and the system probes the TCP connection.
         "ping_interval": None,
         "user_agent_header": None,
         "create_connection": _connection(),
+        **compression(),
+        **await tls_options(url),
     }
     dialed = _Dialed(began=time.monotonic(), started=time.time())
     try:
-        connection = await _connect(url, options, dialed)
+        connection = await open_socket(lambda: _connect(url, options, dialed), proxied=bool(options["proxy"]))
     except InvalidStatus as exc:
         status = exc.response.status_code
         # An account's or a passing fault is told by HTTP as it is.
@@ -669,14 +574,15 @@ async def _dial(url: str, headers: dict[str, str], key: str, host: str) -> _Kept
         _shun(host, type(exc).__name__)
         raise SocketUnavailable(str(exc)) from exc
     now = time.monotonic()
-    born, made = getattr(connection, "born_at", None), getattr(connection, "made_at", None)
+    born, made = connection.dialled.born_at, connection.dialled.made_at
     # what came before the TCP connection: after the resolution, or the
     # whole dial to the proxy and its tunnel
     dialed.connect = _ms(dialed.began + (dialed.dns or 0) / 1000, born)
     if url.startswith("wss://"):
         dialed.tls = _ms(born, made)
     dialed.pool = _ms(made or born, now)
-    return _Kept(connection=connection, key=key, host=host, opened=now, used=now, dialed=dialed)
+    return _Kept(connection=connection, key=key, host=host, opened=now, used=now, dialed=dialed,
+                 account=account_of(headers.items()))
 
 
 def _tell_turn(dialed: _Dialed | None, began: float, started: float, sending: float, wrote: float,
@@ -717,10 +623,10 @@ async def _begin(
     try:
         await kept.connection.send(message)
     except asyncio.CancelledError:
-        await kept.close()
+        kept.close_soon()
         raise
     except Exception as exc:
-        await kept.close()
+        kept.close_soon()
         raise unavailable(exc, "the socket would not take the turn") from exc
     wrote = time.monotonic()
 
@@ -731,20 +637,25 @@ async def _begin(
             if index == 0:
                 _tell_turn(dialed, began, started, sending, wrote, time.monotonic())
         except asyncio.CancelledError:
-            await kept.close()
+            kept.close_soon()
             raise
-        except ProviderStreamError:
-            await kept.close()
+        except (ProviderStreamError, StreamAborted, StreamTotalTimeout):
+            kept.close_soon()
             raise
         except Exception as exc:
-            await kept.close()
+            kept.close_soon()
+            if _close_code(exc) is None:
+                broke = ProviderStreamError if reused else NewSocketBroke
+                raise broke(
+                    f"Codex WebSocket broke before the reply began ({type(exc).__name__})", retryable=True,
+                ) from exc
             raise unavailable(exc, "the socket ended before the reply") from exc
         frame = _parse(raw)
         if frame is None or frame.get("type") in _TRANSPORT_FRAMES:
             _hand_on(frame, on_frame)
             continue
         if frame.get("type") == "error":
-            await kept.close()
+            kept.close_soon()
             error = frame.get("error") if isinstance(frame.get("error"), dict) else {}
             if reused:
                 # previous_response_not_found, the connection limit, any fault:
@@ -768,6 +679,10 @@ async def _begin(
     return SocketTurn(kept, shape, prelude, len(message), on_frame)
 
 
+def _message(body: dict[str, Any]) -> str:
+    return json.dumps({"type": "response.create", **body}, ensure_ascii=False)
+
+
 async def open_turn(
     *,
     base_url: str,
@@ -787,27 +702,29 @@ async def open_turn(
     if not enabled() or not body.get("stream") or _is_shunned(host):
         raise SocketUnavailable("WebSocket not in use for this turn")
 
-    key = keep_key(url, headers, body)
+    from openprogram.host.security.http_proxy import proxy_for_url
+
+    proxy = proxy_for_url(url)
+    key = keep_key(url, headers, body, proxy)
     shape = TurnShape.of(body) if key else None
     if shape is None:
         key = ""
-    whole = json.dumps({"type": "response.create", **body}, ensure_ascii=False)
+    # Written only for a turn that goes whole: it holds the conversation.
+    whole: str | None = None
 
-    kept = _take(key)
+    kept = _pool().take(key)
     if kept is not None:
         delta = kept.delta(body, shape) if shape is not None else None
-        message = (
-            json.dumps({"type": "response.create", **delta}, ensure_ascii=False)
-            if delta is not None
-            else whole
-        )
+        message = _message(body if delta is None else delta)
+        if delta is None:
+            whole = message
         _log.debug(
             "codex: turn on the kept socket %s (%d bytes)",
             f"as a delta of {len(delta['input'])} item(s)" if delta is not None else "whole",
             len(message),
         )
         if _message_too_big(host, len(message)):
-            await kept.close()
+            kept.close_soon()
         else:
             try:
                 return await _begin(kept, message, shape, reused=True, receive_next=receive_next,
@@ -815,7 +732,9 @@ async def open_turn(
             except _Again as exc:
                 _log.debug("codex: kept socket failed before the reply (%s); opening a new one", exc)
 
+    if whole is None:
+        whole = _message(body)
     if _message_too_big(host, len(whole)):
         raise SocketUnavailable("turn as big as one the host refused")
-    fresh = await _dial(url, headers, key, host)
+    fresh = await _dial(url, headers, key, host, proxy)
     return await _begin(fresh, whole, shape, reused=False, receive_next=receive_next, on_frame=on_frame)

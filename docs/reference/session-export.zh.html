@@ -7,7 +7,7 @@
 <tbody>
 <tr><th scope="row">CLI</th><td><code translate="no">openprogram sessions export &lt;session-id&gt;</code><span class="arg"><code translate="no">--format md|html</code>，默认 <code translate="no">md</code></span><span class="arg"><code translate="no">--output PATH</code>，默认 <code translate="no">./&lt;session-id&gt;.&lt;format&gt;</code></span></td></tr>
 <tr><th scope="row">Web UI</th><td>在侧栏右键对话，或点它的 <code translate="no">⋯</code>，再选<strong>导出</strong>和格式</td></tr>
-<tr><th scope="row">HTTP</th><td><code translate="no">GET /api/sessions/{session_id}/export?format=md|html</code>，需要 owner 认证，以 <code translate="no">Content-Disposition: attachment</code> 返回</td></tr>
+<tr><th scope="row">HTTP</th><td><code translate="no">GET /api/sessions/{session_id}/export?format=md|html</code>，需要 <code translate="no">chat:read</code> 权限和该会话的访问权，以 <code translate="no">Content-Disposition: attachment</code> 返回</td></tr>
 </tbody>
 </table>
 <p class="note">会话 id：<code translate="no">openprogram sessions list</code> 或 Web 侧栏。</p>

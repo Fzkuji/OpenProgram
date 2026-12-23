@@ -14,7 +14,7 @@ from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.programs.tools.interaction.ask_user import ask_user
 from openprogram.runtime.agent.questions import set_ask_user
 from openprogram.interfaces.server import server
-from openprogram.interfaces.server.server_runtime import session_persistence
+from openprogram.interfaces.server.server_runtime import first_page, session_persistence
 from openprogram.interfaces.server.ws_errors import operation_error_frame
 
 
@@ -165,9 +165,13 @@ def test_handler_error_rejects_non_string_metadata(
     )
     assert operation_error["data"]["session_id"] is None
     assert operation_error["data"]["request_id"] is None
-    assert ws.sent[-2]["data"]["action"] is None
-    assert ws.sent[-1]["data"]["session_id"] is None
-    assert ws.sent[-1]["data"]["request_id"] is None
+    # What a connection is told unasked is sent beside the answers.
+    unasked = {"worker_capabilities", "frontend_build", "provider_info", "functions_list"}
+    answers = [frame for frame in ws.sent if frame["type"] not in unasked]
+    assert len(answers) == 3
+    assert answers[-2]["data"]["action"] is None
+    assert answers[-1]["data"]["session_id"] is None
+    assert answers[-1]["data"]["request_id"] is None
     assert "do-not-log" not in json.dumps(ws.sent)
     assert "do-not-log" not in caplog.text
     assert "do-not-log" not in capsys.readouterr().out
@@ -180,6 +184,28 @@ def test_invalid_json_does_not_close_the_connection(monkeypatch: pytest.MonkeyPa
     asyncio.run(server._websocket_handler(ws))
 
     assert ws.sent[-1] == {"type": "pong"}
+
+
+def test_the_worker_announces_itself_before_any_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A broadcast ``run_state`` that came first would read as the answer of a
+    Worker without ``repeat_send``, and a lost message would get a new id."""
+    monkeypatch.setattr(server, "_discover_functions",
+                        lambda: server._broadcast(json.dumps({"type": "run_state", "data": {}})) or [])
+    monkeypatch.setattr(first_page, "served", lambda: True)
+
+    class _OpenUntilTheBroadcast(_SequenceWS):
+        async def receive_text(self) -> str:
+            for _ in range(500):
+                if any(frame["type"] == "run_state" for frame in self.sent):
+                    break
+                await asyncio.sleep(0.01)
+            return await super().receive_text()
+
+    ws = _OpenUntilTheBroadcast([])
+    asyncio.run(server._websocket_handler(ws))
+    kinds = [frame["type"] for frame in ws.sent]
+    assert kinds[0] == "worker_capabilities"
+    assert "run_state" in kinds
 
 
 def test_unknown_action_returns_correlated_operation_error() -> None:

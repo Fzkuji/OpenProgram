@@ -35,7 +35,7 @@ from typing import Any
 # Display labels for provider ids. Anything not listed falls back to
 # models.dev's ``name`` field, then a prettified id ("amazon-bedrock"
 # -> "Amazon Bedrock") as a last resort.
-from .local import LOCAL_PROVIDERS, is_local_provider
+from .local import LOCAL_PROVIDERS, is_local_provider, local_provider_snapshot
 
 PROVIDER_LABELS: dict[str, str] = {
     **{pid: info[0] for pid, info in LOCAL_PROVIDERS.items()},
@@ -298,11 +298,11 @@ def _credential_provider_ids() -> frozenset[str]:
 def credential_status_snapshot():
     """Reuse credential presence only within one synchronous catalog read.
 
-    The read also settles the provider placement and the config path once
-    (both are asked per provider and cannot change within it)."""
+    The read also settles the provider placement, the local providers and the
+    config path once (all are asked per provider and cannot change within it)."""
     from openprogram.models.auth.login.login_method_registry import placement_snapshot
     from ..settings.config_read import config_path_snapshot
-    with placement_snapshot(), config_path_snapshot():
+    with placement_snapshot(), config_path_snapshot(), local_provider_snapshot():
         usable, rows = _credential_pools()
         token = _credential_status.set(usable)
         rows_token = _credential_rows.set(rows)

@@ -15,15 +15,38 @@
 <tr><th scope="row">4</th><td><code translate="no">loop_runner.run_loop_blocking</code></td><td>Agent 循环，溢出时反应式压缩重试</td></tr>
 <tr><th scope="row">5</th><td><code translate="no">persistence.persist_assistant_message</code></td><td>助手消息</td></tr>
 <tr><th scope="row">6</th><td><code translate="no">finalize.finalize_turn</code></td><td>头指针和 token 记账、提交、回收</td></tr>
-<tr><th scope="row">7</th><td><code translate="no">completion.complete_turn</code></td><td>最终结果事件和 <code translate="no">TurnResult</code></td></tr>
-<tr><th scope="row">错误</th><td><code translate="no">error_path.handle_turn_error</code></td><td>把错误并入占位行或写错误节点；分类；返回错误 <code translate="no">TurnResult</code></td></tr>
+<tr><th scope="row">7</th><td><code translate="no">completion.complete_turn</code></td><td><code translate="no">TurnResult</code>，以及这一轮的关闭函数：对话状态、槽位、结果帧。它在<a href="#completion">执行结束之后</a>运行。</td></tr>
+<tr><th scope="row">错误</th><td><code translate="no">error_path.handle_turn_error</code></td><td>把错误并入占位行或写错误节点；分类；返回错误 <code translate="no">TurnResult</code>，由它的关闭函数发送错误帧</td></tr>
 </tbody>
 </table>
 
 <p>点击停止后，输入框立即可编辑。队列等待服务端释放回合。若未收到结束事件且仍有消息等待，客户端会在短暂延迟后查询运行状态。查询本身不会重发消息。重新连接与原有超时机制继续处理无响应的情况。</p>
 <h2 id="completion">回合结束与后台工作</h2>
 <p>普通回合与恢复执行的回合共用结束流程。回复、分支头和文件快照处理完成后才释放会话。暂停的回合保留原有执行归属。停止钩子要求继续时，只发送一次本轮结果，并为后续回合保留执行权。</p>
-<p>停止后正常返回的部分回复仍会提交给记忆系统。异常中断时保存部分回复，不安排记忆写入。失败时先记录错误，再处理收件箱。</p>
+<p>看到结果的人可以立即发送；Worker 在发出结果之前停止时，也不会留下显示为完成、执行却仍未结束的对话。</p>
+<table class="stack">
+<caption>回合结束的顺序</caption>
+<thead><tr><th scope="col">步骤</th><th scope="col">由谁写</th></tr></thead>
+<tbody>
+<tr><th scope="row">内容：回复行或错误行、分支头、文件快照</th><td>回合</td></tr>
+<tr><th scope="row">执行结束</th><td>生产驱动的 <code translate="no">_finish_attempt</code></td></tr>
+<tr><th scope="row">对话状态、槽位标为收尾中、一个结果帧或错误帧、投递排队的消息</th><td>回合的关闭函数，由 <a href="control.zh.html#owed-endings"><code translate="no">settle_ending</code></a> 运行</td></tr>
+<tr><th scope="row">最后的 <code translate="no">execution.updated</code></th><td>事件线程</td></tr>
+</tbody>
+</table>
+<table class="stack">
+<thead><tr><th scope="col">情形</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">交出关闭函数</th><td>驱动准备一个 <code translate="no">TurnClose</code>，回合把关闭函数连同上下文变量的副本留在其中。完成、失败、停止、恢复的回合，未被维护状态准入的回合，以及停止钩子抛出异常的回合都是如此。</td></tr>
+<tr><th scope="row">没有驱动执行</th><td>回合立即关闭：自更新的保留回合和回合检查</td></tr>
+<tr><th scope="row">暂停，或交给另一个尝试</th><td>丢弃关闭函数。结束这一轮的尝试会生成自己的。</td></tr>
+<tr><th scope="row">在最后一个安全点之后暂停</th><td>回合照常完成，暂停命令被拒绝，原因为 <code translate="no">execution_terminal</code>。</td></tr>
+<tr><th scope="row">只有停止信号，没有已记录的命令</th><td>Worker 仍在运行时，执行以 <code translate="no">interrupted</code> 结束并运行关闭函数；Worker 正在停止时，下一个 Worker 可以恢复它。</td></tr>
+<tr><th scope="row">结束写不进去</th><td>运行自己的线程重试：0.5 秒后第一次，之后每次间隔加倍，最长 30 秒，直到写入成功、执行不再归它所有，或 Worker 停止。原因只记一次日志。在此之前对话显示回合仍在运行，也不发送结果；每次被拒都发一个 <code translate="no">execution.updated</code> 帧，data 里的 <code translate="no">ending_refused</code> 是原因。<code translate="no">--print</code> 从第一次被拒起等 30 秒，然后说明原因并以 1 退出。</td></tr>
+<tr><th scope="row">Worker 在内容与结束之间停止</th><td>下一个 Worker 恢复这次执行。已保存的回复保留，不再调用模型。已保存的失败会重试，得到的回答替换该行的状态和错误。</td></tr>
+</tbody>
+</table>
+<p>停止后正常返回的部分回复仍会提交给记忆系统。异常中断时保存部分回复，不安排记忆写入。失败时先记录错误，再由关闭函数处理收件箱。</p>
 <p>回合完成后，记忆写入使用发起回合的上下文。队列最多保留 128 个待处理请求，最多同时处理四个会话。同一会话依次执行，每次处理后让其他等待中的会话先执行。</p>
 <p>队列满或进程退出后，空闲扫描可以补写。标题和话题的模型调用独立于记忆写入。项目快照保持同步，以免把后续修改归入前一回合。</p>
 
@@ -34,11 +57,12 @@
 <tbody>
 <tr><th scope="row"><code translate="no">__init__.py</code></th><td>编排：<code translate="no">execute_turn</code>、<code translate="no">execute_continuation</code>、<code translate="no">_process_turn_once</code>、公开接口</td></tr>
 <tr><th scope="row"><code translate="no">types.py</code></th><td><code translate="no">TurnResult</code>、事件回调类型。<code translate="no">TurnRequest</code> 在 <code translate="no">openprogram.runtime.agent.turns.request</code>。</td></tr>
-<tr><th scope="row"><code translate="no">preparation.py</code></th><td>解析历史（覆盖、分支遍历、分叉）、前驱、记忆预取、用户消息</td></tr>
+<tr><th scope="row"><code translate="no">preparation.py</code></th><td>解析历史与前驱，预取记忆，处理用户消息。代码预取仅使用已绑定的项目或本轮工作树，并跳过本轮无法免审批读取的文件。</td></tr>
 <tr><th scope="row"><code translate="no">turn_context.py</code></th><td>GraphStore、DAG 运行时、轮次 id、worktree 工作目录、延迟工具；项目自动提交基线</td></tr>
+<tr><th scope="row"><code translate="no">text_batch.py</code></th><td>把 30 毫秒内的文字增量合成一帧、一次日志写入</td></tr>
 <tr><th scope="row"><code translate="no">stream_tap.py</code></th><td>结果流过时持久化每个完成的工具行</td></tr>
-<tr><th scope="row"><code translate="no">loop_runner.py</code></th><td>构建 <code translate="no">AgentContext</code>，压缩，运行 <code translate="no">agent_loop</code>，读取其事件流</td></tr>
-<tr><th scope="row"><code translate="no">persistence.py</code></th><td>助手消息</td></tr>
+<tr><th scope="row"><code translate="no">loop_runner.py</code></th><td>构建 <code translate="no">AgentContext</code>，压缩历史，运行 <code translate="no">agent_loop</code>，读取其事件流。使用外部引擎时，将回合及其续执行信息和执行上下文交给引擎。</td></tr>
+<tr><th scope="row"><code translate="no">persistence.py</code></th><td>保存助手回复。外部引擎只保留实际报告的 token 数。回合已停止或采用外部引擎时，跳过额外的 token 计数请求。</td></tr>
 <tr><th scope="row"><code translate="no">finalize.py</code></th><td>上下文提交回填、用量反馈、自动标题、会话和项目提交</td></tr>
 <tr><th scope="row"><code translate="no">error_path.py</code></th><td>失败轮次路径</td></tr>
 <tr><th scope="row"><code translate="no">turn_writer.py</code></th><td><code translate="no">TurnWriter</code>，移动会话头指针的唯一对象</td></tr>
@@ -63,7 +87,7 @@
 </tbody>
 </table>
 
-<p class="note"><code translate="no">error_path.py</code> 决定失败后的头指针，写入交给 <code translate="no">TurnWriter.record_failure</code>。其他模块不产生 <code translate="no">head_id</code>。</p>
+<p class="note"><code translate="no">error_path.py</code> 决定失败后的头指针，写入交给 <code translate="no">TurnWriter.record_failure</code>。失败状态由关闭函数经 <code translate="no">TurnWriter.mark_failed</code> 写入。其他模块不产生 <code translate="no">head_id</code>。</p>
 
 <h2 id="reply-text">回复的文字</h2>
 

@@ -40,7 +40,7 @@
 .popout {
   background: var(--bg-tertiary);
   border-radius: 0 0 var(--radius-xl) var(--radius-xl);
-  padding: 8px;
+  padding: 4px;
 }
 
 @keyframes popoutOpen {
@@ -57,7 +57,7 @@
 .item {
   display: block;
   padding: 8px 12px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   cursor: pointer;
   user-select: none;
   transition: background var(--motion-fast);

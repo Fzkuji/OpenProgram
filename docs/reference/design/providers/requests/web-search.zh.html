@@ -40,11 +40,13 @@
 </table>
 
 <h2 id="replay">重放</h2>
+<p>只要流中已报告托管搜索，即使还没有正文、只有部分响应里的 <code translate="no">ServerToolUse</code> 块，断线后也不会自动重发请求或切换模型。下表说明后续请求如何在历史消息中携带已记录的搜索。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">下一个请求发往</th><th scope="col">该块</th></tr></thead>
 <tbody>
 <tr><th scope="row">Responses，同一 API</th><td>作为 <code translate="no">web_search_call</code> 条目重发</td></tr>
 <tr><th scope="row">Anthropic，同一 API</th><td>作为 <code translate="no">server_tool_use</code> 加原始 <code translate="no">web_search_tool_result</code> 重发，其命中项带的 <code translate="no">encrypted_content</code> 必须原样返回；没有原始结果的块被丢弃</td></tr>
+<tr><th scope="row">Anthropic，回合暂停</th><td>以 <code translate="no">pause_turn</code> 结束的响应带有还没有结果的 <code translate="no">server_tool_use</code>。适配器把它的内容原样发回，并把后续内容接到同一条回复里，最多五次；那时仍处于暂停，或请求受预算约束时，以 <code translate="no">stop_reason="length"</code> 结束</td></tr>
 <tr><th scope="row">Gemini</th><td>grounding 块使用合成 id，从不重发</td></tr>
 <tr><th scope="row">其他 API</th><td>丢弃，与外来 thinking 签名相同</td></tr>
 </tbody>

@@ -147,3 +147,42 @@ def test_a_writer_failure_is_announced_once_per_reason(tmp_path: Path, monkeypat
         "MODEL_RATE_LIMIT", "MODEL_AUTHENTICATION", "MODEL_AUTHENTICATION",
     ]
     assert {frame["type"] for frame in frames} == {"memory_writer_failed"}
+
+
+def test_automatic_recall_first_write_between_root_selection_and_search(
+    tmp_path, monkeypatch, chats,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from openprogram.state import paths
+    from openprogram.state.memory import store
+    from openprogram.state.memory.local_backend import LocalMemoryBackend
+    from openprogram.state.memory.management.transaction import git_commit_state
+    from openprogram.state.memory.retrieval.layers import LayeredMemory
+
+    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
+    fact = _record(chats, "first", "My tea preference is oolong.", 1)
+    selected, written = Event(), Event()
+    search = LayeredMemory.search
+
+    def after_first_write(layers, *args, **kwargs):
+        selected.set()
+        assert written.wait(10)
+        return search(layers, *args, **kwargs)
+
+    monkeypatch.setattr(LayeredMemory, "search", after_first_write)
+    # Pause the reader after it chooses the empty root. A concurrent real
+    # transaction must still initialize the workspace and be visible on read.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        reply = executor.submit(LocalMemoryBackend().search, "tea preference")
+        try:
+            assert selected.wait(10)
+            assert not any(store.root().iterdir())
+            root = store.ensure()
+            _write(root, fact, "topics/tea.md", "My tea preference is oolong.")
+            git_commit_state(root, "memory: first tea preference")
+        finally:
+            written.set()
+        assert "oolong" in reply.result(timeout=10)
+    assert _subjects(root)[0] == "memory: first tea preference"

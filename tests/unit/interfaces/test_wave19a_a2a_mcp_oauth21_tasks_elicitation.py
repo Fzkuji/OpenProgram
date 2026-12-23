@@ -43,7 +43,6 @@ _OWNER_RAW = bytes.fromhex("cd" * 32)
 def _reset_wave19a_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state_dir))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state_dir))
     reset_oauth21_store()
     reset_mcp_task_store()
     reset_a2a_store()

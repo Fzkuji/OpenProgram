@@ -198,8 +198,8 @@ export interface MarkdownEditorProps {
   ariaLabel: string;
   autoFocus?: boolean;
   className?: string;
-  /** Whose draft this is (the chat key). A different owner starts a fresh
-   *  editor state, so undo never brings back another chat's draft. */
+  /** Whose draft this is (the chat key). A new owner always starts with
+   *  clean history, so undo never brings back another chat's draft. */
   historyKey?: string;
   /** Vim keybindings (the `editor.vim_mode` setting, lib/vim/vim.ts). */
   vim?: boolean;
@@ -211,12 +211,15 @@ export interface MarkdownEditorProps {
 export function MarkdownEditor(props: MarkdownEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  // Handlers change every render; the editor reads the latest via a ref.
+  // The next chat can suspend during render. Keep edits with the visible
+  // draft until its replacement actually commits.
   const live = useRef(props);
-  live.current = props;
   const pendingSelection = useRef<[number, number] | null>(null);
   const extensionsRef = useRef<Extension[]>([]);
   const historyOwner = useRef(props.historyKey);
+  // EditorState is immutable. Even a transaction that edits back to empty
+  // or only changes selection or extensions leaves a different state.
+  const pristineEmpty = useRef<EditorState | null>(null);
   const vimRef = useRef<ComposerVim | null>(null);
   vimRef.current ??= new ComposerVim((mode) => live.current.onVimMode?.(mode));
 
@@ -261,7 +264,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           live.current.onPaste(clipboardEvent(e, facade));
           return e.defaultPrevented;
         },
-        focus() { live.current.onFocus(); },
+        focus() { pristineEmpty.current = null; live.current.onFocus(); },
         blur() { live.current.onBlur(); },
       })),
       keymap.of([
@@ -289,6 +292,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       }),
     });
     viewRef.current = view;
+    pristineEmpty.current = view.state.doc.length === 0 ? view.state : null;
     // A sidebar or panel moving resizes this input in every frame of the
     // move; its measurements wait for the move to end (hold-measure.ts).
     const releaseMeasure = holdMeasureWhilePanesMove(view, paneMotion);
@@ -328,30 +332,41 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       releaseMeasure();
       view.destroy();
       viewRef.current = null;
+      pristineEmpty.current = null;
     };
     // The editor is created once; prop changes flow through `live`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // The composer stays mounted across a chat switch. The other chat's draft
-  // replaces the whole editor state (undo history included); it must not be
-  // an undoable edit of this chat's text. Runs before the value mirror below,
-  // which then finds the document already current.
+  // A different draft receives a clean history before the value mirror
+  // below runs. Switching chats must never be an undoable edit.
   useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view || historyOwner.current === props.historyKey) return;
+    const switching = view !== null && historyOwner.current !== props.historyKey;
+    const focused = switching && view.hasFocus;
+    // Replacing the editable line mid-composition can lose compositionend.
+    // Finish it while the outgoing draft still owns the input callbacks.
+    const composing = focused && view.compositionStarted;
+    if (composing) view.contentDOM.blur();
+    live.current = props;
     historyOwner.current = props.historyKey;
-    pendingSelection.current = null;
+    if (!switching) return;
     vimRef.current?.reset();
-    const focused = view.hasFocus;
-    view.setState(EditorState.create({
+    // An untouched, unfocused empty editor is already the requested fresh
+    // state. Rebuilding it inserts and measures a temporary line on every
+    // chat switch. Keep the full reset for any editing or pending input.
+    if (view.state === pristineEmpty.current && !props.value && !focused
+      && !pendingSelection.current && !view.compositionStarted && !view.contentDOM.textContent) return;
+    pendingSelection.current = null;
+    const next = EditorState.create({
       doc: props.value,
       selection: EditorSelection.cursor(props.value.length),
       extensions: extensionsRef.current,
-    }));
-    if (focused) view.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.historyKey]);
+    });
+    pristineEmpty.current = !props.value && !focused ? next : null;
+    view.setState(next); // CodeMirror restores focus unless we blurred it.
+    if (composing) view.focus();
+  });
 
   // Vim turned on or off: start again in INSERT.
   useEffect(() => { vimRef.current?.reset(); }, [props.vim]);

@@ -1,9 +1,9 @@
-import { adoptCheckedOutBranch, pendingBranchSettings } from "@/lib/agents/branch-settings";
 import { branchSettingsPatch } from "@/lib/session-store/branch-settings";
 import { translateText } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onChanged } from "@/lib/net/ws/changes";
-import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
+import { followCheckout, sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
+import { checkoutBranch } from "@/lib/runtime-bridge/session/checkout";
 import { registerSessionHistory } from "@/lib/chat/history/session-history";
 import { seedWholeRead } from "./session-history-loader";
 import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
@@ -37,6 +37,7 @@ import {
   writeSessionUiSnapshot,
 } from "@/lib/session-store/session-ui-snapshot";
 import {
+  historyGraphShows,
   refreshHistoryContextRange,
   renderHistoryGraph,
   repaintBranchTags,
@@ -237,12 +238,65 @@ export function startChannelHealthPoll(channel: string, accountId?: string): voi
   };
 }
 
+/** List replies have a session key or are window-wide. Concurrent callers
+ * share the same promise and deadline, scoped to the socket that asked. */
+function listReads<T>() {
+  const pending = new Map<string, {
+    socket: WebSocket;
+    promise: Promise<T[]>;
+    finish: (rows: T[]) => void;
+  }>();
+
+  function read(key: string, frame: Record<string, unknown>): Promise<T[]> {
+    const socket = getSocket();
+    if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve([]);
+    const previous = pending.get(key);
+    if (previous?.socket === socket) return previous.promise;
+    previous?.finish([]);
+
+    let resolve!: (rows: T[]) => void;
+    const promise = new Promise<T[]>((done) => { resolve = done; });
+    const finish = (rows: T[]) => {
+      if (pending.get(key)?.promise !== promise) return;
+      pending.delete(key);
+      clearTimeout(deadline);
+      resolve(rows);
+    };
+    const deadline = setTimeout(() => finish([]), 3000);
+    pending.set(key, { socket, promise, finish });
+    try {
+      socket.send(JSON.stringify(frame));
+    } catch {
+      finish([]);
+    }
+    return promise;
+  }
+
+  function receive(key: string, rows: T[]) {
+    const request = pending.get(key);
+    if (request && request.socket === getSocket()) request.finish(rows);
+  }
+
+  function dispose(socket: WebSocket) {
+    for (const request of pending.values()) {
+      if (request.socket === socket) request.finish([]);
+    }
+  }
+
+  return { read, receive, dispose };
+}
+
+const accountReads = listReads<ChannelAccount>();
+const branchReads = listReads<BranchRow>();
+
+export function disposeConversationListReads(socket: WebSocket): void {
+  accountReads.dispose(socket);
+  branchReads.dispose(socket);
+}
+
 /* ===== Channel accounts ========================================== */
 
 let channelAccountsCache: ChannelAccount[] | null = null;
-let channelAccountsWaiters: Array<(v: ChannelAccount[]) => void> = [];
-let channelAccountsInFlight = false;
-let channelAccountsTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function invalidateChannelAccountsCache(): void {
   channelAccountsCache = null;
@@ -250,41 +304,12 @@ export function invalidateChannelAccountsCache(): void {
 
 export function fetchChannelAccounts(): Promise<ChannelAccount[]> {
   if (channelAccountsCache) return Promise.resolve(channelAccountsCache);
-  return new Promise((res) => {
-    channelAccountsWaiters.push(res);
-    if (channelAccountsInFlight) return;
-    const sock = getSocket();
-    if (!sock || sock.readyState !== WebSocket.OPEN) {
-      const waiters = channelAccountsWaiters;
-      channelAccountsWaiters = [];
-      for (const w of waiters) w([]);
-      return;
-    }
-    channelAccountsInFlight = true;
-    sock.send(JSON.stringify({ action: "list_channel_accounts" }));
-    channelAccountsTimer = setTimeout(() => {
-      channelAccountsInFlight = false;
-      channelAccountsTimer = null;
-      const waiters = channelAccountsWaiters;
-      channelAccountsWaiters = [];
-      const fallback = channelAccountsCache || [];
-      for (const w of waiters) w(fallback);
-    }, 3000);
-  });
+  return accountReads.read("accounts", { action: "list_channel_accounts" });
 }
 
 export function onChannelAccountsMessage(rows: ChannelAccount[]): void {
   channelAccountsCache = Array.isArray(rows) ? rows : [];
-  channelAccountsInFlight = false;
-  if (channelAccountsTimer) {
-    clearTimeout(channelAccountsTimer);
-    channelAccountsTimer = null;
-  }
-  if (channelAccountsWaiters.length) {
-    const waiters = channelAccountsWaiters;
-    channelAccountsWaiters = [];
-    for (const fn of waiters) fn(channelAccountsCache);
-  }
+  accountReads.receive("accounts", channelAccountsCache);
 }
 
 export function refreshChannelBadge(): void {
@@ -294,7 +319,6 @@ export function refreshChannelBadge(): void {
 /* ===== Branches ================================================== */
 
 const branchesByConv = runtimeState._branchesByConv as Record<string, BranchRow[]>;
-const branchesPending: Record<string, (v: BranchRow[]) => void> = {};
 const branchTokensByConv: Record<string, Record<string, unknown>> = {};
 
 export function fetchBranches(
@@ -305,31 +329,7 @@ export function fetchBranches(
   const force = !!(opts && opts.force);
   if (force) delete branchesByConv[sessionId];
   if (branchesByConv[sessionId]) return Promise.resolve(branchesByConv[sessionId]);
-  if (branchesPending[sessionId]) {
-    return new Promise((res) => {
-      const prev = branchesPending[sessionId];
-      branchesPending[sessionId] = (v) => {
-        prev(v);
-        res(v);
-      };
-    });
-  }
-  return new Promise((res) => {
-    branchesPending[sessionId] = res;
-    const sock = getSocket();
-    if (sock && sock.readyState === WebSocket.OPEN) {
-      sock.send(JSON.stringify({ action: "list_branches", session_id: sessionId, include_graph: false }));
-    } else {
-      delete branchesPending[sessionId];
-      res([]);
-    }
-    setTimeout(() => {
-      if (branchesPending[sessionId] === res) {
-        delete branchesPending[sessionId];
-        res(branchesByConv[sessionId] || []);
-      }
-    }, 3000);
-  });
+  return branchReads.read(sessionId, { action: "list_branches", session_id: sessionId, include_graph: false });
 }
 
 interface BranchesListPayload {
@@ -363,11 +363,7 @@ export function onBranchesListMessage(payload: BranchesListPayload): void {
     active: payload.active ?? null,
     trunk: payload.trunk_head ?? null,
   };
-  if (branchesPending[sid]) {
-    const fn = branchesPending[sid];
-    delete branchesPending[sid];
-    fn(rows);
-  }
+  branchReads.receive(sid, rows);
   if (sid === runtimeState.currentSessionId) {
     refreshBranchBadge();
     renderBranchesPanel();
@@ -417,26 +413,6 @@ function renderBranchesPanel(): void {
   window.dispatchEvent(new CustomEvent("branches-updated", {
     detail: { sessionId, signature: sessionId ? branchSignatureByConv[sessionId] ?? null : null },
   }));
-}
-
-/** Checkouts whose caller handles a refusal itself. */
-const answeredCheckouts = new Set<string>();
-
-/** Move the conversation to `headMsgId`. Resolves to the server's answer;
- *  a refusal is the caller's to show. */
-export async function checkoutBranch(sessionId: string, headMsgId: string): Promise<{ ok: boolean; code?: string }> {
-  await pendingBranchSettings(sessionId);
-  const key = `${sessionId}\n${headMsgId}`;
-  answeredCheckouts.add(key);
-  try {
-    const reply = await wsRequest<{ session_id?: string; head_msg_id?: string; ok?: boolean; code?: string }>(
-      "checkout_branch", { session_id: sessionId, head_msg_id: headMsgId }, "branch_checked_out",
-      (data) => data?.session_id === sessionId && data?.head_msg_id === headMsgId, 8000);
-    if (reply?.ok) sendRuntimeCommand({ action: "load_session", session_id: sessionId });
-    return { ok: !!reply?.ok, code: reply?.code };
-  } finally {
-    answeredCheckouts.delete(key);
-  }
 }
 
 export interface OpenSessionAtBranchOptions {
@@ -519,28 +495,11 @@ export async function openSessionAtBranch(
 
   if (sid === current) {
     if (!head) return { ok: true, split: false };
-    const sock = getSocket();
-    if (sock && sock.readyState === WebSocket.OPEN) {
-      const res = await checkoutBranch(sid, head);
-      return { ok: res.ok, split: false };
-    }
-    sendRuntimeCommand({ action: "checkout_branch", session_id: sid, head_msg_id: head });
-    sendRuntimeCommand({ action: "load_session", session_id: sid });
-    return { ok: true, split: false };
+    return { ok: (await checkoutBranch(sid, head)).ok, split: false };
   }
 
-  if (head) {
-    const sock = getSocket();
-    if (sock && sock.readyState === WebSocket.OPEN) {
-      try {
-        await checkoutBranch(sid, head);
-      } catch {
-        /* ignore refusal/timeout when target session is mid-turn so navigation still succeeds */
-      }
-    } else {
-      sendRuntimeCommand({ action: "checkout_branch", session_id: sid, head_msg_id: head });
-    }
-  }
+  // A refusal does not keep the conversation from opening.
+  if (head) await checkoutBranch(sid, head);
 
   if (options?.split) {
     const openedSplit = openSessionInSplitView(sid, current);
@@ -562,13 +521,10 @@ export function onBranchCheckedOut(payload: {
   head_msg_id?: string;
   workspace_alignment?: import("@/lib/session-store/types").ConvSummary["workspace_alignment"];
 }): void {
-  if (payload?.ok === false && !answeredCheckouts.has(`${payload.session_id}\n${payload.head_msg_id}`)) {
-    showToast(translateText("Could not switch branches.", "切换分支失败。"), { tone: "error" });
-  }
   if (!payload || !payload.ok || !payload.session_id) return;
   // Switching never waits for a turn; frames of the branch left stop
   // drawing from here on.
-  adoptCheckedOutBranch(payload.session_id, payload);
+  followCheckout(payload.session_id, payload);
   const sessionStore = useSessionStore.getState();
   const existing = sessionStore.conversations[payload.session_id] ?? {
     id: payload.session_id,
@@ -705,9 +661,8 @@ export function loadSessionData(data: LegacyConv): void {
     });
   }
   const embeddedBranches = (data as { branches?: BranchesListPayload | null }).branches;
-  if (embeddedBranches && typeof embeddedBranches === "object" && embeddedBranches.session_id) {
-    onBranchesListMessage(embeddedBranches);
-  }
+  const hasBranches = embeddedBranches?.session_id === id && Array.isArray(embeddedBranches.branches);
+  if (hasBranches) onBranchesListMessage(embeddedBranches);
   const turns = (data.turns as WireTurn[] | undefined) ?? [];
   const window = data.window as TurnWindow | undefined;
   // A conversation still held keeps the older pages it read (seedWholeRead).
@@ -756,15 +711,20 @@ export function loadSessionData(data: LegacyConv): void {
   if (st.transcriptLoadingId === id) st.setTranscriptLoading(null);
   // Every read lands in its view, focused or not: a split pane draws from it.
   applyReadToView(id, served);
-  if (id !== runtimeState.currentSessionId) return;
+
+  // A graph reply already includes the branch rows. Choose one read for
+  // this view, including split panes whose rows were absent from the load.
+  const focused = id === runtimeState.currentSessionId;
+  if (focused && historyGraphShows() && !(hasBranches && Array.isArray(embeddedBranches.graph))) {
+    sendRuntimeCommand({ action: "list_branches", session_id: id });
+  } else if (!hasBranches) {
+    void fetchBranches(id, { force: true });
+  }
+  if (!focused) return;
 
   // `refreshChannelBadge` is just `refreshStatusSource` — one call covers
   // both of the legacy pair here.
   refreshStatusSource();
-  if (!(embeddedBranches && typeof embeddedBranches === "object" && embeddedBranches.session_id)) {
-    delete branchesByConv[id];
-    fetchBranches(id).then(() => refreshBranchBadge());
-  }
 
   renderSessionMessages(map[id]);
   refreshFocusedSession(id, data, Boolean(embeddedAgentSettings));

@@ -7,14 +7,15 @@ the attachments in place as the message is expanded and persisted.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 import uuid
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
-from .message_input import _with_recording
+from .message_input import MessageRefused, _with_recording
 
 
 # The ``client_request_id`` of the ``chat`` command being handled. Every
@@ -28,6 +29,39 @@ _client_request_id: ContextVar[str | None] = ContextVar(
 def client_request_id_of(cmd: dict) -> str | None:
     value = cmd.get("client_request_id")
     return value if isinstance(value, str) and 0 < len(value) <= 128 else None
+
+
+def request_fingerprint(kind: str, payload: dict) -> str:
+    """Hash the original command, before paths, generated ids or defaults are added.
+
+    A new connection may change its lease or transport envelope. The
+    requested surface, branch, controls, text and attachment bytes remain
+    part of the command. Both entry points use the same schema defaults.
+    Called off-loop, as the command can include large attachments.
+    """
+    envelope = {"action", "request_id", "client_request_id", "session_id", "origin_window_id", "fencing_token"}
+    body = {key: value for key, value in payload.items() if key not in envelope}
+    output = body.get("response_format")
+    if output is not None:
+        from openprogram.models.providers.structured_output import JsonSchemaOutput, normalize_response_format
+
+        if not isinstance(output, JsonSchemaOutput):
+            output = normalize_response_format(output)
+        body["response_format"] = asdict(output)
+    else:
+        body.pop("response_format", None)
+    encoded = json.JSONEncoder(sort_keys=True, separators=(",", ":")).iterencode([kind, body])
+    digest = hashlib.sha256()
+    for part in encoded:
+        digest.update(part.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def request_receipt_fields(result: dict) -> dict:
+    """Only the public identity, snapshot and retry delay belong in a reply."""
+    return {field: result[field] for field in ("execution_id", "original_msg_id", "status",
+                                               "status_version", "retry_after_ms",
+                                               "admitted_branch_id") if field in result}
 
 
 def _with_client_request_id(data: dict) -> dict:
@@ -84,6 +118,7 @@ class _ChatRequest:
     service_tier: str | None
     response_format: Any
     attachments: list | None
+    client_request_fingerprint: str | None = None
     recording_meta: Any = None
     recording_images: list = field(default_factory=list)
     agent_invocation: dict | None = None
@@ -251,11 +286,11 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
     raw_attachments = cmd.get("attachments") or None
     attachments = None
     if raw_attachments is not None and (not isinstance(raw_attachments, list) or len(raw_attachments) > 20):
-        raise ValueError("Attachments must be a list of at most 20 files")
+        raise MessageRefused("attachment_refused", "A message takes a list of at most 20 files")
     if isinstance(raw_attachments, list) and raw_attachments:
         if any(not isinstance(a, dict) or not isinstance(a.get("data"), str)
                for a in raw_attachments):
-            raise ValueError("Invalid attachment payload")
+            raise MessageRefused("attachment_refused", "An attachment has no content")
         attachments = raw_attachments
     recording_meta = None
     recording_images: list = []

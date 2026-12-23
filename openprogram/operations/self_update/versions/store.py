@@ -286,7 +286,10 @@ def migration_progress() -> Iterator[None]:
     with contextlib.suppress(OSError):
         marker.parent.mkdir(parents=True, exist_ok=True)
         staged = marker.with_name(f".{marker.name}.{os.getpid()}")
-        staged.write_text(json.dumps({"pid": os.getpid(), "started": process_start_token(os.getpid())}),
+        # ``started`` stays empty: the version before this one may read the
+        # marker and knows other tokens. It then goes by the pid.
+        staged.write_text(json.dumps({"pid": os.getpid(), "started": None,
+                                      "start_token": process_start_token(os.getpid())}),
                           encoding="utf-8")
         filesystem.replace_file(staged, marker)
     try:
@@ -299,18 +302,18 @@ def migration_progress() -> Iterator[None]:
 def migrating_process(marker: Path) -> int | None:
     """The pid a ``.migrating`` marker names, while that process still runs.
 
-    A process that could not read its own start (a sandbox without ``ps``)
+    A process that could not read its own start (a sandbox forbids it)
     is checked by its pid alone."""
-    from openprogram.host._platform.processes import process_alive, process_start_token
+    from openprogram.host._platform.processes import process_alive, process_started_as
 
     try:
         said = json.loads(marker.read_text(encoding="utf-8"))
-        pid, started = int(said["pid"]), said.get("started")
+        pid, started = int(said["pid"]), said.get("start_token") or said.get("started")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     if started is None:
         return pid if process_alive(pid) else None
-    return pid if process_start_token(pid) == started else None
+    return pid if process_started_as(pid, started) is not False else None
 
 
 def forget_last_attempt(layout: Layout, version_id: str) -> None:

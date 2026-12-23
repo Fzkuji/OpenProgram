@@ -97,7 +97,6 @@ def _git(cwd, *args: str) -> str:
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     _construct_store.cache_clear()
     reset_approval_escalation_router()
     reset_org_hierarchy_store()

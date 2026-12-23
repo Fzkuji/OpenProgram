@@ -87,7 +87,8 @@
 <tr><th scope="row">旁路调用，或不属于任何会话的调用</th><td>没有通道。权限检查、写 memory、摘要、标题、预测或工具自己的调用每次发的都是自己的提示：有前缀哈希，但不比较</td></tr>
 </tbody>
 </table>
-<p>每个通道上一次得到回复的请求存在内存里，也在回复结算时写进用量数据库的 <code translate="no">prefix_baselines</code>。只有一个进程里通道的第一个请求才读数据库，所以 Worker 重启后的第一个请求和重启前最后一个请求比较。30 天没有写入的通道会被删除。</p>
+<p>每个通道上一次得到回复的请求存在内存里，也在回复结算时写进用量数据库：设置写进 <code translate="no">prefix_baselines</code>，历史单元按每行 128 个写进 <code translate="no">prefix_baseline_units</code>，只写有变化的行。</p>
+<p>只有一个进程里通道的第一个请求才读数据库，所以 Worker 重启后的第一个请求和重启前最后一个请求比较。30 天没有写入的通道会被删除。</p>
 
 <h2 id="expected">有意的断点</h2>
 <p>运行时用 <code translate="no">expect_break(session, cause)</code> 预告自己造成的断点。给了会话就告诉该会话的每个通道；没给就只告诉正在准备的这个调用的通道，因为压缩改写的是即将发出的请求。</p>
@@ -95,7 +96,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">原因</th><th scope="col">预告方</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">compaction</code></th><td><code translate="no">engine.compact</code> 存下摘要之后；<code translate="no">compaction/request.py</code> 在请求摘要自己的一部分历史时</td></tr>
+<tr><th scope="row"><code translate="no">compaction</code></th><td><code translate="no">engine.compact</code> 存下摘要之后；<code translate="no">compaction/request.py</code> 在请求摘要或去掉自己的一部分历史时</td></tr>
 <tr><th scope="row"><code translate="no">rewind</code></th><td><code translate="no">rewind_marks.take_rewind_note</code>，把说明取到下一轮的消息上时</td></tr>
 <tr><th scope="row"><code translate="no">model_switch</code></th><td><code translate="no">session_model.write_session_chat_model</code>，固定的模型改变时</td></tr>
 <tr><th scope="row"><code translate="no">branch</code></th><td>检查本身，用于新分支的第一个请求</td></tr>
@@ -135,10 +136,35 @@
 <tr><th scope="row">一条回放规则</th><td>每次渲染都显式传入 <code translate="no">audience</code>。只有对话自己的请求显示各节说明；带自己提示的调用一律不显示。请求是否召回 memory、是否带日期是循环自己的设置（<code translate="no">AgentLoopConfig.recall</code>、<code translate="no">dated</code>），不是 context variable</td></tr>
 <tr><th scope="row">分支记录是提示的权威</th><td>对话自己一轮的 checkpoint 只存分支上记录的提示的哈希（<code translate="no">system_prompt_sha256</code>），不存正文；续跑从记录读正文，记录对不上就拒绝续跑。带正文的 checkpoint（旧的，或带自己提示的轮次）按正文续跑</td></tr>
 <tr><th scope="row">哈希对哈希</th><td>两份都按哈希指向提示的契约，比如加载 checkpoint 时拿它和自己比，按哈希比较（<code translate="no">runtime_contract.validate_runtime_contract</code>）。只有开始前分支上已有记录的轮次按哈希存；第一轮的记录在它自己的回复上，所以它的 checkpoint 存正文</td></tr>
+<tr><th scope="row">恢复时核对工具结果</th><td>工具结果日志必须指向当前决策中的调用。结果里的 <code translate="no">result.tool_call_id</code> 必须与该条记录的 <code translate="no">tool_call_id</code> 一致。标识缺失或不匹配时，重放停止，日志位置保持不变。</td></tr>
 <tr><th scope="row">运行时提示不是本轮的消息</th><td>当前权限模式的提示放在每次请求的最后，从不存储（<code translate="no">message_context.RuntimeNote</code>）。召回用这个人自己的话检索，日期和召回的记忆放在他的消息前面，和之后的轮次渲染的一样</td></tr>
 <tr><th scope="row">一次性调用只有一个 key</th><td>不属于任何对话的调用按 provider、模型、instructions 和工具名取 key（<code translate="no">providers.shared.cache_key</code>），无论经过 Runtime 还是直接调 adapter</td></tr>
 </tbody>
 </table>
+
+<h2 id="program-calls">程序的多次调用共享什么</h2>
+<p>一个程序会多次询问模型。各次请求的提示不同，提示之前的部分相同，与由哪个 Runtime 发出无关。</p>
+<pre translate="no"><code>tools · instructions · docstring · named content | prompt
+read from the cache by the next call             | new</code></pre>
+<table class="stack">
+<thead><tr><th scope="col">命中的条件</th><th scope="col">怎样满足</th></tr></thead>
+<tbody>
+<tr><th scope="row">从开头起字节相同</th><td>文档字符串和设在 <code translate="no">Context</code> 上的内容放在提示之前。程序角色的请求不加入日期、标识或召回的记忆</td></tr>
+<tr><th scope="row">缓存 key 相同</th><td><code translate="no">prefix_cache_key</code>：提供商、模型、instructions 和工具名，不用 Runtime 自己的标识</td></tr>
+<tr><th scope="row">共享部分的末尾有断点</th><td>Anthropic 和 Bedrock 的线上格式只存储有标记的前缀。<code translate="no">cache_boundary</code> 标记具名内容的末尾；只在提示上标记时，内容只能连同那个提示一起存储</td></tr>
+<tr><th scope="row">共享部分足够长</th><td>不足约 1,024 token 时提供商不存储。这一条由程序满足：写进提示、排在变化文字之后的内容永远不会被共享</td></tr>
+</tbody>
+</table>
+<p>因此程序能达到的命中率是共享部分除以整个输入，从缓存有效期内的第二次调用算起。在开发版账本上测得，凡是重复之前某个 1,024 token 以上请求的请求，都从缓存读取：</p>
+<table class="stack">
+<thead><tr><th scope="col">提供商</th><th scope="col">重复请求的命中</th><th scope="col">单个请求读取的 token</th><th scope="col">全部调用的命中率及其限制</th></tr></thead>
+<tbody>
+<tr><th scope="row">openai-codex</th><td>6 次中 6 次</td><td>26,703 中的 26,700</td><td>14%。566 次调用，468 种不同的请求，414 次不足 1,024 token。估算：假如每次调用的共享部分都与 instructions 相同的最短调用一样长，也只有 32%（有效期一小时则为 37%）</td></tr>
+<tr><th scope="row">deepseek</th><td>41 次中 41 次</td><td>1,369 至 1,861 中的 1,152 至 1,664</td><td>79%，上限 88%</td></tr>
+<tr><th scope="row">minimax</th><td>没有重复</td><td></td><td>15%。95 次调用，83 种不同的请求；读到的大部分是有标记的 instructions</td></tr>
+</tbody>
+</table>
+<p><code translate="no">tests/component/runtime/test_program_prompt_prefix.py</code> 让程序的调用经过每个适配器：提示之前完全相同，设置和缓存 key 也相同，断点位于具名内容的末尾。</p>
 
 <h2 id="why">为什么这样设计</h2>
 <p>Anthropic 的 preserved-thinking 模型会检查请求：系统提示被重建是 <code translate="no">system_rerendered</code>，增删工具是 <code translate="no">tool_set_changed</code>，两者都会被拒绝或丢掉模型的推理。其他 provider 从第一个变化的字节起整段重读。所以对话过程中变化的东西放在消息旁，系统提示和工具保持原样。</p>

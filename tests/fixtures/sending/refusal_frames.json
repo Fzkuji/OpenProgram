@@ -1,0 +1,62 @@
+{
+  "about": "Frames that answer a chat command without admitting it, for every client's test. Definition: openprogram/interfaces/send_refusal.py.",
+  "placeholders": {
+    "$session": "the send's session_id",
+    "$logical": "its client_request_id, kept when the send is repeated",
+    "$transport": "the request_id of the current transmission, new for each one",
+    "$earlier": "the request_id of an earlier transmission",
+    "$other_session": "another conversation",
+    "$other_logical": "another send"
+  },
+  "expect": {
+    "refused": "nothing ran: tell the user at once, return the text and all files once, keep what was typed since, send nothing by itself",
+    "unknown": "the turn may be running: keep the send with its client_request_id and say so; do not report a refusal",
+    "ignored": "says nothing about this send: it stays as it was"
+  },
+  "send": {
+    "action": "chat",
+    "text": "hello",
+    "session_id": "$session",
+    "client_request_id": "$logical",
+    "request_id": "$transport"
+  },
+  "cases": [
+    {"name": "access does not cover sending", "expect": "refused", "code": "forbidden", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport"}]},
+    {"name": "the detail of the refusal is not shown", "expect": "refused", "code": "forbidden", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport", "detail": "missing scope chat:write"}]},
+    {"name": "the refusal names the send as well", "expect": "refused", "code": "forbidden", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport", "client_request_id": "$logical"}]},
+    {"name": "the same refusal twice", "expect": "refused", "code": "forbidden", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport"}, {"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport"}]},
+    {"name": "the Worker is stopping", "expect": "refused", "code": "worker_stopping", "frames": [{"type": "action_error", "data": {"action": "chat", "code": "worker_stopping", "session_id": "$session", "request_id": "$transport", "client_request_id": "$logical", "message": "OpenProgram is restarting. Reconnect before continuing."}}]},
+    {"name": "an update is being verified", "expect": "refused", "code": "ui_verification_active", "frames": [{"type": "action_error", "data": {"action": "chat", "code": "ui_verification_active", "session_id": "$session", "request_id": "$transport", "client_request_id": "$logical"}}]},
+    {"name": "the request could not be read", "expect": "refused", "code": "invalid_request", "frames": [{"type": "operation_error", "data": {"action": "chat", "code": "invalid_request", "session_id": "$session", "request_id": "$transport", "message": "Invalid request", "retryable": false}}]},
+    {"name": "the Worker has no such action", "expect": "refused", "code": "unknown_action", "frames": [{"type": "operation_error", "data": {"action": "chat", "code": "unknown_action", "session_id": "$session", "request_id": "$transport", "message": "Unknown action", "retryable": false}}]},
+    {"name": "the conversation's computer is away", "expect": "refused", "code": "machine_unreachable", "frames": [{"type": "operation_error", "data": {"action": "chat", "code": "machine_unreachable", "session_id": "$session", "request_id": "$transport", "message": "That computer is not connected", "retryable": false}}]},
+    {"name": "the handler failed", "expect": "unknown", "frames": [{"type": "operation_error", "data": {"action": "chat", "code": "handler_error", "session_id": "$session", "request_id": "$transport", "message": "Action failed", "retryable": false}}]},
+    {"name": "a code this client does not know", "expect": "unknown", "frames": [{"type": "operation_error", "data": {"action": "chat", "code": "code_of_a_later_worker", "session_id": "$session", "request_id": "$transport", "message": "Operation failed", "retryable": false}}]},
+    {"name": "an earlier transmission", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$earlier"}]},
+    {"name": "another conversation", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$other_session", "request_id": "$transport"}]},
+    {"name": "another action", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "action": "load_session", "session_id": "$session", "request_id": "$transport"}]},
+    {"name": "another send", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport", "client_request_id": "$other_logical"}]},
+    {"name": "no conversation", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "request_id": "$transport"}]},
+    {"name": "no transmission", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session"}]},
+    {"name": "no action", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "session_id": "$session", "request_id": "$transport"}]},
+    {"name": "an unknown top-level error", "expect": "ignored", "frames": [{"type": "error", "error": "remote_stream_error", "action": "chat", "session_id": "$session", "request_id": "$transport"}]},
+    {"name": "identifiers that contradict each other", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport", "data": {"session_id": "$other_session"}}]},
+    {"name": "a stream error of another computer", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "session_id": "$session", "request_id": "$transport", "frame_type": "error", "stream_id": "stream", "seq": 3, "machine_id": "node", "data": {"error": "forbidden"}}]},
+    {"name": "a refusal inside data only", "expect": "ignored", "frames": [{"type": "error", "data": {"error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport"}}]},
+    {"name": "an earlier transmission, Worker stopping", "expect": "ignored", "frames": [{"type": "action_error", "data": {"action": "chat", "code": "worker_stopping", "session_id": "$session", "request_id": "$earlier"}}]},
+    {"name": "another conversation, Worker stopping", "expect": "ignored", "frames": [{"type": "action_error", "data": {"action": "chat", "code": "worker_stopping", "session_id": "$other_session", "request_id": "$transport"}}]},
+    {"name": "another action, Worker stopping", "expect": "ignored", "frames": [{"type": "action_error", "data": {"action": "load_session", "code": "worker_stopping", "session_id": "$session", "request_id": "$transport"}}]},
+    {"name": "another send, Worker stopping", "expect": "ignored", "frames": [{"type": "action_error", "data": {"action": "chat", "code": "worker_stopping", "session_id": "$session", "request_id": "$transport", "client_request_id": "$other_logical"}}]},
+    {"name": "no transmission, handler failed", "expect": "ignored", "frames": [{"type": "operation_error", "data": {"action": "chat", "code": "handler_error", "session_id": "$session", "request_id": null}}]},
+    {"name": "no conversation, handler failed", "expect": "ignored", "frames": [{"type": "operation_error", "data": {"action": "chat", "code": "handler_error", "session_id": null, "request_id": "$transport"}}]},
+    {"name": "refused after the acknowledgement", "expect": "ignored", "after_ack": true, "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport"}]},
+    {"name": "Worker stopping after the acknowledgement", "expect": "ignored", "after_ack": true, "frames": [{"type": "action_error", "data": {"action": "chat", "code": "worker_stopping", "session_id": "$session", "request_id": "$transport", "client_request_id": "$logical"}}]},
+    {"name": "handler failed after the acknowledgement", "expect": "ignored", "after_ack": true, "frames": [{"type": "operation_error", "data": {"action": "chat", "code": "handler_error", "session_id": "$session", "request_id": "$transport", "message": "Action failed"}}]}
+  ],
+  "about_after_repeat": "The first transmission was answered with request_pending or lost, so another attempt of the send may be running. The refusal covers the repeat alone: what became of the send is unknown.",
+  "cases_after_repeat": [
+    {"name": "access withdrawn before the repeat", "expect": "unknown", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$transport"}]},
+    {"name": "the Worker is stopping at the repeat", "expect": "unknown", "frames": [{"type": "action_error", "data": {"action": "chat", "code": "worker_stopping", "session_id": "$session", "request_id": "$transport", "client_request_id": "$logical"}}]},
+    {"name": "the first transmission is refused late", "expect": "ignored", "frames": [{"type": "error", "error": "forbidden", "action": "chat", "session_id": "$session", "request_id": "$earlier"}]}
+  ]
+}

@@ -1,14 +1,27 @@
-type OnMachine = { is_default?: boolean; machine_id?: string | null };
+import { LOCAL_ID, projectMachineId } from "../machines/machine-form.ts";
 
-/** This computer's id among the machines (lib/machines/machine-form.ts). */
-const LOCAL_ID = "local";
+type OnMachine = { is_default?: boolean; machine_id?: string | null; machine_name?: string | null };
 
-/** The home project and a project that names no machine are on this computer. */
-const projectMachineId = (project: OnMachine): string => (project.is_default ? LOCAL_ID : project.machine_id || LOCAL_ID);
+/** One computer's projects. `name` is what the projects call it, for a computer
+ *  Settings does not list (a peer of the mesh). */
+export type MachineSection<T> = { machine: string; name?: string; members: T[] };
+
+/** The computer whose OpenProgram keeps a project and its chats, "" for this
+ *  one: the server names such a project `@machine/id` (remote_machines/links.py).
+ *  A project on an SSH host is kept here. A chat moves only between projects
+ *  kept by the same one. */
+export const projectKeeper = (projectId: string): string => /^@([^/]+)\//.exec(projectId)?.[1] ?? "";
+
+/** The same for a chat. `home` is the project that lists it; a chat no project
+ *  lists has only the computer on its row, which also names an SSH host. */
+export function chatKeeper(home: string | undefined, machineId: string | undefined, projects: readonly { id: string }[]): string {
+  if (home) return projectKeeper(home);
+  return machineId && projects.some(({ id }) => projectKeeper(id) === machineId) ? machineId : "";
+}
 
 /**
- * The projects of the sidebar's own "Projects" section, by the computer
- * each is on: this computer first, then the others in the order Settings
+ * Projects by the computer each is on, in the sidebar and in every list that
+ * chooses a project: this computer first, then the others in the order Settings
  * lists them (one that is no longer configured comes last, where it first
  * appears). Each run keeps the order the projects came in.
  *
@@ -20,7 +33,7 @@ export function machineSections<T extends OnMachine>(
   members: readonly T[],
   machineOrder: readonly string[],
   all: readonly OnMachine[] = members,
-): { machine: string; members: T[] }[] | null {
+): MachineSection<T>[] | null {
   if (!all.some((project) => projectMachineId(project) !== LOCAL_ID)) return null;
   const runs = new Map<string, T[]>();
   for (const project of members) {
@@ -37,5 +50,7 @@ export function machineSections<T extends OnMachine>(
   return [...runs]
     .map(([machine, run], seen) => ({ machine, members: run, seen }))
     .sort((a, b) => rank(a.machine) - rank(b.machine) || a.seen - b.seen)
-    .map(({ machine, members: run }) => ({ machine, members: run }));
+    .map(({ machine, members: run }) => ({
+      machine, name: run.find((project) => project.machine_name)?.machine_name ?? undefined, members: run,
+    }));
 }

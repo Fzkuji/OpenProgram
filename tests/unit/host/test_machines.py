@@ -829,6 +829,42 @@ def test_remote_edit_requires_a_fresh_read(remote):
     assert "changed on its machine" in r.edit(remote, "a.txt", "again", "x", False)
 
 
+def test_a_remote_file_that_is_not_utf8_is_not_rewritten(remote):
+    """Decoding it with replacement characters would change every such byte in it."""
+    from openprogram.programs.tools.files import _remote as r, apply_patch
+    path, content = "/srv/app/latin.txt", b"caf\xe9\nb = 2\n"
+    remote.files[path] = content
+    r.read(remote, path, 1, 100)
+    patch = f"*** Begin Patch\n*** Update File: {path}\n@@\n-b = 2\n+b = 9\n*** End Patch"
+    for answer in (r.edit(remote, path, "b = 2", "b = 9", False), apply_patch.execute(patch)):
+        assert "not valid UTF-8" in answer
+    assert remote.files[path] == content
+
+
+def test_a_paired_computers_file_with_text_left_out_is_not_rewritten(monkeypatch):
+    """Its text arrives with secrets masked and undecodable bytes replaced."""
+    from openprogram.programs.tools.files import _remote as r
+
+    class Backend:
+        machine_id = "mesh:peer"
+        written = None
+
+        def read_file(self, _path):
+            return self.read_file_result(_path)["content"]
+
+        def read_file_result(self, _path):
+            return {"content": "key = [REDACTED]\nb = 2\n", "bytes": 60, "truncated": False}
+
+        def write_file(self, _path, content):
+            self.written = content
+
+    backend = Backend()
+    monkeypatch.setattr(r, "_MESH_BACKEND_FACTORY", type("Var", (), {"get": staticmethod(lambda: lambda _target: backend)}))
+    r.mesh_read("mesh://peer/app/a.env", 1, 100)
+    assert "refusing to edit" in r.mesh_edit("mesh://peer/app/a.env", "b = 2", "b = 9")
+    assert backend.written is None
+
+
 def test_remote_write_creates_new_files(remote):
     from openprogram.programs.tools.files import _remote as r
     assert r.write(remote, "/srv/app/new.txt", "hi").startswith("Wrote 2 bytes")

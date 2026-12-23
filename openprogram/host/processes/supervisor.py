@@ -7,26 +7,34 @@ runs, one line on the inherited stdout tells the starter so.
 
 The control loop sleeps until something wakes it, never on a tick:
 
-* the command ending: on POSIX ``SIGCHLD`` from its group leader, written to
-  the loop's wake socket by ``signal.set_wakeup_fd``; on Windows the job's
-  I/O completion port, followed by one thread
-  (``ProcessTreeOwner.watch_members``);
+* the command ending: on POSIX one thread waits for the shell, then for the
+  last member of its process group (``group_guard``), and with a terminal
+  ``SIGCHLD`` from the group's leader, written to the loop's wake socket by
+  ``signal.set_wakeup_fd``; on Windows the job's I/O completion port,
+  followed by one thread (``ProcessTreeOwner.watch_members``);
 * a stop, interrupt or stdin row: its writer connects to this supervisor's
   doorbell (``channel.Doorbell``) after inserting it;
-* a blocked stdin write: the pipe becoming writable (POSIX), or the writer
-  thread finishing it (Windows);
+* a blocked stdin write: the pipe becoming writable (POSIX);
 * the end of a stop's five-second grace, the one deadline.
+
+A supervisor that wakes and finds its record deleted stops its command:
+nothing lists it any more, so nobody could. A command with no output sleeps
+on, so whoever deletes a live record rings the doorbell after it.
 
 After each write to the record (output, status, an acknowledgement) the
 doorbell rings every waiter.
+
+A command without a terminal reads its stdin as closed: the null device. An
+open pipe nobody writes to would hold every program that reads to the end of
+its input (``cat``, ``sort``, ``rg`` without a path). Its shell leads the
+group itself, so no second interpreter is started for it; only a command with
+a terminal has ``group_guard`` as its leader.
 """
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
 from pathlib import Path
-import queue
 import select
 import selectors
 import signal
@@ -36,7 +44,9 @@ import sys
 import threading
 import time
 
+from . import group_guard
 from .channel import READY_LINE, Doorbell
+from .output import OutputPump
 from .store import ProcessStore, process_identity
 
 #: A stopped command's group has this long after SIGTERM before SIGKILL.
@@ -82,47 +92,57 @@ class _Wake:
         self.write.close()
 
 
-@dataclass
-class _StdinWrite:
-    command_id: str
-    payload: bytes
-    delivered: int = 0
-    error: Exception | None = None
-    done: threading.Event = field(default_factory=threading.Event)
+class _ShellGroup:
+    """A command whose shell leads its process group.
 
+    The shell is reaped only by :meth:`wait`, after its last child ended:
+    until then the group's number cannot be given to another.
+    """
 
-class _WindowsStdinWriter:
-    """One writer keeps a blocked Windows pipe off the control loop, and
-    wakes the loop when a write finishes."""
+    def __init__(self, launch: dict, wake) -> None:
+        self.proc = subprocess.Popen(**launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, bufsize=0, start_new_session=True)
+        self._ended = threading.Event()
+        self._wake = wake
+        threading.Thread(target=self._follow, daemon=True, name="command-group").start()
 
-    def __init__(self, fd: int, wake):
-        self.fd = fd
-        self.wake = wake
-        self.jobs: queue.Queue[_StdinWrite | None] = queue.Queue()
-        self.closed = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-
-    def _run(self):
-        while (job := self.jobs.get()) is not None:
+    def _follow(self) -> None:
+        pid = self.proc.pid
+        try:
+            group_guard.leader_ended(pid)
+            group_guard._wait_until_alone(members=lambda: group_guard._members(leader=pid))
+        except Exception:
+            # What still runs could not be told: end it, so that nothing goes on unlisted.
             try:
-                while job.delivered < len(job.payload):
-                    written = os.write(self.fd, job.payload[job.delivered:])
-                    if written <= 0:
-                        raise BrokenPipeError("stdin write made no progress")
-                    job.delivered += written
-            except Exception as exc:
-                job.error = exc
-            finally:
-                job.done.set()
-                self.wake()
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        self._ended.set()
+        self._wake()
 
-    def close(self):
-        if self.closed.is_set():
-            return
-        self.closed.set()
-        self.jobs.put(None)
-        self.thread.join(timeout=1)
+    def running(self) -> bool:
+        return not self._ended.is_set()
+
+    def wait(self) -> int:
+        code = self.proc.wait()
+        return code if code >= 0 else 128 - code
+
+
+def _signal_group(leader: int, number: int) -> None:
+    try:
+        os.killpg(leader, number)
+    except (ProcessLookupError, PermissionError):
+        # It ended just now: macOS refuses a signal to a group whose only
+        # member has ended and was not reaped yet. Or it runs as another user.
+        pass
+
+
+def write_end(store: ProcessStore, process_id: str, **fields) -> None:
+    """Record how the command ended, unless its record was deleted."""
+    try:
+        store.update(process_id, **fields)
+    except KeyError:
+        pass
 
 
 def _announce_ready() -> None:
@@ -141,13 +161,11 @@ def main():
     process_id = sys.argv[2]
     proc = None
     tree = None
-    reader = None
-    stdin_writer = None
+    group = None
+    pump = None
     stop_members = None
-    pending_write = None
     selector = None
     ctl_w = None
-    read_error = []
     wake = _Wake()
     bell = Doorbell()
     if os.name == "posix":
@@ -155,6 +173,11 @@ def main():
         # socket, which the loop selects on.
         signal.signal(signal.SIGCHLD, lambda *_: None)
         signal.set_wakeup_fd(wake.write.fileno(), warn_on_full_buffer=False)
+        # An ignored signal stays ignored through exec: a worker started with
+        # ``&`` in a script would have commands that no interrupt reaches.
+        for number in (signal.SIGINT, signal.SIGTERM):
+            if signal.getsignal(number) == signal.SIG_IGN:
+                signal.signal(number, signal.SIG_DFL)
     try:
         launch = json.load(sys.stdin)
         sys.stdin.close()
@@ -166,7 +189,11 @@ def main():
                 raise RuntimeError("managed supervisor is not in its independent systemd scope")
         # The command gets its own process group; stopping the managed shell
         # also stops its ordinary descendants, without signalling the worker.
-        if os.name == "posix":
+        if os.name == "posix" and not launch.get("_tty") and group_guard.can_follow():
+            launch.pop("_tty", None)
+            group = _ShellGroup(launch, wake)
+            proc = group.proc
+        elif os.name == "posix":
             popen_kwargs: dict = {}
             ctl_r = None
             if launch.get("_tty"):
@@ -189,65 +216,58 @@ def main():
             from openprogram.host._platform.process_ownership import ProcessTreeOwner
             launch.pop("_tty", None)
             tree = ProcessTreeOwner()
-            proc = tree.popen(**launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            proc = tree.popen(**launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, bufsize=0)
             stop_members = tree.watch_members(wake)
         store.update(process_id, status="running", pid=proc.pid,
                      pid_identity=process_identity(proc.pid), supervisor_pid=os.getpid(),
-                     supervisor_identity=process_identity(os.getpid()),
+                     supervisor_start=process_identity(os.getpid()),
                      notify_port=bell.port, notify_token=bell.token)
         _announce_ready()
 
-        def drain():
-            try:
-                while chunk := os.read(proc.stdout.fileno(), 8192):
-                    store.append_output(process_id, chunk)
-                    bell.ring()
-            except Exception as exc:
-                read_error.append(type(exc).__name__)
+        def keep(chunk):
+            if not store.append_output(process_id, chunk):
+                wake()  # the record is gone: the control loop decides
+            bell.ring()
 
-        reader = threading.Thread(target=drain, daemon=True)
-        reader.start()
+        pump = OutputPump(lambda size: os.read(proc.stdout.fileno(), size), keep)
         stopping_at = None
         killed = False
         write_offsets = {}
-        if os.name != "posix":
-            stdin_writer = _WindowsStdinWriter(proc.stdin.fileno(), wake)
-        else:
+        if proc.stdin is not None:
             os.set_blocking(proc.stdin.fileno(), False)
 
+        def begin_stop():
+            nonlocal stopping_at
+            if os.name == "posix":
+                _signal_group(proc.pid, signal.SIGTERM)
+            else:
+                tree.terminate_members()
+            stopping_at = time.monotonic()
+
         def members_alive():
+            if group is not None:
+                return group.running()
             return tree.active_process_count() > 0 if tree is not None else proc.poll() is None
 
         def apply_commands():
             """Carry out every pending command; whether any was settled or
             the status changed, and whether a POSIX stdin write waits for
             room in the pipe."""
-            nonlocal stopping_at, pending_write
             acted = False
             write_blocked = False
             for command in store.commands(process_id):
                 try:
                     if command["kind"] == "stop":
                         if stopping_at is None and members_alive():
-                            if os.name == "posix":
-                                try:
-                                    os.killpg(proc.pid, signal.SIGTERM)
-                                except ProcessLookupError:
-                                    pass
-                            else:
-                                tree.terminate_members()
-                            stopping_at = time.monotonic()
+                            begin_stop()
                             store.update(process_id, status="stopping")
                     elif command["kind"] == "interrupt":
                         # Ctrl-C for a command without a terminal: SIGINT to its
                         # group. A terminal's Ctrl-C arrives as written input.
                         if stopping_at is None and members_alive():
                             if os.name == "posix":
-                                try:
-                                    os.killpg(proc.pid, signal.SIGINT)
-                                except ProcessLookupError:
-                                    pass
+                                _signal_group(proc.pid, signal.SIGINT)
                             else:
                                 tree.terminate_members()
                     elif command["kind"] == "resize":
@@ -263,30 +283,14 @@ def main():
                             (json.dumps({"op": "resize", "rows": rows, "cols": cols}) + "\n").encode("utf-8"),
                         )
                     else:
-                        if stdin_writer is not None and pending_write is not None and pending_write.command_id == command["id"]:
-                            if not pending_write.done.is_set():
-                                write_blocked = True
-                                continue
-                            completed = pending_write
-                            pending_write = None
-                            write_offsets[command["id"]] = completed.delivered
-                            if completed.error is not None:
-                                raise completed.error
-                            write_offsets.pop(command["id"], None)
-                            store.acknowledge(command["id"])
-                            acted = True
-                            continue
+                        if proc.stdin is None:
+                            raise RuntimeError("stdin is closed")
                         if stopping_at is not None:
                             raise RuntimeError("process is stopping")
-                        if write_blocked or pending_write is not None:
+                        if write_blocked:
                             continue
                         # Raw bytes, as typed: a line needs its own "\n" or "\r".
                         payload = (command["input"] or "").encode("utf-8")
-                        if stdin_writer is not None:
-                            pending_write = _StdinWrite(command["id"], payload)
-                            stdin_writer.jobs.put(pending_write)
-                            write_blocked = True
-                            continue
                         # Keep offsets until the full command is delivered;
                         # retrying the drain never repeats already written bytes.
                         offset = write_offsets.get(command["id"], 0)
@@ -306,7 +310,7 @@ def main():
                     sent = write_offsets.pop(command["id"], 0)
                     store.acknowledge(command["id"], f"{type(exc).__name__}; delivered_bytes={sent}")
                     acted = True
-            return acted, write_blocked and stdin_writer is None
+            return acted, write_blocked
 
         selector = selectors.DefaultSelector()
         selector.register(wake.read, selectors.EVENT_READ)
@@ -314,15 +318,15 @@ def main():
         watching_stdin = False
         while members_alive():
             acted, write_blocked = apply_commands()
+            # Only a read that worked says so; one that fails raises.
+            if stopping_at is None and store.get(process_id) is None:
+                begin_stop()
             if acted:
                 bell.ring()
             if (stopping_at is not None and not killed
                     and time.monotonic() - stopping_at >= STOP_GRACE_SECONDS and members_alive()):
                 if os.name == "posix":
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    _signal_group(proc.pid, signal.SIGKILL)
                 else:
                     tree.terminate_members()
                 killed = True
@@ -338,27 +342,18 @@ def main():
                 elif bell.owns(key.fileobj):
                     bell.handle(key.fileobj)
                 # A writable stdin needs nothing here: the next pass writes.
-        code = proc.wait()
-        if stdin_writer is not None:
-            # Tree termination closes the pipe's readers. Never wait forever
-            # for a Windows write if a handle remains open unexpectedly.
-            stdin_writer.close()
+        code = proc.wait() if group is None else group.wait()
         if tree is not None:
             tree.release()  # ActiveProcesses reached zero; no descendants are detached.
             tree = None
-        reader.join(timeout=2)
         # A descendant retaining the pipe must not prevent terminal state;
         # truncation explicitly distinguishes this from complete output.
-        if reader.is_alive() or read_error:
-            store.update(process_id, truncated=True)
-        store.update(process_id, status="stopped" if stopping_at is not None else "exited",
-                     exit_code=code, ended_at=time.time())
+        if not pump.finish(2):
+            write_end(store, process_id, truncated=True)
+        write_end(store, process_id, status="stopped" if stopping_at is not None else "exited",
+                  exit_code=code, ended_at=time.time())
         for command in store.commands(process_id):
-            if pending_write is not None and command["id"] == pending_write.command_id:
-                complete = pending_write.done.is_set() and pending_write.error is None and pending_write.delivered == len(pending_write.payload)
-                store.acknowledge(command["id"], None if complete else f"process exited; delivered_bytes={pending_write.delivered}")
-            else:
-                store.acknowledge(command["id"], None if command["kind"] == "stop" else "process exited")
+            store.acknowledge(command["id"], None if command["kind"] == "stop" else "process exited")
         bell.ring()
     except BaseException as exc:
         confirmed_exit = proc is None
@@ -377,7 +372,7 @@ def main():
             except Exception:
                 confirmed_exit = False
         elif proc is not None:
-            if proc.poll() is None:
+            if group is not None or proc.poll() is None:
                 if os.name == "posix":
                     try:
                         os.killpg(proc.pid, signal.SIGKILL)
@@ -394,16 +389,14 @@ def main():
                 pass
             confirmed_exit = proc.poll() is not None
         store.append_output(process_id, f"\n[supervisor failed: {type(exc).__name__}]\n".encode())
-        store.update(process_id, status="failed" if confirmed_exit else "unknown",
-                     ended_at=time.time() if confirmed_exit else None,
-                     lost_at=None if confirmed_exit else time.time(),
-                     exit_code=proc.returncode if proc else None)
+        write_end(store, process_id, status="failed" if confirmed_exit else "unknown",
+                  ended_at=time.time() if confirmed_exit else None,
+                  lost_at=None if confirmed_exit else time.time(),
+                  exit_code=proc.returncode if proc else None)
         bell.ring()
     finally:
         if stop_members is not None:
             stop_members()
-        if stdin_writer is not None:
-            stdin_writer.close()
         if ctl_w is not None:
             try:
                 os.close(ctl_w)
@@ -415,9 +408,7 @@ def main():
             except OSError:
                 pass
         if proc is not None:
-            # Closing a descriptor under a still-blocked Windows write can
-            # itself block. Process teardown owns that final exceptional case.
-            if proc.stdin and (stdin_writer is None or not stdin_writer.thread.is_alive()):
+            if proc.stdin:
                 proc.stdin.close()
             if proc.stdout:
                 proc.stdout.close()

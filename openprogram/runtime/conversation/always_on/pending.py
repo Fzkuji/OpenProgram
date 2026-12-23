@@ -30,9 +30,12 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from openprogram.runtime.conversation.always_on import delivery, store
+from openprogram.state.store.session.session_store.facts import last_person_at
+from openprogram.state.store.session.session_store.facts import written_by_a_person as _written_by_a_person
 
 _log = logging.getLogger(__name__)
 
@@ -40,20 +43,14 @@ MAX_AGE_DAYS = 7
 REPORTS_PER_CONVERSATION = 20
 SESSIONS_PER_AGENT = 500
 
+#: When a person last wrote in a conversation, as this process was told. Used
+#: only while the conversation's facts are not known.
+_wrote_at: dict[str, float] = {}
+
 
 def _db():
     from openprogram.runtime.context.session_database import default_db
     return default_db()
-
-
-def _written_by_a_person(message: dict[str, Any]) -> bool:
-    if message.get("role") != "user":
-        return False
-    if message.get("steering"):
-        # Typed into a running turn, so it carries that turn's speaker.
-        return True
-    return (message.get("display") != "runtime" and not message.get("automation")
-            and message.get("speaker_kind") != "runtime")
 
 
 def person_wrote(session_id: str, message: dict[str, Any]) -> None:
@@ -61,42 +58,32 @@ def person_wrote(session_id: str, message: dict[str, Any]) -> None:
     decision waiting there (or in a conversation it was copied from) may be
     answered."""
     if _written_by_a_person(message):
+        # The windows ask again at once, before the facts of a conversation
+        # that has just changed are there.
+        _wrote_at[session_id] = last_person_at([message])
         from openprogram.host._platform import changes
         changes.signal(store.INBOX_TOPIC, session_id)
 
 
-def _last_user_message_at(session_id: str) -> float:
-    """When a person last wrote on the conversation's main chain; 0 if never."""
-    try:
-        chain = _db().get_branch(session_id)
-    except Exception:
-        return 0.0
-    for message in reversed(chain):
-        if _written_by_a_person(message):
-            at = message.get("timestamp") or message.get("created_at") or 0
-            try:
-                return float(at)
-            except (TypeError, ValueError):
-                return 0.0
-    return 0.0
+def _last_written(session_ids: Iterable[str]) -> dict[str, float]:
+    """When a person last wrote on each conversation's selected branch; 0 if
+    never, or if that is not known in time: a decision then stays listed."""
+    return {
+        session_id: _wrote_at.get(session_id, 0.0) if known is None else known["last_person_at"] or 0.0
+        for session_id, known in _db().facts_for(session_ids).items()
+    }
 
 
-def _waiting(session_id: str, rows: list[dict[str, Any]], oldest: float) -> list[dict[str, Any]]:
-    fresh = [row for row in rows if (row.get("at") or 0) >= oldest]
-    if not fresh:
-        return []
-    answered: dict[str, float] = {}
+def _answered_in(session_id: str, row: dict[str, Any]) -> tuple[str, ...]:
+    """The conversations a decision can be answered in: its own and those it was copied to."""
+    return session_id, *delivery.mirror_sessions(row)
 
-    def last_answer(row: dict[str, Any]) -> float:
-        for sid in (session_id, *delivery.mirror_sessions(row)):
-            if sid not in answered:
-                answered[sid] = _last_user_message_at(sid)
-        return max(answered[sid] for sid in (session_id, *delivery.mirror_sessions(row)))
 
+def _waiting(session_id: str, rows: list[dict[str, Any]], written: Mapping[str, float]) -> list[dict[str, Any]]:
     waiting = []
-    for row in fresh:
+    for row in rows:
         if row.get("kind") == "approval":
-            if last_answer(row) < (row.get("at") or 0):
+            if max(written[sid] for sid in _answered_in(session_id, row)) < (row.get("at") or 0):
                 waiting.append(row)
         elif not row.get("seen_at"):
             waiting.append(row)
@@ -113,6 +100,7 @@ def items(now: float | None = None) -> list[dict[str, Any]]:
     oldest = now - MAX_AGE_DAYS * 86400
     found: list[dict[str, Any]] = []
     done: set[str] = set()
+    reported: list[tuple[dict[str, Any], str, str, list[dict[str, Any]]]] = []
     try:
         tasks = {str(task.get("id")): task for task in scheduler_link.scheduled_tasks()}
     except Exception:
@@ -122,7 +110,13 @@ def items(now: float | None = None) -> list[dict[str, Any]]:
     def collect(session: dict[str, Any], agent_id: str, agent_name: str) -> None:
         sid = str(session["id"])
         done.add(sid)
-        for row in _waiting(sid, store.load_reports(sid, REPORTS_PER_CONVERSATION), oldest):
+        rows = [row for row in store.load_reports(sid, REPORTS_PER_CONVERSATION) if (row.get("at") or 0) >= oldest]
+        if rows:
+            reported.append((session, agent_id, agent_name, rows))
+
+    def show(session: dict[str, Any], agent_id: str, agent_name: str, rows: list[dict[str, Any]]) -> None:
+        sid = str(session["id"])
+        for row in rows:
             task_id = row.get("task_id")
             task = tasks.get(str(task_id)) if task_id else None
             found.append({
@@ -162,6 +156,12 @@ def items(now: float | None = None) -> list[dict[str, Any]]:
         agent_id = str(session.get("agent_id") or "main")
         spec = manager.get(agent_id)
         collect(session, agent_id, (spec.name or spec.id) if spec is not None else agent_id)
+    # Asked for together, so all of them share one wait.
+    written = _last_written({
+        sid for session, _, _, rows in reported for row in rows if row.get("kind") == "approval"
+        for sid in _answered_in(str(session["id"]), row)})
+    for session, agent_id, agent_name, rows in reported:
+        show(session, agent_id, agent_name, _waiting(str(session["id"]), rows, written))
     found.sort(key=lambda item: item["at"], reverse=True)
     return found
 

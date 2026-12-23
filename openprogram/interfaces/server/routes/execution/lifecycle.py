@@ -349,7 +349,7 @@ def register(app):
         return await _revision(request, body or {}, "revision.draft.create")
 
     @app.get("/api/execution/command/{command_id}")
-    def api_execution_command(command_id: str, request: Request):
+    def api_execution_command(command_id: str, request: Request, receipt_only: bool = False):
         """One control command's current state, for confirming it by id.
 
         A client that submitted a command (a steer, say) reads its status
@@ -364,6 +364,17 @@ def register(app):
         actor, bound_session = _actor_and_session(request)
         if execution is None or not _authorize_read(actor, bound_session, execution, "execution.snapshot", request.query_params.get("conversation_session_id")):
             return JSONResponse({"error": "not_found", "command_id": command_id}, status_code=404)
+        if receipt_only:
+            # Polling a receipt must not download the message and its files.
+            receipt = {
+                "command_id": command.command_id,
+                "execution_id": command.execution_id,
+                "expected_version": command.expected_version,
+                "kind": command.kind.value,
+                "status": command.status.value,
+                "rejection_code": command.rejection_code,
+            }
+            return JSONResponse({"command": receipt}, headers={"Cache-Control": "no-store"})
         update = {"type": "execution.command.updated", "command": command.to_dict()}
         return JSONResponse({**update, "data": {"command": update["command"]}})
 
@@ -689,13 +700,18 @@ def register(app):
         if not attempt_id:
             return JSONResponse({"error": "execution has no active or prior attempt"}, status_code=409)
 
-        workflow = DurableWorkflowRuntime(
-            EffectStore(store),
-            execution_id=execution_id,
-            attempt_id=attempt_id,
-        )
+        from openprogram.runtime.execution.workflow_engine import get_workflow_engine
+
+        engine = get_workflow_engine()
 
         def _record_signal():
+            run = engine.get_run(execution_id)
+            workflow = DurableWorkflowRuntime(
+                EffectStore(store),
+                execution_id=execution_id,
+                attempt_id=attempt_id,
+                step_namespace=run.step_namespace if run else "",
+            )
             delivered = workflow.deliver_signal(signal_key, payload=body.get("payload"))
             store.append_audit_event(
                 execution_id=execution_id,
@@ -708,9 +724,7 @@ def register(app):
             return delivered
 
         effect = await asyncio.to_thread(_record_signal)
-        from openprogram.runtime.execution.workflow_engine import get_workflow_engine
-
-        resume_state = get_workflow_engine().notify_signal(execution_id, signal_key)
+        resume_state = engine.notify_signal(execution_id, signal_key)
         emit_ws_frame({
             "type": "execution_signal_delivered",
             "execution_id": execution_id,

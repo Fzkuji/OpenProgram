@@ -268,3 +268,85 @@ def test_an_outside_file_saved_with_a_refused_citation_is_refused(
     })
     assert response.status_code == 200, response.text
     assert "warning" not in response.json()
+
+
+def test_a_save_while_another_write_holds_the_lock_can_be_sent_again(
+    client, memory, monkeypatch,
+):
+    import subprocess
+    import threading
+
+    from openprogram.interfaces.server.routes.settings import memory as routes
+    from openprogram.state.memory.management.transaction import workspace_write_lock
+
+    first = client.put("/api/memory/topics/note.md", json={
+        "content": _cited("/s/s2#m1"), "base_content": NOTE,
+    })
+    assert first.status_code == 200, first.text
+    saved = first.json()["content"]
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=memory, capture_output=True,
+        text=True, check=True,
+    ).stdout.strip()
+    monkeypatch.setattr(routes, "WRITE_LOCK_TIMEOUT_S", 0.1)
+    held, done = threading.Event(), threading.Event()
+
+    def write():
+        with workspace_write_lock(memory):
+            held.set()
+            done.wait(30)
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        assert held.wait(10)
+        answers = [
+            client.put("/api/memory/topics/note.md", json={
+                "content": saved + "\nMore.\n", "base_content": saved, "autosave": True,
+            }),
+            client.put("/api/memory/core", json={"content": "# Core\n", "autosave": True}),
+            client.post("/api/memory/restore", json={
+                "path": "note.md", "revision": revision, "base_content": saved,
+            }),
+        ]
+    finally:
+        done.set()
+        writer.join()
+    assert [answer.status_code for answer in answers] == [503, 503, 503]
+    assert {answer.json()["code"] for answer in answers} == {"CONCURRENT_UPDATE"}
+    assert (memory / "topics/note.md").read_text() == saved
+
+
+def test_a_save_repeated_after_a_lost_answer_is_not_a_conflict(client, memory):
+    request = {
+        "content": _cited("/s/s2#m1") + "\nI prefer green tea.\n",
+        "base_content": NOTE, "autosave": True,
+    }
+    first = client.put("/api/memory/topics/note.md", json=request)
+    assert first.status_code == 200, first.text
+    saved = (memory / "topics/note.md").read_text()
+    # The save gave the new paragraphs and the footnote their IDs.
+    assert saved != request["content"]
+
+    again = client.put("/api/memory/topics/note.md", json=request)
+    assert (again.status_code, again.json()["content"]) == (200, saved)
+    other = client.put("/api/memory/topics/note.md", json={
+        **request, "content": request["content"].replace("green", "black"),
+    })
+    assert other.status_code == 409
+    assert (memory / "topics/note.md").read_text() == saved
+
+
+@pytest.mark.parametrize("submitted, current, same", [
+    ("A fact.[^e1]\n", "A fact.[^e-12] ^ab\n", True),
+    ("A fact. ^ab\n", "A fact. ^ab\n", True),
+    ("A fact. ^ab\n", "A fact. ^cd\n", False),
+    ("A fact.[^e-1]\n", "A fact.[^e-2] ^ab\n", False),
+    ("One.[^e1] Two.[^e2]\n", "One.[^e-1] Two.[^e-2] ^ab\n", True),
+    ("One.[^e1] Two.[^e1]\n", "One.[^e-1] Two.[^e-2] ^ab\n", False),
+    ("A fact.\n", "A fact.\n\nMore. ^ab\n", False),
+])
+def test_only_the_ids_a_save_gives_may_differ(submitted, current, same):
+    from openprogram.state.memory.management.topic_normalization import is_saved_form
+
+    assert is_saved_form(submitted, current) is same

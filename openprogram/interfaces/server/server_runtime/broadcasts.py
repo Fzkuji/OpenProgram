@@ -1,11 +1,11 @@
 """Server broadcasts."""
 from __future__ import annotations
 
-import json
 import logging
 import threading
 from typing import Any
 
+from openprogram.host._platform import json_codec
 from openprogram.interfaces.server.replay_buffer import (
     BroadcastTopicIndex,
     CrossWorkerBroadcastBridge,
@@ -127,7 +127,7 @@ def _prepare_and_record(
         cluster_seq: int | None = None
         if bridge is not None and not on_event_loop:
             try:
-                raw_unstamped = json.dumps(msg, default=str)
+                raw_unstamped = json_codec.dumps_text(msg)
                 cluster_seq = bridge.publish_local(
                     raw_unstamped,
                     session_id=session_id,

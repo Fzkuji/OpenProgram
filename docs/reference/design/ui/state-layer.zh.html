@@ -69,14 +69,15 @@
 <tr><th scope="row"><code translate="no">messageOrder</code></th><td>每视图的行 id 有序列表</td></tr>
 <tr><th scope="row"><code translate="no">overlaysByView</code>、<code translate="no">heldFramesByView</code></th><td>本浏览器先于服务端显示在行上的字段，各自带着结束它的事件；以及等待所属行的文字帧</td></tr>
 <tr><th scope="row"><code translate="no">pendingProjectsByChat</code></th><td>未发送会话选定的项目，按临时 chat key 存</td></tr>
-<tr><th scope="row"><code translate="no">runningTasks</code></th><td>每会话运行任务；驱动各自 composer 的发送/停止按钮</td></tr>
+<tr><th scope="row"><code translate="no">runningTasks</code></th><td>每个会话的运行任务决定输入框显示发送还是停止按钮。<code translate="no">executionUpdateOrders</code> 按执行 ID 记录终态回执。已结束任务的启动通知即使迟到，也不会重新激活该任务或清除后继任务。</td></tr>
+<tr><th scope="row"><code translate="no">transcriptReadStatus</code></th><td>每个会话单独记录读取状态（<code translate="no">loading</code>、<code translate="no">ready</code>、<code translate="no">error</code> 或 <code translate="no">disconnected</code>），各窗格可独立加载。</td></tr>
 <tr><th scope="row"><code translate="no">trees</code></th><td>每会话最新的实时 context 树</td></tr>
 <tr><th scope="row"><code translate="no">tokens</code></th><td>每会话 token 用量</td></tr>
 <tr><th scope="row"><code translate="no">contextWindow</code></th><td>每会话上下文窗口大小</td></tr>
 <tr><th scope="row"><code translate="no">heads</code></th><td>每会话当前 DAG head（选中的分支尖端）</td></tr>
 <tr><th scope="row"><code translate="no">additionalWorkingDirsBySession</code></th><td>每会话附加工作目录</td></tr>
 <tr><th scope="row"><code translate="no">composerDrafts</code></th><td>每会话未发送草稿文本，持久化到 localStorage</td></tr>
-<tr><th scope="row"><code translate="no">composerSettingsBySession</code></th><td>当前分支的工具开关、思考强度和分支身份；按会话分键只是显示投影，持久设置属于分支引用</td></tr>
+<tr><th scope="row"><code translate="no">composerSettingsBySession</code></th><td>每个会话显示当前分支的控件和分支标识。持久设置归分支所有。实时状态和窗口转移日志保留完整的分支响应。窗口草稿保存本地控件设置和网页搜索提示，这样在重新读取分支前也能显示设置来源。</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">pendingDecisions</code> 是扁平 FIFO，每项带 <code translate="no">sessionId</code>（<code translate="no">session-store/types.ts</code>）；每个使用方都要过滤，作用域错了会吞掉或重复显示别的会话的问题。</p>
@@ -94,7 +95,7 @@
 <tr><th scope="row"><code translate="no">fnFormForkOf</code></th><td>重跑时的 fork 锚点节点</td></tr>
 <tr><th scope="row"><code translate="no">fnFormClosing</code></th><td>该表单的关闭动画标志</td></tr>
 <tr><th scope="row"><code translate="no">welcomeVisible</code></th><td>聊天区是否显示欢迎屏——这是每窗格的条件</td></tr>
-<tr><th scope="row"><code translate="no">transcriptLoadingId</code></th><td>只存*一个*在途会话 id；两个窗格可以同时在加载</td></tr>
+<tr><th scope="row"><code translate="no">transcriptLoadingId</code></th><td>只记录一个会话。消息列表仅在该会话没有 <code translate="no">transcriptReadStatus</code> 记录时才参考此字段。</td></tr>
 <tr><th scope="row"><code translate="no">branchInfo</code></th><td>"当前会话"的分支 chip</td></tr>
 <tr><th scope="row"><code translate="no">statusBadge</code></th><td>顶栏状态标签；由某一个会话的运行状态推导</td></tr>
 <tr><th scope="row"><code translate="no">paused</code></th><td>暂停标志，原理上应按运行中的会话分</td></tr>
@@ -120,7 +121,7 @@
 <thead class="sr"><tr><th scope="col">字段</th><th scope="col">去向</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">fnFormFunction</code>、<code translate="no">fnFormPrefill</code>、<code translate="no">fnFormForkOf</code>、<code translate="no">fnFormClosing</code></th><td>合成一个 <code translate="no">fnForm</code> 属性。侧栏和收藏要指明目标会话。使用方：<code translate="no">resolve-mode.ts</code>、<code translate="no">use-fn-form-state.ts</code>、<code translate="no">use-fn-form-wrapper.ts</code>、<code translate="no">use-pending-run-function.ts</code>、<code translate="no">favorites-list.tsx</code>、<code translate="no">sidebar.tsx</code>、<code translate="no">runtime-block.tsx</code></td></tr>
-<tr><th scope="row"><code translate="no">welcomeVisible</code>、<code translate="no">transcriptLoadingId</code></th><td>按会话的布尔值，由 <code translate="no">welcome-screen.tsx</code> 和 <code translate="no">message-list.tsx</code> 读取</td></tr>
+<tr><th scope="row"><code translate="no">welcomeVisible</code>、<code translate="no">transcriptLoadingId</code></th><td>欢迎界面归所属窗格管理。<code translate="no">message-list.tsx</code> 按会话 ID 读取 <code translate="no">transcriptReadStatus</code>。</td></tr>
 <tr><th scope="row"><code translate="no">composerFocusTick</code></th><td>按会话的计数器，聚焦一个面板不会抢走另一个</td></tr>
 <tr><th scope="row"><code translate="no">branchInfo</code>、<code translate="no">statusBadge</code>、<code translate="no">paused</code>、<code translate="no">providerInfo</code></th><td>按会话；顶栏读取聚焦的作用域</td></tr>
 <tr><th scope="row"><code translate="no">currentSessionId</code>、<code translate="no">activeChatKey</code></th><td>作为焦点指针留在全局，含义是“聚焦面板的会话”；<code translate="no">center-tabs-store</code> 通过 <code translate="no">activeId</code> 跟踪</td></tr>
@@ -144,7 +145,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">字段</th><th scope="col">含义</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">currentSessionId</code></th><td>旧的当前会话。<code translate="no">chat-handlers.ts</code> 和 <code translate="no">conversations.ts</code> 里以 <code translate="no">session_id === runtimeState.currentSessionId</code> 把关的帧，对非聚焦会话会被丢弃或错误路由。</td></tr>
+<tr><th scope="row"><code translate="no">currentSessionId</code></th><td>旧控件使用的当前聚焦会话。<code translate="no">chat-handlers.ts</code> 将确认消息和终态回执应用到各自指明的会话。分支标记等当前窗格的界面更新仍取决于焦点。</td></tr>
 <tr><th scope="row"><code translate="no">conversations</code></th><td>包含完整消息的按会话大 map，与 store 的摘要不同</td></tr>
 <tr><th scope="row"><code translate="no">isRunning</code></th><td>一个全局标志</td></tr>
 </tbody>

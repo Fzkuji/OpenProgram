@@ -10,8 +10,8 @@
 <tr><th scope="row">认证、非法请求、上下文溢出、内容政策</th><td>不重试</td></tr>
 <tr><th scope="row">因请求形态被拒</th><td><a href="request-repair.zh.html">修复后重发</a></td></tr>
 <tr><th scope="row">流长时间沉默</th><td>10 分钟无字节或 15 分钟无真实数据才失败；无总时长限制</td></tr>
-<tr><th scope="row">死连接</th><td>连接超时 30 秒，TCP keepalive 约 60 秒发现</td></tr>
-<tr><th scope="row">已有内容后断开</th><td>Codex 保留部分回复，<code translate="no">stop_reason="length"</code>。其他提供商遇到传输失败时重发整个请求，已收到的部分作废，见<a href="error-and-timeout-mechanism.zh.html#resend">重发失败的回复</a>。</td></tr>
+<tr><th scope="row">死连接</th><td>连接超时 30 秒；没有流量时 TCP keepalive 约 60 秒发现，已发送但未被确认的数据 20 秒发现；保留的连接<a href="../requests/request-build.zh.html#provider-loop">在承载请求前先检查</a></td></tr>
+<tr><th scope="row">已有内容后断开</th><td>提供商已执行工具或交付结构化结果时，先核对结果。可撤回的草稿能重发。Codex 的部分回复处理规则见<a href="error-and-timeout-mechanism.zh.html#resend">重发失败的回复</a>。</td></tr>
 <tr><th scope="row">网络不可达</th><td><a href="error-and-timeout-mechanism.zh.html#network-wait">等待网络</a></td></tr>
 <tr><th scope="row">换模型</th><td>默认关闭；只在首个 token 之前</td></tr>
 <tr><th scope="row">仍然失败</th><td><a href="error-taxonomy-propagation.zh.html">界面上的结构化错误</a></td></tr>
@@ -34,7 +34,8 @@
 <thead class="sr"><tr><th scope="col">部件</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">http_transport/timeouts.py</code></th><td>唯一的超时来源，带上下文缩放</td></tr>
-<tr><th scope="row"><code translate="no">http_transport/http_client.py</code></th><td>按系统设置 keepalive。httpx 没有 Happy Eyeballs，强制 IPv4 绑定 IPv4 源地址。<code translate="no">get_shared_async_client</code> 按循环区分，Codex 跨轮复用 TLS。代理走 httpx <code translate="no">proxy=</code>。</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/http_client.py</code></th><td>受管客户端：超时、追踪请求头、Bedrock 签名。httpx 没有 Happy Eyeballs，强制 IPv4 绑定 IPv4 源地址。连接属于进程（<code translate="no">connections.py</code>、<code translate="no">sockets.py</code>），所以每个适配器都能跨轮复用 TLS。</td></tr>
+<tr><th scope="row"><code translate="no">http_transport/link.py</code></th><td>按系统设置 keepalive 和未确认数据的时限。判断连接打开之后电脑是否睡眠过、网络是否改变过。</td></tr>
 <tr><th scope="row"><code translate="no">http_transport/rate_limit.py</code></th><td>解析 <code translate="no">x-ratelimit-*</code>、<code translate="no">anthropic-ratelimit-*</code>；额度低时 Codex 警告</td></tr>
 <tr><th scope="row"><code translate="no">retry_after_beyond_cap</code></th><td>流重试和 <code translate="no">Runtime.exec</code> 共用的规则</td></tr>
 <tr><th scope="row">部分恢复，<code translate="no">openai_codex.py</code></th><td>有内容后的临时断开让本轮收尾；永久失败仍失败</td></tr>
@@ -99,7 +100,7 @@
 <tr><th scope="row">HTTP 版本</th><td>强制 1.1</td><td>默认</td><td>自动（h2）</td><td>不适用</td><td>httpx 默认（1.1）</td></tr>
 <tr><th scope="row">IPv6</th><td>autoSelectFamily</td><td>否</td><td>否</td><td>不适用</td><td>强制 IPv4 开关</td></tr>
 <tr><th scope="row">TCP keepalive</th><td>undici 默认</td><td>否</td><td>30/10/3</td><td>不适用</td><td>30/10/3</td></tr>
-<tr><th scope="row">连接复用</th><td>keep-alive</td><td>WS 池，55 分钟回收</td><td>共享，陈旧时重建</td><td>不适用</td><td>共享，按循环区分</td></tr>
+<tr><th scope="row">连接复用</th><td>keep-alive</td><td>WS 池，55 分钟回收</td><td>共享，陈旧时重建</td><td>不适用</td><td>每个进程一个持有者，空闲 300 秒；WS 空闲 10 分钟，55 分钟回收</td></tr>
 <tr><th scope="row">密钥轮换</th><td>有</td><td>无</td><td>池、冷却</td><td>不适用</td><td>池、冷却</td></tr>
 <tr><th scope="row">模型故障转移</th><td>有</td><td>仅 WS 到 HTTP</td><td>链</td><td>不适用</td><td>链，默认关闭</td></tr>
 <tr><th scope="row">首 token 后断开</th><td>报错</td><td>报错</td><td>部分回复并继续</td><td>报错</td><td>部分回复并继续（Codex）；重发（其他）</td></tr>

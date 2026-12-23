@@ -27,25 +27,6 @@ Settle open questions with the user before calling this. It is for proposed code
 """
 
 
-def _restore_mode(session_id: str) -> None:
-    """Put the selector back on what it said before Plan; the live refresh applies it in this turn."""
-    from openprogram.runtime.agent.turns.request import get_turn_request
-    from openprogram.runtime.events import emit_ws_frame
-    from openprogram.runtime.permissions.state import permission_state, update_permission
-    from openprogram.runtime.permissions.modes import global_default_permission
-    from openprogram.state.authority import normalize_authority
-
-    state = permission_state(session_id)
-    if state["mode"] != "plan":
-        return
-    updated = update_permission(session_id, state.get("before_plan") or global_default_permission(), state["version"],
-                                normalize_authority(get_turn_request()))
-    # Every open window's selector follows, as when the owner clicks it.
-    emit_ws_frame({"type": "permission_changed", "data": {
-        "session_id": session_id, "action": "set_permission", "mode": updated["mode"], "version": updated["version"],
-    }})
-
-
 @function(
     name="exit_plan_mode",
     description=_DESCRIPTION,
@@ -63,8 +44,13 @@ def exit_plan_mode(plan: str) -> str:
     session_id = _pm.turn_session_id()
     if not session_id:
         return "[plan-mode] no active session — flag not cleared"
+    from openprogram.runtime.agent.turns.request import get_turn_request
+    from openprogram.runtime.permissions.state import leave_plan
+
     _pm.exit(session_id)
-    _restore_mode(session_id)
+    # The live refresh applies the mode within this turn.
+    turn = get_turn_request()
+    leave_plan(session_id, turn, branch_id=getattr(turn, "branch_id", None))
     return (
         "Plan approved and plan mode is off. Write tools are available "
         "again. Carry out the plan as approved, and check with the "

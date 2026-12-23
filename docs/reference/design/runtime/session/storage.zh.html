@@ -18,6 +18,9 @@
 │       │   └── workdir/attachments/    上传的文件
 │       └── .file-recovery/&lt;session_id&gt;/&lt;turn&gt;/   按轮文件撤销
 ├── .chats-index.json                   注册表（摘要缓存）
+├── .chats-reconciled.json              第一次对账的时间
+├── .chats-read.json                    每个注册表行由哪份日志生成（派生）
+├── .documents-read.json                每个对话有哪些状态文件（派生）
 ├── .chats-locations.json               持久的 session-id → 目录映射
 ├── .migration/                         迁移 journal 和暂存
 ├── .deleted/                           持久的删除意图
@@ -35,7 +38,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">行类型</th><th scope="col">记录</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">node.put</code>、<code translate="no">node.patch</code>、<code translate="no">node.delete</code></th><td>写入、修改或移除 DAG 节点</td></tr>
+<tr><th scope="row"><code translate="no">node.put</code>、<code translate="no">node.patch</code>、<code translate="no">node.delete</code></th><td>写入、修改或移除 DAG 节点。批量更新节点元数据时，一条 <code translate="no">node.patch</code> 记录的 <code translate="no">batch</code> 字段包含所有补丁。校验和覆盖整批补丁，记录不完整时整批都不生效。</td></tr>
 <tr><th scope="row"><code translate="no">node.stream</code></th><td>流式回复自上一行以来新增的部分：打开中那个块的新文字，或从第一个变动的块起的各块，以及输出的新尾部</td></tr>
 <tr><th scope="row"><code translate="no">meta.patch</code></th><td>标题、设置和其他 session 元数据</td></tr>
 <tr><th scope="row"><code translate="no">file.put</code></th><td>一个完整的小文档：<code translate="no">jobs.json</code>、<code translate="no">notices.json</code>、<code translate="no">inbox.json</code>、<code translate="no">todos.json</code>、<code translate="no">open_work.json</code>、<code translate="no">always_on.json</code>、<code translate="no">always_on_reports.jsonl</code></td></tr>
@@ -46,18 +49,55 @@
 </table>
 <ul>
 <li>每个文件一个写者：Worker 写 <code translate="no">main.jsonl</code>，其他进程写 <code translate="no">agents/</code> 下自己的文件。</li>
+<li>导入把许多节点用一次写入、一次 fsync 追加（<code translate="no">SessionLog.append_records</code>），写出的行与逐条追加相同。写的途中进程死掉，留下断点之前的完整行。断电后，这一批里任何一行都可能缺失或损坏，下一次导入会重新写入那条消息。</li>
+<li><code translate="no">session_log.forbid_writes()</code> 用于只读对话的进程：调用之后，该进程里任何追加都会报错。检查点是派生数据，仍可写。</li>
 <li>读取时按时间戳折叠所有文件，跳过 <code translate="no">crc</code> 失败的行。其后的行照常读取，Worker 的运行日志记下文件和字节位置。常见情况是已停止写者的不完整末行；磁盘故障可能损坏任意一行。</li>
 <li>被跳过的行如果是一条消息，它后面的消息接在最近的一条更早消息之后，对话在那里显示一行：这段对话有一部分无法读取。止于损坏行的检查点不再使用。</li>
 <li>进程保留折叠结果，只读新增内容。已知文件被替换或变短，或新行排在已折叠内容之前时，从头重新折叠。</li>
+<li>对打开着的对话，进程只保留索引和每个文件已读到的位置。其他进程（程序的子进程、CLI）追加的行单独读出，加进索引；本进程写的内容本来就在索引里。在 54 MB 的日志上，读入追加的一行不到 1 毫秒，重新读整份日志要 67 毫秒。</li>
+<li>以下情况重新读整份日志：文件被替换，某行损坏或比同一条消息已有的行更旧，消息被删除或移动，新消息要排在两条已有消息之间。</li>
 <li>回复的轨迹（<code translate="no">metadata.extra</code>）在折叠结果交出时才算一次：从最后一次整份存它的那行（大的会压缩）加上之后的 <code translate="no">node.stream</code> 行算出。被后面的行替换掉的版本从不解压或解析。</li>
 <li>为折叠而读时，被替换掉的版本交回时不带轨迹，同一条不断变长的轨迹不会有多份同时留在内存里。日志文件逐行读。</li>
 <li><code translate="no">node.stream</code> 行给某个块或输出追加的文字先按片段留着，到这时才拼一次。折叠一条回复的开销只看它的长度，与它分多少行流出无关。</li>
-<li>一次折叠读了至少 4 MB、且不少于上一个检查点的大小时，写 <code translate="no">checkpoint/fold.json</code>（折叠出的节点、元数据、状态文件、运行行）和 <code translate="no">checkpoint/records.json</code>（状态文件和运行行）。每份按文件记下覆盖到的偏移和那里结尾的字节。检查点的开销不超过它覆盖的日志的两倍。</li>
-<li>冷打开读检查点，再只读它之后的行。某个文件的 inode、长度或覆盖段结尾对不上，就从头读。</li>
-<li>状态文件和运行行一起读，从记录检查点开始，只扫这两类行，一遍完成。第一次读过了至少 256 KB 日志时，自己写 <code translate="no">checkpoint/records.json</code>：否则够不上折叠检查点的小对话，每个来找它任务的进程都要整份读一遍。</li>
+<li>一次折叠读了至少 1 MB、且不少于上一个检查点的大小时，写 <a href="#node-index"><code translate="no">checkpoint/nodes.json</code></a>（不含文字的节点，元数据）；如果读的是整份日志，还写 <code translate="no">checkpoint/records.json</code>（状态文件和运行行）。每份按文件记下覆盖到的偏移和那里结尾的字节。</li>
+<li>冷打开读检查点，再只读它之后的行。日志比检查点覆盖的短，或覆盖段结尾的字节变了，就从头读。</li>
+<li>状态文件和运行行一起读，从记录检查点开始，只扫这两类行，一遍完成。进程的首次读取读过至少 32 KB 日志时，或之后又多出 256 KB 时，自己写 <code translate="no">checkpoint/records.json</code>：否则够不上折叠检查点的小对话，每个来找它任务的进程都要整份读一遍。</li>
 <li>只有实时推送片段不保留。</li>
 </ul>
 <p>以前流式输出每来一个 delta 就重写回复的整条轨迹：有个日志涨到 731 MB，其中 675 MB 是重写，冷打开要 8 秒。现在一行只记新增部分。pi-mono、Claude Code 和 Codex 一条完成的条目写一行，opencode 原地更新 part，没有一家每个 delta 重写整条消息。</p>
+
+<h3 id="node-index">节点索引：打开时不读文字</h3>
+<p>打开对话需要的是它的树：哪条消息接在哪条之后、谁产生的、怎么结束的。文字（工具结果、轨迹、消息）占日志的 95% 以上，而一页只显示其中几轮。<code translate="no">checkpoint/nodes.json</code> 存这棵树，并记下每段文字在日志的哪里（<code translate="no">files/node_index.py</code>）。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">内容</th><td>每个节点：它的边、顺序、角色、名称、小的元数据；输入、输出、轨迹和其他超过 160 个字符的值，记它由哪些日志行得出的字节区间。每个节点约 170 字节，与文字多大无关</td></tr>
+<tr><th scope="row">一段文字</th><td>第一次有人要时从日志读出，之后留在它的节点上。要读许多节点的（<code translate="no">get_branch</code>、<code translate="no">get_messages</code>）对文件走一遍就全部读出。每一行都用 <code translate="no">crc</code> 校验，并且必须写着这个节点</td></tr>
+<tr><th scope="row">只要形状的读取</th><td><code translate="no">transcript_shape</code>、<code translate="no">transcript_outline</code> 和 <code translate="no">get_branch_outline</code> 给出的行字段齐全，其中的文字到有人要时才读。分支的视图、分支列表和服务器内存里的镜像都由它们得出。<code translate="no">get_branch_ids</code> 只给编号</td></tr>
+<tr><th scope="row">对不上时</th><td>首行带着它自己和其余内容的 CRC。文件损坏、版本不同或日志被重写：不用这份索引，从日志重新得出。对话打开着时目录被移动，就在它现在的位置读那些行。那些行不在它说的位置了（磁盘故障损坏了一行，或另一个进程替换了日志），就把日志整份读一遍，下次读取时从日志重新打开这个对话。文字已经不在时抛出 <code translate="no">NodeUnreadable</code>，从不当成空文字</td></tr>
+<tr><th scope="row">保持最新</th><td>由读入新行的那次折叠，从索引本身更新。<a href="../operations/worker-processes.zh.html#index-refresh">对有变化的对话的那一遍处理</a>会给没有索引、或日志已远远超出索引的对话写好它，下一次打开就不用付这个代价</td></tr>
+<tr><th scope="row">较早版本的对话</th><td>带的是 <code translate="no">checkpoint/fold.json</code>，即含全部文字的整份折叠。索引写好之前从它打开，写好索引时删掉它。较早的版本不读索引：它读日志并写自己的检查点</td></tr>
+</tbody>
+</table>
+<p>一个 90 MB、8,800 个节点的对话，由没有读过它的进程打开（Mac，负载 20 到 60，新旧交替测）：</p>
+<table>
+<thead><tr><th scope="col">检查点</th><th scope="col">大小</th><th scope="col">到第一页的指令数</th><th scope="col">CPU</th></tr></thead>
+<tbody>
+<tr><th scope="row">整份折叠</th><td>63 MB</td><td>34 亿</td><td>360 到 470 毫秒</td></tr>
+<tr><th scope="row">节点索引</th><td>1.5 MB</td><td>7.25 亿</td><td>80 到 105 毫秒</td></tr>
+</tbody>
+</table>
+<p>节点数相同、文字多到七倍（日志 23 MB 和 169 MB）时，第一页用 6.6 亿和 6.95 亿条指令；用整份折叠时是 21 亿和 48.5 亿。剩下的开销随节点数增长。</p>
+<p>打开后的对话使进程多占 24 MB；带着全部文字时是 176 MB。</p>
+<table>
+<thead><tr><th scope="col">不采用</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">日志旁的节点数据库</th><td>又一份要保持一致的存储，它的行还会把文字再存一遍</td></tr>
+<tr><th scope="row">每轮一份日志</th><td>改变每个进程都在写的格式</td></tr>
+<tr><th scope="row">给整份折叠换更快的解析器</th><td>仍要读入并持有 63 MB</td></tr>
+</tbody>
+</table>
+<p class="note">代价：把全部文字读一次，从日志读要 210 到 340 毫秒，从整份折叠读是 180 毫秒，所以不需要文字的读取要的是轮廓。</p>
 
 <h3 id="turn-weight">一轮除回复外还写什么</h3>
 <p>一行只记算不出来的东西，只记一次。</p>
@@ -155,7 +195,8 @@
 <tr><th scope="row"><code translate="no">cancelling</code>、<code translate="no">cancelled</code></th><td>取消进行中，或跨重启完成取消</td><td></td></tr>
 </tbody>
 </table>
-<p class="note">被杀死的 Worker 不会清除 <code translate="no">running</code>，聊天会卡在 <code translate="no">data-run-active="true"</code>。加载注册表时 <code translate="no">running</code> 重置为 <code translate="no">idle</code>；<code translate="no">reconcile_interrupted_runs()</code> 再把仍为 <code translate="no">running</code> 的行改成 <code translate="no">interrupted</code>、<code translate="no">cancelling</code> 改成 <code translate="no">cancelled</code>，它独立于节点清扫，因为在写状态和插入占位之间被杀的 Worker 会留下运行中的行，却没有运行中的节点。</p>
+<p class="note">被杀死的 Worker 不会清除 <code translate="no">running</code>，聊天会卡在 <code translate="no">data-run-active="true"</code>。列表只为本进程的运行显示 <code translate="no">running</code>，其他显示 <code translate="no">idle</code>。</p>
+<p class="note"><code translate="no">reconcile_interrupted_runs()</code> 把仍为 <code translate="no">running</code> 的行改成 <code translate="no">interrupted</code>、<code translate="no">cancelling</code> 改成 <code translate="no">cancelled</code>，它独立于节点清扫，因为在写状态和插入占位之间被杀的 Worker 会留下运行中的行，却没有运行中的节点。</p>
 
 <h2 id="moving-head">移动 HEAD</h2>
 <p><code translate="no">_set_active_head</code>（<code translate="no">interfaces/server/server_runtime/session_persistence.py</code>）协调显式切换。SessionStore 拥有 HEAD；<code translate="no">_save_session</code> 不会把镜像的消息位置或消息列表写回。</p>
@@ -171,18 +212,19 @@
 
 <h2 id="cache-and-attachments">缓存和附件</h2>
 <ul>
-<li><code translate="no">SessionStore</code> 在有界 LRU 缓存里惰性持有 <code translate="no">(SessionLog, SessionMemoryIndex)</code>。<code translate="no">SessionLog</code> 管文件，索引持有折叠后的节点、边和活动 head。</li>
+<li><code translate="no">SessionStore</code> 在有界 LRU 缓存里惰性持有 <code translate="no">(SessionLog, SessionMemoryIndex)</code>。<code translate="no">SessionLog</code> 管文件，索引持有折叠后的节点、边、活动 head 和已读出的文字。</li>
 <li>浏览器上传在分发前复制到 <code translate="no">workdir/attachments/</code>，标记保留保存的绝对路径。</li>
 <li>Channel 文件留在 <code translate="no">&lt;state&gt;/channels/*/accounts/*/attachments</code>，由附件路径策略单独允许读取。</li>
 <li>只有 <code translate="no">&lt;project&gt;/.openprogram/sessions/&lt;session_id&gt;/workdir/attachments/&lt;relative&gt;</code> 这一确切形式可重定到该 session 的当前目录（附件 UI、文件读取、<code translate="no">send_file</code>）。结果必须在允许的根内，不能经 <code translate="no">..</code> 或符号链接逃逸。其他旧路径不重映射。</li>
 </ul>
 
 <h2 id="reads-without-messages">不读消息的读取</h2>
-<p>读一个会话的消息要读完整份日志，并在内存里留下几十 MB。只需要字段或目录的读取不打开会话。</p>
+<p>读一个会话的消息要读出它的全部文字，并在内存里留下几十 MB。只需要字段或目录的读取不打开会话；只需要树的读取会打开它，但<a href="#node-index">不读文字</a>。</p>
 <table class="stack">
 <thead><tr><th scope="col">要什么</th><th scope="col">从哪里读</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">get_session</code>、<code translate="no">branch_entries</code>、<code translate="no">get_branch_meta</code>、<code translate="no">merged_heads</code></th><td>会话已在内存里就用内存里的；否则只读 <code translate="no">meta.patch</code> 行，和 <code translate="no">get_session_meta</code> 一样。读完不在内存里保留。</td></tr>
+<tr><th scope="row"><code translate="no">list_branches</code>、<code translate="no">conversation_facts</code>、<code translate="no">facts_for</code></th><td>有效的 <a href="storage-consistency.zh.html#conversation-facts"><code translate="no">checkpoint/facts.json</code></a>；失效时读消息。</td></tr>
 <tr><th scope="row"><code translate="no">session_workdir</code>、context commit</th><td>目录。</td></tr>
 <tr><th scope="row"><code translate="no">has_nodes</code>、<code translate="no">is_created</code>、项目是否还能选择</th><td>在日志里找字节 <code translate="no">"node.</code>。找不到就是没有消息；找到了再由折叠确认。</td></tr>
 </tbody>
@@ -193,7 +235,8 @@
 <li>存下的 HEAD 是没有 predecessor 的调用，要换成发起它的回复。<code translate="no">SessionLog.last_put</code> 从日志末尾往前找 HEAD 那一行；结果记到 HEAD 移动为止。</li>
 <li>存下的 HEAD 那一行损坏或缺失，之后有一行删除了这条消息，或它距文件末尾超过 8 MB（例如流式输出了几个小时）。最后这种情况的结果也会记住。</li>
 </ul>
-<p><code translate="no">tests/contracts/core/test_conversation_read_boundary.py</code> 守住这条边界。<code translate="no">SessionStore</code> 的每个公开方法都声明为元数据、内容或写入；元数据方法以及侧栏、项目、导入、搜索列表在 <code translate="no">list_history</code> 会抛错的条件下运行；遍历会话的循环不能调用到内容方法，除非所在函数列在该文件里并写明理由。确实要读很多会话的遍历进入 <code translate="no">passing_through</code>，读完不留在内存里。</p>
+<p><code translate="no">tests/contracts/core/test_conversation_read_boundary.py</code> 守住这条边界。<code translate="no">SessionStore</code> 的每个公开方法都声明为元数据、内容或写入；元数据方法以及侧栏、项目、导入、搜索列表在 <code translate="no">list_history</code> 会抛错的条件下运行，要显示的值存好以后，记忆状态、常驻收件箱和 <code translate="no">list_agents</code> 也是；遍历会话的循环不能调用到内容方法，除非所在函数列在该文件里并写明理由。</p>
+<p>确实要读很多会话的遍历进入 <code translate="no">passing_through</code>，读完不留在内存里。</p>
 
 <h2 id="interface">接口</h2>
 <pre translate="no" tabindex="0"><code>class SessionStore:

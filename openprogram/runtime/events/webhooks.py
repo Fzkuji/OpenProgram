@@ -16,12 +16,16 @@ import time
 from typing import Any, Callable
 import uuid
 
+from openprogram.host._platform import background_passes
 from openprogram.host.security.url_policy import (
     URLPolicyError,
     URLTrustClass,
     evaluate_url,
     resolve_all,
 )
+from openprogram.host._platform import changes
+from openprogram.state import work
+from openprogram.state.backend_adapter import stores_shared
 from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes, is_envelope
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 from openprogram.state.secrets.removal import redact_pii_and_secrets
@@ -69,6 +73,14 @@ _WEBHOOK_MIGRATIONS = (
 )
 
 _log = logging.getLogger(__name__)
+#: A delivery in flight this long is taken as given up and tried again.
+_LEASE_SECONDS = 300.0
+#: A look at the deliveries even when none was announced: another process may have queued one.
+_RESYNC_SECONDS = 300.0
+#: The longest wait for a retry: the clock of a wait may stand still while the computer sleeps.
+_SLICE_SECONDS = 60.0
+#: How long the subscriptions are taken from memory.
+_KNOWN_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -140,6 +152,13 @@ class WebhookStore:
         self._state_dir_override = Path(state_dir) if state_dir is not None else None
         self._store = store or open_relational_store("webhooks", self.path)
         self._store.apply_migrations("webhooks", _WEBHOOK_MIGRATIONS)
+        #: The enabled subscriptions, when they were read, and how often they changed since.
+        self._known: tuple[float, list[WebhookSubscription]] | None = None
+        self._changes = 0
+
+    def _subscriptions_changed(self) -> None:
+        self._changes += 1
+        self._known = None
 
     def close(self) -> None:
         with self._lock:
@@ -217,6 +236,7 @@ class WebhookStore:
                 """,
                 (wid, workspace_id, normalized_url, json.dumps(list(patterns)), sealed, now, now),
             )
+            self._subscriptions_changed()
         return (
             WebhookSubscription(
                 webhook_id=wid,
@@ -246,6 +266,21 @@ class WebhookStore:
             )
             return [self._row_to_sub(r) for r in rows]
 
+    def subscriptions_for_events(self) -> list[WebhookSubscription]:
+        """The enabled subscriptions, for a caller that asks at every event of the process.
+
+        From memory: every change through this store is seen at once, one of
+        another process within :data:`_KNOWN_SECONDS`.
+        """
+        known, changes_seen = self._known, self._changes
+        if known is not None and time.monotonic() - known[0] < _KNOWN_SECONDS and not stores_shared():
+            return known[1]
+        found = self.list_subscriptions(enabled_only=True)
+        with self._lock:
+            if self._changes == changes_seen:  # else one of them may be missing here
+                self._known = (time.monotonic(), found)
+        return found
+
     def get_subscription_with_secret(self, webhook_id: str) -> tuple[WebhookSubscription, str] | None:
         with self._lock:
             row = self._store.fetchone(
@@ -259,6 +294,7 @@ class WebhookStore:
     def delete_subscription(self, webhook_id: str) -> bool:
         with self._lock:
             cur = self._store.execute("DELETE FROM webhook_subscriptions WHERE webhook_id = ?", (webhook_id,))
+            self._subscriptions_changed()
             return cur.rowcount > 0
 
     def enqueue_delivery(
@@ -294,7 +330,16 @@ class WebhookStore:
                     ),
                 )
                 row = self._store.fetchone("SELECT * FROM webhook_deliveries WHERE delivery_id = ?", (did,))
-            return self._row_to_delivery(row)
+        work.added(work.WEBHOOKS)
+        return self._row_to_delivery(row)
+
+    def next_due(self) -> float | None:
+        """When the next delivery may be tried, or one in flight counts as given up."""
+        with self._lock:
+            row = self._store.fetchone(
+                "SELECT MIN(CASE status WHEN 'pending' THEN next_retry_at ELSE updated_at + ? END) AS due "
+                "FROM webhook_deliveries WHERE status IN ('pending', 'in_flight')", (_LEASE_SECONDS,))
+        return float(row["due"]) if row is not None and row["due"] is not None else None
 
     def get_delivery(self, delivery_id: str) -> WebhookDelivery | None:
         with self._lock:
@@ -316,7 +361,7 @@ class WebhookStore:
         *,
         now: float | None = None,
         limit: int = 50,
-        lease_timeout_s: float = 300.0,
+        lease_timeout_s: float = _LEASE_SECONDS,
     ) -> list[WebhookDelivery]:
         """List pending deliveries ready for delivery attempt, reclaiming stale ``in_flight`` rows."""
         cutoff = time.time() if now is None else float(now)
@@ -375,6 +420,7 @@ class WebhookStore:
                     ).rowcount
                     or 0
                 )
+            self._subscriptions_changed()
             return {
                 "subscriptions_deleted": sub_deleted,
                 "deliveries_deleted": deliv_deleted,
@@ -423,7 +469,9 @@ class WebhookStore:
                 updated = self._store.fetchone(
                     "SELECT * FROM webhook_deliveries WHERE delivery_id = ?", (delivery_id,)
                 )
-            return self._row_to_delivery(updated)
+        if new_status == "pending":
+            work.added(work.WEBHOOKS)
+        return self._row_to_delivery(updated)
 
     def claim_delivery(self, delivery_id: str) -> bool:
         """Atomically transition a ``pending`` delivery to ``in_flight``."""
@@ -462,7 +510,8 @@ class WebhookStore:
                 row = self._store.fetchone(
                     "SELECT * FROM webhook_deliveries WHERE delivery_id = ?", (delivery_id,)
                 )
-            return self._row_to_delivery(row)
+        work.added(work.WEBHOOKS)
+        return self._row_to_delivery(row)
 
 
 def _default_post(
@@ -547,7 +596,7 @@ class WebhookDispatcher:
         raw_inner = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
         raw_ws = raw_inner.get("workspace_id") if isinstance(raw_inner, dict) else None
         event_ws = raw_ws.strip() if isinstance(raw_ws, str) and raw_ws.strip() else None
-        subs = self.store.list_subscriptions(enabled_only=True)
+        subs = self.store.subscriptions_for_events()
         queued: list[WebhookDelivery] = []
         for sub in subs:
             if event_ws is not None and sub.workspace_id not in (event_ws, "*"):
@@ -636,7 +685,12 @@ class WebhookDispatcher:
 
 
 class WebhookDeliveryWorker:
-    """Background daemon polling due pending webhook deliveries with backoff."""
+    """Sends pending deliveries as they are queued and as their retries fall due.
+
+    It waits for the store to announce one (``state.work``) or for the next
+    retry. With a distributed lock adapter other Workers queue deliveries
+    too, which nothing here hears of: then it looks every ``poll_interval_s``.
+    """
 
     def __init__(
         self,
@@ -667,6 +721,7 @@ class WebhookDeliveryWorker:
         self._worker_id = worker_id or f"wh-{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._work: changes.Listener | None = None
         self._lock = threading.Lock()
         self._cycles = 0
         self._delivered_total = 0
@@ -701,25 +756,35 @@ class WebhookDeliveryWorker:
             self._last_run_at = time.time()
         return outcomes
 
-    def _loop(self) -> None:
-        while not self._stop.wait(timeout=self.poll_interval_s):
+    def _loop(self, queued: changes.Listener) -> None:
+        resync = self.poll_interval_s if self._lock_adapter is not None or stores_shared() else _RESYNC_SECONDS
+        while not self._stop.is_set():
+            due: float | None = None
             try:
-                self.run_once()
+                sent = self.run_once()
+                due = self.store.next_due()
+                if due is not None and not sent and due <= time.time():
+                    due = time.time() + self.poll_interval_s  # It could not be taken: not at once again.
             except Exception:
                 _log.debug("webhook delivery worker cycle failed", exc_info=True)
+                due = time.time() + self.poll_interval_s
+            changes.wait_for(queued, resync=resync if due is None else min(resync, _SLICE_SECONDS), due=due)
 
     def start(self) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
-            t = threading.Thread(target=self._loop, daemon=True, name="openprogram-webhook-worker")
+            self._work = changes.listen(work.topic(work.WEBHOOKS))
+            t = threading.Thread(target=self._loop, args=(self._work,), daemon=True, name="openprogram-webhook-worker")
             t.start()
             self._thread = t
 
     def stop(self, *, timeout_s: float = 2.0) -> None:
         with self._lock:
             self._stop.set()
+            if self._work is not None:
+                self._work.close()
             t = self._thread
             self._thread = None
         if t is not None and t.is_alive():
@@ -792,7 +857,7 @@ def install_webhook_bus_bridge(
         try:
             etype = str(getattr(event, "type", "") or "")
             if etype == WS_FRAME_EVENT:
-                subs = active_dispatcher.store.list_subscriptions(enabled_only=True)
+                subs = active_dispatcher.store.subscriptions_for_events()
                 if not any(WS_FRAME_EVENT in s.event_types for s in subs):
                     return
             active_dispatcher.enqueue_event(event)

@@ -1,0 +1,47 @@
+<title>工作量计数</title>
+<meta name="description" content="一次改动给 Worker 和页面的主要路径增加了多少工作，在进入 dev 之前数出来：路径、计数、预算，以及怎样调整预算。">
+<meta name="covers" content="scripts/testing/perf/work_check.py scripts/testing/perf/work_paths.py scripts/testing/perf/work_counter.py scripts/testing/perf/work_world.py scripts/testing/perf/page_work.py apps/web/tests/perf/perf-budgets.json">
+<h1 id="counted-work">工作量计数</h1>
+<p>一次改动给主要路径增加了多少工作，在它进入 <code translate="no">dev</code> 之前就数出来，不需要构建。它属于<a href="performance-architecture.zh.html#gates">性能关卡</a>，由<a href="../testing/test-system.zh.html#gate">合入前的测试</a>运行：改了 Python 包运行 <code translate="no">python -m scripts.testing.perf worker</code>，改了 Web 源码运行 <code translate="no">python -m scripts.testing.perf page</code>。机器繁忙时前者约一分钟，后者约十秒。</p>
+<h2 id="paths">路径和计数</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">检查</th><th scope="col">路径</th><th scope="col">计什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">Worker</th><td>启动到端口打开、第一个页面、4 轮和 1,000 轮的对话各冷开和热开一次、长对话的图、对话列表、第一个页面之后自行加载的代码、搜索、第一条和后续的消息、一次工具调用、分 40 段到达的回复、长对话里的一条消息、空闲的两秒，以及全部合计</td><td>打开的文件、读写的字节、等待落盘的次数、折叠的日志记录、SQL 语句、Git 和其他进程、导入的模块和其中在事件循环上导入的、对其他计算机的连接、发出的帧和字节、Python 调用次数</td></tr>
+<tr><th scope="row">页面</th><td>启动时、外壳和按需加载的代码；N 和 10N 规模下打开、分 40 段到达的回复、一次工具调用、打字、一个对话移到前面、切换对话和切回、空闲的一分钟</td><td>按模块计的脚本和样式字节、提交次数、渲染的组件、请求、socket 消息、存储字节、DOM 节点</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Worker 是真实进程，使用临时主目录、合成的用户数据（<code translate="no">work_world.py</code>）和本地模型。<code translate="no">work_counter.py</code> 在进程内计数，并把每一次算到引起它的请求上，包括这个请求启动的线程、线程池和任务，所以后台工作和机器负载不影响计数。</li>
+<li>Worker 自己的线程也可能替请求做事，或者让请求等它：例如写入之后重新读取对话的监听线程。这类工作不算在任何一条路径上，所以由 <code translate="no">in_all</code> 限制整次运行的合计，并写明每个来源在为什么工作。</li>
+<li>页面是在 Node 里运行的完整应用外壳，编译方式与构建相同，时钟是虚拟的，回答来自<a href="performance-architecture.zh.html#scenarios">回放</a>。它没有排版：滚动、强制排版和绘制仍由场景负责。</li>
+<li>不计的部分：<a href="../runtime/operations/worker-processes.zh.html#utility-host">Utility host</a> 和其他进程内部的工作（只计启动了几个），以及请求推迟一秒以上才做的事。</li>
+<li>两者都不计真实时间。同样的工作做得更慢，要在<a href="performance-architecture.zh.html#watch">性能日志</a>里看。</li>
+</ul>
+<h2 id="budgets">预算</h2>
+<p><code translate="no">perf-budgets.json</code> 的 <code translate="no">work</code> 一节为每条路径的每个计数记下上限、原因和最大的几个来源。</p>
+<p>预算取有负载时约一百次运行里的最大计数，再加上这一类的容差，容差也要写原因。</p>
+<p>单次运行偶尔仍会超出，例如两个读取方在同一时刻各自构建同一内容；门禁会再计数一次，只拒绝两次都超出的计数。</p>
+<p>父提交也超出时，拒绝改动在此之上又增加的部分。没有预算的计数按 0 要求。失败时输出：</p>
+<pre translate="no"><code>send: files_opened is over its budget
+    budget 155 (up to 170 passes), now 450; grew most: …/session_log.py read_appended: 156, was 15</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">目的</th><th scope="col">做法</th></tr></thead>
+<tbody>
+<tr><th scope="row">查看全部计数</th><td>加 <code translate="no">--all</code>；<code translate="no">--runs 5</code> 还会列出各次运行之间变动的计数</td></tr>
+<tr><th scope="row">保住减少的部分</th><td>改动合入后运行 <code translate="no">--update-budgets</code>。降低的预算保留原来的原因；原因不再成立时要改写。在各次运行之间变动的计数，低于见过的最小值之后才会降低预算</td></tr>
+<tr><th scope="row">允许更多</th><td><code translate="no">--update-budgets --reason '…'</code>。沿用旧原因提高预算或容差会被拒绝，所以审查时能读到原因</td></tr>
+</tbody>
+</table>
+<h2 id="costs">今天最大的开销</h2>
+<p>预算里记录的开销，以及各自怎样降低：</p>
+<table class="stack">
+<thead><tr><th scope="col">路径</th><th scope="col">计数</th><th scope="col">何时降低</th></tr></thead>
+<tbody>
+<tr><th scope="row">冷开长对话</th><td>折叠 2,349 条记录，读 1.9 MB</td><td>只读最新的几轮</td></tr>
+<tr><th scope="row">长对话里的消息</th><td>400 万次 Python 调用</td><td>请求沿用之前转换好的历史</td></tr>
+<tr><th scope="row">长对话的图</th><td>发送 1.7 MB，每次给分支命名都发给所有页面</td><td>只发给打开了历史面板的页面，并且只发变化的部分</td></tr>
+<tr><th scope="row">第一个页面</th><td>读 5 MB，页面发 22 个请求</td><td>项目列表只读一次，页面对每样数据只请求一次</td></tr>
+<tr><th scope="row">外壳代码</th><td>压缩前 3.9 MB 脚本</td><td>编辑器、文件树和公式在首次使用时才加载</td></tr>
+</tbody>
+</table>

@@ -38,7 +38,10 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field, asdict
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
+
+if TYPE_CHECKING:
+    from openprogram.state.store.session.files.node_index import NodeSource
 
 
 # Role constants
@@ -164,6 +167,64 @@ class Call:
     def result(self) -> Any:
         """Legacy FunctionCall.result — same as ``output``."""
         return self.output
+
+
+class _StoredField:
+    """``Call.<name>`` of a node whose value is still in the log: read from
+    there on first access. A node that has the value itself never comes here."""
+
+    def __init__(self, name: str, default: Any):
+        self.name = name
+        self.default = default
+
+    def __get__(self, node: Optional[Call], _owner: type) -> Any:
+        if node is None:
+            return self.default
+        source = node.__dict__.get("_source")
+        if source is None:
+            raise AttributeError(self.name)
+        # A writer that set the field meanwhile keeps what it set.
+        return node.__dict__.setdefault(self.name, source.value(self.name))
+
+
+#: The fields of a node that can be left in the log (``stored_call``).
+STORED_FIELDS = ("input", "output", "reads")
+for _name in STORED_FIELDS:
+    setattr(Call, _name, _StoredField(_name, None))
+
+
+def stored_call(fields: dict[str, Any], source: NodeSource) -> Call:
+    """A node as the conversation's index has it. What ``fields`` lacks of
+    ``STORED_FIELDS`` is read from the log when it is asked for."""
+    node = object.__new__(Call)
+    fields["_source"] = source
+    node.__dict__ = fields
+    return node
+
+
+def read_texts(nodes: Iterable[Call]) -> None:
+    """Read the stored texts of all these nodes in one pass, before each is asked for."""
+    unread = [source for node in nodes
+              if (source := node.__dict__.get("_source")) is not None and not source.is_read()]
+    if unread:
+        from openprogram.state.store.session.files.node_index import read_together
+        read_together(unread)
+
+
+def with_texts(select: Callable[[], list[Call]]) -> list[Call]:
+    """The nodes ``select`` finds in an opened conversation, their texts read in one pass.
+
+    A line that a disk fault damaged shows when its text is read, and the message
+    can be gone with it. ``select`` then opens the conversation again, from the
+    lines that are whole."""
+    from openprogram.state.store.session.files.node_index import NodeUnreadable
+    nodes = select()
+    try:
+        read_texts(nodes)
+    except NodeUnreadable:
+        nodes = select()
+        read_texts(nodes)
+    return nodes
 
 
 # Node is an alias for backward import compatibility.
@@ -433,6 +494,10 @@ __all__ = [
     "call_as_read",
     "model_side",
     "is_spawn_branch_root",
+    "read_texts",
+    "with_texts",
+    "stored_call",
+    "STORED_FIELDS",
     # Backward-compat factory shims (return Call):
     "UserMessage",
     "ModelCall",

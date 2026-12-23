@@ -17,6 +17,7 @@
  *   known; the send's admission then ends as stopped.
  */
 import type { BackendClient, WsEnvelope } from '../../ws/client.js';
+import type { CancelCommand, CommandState } from '../../ws/wire.generated.js';
 
 type CancelClient = Pick<BackendClient, 'send' | 'on'> & {
   hasCapability?: (name: string) => boolean;
@@ -30,17 +31,9 @@ const CANCELLABLE = new Set(['queued', 'running', 'pausing', 'paused']);
 // How long the listener waits for the worker's answer before it lets go.
 const ANSWER_WAIT_MS = 60_000;
 
-type CommandFrame = {
-  command_id?: unknown;
-  execution_id?: unknown;
-  status?: unknown;
-  rejection_code?: unknown;
-  latest_snapshot?: { execution_id?: unknown; status?: unknown; status_version?: unknown };
-};
-
-function commandOf(ev: WsEnvelope): CommandFrame | undefined {
+function commandOf(ev: WsEnvelope): CommandState | undefined {
   if (ev.type !== 'execution.command.updated') return undefined;
-  return (ev.command ?? ev.data?.command) as CommandFrame | undefined;
+  return ev.command ?? ev.data?.command;
 }
 
 function announces(client: CancelClient, name: string): boolean {
@@ -59,9 +52,9 @@ export function cancelExecution(
   expectedVersion: number,
   commandId: string,
 ): string {
-  const frame = (version: number) => ({
-    type: 'execution.command' as const,
-    action: 'execution.cancel' as const,
+  const frame = (version: number): CancelCommand => ({
+    type: 'execution.command',
+    action: 'execution.cancel',
     command_id: commandId,
     execution_id: executionId,
     expected_version: version,
@@ -74,9 +67,8 @@ export function cancelExecution(
   const off = client.on((ev) => {
     const command = commandOf(ev);
     if (!command || command.command_id !== commandId) return;
-    const status = String(command.status ?? '');
-    if (status !== 'rejected') {
-      if (status === 'applied') done();
+    if (command.status !== 'rejected') {
+      if (command.status === 'applied') done();
       return;
     }
     const snapshot = command.latest_snapshot;

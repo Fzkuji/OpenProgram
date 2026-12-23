@@ -119,10 +119,27 @@
 <tr><th scope="row">Rewind apply</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">Waits for the first to end (up to a minute, the store's lock budget), then takes the slot; the store returns the first's recorded outcome (<a href="../session/storage-consistency.html">storage consistency</a>), so files and head change once and both callers get one result, <code translate="no">head_changed</code> included</td></tr>
 <tr><th scope="row">Revert, reapply</th><td><code translate="no">idempotency_key</code> with the turn</td></tr>
 <tr><th scope="row">Head after a rewind</th><td><code translate="no">idempotency_key</code></td><td>The request that applies the rewind mirrors the new head in the server and re-measures the context before it frees the slot. A repeat mirrors it again only while the stored head is still the one the rewind left, so a conversation that has moved on is never pulled back</td></tr>
-<tr><th scope="row">Chat send, function run</th><td><code translate="no">client_request_id</code></td><td>Answered <code translate="no">request_admitted</code> with the execution it already admitted, also after that turn ended (<a href="../../ui/turn-lifecycle/send-queue-reliability.html#repeated-send">repeated send</a>), without <code translate="no">retry_query</code>: one send admits one execution, and a <code translate="no">run_active</code> would have the client queue it as a new turn</td></tr>
+<tr><th scope="row">Chat send, function run</th><td><code translate="no">client_request_id</code></td><td>A <a href="../../ui/turn-lifecycle/send-queue-reliability.html#repeated-send">repeat</a> uses the same ID. The Worker reports a pending reservation, a matching receipt (including a finished execution), conflicting input or a message that was never saved. None of these replies contains <code translate="no">retry_query</code>.</td></tr>
 <tr><th scope="row">Another key, or none</th><td>Any</td><td>Refused, <code translate="no">run_active</code>. The slot is checked before the store, so it has to know a repeat too</td></tr>
 </tbody>
 </table>
+
+<h4 id="request-handoff">Admission across connections</h4>
+<table class="stack">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Outcome</th></tr></thead>
+<tbody>
+<tr><th scope="row">Reserved</th><td>Before a durable execution exists, <code translate="no">request_pending</code> carries a retry delay. Keep the pending message and recheck with the same ID and payload.</td></tr>
+<tr><th scope="row">Admitted</th><td>The execution input records a fingerprint of the original command and <code translate="no">client_request_id</code> atomically. A matching repeat in this conversation gets <code translate="no">request_admitted</code>, <code translate="no">execution_id</code>, <code translate="no">original_msg_id</code>, status and version, even after reconnecting or when a newer turn is active.</td></tr>
+<tr><th scope="row">Branch identity</th><td>For chat, <code translate="no">admitted_branch_id</code> records the branch from the immutable turn input. A matching replay returns that same branch even after another client switches.</td></tr>
+<tr><th scope="row">Command identity</th><td>After authorization, compare the submitted command with the original input before checking today’s tool and model availability. The project, target page, fork or retry source and normalized response schema are part of a function request. Local commands retain the original chat fingerprint when they invoke a function.</td></tr>
+<tr><th scope="row">Goal form</th><td>The function request reserves the branch before creating the Goal. Its first chat execution owns the form’s request ID and fingerprint. A Stop by that ID names only the first execution. Automatic continuations have separate admission keys.</td></tr>
+<tr><th scope="row">Conflicting content</th><td>If the same ID carries a different payload or the original cannot be verified, <code translate="no">request_conflict</code> identifies the first execution. No second turn starts. The original message is unchanged.</td></tr>
+<tr><th scope="row">Transport interrupted</th><td>Once the user message and execution are committed, the Worker owns startup. Losing the socket during <code translate="no">chat_ack</code> cannot leave the slot reserved. An explicit Stop still cancels the exact request or execution.</td></tr>
+<tr><th scope="row">Handoff</th><td>A finishing or cancelling execution can still write. Wait only for that owner within the finish deadline, then try the reservation again. A new owner keeps its own slot.</td></tr>
+<tr><th scope="row">Verification</th><td>Send the same ID from two clients, including after completion. Expect one execution and one user row. Interrupt acknowledgement and send again after the first turn ends. The second request must obtain its own slot.</td></tr>
+</tbody>
+</table>
+
 <table class="stack">
 <caption>What a branch delete removes</caption>
 <thead><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
@@ -193,6 +210,7 @@
 </tbody>
 </table>
 
+<p class="note">The fields of each command have <a href="../../ui/transcript-model/wire.html#frame-definition">one definition</a>.</p>
 <p class="note">The UI offers only controls that execution supports. "Accepted" means saved; "applied" means it took effect. Command completion is idempotent when terminal reconciliation wins the race: after a compare-and-swap conflict the service accepts only an already applied command for the same execution and result version, keeps the stored receipt and propagates other conflicts.</p>
 
 <h2 id="stop">Stopping a turn</h2>
@@ -209,7 +227,7 @@
 <tr><th scope="row">Empty stopped reply</th><td>Nothing is written in the assistant's place. Anthropic and Gemini requests join two adjacent plain user messages into one.</td><td>Codex</td></tr>
 <tr><th scope="row">Stop key in the terminal UI</th><td>Ctrl-C or Esc stops on the first press while a turn streams or a send waits for its ack; otherwise it stops the branch's <code translate="no">/compact</code> by its <code translate="no">op_id</code>. Later presses resend the same stop with the same command id and add no line. Idle, a double Ctrl-C still exits.</td><td>Claude Code; Codex for one key per task</td></tr>
 <tr><th scope="row">Stop before the id</th><td>A chat, a function run and a retry carry <code translate="no">client_request_id</code>; a Stop before the ack names it. The page keeps <code translate="no">_optimisticStops</code> so the ack does not show the stopped turn running again.</td><td>Claude Code's <code translate="no">queryGuard</code>; Codex for returning the id</td></tr>
-<tr><th scope="row">How the signal arrives</th><td>The stop sets the turn's plain Event and runs what is registered beside it (<code translate="no">run_control/wakeups.py</code>): the turn's loop is woken and the task reading the provider is cancelled at once. A 0.5 s check remains for a signal set without that call; the function log still carries a stop across processes.</td><td>Codex <code translate="no">or_cancel(&amp;token)</code></td></tr>
+<tr><th scope="row">How the signal arrives</th><td>A stop sets the turn’s Event. The callbacks in <code translate="no">run_control/wakeups.py</code> cancel the provider read directly on the owning event loop. Other threads and loops schedule one thread-safe callback. The 0.5 s check catches callers that only set the Event. Repeated notifications cannot interrupt cleanup again. If the producer still runs after one second, its owner cancels it again. Execution commands stay deferred while their transaction completes. The function log carries stops between processes.</td><td>Codex <code translate="no">or_cancel(&amp;token)</code></td></tr>
 <tr><th scope="row">Background agents</th><td>A Stop leaves them running. Stopping one from its own row queues "Background agent … was stopped by the user." for the conversation that started it.</td><td>Claude Code</td></tr>
 <tr><th scope="row">Queued messages</th><td>They are sent once the server has released the stopped turn.</td><td>Claude Code</td></tr>
 <tr><th scope="row">Stop before any reply</th><td>The message stays, with its "Stopped before it started" line. Taking it back is a rewind.</td><td>Codex, Pi, OpenCode</td></tr>
@@ -218,9 +236,40 @@
 </tbody>
 </table>
 
+<h3 id="stop-measured">Measured: a Stop and the next message</h3>
+
+<p>Milliseconds, median / 95th percentile, on an M3 Max with a system load of 13 to 25. A real Worker with a temporary data folder talks to a synthetic model on the same computer. The next message is sent right after the Stop, without waiting for an answer. No message was refused, and no tool process was left.</p>
+
+<p>Control frames, from the send to the frame's arrival. They say nothing about what the page has drawn.</p>
+<table>
+<thead><tr><th scope="col">Case</th><th scope="col">Rounds</th><th scope="col">Stop accepted</th><th scope="col">Old turn ended</th><th scope="col">Next message accepted</th></tr></thead>
+<tbody>
+<tr><th scope="row">Before the first token</th><td>100</td><td>10 / 20</td><td>58 / 113</td><td>117 / 164</td></tr>
+<tr><th scope="row">While text streams</th><td>100</td><td>20 / 70</td><td>146 / 339</td><td>233 / 432</td></tr>
+<tr><th scope="row">While a command runs</th><td>100</td><td>26 / 69</td><td>135 / 336</td><td>235 / 412</td></tr>
+<tr><th scope="row">Streaming, nothing else read</th><td>40</td><td>9 / 34</td><td>167 / 368</td><td>162 / 330</td></tr>
+<tr><th scope="row">Three connections reading a 3,000-message conversation without pause</th><td>40</td><td>24 / 65</td><td>278 / 438</td><td>272 / 413</td></tr>
+<tr><th scope="row">The same connection loading that conversation</th><td>40</td><td>10 / 22</td><td>153 / 249</td><td>145 / 244</td></tr>
+<tr><th scope="row">Both, over a connection of 1 MB/s with 20 ms delay</th><td>40</td><td>105 / 230</td><td>380 / 556</td><td>352 / 457</td></tr>
+</tbody>
+</table>
+
+<p>In the browser, from the key press or click to the frame that shows the change.</p>
+<table>
+<thead><tr><th scope="col">Shown</th><th scope="col">Rounds</th><th scope="col">Time</th></tr></thead>
+<tbody>
+<tr><th scope="row">The Stop button turns into Send</th><td>60</td><td>32 / 34</td></tr>
+<tr><th scope="row">The last text of the stopped reply</th><td>30</td><td>56 / 130</td></tr>
+<tr><th scope="row">The next message in the transcript</th><td>30</td><td>8 / 39</td></tr>
+<tr><th scope="row">The next reply</th><td>30</td><td>593 / 876</td></tr>
+</tbody>
+</table>
+
+<p>Slow work after a turn does not hold the next message. With the title, branch label, topics and memory requests all unanswered, the next message was accepted in 45 / 96 ms, and in 47 / 139 ms with that work finished (100 rounds each, alternating). <code translate="no">test_no_turn_waits_for_the_side_work_of_the_turns_before_it</code> keeps this rule by counts.</p>
+
 <h3 id="stop-program">Stopping a Program</h3>
 
-<p>A Program runs in a process of its own (<code translate="no">conversation/process_runner.py</code>), because code in the middle of a long computation looks at no signal.</p>
+<p>A Program runs in a process of its own (<code translate="no">conversation/process_runner.py</code>), because code in the middle of a long computation looks at no signal. The Worker <a href="../operations/worker-processes.html#program-process">keeps one such process ready</a> for the next call.</p>
 
 <table class="stack">
 <thead><tr><th scope="col">Step</th><th scope="col">What happens</th></tr></thead>
@@ -381,7 +430,8 @@
 </tbody>
 </table>
 
-<p>An attempt that fails keeps its readable error on the attempt row, with credential-shaped values scrubbed and at most 4000 characters. It stays out of snapshots and event payloads; only Activity's per-run events read it. An attempt closed by owner loss has no such text, and older rows read as none.</p>
+<p>An attempt that fails keeps its readable error on the attempt row, with credential-shaped values scrubbed and at most 4000 characters. An attempt closed by owner loss has no such text, and older rows read as none.</p>
+<p>It stays out of snapshots and event payloads; Activity's per-run events read it, and so does the error reply of a turn that failed without writing one.</p>
 
 <h2 id="owed-endings">How an ending reaches the conversation</h2>
 
@@ -390,9 +440,9 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Part, in order</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><th scope="row">Live close</th><td>A turn that registered one writes its own reply, status and last frame. Without one, or if it fails, the next two parts do.</td></tr>
+<tr><th scope="row">Live close</th><td>A turn that ends in this process has stored its reply already; its <a href="dispatcher-split.html#completion">close</a> writes the status, marks the slot finishing and sends the last frame. The next two parts check what is there and do the rest, or all of it without a close or if it fails.</td></tr>
 <tr><th scope="row">Reply row</th><td>An open row gets the status of the execution: completed, <code translate="no">error</code>, cancelled or interrupted; <code translate="no">paused</code> when it needs reconciliation. A failed or cancelled chat turn whose message is stored and that has no reply gets one, with the attempt's error text. A completed or interrupted turn never gets one. The selected branch moves only from the message to its reply.</td></tr>
-<tr><th scope="row">Conversation status</th><td>Failed and unread, idle after a stop, otherwise done unless another turn runs. One error frame is sent, only by the call that wrote the failed row, and none at startup.</td></tr>
+<tr><th scope="row">Conversation status</th><td>Failed and unread, idle after a stop, otherwise done unless another turn runs. One error frame is sent, only by the call that wrote the failed row, and none after a live close or at startup.</td></tr>
 <tr><th scope="row">Engines</th><td>Goal accounting, and closing a scheduled run that no turn can report. A stopping Worker leaves the ending owed, so the next one decides whether the Goal continues. An interrupted turn that a restart may continue as a new turn waits for that decision: the Goal stays active and goes on with the new turn.</td></tr>
 <tr><th scope="row">Clearing</th><td>Compare-and-set on the version. It writes no event and changes no version.</td></tr>
 </tbody>
@@ -402,6 +452,7 @@
 <thead><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Who settles</th><td>The thread that finishes the attempt, before it returns; the event thread for every other ending; startup for what a previous process left; the Worker, when another process exits, for what that one left. One thread at a time per execution: the event thread postpones that execution's last event, then sends <code translate="no">execution.updated</code>.</td></tr>
+<tr><th scope="row">Reading the conversation after an execution</th><td>Code that sees a terminal execution and then reads the conversation calls <code translate="no">wait_until_settled</code> first, for up to 5 seconds: steering, a watch on another conversation, ACP.</td></tr>
 <tr><th scope="row">A part fails</th><td>The other parts still run and the ending stays owed. The event thread tries again after 1 second, then twice as long each time, up to 5 minutes, and never gives up.</td></tr>
 <tr><th scope="row">Repeated</th><td>Each part checks what is already there, so applying an ending again changes nothing</td></tr>
 <tr><th scope="row">Older than 7 days at startup</th><td>Logged and cleared without being applied</td></tr>
@@ -529,7 +580,7 @@
 <tr><th scope="row">Execution controls</th><td>Shared commands, checkpoints and revisions; capabilities differ by execution</td><td>Test only advertised controls. Forced-tool, spawn and merge paths keep restrictions.</td></tr>
 <tr><th scope="row">Processes and recovery</th><td>Ownership, separate stop, output retention and refresh on the default macOS App</td><td>Windows and Linux are not established by these checks</td></tr>
 <tr><th scope="row">Branch run slots</th><td>Server side: admission per branch, branch-owned writes, per-branch run state and stop</td><td>Two branches finish concurrently with their own heads; stopping one leaves the other running; a switch while a turn runs goes ahead, the turn finishes on its own branch and the selection stays</td></tr>
-<tr><th scope="row">Foreground operations</th><td>One slot table keyed by conversation and branch (<code translate="no">server_runtime/run_slots.py</code>); <code translate="no">reserve_operation</code> for compact, rewind, retry, edit, branch and function; <code translate="no">operation.cancel</code>; durable records and the file-rewind hold</td><td>Operations on one branch run beside another branch's turn; a file rewind is refused naming the running branch; a hold in another process refuses operations here; a rewind or revert repeated with its key while the first runs gets the first's result, another key is still refused, and a repeated send gets <code translate="no">request_admitted</code> (<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>)</td></tr>
+<tr><th scope="row">Foreground operations</th><td>One slot table keyed by conversation and branch (<code translate="no">server_runtime/run_slots.py</code>); <code translate="no">reserve_operation</code> for compact, rewind, retry, edit, branch and function; <code translate="no">operation.cancel</code>; durable records and the file-rewind hold</td><td>Operations on one branch run beside another branch's turn; a file rewind is refused naming the running branch; a hold in another process refuses operations here; a rewind or revert repeated with its key while the first runs gets the first's result, another key is still refused, and a repeated send gets the original request status (<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>)</td></tr>
 </tbody>
 </table>
 

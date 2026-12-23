@@ -1,5 +1,5 @@
 "use client";
-import { adoptCheckedOutBranch, pendingBranchSettings } from "@/lib/agents/branch-settings";
+import { pendingBranchSettings } from "@/lib/agents/branch-settings";
 import { useActionIconAnimation } from "./use-action-icon-animation";
 
 /**
@@ -40,7 +40,7 @@ import { disabledReason, isRewindable } from "@/lib/chat/rewind/rewind-logic";
 import { useForkDisabled, useRewindAllowed, useRewindDisabled } from "@/lib/chat/rewind/use-rewind-disabled";
 import { setRunActive } from "@/lib/runtime-bridge/session/chat-handlers";
 import { runtimeState } from "@/lib/runtime-bridge/state";
-import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
+import { followCheckout, sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
@@ -257,6 +257,8 @@ export function MessageActions({
   const sessionId = useRowSessionId(sessionIdOverride);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  // The server refuses a retry while a turn runs. One boolean, so the frames
+  // of the run do not redraw every action row.
   // One pin request at a time; the store already shows the new state, so
   // the button does not grey out while the server answers.
   const pinBusy = useRef(false);
@@ -274,6 +276,10 @@ export function MessageActions({
   const rewindAllowed = useRewindAllowed(sessionId);
   const rewindable = sent && rewindAllowed;
   const forkCause = useForkDisabled(sent ? sessionId : null, msg.id);
+  const runActive = useSessionStore((s) => Boolean(sessionId && s.runningTasks?.[sessionId]));
+  const runActiveReason = runActive
+    ? tr("Wait for the current response to finish", "请等待当前回复完成")
+    : undefined;
 
   function copy() {
     // The clipboard takes the text; the message's images and files are
@@ -292,7 +298,7 @@ export function MessageActions({
   }
 
   function retry() {
-    if (!sessionId || !msg.id || busy) return;
+    if (!sessionId || !msg.id || busy || runActive) return;
     setBusy(true);
     postJson("/api/chat/retry", { session_id: sessionId, msg_id: msg.id })
       .then(() => {
@@ -301,8 +307,12 @@ export function MessageActions({
       })
       .catch((err) => {
         console.error("[message-actions] retry failed:", err);
-        setBusy(false);
-      });
+        const reason = err instanceof Error ? err.message : "";
+        showToast(reason
+          ? tr(`Could not regenerate the reply: ${reason}`, `未能重新生成回复：${reason}`)
+          : tr("Could not regenerate the reply", "未能重新生成回复"), { tone: "error" });
+      })
+      .finally(() => setBusy(false));
   }
 
   function toggleChapter() {
@@ -338,9 +348,8 @@ export function MessageActions({
     });
     Promise.resolve(pendingBranchSettings(sessionId)).then(() => postJson("/api/chat/checkout", { session_id: sessionId, msg_id: targetId }))
       .then((reply) => {
-        adoptCheckedOutBranch(sessionId, reply);
         runtimeState._postCheckoutScrollTo = targetId;
-        wsSend({ action: "load_session", session_id: sessionId });
+        followCheckout(sessionId, reply);
       })
       .catch((err) => {
         console.error("[message-actions] checkout failed:", err);
@@ -369,7 +378,8 @@ export function MessageActions({
         <ActionButton
           icon={SVG.retry}
           title={tr("Regenerate", "重新生成")}
-          disabled={busy}
+          disabled={busy || runActive}
+          disabledReason={runActiveReason}
           onClick={retry}
         />
       ) : null}
@@ -386,7 +396,11 @@ export function MessageActions({
         <ActionButton
           icon={SVG.pencil}
           title={tr("Edit message", "编辑消息")}
-          onClick={onEdit}
+          disabled={runActive}
+          disabledReason={runActiveReason}
+          onClick={() => {
+            if (!runActive) onEdit();
+          }}
         />
       ) : null}
       {rewindable ? <RewindButton sessionId={sessionId!} msg={msg} /> : null}

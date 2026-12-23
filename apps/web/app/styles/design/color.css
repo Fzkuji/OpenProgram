@@ -47,6 +47,7 @@
      the refresh button's done flash (sidebar-primary-nav.tsx). */
   --status-working: #3fb950;
   --status-needs-input: #ffd014;
+  --status-needs-input-ink: #1b1b1e;
   --status-failed: #f2615a;
   --status-unread: #5aa6f2;
   --status-refresh-done: #4ade80;

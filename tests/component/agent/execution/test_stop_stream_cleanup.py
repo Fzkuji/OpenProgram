@@ -18,6 +18,9 @@ import warnings
 
 import pytest
 
+# A provider has loaded the HTTP client before a reply can be stopped. Without
+# it, the first stop here would be timed together with that import.
+import openprogram.models.providers.http_transport.http_client  # noqa: F401
 from tests.component.agent.execution import test_agent_continuation_real as _real
 from tests.component.agent.execution.test_agent_continuation_real import _chat, _command, _wait
 
@@ -33,6 +36,8 @@ class _SocketLikeProvider:
         self.closed: list[float] = []
         self.tasks: list[asyncio.Task] = []
         self.generators: list = []
+        #: The loop's cancel event, once a stop is left for the provider to answer.
+        self.answers: asyncio.Event | None = None
 
     def install(self, harness, monkeypatch) -> None:
         monkeypatch.setattr(harness.provider, "stream_simple", self.stream_simple)
@@ -41,7 +46,17 @@ class _SocketLikeProvider:
         from openprogram.models.providers.types import AssistantMessage
         from openprogram.models.providers.streams.event_stream import AssistantMessageEventStream
 
-        stream = AssistantMessageEventStream()
+        class Stream(AssistantMessageEventStream):
+            reader_waits = False
+
+            async def __anext__(self):
+                self.reader_waits = True
+                try:
+                    return await super().__anext__()
+                finally:
+                    self.reader_waits = False
+
+        stream = Stream()
         output = AssistantMessage(
             content=[], api=model.api, provider=model.provider, model=model.id, timestamp=0,
         )
@@ -55,6 +70,12 @@ class _SocketLikeProvider:
                 number = 0
                 while True:
                     await asyncio.sleep(0.01)
+                    if self.answers is not None:
+                        # Signal and answer reach a waiting reader in one step:
+                        # one that sees the signal alone ends the read itself.
+                        while not stream.reader_waits:
+                            await asyncio.sleep(0.001)
+                        self.answers.set()
                     if options is not None and options.signal is not None and options.signal.is_set():
                         from openprogram.models.providers.failures.errors import StreamAborted
 
@@ -119,15 +140,15 @@ def _turn_loops_closed() -> bool:
     return not any(thread.name == "openprogram-turn-loop-close" for thread in threading.enumerate())
 
 
-def _late_cancel_bridge(monkeypatch, delay_s: float, *, wake_producer: bool = True) -> None:
+def _late_cancel_bridge(monkeypatch, delay_s: float, *, answered_by: _SocketLikeProvider | None = None) -> None:
     """Deliver the stop to the turn's loop ``delay_s`` after the safe point can see it.
 
     A stop reaches the agent loop twice: the safe point polled between
     provider events reads the cancelled token, and the wakeup sets the loop's
     cancel event, whose own wakeup cancels the producer task. Which
     comes first is a race; this fixes the order the leak needed.
-    ``wake_producer=False`` sets the loop's cancel event without its wakeup,
-    so the provider reads its signal before the producer is cancelled.
+    ``answered_by`` leaves the loop's cancel event to that provider, which sets
+    it with its own answer to the stop, before the producer is cancelled.
     """
     import openprogram.runtime.conversation.turn_runtime.loop_runner as loop_runner
 
@@ -138,10 +159,11 @@ def _late_cancel_bridge(monkeypatch, delay_s: float, *, wake_producer: bool = Tr
         turn_over = threading.Event()
 
         def wake():
-            if not loop_cancel.is_set():
+            if answered_by is not None:
+                answered_by.answers = loop_cancel
+            elif not loop_cancel.is_set():
                 loop_cancel.set()
-                if wake_producer:
-                    wakeups.fire(loop_cancel)
+                wakeups.fire(loop_cancel)
 
         def watch():
             while not (cancel_event.wait(0.01) or turn_over.is_set()):
@@ -237,6 +259,44 @@ def test_a_stop_mid_read_leaves_no_task_or_generator_for_the_closed_loop(
         assert provider.closed, "the provider's socket close was cut short"
 
 
+def test_a_stop_read_as_the_next_event_is_ready_does_not_wait_for_the_close(
+    real_agent_chat, monkeypatch, loop_reports, caplog,
+):
+    """The poll that sees the stop can end after the next frame has arrived and
+    before the loop's own cancel. No read is left to cut then, only a stream to
+    close, and the stop leaves that close to the loop's owner as well."""
+    import openprogram.runtime.agent.loop.streaming as streaming
+
+    h = real_agent_chat
+    provider = _SocketLikeProvider(0.3)
+    provider.install(h, monkeypatch)
+    _late_cancel_bridge(monkeypatch, 0.15)
+    poll = streaming._poll_steerable_event
+
+    async def poll_until_a_frame_is_ready(response_stream, iterator, config, *args, **kwargs):
+        hook = config.safe_point_hook
+
+        async def slow_stop(point, probe):
+            try:
+                return await hook(point, probe)
+            except BaseException:
+                await asyncio.sleep(0.05)
+                raise
+
+        config = config.model_copy(update={"safe_point_hook": slow_stop})
+        return await poll(response_stream, iterator, config, *args, **kwargs)
+
+    monkeypatch.setattr(streaming, "_poll_steerable_event", poll_until_a_frame_is_ready)
+
+    took, unfinished, running = _stop_and_collect(h, provider, caplog)
+
+    assert unfinished == []
+    assert running == []
+    assert loop_reports == []
+    assert _asyncio_errors(caplog) == []
+    assert took < 0.3, f"the stop took {took:.2f}s"
+
+
 def test_a_reply_the_provider_aborts_itself_ends_with_typed_text(
     real_agent_chat, monkeypatch, loop_reports, caplog,
 ):
@@ -247,9 +307,9 @@ def test_a_reply_the_provider_aborts_itself_ends_with_typed_text(
     h = real_agent_chat
     provider = _SocketLikeProvider(0.0)
     provider.install(h, monkeypatch)
-    # The loop's cancel cuts the producer at once, so here it only sets the
-    # signal: the provider reads it on its next frame and answers first.
-    _late_cancel_bridge(monkeypatch, 0.0, wake_producer=False)
+    # The loop's cancel cuts the producer at once, so here the provider sets
+    # the signal together with its answer.
+    _late_cancel_bridge(monkeypatch, 0.0, answered_by=provider)
     # The accepted stop also wakes the loop's provider poll at once, which
     # raises on the cancel; held back like the producer's wakeup, the poll
     # waits for its backstop and the provider's answer comes first.

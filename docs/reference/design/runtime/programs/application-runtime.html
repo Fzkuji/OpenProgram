@@ -93,7 +93,7 @@
 <tbody>
 <tr><th scope="row">Order</th><td>Files, New chat, Browser and Terminal; built-in applications with a window; enabled, visible installed applications. Buttons show no model, port, runtime or path.</td></tr>
 <tr><th scope="row">Reopening</th><td>Same application and project reuses the open tab. Separate projects open independently with explicit data scopes.</td></tr>
-<tr><th scope="row">No active project</th><td>The saved binding is reused; an unbound project application asks once. An application never follows another chat tab's working directory.</td></tr>
+<tr><th scope="row">Project selection</th><td>Opening a project application reads the originating conversation’s project. Switching chats during the read or project choice leaves the launch with its original owner. A failed read shows a notice and stops. If a successful read has no matching local folder, the launcher reuses a sole local binding or asks the user to choose.</td></tr>
 <tr><th scope="row">First opening</th><td>May show dependency preparation. The page stays empty until its instance is read; a failed read is asked again quietly with backoff, and an instance read before draws at once.</td></tr>
 <tr><th scope="row">Closing</th><td>Closes only the view. Service-process exit and task interruption are reported separately.</td></tr>
 <tr><th scope="row">Creation</th><td>Starts in chat: the Agent writes the package and dependency declarations, builds and verifies it, then registers within that task's authorization. Only success adds a button; failure keeps source and errors for repair.</td></tr>
@@ -134,6 +134,7 @@
 <li>User data never lives in the source directory.</li>
 <li>Python environments: one per application and pinned dependency set, created on first use, never installing into the main worker. Listing reads manifests only and starts no process. A static application starts no Python. Published UI uses build artifacts: no dev server, no latest dependencies, no regeneration per click.</li>
 <li>Runners start ahead: opening a window, and every operation after it, keeps two runners per application version waiting with Python, the framework and the backend loaded, so an operation does not pay about a second of startup. Each still runs one operation; a stale version's runners are stopped, and an idle one exits when the worker goes away.</li>
+<li>Waiting runners stay while a window shows the application and for 5 minutes after, at most six for all applications together; those of the application used longest ago give way (<a href="../operations/idle-work.html#helpers">Helper processes</a>).</li>
 </ul>
 
 <h2 id="models">Models and business operations</h2>

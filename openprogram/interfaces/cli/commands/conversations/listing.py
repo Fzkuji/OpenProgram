@@ -15,6 +15,7 @@ from typing import Any
 
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
+from openprogram.interfaces.cli.commands.conversations import session_receipts
 from openprogram.interfaces.cli.commands.conversations.targets import short_ids
 
 #: Rows without ``--all`` or ``--limit``.
@@ -34,15 +35,13 @@ def agent_name(harness: str | None) -> str:
 
 def _found(scope: str, harness: str | None, status: str | None, query: str | None) -> dict[str, Any]:
     """The full rows of a scope and its filters, from the Worker or the store."""
-    from openprogram.interfaces.cli.commands.conversations.sessions import _try_worker_endpoint, _worker_http
+    from openprogram.interfaces.cli.commands.conversations.sessions import _session_http, _try_worker_endpoint
 
     endpoint = _try_worker_endpoint()
     if endpoint is not None:
         asked = {"scope": scope, "harness": harness, "status": status, "query": query}
         path = "/api/sessions/cross/list?" + urllib.parse.urlencode({k: v for k, v in asked.items() if v})
-        code, payload = _worker_http(endpoint, "GET", path)
-        if code == 200 and isinstance(payload, dict) and isinstance(payload.get("sessions"), list):
-            return payload
+        return _session_http(endpoint, "GET", path)
     from openprogram.interfaces.server.routes.sessions import list_sessions_summary
     from openprogram.runtime.context.session_database import default_db
 
@@ -168,6 +167,7 @@ def _page(text: str, total: int) -> None:
         pass
 
 
+@session_receipts.report_errors
 def _cmd_chat_sessions(
     scope: str = "active",
     *,

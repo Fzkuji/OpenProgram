@@ -257,3 +257,29 @@ def test_only_cursor_agent_chats_go_on_in_the_engine(cursor_agent, monkeypatch):
     assert item.engine and app_sync._provider(item) == "cursor-harness"
     editor = app_sync.Item(CURSOR, "e1", "", None, 0.0, lambda: None, engine=False)
     assert app_sync._provider(editor) is None
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_the_sign_in_is_read_from_cursors_files_alone(tmp_path, monkeypatch, platform):
+    """No process and no keychain: ``CURSOR_API_KEY``, ``auth.json`` or the config's account."""
+    from openprogram.runtime.harnesses.cursor import client
+    home = tmp_path / ".cursor"
+    home.mkdir()
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(client, "_config_dir", lambda: home)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: pytest.fail("a process was started"))
+    assert client.signed_in() is False
+    (home / "cli-config.json").write_text(json.dumps({"authInfo": {"email": "a@example.com"}}))
+    assert client.signed_in() is True
+    (home / "cli-config.json").write_text("{}")
+    assert client.signed_in() is False  # a logout shows at once
+    auth = {"darwin": home, "linux": tmp_path / "xdg" / "cursor", "win32": tmp_path / "roaming" / "Cursor"}[platform]
+    auth.mkdir(parents=True, exist_ok=True)
+    (auth / "auth.json").write_text("{}")
+    assert client.signed_in() is True
+    (auth / "auth.json").unlink()
+    monkeypatch.setenv("CURSOR_API_KEY", "k")
+    assert client.signed_in() is True

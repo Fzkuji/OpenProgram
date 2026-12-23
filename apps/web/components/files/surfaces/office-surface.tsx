@@ -129,25 +129,25 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
   const startupError = error !== null && editor.current === null;
   const fallbackIdentity = (disabled || needsInstall) && FALLBACK_OFFICE_EXT.test(path) ? controller?.identity : undefined;
   return <div className={`office-editor-surface relative flex h-full min-h-[320px] flex-col overflow-hidden`}>
-    <div ref={host} data-office-editor="true" aria-busy={busy} className="min-h-0 flex-1"
-      style={{ visibility: loading || startupError || needsInstall || disabled ? "hidden" : "visible" }} />
+    <div ref={host} data-office-editor="true" aria-busy={busy} hidden={Boolean(fallbackIdentity)} className="min-h-0 flex-1"
+      style={{ display: fallbackIdentity ? "none" : undefined, visibility: loading || startupError || needsInstall || disabled ? "hidden" : "visible" }} />
     {error && !startupError && <div role="alert" className={`${styles.error} ${officeStyles.officeRuntimeError}`}>{error}</div>}
-    {disabled ? <div role="status" className={fallbackIdentity ? "flex min-h-0 flex-1 flex-col overflow-auto border-t border-(--border-subtle)" : officeStyles.officeLoading}>
-      <div className={fallbackIdentity ? "flex flex-wrap items-center gap-2 border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-2 text-fs-xs" : "contents"}>
+    {disabled ? <div role="status" className={fallbackIdentity ? "flex min-h-0 flex-1 flex-col overflow-auto" : officeStyles.officeLoading}>
+      <div className={fallbackIdentity ? "flex flex-wrap items-center gap-2 border-b border-(--border-light) bg-(--bg-secondary) px-3 py-2 text-fs-xs" : "contents"}>
         <FileText size={fallbackIdentity ? 16 : 28} strokeWidth={1.25} aria-hidden="true" />
         <span className={officeStyles.officeLoadingTitle}>{text("ONLYOFFICE is turned off", "ONLYOFFICE 已关闭")}</span>
         <span className={officeStyles.officeLoadingDetail}>{text("Turn it on in Applications to open this file here. You can still download the original file.", "在“应用”中开启后即可在这里打开此文件。仍可下载原文件。")}</span>
       </div>
       {fallbackIdentity ? <div className="min-h-0 flex-1 overflow-auto"><Suspense fallback={null}><OfficeFallbackPreview identity={fallbackIdentity} /></Suspense></div> : null}
-    </div> : needsInstall ? <div className={fallbackIdentity ? "flex min-h-0 flex-1 flex-col overflow-auto border-t border-(--border-subtle)" : officeStyles.officeLoading}>
-      <div className={fallbackIdentity ? "flex flex-wrap items-center gap-2 border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-2 text-fs-xs" : "contents"}>
+    </div> : needsInstall ? <div className={fallbackIdentity ? "flex min-h-0 flex-1 flex-col overflow-auto" : officeStyles.officeLoading}>
+      <div className={fallbackIdentity ? "flex flex-wrap items-center gap-2 border-b border-(--border-light) bg-(--bg-secondary) px-3 py-2 text-fs-xs" : "contents"}>
         <FileText size={fallbackIdentity ? 16 : 28} strokeWidth={1.25} aria-hidden="true" />
         <span className={officeStyles.officeLoadingTitle}>{text("Install Office document support", "安装 Office 文档支持")}</span>
         <span className={officeStyles.officeLoadingDetail}>{text("Open presentations, documents and spreadsheets locally with ONLYOFFICE. Optional download: about 699 MiB. Your files stay on this device.", "使用 ONLYOFFICE 在本地打开演示文稿、文档和表格。可选下载约 699 MiB，文件在本机处理。")}</span>
         <a href="https://github.com/ONLYOFFICE/DocumentServer/blob/master/LICENSE.txt" target="_blank" rel="noreferrer" className={officeStyles.officeLoadingDetail}>{text("ONLYOFFICE license (AGPLv3)", "ONLYOFFICE 许可证（AGPLv3）")}</a>
-        {dismissed ? <button className={BUTTON} onClick={() => setDismissed(false)}>{text("Installation options", "安装选项")}</button> : <div className="flex gap-[8px] mt-[4px]">
-          <button className={BUTTON} onClick={() => setDismissed(true)}>{text("Cancel", "取消")}</button>
-          <button className={BUTTON} onClick={() => setInstallRequested(true)}>{text("Install", "安装")}</button>
+        {dismissed ? <button type="button" className={BUTTON} onClick={() => setDismissed(false)}>{text("Installation options", "安装选项")}</button> : <div className="flex gap-[8px] mt-[4px]">
+          <button type="button" className={BUTTON} onClick={() => setDismissed(true)}>{text("Cancel", "取消")}</button>
+          <button type="button" className={BUTTON} onClick={() => setInstallRequested(true)}>{text("Install", "安装")}</button>
         </div>}
       </div>
       {fallbackIdentity ? <div className="min-h-0 flex-1 overflow-auto"><Suspense fallback={null}><OfficeFallbackPreview identity={fallbackIdentity} /></Suspense></div> : null}
@@ -155,7 +155,7 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
       <FileText size={28} strokeWidth={1.25} aria-hidden="true" />
       <span className={officeStyles.officeLoadingTitle}>{text("Unable to open document", "无法打开文档")}</span>
       <span className={officeStyles.officeLoadingDetail}>{error}</span>
-      <button className={BUTTON} onClick={() => setAttempt(value => value + 1)}>{text("Retry", "重试")}</button>
+      <button type="button" className={BUTTON} onClick={() => setAttempt(value => value + 1)}>{text("Retry", "重试")}</button>
     </div> : installing && <div role="status" className={officeStyles.officeLoading}>
       {/* The install the user asked for shows its progress; opening a
           document says nothing while it opens. */}

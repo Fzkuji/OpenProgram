@@ -10,6 +10,7 @@ last check wrote, the paper's PDF and what changed since the last commit.
 import base64
 import json
 import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -47,7 +48,34 @@ def project(context, value=None) -> Path:
         raise ValueError(f"{paper} is not a folder")
     if not (paper / ".git").exists():
         raise ValueError(f"{paper} is not a Git repository; choose the paper's repository")
+    missing = cloud_only(paper / ".git")
+    if missing:
+        raise ValueError(f"{paper} is in a cloud drive and its Git files are online-only ({missing}); "
+                         "start the drive's sync app and make the folder available offline, "
+                         "or choose a copy outside the cloud drive")
     return paper
+
+
+def cloud_only(git_dir: Path) -> str:
+    """The first file of the Git folder that a cloud drive (Dropbox, iCloud) has not downloaded, or "".
+
+    Reading such a file waits until the drive delivers it, which never happens while its sync
+    app is not running. macOS marks these files; elsewhere none is found.
+    """
+    dataless = getattr(stat, "SF_DATALESS", 0x40000000)         # in `stat` from Python 3.13
+    for folder in (git_dir, git_dir / "objects" / "pack"):
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:                             # a worktree's .git is a file
+            continue
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and getattr(info, "st_flags", 0) & dataless:
+                return entry.name
+    return ""
 
 
 def projects(value, context):
@@ -128,7 +156,7 @@ def pick_folder(value, context):
 def overview(value, context):
     """Every task as the app shows it, with what its form offers."""
     registry, stages, wf, _, checklist, paper_rules = workflows()
-    from auto_research import brief, ledger, progress
+    from auto_research import brief, ledger, progress, repository
     paper = project(context, value)
     view = json.loads(wf.auto_research(str(paper)))
     try:
@@ -137,7 +165,7 @@ def overview(value, context):
         sections = section_titles(flatten(paper, paper_rules.load(paper).main_tex))
     except Exception as e:                          # no paper yet, or it does not parse
         sections, view["sections_error"] = [], f"{type(e).__name__}: {e}"
-    git = lambda *a: subprocess.run(["git", "-C", str(paper), *a], capture_output=True, text=True).stdout.strip()
+    git = lambda *a: repository.output(paper, *a).strip()
     pdf = paper / Path(paper_rules.load(paper).main_tex).with_suffix(".pdf")
     return {"project": str(paper), "head": git("rev-parse", "--short", "HEAD"),
             "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
@@ -430,6 +458,7 @@ def artifacts(value, context):
     deliverables (the task's own files under workflow/) and outputs (what its last check
     wrote: the report and the files beside it)."""
     registry, _, wf, _, _, paper_rules = workflows()
+    from auto_research import repository
     paper = project(context, value)
     name = value.get("task") or ""
     out, seen = [], set()
@@ -441,8 +470,7 @@ def artifacts(value, context):
         seen.add(rel)
         out.append(item(paper, path, group))
 
-    status = subprocess.run(["git", "-C", str(paper), "status", "--porcelain", "-uall", "-z"],
-                            capture_output=True).stdout.decode("utf-8", "replace").split("\0")
+    status = repository.output(paper, "status", "--porcelain", "-uall", "-z").split("\0")
     changed = []
     for entry in status:
         rel = entry[3:]

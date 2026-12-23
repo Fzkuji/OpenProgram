@@ -133,7 +133,7 @@
     "components.MessageList": 3668,
     "components.RightSidebar": 67,
     "components.Sidebar": 149,
-    "dom_nodes": 2664,
+    "dom_nodes": 2594,
     "external": 0,
     "forced_layouts": 7,
     "forced_styles": 17,
@@ -156,7 +156,7 @@
     "components.MessageList": 3668,
     "components.RightSidebar": 67,
     "components.Sidebar": 153,
-    "dom_nodes": 6062,
+    "dom_nodes": 5992,
     "external": 0,
     "forced_layouts": 8,
     "forced_styles": 18,
@@ -181,7 +181,7 @@
     "components.MessageList": 3175,
     "components.RightSidebar": 94,
     "components.Sidebar": 4745,
-    "dom_nodes": 2683,
+    "dom_nodes": 2618,
     "external": 0,
     "forced_layouts": 32,
     "forced_styles": 48,
@@ -204,7 +204,7 @@
     "components.MessageList": 3175,
     "components.RightSidebar": 94,
     "components.Sidebar": 4764,
-    "dom_nodes": 6055,
+    "dom_nodes": 5991,
     "external": 0,
     "forced_layouts": 33,
     "forced_styles": 50,
@@ -229,7 +229,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2392,
+    "dom_nodes": 2327,
     "external": 0,
     "forced_layouts": 9,
     "forced_styles": 18,
@@ -252,7 +252,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 5782,
+    "dom_nodes": 5717,
     "external": 0,
     "forced_layouts": 117,
     "forced_styles": 245,
@@ -277,7 +277,7 @@
     "components.MessageList": 7156,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2993,
+    "dom_nodes": 2928,
     "external": 0,
     "forced_layouts": 21,
     "forced_styles": 64,
@@ -303,7 +303,7 @@
     "components.MessageList": 7161,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 6389,
+    "dom_nodes": 6324,
     "external": 0,
     "forced_layouts": 21,
     "forced_styles": 63,
@@ -331,7 +331,7 @@
     "components.MessageList": 12,
     "components.RightSidebar": 15,
     "components.Sidebar": 0,
-    "dom_nodes": 2374,
+    "dom_nodes": 2309,
     "external": 0,
     "forced_layouts": 20,
     "forced_styles": 27,
@@ -354,7 +354,7 @@
     "components.MessageList": 12,
     "components.RightSidebar": 15,
     "components.Sidebar": 0,
-    "dom_nodes": 5746,
+    "dom_nodes": 5681,
     "external": 0,
     "forced_layouts": 20,
     "forced_styles": 27,
@@ -379,7 +379,7 @@
     "components.MessageList": 12,
     "components.RightSidebar": 60,
     "components.Sidebar": 131,
-    "dom_nodes": 2747,
+    "dom_nodes": 2681,
     "external": 0,
     "forced_layouts": 5,
     "forced_styles": 10,
@@ -402,7 +402,7 @@
     "components.MessageList": 12,
     "components.RightSidebar": 60,
     "components.Sidebar": 133,
-    "dom_nodes": 6147,
+    "dom_nodes": 6081,
     "external": 0,
     "forced_layouts": 5,
     "forced_styles": 10,
@@ -427,7 +427,7 @@
     "components.MessageList": 16586,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 3403,
+    "dom_nodes": 3338,
     "external": 0,
     "forced_layouts": 27,
     "forced_styles": 48,
@@ -453,7 +453,7 @@
     "components.MessageList": 16586,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 6777,
+    "dom_nodes": 6712,
     "external": 0,
     "forced_layouts": 27,
     "forced_styles": 48,
@@ -481,7 +481,7 @@
     "components.MessageList": 12,
     "components.RightSidebar": 60,
     "components.Sidebar": 138,
-    "dom_nodes": 2210,
+    "dom_nodes": 2144,
     "external": 0,
     "forced_layouts": 15,
     "forced_styles": 63,
@@ -504,7 +504,7 @@
     "components.MessageList": 12,
     "components.RightSidebar": 60,
     "components.Sidebar": 140,
-    "dom_nodes": 5583,
+    "dom_nodes": 5517,
     "external": 0,
     "forced_layouts": 15,
     "forced_styles": 63,
@@ -529,7 +529,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 11,
-    "dom_nodes": 2222,
+    "dom_nodes": 2156,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 3,
@@ -552,7 +552,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 11,
-    "dom_nodes": 5596,
+    "dom_nodes": 5530,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 3,
@@ -577,7 +577,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 2221,
+    "dom_nodes": 2155,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 2,
@@ -600,7 +600,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 6081,
+    "dom_nodes": 6015,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 2,
@@ -625,7 +625,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 60,
     "components.Sidebar": 19,
-    "dom_nodes": 2120,
+    "dom_nodes": 2054,
     "external": 0,
     "forced_layouts": 8,
     "forced_styles": 12,
@@ -648,7 +648,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 60,
     "components.Sidebar": 19,
-    "dom_nodes": 5494,
+    "dom_nodes": 5428,
     "external": 0,
     "forced_layouts": 8,
     "forced_styles": 12,
@@ -673,7 +673,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 2222,
+    "dom_nodes": 2156,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 2,
@@ -696,7 +696,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 6081,
+    "dom_nodes": 6015,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 2,
@@ -721,7 +721,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 2065,
+    "dom_nodes": 1999,
     "external": 0,
     "forced_layouts": 5,
     "forced_styles": 5,
@@ -744,7 +744,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 5438,
+    "dom_nodes": 5372,
     "external": 0,
     "forced_layouts": 5,
     "forced_styles": 5,
@@ -769,7 +769,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 18,
-    "dom_nodes": 2731,
+    "dom_nodes": 2665,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 3,
@@ -792,7 +792,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 18,
-    "dom_nodes": 6614,
+    "dom_nodes": 6548,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 3,
@@ -817,7 +817,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 60,
     "components.Sidebar": 18,
-    "dom_nodes": 1996,
+    "dom_nodes": 1930,
     "external": 0,
     "forced_layouts": 4,
     "forced_styles": 3,
@@ -840,7 +840,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 60,
     "components.Sidebar": 18,
-    "dom_nodes": 5369,
+    "dom_nodes": 5303,
     "external": 0,
     "forced_layouts": 4,
     "forced_styles": 3,
@@ -865,7 +865,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 2061,
+    "dom_nodes": 1995,
     "external": 0,
     "forced_layouts": 4,
     "forced_styles": 4,
@@ -888,7 +888,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 5434,
+    "dom_nodes": 5368,
     "external": 0,
     "forced_layouts": 4,
     "forced_styles": 4,
@@ -913,7 +913,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 11,
-    "dom_nodes": 2121,
+    "dom_nodes": 2055,
     "external": 0,
     "forced_layouts": 10,
     "forced_styles": 13,
@@ -936,7 +936,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 11,
-    "dom_nodes": 5494,
+    "dom_nodes": 5428,
     "external": 0,
     "forced_layouts": 10,
     "forced_styles": 13,
@@ -961,7 +961,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 18,
-    "dom_nodes": 2222,
+    "dom_nodes": 2156,
     "external": 0,
     "forced_layouts": 3,
     "forced_styles": 3,
@@ -984,7 +984,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 18,
-    "dom_nodes": 6081,
+    "dom_nodes": 6015,
     "external": 0,
     "forced_layouts": 3,
     "forced_styles": 3,
@@ -1009,7 +1009,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 60,
     "components.Sidebar": 18,
-    "dom_nodes": 2283,
+    "dom_nodes": 2217,
     "external": 0,
     "forced_layouts": 9,
     "forced_styles": 8,
@@ -1032,7 +1032,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 60,
     "components.Sidebar": 18,
-    "dom_nodes": 5656,
+    "dom_nodes": 5590,
     "external": 0,
     "forced_layouts": 9,
     "forced_styles": 8,
@@ -1057,7 +1057,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 2062,
+    "dom_nodes": 1996,
     "external": 0,
     "forced_layouts": 4,
     "forced_styles": 4,
@@ -1080,7 +1080,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 10,
-    "dom_nodes": 5435,
+    "dom_nodes": 5369,
     "external": 0,
     "forced_layouts": 4,
     "forced_styles": 4,
@@ -1105,7 +1105,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 18,
-    "dom_nodes": 2283,
+    "dom_nodes": 2217,
     "external": 0,
     "forced_layouts": 4,
     "forced_styles": 4,
@@ -1128,7 +1128,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 18,
-    "dom_nodes": 5656,
+    "dom_nodes": 5590,
     "external": 0,
     "forced_layouts": 4,
     "forced_styles": 4,
@@ -1153,7 +1153,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 8921,
     "components.Sidebar": 0,
-    "dom_nodes": 4820,
+    "dom_nodes": 4755,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 39,
@@ -1177,7 +1177,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 8117,
     "components.Sidebar": 0,
-    "dom_nodes": 8192,
+    "dom_nodes": 8127,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 35,
@@ -1203,7 +1203,7 @@
     "components.MessageList": 9602,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2720,
+    "dom_nodes": 2655,
     "external": 0,
     "forced_layouts": 21,
     "forced_styles": 40,
@@ -1226,7 +1226,7 @@
     "components.MessageList": 23759,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 6589,
+    "dom_nodes": 6524,
     "external": 0,
     "forced_layouts": 32,
     "forced_styles": 59,
@@ -1251,7 +1251,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 2691,
-    "dom_nodes": 2659,
+    "dom_nodes": 2594,
     "external": 0,
     "forced_layouts": 0,
     "forced_styles": 0,
@@ -1276,7 +1276,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 2301,
-    "dom_nodes": 6055,
+    "dom_nodes": 5990,
     "external": 0,
     "forced_layouts": 37,
     "forced_styles": 39,
@@ -1303,7 +1303,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 5074,
-    "dom_nodes": 2840,
+    "dom_nodes": 2775,
     "external": 0,
     "forced_layouts": 19,
     "forced_styles": 20,
@@ -1328,7 +1328,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 5380,
-    "dom_nodes": 5907,
+    "dom_nodes": 5842,
     "external": 0,
     "forced_layouts": 39,
     "forced_styles": 43,
@@ -1355,7 +1355,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2396,
+    "dom_nodes": 2330,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 5,
@@ -1378,7 +1378,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5771,
+    "dom_nodes": 5705,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 4,
@@ -1403,7 +1403,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2200,
+    "dom_nodes": 2132,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 4,
@@ -1426,7 +1426,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5575,
+    "dom_nodes": 5507,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 5,
@@ -1451,7 +1451,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2197,
+    "dom_nodes": 2128,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 3,
@@ -1474,7 +1474,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5572,
+    "dom_nodes": 5503,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 3,
@@ -1499,7 +1499,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2162,
+    "dom_nodes": 2096,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 3,
@@ -1522,7 +1522,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5537,
+    "dom_nodes": 5471,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 4,
@@ -1547,7 +1547,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2747,
+    "dom_nodes": 2681,
     "external": 0,
     "forced_layouts": 0,
     "forced_styles": 3,
@@ -1570,7 +1570,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 6146,
+    "dom_nodes": 6080,
     "external": 0,
     "forced_layouts": 0,
     "forced_styles": 2,
@@ -1595,7 +1595,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2339,
+    "dom_nodes": 2269,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 4,
@@ -1618,7 +1618,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5714,
+    "dom_nodes": 5644,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 4,
@@ -1643,7 +1643,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2181,
+    "dom_nodes": 2111,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 3,
@@ -1666,7 +1666,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5556,
+    "dom_nodes": 5486,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 3,
@@ -1691,7 +1691,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 3517,
+    "dom_nodes": 3447,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 4,
@@ -1714,7 +1714,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 6892,
+    "dom_nodes": 6822,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 4,
@@ -1739,7 +1739,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2231,
+    "dom_nodes": 2163,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 4,
@@ -1762,7 +1762,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5606,
+    "dom_nodes": 5538,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 5,
@@ -1787,7 +1787,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2349,
+    "dom_nodes": 2281,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 4,
@@ -1810,7 +1810,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5724,
+    "dom_nodes": 5656,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 5,
@@ -1835,7 +1835,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2199,
+    "dom_nodes": 2133,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 5,
@@ -1858,7 +1858,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5574,
+    "dom_nodes": 5508,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 4,
@@ -1883,7 +1883,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2411,
+    "dom_nodes": 2344,
     "external": 0,
     "forced_layouts": 5,
     "forced_styles": 7,
@@ -1906,7 +1906,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5810,
+    "dom_nodes": 5743,
     "external": 0,
     "forced_layouts": 4,
     "forced_styles": 6,
@@ -1931,7 +1931,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2289,
+    "dom_nodes": 2219,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 3,
@@ -1954,7 +1954,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5664,
+    "dom_nodes": 5594,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 4,
@@ -1979,7 +1979,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2669,
+    "dom_nodes": 2602,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 5,
@@ -2002,7 +2002,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 6068,
+    "dom_nodes": 6001,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 5,
@@ -2027,7 +2027,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2193,
+    "dom_nodes": 2125,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 4,
@@ -2050,7 +2050,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5568,
+    "dom_nodes": 5500,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 3,
@@ -2075,7 +2075,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2214,
+    "dom_nodes": 2144,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 4,
@@ -2098,7 +2098,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 5589,
+    "dom_nodes": 5519,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 4,
@@ -2123,7 +2123,7 @@
     "components.MessageList": 321,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2944,
+    "dom_nodes": 2879,
     "external": 0,
     "forced_layouts": 15,
     "forced_styles": 115,
@@ -2149,7 +2149,7 @@
     "components.MessageList": 321,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 6340,
+    "dom_nodes": 6275,
     "external": 0,
     "forced_layouts": 15,
     "forced_styles": 115,
@@ -2177,7 +2177,7 @@
     "components.MessageList": 300,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 3091,
+    "dom_nodes": 3026,
     "external": 0,
     "forced_layouts": 31,
     "forced_styles": 131,
@@ -2203,7 +2203,7 @@
     "components.MessageList": 300,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 9961,
+    "dom_nodes": 9896,
     "external": 0,
     "forced_layouts": 16,
     "forced_styles": 116,
@@ -2231,7 +2231,7 @@
     "components.MessageList": 642,
     "components.RightSidebar": 5,
     "components.Sidebar": 0,
-    "dom_nodes": 2719,
+    "dom_nodes": 2654,
     "external": 0,
     "forced_layouts": 82,
     "forced_styles": 145,
@@ -2254,7 +2254,7 @@
     "components.MessageList": 627,
     "components.RightSidebar": 5,
     "components.Sidebar": 0,
-    "dom_nodes": 6121,
+    "dom_nodes": 6056,
     "external": 0,
     "forced_layouts": 81,
     "forced_styles": 141,
@@ -2279,7 +2279,7 @@
     "components.MessageList": 2208,
     "components.RightSidebar": 82,
     "components.Sidebar": 198,
-    "dom_nodes": 2374,
+    "dom_nodes": 2309,
     "external": 0,
     "forced_layouts": 5,
     "forced_styles": 13,
@@ -2302,7 +2302,7 @@
     "components.MessageList": 2207,
     "components.RightSidebar": 82,
     "components.Sidebar": 202,
-    "dom_nodes": 5746,
+    "dom_nodes": 5681,
     "external": 0,
     "forced_layouts": 6,
     "forced_styles": 13,
@@ -2327,7 +2327,7 @@
     "components.MessageList": 105727,
     "components.RightSidebar": 3425,
     "components.Sidebar": 9951,
-    "dom_nodes": 2374,
+    "dom_nodes": 2309,
     "external": 0,
     "forced_layouts": 304,
     "forced_styles": 705,
@@ -2350,7 +2350,7 @@
     "components.MessageList": 105469,
     "components.RightSidebar": 3428,
     "components.Sidebar": 10151,
-    "dom_nodes": 5747,
+    "dom_nodes": 5682,
     "external": 0,
     "forced_layouts": 413,
     "forced_styles": 806,
@@ -2375,7 +2375,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2655,
+    "dom_nodes": 2590,
     "external": 0,
     "forced_layouts": 51,
     "forced_styles": 87,
@@ -2398,7 +2398,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 6053,
+    "dom_nodes": 5988,
     "external": 0,
     "forced_layouts": 51,
     "forced_styles": 87,
@@ -2423,7 +2423,7 @@
     "components.MessageList": 165,
     "components.RightSidebar": 5,
     "components.Sidebar": 0,
-    "dom_nodes": 3181,
+    "dom_nodes": 3116,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 2,
@@ -2449,7 +2449,7 @@
     "components.MessageList": 165,
     "components.RightSidebar": 5,
     "components.Sidebar": 0,
-    "dom_nodes": 10677,
+    "dom_nodes": 10612,
     "external": 0,
     "forced_layouts": 1,
     "forced_styles": 2,
@@ -2477,7 +2477,7 @@
     "components.MessageList": 474,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 3122,
+    "dom_nodes": 3057,
     "external": 0,
     "forced_layouts": 12,
     "forced_styles": 20,
@@ -2503,7 +2503,7 @@
     "components.MessageList": 474,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 10528,
+    "dom_nodes": 10463,
     "external": 0,
     "forced_layouts": 10,
     "forced_styles": 21,
@@ -2531,7 +2531,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2967,
+    "dom_nodes": 2902,
     "external": 0,
     "forced_layouts": 0,
     "forced_styles": 0,
@@ -2558,7 +2558,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 6899,
+    "dom_nodes": 6834,
     "external": 0,
     "forced_layouts": 0,
     "forced_styles": 0,
@@ -2575,6 +2575,2195 @@
     "transcript_added": 0,
     "transcript_nodes": 1025,
     "ws": 0
+   }
+  }
+ },
+ "work": {
+  "about": "Counted work of the Worker's and the page's main paths (scripts/testing/perf/work_check.py). 'budgets' holds for every path and count the most it may be, the least it was where it moves between runs, the reason, and what it came from when it was set. The test gate refuses a count above its budget plus the 'tolerance' of its kind, and a budget raised under the reason it had. Counts that are missing here are held at 0.",
+  "tolerance": {
+   "files_opened": {
+    "ratio": 0.1,
+    "min": 2,
+    "reason": "a write that lands between two reads of a file has it read once more"
+   },
+   "bytes_read": {
+    "ratio": 0.25,
+    "min": 8192,
+    "reason": "in a turn the conversation index, 100 KB at each reading, is read once more or less often"
+   },
+   "bytes_written": {
+    "ratio": 0.25,
+    "min": 8192,
+    "reason": "in a turn the conversation index, 100 KB at each writing, is written once more or less often"
+   },
+   "fsyncs": {
+    "ratio": 0.1,
+    "min": 0,
+    "reason": "in a turn the conversation index is written once more or less often; a path outside a turn has no such margin"
+   },
+   "records_folded": {
+    "ratio": 0.02,
+    "min": 2,
+    "reason": "a turn's own last record may be read back"
+   },
+   "sql_statements": {
+    "ratio": 0.1,
+    "min": 2,
+    "reason": "a busy database is asked again"
+   },
+   "git_processes": {
+    "ratio": 0,
+    "min": 0,
+    "reason": "a process costs more than anything else here, so none more may start"
+   },
+   "other_processes": {
+    "ratio": 0,
+    "min": 0,
+    "reason": "a process costs more than anything else here, so none more may start"
+   },
+   "modules": {
+    "ratio": 0.01,
+    "min": 2,
+    "reason": "a new module here and there is normal; a new library is not"
+   },
+   "modules_total": {
+    "ratio": 0,
+    "min": 5,
+    "reason": "each module is loaded once, whoever needs it first, so the total moves by three between runs"
+   },
+   "modules_on_loop": {
+    "ratio": 0.05,
+    "min": 1,
+    "reason": "the first of two paths that need a module imports it"
+   },
+   "network": {
+    "ratio": 0,
+    "min": 0,
+    "reason": "nothing on these paths may wait for another computer"
+   },
+   "frames": {
+    "ratio": 0.1,
+    "min": 1,
+    "reason": "announcements that a list changed are gathered for a moment, and one more or less goes out"
+   },
+   "frame_bytes": {
+    "ratio": 0.05,
+    "min": 2048,
+    "reason": "ids and times have different lengths"
+   },
+   "http_bytes": {
+    "ratio": 0.05,
+    "min": 2048,
+    "reason": "ids and times have different lengths"
+   },
+   "python_calls": {
+    "ratio": 0.05,
+    "min": 2000,
+    "reason": "loops that wait for something look once more or less often"
+   },
+   "commits": {
+    "ratio": 0,
+    "min": 1,
+    "reason": "the same in every run: the page's clock is virtual"
+   },
+   "components": {
+    "ratio": 0.05,
+    "min": 5,
+    "reason": "the same in every run; a part may gain a small component without asking"
+   },
+   "requests": {
+    "ratio": 0,
+    "min": 0,
+    "reason": "the same in every run"
+   },
+   "socket_messages": {
+    "ratio": 0,
+    "min": 0,
+    "reason": "the same in every run"
+   },
+   "storage_bytes": {
+    "ratio": 0.1,
+    "min": 512,
+    "reason": "the same in every run; a stored setting may gain a field"
+   },
+   "dom_nodes": {
+    "ratio": 0.05,
+    "min": 20,
+    "reason": "the same in every run; a part may gain a small element without asking"
+   },
+   "script_bytes": {
+    "ratio": 0.01,
+    "min": 2048,
+    "reason": "the same in every run; ordinary changes add a few KB"
+   },
+   "style_bytes": {
+    "ratio": 0.01,
+    "min": 2048,
+    "reason": "the same in every run; ordinary changes add a few KB"
+   }
+  },
+  "budgets": {
+   "start": {
+    "bytes_read": {
+     "most": 274238,
+     "reason": "the conversation index, the bundled applications' descriptions and the project list are read before the port opens",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py read_text_with_retry.<locals>.<lambda>": 160993,
+      "openprogram/interfaces/server/routes/catalog/applications.py <module>": 61218,
+      "openprogram/extensions/plugins/loader.py _host_version": 19777,
+      "openprogram/state/store/project/project_store.py _load_registry_file": 17468,
+      "openprogram/models/providers/types.py <module>": 8192,
+      "openprogram/runtime/agent_registry/manager.py _read_index": 5241
+     }
+    },
+    "bytes_written": {
+     "most": 73204,
+     "least": 72908,
+     "reason": "a first start in this home writes its defaults, the owner's token and the index once",
+     "from": {
+      "openprogram/host/_platform/filesystem.py write_json_atomic": 61369,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 11526,
+      "openprogram/interfaces/server/owner_auth.py _write_private_text": 164,
+      "openprogram/runtime/permissions/authority.py owner_principal_id": 71,
+      "openprogram/state/files/private.py _atomic_write": 45,
+      "openprogram/operations/worker/lifecycle.py write_pid_file": 17
+     }
+    },
+    "files_opened": {
+     "most": 296,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/models/providers/types.py <module>": 151,
+      "openprogram/host/_platform/filesystem.py write_json_atomic": 82,
+      "openprogram/runtime/agent_registry/manager.py _read_index": 20,
+      "openprogram/state/files/private.py _atomic_write": 8,
+      "openprogram/host/_platform/filesystem.py sync_directory": 3,
+      "openprogram/interfaces/server/owner_auth.py _write_private_text": 3
+     }
+    },
+    "fsyncs": {
+     "most": 8,
+     "reason": "the token, the lock and the index must survive a power cut",
+     "from": {
+      "openprogram/host/_platform/filesystem.py sync_directory": 3,
+      "openprogram/state/files/private.py _atomic_write": 2,
+      "openprogram/host/worker/lock.py WorkerLock.try_acquire": 1,
+      "openprogram/interfaces/server/owner_auth.py _write_private_text": 1,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 1
+     }
+    },
+    "git_processes": {
+     "most": 1,
+     "reason": "the revision of a source checkout is asked of Git once",
+     "from": {
+      "git (by openprogram/interfaces/server/routes/settings/system.py _read_revision)": 1
+     }
+    },
+    "modules": {
+     "most": 1246,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "openprogram.interfaces.server": 164,
+      "libraries of openprogram/interfaces/server/server.py": 160,
+      "openprogram.models.providers": 63,
+      "openprogram.models.gateway": 59,
+      "libraries of openprogram/models/providers/types.py": 57,
+      "openprogram.runtime.execution": 57
+     }
+    },
+    "modules_on_loop": {
+     "most": 39,
+     "reason": "the HTTP server's own protocol modules and the start-up hooks are imported by the loop before anyone is served",
+     "from": {
+      "httptools (by openprogram/interfaces/server/server.py start_server.<locals>._run)": 1,
+      "httptools._version (by openprogram/interfaces/server/server.py start_server.<locals>._run)": 1,
+      "httptools.parser (by openprogram/interfaces/server/server.py start_server.<locals>._run)": 1,
+      "httptools.parser.errors (by openprogram/interfaces/server/server.py start_server.<locals>._run)": 1,
+      "httptools.parser.parser (by openprogram/interfaces/server/server.py start_server.<locals>._run)": 1,
+      "httptools.parser.protocol (by openprogram/interfaces/server/server.py start_server.<locals>._run)": 1
+     }
+    },
+    "python_calls": {
+     "most": 1670398,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "re/_parser.py Tokenizer.__next": 53532,
+      "re/_parser.py SubPattern.__getitem__": 49090,
+      "python3.13/typing.py get_origin": 42758,
+      "re/_parser.py Tokenizer.get": 42173,
+      "python3.13/functools.py _unwrap_partial": 31056,
+      "re/_parser.py SubPattern.append": 30784
+     }
+    },
+    "sql_statements": {
+     "most": 81,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "openprogram/models/usage/ledger.py UsageLedger._connect": 35,
+      "openprogram/state/relational.py RelationalStore.execute": 14,
+      "openprogram/models/usage/ledger.py UsageLedger._fill_hourly": 7,
+      "openprogram/state/relational.py RelationalStore._execute_sqlite_with_lock_retry": 6,
+      "openprogram/host/processes/store.py ProcessStore.__init__": 5,
+      "openprogram/models/usage/ledger.py UsageLedger._migrate_usage_columns": 5
+     }
+    }
+   },
+   "first_page": {
+    "bytes_read": {
+     "most": 5356465,
+     "least": 1019265,
+     "reason": "the project list is read again for each conversation while it is younger than a second, 18 KB each time, where once would do; the programs are parsed once",
+     "from": {
+      "openprogram/state/store/project/project_store.py _load_registry_file": 4362425,
+      "openprogram/interfaces/server/routes/catalog/programs_cache.py _parse": 868284,
+      "openprogram/models/providers/catalog/metadata.py _read_provider_json": 22385,
+      "openprogram/host/_platform/environment.py _source_checkout_version": 20514,
+      "openprogram/state/store/session/files/session_log.py read_appended": 17964,
+      "openprogram/interfaces/server/routes/catalog/programs.py _manifest": 14277
+     }
+    },
+    "bytes_written": {
+     "most": 54096,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 25168,
+      "openprogram/state/store/project/project_store.py _write_registry": 18107,
+      "openprogram/host/_platform/filesystem.py write_json_atomic": 10121,
+      "openprogram/interfaces/server/runtime_management.py _log": 426,
+      "openprogram/state/memory/store.py _ensure_git_history": 274
+     }
+    },
+    "files_opened": {
+     "most": 475,
+     "least": 225,
+     "reason": "the project list for each conversation, one file for each of 67 providers, and the programs' sources",
+     "from": {
+      "openprogram/state/store/project/project_store.py _load_registry_file": 241,
+      "openprogram/models/providers/catalog/metadata.py _read_provider_json": 67,
+      "openprogram/interfaces/server/routes/catalog/programs_cache.py _parse": 42,
+      "openprogram/state/memory/store.py _ensure_git_history": 17,
+      "openprogram/state/memory/runtime/state.py _tracked": 12,
+      "openprogram/interfaces/server/routes/catalog/programs.py _manifest": 11
+     }
+    },
+    "frame_bytes": {
+     "most": 130788,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "sessions_list": 80311,
+      "chat_response context_stats": 24649,
+      "projects_list": 15504,
+      "session_loaded": 8589,
+      "functions_list": 535,
+      "branches_list": 473
+     }
+    },
+    "frames": {
+     "most": 12,
+     "least": 11,
+     "reason": "one answer for each of five requests, four greetings, the context and the title",
+     "from": {
+      "changed": 2,
+      "branches_list": 1,
+      "chat_response context_stats": 1,
+      "frontend_build": 1,
+      "functions_list": 1,
+      "projects_list": 1
+     }
+    },
+    "fsyncs": {
+     "most": 4,
+     "reason": "one write each of the project list and the index",
+     "from": {
+      "openprogram/host/_platform/filesystem.py sync_directory": 2,
+      "openprogram/state/store/project/project_store.py _write_registry": 1,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 1
+     }
+    },
+    "git_processes": {
+     "most": 16,
+     "reason": "memory keeps its history in Git, which is set up the first time its page data is asked for in this home",
+     "from": {
+      "git (by openprogram/state/memory/store.py _ensure_git_history)": 7,
+      "git (by openprogram/state/memory/runtime/state.py _tracked)": 6,
+      "git (by openprogram/state/memory/runtime/state.py RuntimeStateStore.git_commit)": 3
+     }
+    },
+    "http_bytes": {
+     "most": 166601,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "/api/settings": 63593,
+      "/api/agents": 43848,
+      "/api/sessions/local_00000000-0000-4000-8000-000000000003/context": 24287,
+      "/api/providers/list": 22106,
+      "/api/commands": 4992,
+      "/api/applications": 4848
+     }
+    },
+    "modules": {
+     "most": 300,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "libraries of openprogram/host/security/safe_http.py": 113,
+      "openprogram.state.store": 34,
+      "openprogram.models.providers": 30,
+      "openprogram.interfaces.server": 29,
+      "openprogram.runtime.harnesses": 14,
+      "openprogram.runtime.context": 12
+     }
+    },
+    "modules_on_loop": {
+     "most": 24,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "anyio._backends (by openprogram/interfaces/server/remote_machines/mesh_bridge.py find_owner)": 1,
+      "anyio._backends._asyncio (by openprogram/interfaces/server/remote_machines/mesh_bridge.py find_owner)": 1,
+      "anyio._core._resources (by openprogram/interfaces/server/remote_machines/mesh_bridge.py find_owner)": 1,
+      "anyio._core._sockets (by openprogram/interfaces/server/remote_machines/mesh_bridge.py find_owner)": 1,
+      "anyio._core._streams (by openprogram/interfaces/server/remote_machines/mesh_bridge.py find_owner)": 1,
+      "anyio.abc._eventloop (by openprogram/interfaces/server/remote_machines/mesh_bridge.py find_owner)": 1
+     }
+    },
+    "other_processes": {
+     "most": 1,
+     "least": 0,
+     "reason": "the login shell is asked for the search path once",
+     "from": {
+      "zsh (by openprogram/runtime/harnesses/claude_code/client.py _shell_path)": 1
+     }
+    },
+    "python_calls": {
+     "most": 536400,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "re/_parser.py SubPattern.__getitem__": 18374,
+      "re/_parser.py Tokenizer.__next": 17637,
+      "re/_parser.py Tokenizer.get": 13967,
+      "re/_parser.py SubPattern.append": 12377,
+      "python3.13/copy.py deepcopy": 11827,
+      "_compat/shared.py lenient_issubclass": 11415
+     }
+    },
+    "records_folded": {
+     "most": 28,
+     "least": 14,
+     "reason": "a conversation of four turns has 14 records; when two readers ask for it in the same moment, each folds them",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py apply_record": 28
+     }
+    },
+    "sql_statements": {
+     "most": 47,
+     "reason": "browser pages, resources and applications prepare their tables on their first use",
+     "from": {
+      "openprogram/programs/applications/browser/pages.py BrowserResourceStore._prepare": 14,
+      "openprogram/host/resources/pinned.py PinnedResourceStore.connect": 6,
+      "openprogram/host/resources/session.py ResourceUseStore.connect": 6,
+      "openprogram/programs/_host/ui/state.py connect": 5,
+      "openprogram/programs/applications/browser/pages.py BrowserResourceStore.connect": 4,
+      "openprogram/host/resources/pinned.py PinnedResourceStore.__init__": 2
+     }
+    }
+   },
+   "open_short_cold": {
+    "bytes_read": {
+     "most": 23729,
+     "least": 23717,
+     "reason": "its log of 9 KB is read once from the end for the newest turns and once whole, and the prompt's parts for the context",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py _lines_backwards": 8984,
+      "openprogram/state/store/session/files/session_log.py read_appended": 8984,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 4294,
+      "openprogram/state/paths.py configured_workdir": 1467
+     }
+    },
+    "bytes_written": {
+     "most": 25168,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 25168
+     }
+    },
+    "files_opened": {
+     "most": 15,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/paths.py configured_workdir": 3,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 3,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 2,
+      "openprogram/host/_platform/filesystem.py sync_directory": 1,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 1,
+      "openprogram/state/store/session/files/atomic_file.py read_text_with_retry.<locals>.<lambda>": 1
+     }
+    },
+    "frame_bytes": {
+     "most": 33237,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "chat_response context_stats": 24648,
+      "session_loaded": 8589
+     }
+    },
+    "frames": {
+     "most": 2,
+     "reason": "the conversation, then its context",
+     "from": {
+      "chat_response context_stats": 1,
+      "session_loaded": 1
+     }
+    },
+    "fsyncs": {
+     "most": 2,
+     "reason": "one write of the index",
+     "from": {
+      "openprogram/host/_platform/filesystem.py sync_directory": 1,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 1
+     }
+    },
+    "python_calls": {
+     "most": 42703,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "python3.13/copy.py deepcopy": 5420,
+      "python3.13/copy.py _deepcopy_atomic": 4526,
+      "pathlib/_local.py PurePath._tail": 1327,
+      "pathlib/_local.py Path.__init__": 1189,
+      "pathlib/_local.py Path.__new__": 1189,
+      "pathlib/_local.py PurePath.__init__": 1189
+     }
+    },
+    "records_folded": {
+     "most": 14,
+     "reason": "four turns are 14 records, each applied once",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py apply_record": 14
+     }
+    }
+   },
+   "open_short_warm": {
+    "files_opened": {
+     "most": 2,
+     "reason": "only its lock is taken; the log has not changed",
+     "from": {
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 2
+     }
+    },
+    "frame_bytes": {
+     "most": 33193,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "session_loaded": 33193
+     }
+    },
+    "frames": {
+     "most": 1,
+     "reason": "conversation and context go out together",
+     "from": {
+      "session_loaded": 1
+     }
+    },
+    "python_calls": {
+     "most": 14373,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "python3.13/copy.py deepcopy": 871,
+      "python3.13/copy.py _deepcopy_atomic": 737,
+      "pathlib/_local.py PurePath._tail": 609,
+      "pathlib/_local.py Path.__init__": 517,
+      "pathlib/_local.py Path.__new__": 517,
+      "pathlib/_local.py PurePath.__init__": 517
+     }
+    }
+   },
+   "open_long_cold": {
+    "bytes_read": {
+     "most": 3717453,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "openprogram/state/store/session/files/node_index.py _read_group": 3215243,
+      "openprogram/state/store/session/files/session_log.py SessionLog._from_nodes": 430881,
+      "openprogram/state/store/session/files/session_log.py _lines_backwards": 65536,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 4294,
+      "openprogram/state/paths.py configured_workdir": 1467,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 32
+     }
+    },
+    "bytes_written": {
+     "most": 25474,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 25474
+     }
+    },
+    "files_opened": {
+     "most": 17,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/paths.py configured_workdir": 3,
+      "openprogram/state/store/session/files/node_index.py _read_group": 3,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 3,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 2,
+      "openprogram/host/_platform/filesystem.py sync_directory": 1,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 1
+     }
+    },
+    "frame_bytes": {
+     "most": 36387,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "chat_response context_stats": 24955,
+      "session_loaded": 11432
+     }
+    },
+    "frames": {
+     "most": 2,
+     "reason": "the conversation, then its context",
+     "from": {
+      "chat_response context_stats": 1,
+      "session_loaded": 1
+     }
+    },
+    "fsyncs": {
+     "most": 2,
+     "reason": "one write of the index",
+     "from": {
+      "openprogram/host/_platform/filesystem.py sync_directory": 1,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 1
+     }
+    },
+    "python_calls": {
+     "most": 617351,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "openprogram/state/store/session/files/node_index.py UnreadDict.get": 53002,
+      "openprogram/state/store/session/nodes.py Call.is_code": 27006,
+      "openprogram/state/store/session/nodes.py Call.is_llm": 22338,
+      "openprogram/state/store/session/session_store/shared.py _node_conv_predecessor": 18342,
+      "openprogram/state/store/session/files/node_index.py UnreadDict.__getitem__": 18054,
+      "openprogram/state/store/session/nodes.py Call.is_user": 17015
+     }
+    },
+    "records_folded": {
+     "most": 2333,
+     "reason": "1,000 turns with 333 tool calls are 2,349 records, each applied once",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py apply_record": 2333
+     }
+    }
+   },
+   "open_long_warm": {
+    "files_opened": {
+     "most": 2,
+     "reason": "only its lock is taken; the log has not changed",
+     "from": {
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 2
+     }
+    },
+    "frame_bytes": {
+     "most": 36343,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "session_loaded": 36343
+     }
+    },
+    "frames": {
+     "most": 1,
+     "reason": "conversation and context go out together",
+     "from": {
+      "session_loaded": 1
+     }
+    },
+    "python_calls": {
+     "most": 31753,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/node_index.py UnreadDict.get": 7002,
+      "openprogram/state/store/session/nodes.py is_spawn_branch_root": 2001,
+      "openprogram/state/store/session/session_store/branches.py branch_rows.<locals>._conversation_node": 2001,
+      "openprogram/state/store/session/session_store/branches.py branch_rows.<locals>._top_program_run": 2000,
+      "openprogram/state/store/session/session_store/shared.py _node_caller": 2000,
+      "openprogram/state/store/session/session_store/branches.py branch_rows.<locals>._opens_task_branch": 1999
+     }
+    }
+   },
+   "graph_long": {
+    "frame_bytes": {
+     "most": 196375,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "history_fragment": 196375
+     }
+    },
+    "frames": {
+     "most": 12,
+     "reason": "one answer in parts of at most 128 K characters",
+     "from": {
+      "history_fragment": 12
+     }
+    },
+    "modules": {
+     "most": 10,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram.state.store": 7,
+      "openprogram.programs.tools": 2,
+      "openprogram.runtime.conversation": 1
+     }
+    },
+    "python_calls": {
+     "most": 208296,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "openprogram/state/store/session/graph/layout/_common.py is_root": 19669,
+      "openprogram/state/store/session/graph/layout/_common.py ts": 18667,
+      "openprogram/state/store/session/files/node_index.py UnreadDict.get": 14000,
+      "openprogram/state/store/session/graph/layout/_common.py predecessor_of": 10668,
+      "openprogram/state/store/session/graph/layout/topology.py build_maps.<locals>.<lambda>": 10666,
+      "openprogram/state/store/session/graph/branches.py _attach": 9332
+     }
+    }
+   },
+   "list": {
+    "frame_bytes": {
+     "most": 80311,
+     "reason": "150 rows of about 530 bytes",
+     "from": {
+      "sessions_list": 80311
+     }
+    },
+    "frames": {
+     "most": 1,
+     "reason": "one answer",
+     "from": {
+      "sessions_list": 1
+     }
+    },
+    "python_calls": {
+     "most": 16913,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "pathlib/_local.py PurePath._tail": 917,
+      "pathlib/_local.py Path.__init__": 914,
+      "pathlib/_local.py Path.__new__": 914,
+      "pathlib/_local.py PurePath.__init__": 914,
+      "<frozen os> _Environ.__getitem__": 762,
+      "<frozen os> _createenviron.<locals>.encode": 762
+     }
+    }
+   },
+   "warmed_up": {
+    "git_processes": {
+     "most": 17,
+     "reason": "one of the start and sixteen of the first page",
+     "from": {
+      "git (by openprogram/state/memory/store.py _ensure_git_history)": 7,
+      "git (by openprogram/state/memory/runtime/state.py _tracked)": 6,
+      "git (by openprogram/state/memory/runtime/state.py RuntimeStateStore.git_commit)": 3,
+      "git (by openprogram/interfaces/server/routes/settings/system.py _read_revision)": 1
+     }
+    },
+    "modules_total": {
+     "most": 3700,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "openai": 1021,
+      "openprogram.programs.tools": 234,
+      "openprogram.interfaces.server": 213,
+      "openprogram.models.gateway": 185,
+      "openprogram.models.providers": 132,
+      "openprogram.state.store": 129,
+      "mcp": 83,
+      "openprogram.runtime.conversation": 83,
+      "openprogram.runtime.execution": 76,
+      "pydantic": 73,
+      "openprogram.runtime.agent": 61,
+      "openprogram.state.memory": 54,
+      "trio": 51,
+      "openprogram.operations.self_update": 49,
+      "fastapi": 39,
+      "openprogram.runtime.context": 38,
+      "openprogram.programs.applications": 35,
+      "objc": 32,
+      "openprogram.runtime.jobs": 32,
+      "Quartz": 31,
+      "anyio": 31,
+      "httpcore": 31,
+      "openprogram.models.auth": 28,
+      "uvicorn": 28,
+      "openprogram.host._platform": 27,
+      "websockets": 26,
+      "openprogram.programs._host": 25,
+      "starlette": 25,
+      "openprogram.runtime.harnesses": 23,
+      "httpx": 22,
+      "pydantic_settings": 22,
+      "openprogram.models.usage": 21,
+      "openprogram.runtime.permissions": 21,
+      "email": 19,
+      "yaml": 18,
+      "importlib": 16,
+      "openprogram.operations.worker": 14,
+      "attr": 13,
+      "openprogram.operations.mesh": 13,
+      "click": 12,
+      "openprogram.interfaces.channels": 12,
+      "openprogram.runtime.evals": 12,
+      "openprogram.runtime.events": 12,
+      "h11": 11,
+      "jsonschema": 11,
+      "openprogram.host.security": 11,
+      "openprogram.runtime.commands": 11,
+      "openprogram.runtime.scheduler": 10,
+      "Foundation": 9,
+      "openprogram.extensions.plugins": 9,
+      "openprogram.host.backend": 9,
+      "openprogram.host.resources": 9,
+      "openprogram.models.listing": 9,
+      "openprogram.runtime.agent_registry": 9,
+      "openprogram.runtime.tool_calls": 9,
+      "openprogram.extensions.mcp": 8,
+      "openprogram.state.worktree": 8,
+      "ctypes": 7,
+      "httptools": 7,
+      "openprogram.extensions.skills": 7,
+      "openprogram.operations.telemetry": 7,
+      "openprogram.programs._authoring": 7,
+      "openprogram.state.facts": 7,
+      "socksio": 7,
+      "AppKit": 6,
+      "attrs": 6,
+      "multiprocessing": 6,
+      "openprogram.operations.forge": 6,
+      "openprogram.state.user": 6,
+      "referencing": 6,
+      "watchfiles": 6,
+      "xml": 6,
+      "CoreFoundation": 5,
+      "http": 5,
+      "httpx_sse": 5,
+      "idna": 5,
+      "openprogram.host.processes": 5,
+      "openprogram.host.worker": 5,
+      "openprogram.interfaces.a2a": 5,
+      "openprogram.state.files": 5,
+      "tiktoken": 5,
+      "urllib": 5,
+      "ScreenCaptureKit": 4,
+      "dotenv": 4,
+      "openprogram.host.machines": 4,
+      "openprogram.host.sandbox": 4,
+      "openprogram.operations.diagnostics": 4,
+      "openprogram.operations.utility_host": 4,
+      "openprogram.runtime.ptc": 4,
+      "openprogram.runtime.security": 4,
+      "openprogram.state.messages": 4,
+      "openprogram.state.safeguards": 4,
+      "openprogram.state.secrets": 4,
+      "outcome": 4,
+      "python_multipart": 4,
+      "sortedcontainers": 4,
+      "sse_starlette": 4,
+      "tomllib": 4,
+      "CoreText": 3,
+      "HIServices": 3,
+      "h2": 3,
+      "html": 3,
+      "openprogram.interfaces.mcp_server": 3,
+      "openprogram.state.protocols": 3,
+      "openprogram.state.sandbox": 3,
+      "pydantic_core": 3,
+      "sniffio": 3,
+      "typing_inspection": 3,
+      "zipfile": 3,
+      "zoneinfo": 3,
+      "ApplicationServices": 2,
+      "PyObjCTools": 2,
+      "_winapi": 2,
+      "annotated_doc": 2,
+      "certifi": 2,
+      "distro": 2,
+      "encodings": 2,
+      "jiter": 2,
+      "jsonschema_specifications": 2,
+      "logging": 2,
+      "openprogram": 2,
+      "openprogram.host.lsp": 2,
+      "openprogram.interfaces.speech": 2,
+      "openprogram.operations.collab": 2,
+      "openprogram.runtime.verification": 2,
+      "orjson": 2,
+      "rpds": 2,
+      "zstandard": 2,
+      "Cocoa": 1,
+      "_bisect": 1,
+      "_blake2": 1,
+      "_bz2": 1,
+      "_compat_pickle": 1,
+      "_compression": 1,
+      "_csv": 1,
+      "_ctypes": 1,
+      "_decimal": 1,
+      "_elementtree": 1,
+      "_hashlib": 1,
+      "_lzma": 1,
+      "_markupbase": 1,
+      "_multiprocessing": 1,
+      "_osx_support": 1,
+      "_pickle": 1,
+      "_random": 1,
+      "_scproxy": 1,
+      "_statistics": 1,
+      "_sysconfigdata__darwin_darwin": 1,
+      "_uuid": 1,
+      "_wmi": 1,
+      "_zoneinfo": 1,
+      "a2wsgi": 1,
+      "annotated_types": 1,
+      "argparse": 1,
+      "bisect": 1,
+      "brotli": 1,
+      "brotlicffi": 1,
+      "bz2": 1,
+      "calendar": 1,
+      "colorsys": 1,
+      "configparser": 1,
+      "copy": 1,
+      "csv": 1,
+      "cython": 1,
+      "dataclasses": 1,
+      "decimal": 1,
+      "difflib": 1,
+      "email_validator": 1,
+      "fqdn": 1,
+      "fractions": 1,
+      "gc": 1,
+      "gettext": 1,
+      "gzip": 1,
+      "hashlib": 1,
+      "hmac": 1,
+      "httpx_aiohttp": 1,
+      "ipaddress": 1,
+      "isoduration": 1,
+      "jsonpointer": 1,
+      "lzma": 1,
+      "mimetypes": 1,
+      "mmap": 1,
+      "numbers": 1,
+      "openprogram.__main__": 1,
+      "openprogram.extensions": 1,
+      "openprogram.extensions.lower_layers": 1,
+      "openprogram.host": 1,
+      "openprogram.host.cancellation": 1,
+      "openprogram.host.errors": 1,
+      "openprogram.host.lower_layers": 1,
+      "openprogram.host.process_logging": 1,
+      "openprogram.host.runtime_facts": 1,
+      "openprogram.host.system_access": 1,
+      "openprogram.interfaces": 1,
+      "openprogram.models": 1,
+      "openprogram.models.catalogue_read": 1,
+      "openprogram.models.lower_layers": 1,
+      "openprogram.models.part_ports": 1,
+      "openprogram.operations": 1,
+      "openprogram.operations.audit_outbox": 1,
+      "openprogram.operations.forge_plane": 1,
+      "openprogram.operations.pr_watchdog": 1,
+      "openprogram.operations.project_logo": 1,
+      "openprogram.operations.project_site": 1,
+      "openprogram.operations.sandbox_manager": 1,
+      "openprogram.programs": 1,
+      "openprogram.runtime": 1,
+      "openprogram.runtime.channel_link": 1,
+      "openprogram.runtime.conversation_link": 1,
+      "openprogram.runtime.evals_link": 1,
+      "openprogram.runtime.extension_link": 1,
+      "openprogram.runtime.harness_link": 1,
+      "openprogram.runtime.interface_link": 1,
+      "openprogram.runtime.lower_layers": 1,
+      "openprogram.runtime.maintenance": 1,
+      "openprogram.runtime.program_host": 1,
+      "openprogram.runtime.scheduler_link": 1,
+      "openprogram.runtime.speech_link": 1,
+      "openprogram.state": 1,
+      "openprogram.state.abac_policy": 1,
+      "openprogram.state.api_batches": 1,
+      "openprogram.state.api_files": 1,
+      "openprogram.state.attachments": 1,
+      "openprogram.state.audit_chain": 1,
+      "openprogram.state.authority": 1,
+      "openprogram.state.backend_adapter": 1,
+      "openprogram.state.bandit_routing": 1,
+      "openprogram.state.code_index": 1,
+      "openprogram.state.directory_references": 1,
+      "openprogram.state.event_sink": 1,
+      "openprogram.state.extra_packages": 1,
+      "openprogram.state.forge_connections": 1,
+      "openprogram.state.identity_header": 1,
+      "openprogram.state.live_events": 1,
+      "openprogram.state.mesh_state": 1,
+      "openprogram.state.mesh_use": 1,
+      "openprogram.state.object_store": 1,
+      "openprogram.state.org_hierarchy": 1,
+      "openprogram.state.paths": 1,
+      "openprogram.state.playbook_store": 1,
+      "openprogram.state.program_directory": 1,
+      "openprogram.state.project_commit": 1,
+      "openprogram.state.provider_pools": 1,
+      "openprogram.state.relational": 1,
+      "openprogram.state.session_collab": 1,
+      "openprogram.state.settings": 1,
+      "openprogram.state.speculative_runs": 1,
+      "openprogram.state.standalone": 1,
+      "openprogram.state.subagent_envelope": 1,
+      "openprogram.state.tenant_quotas": 1,
+      "openprogram.state.tokenizer": 1,
+      "openprogram.state.trace_context": 1,
+      "openprogram.state.work": 1,
+      "pickle": 1,
+      "pkgutil": 1,
+      "platform": 1,
+      "plistlib": 1,
+      "pprint": 1,
+      "pty": 1,
+      "pydantic_extra_types": 1,
+      "pyexpat": 1,
+      "quopri": 1,
+      "random": 1,
+      "resource": 1,
+      "rfc3339_validator": 1,
+      "rfc3986_validator": 1,
+      "rfc3987": 1,
+      "rfc3987_syntax": 1,
+      "secrets": 1,
+      "shlex": 1,
+      "shutil": 1,
+      "socketserver": 1,
+      "statistics": 1,
+      "stringprep": 1,
+      "sysconfig": 1,
+      "tarfile": 1,
+      "tempfile": 1,
+      "termios": 1,
+      "tiktoken_ext": 1,
+      "tree_sitter_language_pack": 1,
+      "tty": 1,
+      "typing_extensions": 1,
+      "ujson": 1,
+      "unicodedata": 1,
+      "uri_template": 1,
+      "uuid": 1,
+      "webbrowser": 1,
+      "webcolors": 1,
+      "winreg": 1,
+      "zlib": 1
+     }
+    }
+   },
+   "search": {
+    "frame_bytes": {
+     "most": 3212,
+     "reason": "seven hits with their surroundings",
+     "from": {
+      "search_results": 3212
+     }
+    },
+    "frames": {
+     "most": 1,
+     "reason": "one answer",
+     "from": {
+      "search_results": 1
+     }
+    },
+    "python_calls": {
+     "most": 5095,
+     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "from": {
+      "openprogram/state/store/session/session_store/index.py IndexOperations._shown": 507,
+      "openprogram/state/store/session/session_store/sessions.py SessionsOperations.list_sessions.<locals>.<lambda>": 500,
+      "pathlib/_local.py Path.__init__": 231,
+      "pathlib/_local.py Path.__new__": 231,
+      "pathlib/_local.py PurePath.__init__": 231,
+      "pathlib/_local.py PurePath._tail": 195
+     }
+    },
+    "sql_statements": {
+     "most": 31,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/reading/search_index.py SessionSearchIndex._token_candidates": 16,
+      "openprogram/state/store/session/reading/search_index.py SessionSearchIndex._verified_hits": 7,
+      "openprogram/state/store/session/reading/search_index.py SessionSearchIndex._schema_version": 6,
+      "openprogram/state/store/session/reading/search_index.py SessionSearchIndex.fingerprints": 2
+     }
+    }
+   },
+   "first_send": {
+    "bytes_read": {
+     "most": 669872,
+     "reason": "the index is read three times and the log is read back after its own writes",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py read_text_with_retry.<locals>.<lambda>": 396838,
+      "openprogram/state/store/session/files/session_log.py read_appended": 186756,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 44859,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 17176,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint": 11404,
+      "openprogram/host/resources/background_browser.py _wanted": 5823
+     }
+    },
+    "bytes_written": {
+     "most": 520257,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 449819,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 65920,
+      "openprogram/state/store/session/files/session_log.py _write_checkpoint": 3826,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 458,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 204,
+      "openprogram/runtime/conversation/topics.py _write_book": 30
+     }
+    },
+    "files_opened": {
+     "most": 217,
+     "least": 206,
+     "reason": "each record of the turn is appended under the conversation's lock; the code index reads 20 files of the project",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 35,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 32,
+      "openprogram/state/code_index.py RepoCodeIndex._parse_file": 20,
+      "openprogram/state/store/session/files/session_log.py read_appended": 20,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint": 13,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 12
+     }
+    },
+    "frame_bytes": {
+     "most": 68850,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "chat_response context_stats": 52346,
+      "branches_list": 7029,
+      "chat_ack": 6363,
+      "running_task": 1013,
+      "session_updated": 592,
+      "chat_response result": 498
+     }
+    },
+    "frames": {
+     "most": 19,
+     "least": 12,
+     "reason": "accepted, running, updated, context, answer and end, with the announcements that lists changed",
+     "from": {
+      "changed": 8,
+      "chat_response context_stats": 2,
+      "running_task": 2,
+      "session_updated": 2,
+      "branches_list": 1,
+      "chat_ack": 1
+     }
+    },
+    "fsyncs": {
+     "most": 27,
+     "least": 25,
+     "reason": "each record a person could lose waits for the disk, and each write of the index twice",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 11,
+      "openprogram/host/_platform/filesystem.py sync_directory": 6,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 6,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 2,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2
+     }
+    },
+    "modules": {
+     "most": 36,
+     "reason": "the turn's own code, the tools and the provider's adapter are imported by the first turn",
+     "from": {
+      "openprogram.programs.tools": 18,
+      "libraries of openprogram/state/code_index.py": 5,
+      "openprogram.programs.applications": 3,
+      "libraries of openprogram/host/resources/background_browser.py": 2,
+      "openprogram.host.resources": 2,
+      "libraries of openprogram/programs/tools/web/pdf.py": 1
+     }
+    },
+    "modules_on_loop": {
+     "most": 1,
+     "reason": "the admission of a turn imports its handlers where the message arrives",
+     "from": {
+      "encodings.utf_16_le (by openprogram/runtime/conversation/turn_runtime/stream_tap.py utf16_length)": 1
+     }
+    },
+    "other_processes": {
+     "most": 2,
+     "reason": "the environment described in the prompt asks for the system's name and the kind of the shell",
+     "from": {
+      "file (by (outside openprogram))": 1,
+      "uname (by (outside openprogram))": 1
+     }
+    },
+    "python_calls": {
+     "most": 377025,
+     "reason": "the prompt, the tools' schemas and the code index are built for the first time",
+     "from": {
+      "python3.13/copy.py deepcopy": 21777,
+      "python3.13/copy.py _deepcopy_atomic": 18410,
+      "pathlib/_local.py PurePath._tail": 11098,
+      "pathlib/_local.py Path.__init__": 10493,
+      "pathlib/_local.py Path.__new__": 10493,
+      "pathlib/_local.py PurePath.__init__": 10493
+     }
+    },
+    "records_folded": {
+     "most": 106,
+     "least": 14,
+     "reason": "the four turns before it are 14 records; more when the log is read again beside the turn",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py apply_record": 106
+     }
+    },
+    "sql_statements": {
+     "most": 157,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/code_index.py RepoCodeIndex._upsert_parsed_locked": 40,
+      "openprogram/state/code_index.py RepoCodeIndex.__init__": 30,
+      "openprogram/models/usage/ledger.py UsageLedger.append_in_transaction": 24,
+      "openprogram/state/code_index.py RepoCodeIndex._open_symbol_words": 14,
+      "openprogram/programs/_host/ui/state.py connect": 10,
+      "openprogram/models/usage/ledger.py UsageLedger.append": 6
+     }
+    }
+   },
+   "send": {
+    "bytes_read": {
+     "most": 565056,
+     "least": 396283,
+     "reason": "the index is read two or three times and the log is read back after its own writes",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py read_text_with_retry.<locals>.<lambda>": 365814,
+      "openprogram/state/store/session/files/session_log.py read_appended": 106912,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 46012,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint": 26586,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 12882,
+      "openprogram/state/paths.py configured_workdir": 2445
+     }
+    },
+    "bytes_written": {
+     "most": 395687,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 353320,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 36056,
+      "openprogram/state/store/session/files/session_log.py _write_checkpoint": 5981,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 205,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 95,
+      "openprogram/runtime/conversation/topics.py _write_book": 30
+     }
+    },
+    "files_opened": {
+     "most": 155,
+     "least": 145,
+     "reason": "25 appends under the conversation's lock, and the log read back 15 times",
+     "from": {
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 25,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 25,
+      "openprogram/state/store/session/files/session_log.py read_appended": 15,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 12,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 10,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint": 10
+     }
+    },
+    "frame_bytes": {
+     "most": 58895,
+     "reason": "the context is sent twice (28 KB each)",
+     "from": {
+      "chat_response context_stats": 55095,
+      "running_task": 1013,
+      "chat_ack": 740,
+      "session_updated": 597,
+      "chat_response result": 498,
+      "changed": 378
+     }
+    },
+    "frames": {
+     "most": 17,
+     "least": 11,
+     "reason": "accepted, running, updated, context, answer and end, with the announcements that lists changed",
+     "from": {
+      "changed": 7,
+      "chat_response context_stats": 2,
+      "running_task": 2,
+      "session_updated": 2,
+      "chat_ack": 1,
+      "chat_response result": 1
+     }
+    },
+    "fsyncs": {
+     "most": 22,
+     "least": 20,
+     "reason": "each record a person could lose waits for the disk, and each write of the index twice",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 9,
+      "openprogram/host/_platform/filesystem.py sync_directory": 5,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 5,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 1
+     }
+    },
+    "modules": {
+     "most": 1,
+     "reason": "a library that is not installed is looked for again",
+     "from": {
+      "libraries of openprogram/programs/tools/web/pdf.py": 1
+     }
+    },
+    "python_calls": {
+     "most": 221798,
+     "reason": "the prompt and the tools' schemas are built and copied for each request",
+     "from": {
+      "python3.13/copy.py deepcopy": 18887,
+      "python3.13/copy.py _deepcopy_atomic": 15912,
+      "pathlib/_local.py PurePath._tail": 5395,
+      "pathlib/_local.py Path.__init__": 4993,
+      "pathlib/_local.py Path.__new__": 4993,
+      "pathlib/_local.py PurePath.__init__": 4993
+     }
+    },
+    "sql_statements": {
+     "most": 54,
+     "reason": "the execution's states, its usage and the open applications",
+     "from": {
+      "openprogram/models/usage/ledger.py UsageLedger.append_in_transaction": 20,
+      "openprogram/programs/_host/ui/state.py connect": 10,
+      "openprogram/models/usage/ledger.py UsageLedger.append": 5,
+      "openprogram/state/relational.py RelationalStore._execute_sqlite_with_lock_retry": 5,
+      "openprogram/models/usage/prefix_fingerprint.py _write_units": 3,
+      "openprogram/models/usage/ledger.py UsageLedger.immediate": 2
+     }
+    }
+   },
+   "tool_step": {
+    "bytes_read": {
+     "most": 620102,
+     "least": 449768,
+     "reason": "as for a message, and the log read back after the tool's records",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py read_text_with_retry.<locals>.<lambda>": 365877,
+      "openprogram/state/store/session/files/session_log.py read_appended": 135395,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 67482,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint": 35874,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 8588,
+      "openprogram/runtime/context/prompt_assembly/environment.py _web_rules": 2200
+     }
+    },
+    "bytes_written": {
+     "most": 400461,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 353423,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 40721,
+      "openprogram/state/store/session/files/session_log.py _write_checkpoint": 5988,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 204,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 95,
+      "openprogram/runtime/conversation/topics.py _write_book": 30
+     }
+    },
+    "files_opened": {
+     "most": 168,
+     "reason": "seven more appends than a message without a tool, and the project's markers for the permission",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 32,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 29,
+      "openprogram/state/store/session/files/session_log.py read_appended": 17,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 14,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint": 12,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 10
+     }
+    },
+    "frame_bytes": {
+     "most": 87562,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "chat_response context_stats": 82660,
+      "chat_response stream_event": 1136,
+      "running_task": 1013,
+      "chat_ack": 770,
+      "chat_response result": 689,
+      "session_updated": 628
+     }
+    },
+    "frames": {
+     "most": 20,
+     "least": 14,
+     "reason": "as for a message, with the tool's start and end and the context after it",
+     "from": {
+      "changed": 7,
+      "chat_response context_stats": 3,
+      "chat_response stream_event": 3,
+      "running_task": 2,
+      "session_updated": 2,
+      "chat_ack": 1
+     }
+    },
+    "fsyncs": {
+     "most": 25,
+     "least": 23,
+     "reason": "the tool's call and its result are kept before the next request",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 12,
+      "openprogram/host/_platform/filesystem.py sync_directory": 5,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 5,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 1
+     }
+    },
+    "modules": {
+     "most": 12,
+     "reason": "the first tool brings the permission's code",
+     "from": {
+      "openprogram.runtime.permissions": 6,
+      "openprogram.programs.tools": 2,
+      "libraries of openprogram/programs/tools/web/pdf.py": 1,
+      "openprogram.host.machines": 1,
+      "openprogram.runtime.agent": 1,
+      "openprogram.state.store": 1
+     }
+    },
+    "modules_on_loop": {
+     "most": 9,
+     "reason": "the permission's code is imported where the tool is started",
+     "from": {
+      "openprogram.runtime.agent.loop.tool_cache (by openprogram/runtime/agent/loop/tool_dispatch.py SpeculativeReadPool.maybe_submit)": 1,
+      "openprogram.runtime.permissions.auto_mode (by openprogram/runtime/permissions/policy.py _free_code)": 1,
+      "openprogram.runtime.permissions.auto_mode.auto_history (by openprogram/runtime/permissions/auto_mode/auto_review.py <module>)": 1,
+      "openprogram.runtime.permissions.auto_mode.auto_review (by openprogram/runtime/permissions/approvals/approval.py wrap_with_approval.<locals>._permission_preflight)": 1,
+      "openprogram.runtime.permissions.auto_mode.classifier (by openprogram/runtime/permissions/policy.py _free_code)": 1,
+      "openprogram.runtime.permissions.auto_mode.risk_tier (by openprogram/runtime/agent/loop/failure_policy.py may_change_state)": 1
+     }
+    },
+    "python_calls": {
+     "most": 252608,
+     "reason": "two model requests in place of one, and the permission",
+     "from": {
+      "python3.13/copy.py deepcopy": 20895,
+      "python3.13/copy.py _deepcopy_atomic": 17500,
+      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 9409,
+      "pathlib/_local.py PurePath._tail": 5825,
+      "pathlib/_local.py Path.__init__": 5259,
+      "pathlib/_local.py Path.__new__": 5259
+     }
+    },
+    "sql_statements": {
+     "most": 97,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/relational.py RelationalStore._execute_sqlite_with_lock_retry": 26,
+      "openprogram/models/usage/ledger.py UsageLedger.append_in_transaction": 16,
+      "openprogram/state/relational.py RelationalStore.execute": 13,
+      "openprogram/programs/_host/ui/state.py connect": 10,
+      "openprogram/state/relational.py RelationalStore.__init__": 10,
+      "openprogram/models/usage/prefix_fingerprint.py _write_units": 6
+     }
+    }
+   },
+   "streamed_reply": {
+    "bytes_read": {
+     "most": 607073,
+     "least": 419939,
+     "reason": "as for a message: a piece reads nothing",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py read_text_with_retry.<locals>.<lambda>": 365847,
+      "openprogram/state/store/session/files/session_log.py read_appended": 135379,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 60393,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint": 30058,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 8588,
+      "openprogram/runtime/context/prompt_assembly/environment.py _web_rules": 2200
+     }
+    },
+    "bytes_written": {
+     "most": 301527,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 254262,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 43936,
+      "openprogram/state/store/session/files/session_log.py _write_checkpoint": 3000,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 204,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 95,
+      "openprogram/runtime/conversation/topics.py _write_book": 30
+     }
+    },
+    "files_opened": {
+     "most": 221,
+     "reason": "two for each of the 40 pieces, appended under the lock, over a message of one word",
+     "from": {
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 64,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 64,
+      "openprogram/state/store/session/files/session_log.py read_appended": 15,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 11,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint": 10,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 8
+     }
+    },
+    "frame_bytes": {
+     "most": 73319,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "chat_response context_stats": 55230,
+      "chat_response stream_event": 14030,
+      "chat_response result": 1034,
+      "running_task": 1015,
+      "chat_ack": 740,
+      "session_updated": 598
+     }
+    },
+    "frames": {
+     "most": 55,
+     "least": 52,
+     "reason": "one for each of the 40 pieces",
+     "from": {
+      "chat_response stream_event": 40,
+      "changed": 6,
+      "chat_response context_stats": 2,
+      "running_task": 2,
+      "session_updated": 2,
+      "chat_ack": 1
+     }
+    },
+    "fsyncs": {
+     "most": 22,
+     "least": 20,
+     "reason": "as for a message: pieces do not wait for the disk",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 9,
+      "openprogram/host/_platform/filesystem.py sync_directory": 5,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 5,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 1
+     }
+    },
+    "modules": {
+     "most": 1,
+     "reason": "a library that is not installed is looked for again",
+     "from": {
+      "libraries of openprogram/programs/tools/web/pdf.py": 1
+     }
+    },
+    "python_calls": {
+     "most": 272237,
+     "reason": "2,000 for each piece over a message of one word",
+     "from": {
+      "python3.13/copy.py deepcopy": 18737,
+      "python3.13/copy.py _deepcopy_atomic": 15798,
+      "pathlib/_local.py PurePath._tail": 5993,
+      "pathlib/_local.py Path.__init__": 5323,
+      "pathlib/_local.py Path.__new__": 5323,
+      "pathlib/_local.py PurePath.__init__": 5323
+     }
+    },
+    "sql_statements": {
+     "most": 44,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/models/usage/ledger.py UsageLedger.append_in_transaction": 12,
+      "openprogram/programs/_host/ui/state.py connect": 10,
+      "openprogram/state/relational.py RelationalStore._execute_sqlite_with_lock_retry": 5,
+      "openprogram/models/usage/ledger.py UsageLedger.append": 3,
+      "openprogram/models/usage/prefix_fingerprint.py _write_units": 3,
+      "openprogram/models/usage/ledger.py UsageLedger.immediate": 2
+     }
+    }
+   },
+   "send_long": {
+    "bytes_read": {
+     "most": 698108,
+     "reason": "as for a message; nothing of its log of 1.9 MB is read again",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py read_text_with_retry.<locals>.<lambda>": 396610,
+      "openprogram/state/store/session/files/session_log.py read_appended": 190544,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 71919,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 17176,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint": 15482,
+      "openprogram/state/paths.py configured_workdir": 2445
+     }
+    },
+    "bytes_written": {
+     "most": 519669,
+     "reason": "the index is written whole five or six times in a turn, 110 KB each",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 450009,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 66287,
+      "openprogram/state/store/session/files/session_log.py _write_checkpoint": 3044,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 204,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 95,
+      "openprogram/runtime/conversation/topics.py _write_book": 30
+     }
+    },
+    "files_opened": {
+     "most": 195,
+     "reason": "as for a message, with 20 files of the project for its code index",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 34,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 30,
+      "openprogram/state/code_index.py RepoCodeIndex._parse_file": 20,
+      "openprogram/state/store/session/files/session_log.py read_appended": 17,
+      "openprogram/state/store/session/files/session_log.py _tail_of": 13,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 12
+     }
+    },
+    "frame_bytes": {
+     "most": 56685,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "chat_response context_stats": 52767,
+      "running_task": 1017,
+      "chat_ack": 734,
+      "session_updated": 594,
+      "chat_response result": 499,
+      "changed": 498
+     }
+    },
+    "frames": {
+     "most": 17,
+     "least": 12,
+     "reason": "as for a message",
+     "from": {
+      "changed": 7,
+      "chat_response context_stats": 2,
+      "running_task": 2,
+      "session_updated": 2,
+      "chat_ack": 1,
+      "chat_response result": 1
+     }
+    },
+    "fsyncs": {
+     "most": 26,
+     "reason": "as for a message, with one more write of the index",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records": 11,
+      "openprogram/host/_platform/filesystem.py sync_directory": 6,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 6,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2,
+      "openprogram/runtime/execution/store/run_tables.py _append_lines": 1
+     }
+    },
+    "modules": {
+     "most": 1,
+     "reason": "a library that is not installed is looked for again",
+     "from": {
+      "libraries of openprogram/programs/tools/web/pdf.py": 1
+     }
+    },
+    "python_calls": {
+     "most": 1684828,
+     "reason": "the whole history is converted for the request, 4,000 calls a turn; it should not grow with them",
+     "from": {
+      "openprogram/state/store/session/files/node_index.py UnreadDict.get": 121004,
+      "openprogram/state/store/session/nodes.py Call.is_code": 72696,
+      "openprogram/state/store/session/files/node_index.py UnreadDict.__getitem__": 72009,
+      "openprogram/state/store/session/nodes.py Call.is_llm": 52687,
+      "openprogram/state/store/session/session_store/branches.py branch_nodes.<locals>._edge": 52067,
+      "openprogram/state/store/session/session_store/shared.py _node_conv_predecessor": 52067
+     }
+    },
+    "sql_statements": {
+     "most": 172,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/code_index.py RepoCodeIndex._upsert_parsed_locked": 40,
+      "openprogram/state/code_index.py RepoCodeIndex.__init__": 30,
+      "openprogram/models/usage/prefix_fingerprint.py _write_units": 23,
+      "openprogram/models/usage/ledger.py UsageLedger.append_in_transaction": 20,
+      "openprogram/state/code_index.py RepoCodeIndex._open_symbol_words": 14,
+      "openprogram/programs/_host/ui/state.py connect": 10
+     }
+    }
+   },
+   "idle": {
+    "files_opened": {
+     "most": 1,
+     "least": 0,
+     "reason": "at most two small files are looked at in two seconds",
+     "from": {
+      "openprogram/models/gateway/stash.py load": 1
+     }
+    },
+    "python_calls": {
+     "most": 846,
+     "reason": "watchers of files, timers and queues that look once or twice a second",
+     "from": {
+      "asyncio/events.py TimerHandle.__lt__": 56,
+      "openprogram/host/_platform/file_events.py _changed_at": 47,
+      "openprogram/host/_platform/background_passes.py _passes": 34,
+      "asyncio/base_events.py BaseEventLoop.get_debug": 32,
+      "asyncio/base_events.py BaseEventLoop.time": 32,
+      "openprogram/host/_platform/file_events.py Hub._look_at": 28
+     }
+    }
+   },
+   "in_all": {
+    "bytes_read": {
+     "most": 23712759,
+     "least": 18073381,
+     "reason": "the paths above are 6.6 MB; the rest are the long log for the listeners and the project list again for each conversation",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py read_appended for (beside the start)": 4671829,
+      "openprogram/state/tokenizer/__init__.py _build_o200k for (beside the start)": 3613922,
+      "openprogram/state/store/project/project_store.py _load_registry_file for first_page": 3276547,
+      "openprogram/state/store/session/files/session_log.py read_appended for background": 2783769,
+      "openprogram/state/store/session/files/session_log.py read_appended for open_long_cold": 1892035,
+      "openprogram/programs/_host/ui/catalog.py package_digest for (beside the start)": 1181472
+     }
+    },
+    "bytes_written": {
+     "most": 3045852,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for first_send": 549007,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for send_long": 450009,
+      "openprogram/state/store/session/files/session_log.py _write_checkpoint for (beside the start)": 432339,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for tool_step": 353423,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for send": 353320,
+      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for streamed_reply": 254262
+     }
+    },
+    "files_opened": {
+     "most": 4093,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock for (beside the start)": 292,
+      "openprogram/state/store/session/files/session_log.py read_appended for background": 252,
+      "openprogram/programs/tools/planning/goal/ownership.py goal_owner for (beside the start)": 250,
+      "openprogram/state/store/session/files/session_log.py SessionLog._from_nodes for (beside the start)": 249,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint for (beside the start)": 249,
+      "openprogram/state/store/session/files/session_log.py _read_checkpoint for background": 249
+     }
+    },
+    "frame_bytes": {
+     "most": 2469141,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "history_fragment for first_page": 1502548,
+      "history_fragment for graph_long": 196375,
+      "chat_response context_stats for tool_step": 82660,
+      "sessions_list for first_page": 80311,
+      "sessions_list for list": 80311,
+      "chat_response context_stats for streamed_reply": 55230
+     }
+    },
+    "fsyncs": {
+     "most": 144,
+     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records for tool_step": 12,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records for first_send": 11,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records for send_long": 11,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records for send": 9,
+      "openprogram/state/store/session/files/session_log.py SessionLog.append_records for streamed_reply": 9,
+      "openprogram/host/_platform/filesystem.py sync_directory for first_send": 7
+     }
+    },
+    "git_processes": {
+     "most": 17,
+     "reason": "one of the start and sixteen of the first page; the background starts none",
+     "from": {
+      "git (by openprogram/state/memory/store.py _ensure_git_history) for first_page": 7,
+      "git (by openprogram/state/memory/runtime/state.py _tracked) for first_page": 6,
+      "git (by openprogram/state/memory/runtime/state.py RuntimeStateStore.git_commit) for first_page": 3,
+      "git (by openprogram/interfaces/server/routes/settings/system.py _read_revision) for start": 1
+     }
+    },
+    "records_folded": {
+     "most": 6475,
+     "reason": "the long conversation is read whole when it is first opened, and by listeners of the Worker's own once or twice more; the rest are the 250 short ones once each",
+     "from": {
+      "openprogram/state/store/session/files/session_log.py apply_record for (beside the start)": 4100,
+      "openprogram/state/store/session/files/session_log.py apply_record for open_long_cold": 2333,
+      "openprogram/state/store/session/files/session_log.py apply_record for first_page": 14,
+      "openprogram/state/store/session/files/session_log.py apply_record for first_send": 14,
+      "openprogram/state/store/session/files/session_log.py apply_record for open_short_cold": 14
+     }
+    }
+   },
+   "page_code_root": {
+    "script_bytes": {
+     "most": 235488,
+     "reason": "The resources panel reads again once a reply ends, and the rewind marks are read both for the transcript kept in the page and for the one the server then confirms; the cache of what a page has read makes them one. The shell grew by 1 KB with the refusals every client shows.",
+     "from": {
+      "lucide-react": 54504,
+      "@tanstack/query-core": 30867,
+      "tailwind-merge": 28306,
+      "../../openprogram/state/user/keybinding_actions.json": 16305,
+      "lib/i18n/index.ts": 15224,
+      "react": 8266
+     }
+    }
+   },
+   "page_code_shell": {
+    "script_bytes": {
+     "most": 3897370,
+     "reason": "The resources panel reads again once a reply ends, and the rewind marks are read both for the transcript kept in the page and for the one the server then confirms; the cache of what a page has read makes them one. The shell grew by 1 KB with the refusals every client shows.",
+     "from": {
+      "katex": 267807,
+      "@pierre/trees": 229745,
+      "components/solar-icons/bodies.ts": 161831,
+      "@codemirror/view": 153059,
+      "next": 129702,
+      "motion-dom": 95180
+     }
+    },
+    "style_bytes": {
+     "most": 878749,
+     "reason": "each part brings its own sheet; those of the tab strip and the file panel are 40% of it",
+     "from": {
+      "components/center-tabs/strip/tab-strip.module.css": 156710,
+      "components/files/files-panel.module.css": 143766,
+      "components/center-tabs/browser/browser.module.css": 86023,
+      "components/chat/composer/composer.module.css": 62400,
+      "components/files/file-type-icon.module.css": 48126,
+      "components/settings/providers/provider-pane.module.css": 47925
+     }
+    }
+   },
+   "page_code_on_demand": {
+    "script_bytes": {
+     "most": 12753186,
+     "reason": "The resources panel reads again once a reply ends, and the rewind marks are read both for the transcript kept in the page and for the one the server then confirms; the cache of what a page has read makes them one. The shell grew by 1 KB with the refusals every client shows.",
+     "from": {
+      "@sparkjsdev/spark": 2797789,
+      "mermaid": 1670389,
+      "elkjs": 1458158,
+      "three": 781657,
+      "@mermaid-js/parser": 647416,
+      "framework7": 553386
+     }
+    },
+    "style_bytes": {
+     "most": 585635,
+     "reason": "the sheets of the pages and panes opened later",
+     "from": {
+      "components/workbench/workbench.module.css": 67368,
+      "components/files/preview/markdown-preview.module.css": 55034,
+      "components/ui/manage-page.module.css": 46338,
+      "components/files/preview/preview.module.css": 45336,
+      "components/memory/memory-page.module.css": 38016,
+      "components/files/preview/toolbar/preview-toolbar.module.css": 36409
+     }
+    }
+   },
+   "page_open": {
+    "commits": {
+     "most": 61,
+     "reason": "each answer of the start is drawn as it arrives, the composer's controls most often, the shell itself nine times",
+     "from": {
+      "Composer": 18,
+      "MessageList": 10,
+      "Sidebar": 10,
+      "Page": 9,
+      "RightSidebar": 9,
+      "CenterTabStrip": 3
+     }
+    },
+    "components": {
+     "most": 7886,
+     "reason": "ten turns with their buttons and 60 rows with their menus; each button's hint and menu is several components",
+     "from": {
+      "MessageList: TooltipProvider": 210,
+      "MessageList: Popper": 180,
+      "MessageList: PopperAnchor": 180,
+      "MessageList: PopperProvider": 180,
+      "MessageList: Presence": 150,
+      "MessageList: Primitive.button": 140
+     }
+    },
+    "dom_nodes": {
+     "most": 2565,
+     "reason": "60 rows, 30 tabs and the ten newest turns",
+     "from": {
+      "the document": 2565
+     }
+    },
+    "requests": {
+     "most": 19,
+     "reason": "one for each part of the start; the context, the resources and the settings of the conversation are asked for twice, its native window three times",
+     "from": {
+      "/api/agent_settings": 2,
+      "/api/sessions/local_00000000-0000-4000-8000-000000000000/context": 2,
+      "/api/agents": 1,
+      "/api/always-on/pending": 1,
+      "/api/auth/session": 1,
+      "/api/chat/rewind_marks": 1
+     }
+    },
+    "socket_messages": {
+     "most": 14,
+     "reason": "one for each part of the start; projects and branches are asked for twice",
+     "from": {
+      "list_projects": 2,
+      "changes_since": 1,
+      "framework_interface_register": 1,
+      "get_running_sessions": 1,
+      "get_session_glance": 1,
+      "list_branches": 1
+     }
+    },
+    "storage_bytes": {
+     "most": 664,
+     "reason": "the open tabs and the last conversation",
+     "from": {
+      "localStorage": 664
+     }
+    }
+   },
+   "page_open_10n": {
+    "commits": {
+     "most": 61,
+     "reason": "as with a tenth of the data: nothing is drawn once for each conversation",
+     "from": {
+      "Composer": 18,
+      "MessageList": 10,
+      "Sidebar": 10,
+      "Page": 9,
+      "RightSidebar": 9,
+      "CenterTabStrip": 3
+     }
+    },
+    "components": {
+     "most": 9953,
+     "reason": "300 tabs are drawn instead of 30; rows and turns stay as many",
+     "from": {
+      "CenterTabStrip: (unnamed)": 315,
+      "CenterTabStrip: TabIcon": 300,
+      "CenterTabStrip: TabItemView": 300,
+      "CenterTabStrip: X": 300,
+      "CenterTabStrip: motion.line": 300,
+      "MessageList: TooltipProvider": 210
+     }
+    },
+    "dom_nodes": {
+     "most": 5986,
+     "reason": "300 tabs, and the first 100 rows of 600",
+     "from": {
+      "the document": 5986
+     }
+    },
+    "requests": {
+     "most": 19,
+     "reason": "as with a tenth of the data",
+     "from": {
+      "/api/agent_settings": 2,
+      "/api/sessions/local_00000000-0000-4000-8000-000000000000/context": 2,
+      "/api/agents": 1,
+      "/api/always-on/pending": 1,
+      "/api/auth/session": 1,
+      "/api/chat/rewind_marks": 1
+     }
+    },
+    "socket_messages": {
+     "most": 14,
+     "reason": "as with a tenth of the data",
+     "from": {
+      "list_projects": 2,
+      "changes_since": 1,
+      "framework_interface_register": 1,
+      "get_running_sessions": 1,
+      "get_session_glance": 1,
+      "list_branches": 1
+     }
+    },
+    "storage_bytes": {
+     "most": 664,
+     "reason": "as with a tenth of the data",
+     "from": {
+      "localStorage": 664
+     }
+    }
+   },
+   "page_reply": {
+    "commits": {
+     "most": 50,
+     "reason": "one for each of the 40 pieces, and for the question, the start and the end",
+     "from": {
+      "MessageList": 48,
+      "Composer": 1,
+      "RightSidebar": 1
+     }
+    },
+    "components": {
+     "most": 556,
+     "reason": "a piece draws three components; the question and the finished answer the rest",
+     "from": {
+      "MessageList: BlockText": 41,
+      "MessageList: MarkdownText": 41,
+      "MessageList: WrittenMarkdown": 40,
+      "MessageList: Popper": 23,
+      "MessageList: PopperAnchor": 23,
+      "MessageList: PopperProvider": 23
+     }
+    },
+    "dom_nodes": {
+     "most": 2624,
+     "reason": "one more turn than before",
+     "from": {
+      "the document": 2624
+     }
+    },
+    "requests": {
+     "most": 6,
+     "reason": "The resources panel reads again once a reply ends, and the rewind marks are read both for the transcript kept in the page and for the one the server then confirms; the cache of what a page has read makes them one. The shell grew by 1 KB with the refusals every client shows.",
+     "from": {
+      "/api/chat/rewind_marks": 2,
+      "/api/agent_settings": 1,
+      "/api/session/local_00000000-0000-4000-8000-000000000000/resources": 1,
+      "/api/sessions/local_00000000-0000-4000-8000-000000000000/branches/tokens": 1,
+      "/api/sessions/local_00000000-0000-4000-8000-000000000000/context": 1
+     }
+    },
+    "socket_messages": {
+     "most": 1,
+     "reason": "the branches after the turn",
+     "from": {
+      "list_branches": 1
+     }
+    },
+    "storage_bytes": {
+     "most": 26853,
+     "reason": "the list of conversations is kept once, for the next start",
+     "from": {
+      "localStorage": 26853
+     }
+    }
+   },
+   "page_tool_step": {
+    "commits": {
+     "most": 20,
+     "reason": "one as each step starts and one as it ends",
+     "from": {
+      "MessageList": 20
+     }
+    },
+    "components": {
+     "most": 474,
+     "reason": "the row of the reply is drawn each time, not its earlier steps",
+     "from": {
+      "MessageList: MenuProvider": 40,
+      "MessageList: (unnamed)": 21,
+      "MessageList: AssistantBubble": 20,
+      "MessageList: BackgroundExitStep": 20,
+      "MessageList: Collapse": 20,
+      "MessageList: ContextMenu": 20
+     }
+    },
+    "dom_nodes": {
+     "most": 2890,
+     "reason": "50 steps are drawn as strips",
+     "from": {
+      "the document": 2890
+     }
+    }
+   },
+   "page_type": {
+    "commits": {
+     "most": 20,
+     "reason": "one for each letter",
+     "from": {
+      "Composer": 20
+     }
+    },
+    "components": {
+     "most": 320,
+     "reason": "17 components of the composer for each letter, and nothing else on the page",
+     "from": {
+      "Composer: TuckRow": 40,
+      "Composer: AttachmentStrip": 20,
+      "Composer: ChatInputRow": 20,
+      "Composer: Composer": 20,
+      "Composer: ComposerBody": 20,
+      "Composer: FileMenu": 20
+     }
+    },
+    "dom_nodes": {
+     "most": 2879,
+     "reason": "nothing is added by typing",
+     "from": {
+      "the document": 2879
+     }
+    }
+   },
+   "page_conversation_moves": {
+    "commits": {
+     "most": 10,
+     "reason": "one for each conversation",
+     "from": {
+      "Sidebar": 10
+     }
+    },
+    "components": {
+     "most": 210,
+     "reason": "the list's frame and the one row that moved",
+     "from": {
+      "Sidebar: MenuProvider": 20,
+      "Sidebar: SectionHeader": 20,
+      "Sidebar: (unnamed)": 10,
+      "Sidebar: DropdownMenu": 10,
+      "Sidebar: DropdownMenuPortal": 10,
+      "Sidebar: DropdownMenuProvider": 10
+     }
+    },
+    "dom_nodes": {
+     "most": 2879,
+     "reason": "the rows change places",
+     "from": {
+      "the document": 2879
+     }
+    },
+    "storage_bytes": {
+     "most": 581,
+     "reason": "the list of conversations is kept for the next start",
+     "from": {
+      "localStorage": 581
+     }
+    }
+   },
+   "page_switch": {
+    "commits": {
+     "most": 23,
+     "reason": "the list, the tabs, the composer and the panel follow, then the conversation and its details arrive",
+     "from": {
+      "RightSidebar": 6,
+      "Composer": 5,
+      "MessageList": 4,
+      "Page": 3,
+      "Sidebar": 3,
+      "CenterTabStrip": 2
+     }
+    },
+    "components": {
+     "most": 2853,
+     "reason": "six turns with their buttons, and the composer once",
+     "from": {
+      "MessageList: TooltipProvider": 126,
+      "MessageList: Popper": 114,
+      "MessageList: PopperAnchor": 114,
+      "MessageList: PopperProvider": 114,
+      "MessageList: Presence": 90,
+      "MessageList: Primitive.button": 84
+     }
+    },
+    "dom_nodes": {
+     "most": 2118,
+     "reason": "six turns in place of ten",
+     "from": {
+      "the document": 2118
+     }
+    },
+    "requests": {
+     "most": 9,
+     "reason": "marks, settings, waits, questions, context, resources (twice) and the native window of the new conversation",
+     "from": {
+      "/api/session/local_00000000-0000-4000-8000-000000000002/resources": 2,
+      "/api/sessions/local_00000000-0000-4000-8000-000000000002/context": 2,
+      "/api/agent_settings": 1,
+      "/api/chat/rewind_marks": 1,
+      "/api/questions": 1,
+      "/api/session/local_00000000-0000-4000-8000-000000000002/native-window": 1
+     }
+    },
+    "socket_messages": {
+     "most": 7,
+     "reason": "the conversation, that it was read, its branches (twice), permissions and what else its header shows",
+     "from": {
+      "get_session_glance": 1,
+      "list_branches": 1,
+      "list_projects": 1,
+      "load_session": 1,
+      "mark_session_read": 1,
+      "predict_next_prompt": 1
+     }
+    },
+    "storage_bytes": {
+     "most": 5746,
+     "reason": "the open tabs and the conversation's draft",
+     "from": {
+      "localStorage": 5746
+     }
+    }
+   },
+   "page_switch_back": {
+    "commits": {
+     "most": 17,
+     "reason": "as for the first time, without the questions of a new conversation",
+     "from": {
+      "MessageList": 5,
+      "RightSidebar": 4,
+      "Composer": 3,
+      "CenterTabStrip": 2,
+      "Sidebar": 2,
+      "Page": 1
+     }
+    },
+    "components": {
+     "most": 4908,
+     "reason": "the ten newest turns are drawn again with their buttons",
+     "from": {
+      "MessageList: TooltipProvider": 280,
+      "MessageList: Popper": 247,
+      "MessageList: PopperAnchor": 247,
+      "MessageList: PopperProvider": 247,
+      "MessageList: Presence": 182,
+      "MessageList: Primitive.button": 182
+     }
+    },
+    "dom_nodes": {
+     "most": 2688,
+     "reason": "the ten newest turns",
+     "from": {
+      "the document": 2688
+     }
+    },
+    "requests": {
+     "most": 9,
+     "reason": "The resources panel reads again once a reply ends, and the rewind marks are read both for the transcript kept in the page and for the one the server then confirms; the cache of what a page has read makes them one. The shell grew by 1 KB with the refusals every client shows.",
+     "from": {
+      "/api/chat/rewind_marks": 2,
+      "/api/session/local_00000000-0000-4000-8000-000000000000/resources": 2,
+      "/api/agent_settings": 1,
+      "/api/questions": 1,
+      "/api/session/local_00000000-0000-4000-8000-000000000000/native-window": 1,
+      "/api/sessions/local_00000000-0000-4000-8000-000000000000/context": 1
+     }
+    },
+    "socket_messages": {
+     "most": 4,
+     "reason": "the conversation is asked for again to learn what it missed",
+     "from": {
+      "get_session_glance": 1,
+      "list_branches": 1,
+      "load_session": 1,
+      "mark_session_read": 1
+     }
+    },
+    "storage_bytes": {
+     "most": 4800,
+     "reason": "the open tabs",
+     "from": {
+      "localStorage": 4800
+     }
+    }
+   },
+   "page_idle": {
+    "dom_nodes": {
+     "most": 2688,
+     "reason": "nothing is added by waiting",
+     "from": {
+      "the document": 2688
+     }
+    },
+    "socket_messages": {
+     "most": 6,
+     "reason": "the glance of the open conversation is asked for every ten seconds",
+     "from": {
+      "get_session_glance": 6
+     }
+    }
    }
   }
  }

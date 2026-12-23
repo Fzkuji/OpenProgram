@@ -108,6 +108,7 @@ class Event:
 <tr><th scope="row">会话目录存在</th><td><code translate="no">~/.openprogram/projects/&lt;project-id&gt;/chats/&lt;sid&gt;/events.jsonl</code></td></tr>
 <tr><th scope="row">否则</th><td><code translate="no">~/.openprogram/logs/events.jsonl</code></td></tr>
 <tr><th scope="row">轮转</th><td>超过 5 MB 改名为 <code translate="no">.1</code>，覆盖旧的</td></tr>
+<tr><th scope="row">发给窗口的帧</th><td>只按类型计数，不写进去：别的事件或对话的 store 里有同样的内容。有帧发出的每 5 分钟写一行 <code translate="no">ws.frame.counts</code></td></tr>
 <tr><th scope="row">gate 裁决</th><td>写在事件同一行：<code translate="no">gate: {allowed, reasons, duration_ms, subscribers}</code></td></tr>
 <tr><th scope="row">写入者</th><td>只有单例；<code translate="no">create_event_bus()</code> 创建的总线不写</td></tr>
 </tbody>

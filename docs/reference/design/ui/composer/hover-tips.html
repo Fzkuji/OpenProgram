@@ -13,7 +13,7 @@
 <tr><th scope="row">✕ on a working folder</th><td>Remove from this conversation</td><td>Files on disk stay</td></tr>
 <tr><th scope="row">Git segment</th><td>&lt;repo&gt; · &lt;full branch&gt;</td><td>The folder's uncommitted files and +/−; how many files changed outside it; worktree path; what the menu offers</td></tr>
 <tr><th scope="row">Add folder</th><td>Add working folder</td><td>Give the agent another folder</td></tr>
-<tr><th scope="row">Web page chip</th><td>Web page: &lt;title&gt;</td><td>The agent can read and operate it; click to close the preview or bring it back</td></tr>
+<tr><th scope="row">Web page chip</th><td>Web page: &lt;title&gt;</td><td>The agent can read and operate the page. The chip offers close or restore only when it controls a floating preview.</td></tr>
 <tr><th scope="row">Goal chip</th><td>Goal</td><td>The goal text; click for progress and controls</td></tr>
 <tr><th scope="row">Permission badge</th><td>Permissions: &lt;mode&gt;</td><td>The mode's description</td></tr>
 <tr><th scope="row">Options (+)</th><td>Options</td><td>Attach files, turn web search or sandbox on and off</td></tr>
@@ -35,7 +35,7 @@
 <tr><th scope="row">Close (✕)</th><td>Close preview</td><td>Hides the preview; the agent keeps working</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">components/center-tabs/pip/web-tab-pip.tsx</code>. The eight resize handles keep <code translate="no">aria-label</code>s but show no tip. Title and status text are labels and keep a native <code translate="no">title</code> for truncation.</p>
+<p class="note"><code translate="no">components/center-tabs/pip/web-tab-pip.tsx</code>. The eight resize handles keep <code translate="no">aria-label</code>s but show no tip. The page title labels the preview frame. The status has its own <code translate="no">aria-label</code> when present.</p>
 
 <h2>Native title exceptions</h2>
 <dl class="pairs">

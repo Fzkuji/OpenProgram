@@ -38,7 +38,6 @@ def test_ci_assigns_each_test_runtime_to_an_explicit_job() -> None:
     } <= set(jobs)
     assert jobs["unit"]["strategy"]["fail-fast"] is False
     assert jobs["unit"]["strategy"]["matrix"]["python-version"] == [
-        "3.11",
         "3.12",
         "3.13",
     ]

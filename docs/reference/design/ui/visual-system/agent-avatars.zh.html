@@ -51,13 +51,25 @@
 <tr><th scope="row">活动</th><td>一个会眨眼、晃动、东张西望的 canvas</td><td><code translate="no">live</code>；<code translate="no">AgentAvatar</code> 的默认</td></tr>
 </tbody>
 </table>
-<p class="note">渲染器：<code translate="no">open-bot-avatar</code>，由 <code translate="no">bot/runtime.ts</code> 首次使用时加载。<code translate="no">BotAvatar</code> 挂载到指定大小的宿主元素。活动角色共用一个动画循环，离开屏幕或页面隐藏时暂停，减少动态时显示静态图。</p>
+<p class="note">渲染器：<code translate="no">open-bot-avatar</code>，由 <code translate="no">bot/runtime.ts</code> 首次使用时加载。<code translate="no">BotAvatar</code> 挂载到指定大小的宿主元素。活动角色共用一个帧循环，离开屏幕或页面隐藏时暂停，减少动态时显示静态图。</p>
+<p class="note">帧循环是 <code translate="no">bot/frame-clock.ts</code>。小于 128px 的角色每秒绘制 30 次；软件包自带的循环每个显示帧都请求一次，再跳过多余的，输入框的芯片因此让空闲页面保持每秒 120 帧。这里的循环用定时器睡到下一次绘制的时间。</p>
+<p class="note">软件包不能换用别的循环，所以每次构建和开发服务器里都由 <code translate="no">apps/web/scripts/runtime/bot-frame-clock.cjs</code> 把它放到软件包那个文件的位置。软件包新版本改动那个文件时，测试会失败。</p>
 <p class="note">轮廓本身就是图：不裁圆，没有底板。上传和生成的 Agent 图保留圆角方框。<code translate="no">app/styles/design/icons.css</code> 让角色在把 svg 当图标定尺寸的控件里保持身体框大小。</p>
 
 <details>
 <summary>预热：不在一帧里准备形状</summary>
 <p>渲染器首次绘制时从轮廓推算形状体积，每个形状 25 到 90 ms，在页面生命周期内保留。十七个 Agent 同时出现要在一帧里花半秒以上，静态图也需要同样的准备。</p>
-<p><code translate="no">bot/warm.ts</code> 每个任务准备一个形状：等待中的放到下一个任务，其余在渲染器加载后的空闲时间。准备好之前以及服务端标记里，角色是渲染器将要使用的框里的扁平图形；渲染器在同一次提交里替换它。</p>
+<p><code translate="no">bot/warm.ts</code> 每个任务准备一个形状，而且只准备即将被看到的形状。一个形状不能拆开，用时又比任何一段空闲都长，每次加载页面都准备整个目录会掉帧。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">形状</th><th scope="col">何时准备</th></tr></thead>
+<tbody>
+<tr><th scope="row">页面上角色的形状</th><td>下一个任务</td></tr>
+<tr><th scope="row">输入框 Agent 菜单里各 Agent 的形状</th><td>指针或焦点到达芯片之后的空闲时间</td></tr>
+<tr><th scope="row">头像选择器各方格的形状</th><td>选择器打开之后的空闲时间</td></tr>
+<tr><th scope="row">其余形状</th><td>不准备</td></tr>
+</tbody>
+</table>
+<p>准备好之前以及服务端标记里，角色是渲染器将要使用的框里的扁平图形；渲染器在同一次提交里替换它。</p>
 </details>
 
 <details>
@@ -129,6 +141,7 @@
 <tr><th scope="row">同一项目仓库里的 gallery</th><td>另外 15 个形状，原样复制到 <code translate="no">components/avatar/bot/gallery.ts</code>，带许可声明</td><td>MIT，Copyright Dominik Scholz</td></tr>
 </tbody>
 </table>
+<p class="note"><code translate="no">bot/frame-clock.ts</code> 由软件包自带的循环改写而来，带许可声明。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">方案</th><th scope="col">不采用的原因</th></tr></thead>
 <tbody>

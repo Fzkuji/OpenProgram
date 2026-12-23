@@ -52,8 +52,10 @@ import { openFunctionForm } from "@/lib/abilities/functions-actions";
 import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { formatRelativeTime } from "@/lib/format-utils/format";
+import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { openNewChat, openSession } from "@/lib/tabs/navigation/open-session";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
+import { indexPendingText } from "@/lib/chat/search-index-pending";
 import { parseSessionLink } from "@/lib/session-link";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import {
@@ -102,6 +104,10 @@ interface PaletteProject {
 type Icon = ComponentType<LucideProps>;
 
 const IDLE_ALL_SESSIONS = 7;
+
+function cleanPreviewText(raw: string | null | undefined): string {
+  return raw ? stripPreviewMarkdown(decodeHtmlEntities(raw)) : "";
+}
 
 const INDICATOR_DOT_CLASS: Record<PaletteSessionTone, string> = {
   working: "indicator-dot sm --ok pulse-opacity",
@@ -173,6 +179,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     query: string;
     loading: boolean;
     results: ServerSearchHit[];
+    indexPending?: number;
   }>({ query: "", loading: false, results: [] });
   const commandRef = useRef<HTMLDivElement>(null);
 
@@ -225,7 +232,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     if (!wantsSessionSearch || trimmedSearch.length < 2) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void wsRequest<{ results?: ServerSearchHit[] }>(
+      void wsRequest<{ results?: ServerSearchHit[]; index_pending?: number }>(
         "search_messages",
         {
           query: trimmedSearch,
@@ -244,6 +251,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
             query: trimmedSearch,
             loading: false,
             results: Array.isArray(res?.results) ? res.results : [],
+            indexPending: res?.index_pending,
           });
         })
         .catch(() => {
@@ -405,6 +413,9 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     wantsSessionSearch &&
     trimmedSearch.length >= 2 &&
     (serverSearch.loading || serverSearch.query !== trimmedSearch);
+  const indexPending = wantsSessionSearch && trimmedSearch.length >= 2 && !serverPending
+    ? indexPendingText(text, serverSearch.indexPending)
+    : null;
 
   const run = (action: () => void) => {
     onClose();
@@ -475,6 +486,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     filteredPrograms.length +
     (showNewSession ? 1 : 0) +
     filteredPages.length;
+  const totalCount = tabCounts[activeTab];
 
   const sessionSelected = selectedValue.startsWith("session:");
   const projectSelected = selectedValue.startsWith("project:");
@@ -520,7 +532,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
           )}
         />
 
-        <div className="px-1 pt-2 pb-1">
+        <div className="overflow-x-auto px-1 pt-2 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <ToggleGroup
             type="single"
             variant="segmented"
@@ -529,13 +541,13 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               if (value) selectTab(value as PaletteTab);
             }}
             aria-label={text("Search categories", "搜索分类")}
-            className="w-full"
+            className="w-max min-w-full sm:w-full"
           >
             {PALETTE_TABS.map((tab) => (
-              <ToggleGroupItem key={tab} value={tab} className="flex-1">
+              <ToggleGroupItem key={tab} value={tab} className="shrink-0 whitespace-nowrap px-2.5 sm:flex-1 sm:px-2">
                 <span>{tabLabels[tab]}</span>
                 {trimmedSearch ? (
-                  <span className="text-fs-xs font-normal text-text-muted">
+                  <span className="hidden text-fs-xs font-normal text-text-muted sm:inline">
                     {tabCounts[tab]}
                   </span>
                 ) : null}
@@ -626,11 +638,14 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                           <span className={MENU_TAG}>{text("Archived", "已归档")}</span>
                         ) : null}
                       </span>
-                      {trimmedSearch && conv.preview ? (
-                        <span className="truncate text-fs-xs text-text-muted">
-                          <HighlightText text={conv.preview} query={trimmedSearch} />
-                        </span>
-                      ) : null}
+                      {(() => {
+                        const preview = trimmedSearch ? cleanPreviewText(conv.preview) : "";
+                        return preview ? (
+                          <span className="truncate text-fs-xs text-text-muted">
+                            <HighlightText text={preview} query={trimmedSearch} />
+                          </span>
+                        ) : null;
+                      })()}
                     </span>
                     <CommandShortcut className="inline-flex shrink-0 items-center gap-1.5 tracking-normal">
                       {tone ? (
@@ -679,11 +694,14 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                           <span className={MENU_TAG}>{text("Archived", "已归档")}</span>
                         ) : null}
                       </span>
-                      {hit.preview ? (
-                        <span className="truncate text-fs-xs text-text-muted">
-                          <HighlightText text={hit.preview} query={trimmedSearch} />
-                        </span>
-                      ) : null}
+                      {(() => {
+                        const preview = cleanPreviewText(hit.preview);
+                        return preview ? (
+                          <span className="truncate text-fs-xs text-text-muted">
+                            <HighlightText text={preview} query={trimmedSearch} />
+                          </span>
+                        ) : null;
+                      })()}
                     </span>
                     <CommandShortcut className="shrink-0 tracking-normal">
                       {formatRelativeTime(ts, locale)}
@@ -791,7 +809,10 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
         </CommandList>
 
         <CommandSeparator />
-        <div className="flex items-center justify-between px-2.5 py-2 text-fs-xs text-text-muted">
+        {indexPending ? (
+          <div className="px-2.5 pt-2 text-fs-xs text-text-muted">{indexPending}</div>
+        ) : null}
+        <div className="flex items-center justify-between gap-2 px-2.5 py-2 text-fs-xs text-text-muted">
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
             <span className="inline-flex items-center gap-1.5">
               <Kbd>Esc</Kbd>
@@ -822,9 +843,13 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
             </span>
           </div>
           {serverPending ? (
-            <span>{text("Searching history…", "正在搜索历史…")}</span>
+            <span className="shrink-0 whitespace-nowrap">{text("Searching history…", "正在搜索历史…")}</span>
           ) : trimmedSearch ? (
-            <span>{text(`${visibleCount} results`, `${visibleCount} 条结果`)}</span>
+            <span className="shrink-0 whitespace-nowrap">
+              {visibleCount < totalCount
+                ? text(`Showing ${visibleCount} of ${totalCount}`, `显示 ${visibleCount} / ${totalCount} 项`)
+                : text(visibleCount === 1 ? "1 result" : `${visibleCount} results`, `${visibleCount} 条结果`)}
+            </span>
           ) : null}
         </div>
       </Command>

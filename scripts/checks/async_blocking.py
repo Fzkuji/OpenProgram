@@ -2,10 +2,22 @@
 
 A blocking call in a coroutine stops the event loop: every reply and socket
 push waits while it runs. This check reads ``openprogram/`` with ``ast`` and
-reports calls from an explicit list (``time.sleep``, ``requests.get``,
-``subprocess.run`` and the like) made directly in an ``async def`` body.
+reports what an ``async def`` body does itself:
+
+* a call from an explicit list: ``time.sleep``, ``requests.get``,
+  ``subprocess.run``, ``open``, ``shutil.copy``, ``sqlite3.connect`` and the like;
+* a method that reads or writes a file (``path.read_text()``) or runs SQL
+  (``connection.execute()``);
+* a store: a call of a function named like ``get_trace_store`` or
+  ``default_db``, whose first call opens its database, and a method of what it
+  returned. An awaited method is the store's own asynchronous one;
+* an ``import`` of a module that the Worker's start does not load, since the
+  first caller then reads and runs it.
+
 A call inside a nested ``def`` or ``lambda`` is not reported: that is how
-work is handed to ``asyncio.to_thread`` or an executor.
+work is handed to ``asyncio.to_thread`` or an executor. A call that a helper
+function hides is found by the tests of the server
+(``tests/support/loop_guard.py``).
 
 The hits that existed when the check was turned on are recorded per file in
 ``async_blocking_baseline.json``; a file's count may only fall
@@ -35,6 +47,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "openprogram"
 BASELINE = ROOT / "scripts" / "checks" / "async_blocking_baseline.json"
 BASELINE_FROM_ROOT = BASELINE.relative_to(ROOT).as_posix()
+#: What the tests of the server reached (tests/support/loop_guard.py), in the same form.
+REACHED_FROM_ROOT = "tests/support/loop_guard_baseline.json"
 
 _HTTP_VERBS = ("get", "post", "put", "patch", "delete", "head", "options", "request")
 BLOCKING = frozenset({
@@ -48,7 +62,32 @@ BLOCKING = frozenset({
     "webbrowser.open", "webbrowser.open_new", "webbrowser.open_new_tab",
     "socket.create_connection", "socket.getaddrinfo", "socket.gethostbyname",
     "input",
+    "open", "io.open", "os.open", "os.listdir", "os.scandir", "os.walk", "os.mkdir", "os.makedirs",
+    "os.remove", "os.unlink", "os.rmdir", "os.removedirs", "os.rename", "os.replace", "os.fsync",
+    "shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree", "shutil.move", "shutil.rmtree",
+    "shutil.make_archive", "shutil.unpack_archive",
+    "tempfile.mkstemp", "tempfile.mkdtemp", "tempfile.TemporaryDirectory",
+    "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
+    "sqlite3.connect",
 })
+#: Builtins, which need no import.
+_BUILTINS = frozenset({"input", "open"})
+#: Methods with these names read or write files or a database, whatever they
+#: belong to. One of an asynchronous library is awaited, and is not reported.
+METHODS = frozenset({
+    "read_text", "read_bytes", "write_text", "write_bytes", "iterdir", "rglob", "mkdir", "unlink", "rmdir",
+    "execute", "executemany", "executescript", "commit", "fetchone", "fetchall",
+})
+#: What the rule for names with a prefix writes before the name.
+STORE, IMPORT = "store ", "import "
+_STORE_GETTER = re.compile(r"_?(?:get|open|default|active)_(?:\w+_)?(?:store|db|database|ledger)$")
+#: Not named like stores, and open a database when they are made or first used.
+_ALSO_STORES = frozenset({
+    "get_abac_policy_engine", "get_dlp_engine", "get_prompt_rollout_manager", "get_sandbox_manager",
+})
+#: The Worker imports these before it listens; what they import with them is loaded too.
+_START = ("openprogram.interfaces.server.server",)
+_START_FUNCTIONS = ("create_app", "start_server")
 _ALLOW = re.compile(r"#\s*blocking-ok:\s*\S")
 
 Baseline = dict[str, dict[str, int]]  # path -> call -> count
@@ -90,53 +129,155 @@ def _qualified(call: ast.Call, aliases: dict[str, str]) -> str | None:
     if head in aliases:
         resolved = aliases[head]
         return f"{resolved}.{rest}" if rest else resolved
-    return dotted if dotted == "input" else None
+    return dotted if dotted in _BUILTINS else None
 
 
-def _direct_calls(function: ast.AsyncFunctionDef) -> Iterable[ast.Call]:
-    """Calls that run on the event loop when the coroutine runs."""
-    stack: list[ast.AST] = [*function.args.defaults, *function.args.kw_defaults, *function.body]
-    stack = [node for node in stack if node is not None]
+def _own_nodes(function: ast.AsyncFunctionDef) -> Iterable[tuple[ast.AST, bool]]:
+    """(node, awaited) for what runs on the event loop when the coroutine runs."""
+    stack: list[tuple[ast.AST, bool]] = [
+        (node, False) for node in (*function.args.defaults, *function.args.kw_defaults, *function.body) if node]
     while stack:
-        node = stack.pop()
+        node, awaited = stack.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             continue
-        if isinstance(node, ast.Call):
-            yield node
-        stack.extend(ast.iter_child_nodes(node))
+        yield node, awaited
+        waits = isinstance(node, ast.Await)
+        stack.extend((child, waits) for child in ast.iter_child_nodes(node))
 
 
-def hits(source: str, path: str = "<source>") -> list[tuple[int, str]]:
-    """(line, call) for each blocking call made directly inside an ``async def``."""
+def _store_getter(call: ast.AST) -> str | None:
+    dotted = _dotted(call.func) if isinstance(call, ast.Call) else None
+    name = dotted.rsplit(".", 1)[-1] if dotted else ""
+    return name if name in _ALSO_STORES or _STORE_GETTER.match(name) else None
+
+
+def _imported(node: ast.Import | ast.ImportFrom, module: str, package: bool) -> list[str]:
+    """The modules an import statement names, and what may be modules in them."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    base = node.module or ""
+    if node.level:
+        parts = module.split(".")
+        parts = parts[:len(parts) - node.level + package]
+        base = ".".join([*parts, base] if base else parts)
+    return [base, *(f"{base}.{alias.name}" for alias in node.names)]
+
+
+def _module_name(path: str) -> str:
+    return path.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+
+
+def hits(source: str, path: str = "<source>", started: frozenset[str] | None = None) -> list[tuple[int, str]]:
+    """(line, what) for each blocking call made directly inside an ``async def``.
+
+    ``started``: the modules loaded at the start (:func:`startup_modules`);
+    without them, imports are not looked at.
+    """
+    if "async def" not in source:
+        return []
     tree = ast.parse(source, filename=path)
     lines = source.splitlines()
     aliases = _aliases(tree)
     found: list[tuple[int, str]] = []
+
+    def report(node: ast.AST, name: str) -> None:
+        last = getattr(node, "end_lineno", None) or node.lineno
+        above = lines[node.lineno - 2] if node.lineno >= 2 else ""
+        own = lines[node.lineno - 1:last]
+        if not (any(_ALLOW.search(line) for line in own) or (
+                above.lstrip().startswith("#") and _ALLOW.search(above))):
+            found.append((node.lineno, name))
+
     for function in ast.walk(tree):
         if not isinstance(function, ast.AsyncFunctionDef):
             continue
-        for call in _direct_calls(function):
-            name = _qualified(call, aliases)
-            if name not in BLOCKING:
+        nodes = list(_own_nodes(function))
+        #: Local names that hold a store, by the function that returned it.
+        stores = {target.id: getter for node, _ in nodes if isinstance(node, ast.Assign)
+                  for getter in [_store_getter(node.value)] if getter
+                  for target in node.targets if isinstance(target, ast.Name)}
+        for node, awaited in nodes:
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and started is not None:
+                named = _imported(node, _module_name(path), path.endswith("__init__.py"))
+                first = named if isinstance(node, ast.Import) else named[:1]
+                for module in first:
+                    if module.split(".")[0] not in sys.stdlib_module_names and module not in started:
+                        report(node, IMPORT + module)
+            if not isinstance(node, ast.Call):
                 continue
-            last = getattr(call, "end_lineno", None) or call.lineno
-            above = lines[call.lineno - 2] if call.lineno >= 2 else ""
-            own = lines[call.lineno - 1:last]
-            if any(_ALLOW.search(line) for line in own) or (
-                    above.lstrip().startswith("#") and _ALLOW.search(above)):
+            name = _qualified(node, aliases)
+            if name in BLOCKING:
+                report(node, name)
                 continue
-            found.append((call.lineno, name))
+            if awaited:
+                continue
+            getter = _store_getter(node)
+            if getter:
+                report(node, STORE + getter)
+            elif isinstance(node.func, ast.Attribute):
+                owner = node.func.value
+                store = stores.get(owner.id) if isinstance(owner, ast.Name) else _store_getter(owner)
+                if store:
+                    report(node, f"{STORE}{store}.{node.func.attr}")
+                elif node.func.attr in METHODS:
+                    report(node, f".{node.func.attr}")
     return sorted(found)
+
+
+def _runs_at_import(body: Iterable[ast.AST]) -> Iterable[ast.Import | ast.ImportFrom]:
+    stack = list(body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
+            stack.extend(node.orelse)
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+        elif isinstance(node, (ast.stmt, ast.ExceptHandler)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def startup_modules(root: Path = ROOT) -> frozenset[str]:
+    """The modules the Worker has loaded when it listens, read from the import statements."""
+    loaded: set[str] = set()
+    waiting = list(_START)
+    while waiting:
+        parts = waiting.pop().split(".")
+        for end in range(1, len(parts) + 1):
+            module = ".".join(parts[:end])
+            if module in loaded:
+                continue
+            if parts[0] != PACKAGE:
+                loaded.add(module)
+                continue
+            base = root.joinpath(*parts[:end])
+            package = (base / "__init__.py").is_file()
+            file = base / "__init__.py" if package else base.with_suffix(".py")
+            if not file.is_file():
+                continue
+            loaded.add(module)
+            tree = ast.parse(file.read_text(encoding="utf-8"))
+            bodies = [tree.body]
+            if module in _START:
+                bodies += [node.body for node in tree.body
+                           if isinstance(node, ast.FunctionDef) and node.name in _START_FUNCTIONS]
+            for body in bodies:
+                for node in _runs_at_import(body):
+                    waiting.extend(_imported(node, module, package))
+    return frozenset(loaded)
 
 
 def counts_for(paths: Iterable[str], root: Path = ROOT) -> tuple[Baseline, dict[str, list[tuple[int, str]]]]:
     counts: Baseline = {}
     detail: dict[str, list[tuple[int, str]]] = {}
+    started = startup_modules(root)
     for path in paths:
         file = root / path
         if not file.is_file():
             continue
-        found = hits(file.read_text(encoding="utf-8"), path)
+        found = hits(file.read_text(encoding="utf-8"), path, started)
         if found:
             detail[path] = found
             counts[path] = dict(Counter(name for _line, name in found))
@@ -198,31 +339,32 @@ def in_package(path: str) -> bool:
     return bool(pure.parts) and pure.parts[0] == PACKAGE and pure.suffix == ".py"
 
 
-def _git_show(revision: str, root: Path) -> str | None:
-    done = subprocess.run(["git", "show", f"{revision}:{BASELINE_FROM_ROOT}"], cwd=root,
+def _git_show(revision: str, root: Path, file: str) -> str | None:
+    done = subprocess.run(["git", "show", f"{revision}:{file}"], cwd=root,
                           capture_output=True, text=True)
     return done.stdout if done.returncode == 0 else None
 
 
 def list_raises(since: str | None, root: Path = ROOT) -> int:
-    log = ["git", "log", "--format=%H%x09%ad%x09%s", "--date=short"]
-    if since:
-        log.append(f"--since={since}")
-    commits = subprocess.run([*log, "--", BASELINE_FROM_ROOT], cwd=root, check=True,
-                             capture_output=True, text=True).stdout.splitlines()
     total = 0
-    for line in commits:
-        sha, date, subject = line.split("\t", 2)
-        before = _git_show(f"{sha}^", root)
-        if before is None:
-            continue  # the commit that created the baseline
-        found = raises(load_baseline(before), load_baseline(_git_show(sha, root)))
-        if not found:
-            continue
-        total += len(found)
-        print(f"{sha[:10]} {date} {subject}")
-        for path, call, was, count in found:
-            print(f"  {path} {call}: {was} -> {count}")
+    for file in (BASELINE_FROM_ROOT, REACHED_FROM_ROOT):
+        log = ["git", "log", "--format=%H%x09%ad%x09%s", "--date=short"]
+        if since:
+            log.append(f"--since={since}")
+        commits = subprocess.run([*log, "--", file], cwd=root, check=True,
+                                 capture_output=True, text=True).stdout.splitlines()
+        for line in commits:
+            sha, date, subject = line.split("\t", 2)
+            before = _git_show(f"{sha}^", root, file)
+            if before is None:
+                continue  # the commit that created the baseline
+            found = raises(load_baseline(before), load_baseline(_git_show(sha, root, file)))
+            if not found:
+                continue
+            total += len(found)
+            print(f"{sha[:10]} {date} {subject}")
+            for path, call, was, count in found:
+                print(f"  {path} {call}: {was} -> {count}")
     print(f"{total} raised entries" if total else "no baseline raises")
     return 0
 
@@ -249,7 +391,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"{path}: {call} {count}, the baseline allows {allowed}", file=sys.stderr)
         for line, name in detail.get(path, []):
             if name == call:
-                print(f"  {path}:{line} {call}() blocks the event loop inside async def", file=sys.stderr)
+                print(f"  {path}:{line} {name} blocks the event loop inside async def", file=sys.stderr)
     if raised:
         print("\nRun it with asyncio.to_thread(...) or use the async client; if it is fine where it is, "
               "mark the line `# blocking-ok: <reason>`. The baseline is raised only by editing "

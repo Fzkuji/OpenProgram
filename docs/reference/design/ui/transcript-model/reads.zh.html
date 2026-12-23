@@ -31,7 +31,7 @@
 <tr><th scope="row">范围</th><td>每次返回行的读取（首次打开、页、单轮、重连、携带窗口的聊天确认）都会在该 socket 上暂存该会话的写行帧，从捕获之前直到回复的最后一个分片入队。写行帧是 <code translate="no">transcript_update</code>、<code translate="no">transcript_gap</code> 和 <code translate="no">stream_event</code>。</td></tr>
 <tr><th scope="row">终态帧</th><td>终态 <code translate="no">chat_response</code> 帧（<code translate="no">result</code>、<code translate="no">error</code>、<code translate="no">cancelled</code>）只带运行级效果，不写行，所以不暂存。</td></tr>
 <tr><th scope="row">开始与合并</th><td>暂存在事件循环上同步开始，早于读取的第一次线程切换。暂存的连续文本会合并，所以普通流不会填满缓冲。</td></tr>
-<tr><th scope="row">上限</th><td>超过 256 个暂存帧时丢弃缓冲，并在回复后发送一个 <code translate="no">transcript_gap</code>。同一会话的嵌套读取计深度，降到零时刷新。断开连接时清空。</td></tr>
+<tr><th scope="row">上限</th><td>每个会话最多暂存合并后的 256 帧，同一连接上的会话共用 3,008 KiB。超过任一上限时，只清空本次超限会话的缓冲。最外层读取回复后只发送一次 <code translate="no">transcript_gap</code>，跳过这批暂存帧。断开连接时清空所有缓冲。</td></tr>
 <tr><th scope="row">为什么足够</th><td>先持久化后发送意味着捕获之前发出的每一帧都反映在读取结果里。暂存意味着捕获之后编号或发出的每一帧都在回复之后到达。因此文本总是处于读取结果之中或之后，偏移规则会把它裁齐。</td></tr>
 </tbody>
 </table>
@@ -58,6 +58,7 @@
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">请求与回复</th><td>同样的 <code translate="no">load_session</code>，带 <code translate="no">history_before</code>、<code translate="no">history_after</code>、<code translate="no">history_around</code> 或 <code translate="no">history_latest</code>，值可以是任意行 id。最多 25 轮。前后翻页使用 128 KiB 的预算，以减少历史记录对控制消息的延迟。若上次翻页耗时少于 100 毫秒，同一连接、同一版本在两秒内沿同一方向继续请求相邻游标时可以使用 512 KiB。换向时恢复小页。直接定位仍可使用 512 KiB。每页至少能容纳一个完整回合。正文从存储新鲜读取。回复 <code translate="no">session_history_page { id, turns, window, request_id, action }</code>。</td></tr>
+<tr><th scope="row">工具结果</th><td>一轮的全部工具结果共用 256 KiB，读取和更新都是如此。最新的调用保留完整结果，较旧的截到 256 字节的前缀并标上 <code translate="no">truncated</code>，它的卡片用 <code translate="no">get_full_tool_output</code> 读取全文。存储里没有对应工具行的结果、服务商自己执行的搜索，以及带 MCP App 视图的调用保持完整。</td></tr>
 <tr><th scope="row">游标</th><td>不再位于分支上的游标返回 <code translate="no">cursor_not_on_branch</code>，客户端做一次首次读取。读者在历史里所在的那一行同时作废，首次读取不会再请求它。只是前进的 head 不算不匹配。</td></tr>
 <tr><th scope="row">放置</th><td>客户端按 <code translate="no">window.start</code> 放置页，绝不放到末尾：既不相邻也不与已持有跨度重叠的页被丢弃。绘制前按消息 id 恢复。</td></tr>
 <tr id="window-limit"><th scope="row">窗口的上限</th><td>一个视图最多持有六页、每页 25 个回合，或者共 8 MB。超过之后，整页连同它的行从离读者较远的一端移出，所以页面为一个对话保留和绘制的东西始终是一样大。</td></tr>

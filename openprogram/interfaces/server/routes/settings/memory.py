@@ -29,6 +29,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform import json_codec
+
 # How long a save waits for the background writer to finish its transaction
 # before giving up. Long enough to cover one write, short enough that a
 # click does not look hung.
@@ -359,7 +361,10 @@ def register(app):
                 target = root / "topics" / relative
                 current = target if target.is_file() else fallback
                 current_text = current.read_text(encoding="utf-8") if current and current.is_file() else ""
-                from openprogram.state.memory.management.topic_normalization import holds_no_paragraph
+                from openprogram.state.memory.management.topic_normalization import (
+                    holds_no_paragraph,
+                    is_saved_form,
+                )
                 # A Topic left with headings only was removed by its save
                 # (``removed`` below); the editor's base is still those
                 # headings, and they and no file are the same state.
@@ -367,6 +372,9 @@ def register(app):
                     current is None or not current.is_file()
                 ) and isinstance(payload.get("base_content"), str) and holds_no_paragraph(payload["base_content"])
                 if "base_content" in payload and payload["base_content"] != current_text and not missing_base:
+                    if current is not None and current.is_file() and is_saved_form(payload["content"], current_text):
+                        # A save repeated because its answer was lost: it is in place.
+                        return JSONResponse(content={"ok": True, "content": current_text})
                     return JSONResponse(content={"error": "This memory changed elsewhere. Your draft is retained; review the latest version before retrying."}, status_code=409)
 
                 def write(stage):
@@ -397,14 +405,16 @@ def register(app):
                     result["warning"] = message
                 return JSONResponse(content=result)
         except TransactionError as exc:
-            return JSONResponse(content={"error": exc.message}, status_code=400)
+            # Another write holds the lock: nothing is wrong with this one, and
+            # the editor sends it again.
+            status = 503 if exc.code == "CONCURRENT_UPDATE" else 400
+            return JSONResponse(content={"error": exc.message, "code": exc.code}, status_code=status)
 
     @router.post("/api/memory/restore")
     def restore_memory(payload: dict):
         import re
         import subprocess
         from openprogram.state.memory import store
-        from openprogram.state.memory.management.transaction import workspace_write_lock
         path = payload.get("path", "")
         revision = payload.get("revision", "")
         if not isinstance(path, str) or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40,64}", revision):
@@ -423,10 +433,9 @@ def register(app):
             ).stdout
         except (subprocess.SubprocessError, OSError):
             return JSONResponse(content={"error": "This version has no readable document"}, status_code=404)
-        with workspace_write_lock(root, timeout_s=WRITE_LOCK_TIMEOUT_S):
-            return save_document(root, target.relative_to(store.topics_dir().resolve()), {
-                "content": content, "base_content": payload["base_content"],
-            }, restoring=True)
+        return save_document(root, target.relative_to(store.topics_dir().resolve()), {
+            "content": content, "base_content": payload["base_content"],
+        }, restoring=True)
 
     @router.get("/api/memory/source")
     def memory_source(ref: str):
@@ -448,6 +457,7 @@ def register(app):
     @router.get("/api/memory/topics")
     def list_topics():
         from openprogram.state.memory import store
+        from openprogram.state.memory.markdown.file_reads import read_kept
         root = store.topics_dir()
         pages = []
         for path in sorted(root.rglob("*.md")):
@@ -455,7 +465,7 @@ def register(app):
             if relative == Path("core.md"):
                 continue
             try:
-                title = _title_from_file(path, path.stem)
+                title = read_kept(path, "title", lambda path: _title_from_file(path, path.stem))
                 stat = path.stat()
             except OSError:
                 continue
@@ -583,11 +593,6 @@ def register(app):
         from openprogram.state.memory import store
         from openprogram.state.memory.management.config import load_memory_config
 
-        try:
-            import orjson as _orjson
-        except ImportError:
-            _orjson = None
-
         headers = {
             "X-Memory-Recent-Limit": str(load_memory_config().recent_limit),
         }
@@ -601,11 +606,8 @@ def register(app):
                 if not line:
                     continue
                 try:
-                    if _orjson is not None:
-                        events.append(_orjson.loads(line))
-                    else:
-                        events.append(json.loads(line.decode("utf-8", errors="replace")))
-                except (ValueError, UnicodeDecodeError):
+                    events.append(json_codec.loads(line, errors="replace"))
+                except ValueError:
                     continue
         events.reverse()
         return JSONResponse(content=events, headers=headers)

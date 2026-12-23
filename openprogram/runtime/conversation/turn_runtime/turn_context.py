@@ -67,6 +67,38 @@ def _job_worktree(manager):
     return wt if wt is not None and wt.status == WorktreeStatus.ACTIVE else None
 
 
+def sandbox_override_for_turn(req: "TurnRequest", db) -> Optional[bool]:
+    """Resolve the same sandbox switch before and during a turn binding."""
+    from openprogram.runtime.conversation.session_settings.session_config import (
+        SessionRunConfig, load_session_run_config, resolve_branch_settings,
+        sandbox_override_from_config,
+    )
+    if getattr(req, "sandbox_config_frozen", False) or getattr(req, "sandbox_enabled", None) is not None:
+        sandbox_config = SessionRunConfig(sandbox_enabled=req.sandbox_enabled)
+    elif getattr(req, "branch_id", None):
+        # The turn's own branch, read through the one resolver.
+        settings = resolve_branch_settings(
+            req.session_id, req.branch_id, row=db.get_session(req.session_id) or {})
+        sandbox_config = SessionRunConfig(sandbox_enabled=settings.config.sandbox_enabled)
+    else:
+        sandbox_config = load_session_run_config(req.session_id)
+    return sandbox_override_from_config(sandbox_config, req.session_id)
+
+
+def worktree_for_turn(req: "TurnRequest"):
+    """A job's isolated worktree takes precedence over its conversation branch."""
+    from openprogram.state.worktree.manager import get_manager
+
+    manager = get_manager()
+    job = _job_worktree(manager)
+    if job is not None:
+        return job
+    branch = getattr(req, "branch_id", None)
+    if branch:
+        return manager.find_active_for_session(req.session_id, branch)
+    return manager.find_active_for_session(req.session_id)
+
+
 class TurnBindings:
     """Holds the ContextVar tokens for one turn, plus the project baseline."""
 
@@ -101,22 +133,9 @@ class TurnBindings:
     ) -> "TurnBindings":
         self = cls()
         self._req_session_id = req.session_id
-        from openprogram.runtime.conversation.session_settings.session_config import (
-            SessionRunConfig, load_session_run_config, resolve_branch_settings,
-            sandbox_override_from_config,
-        )
-        if getattr(req, "sandbox_config_frozen", False) or getattr(req, "sandbox_enabled", None) is not None:
-            sandbox_config = SessionRunConfig(sandbox_enabled=req.sandbox_enabled)
-        elif getattr(req, "branch_id", None):
-            # The turn's own branch, read through the one resolver.
-            settings = resolve_branch_settings(
-                req.session_id, req.branch_id, row=db.get_session(req.session_id) or {})
-            sandbox_config = SessionRunConfig(sandbox_enabled=settings.config.sandbox_enabled)
-        else:
-            sandbox_config = load_session_run_config(req.session_id)
         # Resolve before binding ContextVars: a missing owning branch fails
         # without falling back to another branch or leaving partial bindings.
-        sandbox_override = sandbox_override_from_config(sandbox_config, req.session_id)
+        sandbox_override = sandbox_override_for_turn(req, db)
         # A normal foreground turn has no outer execution owner. Bind its
         # assistant reply id so every question emitted during this turn is
         # cancellable by exact execution identity. An outer job/subprocess
@@ -198,18 +217,7 @@ class TurnBindings:
             self._environment_token = None
         try:
             from openprogram.state.worktree.context import set_worktree as _set_wt
-            from openprogram.state.worktree.manager import get_manager as _get_wt_mgr
-            _wt_mgr = _get_wt_mgr()
-            # A job bound to its own worktree (a sub-agent run with
-            # isolation) keeps it; otherwise the turn's branch decides:
-            # its own worktree, else a conversation-wide one.
-            _active_wt = _job_worktree(_wt_mgr)
-            if _active_wt is None:
-                _branch = getattr(req, "branch_id", None)
-                _active_wt = (
-                    _wt_mgr.find_active_for_session(req.session_id, _branch)
-                    if _branch else _wt_mgr.find_active_for_session(req.session_id)
-                )
+            _active_wt = worktree_for_turn(req)
             if _env is not None and _env.remote_files:
                 # The project's folder is on that machine: its tools start
                 # there, at the project's path on the machine.

@@ -77,6 +77,7 @@ def _emit(path: str, op: str) -> None:
 
 def read(fs: RemoteFS, file_path: str, offset: int, limit: int) -> str:
     from . import read as local
+    from ._edit_match import line_texts
 
     path, err = resolve_remote(file_path)
     if err:
@@ -105,7 +106,7 @@ def read(fs: RemoteFS, file_path: str, offset: int, limit: int) -> str:
         import mimetypes
         media = mimetypes.guess_type(path)[0] or "application/octet-stream"
         return f"# {host}:{path} (binary, {len(data)} bytes, {media})"
-    lines = data.decode("utf-8", "replace").splitlines()
+    lines = line_texts(data.decode("utf-8", "replace"))
     return local.numbered_page(lines, offset, limit, shown=f"{host}:{path}", path=path)
 
 
@@ -160,7 +161,10 @@ def edit(fs: RemoteFS, file_path: str, old_string: str, new_string: str,
         if refusal:
             return refusal
         assert current is not None
-        text = current.decode("utf-8", "replace")
+        try:
+            text = current.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            return f"Error: {path} is not valid UTF-8 ({exc}) and cannot be edited as text"
         from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit
         match = plan_edit(text, old_string, new_string, replace_all)
         if match.status == "not_found":
@@ -190,6 +194,7 @@ def apply_patch(fs: RemoteFS, sections: list[tuple[str, str, list[str]]]) -> str
 
     drafts: dict[str, Optional[str]] = {}
     originals: dict[str, Optional[bytes]] = {}
+    undecodable: dict[str, UnicodeDecodeError] = {}
     errors: list[str] = []
     try:
         for op, raw_path, body in sections:
@@ -202,8 +207,13 @@ def apply_patch(fs: RemoteFS, sections: list[tuple[str, str, list[str]]]) -> str
                     originals[path] = fs.read_bytes(path)
                 except FileNotFoundError:
                     originals[path] = None
-                drafts[path] = (originals[path].decode("utf-8", "replace")
-                                if originals[path] is not None else None)
+                data = originals[path]
+                try:
+                    drafts[path] = None if data is None else data.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    # Enough to delete it; a write would replace its other bytes too.
+                    drafts[path] = ""
+                    undecodable[path] = exc
             if op == "add":
                 if drafts[path] is not None:
                     errors.append(f"Error: Add File target already exists: {path}")
@@ -219,6 +229,9 @@ def apply_patch(fs: RemoteFS, sections: list[tuple[str, str, list[str]]]) -> str
                     if state != FRESH:
                         errors.append(stale_message(f"{fs.label}:{path}", state))
                         continue
+                if path in undecodable:
+                    errors.append(f"Error: {path} is not valid UTF-8 ({undecodable[path]}) and cannot be patched as text")
+                    continue
                 new_text, err, _, _ = _apply_hunks_to_text(drafts[path] or "", body, path)
                 if err:
                     errors.append(err)
@@ -229,6 +242,7 @@ def apply_patch(fs: RemoteFS, sections: list[tuple[str, str, list[str]]]) -> str
                     errors.append(f"Error: Delete File target not found: {path}")
                 else:
                     drafts[path] = None
+                    undecodable.pop(path, None)
             else:
                 errors.append(f"Error: unknown op {op!r} for {path}")
     except (OSError, ConnectionError) as exc:
@@ -586,6 +600,7 @@ def _mesh_backend(uri: str, *, write: bool = False) -> tuple[MeshExecutionBacken
 def mesh_read(uri: str, offset: int, limit: int) -> str:
     """Read a file on a paired mesh computer via ``mesh://<node>/<project>/<path>``."""
     from . import read as local
+    from ._edit_match import line_texts
 
     try:
         backend, target, canon = _mesh_backend(uri)
@@ -597,7 +612,7 @@ def mesh_read(uri: str, offset: int, limit: int) -> str:
 
     data = text.encode("utf-8", "replace")
     mark_seen(_MeshMachineRef(backend.machine_id), canon, data)
-    lines = text.splitlines()
+    lines = line_texts(text)
     return local.numbered_page(lines, offset, limit, shown=canon, path=target.rel_path)
 
 
@@ -770,6 +785,9 @@ def mesh_edit(
             if bool(res.get("truncated")):
                 return f"Error: refusing to edit truncated remote file {canon} (> 256 KiB limit)"
             text = str(res.get("content") or "")
+            size = res.get("bytes")
+            if isinstance(size, int) and size != len(text.encode("utf-8", "replace")):
+                return f"Error: refusing to edit DLP-redacted or binary remote file {canon}"
         else:
             text = backend.read_file(target.rel_path)
         cur_bytes = text.encode("utf-8", "replace")

@@ -85,7 +85,7 @@ export function SvgPreview({
           src="/visual-frame"
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
-          className="h-full min-h-80 w-full rounded-md border border-(--border-subtle) bg-(--bg-primary)"
+          className="h-full min-h-80 w-full rounded-md border border-(--border-light) bg-(--bg-primary)"
         />
       </div>
     </div>

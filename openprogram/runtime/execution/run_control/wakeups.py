@@ -9,13 +9,13 @@ in a table keyed by the signal that is never copied, and :func:`fire`
 runs it right after the signal is set (Codex: ``or_cancel(&token)`` on the
 stream read, no polling).
 
-A callback registered with a ``loop`` runs on that loop
-(``call_soon_threadsafe``), so a stop from any thread reaches the loop in
-one hop; a loop that has closed is skipped. Without a loop it runs in the
-thread that fires.
+Run stop callbacks directly on their owner loop, using a single
+thread-safe handoff only when crossing threads or loops. Execution
+commands remain deferred: they may be fired inside a store transaction.
 """
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 import threading
@@ -24,73 +24,104 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 _log = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class _Entry:
-    handle: int
-    signal: "weakref.ReferenceType[Any]"
-    callback: Callable[[], None]
-    loop: Any = None
-
-
-_lock = threading.Lock()
-_entries: dict[int, list[_Entry]] = {}
-_execution_entries: dict[str, list[_Entry]] = {}
 _handles = itertools.count(1)
 
 
+@dataclass(frozen=True, slots=True)
+class _Entry:
+    callback: Callable[[], None]
+    loop: asyncio.AbstractEventLoop | None
+    signal: weakref.ReferenceType[Any] | None = None
+
+
+class _Registry:
+    """Index both ways so cleanup never scans unrelated turns under the lock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[int | str, dict[int, _Entry]] = {}
+        self._keys: dict[int, int | str] = {}
+
+    def add(self, key: int | str, entry: _Entry) -> int:
+        handle = next(_handles)
+        with self._lock:
+            self._entries.setdefault(key, {})[handle] = entry
+            self._keys[handle] = key
+        return handle
+
+    def remove(self, handle: int) -> None:
+        with self._lock:
+            key = self._keys.pop(handle, None)
+            if key is None:
+                return
+            bucket = self._entries[key]
+            entry = bucket.pop(handle)
+            if not bucket:
+                del self._entries[key]
+        # Dropping a callback can release arbitrary objects, including
+        # owners which unregister their own callbacks.
+        del entry
+
+    def snapshot(self, key: int | str) -> tuple[_Entry, ...]:
+        with self._lock:
+            bucket = self._entries.get(key)
+            return tuple(bucket.values()) if bucket else ()
+
+
+_signals = _Registry()
+_executions = _Registry()
+
+
 def register(signal: Any, callback: Callable[[], None], *, loop: Any = None) -> int:
-    """Run ``callback`` when ``signal`` is fired; returns the handle to
-    :func:`unregister` with. ``loop``: run it on that event loop."""
-    handle = next(_handles)
-    entry = _Entry(handle, weakref.ref(signal), callback, loop)
-    with _lock:
-        _entries.setdefault(id(signal), []).append(entry)
-    return handle
+    """Run callback on the given loop or, if omitted, in the firing thread."""
+    return _signals.add(id(signal), _Entry(callback, loop, weakref.ref(signal)))
 
 
 def unregister(handle: int) -> None:
-    with _lock:
-        for key, entries in list(_entries.items()):
-            kept = [entry for entry in entries if entry.handle != handle]
-            if len(kept) != len(entries):
-                if kept:
-                    _entries[key] = kept
-                else:
-                    del _entries[key]
-                return
+    _signals.remove(handle)
+
+
+def _deliver(entry: _Entry, *, current: asyncio.AbstractEventLoop | None = None) -> None:
+    try:
+        if entry.loop is None or entry.loop is current:
+            entry.callback()
+        elif not entry.loop.is_closed():
+            try:
+                entry.loop.call_soon_threadsafe(entry.callback)
+            except RuntimeError:
+                if not entry.loop.is_closed():
+                    raise
+    except Exception:
+        _log.warning("wakeup failed", exc_info=True)
 
 
 def fire(signal: Any) -> None:
-    """Run what is registered for ``signal`` (it has just been set)."""
-    with _lock:
-        entries = [entry for entry in _entries.get(id(signal), ()) if entry.signal() is signal]
+    """Notify a snapshot of the signal's waiters outside the registry lock."""
+    entries = _signals.snapshot(id(signal))
+    if not entries:
+        return
+    try:
+        current = asyncio.get_running_loop()
+    except RuntimeError:
+        current = None
     for entry in entries:
-        try:
-            if entry.loop is not None:
-                if entry.loop.is_closed():
-                    continue
-                entry.loop.call_soon_threadsafe(entry.callback)
-            else:
-                entry.callback()
-        except RuntimeError:
-            # The loop closed between the check and the call: its turn ended.
-            continue
-        except Exception:
-            _log.warning("stop wakeup failed", exc_info=True)
+        # A stale registration must not match a reused object id.
+        if entry.signal is not None and entry.signal() is signal:
+            _deliver(entry, current=current)
 
 
 def set_and_fire(signal: Any) -> None:
-    """Set ``signal`` and wake what waits on it."""
+    """Set signal and wake what waits on it."""
     signal.set()
     fire(signal)
 
 
 def registered(signal: Any) -> int:
-    """How many callbacks wait on ``signal`` (for tests)."""
-    with _lock:
-        return sum(1 for entry in _entries.get(id(signal), ()) if entry.signal() is signal)
+    """How many callbacks wait on this signal."""
+    return sum(
+        1 for entry in _signals.snapshot(id(signal))
+        if entry.signal is not None and entry.signal() is signal
+    )
 
 
 def register_execution(
@@ -99,45 +130,19 @@ def register_execution(
     *,
     loop: Any = None,
 ) -> int:
-    """Register ``callback`` to fire when an execution command lands for ``execution_id``."""
-    handle = next(_handles)
-    entry = _Entry(handle, weakref.ref(_lock), callback, loop)
-    with _lock:
-        _execution_entries.setdefault(execution_id, []).append(entry)
-    return handle
+    """Register a callback for commands accepted by this execution."""
+    return _executions.add(execution_id, _Entry(callback, loop))
 
 
 def unregister_execution(handle: int) -> None:
-    """Remove an execution wakeup registration by handle."""
-    with _lock:
-        for key, entries in list(_execution_entries.items()):
-            kept = [entry for entry in entries if entry.handle != handle]
-            if len(kept) != len(entries):
-                if kept:
-                    _execution_entries[key] = kept
-                else:
-                    del _execution_entries[key]
-                return
+    _executions.remove(handle)
 
 
 def fire_execution(execution_id: str) -> None:
-    """Notify waiters waiting on ``execution_id`` (e.g., STEER/CANCEL accepted)."""
-    if not execution_id:
-        return
-    with _lock:
-        entries = list(_execution_entries.get(execution_id, ()))
-    for entry in entries:
-        try:
-            if entry.loop is not None:
-                if entry.loop.is_closed():
-                    continue
-                entry.loop.call_soon_threadsafe(entry.callback)
-            else:
-                entry.callback()
-        except RuntimeError:
-            continue
-        except Exception:
-            _log.warning("execution wakeup failed", exc_info=True)
+    """Defer loop-bound command callbacks even on the calling loop."""
+    if execution_id:
+        for entry in _executions.snapshot(execution_id):
+            _deliver(entry)
 
 
 __all__ = [

@@ -140,6 +140,10 @@ def convert_to_llm(messages: list[Any]) -> list[dict[str, Any]]:
                 # rebuilt from these dicts: keep the loop's own notes marked.
                 if getattr(m, "synthetic_note", False):
                     dumped["synthetic_note"] = True
+                if role == "user" and isinstance(m.content, list):
+                    for block, kept in zip(m.content, dumped["content"]):
+                        if getattr(block, "cache_boundary", False):
+                            kept["cache_boundary"] = True
                 result.append(dumped)
             elif hasattr(m, "__dict__"):
                 result.append(dict(m.__dict__))

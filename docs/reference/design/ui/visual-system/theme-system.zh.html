@@ -17,7 +17,7 @@
 <h2 id="flow">从设置到组件</h2>
 <ol>
 <li><strong>选择。</strong>外观：模式（自动、浅色、深色）、主题包、强调色、CSS 覆盖层。字体选项来自 <code translate="no">font-pref.ts</code>。</li>
-<li><strong>保存。</strong>Schema 3：<code translate="no">agentic_theme_style</code> + <code translate="no">agentic_theme_mode</code>；<code translate="no">agentic_theme_accent</code>；<code translate="no">agentic_custom_css_enabled</code>；<code translate="no">agentic_tabrow_color</code>。字体另存 cookie 供首帧使用。</li>
+<li><strong>保存。</strong>Schema 4：<code translate="no">agentic_theme_style</code> + <code translate="no">agentic_theme_mode</code>；<code translate="no">agentic_theme_accent</code>；<code translate="no">agentic_custom_css_enabled</code>；<code translate="no">agentic_tabrow_color</code>。字体另存 cookie 供首帧使用。</li>
 <li><strong>应用。</strong>首帧脚本和 hook 设置 <code translate="no">data-theme</code>、<code translate="no">data-custom-css</code>、强调色令牌和 <code translate="no">--font-sans</code>。</li>
 <li><strong>解析。</strong>主题包的令牌文件。强调色覆盖三个令牌；覆盖层叠在最上面。</li>
 <li><strong>使用。</strong>Tailwind 桥接、CSS 模块和桌面浮层都读令牌。</li>

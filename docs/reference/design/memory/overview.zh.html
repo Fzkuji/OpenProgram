@@ -160,7 +160,7 @@
 </table>
 <dl class="pairs">
 <dt>开关</dt><dd><code translate="no">memory.writer.enabled</code>，默认开</dd>
-<dt>写入只写</dt><dd><code translate="no">runtime/online.py</code> 的 <code translate="no">process()</code> 运行写入器、标记回合、提交并计数；从不整理，所以无论记忆多大，一次写入的开销都一样。标记或提交失败时，计数也会保存。</dd>
+<dt>写入隔离</dt><dd><code translate="no">runtime/online.py</code> 在提取和编辑期间释放工作区锁。安装时在锁内核对来源版本和授权，随后标记回合、提交并计数。过期来源不打标记。已接受的写入即使标记或提交失败也保存计数。整理单独执行。</dd>
 <dt>两个阶段</dt><dd>先提取，再整合；见<a href="#two-phases">两个阶段</a></dd>
 <dt>写入模型</dt><dd>对话聊天用的模型：最新一条助手回复的服务商和模型。只有设置了 <code translate="no">memory.writer.model</code> 才覆盖它。原因：grok-build 的写入器用会话自己的模型，所以用户选什么模型，记忆就在什么模型上工作，不用另配、另付一个模型。</dd>
 <dt>为什么不逐回合</dt><dd>每回合一次模型调用，记忆也会长成对话记录的样子</dd>
@@ -184,10 +184,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">标记</th><td>事务成功后，每个已写入的源节点获得 <code translate="no">metadata.memory_written_scriptorium = &lt;workspace-id&gt;</code>；会话是 DAG</td></tr>
-<tr><th scope="row">写入者</th><td>沿所选分支从末端走到本工作区最近的标记，把未标记的后缀按从旧到新写入</td></tr>
+<tr><th scope="row">标记</th><td>每个已接受的来源节点记录工作区 ID 和写入该来源时的版本摘要</td></tr>
+<tr><th scope="row">写入者</th><td>复核编辑过的来源版本，按从旧到新的顺序写入分支末尾尚未标记的消息</td></tr>
 <tr><th scope="row">分叉</th><td>继承共享前缀上的标记；位置在分支处会改变含义</td></tr>
-<tr><th scope="row">谁打标记</th><td>改动了文件的写入、提取后无可保留内容的批次，或无可保留内容的干净运行，恰好标记其批次（<code translate="no">runtime/online.py</code> 按分支计算待写回合）</td></tr>
+<tr><th scope="row">谁打标记</th><td>改动了文件的写入、提取后无可保留内容的批次，或无可保留内容的干净运行，恰好标记其批次（<code translate="no">runtime/batch_sources.py</code> 按分支选择待写回合）</td></tr>
 <tr><th scope="row">强制写入</th><td>先当前 head，再其他存活分支尖端，不重写共享前缀</td></tr>
 </tbody>
 </table>
@@ -323,6 +323,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <table class="stack fixed">
 <thead><tr><th scope="col">自动检索</th><th scope="col">规则（<code translate="no">local_backend.py</code>、<code translate="no">retrieval/bm25.py</code>）</th></tr></thead>
 <tbody>
+<tr><th scope="row">空的个人记忆工作区</th><td>个人记忆目录完全为空时，自动检索将 Git 初始化推迟到写入或显式初始化工作区时。其他已授权的记忆空间和已启用的项目记忆仍会参与检索。目录内已有文件或备份待恢复时，仍按正常流程初始化。</td></tr>
 <tr><th scope="row">什么都没说的消息</th><td>去掉停用词和口头语后没有实词（“好的继续”、“thanks”）：不检索</td></tr>
 <tr><th scope="row">候选</th><td>取 <code translate="no">top_k</code> 的两倍（至多 10），被门槛去掉的命中给后面相关的让出位置</td></tr>
 <tr><th scope="row">覆盖率</th><td>每个 BM25 命中包含消息实词的比例，按 IDF 加权；0.35 及以上才保留。在一份 1,500 段的记忆上测得：问到的主题的命中在 0.46 到 1.0，BM25Plus 仍排进前五的无关命中在 0 到 0.30。只有向量检索找到的命中没有覆盖率，按分数判断。</td></tr>
@@ -332,6 +333,35 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 </tbody>
 </table>
 <p class="note">原因：OpenClaw 的检索只保留分数门槛以上的命中，并用 <code translate="no">path#lines</code> 标出每条来源。排序总会返回前五，不管相不相关；没标注的段落也找不回它的文件。</p>
+<h3 id="search-index">检索索引</h3>
+<p>运行目录里的 <code translate="no">topics.sqlite</code> 保存每个事件和它每个词的条目。里面只有 Topic 文件已有的内容：不进 Git，也不进备份；文件缺失、损坏，或者由另一版分词规则生成时，会重新生成。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">主题</th><th scope="col">规则（<code translate="no">retrieval/index.py</code>、<code translate="no">retrieval/words.py</code>、<code translate="no">retrieval/bm25.py</code>）</th></tr></thead>
+<tbody>
+<tr><th scope="row">跟随文件</th><td>每次检索列出 Topic 文件，比较时间、大小和 inode。不同的文件才读；内容相同时只更新戳，因为一次安装会替换整个 <code translate="no">topics/</code> 目录树。两个文件持有同一个块 ID 时，归路径靠前的文件，与读取器一致。安装会让索引跟上它自己写的文件，所以下一轮不用再读。</td></tr>
+<tr><th scope="row">暂时读不了的文件或文件夹</th><td>保留原有条目，下一次检索再试</td></tr>
+<tr><th scope="row">一次检索读什么</th><td>消息实词和其中标识符各部分的条目：最多 64 个词，取前 48 个和后 16 个；最多约 30,000 处出现位置，罕见词优先。超出的词只计入覆盖率。没有实词时查找全部词。不再切分任何段落。</td></tr>
+<tr><th scope="row">几乎每段都有的词</th><td>最罕见的那个词总会读，不受上限限制。如果它是唯一要查的词，又出现在 50,000 个段落的几乎每一段里，一次检索用 0.35 秒 CPU</td></tr>
+<tr><th scope="row">词</th><td>一段连续的中日韩字符给出单字和相邻两字，遇到拉丁字母即结束，所以用 <code translate="no">redis</code> 能找到 <code translate="no">用Redis实现</code>。大小写混合的名字保留整体，也保留各部分。日期另作一个词，月份再作一个词。</td></tr>
+<tr><th scope="row">一轮的等待</th><td>自动召回最多用一秒读取变化的文件，然后用已索引的内容回答；其余由线程读完。这一秒由项目记忆和个人记忆、词和向量共用；新段落每 64 个一批编码，这一轮至少等一批。<code translate="no">memory_search</code> 和 CLI 会等全部读完。</td></tr>
+<tr><th scope="row">向量</th><td>按模型和段落文本保存在内存和 <code translate="no">embeddings.sqlite</code> 里。文件变化后只编码新段落。已不存在的段落的向量，比在用的多出 1,000 个时删除。</td></tr>
+<tr><th scope="row">失败</th><td>这一轮在没有记忆的情况下继续。每种失败在一个进程里记一次警告。</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">一轮的首个请求之前</th><th scope="col">100 段</th><th scope="col">5,000 段</th><th scope="col">50,000 段</th></tr></thead>
+<tbody>
+<tr><th scope="row">召回，没有变化</th><td>1 到 2 ms（原 3 到 6）</td><td>9 到 16 ms（原 45 到 250）</td><td>30 到 85 ms（原 470 到 2,870）</td></tr>
+<tr><th scope="row">一个文件变化后的召回</th><td>4 ms（原 25）</td><td>14 ms（原 1,360）</td><td>82 ms（原 21,700）</td></tr>
+<tr><th scope="row">新进程的首次召回，索引已有</th><td>与没有变化时相同（原 31）</td><td>与没有变化时相同（原 1,210）</td><td>与没有变化时相同（原 13,080）</td></tr>
+<tr><th scope="row">生成索引</th><td>30 ms</td><td>0.7 s</td><td>8 s，其中一秒在这一轮里</td></tr>
+<tr><th scope="row">进程内存，磁盘上的索引</th><td>不到 1 MB，0.1 MB</td><td>10 MB，6 MB（原占内存 122 MB）</td><td>15 MB，57 MB（原占内存 1,210 MB）</td></tr>
+<tr><th scope="row">提示词里的 <code translate="no">MEMORY.md</code>、分层和策略</th><td colspan="3">不到 1 ms</td></tr>
+</tbody>
+</table>
+<p class="note">M 系列 Mac 上的 CPU 时间，每个文件十段，中英文各半。一轮不向记忆写入任何内容：它把策略和召回的文本随用户消息保存，后台写入器在回复之后才开始。</p>
+<p class="note">新进程导入 SQLite 支持一次约 150 ms，读过对话的 Worker 已经付过。</p>
+<p class="note">结果在 60 条已知答案的虚构消息和 12 条无关消息上比较（<code translate="no">tests/support/memory_recall_set.py</code>）。答案排第一的占 97%（原 83%），31 条中文消息全部排第一（原 77%）。自动召回给出答案的占 98%（原 87%），每条消息附带 0.07 个其他段落（原 0.10）；12 条无关消息中有 9 条不召回任何内容（原 8 条）。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">混合步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -626,11 +656,12 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row"><code translate="no">policy.py</code></th><td>每次执行的访问和空间</td></tr>
 <tr><th scope="row"><code translate="no">scheduler.py</code></th><td>夜间任务的守护线程；对每份记忆的 <code translate="no">organize_due_spaces()</code></td></tr>
 <tr><th scope="row"><code translate="no">session_watcher.py</code></th><td>空闲会话的写入；<code translate="no">organize_after_scan()</code></td></tr>
+<tr><th scope="row"><code translate="no">waiting_turns.py</code></th><td>哪些轮次可以成为记忆，当前设置除外；按每个对话旁边存好的计数得出有多少在等待</td></tr>
 <tr><th scope="row"><code translate="no">writing.py</code></th><td>累积、写入、校验、夜间任务；选择写入模型</td></tr>
 <tr><th scope="row"><code translate="no">organizing.py</code></th><td>限定范围的整理：范围、分块、步数上限、保存进度</td></tr>
 <tr><th scope="row"><code translate="no">budget.py</code></th><td>每份记忆每天的整理上限</td></tr>
 <tr><th scope="row"><code translate="no">management/</code></th><td>事务、暂存、校验、<code translate="no">verification.py</code>；<code translate="no">filing.py</code> 找出放错位置的笔记、合并单篇文件夹、移动文件；<code translate="no">block_views.py</code> 检查新引用；<code translate="no">agent.py</code> 运行一个阶段并记录历史</td></tr>
-<tr><th scope="row"><code translate="no">retrieval/</code></th><td>BM25、embedding、<code translate="no">fusion.py</code>、<code translate="no">layers.py</code></td></tr>
+<tr><th scope="row"><code translate="no">retrieval/</code></th><td><code translate="no">index.py</code> 和 <code translate="no">words.py</code>（<a href="#search-index">检索索引</a>）、BM25、embedding、<code translate="no">fusion.py</code>、<code translate="no">layers.py</code></td></tr>
 <tr><th scope="row"><code translate="no">markdown/</code></th><td>Topic 格式</td></tr>
 <tr><th scope="row"><code translate="no">prompts/</code></th><td>给写入器的提示</td></tr>
 <tr><th scope="row"><code translate="no">runtime/</code></th><td>节点标记、阈值、派生视图、写入器状态</td></tr>
@@ -644,7 +675,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">写入器</th><td><code translate="no">OpenProgramAgent</code>，<code translate="no">openprogram/runtime/conversation/memory_agent.py</code> 的独立 AgentSession。记忆在 Runtime 之下：通过 <code translate="no">writer_agent.writer_agent()</code> 索取，Runtime 加载时注册工厂。</td></tr>
-<tr><th scope="row">端口</th><td><code translate="no">openprogram/runtime/lower_layers.py</code> 填充 <code translate="no">openprogram/state</code> 的端口：当前会话存储（<code translate="no">store/current.py</code>）、绑定会话和已保存 Agent（<code translate="no">facts/execution.py</code>）、事件总线（<code translate="no">event_sink.py</code>）</td></tr>
+<tr><th scope="row">端口</th><td><code translate="no">openprogram/runtime/lower_layers.py</code> 填充 <code translate="no">openprogram/state</code> 的端口：当前会话存储（<code translate="no">store/current.py</code>）、绑定会话和已保存 Agent（<code translate="no">facts/execution.py</code>）、事件总线（<code translate="no">event_sink.py</code>）。<code translate="no">openprogram/__init__.py</code> 把记忆判断等待轮次的规则交给会话存储（<code translate="no">facts/memory.py</code>）</td></tr>
 <tr><th scope="row">回合策略</th><td>由 <code translate="no">openprogram/runtime/conversation/memory_execution.py</code> 决定；<code translate="no">policy.py</code> 保存策略及其范围</td></tr>
 <tr><th scope="row">模型</th><td>用户自己的登录，无需单独凭据。写入用所属对话的模型；整理用最近使用的，再默认 Agent 的。覆盖：<code translate="no">memory.writer.model</code>（实时）、<code translate="no">openprogram memory sleep --model</code>、<code translate="no">scheduler.start_nightly_reorganizer(model=...)</code>。没有可用模型时抛出 <code translate="no">WriterModelUnavailable</code>。</td></tr>
 <tr><th scope="row">Provider 失败</th><td>认证、授权失败和没有可用模型会暂停所有对话的写入（凭据范围），空闲 watcher 不逐个对话重复</td></tr>

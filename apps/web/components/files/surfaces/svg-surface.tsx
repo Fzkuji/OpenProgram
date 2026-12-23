@@ -117,6 +117,7 @@ export function SvgSurface({
           <div className="inline-flex shrink-0 items-center gap-0.5">
             <button
               type="button"
+              className={previewStyles.subtoolbarButton}
               disabled={!ready}
               aria-pressed={tool === "select"}
               onClick={() => { setTool("select"); run((ed) => ed.setTool("select")); }}
@@ -125,6 +126,7 @@ export function SvgSurface({
             </button>
             <button
               type="button"
+              className={previewStyles.subtoolbarButton}
               disabled={!ready}
               aria-pressed={tool === "draw"}
               onClick={() => { setTool("draw"); run((ed) => ed.setTool("draw")); }}
@@ -134,36 +136,37 @@ export function SvgSurface({
           </div>
           <span className={previewStyles.sep} aria-hidden="true" />
           <div className="inline-flex shrink-0 items-center gap-0.5">
-            <button type="button" disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addText(text("Label", "标签"))); }}>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addText(text("Label", "标签"))); }}>
               {text("Text", "文字")}
             </button>
-            <button type="button" disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addShape("rect")); }}>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addShape("rect")); }}>
               {text("Rect", "矩形")}
             </button>
-            <button type="button" disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addShape("circle")); }}>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addShape("circle")); }}>
               {text("Circle", "圆形")}
             </button>
-            <button type="button" disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addShape("line")); }}>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addShape("line")); }}>
               {text("Line", "直线")}
             </button>
-            <button type="button" disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addShape("arrow")); }}>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} onClick={() => { setTool("select"); run((ed) => ed.addShape("arrow")); }}>
               {text("Arrow", "箭头")}
             </button>
           </div>
           <span className="flex-1" />
           <div className="inline-flex shrink-0 items-center gap-0.5">
-            <button type="button" disabled={!ready} onClick={() => run((ed) => ed.undo())}>{text("Undo", "撤销")}</button>
-            <button type="button" disabled={!ready} onClick={() => run((ed) => ed.redo())}>{text("Redo", "重做")}</button>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} onClick={() => run((ed) => ed.undo())}>{text("Undo", "撤销")}</button>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} onClick={() => run((ed) => ed.redo())}>{text("Redo", "重做")}</button>
           </div>
           <span className={previewStyles.sep} aria-hidden="true" />
           <div className="inline-flex shrink-0 items-center gap-0.5">
-            <button type="button" disabled={!ready} aria-label={text("Zoom out", "缩小")} onClick={() => run((ed) => ed.setZoom(zoom - 0.25))}>−</button>
-            <button type="button" disabled={!ready} onClick={() => run((ed) => ed.resetView())}>{Math.round(zoom * 100)}%</button>
-            <button type="button" disabled={!ready} aria-label={text("Zoom in", "放大")} onClick={() => run((ed) => ed.setZoom(zoom + 0.25))}>+</button>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} aria-label={text("Zoom out", "缩小")} onClick={() => run((ed) => ed.setZoom(zoom - 0.25))}>−</button>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} onClick={() => run((ed) => ed.resetView())}>{Math.round(zoom * 100)}%</button>
+            <button type="button" className={previewStyles.subtoolbarButton} disabled={!ready} aria-label={text("Zoom in", "放大")} onClick={() => run((ed) => ed.setZoom(zoom + 0.25))}>+</button>
           </div>
           <span className={previewStyles.sep} aria-hidden="true" />
           <button
             type="button"
+            className={previewStyles.subtoolbarButton}
             disabled={!ready || exporting}
             onClick={() => {
               const editor = editorRef.current;
@@ -198,7 +201,7 @@ export function SvgSurface({
                       setDrawColor(next);
                       run((ed) => ed.setDrawStyle({ color: next }));
                     }}
-                    className="h-6 w-7 min-w-0 p-0"
+                    className="h-(--ui-button-h-xs) w-(--ui-button-h-sm) min-w-0 cursor-pointer rounded-sm border border-(--border) bg-(--bg-input) p-0.5"
                   />
                 </label>
                 <label className="inline-flex shrink-0 items-center gap-1 text-(--text-secondary)">
@@ -214,7 +217,7 @@ export function SvgSurface({
                       setDrawWidth(next);
                       run((ed) => ed.setDrawStyle({ width: next }));
                     }}
-                    className="w-14 min-w-0"
+                    className={`${previewStyles.subtoolbarInput} w-14 min-w-0`}
                   />
                 </label>
                 {selection ? <span className={previewStyles.sep} aria-hidden="true" /> : null}
@@ -229,7 +232,7 @@ export function SvgSurface({
                     aria-label={text("Fill color", "填充颜色")}
                     value={selection.fill}
                     onChange={(event) => run((ed) => ed.updateSelected({ fill: event.target.value }))}
-                    className="h-6 w-7 min-w-0 p-0"
+                    className="h-(--ui-button-h-xs) w-(--ui-button-h-sm) min-w-0 cursor-pointer rounded-sm border border-(--border) bg-(--bg-input) p-0.5"
                   />
                 </label>
                 <label className="inline-flex shrink-0 items-center gap-1 text-(--text-secondary)">
@@ -239,7 +242,7 @@ export function SvgSurface({
                     aria-label={text("Stroke color", "描边颜色")}
                     value={selection.stroke}
                     onChange={(event) => run((ed) => ed.updateSelected({ stroke: event.target.value }))}
-                    className="h-6 w-7 min-w-0 p-0"
+                    className="h-(--ui-button-h-xs) w-(--ui-button-h-sm) min-w-0 cursor-pointer rounded-sm border border-(--border) bg-(--bg-input) p-0.5"
                   />
                 </label>
                 <input
@@ -249,7 +252,7 @@ export function SvgSurface({
                   aria-label={text("Stroke width", "描边宽度")}
                   value={selection.strokeWidth}
                   onChange={(event) => run((ed) => ed.updateSelected({ strokeWidth: Number(event.target.value) }))}
-                  className="w-14 min-w-0"
+                  className={`${previewStyles.subtoolbarInput} w-14 min-w-0`}
                 />
                 <label className="inline-flex shrink-0 items-center gap-1 text-(--text-secondary)">
                   {text("Opacity", "透明度")}
@@ -264,7 +267,7 @@ export function SvgSurface({
                       const pct = Math.max(5, Math.min(100, Number(event.target.value) || 100));
                       run((ed) => ed.updateSelected({ opacity: pct / 100 }));
                     }}
-                    className="w-14 min-w-0"
+                    className={`${previewStyles.subtoolbarInput} w-14 min-w-0`}
                   />
                 </label>
                 {selection.textSize !== undefined ? (
@@ -275,15 +278,15 @@ export function SvgSurface({
                     aria-label={text("Font size", "字号")}
                     value={Math.round(selection.textSize)}
                     onChange={(event) => run((ed) => ed.updateSelected({ textSize: Number(event.target.value) }))}
-                    className="w-14 min-w-0"
+                    className={`${previewStyles.subtoolbarInput} w-14 min-w-0`}
                   />
                 ) : null}
                 <span className={previewStyles.sep} aria-hidden="true" />
                 <div className="inline-flex shrink-0 items-center gap-0.5">
-                  <button type="button" onClick={() => run((ed) => ed.bringForward())}>{text("Up", "上移")}</button>
-                  <button type="button" onClick={() => run((ed) => ed.sendBackward())}>{text("Down", "下移")}</button>
-                  <button type="button" onClick={() => run((ed) => ed.duplicateSelected())}>{text("Duplicate", "复制")}</button>
-                  <button type="button" onClick={() => run((ed) => ed.deleteSelected())}>{text("Delete", "删除")}</button>
+                  <button type="button" className={previewStyles.subtoolbarButton} onClick={() => run((ed) => ed.bringForward())}>{text("Up", "上移")}</button>
+                  <button type="button" className={previewStyles.subtoolbarButton} onClick={() => run((ed) => ed.sendBackward())}>{text("Down", "下移")}</button>
+                  <button type="button" className={previewStyles.subtoolbarButton} onClick={() => run((ed) => ed.duplicateSelected())}>{text("Duplicate", "复制")}</button>
+                  <button type="button" className={previewStyles.subtoolbarButton} onClick={() => run((ed) => ed.deleteSelected())}>{text("Delete", "删除")}</button>
                 </div>
               </>
             ) : null}
@@ -291,7 +294,7 @@ export function SvgSurface({
         ) : null}
       </div>
       {warnings.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2 border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-1.5 text-fs-xs text-(--text-secondary)">
+        <div className="flex flex-wrap items-center gap-2 border-b border-(--border-light) bg-(--bg-secondary) px-3 py-1.5 text-fs-xs text-(--text-secondary)">
           <span>
             {text(
               `This SVG uses features (${warnings.join(", ")}) that visual editing may simplify on save.`,
@@ -299,7 +302,7 @@ export function SvgSurface({
             )}
           </span>
           {onSwitchToSource ? (
-            <button type="button" className="underline" onClick={onSwitchToSource}>
+            <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-text-primary underline" onClick={onSwitchToSource}>
               {text("Edit XML source instead", "改用 XML 源码编辑")}
             </button>
           ) : null}

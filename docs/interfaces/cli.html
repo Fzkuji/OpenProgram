@@ -9,6 +9,7 @@
 <tbody>
 <tr><th scope="row">Running (Desktop App, <code translate="no">openprogram worker start</code>, foreground <code translate="no">openprogram web</code>)</th><td>That worker, live in its Web UI session</td><td>Built-in browser, channel bridges, the session's settings</td></tr>
 <tr><th scope="row">None, or <code translate="no">--standalone</code> (<code translate="no">OPENPROGRAM_PRINT_IN_PROCESS=1</code>)</th><td>This process</td><td>Neither browser nor channels</td></tr>
+<tr><th scope="row">Unable to verify the Worker</th><td>No submission</td><td>Exit 1 with <code translate="no">worker_unverified</code>. Check the active profile and <code translate="no">openprogram worker status</code>.</td></tr>
 </tbody>
 </table>
 <table class="stack">
@@ -18,6 +19,7 @@
 <tr><th scope="row">Ctrl-C or SIGTERM</th><td>Stops the turn on the worker, as the Web UI's stop button does, and waits up to 30 seconds for it to end (2 seconds once a second signal comes); exit code 130, or 143 for SIGTERM. A worker restart during that wait does not lose the stop: the command reconnects and stops the turn on the worker that comes back. If the worker did not confirm the stop, stderr says the turn may still be running</td></tr>
 <tr><th scope="row">Stopped in the Web UI</th><td><code translate="no">[cancelled]</code> on stderr, exit code 130; the partial reply stays in the session</td></tr>
 <tr><th scope="row">Worker error</th><td>Printed to stderr, exit code 1</td></tr>
+<tr><th scope="row">The turn's end cannot be recorded (a full disk)</th><td>After 30 seconds the reason goes to stderr, exit code 1; the worker goes on trying</td></tr>
 <tr><th scope="row">Worker restart (deploy, update)</th><td>The command reconnects and follows the same turn to its end</td></tr>
 <tr><th scope="row">No worker back within three minutes, or the turn was interrupted</th><td>The command says so; the Web UI session shows where it stopped</td></tr>
 </tbody>
@@ -58,7 +60,11 @@ openprogram sessions send a41c "use the new one"</code></pre>
 <tr><th scope="row"><code translate="no">·</code></th><td>Idle</td></tr>
 </tbody>
 </table>
-<p><code translate="no">sessions watch</code> ends with 0 when the conversation is done, 1 when it still runs after <code translate="no">--timeout</code> or failed, and 3 at once when it needs your answer.</p>
+<p><code translate="no">sessions send</code> waits for a reply by default. Set <code translate="no">--timeout</code> to a positive whole number of seconds (default 300, capped at 3600). This also applies to <code translate="no">--output-format stream-json</code>.</p>
+<p>A timeout exits with code 1. A Worker turn may continue, so check the session or execution before sending again. In standalone mode, the CLI stops only the turn it started and allows time for cleanup.</p>
+<p>Use <code translate="no">sessions send --no-wait</code> to get an <code translate="no">execution_id</code> after the Worker accepts the message. Use <code translate="no">sessions watch</code> with that ID to follow the specific run. If a send ends with an unconfirmed outcome, check <code translate="no">sessions read</code> before sending again. The Worker may already have the message.</p>
+<p><code translate="no">sessions watch</code> and <code translate="no">sessions stop</code> need a running Worker. Watching exits with 0 when work finishes, 3 when it needs your answer and 1 on timeout, failure, cancellation or an unconfirmed result. A timeout ends the wait and leaves the run alone.</p>
+<p>With the Worker stopped, you can read stored history and send an ordinary prompt to a whole session. Choose <code translate="no">--standalone</code> to run that prompt in this process. Branch delivery, <code translate="no">--from</code>, <code translate="no">--steer</code> and <code translate="no">--no-wait</code> require the Worker’s session commands and cannot be combined with <code translate="no">--standalone</code> or <code translate="no">--output-format stream-json</code>.</p>
 <p><code translate="no">sessions delete</code> asks before it deletes for good. A script, or <code translate="no">--json</code>, passes <code translate="no">--yes</code>; without it nothing is deleted and the exit code is 2.</p>
 <h2>Isolate an environment</h2>
 <pre translate="no"><code>openprogram --profile ci --print "..."</code></pre>

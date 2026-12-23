@@ -6,10 +6,10 @@ import logging
 import json
 import uuid
 
+from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from openprogram.state.store.session.conversation_work import run_for_conversation
 from openprogram.state.store.session.graph.branches import (  # noqa: F401
     _attach_info,
-    _attach_ref,
     _extract_attach_session_id,
     _is_merge_temp_attach,
     _extract_attach_label,
@@ -22,6 +22,7 @@ from openprogram.state.store.session.graph.branches import (  # noqa: F401
     _spawned_heads,
     build_branches_payload,
 )
+from openprogram.state.store.session.reading.parts import attach_of
 
 _log = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ async def handle_list_branches(ws, cmd: dict):
         include_graph=include_graph,
     )
     await ws.send_text(json.dumps(
-        {"type": "branches_list", "data": payload}, default=str))
+        {"type": "branches_list", "data": {**payload, **request_reference(cmd, "list_branches")}}, default=str))
 
 
 async def handle_checkout_branch(ws, cmd: dict):
@@ -63,7 +64,7 @@ async def handle_checkout_branch(ws, cmd: dict):
             _checkout_branch, _s, cmd, session_id, head_msg_id)
     await ws.send_text(json.dumps({
         "type": "branch_checked_out",
-        "data": {"session_id": session_id, "head_msg_id": head_msg_id,
+        "data": {**request_reference(cmd, "checkout_branch"), "session_id": session_id, "head_msg_id": head_msg_id,
                   "ok": ok, "error": err, "workspace_alignment": alignment,
                   **({"active_branch_id": active_branch_id} if active_branch_id else {})},
     }, default=str))
@@ -141,28 +142,40 @@ async def handle_resolve_workspace_alignment(ws, cmd: dict):
     }, default=str))
 
 
-def _stored_head(session_id: str):
-    """The conversation's head, read under its lock (callers run this off
-    the event loop); ``None`` when it has none."""
+def _stored_head(session_id: str, cmd: dict) -> tuple[str | None, str | None]:
+    """Resolve the implicit target and its guard from one session record."""
     try:
         from openprogram.runtime.context.session_database import default_db
-        return (default_db().get_session(session_id) or {}).get("head_id")
+        row = default_db().get_session(session_id) or {}
     except Exception:
-        # No stored head: the caller's missing-head check answers the client.
         _log.debug("head lookup failed for session %s", session_id, exc_info=True)
-        return None
+        row = {}
+    if "expected_branch_id" in cmd:
+        expected = cmd["expected_branch_id"]
+        active = row.get("active_branch_id")
+        if not isinstance(expected, str) or not expected.strip() or not active:
+            return None, "The selected branch is unknown. Reload the conversation."
+        if active != expected:
+            return None, "The selected branch changed. Reload the conversation."
+        if not row.get("head_id"):
+            return None, "The selected branch has no head."
+    return row.get("head_id"), None
+
+
+async def _branch_head(session_id: str | None, cmd: dict) -> tuple[str | None, str | None]:
+    head = cmd.get("head_msg_id")
+    if head or not session_id:
+        return head, None
+    return await run_for_conversation(session_id, _stored_head, session_id, cmd)
 
 
 async def handle_rename_branch(ws, cmd: dict):
     session_id = cmd.get("session_id")
-    head_msg_id = cmd.get("head_msg_id")
+    head_msg_id, err = await _branch_head(session_id, cmd)
     new_name = (cmd.get("name") or "").strip()
     ok = False
-    err = None
-    if not head_msg_id and session_id:
-        head_msg_id = await run_for_conversation(session_id, _stored_head, session_id)
     if not session_id or not head_msg_id or not new_name:
-        err = "session_id, head_msg_id, name all required"
+        err = err or "session_id, head_msg_id, name all required"
     elif len(new_name) > 80:
         err = "name too long (max 80)"
     else:
@@ -177,7 +190,7 @@ async def handle_rename_branch(ws, cmd: dict):
             err = f"{type(e).__name__}: {e}"
     await ws.send_text(json.dumps({
         "type": "branch_renamed",
-        "data": {"session_id": session_id, "head_msg_id": head_msg_id,
+        "data": {**request_reference(cmd, "rename_branch"), "session_id": session_id, "head_msg_id": head_msg_id,
                   "name": new_name, "ok": ok, "error": err},
     }, default=str))
 
@@ -185,14 +198,11 @@ async def handle_rename_branch(ws, cmd: dict):
 async def handle_auto_name_branch(ws, cmd: dict):
     """AI-generated short branch label from the branch's tail context."""
     session_id = cmd.get("session_id")
-    head_msg_id = cmd.get("head_msg_id")
-    if not head_msg_id and session_id:
-        head_msg_id = await run_for_conversation(session_id, _stored_head, session_id)
+    head_msg_id, err = await _branch_head(session_id, cmd)
     ok = False
-    err = None
     name = None
     if not session_id or not head_msg_id:
-        err = "session_id and head_msg_id required"
+        err = err or "session_id and head_msg_id required"
     else:
         try:
             from openprogram.runtime.context.session_database import default_db
@@ -234,7 +244,7 @@ async def handle_auto_name_branch(ws, cmd: dict):
             err = f"{type(e).__name__}: {e}"
     await ws.send_text(json.dumps({
         "type": "branch_renamed",
-        "data": {"session_id": session_id, "head_msg_id": head_msg_id,
+        "data": {**request_reference(cmd, "auto_name_branch"), "session_id": session_id, "head_msg_id": head_msg_id,
                   "name": name, "ok": ok, "error": err, "auto": True},
     }, default=str))
 
@@ -272,18 +282,15 @@ async def handle_delete_branch(ws, cmd: dict):
     """
     from openprogram.interfaces.server import server as _s
     session_id = cmd.get("session_id")
-    head_msg_id = cmd.get("head_msg_id")
-    if not head_msg_id and session_id:
-        head_msg_id = await run_for_conversation(session_id, _stored_head, session_id)
+    head_msg_id, err = await _branch_head(session_id, cmd)
     ok = False
-    err = None
     deleted = 0
     new_head = None
     refusal = None
     tail = None
     owner = f"branch_delete_{uuid.uuid4().hex}"
     if not session_id or not head_msg_id:
-        err = "session_id and head_msg_id required"
+        err = err or "session_id and head_msg_id required"
     else:
         try:
             from openprogram.runtime.context.session_database import default_db
@@ -306,7 +313,7 @@ async def handle_delete_branch(ws, cmd: dict):
             _delete_held_branch, _s, session_id, head_msg_id, owner)
     await ws.send_text(json.dumps({
         "type": "branch_deleted",
-        "data": {"session_id": session_id, "head_msg_id": head_msg_id,
+        "data": {**request_reference(cmd, "delete_branch"), "session_id": session_id, "head_msg_id": head_msg_id,
                   "ok": ok, "deleted": deleted,
                   "new_head": new_head, "error": err,
                   **({key: refusal[key] for key in ("code", "kind", "branch_id", "blocking")
@@ -353,7 +360,6 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
 
     Every step reads or writes a conversation under its lock, so the
     whole attach runs in a worker thread (``handle_attach_branch``)."""
-    import json as _json
     import time
     import uuid
 
@@ -415,8 +421,7 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
                     continue
                 if m.get("predecessor") != anchor:
                     continue
-                ad = m.get("attach")
-                if isinstance(ad, dict) and (ad.get("head_id") or "").strip() == target_head:
+                if ((attach_of(m) or {}).get("head_id") or "").strip() == target_head:
                     return {
                         "session_id": session_id,
                         "anchor_session_id": anchor_session_id,
@@ -486,23 +491,21 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
             "predecessor": anchor,
             "timestamp": time.time(),
             "agent_id": (anchor_sess.get("agent_id") or "main"),
-            "extra": _json.dumps({
-                "attach": {
-                    # Source session/head the card embeds.
-                    "session_id": session_id,
-                    "head_id": target_head,
-                    "label": target_label,
-                    "manual": True,
-                    # Pinned ContextCommit id at the source branch tip
-                    # the moment this attach pointer was written. Used
-                    # by generator.py to expand the source commit's
-                    # items into the next turn's commit; never updated
-                    # afterwards (the attach is frozen to this
-                    # moment). None when the source branch had no
-                    # commit yet (legacy fallback path).
-                    "source_commit_id": source_commit_id,
-                },
-            }, default=str),
+            "attach": {
+                # Source session/head the card embeds.
+                "session_id": session_id,
+                "head_id": target_head,
+                "label": target_label,
+                "manual": True,
+                # Pinned ContextCommit id at the source branch tip
+                # the moment this attach pointer was written. Used
+                # by generator.py to expand the source commit's
+                # items into the next turn's commit; never updated
+                # afterwards (the attach is frozen to this
+                # moment). None when the source branch had no
+                # commit yet (legacy fallback path).
+                "source_commit_id": source_commit_id,
+            },
         }
         # Write the pointer onto the ANCHOR session (where the card is
         # supposed to appear), not necessarily the source session.

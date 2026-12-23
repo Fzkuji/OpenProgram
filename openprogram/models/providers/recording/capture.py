@@ -33,9 +33,11 @@ import json
 import logging
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import Any, Callable, Iterator, Optional
 
 from openprogram.models import part_ports
+from openprogram.models.providers.shared.wire_history import WireItems, item_values, items_where
 
 _log = logging.getLogger(__name__)
 
@@ -79,9 +81,37 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+class _HistoryUnit:
+    """A unit of a history item: its digest is kept, its text is written
+    again from the item when somebody reads it."""
+
+    __slots__ = ("digest", "label", "row", "_item", "_wire", "_nth")
+    sections: tuple = ()
+
+    def __init__(self, unit: Unit, item: Any, wire: str, nth: int) -> None:
+        self.digest, self.label = unit.digest, unit.label
+        #: The unit as the prefix check keeps it.
+        self.row = [self.digest, self.label]
+        self._item, self._wire, self._nth = item, wire, nth
+
+    @property
+    def text(self) -> str:
+        return _item_units(self._item, self._wire)[self._nth].text
+
+    def __eq__(self, other: Any) -> bool:
+        return isinstance(other, _HistoryUnit) and self.row == other.row
+
+    __hash__ = None  # type: ignore[assignment]
+
+
 @dataclass(frozen=True)
 class CapturedRequest:
-    """One request as its adapter serialized it."""
+    """One request as its adapter serialized it.
+
+    The history items of ``body`` are the adapter's own when they are kept
+    between requests (``shared.wire_history``): their units are worked out
+    once per item, not once per request.
+    """
 
     wire: str
     provider: str
@@ -89,8 +119,22 @@ class CapturedRequest:
     model_id: str
     body: dict = field(repr=False)
 
-    def units(self) -> list[Unit]:
-        return _UNITS.get(self.wire, _whole_body)(self.body)
+    def head_units(self) -> list[Unit]:
+        """The tools and system texts: what stands before the history."""
+        return _HEADS.get(self.wire, lambda _body: [])(self.body)
+
+    def history_units(self) -> list[Any]:
+        """The history's units, in order."""
+        if self.wire not in _HEADS:
+            return [Unit("body", _canonical(_unmarked(wire_body(self.body))))]
+        items = _history_of(self.wire, self.body) or []
+        found = item_values(items, _HISTORY_UNITS[self.wire])
+        if found and _is_system(self.wire, items[0]):
+            found[0] = ()
+        return list(chain.from_iterable(found))
+
+    def units(self) -> list[Any]:
+        return [*self.head_units(), *self.history_units()]
 
     def settings(self) -> dict[str, Any]:
         """The request fields outside the prefix that still decide whether a
@@ -231,7 +275,7 @@ def capture_request(model: Any, body: Any, *, wire: str) -> None:
             provider=str(getattr(model, "provider", "") or ""),
             api=str(getattr(model, "api", "") or ""),
             model_id=str(getattr(model, "id", "") or ""),
-            body=wire_body(body),
+            body=wire_body(body) if scopes else _shared_body(body, wire),
         )
     except Exception:
         _log.warning("request body not captured for %s", getattr(model, "id", model), exc_info=True)
@@ -277,6 +321,34 @@ def wire_body(body: Any) -> dict:
         plain.update(extra)
     for key in _TRANSPORT_KEYS:
         plain.pop(key, None)
+    return plain
+
+
+def _history_at(wire: str, body: dict) -> tuple[dict, str]:
+    """Where the history items of a body of this wire are."""
+    if wire == GOOGLE:
+        return (body["request"] if isinstance(body.get("request"), dict) else body), "contents"
+    return body, "input" if wire == RESPONSES else "messages"
+
+
+def _history_of(wire: str, body: dict) -> Any:
+    holder, name = _history_at(wire, body)
+    return holder.get(name)
+
+
+def _shared_body(body: Any, wire: str) -> dict:
+    """:func:`wire_body` with the kept history items as they are: they are
+    never altered, and copying them would read the whole conversation."""
+    if not isinstance(body, dict):
+        return wire_body(body)
+    holder, name = _history_at(wire, body)
+    items = holder.get(name)
+    if not isinstance(items, WireItems):
+        return wire_body(body)
+    rest = {**holder, name: []}
+    plain = wire_body(rest if holder is body else {**body, "request": rest})
+    kept = WireItems(items, items.kept, items.lead)
+    (plain if holder is body else plain["request"])[name] = kept
     return plain
 
 
@@ -350,91 +422,89 @@ def _text_blocks_units(blocks: Any) -> list[Unit]:
     return units
 
 
-def _block_message_units(messages: Any) -> list[Unit]:
-    """Anthropic and Bedrock messages: one unit per content block, so a
+def _block_message_units(message: Any) -> list[Unit]:
+    """An Anthropic or Bedrock message: one unit per content block, so a
     message that grows by a block still extends the one before it."""
+    role = message.get("role", "")
+    content = message.get("content")
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
     units = []
-    for message in messages or []:
-        if not isinstance(message, dict):
-            continue
-        role = message.get("role", "")
-        content = message.get("content")
-        if isinstance(content, str):
-            content = [{"type": "text", "text": content}]
-        blocks = _unmarked(content or [])
-        for index, block in enumerate(blocks):
-            kind = block.get("type") if isinstance(block, dict) else None
-            if kind is None and isinstance(block, dict):
-                kind = next(iter(block), "block")
-            units.append(Unit(f"history:{role}:{kind}",
-                              _canonical({"role": role, "first": index == 0, "block": block})))
+    for index, block in enumerate(_unmarked(content or [])):
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind is None and isinstance(block, dict):
+            kind = next(iter(block), "block")
+        units.append(Unit(f"history:{role}:{kind}",
+                          _canonical({"role": role, "first": index == 0, "block": block})))
     return units
 
 
-def _anthropic_units(body: dict) -> list[Unit]:
-    return [*_tool_units(body.get("tools")), *_text_blocks_units(body.get("system")),
-            *_block_message_units(body.get("messages"))]
+def _item_units(item: Any, wire: str) -> list[Unit]:
+    """The units of one history item of this wire."""
+    item = json.loads(json.dumps(item, default=_plain, ensure_ascii=False))
+    if not isinstance(item, dict):
+        return [Unit("history:", _canonical(item))] if wire == GOOGLE else []
+    if wire in (ANTHROPIC, BEDROCK):
+        return _block_message_units(item)
+    role = item.get("role")
+    if wire == RESPONSES:
+        role = (role if item.get("type") in (None, "message") else item.get("type")) or "item"
+    return [Unit(f"history:{role or ''}", _canonical(_unmarked(item)))]
 
 
-def _responses_units(body: dict) -> list[Unit]:
-    units = [*_tool_units(body.get("tools")), *_system_units(body.get("instructions") or "")]
-    for index, item in enumerate(body.get("input") or []):
-        if not isinstance(item, dict):
-            continue
-        role = item.get("role")
-        if index == 0 and role in ("system", "developer"):
-            units.extend(_text_blocks_units(item.get("content")))
-            continue
-        kind = role if item.get("type") in (None, "message") else item.get("type")
-        units.append(Unit(f"history:{kind or 'item'}", _canonical(_unmarked(item))))
+def _kept_units(wire: str) -> Callable[[Any], tuple[_HistoryUnit, ...]]:
+    def units(item: Any) -> tuple[_HistoryUnit, ...]:
+        return tuple(_HistoryUnit(unit, item, wire, nth) for nth, unit in enumerate(_item_units(item, wire)))
+
     return units
 
 
-def _completions_units(body: dict) -> list[Unit]:
-    units = _tool_units(body.get("tools"))
-    for index, message in enumerate(body.get("messages") or []):
-        if not isinstance(message, dict):
-            continue
-        role = message.get("role", "")
-        if index == 0 and role in ("system", "developer"):
-            content = message.get("content")
-            if isinstance(content, str):
-                units.extend(_system_units(content))
-            else:
-                units.extend(_text_blocks_units(content))
-            continue
-        units.append(Unit(f"history:{role}", _canonical(_unmarked(message))))
-    return units
+#: Per wire one function, which names the kept column.
+_HISTORY_UNITS = {wire: _kept_units(wire) for wire in (ANTHROPIC, RESPONSES, COMPLETIONS, GOOGLE, BEDROCK)}
 
 
-def _google_units(body: dict) -> list[Unit]:
+def _is_system(wire: str, item: Any) -> bool:
+    """Whether the first history item is the system text, a head unit."""
+    return wire in (RESPONSES, COMPLETIONS) and isinstance(item, dict) and item.get("role") in ("system", "developer")
+
+
+def _system_item_units(wire: str, body: dict) -> list[Unit]:
+    items = _history_of(wire, body) or []
+    return _text_blocks_units(items[0].get("content")) if items and _is_system(wire, items[0]) else []
+
+
+def _anthropic_head(body: dict) -> list[Unit]:
+    return [*_tool_units(body.get("tools")), *_text_blocks_units(body.get("system"))]
+
+
+def _responses_head(body: dict) -> list[Unit]:
+    return [*_tool_units(body.get("tools")), *_system_units(body.get("instructions") or ""),
+            *_system_item_units(RESPONSES, body)]
+
+
+def _completions_head(body: dict) -> list[Unit]:
+    return [*_tool_units(body.get("tools")), *_system_item_units(COMPLETIONS, body)]
+
+
+def _google_head(body: dict) -> list[Unit]:
     request = body.get("request") if isinstance(body.get("request"), dict) else body
     config = request.get("config") if isinstance(request.get("config"), dict) else request
     system = config.get("systemInstruction") or config.get("system_instruction") or {}
     parts = system.get("parts") if isinstance(system, dict) else system
-    units = [*_tool_units(config.get("tools")), *_text_blocks_units(parts or [])]
-    for content in request.get("contents") or []:
-        role = content.get("role", "") if isinstance(content, dict) else ""
-        units.append(Unit(f"history:{role}", _canonical(_unmarked(content))))
-    return units
+    return [*_tool_units(config.get("tools")), *_text_blocks_units(parts or [])]
 
 
-def _bedrock_units(body: dict) -> list[Unit]:
+def _bedrock_head(body: dict) -> list[Unit]:
     tool_config = body.get("toolConfig") or {}
-    return [*_tool_units(tool_config.get("tools")), *_text_blocks_units(body.get("system")),
-            *_block_message_units(body.get("messages"))]
+    return [*_tool_units(tool_config.get("tools")), *_text_blocks_units(body.get("system"))]
 
 
-def _whole_body(body: dict) -> list[Unit]:
-    return [Unit("body", _canonical(_unmarked(body)))]
-
-
-_UNITS: dict[str, Callable[[dict], list[Unit]]] = {
-    ANTHROPIC: _anthropic_units,
-    RESPONSES: _responses_units,
-    COMPLETIONS: _completions_units,
-    GOOGLE: _google_units,
-    BEDROCK: _bedrock_units,
+_HEADS: dict[str, Callable[[dict], list[Unit]]] = {
+    ANTHROPIC: _anthropic_head,
+    RESPONSES: _responses_head,
+    COMPLETIONS: _completions_head,
+    GOOGLE: _google_head,
+    BEDROCK: _bedrock_head,
 }
 
 
@@ -462,7 +532,9 @@ def _settings(wire: str, body: dict) -> dict[str, Any]:
     if wire == ANTHROPIC:
         output = body.get("output_config") if isinstance(body.get("output_config"), dict) else {}
         settings["effort"] = _canonical([body.get("thinking"), output.get("effort")])
-        marker = _first_marker([body.get("tools"), body.get("system"), body.get("messages")])
+        marker = _first_marker([body.get("tools"), body.get("system")])
+        if marker is None:
+            marker = next((found for _at, found in items_where(body.get("messages") or [], _first_marker)), None)
         settings["ttl"] = None if marker is None else marker.get("ttl", "5m")
         settings["format"] = _canonical(output.get("format"))
     elif wire == RESPONSES:

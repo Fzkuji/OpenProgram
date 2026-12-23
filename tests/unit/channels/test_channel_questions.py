@@ -54,18 +54,21 @@ def _durable_registry(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(execution_module, "default_store", lambda: store)
     monkeypatch.setattr(Q, "_registry", QuestionRegistry())
+    # The authorization reads the session's project: another test's "s1" may
+    # be registered in one that this actor has no access to.
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     _STORE, _EXECUTION, _ATTEMPT = store, execution, _attempt
     token = set_current_execution_id(execution.execution_id)
     yield
     reset_current_execution_id(token)
 
 
-def _seed(qid, session_id="s1", kind="ask", options=None, multi=False, schema=None):
+def _seed(qid, session_id="s1", kind="ask", options=None, multi=False, schema=None, questions=None):
     del session_id
     request = {
         "prompt": "?", "options": options or [], "multi": multi,
         "allow_custom": True, "detail": "", "schema": schema or {},
-        "questions": [],
+        "questions": questions or [],
     }
     wait = DurableWaitStore(_STORE).open_wait(
         wait_id=qid, execution_id=_EXECUTION.execution_id,
@@ -126,6 +129,60 @@ def test_answer_without_id_falls_through():
     assert out is None
 
 
+# 每种等待收的答案形状不同
+
+_QUESTIONS = [{"prompt": "Colour?", "options": ["red", "green"], "multi": False, "allow_custom": True},
+              {"prompt": "Sizes?", "options": ["S", "M", "L"], "multi": True, "allow_custom": True}]
+_FORM = {"name": {"type": "string", "required": True}, "count": {"type": "integer"}}
+
+
+@pytest.mark.parametrize(("kind", "extra", "typed", "recorded"), [
+    ("approval", {}, "1", {"answer": "allow", "scope": "once"}),
+    ("approval", {}, "允许", {"answer": "allow", "scope": "once"}),
+    ("approval", {}, "Yes", {"answer": "allow", "scope": "once"}),
+    ("form", {"schema": _FORM}, '{"name": "x", "count": 2}', {"name": "x", "count": 2}),
+    ("form", {"schema": _FORM}, "{“name”: “x”}", {"name": "x"}),
+    ("ask_many", {"questions": _QUESTIONS}, "2；1,3", ["green", ["S", "L"]]),
+    ("ask_many", {"questions": _QUESTIONS}, '["blue", ["M"]]', ["blue", ["M"]]),
+    ("ask_many", {"questions": _QUESTIONS[:1]}, "none; really", ["none; really"]),
+])
+def test_an_answer_reaches_each_kind_of_wait_in_its_own_shape(kind, extra, typed, recorded):
+    _seed("q1", kind=kind, options=["允许", "拒绝"] if kind == "approval" else None, **extra)
+    assert try_handle_question_command(f"/answer q1 {typed}", "s1", actor=_ACTOR) == "✓ 已记录你的回答。"
+    assert get_question_registry().consume("q1") == ("answered", recorded)
+
+
+@pytest.mark.parametrize("typed", ["2", "拒绝", "no"])
+def test_an_approval_can_be_refused_with_answer(typed):
+    _seed("q1", kind="approval", options=["允许", "拒绝"])
+    assert try_handle_question_command(f"/answer q1 {typed}", "s1", actor=_ACTOR) == "✓ 已拒绝该问题。"
+    assert get_question_registry().consume("q1") == ("declined", None)
+
+
+@pytest.mark.parametrize(("kind", "extra", "typed"), [
+    ("approval", {}, "maybe"),
+    ("form", {"schema": _FORM}, "just text"),
+    ("form", {"schema": _FORM}, '{"count": "two"}'),
+    ("ask_many", {"questions": _QUESTIONS}, "1"),
+    ("confirm", {}, "perhaps"),
+])
+def test_an_answer_that_does_not_fit_is_not_called_expired(kind, extra, typed):
+    _seed("q1", kind=kind, **extra)
+    receipt = try_handle_question_command(f"/answer q1 {typed}", "s1", actor=_ACTOR)
+    assert "问题还在等待" in receipt and "/answer q1" in receipt
+    assert get_question_registry().consume("q1") is None
+
+
+def test_a_sender_without_the_owners_authority_is_told_so():
+    from openprogram.runtime.permissions.authority import paired_channel_authority
+
+    _seed("q1", kind="approval", options=["允许", "拒绝"])
+    receipt = try_handle_question_command(
+        "/answer q1 1", "s1", actor=paired_channel_authority("telegram", "a", "9", "Bo"))
+    assert receipt == "你没有权限回答这个问题。"
+    assert get_question_registry().consume("q1") is None
+
+
 # choice 映射
 
 def test_map_choice_index_1based():
@@ -171,3 +228,16 @@ def test_render_form_lists_fields():
     assert "名字" in txt
     assert "fast/slow" in txt
     assert "/answer qF" in txt
+
+
+def test_render_lists_every_question_of_a_batch():
+    txt = _render_question({"id": "qM", "kind": "ask_many", "prompt": "", "questions": _QUESTIONS})
+    assert "1. Colour?" in txt and "2. Sizes?（可多选）" in txt
+    assert "  3) L" in txt
+    assert "/answer qM 1；1" in txt
+
+
+def test_render_offers_free_text_only_where_it_is_accepted():
+    approval = _render_question({"id": "qA", "kind": "approval", "prompt": "允许执行 bash？",
+                                 "options": ["允许", "拒绝"], "allow_custom": False})
+    assert "直接输入答案" not in approval

@@ -220,11 +220,15 @@ def test_terminal_parent_with_active_grandchild_cannot_resume(bound_goal, monkey
     from openprogram.programs.tools.planning.goal import chat
 
     starts = []
-    monkeypatch.setattr(
-        chat,
-        "start_from_controls",
-        lambda sid: starts.append(sid) or {"execution_id": "new-chat"},
-    )
+
+    def start(sid, *, trusted_actor, expected):
+        assert expected == chat.identity(package.load_goal(sid))
+        assert trusted_actor["speaker_kind"] == "owner"
+        assert trusted_actor["authority_tier"] == "owner"
+        starts.append(sid)
+        return {"execution_id": "new-chat"}
+
+    monkeypatch.setattr(chat, "start_from_controls", start)
     child = store.create_execution(
         session_id="bound",
         revision_id=parent.revision_id,

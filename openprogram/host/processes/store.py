@@ -6,13 +6,12 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 import time
 import uuid
 
-MAX_OUTPUT_BYTES = 2 * 1024 * 1024
-MAX_OUTPUT_LINES = 2000
+from .output import HEAD_BYTES, TAIL_BYTES, TRIM_STEP_BYTES, assemble, is_open, pieces
+
 MAX_INPUT_BYTES = 64 * 1024
 LIVE = frozenset({"starting", "running", "stopping"})
 ACTIVE = LIVE | {"unknown"}
@@ -30,69 +29,65 @@ PUBLIC_FIELDS = (
 
 
 def process_identity(pid: int | None) -> str | None:
-    """Read birth identity only; recorded PIDs are never used to send signals."""
+    """Read birth identity only; recorded PIDs are never used to send signals.
+
+    Compare it with ``host._platform.processes.same_start``: records written
+    by earlier versions hold the text ``ps`` printed instead.
+    """
     if not pid:
         return None
-    if sys.platform.startswith("linux"):
-        # Read /proc so an image without ps still runs commands, in the format
-        # `ps -o lstart=` prints, so identities recorded by ps keep matching.
-        return _proc_lstart(pid)
-    if os.name == "posix":
-        value = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="],
-                               capture_output=True, text=True, timeout=3)
-        return value.stdout.strip() or None
     from openprogram.host._platform.processes import process_start_token
-    return process_start_token(pid)
+    token = process_start_token(pid)
+    if token and sys.platform.startswith("linux"):
+        # Linux counts from the computer's start, and a record outlives that.
+        try:
+            return f"{token}:{Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()}"
+        except OSError:
+            pass
+    return token
 
 
-
-_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
-           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-
-
-def _proc_lstart(pid: int, proc_root: str = "/proc") -> str | None:
-    """A process's start time as procps ``ps -o lstart=`` prints it.
-
-    procps takes the boot time from ``btime`` in ``/proc/stat``, adds the
-    process's ``starttime`` clock ticks divided down to whole seconds, and
-    prints the local time with ``ctime`` (C-locale names, day padded with a
-    space).
-    """
-    try:
-        # comm may contain spaces and parentheses; fields begin after its last ')'.
-        fields = Path(proc_root, str(pid), "stat").read_text(encoding="utf-8").rsplit(")", 1)[-1].split()
-        ticks = int(fields[19])
-        boot = next(int(line.split()[1]) for line in Path(proc_root, "stat").read_text(encoding="utf-8").splitlines()
-                    if line.startswith("btime "))
-        when = time.localtime(boot + ticks // os.sysconf("SC_CLK_TCK"))
-    except (OSError, IndexError, ValueError, StopIteration, UnicodeError):
-        return None
-    return (f"{_DAYS[when.tm_wday]} {_MONTHS[when.tm_mon - 1]} {when.tm_mday:2d} "
-            f"{when.tm_hour:02d}:{when.tm_min:02d}:{when.tm_sec:02d} {when.tm_year}")
+#: A command's output, by its position in what the command printed
+#: (``output.py``). ``processes.output`` holds the output of commands that a
+#: supervisor of an earlier version still writes; it reads as the first row.
+_OUTPUT_TABLE = """
+                CREATE TABLE IF NOT EXISTS process_output (
+                    process_id TEXT NOT NULL, position BIGINT NOT NULL, body {blob} NOT NULL,
+                    PRIMARY KEY (process_id, position)
+                );
+"""
 
 #: The database files whose tables this process has made, by file identity:
 #: a file deleted and made again is a new file and gets its tables again.
 _SCHEMA_READY: dict[str, tuple[int, int]] = {}
 
 
+def uses_postgres() -> bool:
+    """Whether the records are kept in Postgres. Every command starts a
+    supervisor that asks, so without a configured server the relational layer
+    is not loaded for the answer."""
+    if not os.environ.get("OPENPROGRAM_POSTGRES_DSN", "").strip():
+        return False
+    from openprogram.state.relational import configured_relational_dialect
+
+    return configured_relational_dialect() == "postgres"
+
+
 class ProcessStore:
     def __init__(self, path: str | Path | None = None, *, relational=None):
-        from openprogram.state.relational import (
-            SchemaMigration,
-            configured_relational_dialect,
-            open_relational_store,
-        )
-
         if path is None:
             from openprogram.state.paths import get_state_dir
             path = get_state_dir() / "processes.db"
         self.path = Path(path).resolve()
-        if relational is None and configured_relational_dialect() == "postgres":
+        if relational is None and uses_postgres():
+            from openprogram.state.relational import open_relational_store
+
             relational = open_relational_store("managed_processes", self.path)
         self._rel = relational
         self._is_pg = bool(self._rel is not None and self._rel.dialect == "postgres")
         if self._rel is not None:
+            from openprogram.state.relational import SchemaMigration
+
             self._rel.apply_migrations(
                 "managed_processes",
                 [
@@ -126,7 +121,13 @@ class ProcessStore:
                                 input TEXT, status TEXT NOT NULL, error TEXT, created_at DOUBLE PRECISION NOT NULL
                             );
                         """,
-                    )
+                    ),
+                    SchemaMigration(
+                        version=2,
+                        description="keep output in rows of its own",
+                        sql_sqlite=_OUTPUT_TABLE.format(blob="BLOB"),
+                        sql_postgres=_OUTPUT_TABLE.format(blob="BYTEA"),
+                    ),
                 ],
             )
             return
@@ -154,7 +155,7 @@ class ProcessStore:
                     id TEXT PRIMARY KEY, process_id TEXT NOT NULL, kind TEXT NOT NULL,
                     input TEXT, status TEXT NOT NULL, error TEXT, created_at REAL NOT NULL
                 );
-            """)
+            """ + _OUTPUT_TABLE.format(blob="BLOB"))
         # A chmod is a file event even when the mode stays the same, and
         # the Worker announces events on this file to every window
         # (record_changes.py): only a wrong mode is corrected.
@@ -201,7 +202,10 @@ class ProcessStore:
                       tool_call_id=tool_call_id, command=command, cwd=cwd, backend_id=backend_id,
                       status="starting", started_at=time.time(), ended_at=None, pid=None,
                       exit_code=None, truncated=False, supervisor_pid=None,
-                      supervisor_identity=None, pid_identity=None, lost_at=None,
+                      # ``supervisor_identity`` is what earlier versions
+                      # compared with the text of ps. It stays empty, so that
+                      # one of them goes by the pid alone.
+                      supervisor_identity=None, supervisor_start=None, pid_identity=None, lost_at=None,
                       tty=bool(tty), sandboxed=bool(sandboxed), background=False,
                       reported=False, last_used=time.time(),
                       # The supervisor's doorbell (``channel.py``); private,
@@ -218,10 +222,10 @@ class ProcessStore:
         return None if row is None else json.loads(row[0])
 
     def live_supervisors(self):
-        """``(id, supervisor_pid, supervisor_identity)`` of every live record
+        """``(id, supervisor_pid, its recorded identity)`` of every live record
         whose supervisor has said who it is."""
         sup_pid = self._json_text("supervisor_pid")
-        sup_ident = self._json_text("supervisor_identity")
+        sup_ident = f"COALESCE({self._json_text('supervisor_start')}, {self._json_text('supervisor_identity')})"
         status_expr = self._json_text("status")
         with self.connect() as db:
             rows = db.execute(
@@ -244,6 +248,31 @@ class ProcessStore:
             record.update(status="unknown", ended_at=None, lost_at=time.time())
             db.execute("UPDATE processes SET record=? WHERE id=?", (json.dumps(record), process_id))
         return True
+
+    def supervisor_found(self, process_id, supervisor_pid, identity=None) -> None:
+        """The supervisor ``supervisor_pid`` runs after all: a record that
+        turned ``unknown`` is running again. ``identity`` is what it reads as now."""
+        with self.connect() as db:
+            self._begin_immediate(db)
+            row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
+            record = json.loads(row[0]) if row is not None else {}
+            if record.get("status") not in ACTIVE or record.get("supervisor_pid") != supervisor_pid:
+                return
+            found = {**record, **({"supervisor_start": identity, "supervisor_identity": None} if identity else {})}
+            if record["status"] == "unknown":
+                found.update(status="running", lost_at=None)
+            if found != record:
+                db.execute("UPDATE processes SET record=? WHERE id=?", (json.dumps(found), process_id))
+
+    def lost_supervisors(self, lost_before=None):
+        """The ``unknown`` records that name a supervisor, or those lost before a time."""
+        with self.connect() as db:
+            rows = db.execute(
+                f"SELECT record FROM processes WHERE {self._json_text('status')}='unknown'"
+                f" AND {self._json_text('supervisor_pid')} IS NOT NULL"
+                + ("" if lost_before is None else f" AND {self._json_num('lost_at')} < ?"),
+                () if lost_before is None else (lost_before,)).fetchall()
+        return [json.loads(row[0]) for row in rows]
 
     def update(self, process_id, **fields):
         with self.connect() as db:
@@ -300,65 +329,95 @@ class ProcessStore:
                 f" AND {st_expr} IN ('exited','failed') ORDER BY {ord_col}").fetchall()
         return [json.loads(row[0]) for row in rows]
 
-    def append_output(self, process_id, chunk: bytes):
+    def append_output(self, process_id, chunk: bytes) -> bool:
+        """Store more output; false when the record is gone.
+
+        Rows stored before stay as they are: only the last one is read, and
+        written again while it is short or its line is unfinished, because
+        that line can still be redrawn.
+        """
         from . import progress
 
         with self.connect() as db:
             self._begin_immediate(db)
-            row = db.execute("SELECT record,output,output_start,poll_offset FROM processes WHERE id=?",
-                             (process_id,)).fetchone()
+            row = db.execute("SELECT record,poll_offset FROM processes WHERE id=?", (process_id,)).fetchone()
             if row is None:
-                return
-            old = bytes(row["output"])
-            # Only the unfinished last line can still be redrawn; it and the
-            # new chunk are stored as a terminal shows them.
-            start = old.rfind(b"\n") + 1
-            region = old[start:] + chunk
-            region_at = row["output_start"] + start
-            read = row["poll_offset"] - region_at if row["poll_offset"] > region_at else None
-            collapsed, mapped = progress.collapse(region, read)
-            poll_offset = row["poll_offset"] if mapped is None else region_at + mapped
-            full = old[:start] + collapsed
-            output = full[-MAX_OUTPUT_BYTES:]
-            lines = output.split(b"\n")
-            if len(lines) > MAX_OUTPUT_LINES + 1:
-                output = b"\n".join(lines[-(MAX_OUTPUT_LINES + 1):])
-            dropped = len(full) - len(output)
-            record = json.loads(row["record"])
-            record["truncated"] = record["truncated"] or bool(dropped)
-            record["progress"] = progress.merge(record.get("progress"),
-                                                progress.parse(region.decode("utf-8", errors="replace")))
-            record["last_line"] = progress.last_line(output)
-            db.execute("UPDATE processes SET output=?,output_start=?,poll_offset=?,record=? WHERE id=?",
-                       (output, row["output_start"] + dropped, poll_offset, json.dumps(record), process_id))
+                return False
+            last = db.execute("SELECT position,body FROM process_output WHERE process_id=?"
+                              " ORDER BY position DESC LIMIT 1", (process_id,)).fetchone()
+            at, kept, before = 0, b"", 0
+            if last is not None:
+                at, body = last[0], bytes(last[1])
+                before = at + len(body)
+                if is_open(body):
+                    line = body.rfind(b"\n") + 1
+                    kept, chunk = body[:line], body[line:] + chunk
+                else:
+                    at += len(body)
+            stored = chunk
+            if b"\r" in chunk:
+                # Stored as a terminal shows it. A reader that stopped inside
+                # a redrawn line gets the line again.
+                line_at, read = at + len(kept), row[1]
+                stored, mapped = progress.collapse(chunk, read - line_at if read > line_at else None)
+                if mapped is not None and line_at + mapped != read:
+                    db.execute("UPDATE processes SET poll_offset=? WHERE id=?", (line_at + mapped, process_id))
+            if last is not None and last[0] == at:
+                db.execute("DELETE FROM process_output WHERE process_id=? AND position=?", (process_id, at))
+            for piece in pieces(kept + stored):
+                db.execute("INSERT INTO process_output(process_id,position,body) VALUES(?,?,?)",
+                           (process_id, at, piece))
+                at += len(piece)
+            record = json.loads(row[0])
+            if at > HEAD_BYTES + TAIL_BYTES + TRIM_STEP_BYTES and at // TRIM_STEP_BYTES != before // TRIM_STEP_BYTES:
+                db.execute("DELETE FROM process_output WHERE process_id=? AND position>=?"
+                           " AND position+length(body)<=?", (process_id, HEAD_BYTES, at - TAIL_BYTES))
+                record["truncated"] = True
+            record["progress"] = progress.merge(record.get("progress"), progress.latest(chunk))
+            record["last_line"] = progress.last_line(stored) or record.get("last_line")
+            db.execute("UPDATE processes SET record=? WHERE id=?", (json.dumps(record), process_id))
+        return True
 
-    def output(self, process_id, *, poll=False):
+    def _output_from(self, db, process_id, start: int = 0) -> tuple[bytes, int, int, int]:
+        """``(output from start on, its end, bytes missing in it, the reader's place)``;
+        a ``start`` below zero is the reader's place."""
+        row = db.execute("SELECT output,output_start,poll_offset FROM processes WHERE id=?", (process_id,)).fetchone()
+        if row is None:
+            raise KeyError("managed process not found")
+        read = row[2]
+        start = read if start < 0 else start
+        rows = db.execute("SELECT position,body FROM process_output WHERE process_id=?"
+                          " AND position+length(body)>? ORDER BY position", (process_id, start)).fetchall()
+        kept = [(item[0], bytes(item[1])) for item in rows]
+        earlier = bytes(row[0])
+        if earlier:
+            kept.insert(0, (row[1], earlier))
+        return (*assemble(kept, start), read)
+
+    def output(self, process_id, *, poll=False, last: int | None = None):
+        """The kept output as text, or with ``last`` its end of about that many bytes.
+
+        ``poll`` gives what the agent has not read yet and counts it as read.
+        """
+        if poll:
+            return self.take(process_id)[0].decode("utf-8", errors="replace")
         with self.connect() as db:
-            if poll:
-                self._begin_immediate(db)
-            row = db.execute("SELECT output,output_start,poll_offset FROM processes WHERE id=?", (process_id,)).fetchone()
-            if row is None:
-                raise KeyError("managed process not found")
-            output = bytes(row["output"])
-            if poll:
-                start = max(0, row["poll_offset"] - row["output_start"])
-                db.execute("UPDATE processes SET poll_offset=? WHERE id=?",
-                           (row["output_start"] + len(output), process_id))
-                output = output[start:]
+            start = 0
+            if last is not None:
+                end = db.execute("SELECT MAX(position+length(body)) FROM process_output WHERE process_id=?",
+                                 (process_id,)).fetchone()[0] or 0
+                start = max(0, end - last)
+            output, _end, _missing, _read = self._output_from(db, process_id, start)
         return output.decode("utf-8", errors="replace")
 
     def take(self, process_id):
-        """Output the agent has not read yet, and how many bytes were dropped before it could."""
+        """Output the agent has not read yet, and how many bytes of it were not kept."""
         with self.connect() as db:
             self._begin_immediate(db)
-            row = db.execute("SELECT output,output_start,poll_offset FROM processes WHERE id=?", (process_id,)).fetchone()
-            if row is None:
-                raise KeyError("managed process not found")
-            output = bytes(row["output"])
-            start = row["poll_offset"] - row["output_start"]
-            db.execute("UPDATE processes SET poll_offset=? WHERE id=?",
-                       (row["output_start"] + len(output), process_id))
-        return output[max(0, start):], max(0, -start)
+            output, end, missing, read = self._output_from(db, process_id, -1)
+            if end != read:
+                db.execute("UPDATE processes SET poll_offset=? WHERE id=?", (end, process_id))
+        return output, missing
 
     def command(self, process_id, kind, text=None):
         if kind not in COMMAND_KINDS:
@@ -402,8 +461,16 @@ class ProcessStore:
             return dict(row) if row else None
 
     def prune(self, now=None):
-        """Drop records past retention, with their output and commands."""
+        """Drop records past retention, with their output and commands.
+
+        An ``unknown`` record whose supervisor still answers is running, not
+        past retention. Asked before the transaction: it waits for a reply.
+        """
+        from .record_changes import find_supervisor
+
         cutoff = (now or time.time()) - RETENTION_SECONDS
+        for record in self.lost_supervisors(lost_before=cutoff):
+            find_supervisor(self, record)
         st_expr = self._json_text("status")
         ended_expr = self._json_num("ended_at")
         lost_expr = self._json_num("lost_at")
@@ -416,6 +483,7 @@ class ProcessStore:
                 f" OR ({st_expr}='unknown' AND {lost_expr} < ?)",
                 (cutoff, cutoff)).fetchall()]
             db.executemany("DELETE FROM process_commands WHERE process_id=?", [(i,) for i in ids])
+            db.executemany("DELETE FROM process_output WHERE process_id=?", [(i,) for i in ids])
             db.executemany("DELETE FROM processes WHERE id=?", [(i,) for i in ids])
         return len(ids)
 
@@ -426,6 +494,7 @@ class ProcessStore:
             if row and json.loads(row[0])["status"] in ACTIVE:
                 raise RuntimeError("stop the process before removing its record")
             db.execute("DELETE FROM process_commands WHERE process_id=?", (process_id,))
+            db.execute("DELETE FROM process_output WHERE process_id=?", (process_id,))
             db.execute("DELETE FROM processes WHERE id=?", (process_id,))
 
 

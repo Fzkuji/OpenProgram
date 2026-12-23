@@ -18,7 +18,7 @@ can switch back to one without signing in again: in its own ``CODEX_HOME``
 written whole and renamed in, and never logged.
 
 A switch (:func:`switch`) moves the saved sign-in into Codex's own store
-(``codex_store.save``: ``auth.json`` or the keychain item) and saves the
+(``codex_store.save``: its ``auth.json``) and saves the
 one it replaced, so each account's refresh token lives in one place: OpenAI
 rotates it on every refresh, and two holders of one would sign each other
 out. The copy of the account Codex is on is a bookmark only: Codex keeps
@@ -192,11 +192,11 @@ def of_auth(auth: dict[str, Any]) -> Optional[Saved]:
 
 
 def in_home(home: Path) -> Optional[Saved]:
-    """The account Codex is signed in to under ``home``, wherever Codex keeps it."""
+    """The account Codex is signed in to under ``home``, from its ``auth.json``;
+    ``None`` where Codex keeps it elsewhere."""
     from . import store as codex_store
     try:
-        data, _ = codex_store.read(home)
-        auth = json.loads(data)
+        auth = json.loads(codex_store.read(home))
     except (codex_store.SignedOut, codex_store.StoreError, OSError, ValueError):
         return None
     return of_auth(auth)
@@ -335,11 +335,9 @@ def switch(key: str) -> Optional[str]:
         if held:
             raise SwitchRefused(f"{target.email or target.key} is signed in to Codex in {held}: run Codex there "
                                 f"(CODEX_HOME={held} codex) to use it, or put it in turn for OpenProgram's requests")
-        codex_store.forget()
         main = _main_home()
         try:
-            data, _ = codex_store.read(main, fresh=True)
-            current = of_auth(json.loads(data))
+            current = of_auth(json.loads(codex_store.read(main)))
         except codex_store.SignedOut:
             current = None
         except (codex_store.StoreError, OSError, ValueError) as exc:
@@ -382,10 +380,8 @@ def add(auth: dict[str, Any]) -> bool:
     data = json.dumps(auth, indent=2, ensure_ascii=False).encode("utf-8")
     with _lock:
         main = _main_home()
-        codex_store.forget()
         try:
-            had, _ = codex_store.read(main, fresh=True)
-            current = json.loads(had)
+            current = json.loads(codex_store.read(main))
         except codex_store.SignedOut:
             current = None
         except (codex_store.StoreError, OSError, ValueError):
@@ -474,8 +470,7 @@ def _home_token(home: Path, stale: str) -> tuple[str, str]:
     """The token Codex keeps under ``home``, renewed when about to expire or
     called stale, written back only over the sign-in it started from."""
     from . import store as codex_store
-    data, in_keychain = codex_store.read(home, fresh=bool(stale))
-    auth = json.loads(data)
+    auth = json.loads(codex_store.read(home))
     token, account = _token_of(auth)
     if not token:
         raise SignedOutError("Codex is signed out; run codex login")
@@ -485,13 +480,12 @@ def _home_token(home: Path, stale: str) -> tuple[str, str]:
         return token, account
     fresh = refreshed(auth, "unauthorized_recovery" if stale else "proactive_expiry")
     try:
-        now, _ = codex_store.read(home, fresh=True)
-        unchanged = _same_refresh(json.loads(now), auth)
+        unchanged = _same_refresh(json.loads(codex_store.read(home)), auth)
     except Exception:  # noqa: BLE001 - not known to be the same: left as it is
         unchanged = False
     if unchanged:
         try:
-            codex_store.write_back(home, json.dumps(fresh, indent=2, ensure_ascii=False).encode("utf-8"), in_keychain)
+            codex_store.write_back(home, json.dumps(fresh, indent=2, ensure_ascii=False).encode("utf-8"))
         except Exception as exc:  # noqa: BLE001 - the fresh token still serves this request
             _log.info("the refreshed Codex sign-in wasn't written back: %s", type(exc).__name__)
     return _token_of(fresh)
@@ -539,6 +533,10 @@ def sign(key: str, stale: str = "") -> tuple[str, str]:
         if codex_policy.access_only(key):
             return _access_only(target, token, account, stale)
         if (stale and token == stale) or (not stale and _due(target.auth)):
+            from . import store as codex_store
+            if codex_store.in_keychain(_main_home()):
+                # it may be the one Codex is on: renewed here, Codex's own would be signed out
+                raise RuntimeError("Codex keeps its sign-in in the keychain, which isn't read, and may be on this account")
             try:
                 fresh = refreshed(target.auth, "unauthorized_recovery" if stale else "proactive_expiry")
             except SignedOutError as exc:

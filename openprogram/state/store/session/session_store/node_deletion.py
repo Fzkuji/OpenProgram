@@ -215,6 +215,7 @@ class NodeDeletionOperations:
                     branches.setdefault(move["from"], move.get("entry"))
                 meta["branches"] = branches
                 self._commit_rebuild(session_log, idx, meta)
+        self._mark_search_dirty(session_id)
         shutil.rmtree(trash, ignore_errors=True)
         return journal
 
@@ -228,5 +229,5 @@ class NodeDeletionOperations:
                 shared._node_conv_predecessor, shared._node_caller,
                 skipped_lines=session_log.skipped_lines,
             )
-            session_log.mark_synced(fingerprint)
+            session_log.mark_synced(fingerprint, from_fold=True)
 

@@ -1,6 +1,6 @@
 """The local performance log: where the App was slow, one JSON line each.
 
-The Worker writes five kinds of record to ``logs/performance.jsonl`` under the
+The Worker writes bounded records to ``logs/performance.jsonl`` under the
 profile's state folder, and nothing of it ever reaches the screen:
 
 ``frame``
@@ -18,6 +18,18 @@ profile's state folder, and nothing of it ever reaches the screen:
     A WebSocket action that ran more than 100 ms.
 ``computer_use``
     A structured, privacy-safe summary of one ``computer_use`` tool call.
+``job``
+    One run of a Utility host job (``operations/utility_host``): its name,
+    how it ended, how long it waited and ran, its CPU time and peak memory.
+
+``background``, ``background_total``
+    Every ten minutes, what the Worker did on its own
+    (``operations/diagnostics/background_passes.py``): per owner how many
+    passes, why they ran and what processor time they took, and for the
+    whole process its processor time and how much of it no thread explains.
+
+``turn_attempt``, ``turn_context``, ``turn_model``, ``turn_tool``, ``turn_delivery``
+    Content-free timings for an execution and its terminal frames.
 
 ``record`` never blocks its caller: it puts the line on a queue that one
 thread writes. Each kind is capped per minute, so a page stuck in long
@@ -29,7 +41,9 @@ keeps :data:`BACKUPS` older files, so the log never holds more than about
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
+import logging
 import os
 import queue
 import threading
@@ -38,6 +52,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.operations.diagnostics.performance_fields import safe_fields
+
+_log = logging.getLogger(__name__)
 
 LOG_NAME = "performance.jsonl"
 MAX_BYTES = 4 * 1024 * 1024
@@ -51,6 +68,14 @@ PER_MINUTE = {
     "ws": 120,
     "ws_load": 120,
     "computer_use": 240,
+    "turn_attempt": 120,
+    "turn_context": 120,
+    "turn_model": 300,
+    "turn_tool": 600,
+    "turn_delivery": 240,
+    # One line per owner and thread, all written at the same moment.
+    "background": 300,
+    "background_total": 10,
 }
 DEFAULT_PER_MINUTE = 60
 #: Lines waiting for the writer; a full queue drops (and counts) the next one.
@@ -82,6 +107,8 @@ class PerfLog:
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._closed = threading.Event()
+        # What the writer does besides: how often, the work, and when next.
+        self._regular: tuple[float, Callable[[], Any], float] | None = None
         self._thread: threading.Thread | None = None
         if start:
             self._thread = threading.Thread(target=self._run, name="openprogram-performance-log", daemon=True)
@@ -89,6 +116,10 @@ class PerfLog:
 
     def record(self, kind: str, **fields: Any) -> bool:
         """Queue one line; False when the cap or a full queue dropped it."""
+        safe = safe_fields(kind, fields)
+        if safe is None:
+            return False
+        fields = safe
         now = self._clock()
         minute = int(now // 60)
         limit = self._per_minute.get(kind, DEFAULT_PER_MINUTE)
@@ -126,6 +157,31 @@ class PerfLog:
         if lines:
             self._write(lines)
 
+    def regularly(self, seconds: float, work: Callable[[], Any]) -> None:
+        """Have the writer's thread run ``work``, which records lines, every ``seconds`` from now."""
+        self._regular = seconds, work, time.monotonic() + seconds
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait(None)  # It waits without an end until it knows.
+
+    def _next(self) -> str | None:
+        """The next line, None when there is other work first."""
+        if self._regular is None:
+            return self._queue.get()
+        try:
+            return self._queue.get(timeout=max(0.0, self._regular[2] - time.monotonic()))
+        except queue.Empty:
+            return None
+
+    def _work_regularly(self) -> None:
+        if self._regular is None or time.monotonic() < self._regular[2]:
+            return
+        seconds, work, _due = self._regular
+        self._regular = seconds, work, time.monotonic() + seconds
+        try:
+            work()
+        except Exception:  # noqa: BLE001 - the writer goes on without these lines
+            _log.debug("regular lines of the performance log failed", exc_info=True)
+
     def close(self) -> None:
         """Stop the writer after it writes what is queued."""
         self._closed.set()
@@ -139,7 +195,8 @@ class PerfLog:
 
     def _run(self) -> None:
         while not self._closed.is_set():
-            line = self._queue.get()
+            line = self._next()
+            self._work_regularly()
             lines = [line] if line is not None else []
             while True:
                 try:

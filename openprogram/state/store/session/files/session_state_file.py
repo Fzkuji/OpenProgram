@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from openprogram.host._platform.filesystem import filesystem_path
 
+from . import document_names
 from .session_log import (
     AGENT_LOG_DIRECTORY,
     MAIN_LOG,
@@ -43,6 +44,11 @@ _CACHED_DIRECTORIES = 4096
 # Without one every process reads the session's logs whole to find a few
 # kilobytes of documents: a Worker start read 200 MB over 600 conversations.
 CHECKPOINT_AFTER_BYTES = 256 * 1024
+# The first read of a process leaves one much sooner: a Worker start reads
+# every conversation's documents, and most logs are smaller than the limit
+# above, so 172 MB over 700 conversations were read again at each start.
+# Later reads keep the larger step: the run rows are written whole each time.
+FIRST_CHECKPOINT_AFTER_BYTES = 32 * 1024
 
 
 class _Folded:
@@ -139,8 +145,10 @@ def _caught_up(directory: Path) -> _Folded:
     """The directory's folded records, with everything appended since read in."""
     state = _folded_for(directory)
     with state.lock:
+        step = CHECKPOINT_AFTER_BYTES
         if not state.started:
             _start(directory, state)
+            step = min(step, FIRST_CHECKPOINT_AFTER_BYTES)
         records: list[dict] = []
         for path in _log_files(directory):
             found = _new_records(path, state)
@@ -155,7 +163,7 @@ def _caught_up(directory: Path) -> _Folded:
             records.extend(found)
         _apply(state, records)
         total_bytes = sum(state.offsets.values())
-        if state.run_rows is not None and total_bytes - state.covered >= CHECKPOINT_AFTER_BYTES:
+        if state.run_rows is not None and total_bytes - state.covered >= step:
             write_records_checkpoint(directory, state.offsets, state.inodes, state.files, state.run_rows)
             state.covered = total_bytes
         return state
@@ -183,6 +191,21 @@ def read_files(directory: Path) -> dict[str, str]:
     state = _caught_up(directory)
     with state.lock:
         return dict(state.files)
+
+
+def _names_read(directory: Path) -> tuple[document_names.Stamps, list[str]] | None:
+    """The logs' state and the names of the documents in them, when this process
+    has read all that is there. Both are taken under one lock: names from before
+    a write must not stand beside the state after it."""
+    state = _folded_for(directory)
+    logs = _log_files(directory)
+    with state.lock:
+        stamps = document_names.stamps_of(directory, logs)
+        read = {key: (state.inodes.get(key), state.offsets.get(key, 0)) for key in logs}
+        names = list(state.files)
+    base = str(directory)
+    whole = all(read[os.path.join(base, name)] == (inode, size) for name, inode, size, _modified in stamps)
+    return (stamps, names) if whole else None
 
 
 def read_run_rows(directory: Path) -> list[list[dict]]:
@@ -232,12 +255,27 @@ class SessionStateFile:
         self.directory = directory
         self.name = name
 
+    def _documents(self) -> dict[str, str]:
+        """The conversation's documents; none when its names show this one is missing."""
+        if _folded_for(self.directory).started:
+            return read_files(self.directory)
+        root = self._store.root_path
+        names = document_names.known(root, self.directory, _log_files(self.directory))
+        if names is not None and self.name not in names:
+            return {}
+        documents = read_files(self.directory)
+        if names is None and not self._store.read_only:
+            read = _names_read(self.directory)
+            if read is not None:
+                document_names.note(root, self.directory, *read)
+        return documents
+
     def exists(self) -> bool:
-        return self.name in read_files(self.directory)
+        return self.name in self._documents()
 
     def read_text(self, encoding: str = "utf-8") -> str:
         del encoding
-        content = read_files(self.directory).get(self.name)
+        content = self._documents().get(self.name)
         if content is None:
             raise FileNotFoundError(f"{self.directory}: {self.name}")
         return content

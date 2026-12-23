@@ -9,8 +9,8 @@ here waits for it or touches it. See
 ``docs/reference/design/distribution/dev-instance.html``.
 
 The controller runs detached, from a private copy of the runtime, because the
-deploy replaces the development runtime and restarts the worker that asked
-for the update, and this codebase imports lazily.
+deploy may restart the worker that asked for the update and remove the release
+the controller would import from, and this codebase imports lazily.
 
 Phases, resumable from the journal after a crash:
 
@@ -307,14 +307,14 @@ class _Controller:
 
     # Observation
 
-    def _probe_until(self, target, *, revision: str | None):
+    def _probe_until(self, target, *, revision: str | None, require_loaded: bool = True):
         from ..verification import system_probe
 
         deadline = time.monotonic() + HEALTH_WAIT_SECONDS
         record = self._record()
         while True:
             try:
-                return system_probe.probe_instance(record, target, revision=revision)
+                return system_probe.probe_instance(record, target, revision=revision, require_loaded=require_loaded)
             except system_probe.SystemProbeError:
                 if time.monotonic() >= deadline:
                     raise
@@ -324,7 +324,12 @@ class _Controller:
         from ..verification import system_probe
 
         target = replace(self.dev_target, doctor_baseline=self.journal.get("dev_doctor_baseline", {}))
-        gate = self._probe_until(target, revision=sha)
+        # The Worker loaded this very commit unless the commit changed no code it runs: then the one
+        # that was running goes on, or, for a new App shell, one starts from the release built before.
+        deployed = self.instances.last_deploy() or {}
+        same_code = deployed.get("revision") == sha and (
+            "worker" not in deployed.get("restarted", ("worker",)) or deployed.get("built_from", sha) != sha)
+        gate = self._probe_until(target, revision=sha, require_loaded=not same_code)
         from openprogram.host.resources import background_browser
         outcome = system_probe.probe_browser(target, python=sys.executable, browsers=background_browser.folder())
         self._note(browser_probe=outcome)

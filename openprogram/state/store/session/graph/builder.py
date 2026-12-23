@@ -25,12 +25,17 @@ def build_session_graph(
     *,
     messages: list[dict[str, Any]] | None = None,
     include_layout: bool = True,
+    include_texts: bool = True,
 ) -> list[dict[str, Any]]:
     """Build the annotated DAG graph for a session.
 
     Returns a list of graph node dicts with ``_tier``, ``_depth``,
     ``_lane`` computed by ``graph_layout.annotate_graph``. Transcript-only
     callers can skip geometry while retaining the same semantic filtering.
+    Without ``include_texts`` the nodes have no preview, input, model figures,
+    stream, attach size or goal mark: for a caller that needs where they are and
+    how they connect. ``messages`` may then be the store's outline
+    (``transcript_outline``), of which no text is read.
     """
     from openprogram.state.store.current import current_store
     from openprogram.state.store.session.graph.branches import (
@@ -45,12 +50,13 @@ def build_session_graph(
         _is_merge_temp_attach,
     )
     from openprogram.state.store.session.graph.layout import annotate_graph
+    from openprogram.state.store.session.reading.parts import run_blocks_of
 
     db = current_store()
 
     if messages is None:
         try:
-            full_msgs = db.get_messages(session_id) or []
+            full_msgs = (db.get_messages if include_texts else db.transcript_outline)(session_id) or []
         except Exception:
             full_msgs = []
     else:
@@ -59,8 +65,9 @@ def build_session_graph(
         # asyncio yield, which could otherwise mix graph and transcript data.
         full_msgs = list(messages)
 
-    from openprogram.state.facts.program import annotate_messages
-    full_msgs = annotate_messages(session_id, full_msgs)
+    if include_texts:
+        from openprogram.state.facts.program import annotate_messages
+        full_msgs = annotate_messages(session_id, full_msgs)
 
     # Named branches: {branch_anchor_id: human name}. The session's
     # `branches` dict is keyed by the branch anchor node id (the branch's
@@ -101,7 +108,7 @@ def build_session_graph(
             m for m in full_msgs if m.get("id") not in hidden_ids
         ]
         for n in nodes:
-            metadata_map[n.id] = dict(n.metadata or {})
+            metadata_map[n.id] = n.metadata or {}
             if n.caller:
                 caller_map[n.id] = n.caller
     except Exception:
@@ -186,7 +193,7 @@ def build_session_graph(
         })
 
     for m in full_msgs:
-        content = m.get("content") or ""
+        content = (m.get("content") or "") if include_texts else ""
         if not isinstance(content, str):
             content = json.dumps(content, ensure_ascii=False, default=str)
         receipt = _RECEIPT.match(content) if m.get("role") == "user" else None
@@ -199,7 +206,7 @@ def build_session_graph(
         attach_session_id = _extract_attach_session_id(m)
         aembed_n, aembed_tok = _attach_embed_stats(
             db, attach_session_id or session_id, asrc_commit,
-        )
+        ) if include_texts else (None, None)
         mid = m.get("id") or ""
         row = {
             "id": mid,
@@ -213,7 +220,7 @@ def build_session_graph(
             "goal_verification": m.get("goal_verification"),
             "status": m.get("status"),
             "preview": preview,
-            "input": _extract_tool_input(m),
+            "input": _extract_tool_input(m) if include_texts else None,
             "name": _extract_function_name(m),
             "is_error": _extract_tool_is_error(m),
             "llm": _extract_llm_meta(m),
@@ -227,7 +234,7 @@ def build_session_graph(
             "attach_embed_count": aembed_n,
             "attach_embed_tokens": aembed_tok,
         }
-        stream = m.get("stream")
+        stream = m.get("stream") if include_texts else None
         if isinstance(stream, dict):
             snapshot = stream.get("snapshot")
             if isinstance(snapshot, dict):
@@ -238,8 +245,8 @@ def build_session_graph(
                 row["stream_attempts"] = stream["attempts"]
             row["stream_preview"] = stream.get("preview_text") or ""
             row["stream_reasoning"] = stream.get("preview_reasoning") or ""
-        if isinstance(m.get("blocks"), list):
-            row["stream_blocks"] = m["blocks"]
+        if include_texts and (blocks := run_blocks_of(m)) is not None:
+            row["stream_blocks"] = blocks
         if mid in covers_ids:
             row["covers_ids"] = covers_ids[mid]
         if mid in superseded:

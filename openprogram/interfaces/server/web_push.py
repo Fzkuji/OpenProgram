@@ -477,7 +477,9 @@ def _fallback_mesh_wake(
     failed_records: list[dict[str, Any]],
 ) -> int:
     """Relay wake notice over E2EE P2P mesh peers when Web Push endpoints are blocked/unreachable."""
-    if not failed_records:
+    from openprogram.state.mesh_use import mesh_in_use
+
+    if not failed_records or not mesh_in_use():
         return 0
     try:
         from openprogram.operations.mesh.coordinator import get_mesh_coordinator

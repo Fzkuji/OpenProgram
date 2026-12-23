@@ -26,6 +26,8 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
+from collections.abc import Iterator
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -38,6 +40,8 @@ _OTHER_OPENS = {"os", "io", "webbrowser", "tarfile", "zipfile", "gzip", "bz2", "
 # ``x.replace(y)`` on these is not a file move.
 _NOT_A_PATH = {"dataclasses", "copy"}
 _WRITE_FLAGS = ("O_WRONLY", "O_RDWR", "O_APPEND")
+# What a file must spell for any of the rules to apply; the others are not parsed.
+_MENTION = re.compile(r"\b(?:open|fdopen|read_text|write_text|replace|\w*TemporaryFile)\s*\(|\btext\b|universal_newlines")
 
 KNOWN_TEXT_OPENS = {
     # Lock files opened in append mode: nothing is read from or written to them.
@@ -77,17 +81,15 @@ KNOWN_TEXT_DESCRIPTORS = {
 }
 
 
-def _sources(*roots: str):
+def _sources(*roots: str) -> Iterator[tuple[str, str]]:
     for root in roots:
         for path in sorted((ROOT / root).rglob("*.py")):
             relative = path.relative_to(ROOT).as_posix()
-            if "/tests/" in relative or "__pycache__" in relative:
-                continue
-            source = path.read_text(encoding="utf-8")
-            yield relative, source, ast.parse(source)
+            if "/tests/" not in relative and "__pycache__" not in relative:
+                yield relative, path.read_text(encoding="utf-8")
 
 
-def _calls(tree: ast.AST):
+def _calls(tree: ast.AST) -> Iterator[ast.Call]:
     return (node for node in ast.walk(tree) if isinstance(node, ast.Call))
 
 
@@ -197,11 +199,10 @@ def _flag_sources(source: str, tree: ast.AST) -> dict[int, str]:
     builds its flags: the argument, and every assignment to the name it is
     when the flags are built on lines of their own (in the same function,
     or at module level for a constant)."""
-    module_names: dict[str, list[str]] = {}
     result: dict[int, str] = {}
 
-    def assignments(scope: ast.AST) -> dict[str, list[str]]:
-        names: dict[str, list[str]] = {}
+    def assignments(scope: ast.AST) -> dict[str, list[ast.expr]]:
+        names: dict[str, list[ast.expr]] = {}
         for node in ast.walk(scope):
             targets = []
             if isinstance(node, ast.Assign):
@@ -210,7 +211,7 @@ def _flag_sources(source: str, tree: ast.AST) -> dict[int, str]:
                 targets = [node.target]
             for target in targets:
                 if isinstance(target, ast.Name):
-                    names.setdefault(target.id, []).append(ast.get_source_segment(source, node.value) or "")
+                    names.setdefault(target.id, []).append(node.value)
         return names
 
     module_names = assignments(tree)
@@ -223,7 +224,7 @@ def _flag_sources(source: str, tree: ast.AST) -> dict[int, str]:
             text = ast.get_source_segment(source, call) or ""
             if isinstance(flags, ast.Name):
                 built = local.get(flags.id) or module_names.get(flags.id) or []
-                text += " " + " ".join(built)
+                text += " " + " ".join(ast.get_source_segment(source, value) or "" for value in built)
             result[id(call)] = text
     return result
 
@@ -235,25 +236,48 @@ def _report(found: Counter, known: dict[str, int], what: str) -> None:
     assert not stale, f"fixed; lower or remove these entries: {stale}"
 
 
+def _text_descriptors(source: str, tree: ast.AST) -> int:
+    """Writable ``os.open`` calls without ``O_BINARY`` in a file that writes
+    with ``os.write``. A call with ``dir_fd`` runs on POSIX only."""
+    if not any(flag in source for flag in _WRITE_FLAGS):
+        return 0
+    if not any(_is_os_call(call, "write") for call in _calls(tree)):
+        return 0
+    return sum(
+        any(flag in text for flag in _WRITE_FLAGS) and "O_BINARY" not in text and "dir_fd" not in text
+        for text in _flag_sources(source, tree).values()
+    )
+
+
+@cache
+def _found() -> dict[str, Counter]:
+    """What each rule finds, by file. One pass for all of them: parsing the
+    package once for every rule took most of this file's time."""
+    found = {rule: Counter() for rule in ("open", "subprocess", "replace", "descriptor")}
+    for relative, source in _sources(*PRODUCT):
+        if not _MENTION.search(source):
+            continue
+        tree = ast.parse(source)
+        calls = list(_calls(tree))
+        found["open"][relative] = sum(map(_opens_text_without_encoding, calls))
+        found["descriptor"][relative] = _text_descriptors(source, tree)
+        if relative.startswith("openprogram/state/"):
+            found["subprocess"][relative] = sum(map(_runs_text_without_encoding, calls))
+        if relative.startswith("openprogram/"):
+            found["replace"][relative] = sum(map(_replaces_a_file, calls))
+    return {rule: +counted for rule, counted in found.items()}
+
+
 def test_every_text_open_names_its_encoding() -> None:
-    found: Counter = Counter()
-    for relative, _source, tree in _sources(*PRODUCT):
-        found[relative] += sum(_opens_text_without_encoding(call) for call in _calls(tree))
-    _report(+found, KNOWN_TEXT_OPENS, 'text opened without encoding="utf-8"')
+    _report(_found()["open"], KNOWN_TEXT_OPENS, 'text opened without encoding="utf-8"')
 
 
 def test_every_text_subprocess_in_state_names_its_encoding() -> None:
-    found: Counter = Counter()
-    for relative, _source, tree in _sources("openprogram/state"):
-        found[relative] += sum(_runs_text_without_encoding(call) for call in _calls(tree))
-    _report(+found, KNOWN_SUBPROCESS_TEXT, 'subprocess text=True without encoding="utf-8"')
+    _report(_found()["subprocess"], KNOWN_SUBPROCESS_TEXT, 'subprocess text=True without encoding="utf-8"')
 
 
 def test_files_are_published_through_the_platform_seam() -> None:
-    found: Counter = Counter()
-    for relative, _source, tree in _sources("openprogram"):
-        found[relative] += sum(_replaces_a_file(call) for call in _calls(tree))
-    _report(+found, KNOWN_BARE_REPLACE, "os.replace or Path.replace instead of filesystem.replace_file")
+    _report(_found()["replace"], KNOWN_BARE_REPLACE, "os.replace or Path.replace instead of filesystem.replace_file")
 
 
 def test_the_replace_scan_sees_each_spelling() -> None:
@@ -269,23 +293,8 @@ def test_the_replace_scan_sees_each_spelling() -> None:
     assert count("replace_file(tmp, path)") == 0
 
 
-def _text_descriptors(source: str, tree: ast.AST) -> int:
-    """Writable ``os.open`` calls without ``O_BINARY`` in a file that writes
-    with ``os.write``. A call with ``dir_fd`` runs on POSIX only."""
-    calls = list(_calls(tree))
-    if not any(_is_os_call(call, "write") for call in calls):
-        return 0
-    return sum(
-        any(flag in text for flag in _WRITE_FLAGS) and "O_BINARY" not in text and "dir_fd" not in text
-        for text in _flag_sources(source, tree).values()
-    )
-
-
 def test_descriptors_written_with_os_write_are_binary() -> None:
-    found: Counter = Counter()
-    for relative, source, tree in _sources(*PRODUCT):
-        found[relative] += _text_descriptors(source, tree)
-    _report(+found, KNOWN_TEXT_DESCRIPTORS, "os.open for os.write without O_BINARY")
+    _report(_found()["descriptor"], KNOWN_TEXT_DESCRIPTORS, "os.open for os.write without O_BINARY")
 
 
 def test_the_descriptor_scan_follows_flags_built_on_their_own_lines() -> None:

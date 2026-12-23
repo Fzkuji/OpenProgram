@@ -26,6 +26,7 @@ from typing import Any
 
 from openprogram.runtime.context.types import BudgetAllocation
 from openprogram.runtime.context.token_accounting.tokens import (
+    HistoryCosts,
     _text_tokens,
     estimate_history_tokens,
     estimate_message_tokens,
@@ -64,8 +65,14 @@ class BudgetAllocator:
                  history: list[dict],
                  tools: list[Any] | None = None,
                  output_reserve: int | None = None,
+                 history_tokens: int | None = None,
+                 history_costs: HistoryCosts | None = None,
                  ) -> BudgetAllocation:
         """Return a populated BudgetAllocation. All numbers in tokens.
+
+        ``history_tokens`` is the estimate of ``history`` when the caller
+        has already made it: counting a long history costs milliseconds.
+        ``history_costs`` receives the split of the count made here.
 
         Tools list is passed as the runtime AgentTool objects (which
         carry ``schema`` attribute); the schema JSON gets dumped + counted
@@ -73,7 +80,8 @@ class BudgetAllocator:
         consistent.
         """
         sys_tokens = self._estimate_text(system_prompt)
-        hist_tokens = estimate_history_tokens(history)
+        hist_tokens = (estimate_history_tokens(history, costs=history_costs)
+                       if history_tokens is None else history_tokens)
         tools_tokens = self._estimate_provider_tools(tools or [])
         out_reserve = output_reserve_for(
             context_window,

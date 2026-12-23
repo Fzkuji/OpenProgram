@@ -73,6 +73,7 @@
 <tr><th scope="row">App 菜单</th><td>渲染进程把每个菜单动作的快捷键和网页动作的按键发给主进程（<code translate="no">keybindings:set</code>）。菜单、托盘和全局截图键随之重建；渲染进程把菜单动作留给菜单，一个键不会触发两次</td></tr>
 <tr><th scope="row">网页</th><td>原生网页拿着键盘，所以 <code translate="no">main/keybindings.js</code> 用收到的网页按键去匹配它的 <code translate="no">before-input-event</code></td></tr>
 <tr><th scope="row">TUI</th><td>esbuild 像打包 Vim 状态机一样把 <code translate="no">core.ts</code> 打包进去；<code translate="no">mod</code> 是 Ctrl，<code translate="no">cmd</code> 是 Super。REPL 跟着文件走；<code translate="no">/keybindings</code> 和 <code translate="no">?</code> 列出动作，按 Enter 录键，组合键和冲突规则相同</td></tr>
+<tr><th scope="row">TUI 中提前输入的按键</th><td>一次读取终端可能得到多个按键，Worker 事件也可能在按键之前改变界面。终端在处理每个按键之前先渲染所有待处理的更新，所以按键由上一个按键之后的界面处理。不超过 64 个字符的连续输入按单个按键处理；更长的文本、括号粘贴和一次滚轮滚动各算一次更新。代码：<code translate="no">runtime/ink/components/App.tsx</code> 的 <code translate="no">processItems</code>；测试：<code translate="no">apps/cli/tests/input/typeAhead.test.tsx</code></td></tr>
 </tbody>
 </table>
 

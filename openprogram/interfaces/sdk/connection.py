@@ -101,10 +101,19 @@ def _local_endpoint() -> Endpoint | None:
     return Endpoint(origin=found.origin, token=found.token)
 
 
+@dataclass(frozen=True)
+class Transmission:
+    """Exactly what was sent, pinned to the transport that accepted the write."""
+
+    socket: Any = field(repr=False)
+    payload: str = field(repr=False)
+
+
 class _Listener:
     """Frames one waiter wants, queued in arrival order."""
 
-    def __init__(self, wants: Callable[[dict], bool]) -> None:
+    def __init__(self, wants: Callable[[dict], bool], *, bound: bool = False) -> None:
+        self.bound = bound
         self.wants = wants
         self.queue: asyncio.Queue = asyncio.Queue()
 
@@ -291,6 +300,11 @@ class Connection:
                     reason = f"the Worker closed the connection ({exc})"
                     if self._closing or not self._auto_reconnect:
                         break
+                # A new connection may replay broadcasts. It cannot establish whether a
+                # write reached the old Worker or restore a missing private acknowledgement.
+                for listener in list(self._listeners):
+                    if listener.bound:
+                        listener.queue.put_nowait(ConnectionLost(reason))
                 if not await self._reconnect():
                     break
         except asyncio.CancelledError:
@@ -303,9 +317,9 @@ class Connection:
             for listener in list(self._listeners):
                 listener.queue.put_nowait(self._closed)
 
-    def listen(self, wants: Callable[[dict], bool]) -> _Listener:
+    def listen(self, wants: Callable[[dict], bool], *, bound: bool = False) -> _Listener:
         """Start keeping the frames ``wants`` accepts, from now on."""
-        listener = _Listener(wants)
+        listener = _Listener(wants, bound=bound)
         if self._closed is not None:
             listener.queue.put_nowait(self._closed)
         self._listeners.append(listener)
@@ -328,52 +342,73 @@ class Connection:
             raise ConnectionLost(str(item))
         return item
 
-    async def send(self, command: dict) -> None:
-        from websockets.exceptions import ConnectionClosed
-
+    async def send(self, command: dict) -> Transmission:
+        """Wait for a usable socket before writing. A failed write has an unknown outcome."""
         if self._closed is not None:
             raise ConnectionLost(str(self._closed))
-        wait_timeout = max(_CONNECT_TIMEOUT_S, 15.0)
-        payload = json.dumps(command, ensure_ascii=False)
-        attempts = 2 if self._auto_reconnect else 1
-        for attempt in range(attempts):
-            if self._connected_event is not None and not self._connected_event.is_set() and self._auto_reconnect:
-                try:
-                    await asyncio.wait_for(self._connected_event.wait(), timeout=wait_timeout)
-                except asyncio.TimeoutError:
-                    raise ConnectionLost("reconnect timed out") from None
-                if self._closed is not None:
-                    raise ConnectionLost(str(self._closed))
+        if self._connected_event is not None and not self._connected_event.is_set() and self._auto_reconnect:
             try:
-                await self._ws.send(payload)
-                return
-            except ConnectionClosed as exc:
-                if not self._auto_reconnect or attempt + 1 >= attempts:
-                    raise ConnectionLost(f"the Worker closed the connection ({exc})") from exc
-                await asyncio.sleep(0)
+                await asyncio.wait_for(self._connected_event.wait(), timeout=max(_CONNECT_TIMEOUT_S, 15.0))
+            except asyncio.TimeoutError:
+                raise ConnectionLost("reconnect timed out") from None
+        frame = Transmission(self._ws, json.dumps(command, ensure_ascii=False))
+        await self.write(frame)
+        return frame
+
+    async def write(self, frame: Transmission) -> None:
+        """A repeat the Worker asked for goes out on the original socket."""
+        from websockets.exceptions import ConnectionClosed
+
+        if self._closed is not None or self._closing or frame.socket is not self._ws or (
+            self._connected_event is not None and not self._connected_event.is_set()
+        ):
+            raise ConnectionLost("the original Worker connection is no longer available")
+        try:
+            await frame.socket.send(frame.payload)
+        except (ConnectionClosed, OSError) as exc:
+            raise ConnectionLost(f"the Worker closed the connection ({exc})") from exc
 
     async def ask(self, command: dict, answers: Callable[[dict], bool], *,
                   timeout: float = _REQUEST_TIMEOUT_S) -> dict:
         """Send ``command`` and return the first frame ``answers`` accepts.
 
         A refusal of the action (``operation_error`` naming it,
-        ``action_error``) raises :class:`RequestError`.
+        ``action_error``, or ``forbidden`` when the access does not cover it)
+        raises :class:`RequestError`.
         """
         action = command.get("action")
 
+        def forbidden(frame: dict) -> bool:
+            # A frame of this type with ``data`` is a turn's stream error.
+            return (frame.get("type") == "error" and frame.get("error") == "forbidden" and "data" not in frame
+                    and frame.get("action") == action
+                    and all(frame.get(name) in (None, command.get(name)) for name in ("request_id", "session_id")))
+
         def wanted(frame: dict) -> bool:
-            if frame.get("type") == "action_error":
+            if forbidden(frame):
                 return True
-            if frame.get("type") == "operation_error":
-                return (frame.get("data") or {}).get("action") == action
+            if frame.get("type") in ("action_error", "operation_error"):
+                data = frame.get("data") or {}
+                if command.get("command_id") and data.get("command_id") != command["command_id"]:
+                    return False
+                if data.get("session_id") and command.get("session_id") and data["session_id"] != command["session_id"]:
+                    return False
+                return data.get("action") == action or (
+                    frame["type"] == "action_error" and not data.get("action")
+                )
             return answers(frame)
 
-        listener = self.listen(wanted)
+        listener = self.listen(wanted, bound=True)
         try:
-            await self.send(command)
-            frame = await self.next(listener, timeout=timeout)
+            async with asyncio.timeout(timeout):
+                await self.send(command)
+                frame = await self.next(listener)
+        except TimeoutError:
+            raise RequestError("the Worker did not confirm the request in time", code="timeout") from None
         finally:
             self.unlisten(listener)
+        if forbidden(frame):
+            raise RequestError(f"this access does not cover {action}", code="forbidden")
         if frame.get("type") in ("action_error", "operation_error"):
             data = frame.get("data") or {}
             raise RequestError(str(data.get("message") or f"the Worker refused {action}"),

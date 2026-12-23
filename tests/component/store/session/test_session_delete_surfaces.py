@@ -30,17 +30,19 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionStore:
 @pytest.fixture()
 def worker_running(monkeypatch: pytest.MonkeyPatch):
     """A Worker answers; returns the requests the CLI sent it."""
-    from openprogram.interfaces.cli.commands.conversations import execution
+    from openprogram.interfaces.cli.commands.conversations import sessions
 
     calls: list[tuple] = []
     replies: list[tuple[int, dict]] = []
-    monkeypatch.setattr("openprogram.host.security.backend_endpoint.resolve_backend_endpoint", lambda: object())
+    verified = object()
+    monkeypatch.setattr("openprogram.host.security.backend_endpoint.resolve_backend_endpoint", lambda: verified)
 
-    def request(method, path, body):
+    def request(endpoint, method, path, body, *, timeout):
+        assert endpoint is verified
         calls.append((method, path, body))
         return replies.pop(0) if replies else (200, {"deleted": True, "session_id": body["session_id"]})
 
-    monkeypatch.setattr(execution, "_worker_request", request)
+    monkeypatch.setattr(sessions, "_worker_http", request)
     return calls, replies
 
 

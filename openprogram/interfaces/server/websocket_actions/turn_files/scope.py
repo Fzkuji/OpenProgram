@@ -472,7 +472,10 @@ def _history_eligibility(session_id: str, turn_id: str) -> dict:
 
     journal = CheckpointStore(session_dir)
     ownership = {"status": "ready", "owned_turn_ids": [], "blockers": [], "linked": []}
-    from openprogram.runtime.conversation.rewinds.history_ownership import owned_change_set_closure
+    from openprogram.runtime.conversation.rewinds.history_ownership import (
+        owned_change_set_closure,
+        unattributed_records,
+    )
 
     ownership = owned_change_set_closure(session_id, [turn_id])
     if ownership["status"] != "ready":
@@ -486,6 +489,7 @@ def _history_eligibility(session_id: str, turn_id: str) -> dict:
             "reason": "agent_running",
             "error": "owned_actor_running",
         }
+    journal.unattributed = unattributed_records(index, journal, ownership["owned_turn_ids"] + [turn_id])
     plan = (
         journal.plan_rewind_operation(
             ownership["owned_turn_ids"] + [turn_id], direction=direction,

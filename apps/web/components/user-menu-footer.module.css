@@ -112,20 +112,6 @@
 }
 .trigger:hover .chevron { opacity: 1; }
 
-/* Popover anchored above the trigger. Frame, rows and separator are the
-   shared menu classes (ui/menu/menu-styles.ts MENU_PANEL / itemCls /
-   MENU_SEPARATOR), so this menu cannot drift from the others; only the
-   placement lives here. Gap below matches left/right 8px. */
-.menu {
-  position: absolute;
-  left: 8px;
-  right: auto;
-  width: min(272px, calc(100% - 16px));
-  bottom: calc(100% + 8px);
-  max-width: none;
-  z-index: 50;
-}
-
 /* Rows are links and buttons: full width, no underline. Border and
    fill come from Tailwind's preflight (layered), so itemCls's hover
    fill still wins — an unlayered `background` here would hide it. */
@@ -136,7 +122,8 @@
   font-family: inherit;
 }
 .item svg { color: var(--text-muted); }
-.item:hover svg { color: var(--text-primary); }
+.item:hover svg,
+.item[data-highlighted] svg { color: var(--text-primary); }
 
 /* Collapsed-sidebar rules live in app/styles/02-sidebar.css and
    target stable companion classes (`user-menu-footer-*`) so the

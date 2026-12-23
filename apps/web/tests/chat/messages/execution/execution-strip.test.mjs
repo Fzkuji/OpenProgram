@@ -16,7 +16,7 @@ installLoader({
 // The real i18n module answers in English through the stored locale.
 installDom({ pathname: "/chat" });
 const { createElement: h } = await import("react");
-const { ExecutionStrip, StepRow, SubAgentStep, TreeStep } = await import(
+const { ExecutionStrip, StepRow, SubAgentStep, SubAgentStrip, TreeStep } = await import(
   "../../../../components/chat/messages/execution/execution-strip.tsx"
 );
 const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
@@ -109,10 +109,45 @@ describe("StepRow", () => {
       meta: h("time", null, "10:00"), actions: h("button", { className: "row-action" }, "Open"),
     }));
     const act = [...$(".tl-step-act").children];
-    assert.deepEqual(act.map((node) => node.tagName.toLowerCase() + "." + (node.className || "")),
-      ["time.", "button.tl-btn", "button.row-action"]);
+    assert.deepEqual(
+      act.map((node) =>
+        node.classList.contains("tl-btn")
+          ? `${node.tagName.toLowerCase()}.tl-btn`
+          : `${node.tagName.toLowerCase()}.${node.className || ""}`,
+      ),
+      ["time.", "button.tl-btn", "button.row-action"],
+    );
     await view.act(async () => { act[1].click(); await Promise.resolve(); });
     assert.deepEqual(globalThis.__copied, ["grep · src/ · 3 matches"]);
+  });
+
+  test("toggleable rows support keyboard Enter/Space and detail title is a native button (EXEC-04)", async () => {
+    const shown = [];
+    const original = useSessionStore.getState().showDetail;
+    useSessionStore.setState({ showDetail: (detail) => shown.push(detail.path) });
+    try {
+      view = await render(h(StepRow, {
+        icon: "function", title: "read_file", detail: { path: "node-kb", name: "read_file" },
+        subSteps: h("span", { className: "kid" }, "kid"),
+      }));
+      const head = $(".tl-step-head");
+      const titleBtn = $(".tl-step-title");
+      assert.equal(head.getAttribute("role"), "button");
+      assert.equal(head.getAttribute("tabindex"), "0");
+      assert.equal(titleBtn.tagName.toLowerCase(), "button");
+      assert.equal(head.getAttribute("aria-expanded"), "false");
+      await view.act(() => {
+        head.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" }));
+      });
+      assert.equal(head.getAttribute("aria-expanded"), "true");
+      await view.act(() => {
+        head.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: " " }));
+      });
+      assert.equal(head.getAttribute("aria-expanded"), "false");
+      await view.act(() => titleBtn.click());
+      assert.deepEqual(shown, ["node-kb"]);
+      assert.equal(head.getAttribute("aria-expanded"), "false");
+    } finally { useSessionStore.setState({ showDetail: original }); }
   });
 });
 
@@ -142,5 +177,47 @@ describe("SubAgentStep", () => {
     assert.equal(row.getAttribute("data-msg-id"), "card-1");
     assert.equal($(".tl-step-title").textContent, "Sub-agent: probe");
     assert.ok($(".tl-step-act .message-timestamp"));
+  });
+
+  test("completed sub-agent shows 1-line inline conclusion and positive done tone", async () => {
+    view = await render(h(SubAgentStep, { card: {
+      id: "card-done", role: "assistant", content: "**3 bikes** over 80 Nm\nSecond detail line", timestamp: 1_700_000_000_000,
+      attach: { session_id: "s1", head_id: "head-10", label: "torque", status: "completed" },
+    } }));
+    const note = $(".tl-step-note");
+    assert.ok(note.classList.contains("is-done"));
+    assert.equal(note.textContent, "3 bikes over 80 Nm");
+    assert.ok($(".tl-step-icon.k-subagent.is-done"));
+    assert.equal($(".tl-agent-progress"), null);
+  });
+
+  test("running collapsed sub-agent shows shimmer label, elapsed timer, and hairline progress bar", async () => {
+    view = await render(h(SubAgentStep, { card: {
+      id: "card-run", role: "assistant", content: "", timestamp: Date.now() - 5000,
+      attach: { session_id: "s1", head_id: "head-11", label: "range", status: "running" },
+    } }));
+    assert.ok($(".tl-step-note .tl-label-shimmer"));
+    assert.ok($(".tl-agent-elapsed"));
+    assert.ok($(".tl-agent-progress"));
+    // Expanding the row hides the collapsed progress strip.
+    await view.act(() => $(".tl-step-head").click());
+    assert.equal($(".tl-agent-progress"), null);
+  });
+});
+
+describe("SubAgentStrip", () => {
+  test("marks multi-agent parallel strips with data-parallel=1", async () => {
+    view = await render(h(SubAgentStrip, { cards: [
+      { id: "c1", role: "assistant", content: "", timestamp: 1_700_000_000_000, attach: { session_id: "s1", head_id: "h1", label: "a", status: "completed" } },
+      { id: "c2", role: "assistant", content: "", timestamp: 1_700_000_000_000, attach: { session_id: "s1", head_id: "h2", label: "b", status: "running" } },
+    ] }));
+    assert.equal($(".tl").getAttribute("data-parallel"), "1");
+  });
+
+  test("omits data-parallel for a single sub-agent", async () => {
+    view = await render(h(SubAgentStrip, { cards: [
+      { id: "c1", role: "assistant", content: "", timestamp: 1_700_000_000_000, attach: { session_id: "s1", head_id: "h1", label: "a", status: "completed" } },
+    ] }));
+    assert.equal($(".tl").getAttribute("data-parallel"), null);
   });
 });

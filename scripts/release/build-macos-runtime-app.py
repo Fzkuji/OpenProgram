@@ -45,9 +45,11 @@ def update_privacy_plist(path: Path) -> None:
 
 
 def build(root: Path, python: Path, icon: Path, *, name: str = NAME,
-          identifier: str = IDENTIFIER) -> Path:
+          identifier: str = IDENTIFIER, follow: Path | None = None) -> Path:
     """``name``/``identifier`` give a second instance (the development
-    runtime) its own macOS identity, so its permissions are its own."""
+    runtime) its own macOS identity, so its permissions are its own.
+    ``follow`` is a link to an interpreter whose prefix is the Python home
+    each time the application starts; ``python`` then only lends the library."""
     root, python = root.resolve(), python.resolve()
     python.relative_to(root)
     prefix = python.parent.parent
@@ -71,10 +73,15 @@ def build(root: Path, python: Path, icon: Path, *, name: str = NAME,
                 'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1',
                 'CFBundleIconFile': 'icon.icns', 'LSUIElement': True,
                 'NSHighResolutionCapable': True, **PRIVACY_USAGE}, stream, sort_keys=True)
-        relative_home = os.path.relpath(prefix, executable.parent)
+        if follow is None:
+            location = '-DPYTHON_HOME_RELATIVE=' + json.dumps(os.path.relpath(prefix, executable.parent))
+            expected_home = prefix
+        else:
+            location = '-DPYTHON_PROGRAM_RELATIVE=' + json.dumps(os.path.relpath(follow.parent.resolve() / follow.name, executable.parent))
+            expected_home = follow.resolve().parent.parent
         subprocess.run(['clang', str(Path(__file__).with_name('mac-runtime-main.c')),
             '-I' + str(prefix / 'include' / f'python{version}'), '-L' + str(prefix / 'lib'),
-            '-mmacosx-version-min=11.0', '-lpython' + version, '-DPYTHON_HOME_RELATIVE=' + json.dumps(relative_home),
+            '-mmacosx-version-min=11.0', '-lpython' + version, location,
             '-o', str(executable)], check=True)
         subprocess.run(['install_name_tool', '-change', old_id,
             '@loader_path/' + os.path.relpath(library, executable.parent), str(executable)], check=True)
@@ -85,7 +92,7 @@ def build(root: Path, python: Path, icon: Path, *, name: str = NAME,
         output = subprocess.check_output([str(executable), '-I', '-B', '-c',
             'import Foundation,sys,json; print(json.dumps([Foundation.NSBundle.mainBundle().bundleIdentifier(),sys.prefix]))'], text=True)
         identity, home = json.loads(output)
-        if identity != identifier or Path(home).resolve() != prefix:
+        if identity != identifier or Path(home).resolve() != expected_home:
             raise RuntimeError('Named runtime identity or Python home does not match')
         # Preserve existing executable inode and signature when nothing changed.
         if target.exists():
@@ -117,7 +124,9 @@ if __name__ == '__main__':
     parser.add_argument('--outer-app', type=Path)
     parser.add_argument('--name', default=NAME)
     parser.add_argument('--identifier', default=IDENTIFIER)
+    parser.add_argument('--follow', type=Path, help='link to the interpreter whose prefix is the Python home')
     args = parser.parse_args()
     if args.outer_app is not None:
         update_privacy_plist(args.outer_app / 'Contents/Info.plist')
-    print(build(args.runtime_root, args.python, args.icon, name=args.name, identifier=args.identifier))
+    print(build(args.runtime_root, args.python, args.icon, name=args.name, identifier=args.identifier,
+                follow=args.follow))

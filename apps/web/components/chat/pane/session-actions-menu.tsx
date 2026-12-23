@@ -8,7 +8,7 @@
  * rows first through `leading`.
  */
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { copyConversation } from "@/lib/chat/copy-conversation";
@@ -55,6 +55,50 @@ export function useOpenSession() {
   return { tab, sessionId, conv, title, saved };
 }
 
+type SessionDialog = {
+  kind: "rename" | "delete";
+  sessionId: string;
+  finish: () => boolean;
+};
+
+function useSessionDialog(sessionId: string | null, followsTab: boolean) {
+  const [dialog, setDialog] = useState<SessionDialog | null>(null);
+  const revoke = useRef<(() => void) | null>(null);
+  useEffect(() => () => revoke.current?.(), [sessionId, followsTab]);
+
+  // An explicitly targeted phone row can change independently of the tabs.
+  if (dialog && dialog.sessionId !== sessionId) setDialog(null);
+
+  function ask(kind: SessionDialog["kind"]) {
+    if (!sessionId) return;
+    revoke.current?.();
+
+    // Only this request can close or submit its dialog, even if an older
+    // callback arrives after another dialog opened for the same chat.
+    function invalidate() {
+      unsubscribe?.();
+      revoke.current = null;
+    }
+    function finish() {
+      if (revoke.current !== invalidate) return false;
+      invalidate();
+      setDialog(null);
+      return true;
+    }
+
+    // Observe the first change while a dialog is open. A switch away and
+    // back can happen in one React batch with no intermediate render.
+    const unsubscribe = followsTab ? useCenterTabs.subscribe(({ activeId, tabs }) => {
+      const tab = tabs.find((item) => item.id === activeId);
+      if (tab?.kind !== "session" || tab.draft || tab.sessionId !== sessionId) finish();
+    }) : undefined;
+    revoke.current = invalidate;
+    setDialog({ kind, sessionId, finish });
+  }
+
+  return { dialog, ask };
+}
+
 /** What can be done to the open conversation, and the dialogs those
  *  actions open (render `dialogs` once). Shared by the chat pane's menu
  *  and the phone's details page. */
@@ -68,8 +112,7 @@ export function useSessionActions(onDeleted?: () => void, forSessionId?: string 
   const title = forSessionId ? given?.title || t("sidebar.untitled") : open.title;
   const saved = forSessionId ? !!given : open.saved;
   const upsertConversation = useSessionStore((s) => s.upsertConversation);
-  const [renaming, setRenaming] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const { dialog, ask } = useSessionDialog(saved ? sessionId : null, !forSessionId);
   const transcriptView = useTranscriptView(sessionId);
   const defaultView = useDefaultTranscriptView();
 
@@ -106,32 +149,30 @@ export function useSessionActions(onDeleted?: () => void, forSessionId?: string 
 
   function del() {
     if (!sessionId) return;
-    deleteSessionAndRefocus(sessionId);
-    onDeleted?.();
+    void deleteSessionAndRefocus(sessionId, onDeleted);
   }
 
   // The letters on the rows work while the menu is open, as in the
   // sidebar's chat menu (conv-menu.tsx). A modifier leaves the key alone.
   const actions: Record<"r" | "p" | "c" | "a" | "d", () => void> = {
-    r: () => setRenaming(true),
+    r: () => ask("rename"),
     p: () => setFlags({ pinned: !conv?.pinned }),
     c: copyLink,
     a: () => setFlags({ archived: !conv?.archived }),
-    d: () => setConfirmDelete(true),
+    d: () => ask("delete"),
   };
   const dialogs = (
     <>
-    {renaming ? (
+    {dialog?.kind === "rename" ? (
       <RenameDialog
         initial={title}
-        onCancel={() => setRenaming(false)}
+        onCancel={dialog.finish}
         onSubmit={(next) => {
-          setRenaming(false);
-          rename(next);
+          if (dialog.finish()) rename(next);
         }}
       />
     ) : null}
-    {confirmDelete ? (
+    {dialog?.kind === "delete" ? (
       <ConfirmDialog
         title={t("sidebar.delete_chat")}
         confirmLabel={t("sidebar.delete")}
@@ -141,10 +182,9 @@ export function useSessionActions(onDeleted?: () => void, forSessionId?: string 
             ? `确定要删除「${title}」吗？`
             : `Are you sure you want to delete "${title}"?`
         }
-        onCancel={() => setConfirmDelete(false)}
+        onCancel={dialog.finish}
         onConfirm={() => {
-          setConfirmDelete(false);
-          del();
+          if (dialog.finish()) del();
         }}
       />
     ) : null}

@@ -43,7 +43,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 Object.defineProperty(window, "navigator", { value: { language: "en", userAgent: "" } });
 
-const { act, createElement } = await import("react");
+const { act, createElement, Profiler } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { WebSurfaceChip, useWebTabPip, useCenterTabs } = await import(pathToFileURL(bundle));
 
@@ -63,10 +63,12 @@ async function renderChip({ surface, pip }) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(createElement(WebSurfaceChip, { sessionId: "a" })));
+  let commits = 0;
+  await act(async () => root.render(createElement(Profiler, { id: "web-chip", onRender: () => { commits++; } },
+    createElement(WebSurfaceChip, { sessionId: "a" }))));
   const chip = host.querySelector("[data-web-surface-chip]");
   const done = async () => { await act(async () => root.unmount()); host.remove(); };
-  return { chip, done };
+  return { chip, done, host, commits: () => commits };
 }
 
 const floating = { tabId: preview.id, ownerTabId: chat.id, ownerSessionId: "a", backgroundTabId: null, backgroundOwnerTabId: null };
@@ -101,5 +103,27 @@ test("after the preview is closed the chip names its page and brings it back", a
     assert.equal(chip.getAttribute("aria-label"), "Show page preview: Preview page");
     await act(async () => chip.click());
     assert.deepEqual(globalThis.chipActions, [["restore", preview.id, chat.id]]);
+  } finally { await done(); }
+});
+
+
+test("unpaired tab changes skip the chip but a paired page, its label and its access still update", async () => {
+  const { host, done, commits } = await renderChip({ surface: null,
+    pip: { ...floating, tabId: null, ownerTabId: null, ownerSessionId: null } });
+  const read = () => host.querySelector("[data-web-surface-chip]");
+  try {
+    const before = commits();
+    await act(async () => useCenterTabs.setState({ activeId: preview.id, tabs: [preview, chat, paired] }));
+    assert.equal(read(), null);
+    assert.equal(commits(), before, "unrelated tab changes leave the absent chip idle");
+    globalThis.chipSurface = { tab_id: paired.id, title: paired.title, url: paired.url };
+    await act(async () => useCenterTabs.setState({ activeId: chat.id, splitWebTabId: paired.id }));
+    assert.equal(read().getAttribute("aria-label"), "Agent can access: Paired page");
+    globalThis.chipSurface.title = "Updated";
+    await act(async () => useCenterTabs.setState({ tabs: [chat, preview, { ...paired, title: "Updated" }] }));
+    assert.equal(read().textContent, "Updated");
+    globalThis.chipSurface = null;
+    await act(async () => useCenterTabs.setState({ splitWebTabId: null }));
+    assert.equal(read(), null, "removing the pairing retires the old target");
   } finally { await done(); }
 });

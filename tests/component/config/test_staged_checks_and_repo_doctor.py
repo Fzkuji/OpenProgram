@@ -175,6 +175,9 @@ def test_pre_commit_hook_enforces_staged_checks_end_to_end(synthetic_repo: Path)
     assert "TestClient" in refused.stderr
 
 
+# The command runs the repository contracts itself: about 100 s on an idle
+# machine, so the general limit of 120 s would judge the load, not the result.
+@pytest.mark.timeout(900)
 def test_repo_doctor_publish_gate_and_json_report() -> None:
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     gate = subprocess.run(

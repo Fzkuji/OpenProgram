@@ -8,12 +8,16 @@ fails the build; and the App, the docs and the build agree on that minimum.
 from __future__ import annotations
 
 import json
+import platform
 import re
 import runpy
 import struct
+import subprocess
+import sys
 import tomllib
 
 import pytest
+import yaml
 
 from ._support import ROOT, Path
 
@@ -47,6 +51,112 @@ def test_the_lock_has_a_wheel_for_every_package_on_every_target(wheels) -> None:
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     problems = [problem for target in wheels["TARGETS"] for problem in wheels["missing_wheels"](lock, target, PRODUCT)]
     assert problems == []
+
+
+def test_the_released_app_installs_orjson_for_its_oldest_system(wheels) -> None:
+    """It was once only a dependency of a feature the App does not carry."""
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    for target in wheels["TARGETS"]:
+        installed = {package["name"]: package for package in wheels["installed_packages"](lock, target, PRODUCT["python"])}
+        assert "orjson" in installed, target
+        only_newer = {**installed["orjson"], "wheels": [
+            wheel for wheel in installed["orjson"]["wheels"] if "macosx_15_0" in wheel["url"]]}
+        assert only_newer["wheels"]
+        if target.startswith("macos"):  # The wheel for macOS 15 alone would not do.
+            assert wheels["missing_wheels"]({"package": [
+                *(package for package in lock["package"] if package["name"] != "orjson"), only_newer]}, target, PRODUCT)
+
+
+def test_the_build_fails_on_a_runtime_that_reads_json_without_orjson(verifier, monkeypatch) -> None:
+    verifier["_probe_json"]()
+    for name in [name for name in sys.modules if name.split(".")[0] == "orjson"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "orjson", None)
+    with pytest.raises(ImportError):
+        verifier["_probe_json"]()
+
+
+def test_the_build_fails_on_another_python_than_the_pinned_one(verifier) -> None:
+    verifier["_probe_python"]({"python": platform.python_version()})
+    with pytest.raises(RuntimeError, match="pinned is 3.12.0"):
+        verifier["_probe_python"]({"python": "3.12.0"})
+
+
+# --- the pinned Python -----------------------------------------------------
+
+# python.org's folder of releases as it was on 23 December 2026, shortened.
+LISTING = "".join(f'<a href="{version}/">{version}/</a>\n' for version in (
+    "2.7.18", "3.1.12", "3.11.18", *(f"3.12.{patch}" for patch in range(17)), "3.13.18", "3.15.2"))
+
+
+@pytest.mark.parametrize("pin, lacking", [("3.12.16", None), ("3.12.15", None), ("3.12.14", "3.12.15 to 3.12.16"),
+                                          ("3.12.10", "3.12.11 to 3.12.16"), ("3.17.0", "no release of Python 3.17")])
+def test_a_release_whose_python_lacks_two_security_releases_is_refused(tmp_path: Path, capsys, pin, lacking) -> None:
+    versions = tmp_path / "versions.html"
+    versions.write_text(LISTING)
+    check = runpy.run_path(str(RELEASE / "python-pin.py"))["main"]
+    assert check(["--versions", str(versions), "--pin", pin]) == (1 if lacking else 0)
+    assert lacking is None or lacking in capsys.readouterr().err
+
+
+def test_every_job_that_packages_the_pinned_python_waits_for_its_check() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))["jobs"]
+    checked = [name for name, job in jobs.items()
+               if any("python-pin.py" in str(step.get("run", "")) for step in job["steps"])]
+    assert checked == ["platforms"]
+    building = {name: job["needs"] for name, job in jobs.items() if any(
+        script in str(step.get("run", "")) for step in job["steps"] for script in ("build-product-runtime", "build-release-seed"))}
+    assert len(building) >= 3 and all("platforms" in needs for needs in building.values())
+
+
+# Imports a script of this checkout where only the named distributions and what they need are installed.
+ISOLATED = """
+import importlib.metadata as md, re, runpy, sys
+allowed, waiting = set(), sys.argv[2:]
+while waiting:
+    name = re.match(r"[A-Za-z0-9_.-]+", waiting.pop()).group().lower().replace("_", "-")
+    if name not in allowed:
+        allowed.add(name)
+        try:
+            waiting += [need for need in md.requires(name) or () if "extra ==" not in need]
+        except md.PackageNotFoundError:
+            pass
+owners = {module: {name.lower().replace("_", "-") for name in names} for module, names in md.packages_distributions().items()}
+class Absent:
+    def find_spec(self, name, path=None, target=None):
+        if name in owners and name != "openprogram" and not owners[name] & allowed:
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+sys.meta_path.insert(0, Absent())
+sys.path.insert(0, ".")
+runpy.run_path(sys.argv[1], run_name="imported")
+"""
+
+
+def test_the_release_jobs_bring_what_their_scripts_import() -> None:
+    """They run without the project's packages, and only the release itself would show a missing one."""
+    text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8").replace("\\\n", " ")
+    commands = re.findall(r"uv run --no-project ([^\n]*?)python (scripts/release/publish-updates\.py)", text)
+    assert len(commands) == 3
+    for options, script in commands:
+        brought = re.findall(r"--with (\S+)", options)
+        done = subprocess.run([sys.executable, "-c", ISOLATED, script, *brought], cwd=ROOT, capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr[-2000:]
+
+
+def test_the_main_checks_run_on_the_python_and_the_uv_of_the_release() -> None:
+    workflows = {path.name: yaml.safe_load(path.read_text(encoding="utf-8")) for path in (ROOT / ".github/workflows").glob("*.yml")}
+    for name, workflow in workflows.items():
+        for job, content in workflow["jobs"].items():
+            for step in content.get("steps", []):
+                if str(step.get("uses", "")).startswith("astral-sh/setup-uv@") and "version" in step.get("with", {}):
+                    assert step["with"]["version"] == PRODUCT["uv"], f"{name}: {job}"
+    for job in ("quality", "component"):
+        steps = workflows["ci.yml"]["jobs"][job]["steps"]
+        assert not [step for step in steps if str(step.get("uses", "")).startswith("actions/setup-python@")]
+        read, = (step for step in steps if step.get("id") == "product")
+        assert ".python" in read["run"] and "scripts/release/product-runtime.json" in read["run"]
+        uv, = (step for step in steps if str(step.get("uses", "")).startswith("astral-sh/setup-uv@"))
+        assert uv["with"]["python-version"] == "${{ steps.product.outputs.python }}"
 
 
 def _lock(*wheel_names: str) -> dict:

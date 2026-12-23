@@ -26,6 +26,16 @@
   box-shadow: none;
 }
 
+/* Reserve a uniform 22px top clearance on split-pane page surfaces so the
+   centered traffic-light handle never overlaps Browser, Terminal, Bookmarks,
+   History, Downloads, Review, or DocumentWindow headers. */
+:global(.center-col[data-split]) .pane ~ :global(.center-canvas-content[data-page-surface]),
+:global(.center-col[data-split]) .pane ~ :global(div) > :global(.center-canvas-content[data-page-surface]) {
+  --split-handle-clearance: 22px;
+  box-sizing: border-box;
+  padding-top: var(--split-handle-clearance);
+}
+
 /* 空格子没有内容卡片垫底，自己画同一种浮起卡片。 */
 .pane:not([data-single="true"]):has(> .empty) {
   background: var(--bg-primary);
@@ -449,20 +459,6 @@
   outline: none;
   background: var(--accent);
   color: var(--text-bright);
-}
-.saveInput {
-  flex: 1;
-  min-width: 0;
-  padding: 3px 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-primary);
-  color: var(--text-bright);
-  font: inherit;
-}
-.saveInput:focus {
-  outline: none;
-  border-color: var(--accent-blue);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -60,7 +60,6 @@ class _FakeResult:
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     reset_api_key_store()
     reset_approval_escalation_router()
     reset_trace_analytics_store()
@@ -132,7 +131,7 @@ def _patch_turn_execution(monkeypatch, calls_log: list[dict] | None = None):
         on_event=None,
         notify_on_pause: bool = False,
     ) -> str:
-        assert notify_on_pause  # an HTTP caller is answered when the turn pauses
+        assert notify_on_pause is True
         counter["n"] += 1
         exec_id = f"exec_{counter['n']}"
         if calls_log is not None:

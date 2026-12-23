@@ -33,13 +33,17 @@ from openprogram.runtime.jobs.resource_governance.usage import (
 )
 from openprogram.runtime.jobs.resource_governance.dispatch import DispatchOperations
 from openprogram.runtime.jobs.resource_governance.borrowed import BorrowedOperations
+from openprogram.runtime.jobs.resource_governance.envelopes import EnvelopeOperations, local_constraints
 from openprogram.runtime.jobs.resource_governance.finalization import FinalizationOperations
 from openprogram.runtime.jobs.resource_governance.recovery import RecoveryOperations
 from openprogram.runtime.jobs.resource_governance.reservations import ReservationsOperations
 from openprogram.runtime.jobs.resource_governance.tables import TablesAccess
 
 
-class ResourceGovernor(TablesAccess, DispatchOperations, BorrowedOperations, FinalizationOperations, RecoveryOperations, ReservationsOperations):
+class ResourceGovernor(
+    TablesAccess, DispatchOperations, BorrowedOperations, FinalizationOperations, RecoveryOperations,
+    ReservationsOperations, EnvelopeOperations,
+):
     """Single durable admission boundary, held in the profile's run tables."""
 
     @staticmethod
@@ -138,28 +142,30 @@ class ResourceGovernor(TablesAccess, DispatchOperations, BorrowedOperations, Fin
         if not parent_job_id:
             return ResourceLimits()
         chain = _job_scope_chain(self.ledger, tables, parent_job_id)
+        jobs = [item for item in chain if item["scope_kind"] == "job"]
         cost = _smallest(chain, "max_cost_microusd")
         return ResourceLimits(
             max_total_tokens=_smallest(chain, "max_total_tokens"),
             max_cost_usd=_microusd_text(cost) if cost is not None else None,
-            max_runtime_seconds=_smallest(chain, "max_runtime_seconds"),
-            idle_timeout_seconds=_smallest(chain, "idle_timeout_seconds"),
+            max_runtime_seconds=_smallest(jobs, "max_runtime_seconds"),
+            idle_timeout_seconds=_smallest(jobs, "idle_timeout_seconds"),
         )
 
 
     @staticmethod
-    def _with_ancestor_limits(
+    def _tighten_limits(
         resolved: ResolvedResourceLimits,
-        ancestor: ResourceLimits,
+        limits: ResourceLimits,
+        source: str,
     ) -> ResolvedResourceLimits:
         fields = dict(resolved.fields)
         for name in JOB_LIMIT_FIELDS:
-            candidate = getattr(ancestor, name)
+            candidate = getattr(limits, name)
             current = fields[name].effective
             if candidate is not None and (
                 current is None or not _less_or_equal(current, candidate)
             ):
-                fields[name] = ResolvedLimit(candidate, candidate, "parent")
+                fields[name] = ResolvedLimit(candidate, candidate, source)
         return ResolvedResourceLimits(resolved.scheduler_capacity, fields)
 
 
@@ -196,6 +202,8 @@ class ResourceGovernor(TablesAccess, DispatchOperations, BorrowedOperations, Fin
     ) -> AdmissionDecision:
         try:
             resolved = self._limit_resolver(job.parent_session_id, job)
+            local, envelope_fields = local_constraints(job.id, resolved)
+            resolved = self._tighten_limits(resolved, local, "job")
         except ResourceLimitError:
             fallback = resolve_resource_limits(ResourceLimits())
             try:
@@ -217,9 +225,6 @@ class ResourceGovernor(TablesAccess, DispatchOperations, BorrowedOperations, Fin
         fingerprint = _job_fingerprint(job)
         admission_id = job.admission_id or "adm_" + uuid.uuid4().hex
         scope_id = "budget_" + uuid.uuid4().hex
-        session_scope_id = "session_" + hashlib.sha256(
-            job.parent_session_id.encode("utf-8")
-        ).hexdigest()[:24]
         session_effective = self._session_limit_resolver(
             job.parent_session_id
         ).effective_limits()
@@ -230,8 +235,8 @@ class ResourceGovernor(TablesAccess, DispatchOperations, BorrowedOperations, Fin
             spawn_fanout_limit = chain_budgets.max_spawn_fanout()
 
         with self._write() as tables:
-            resolved = self._with_ancestor_limits(
-                resolved, self._ancestor_limits(tables, job.parent_job_id),
+            resolved = self._tighten_limits(
+                resolved, self._ancestor_limits(tables, job.parent_job_id), "parent",
             )
             effective = resolved.effective_limits()
             existing = self._admission(tables, job.id)
@@ -324,26 +329,27 @@ class ResourceGovernor(TablesAccess, DispatchOperations, BorrowedOperations, Fin
                 ResourceLimits.usd_to_microusd(session_effective["max_cost_usd"])
                 if session_effective["max_cost_usd"] is not None else None
             )
-            tables.insert(
-                "budget_scopes",
-                {
+            session = tables.first("budget_scopes", scope_kind="session", session_id=job.parent_session_id)
+            if session is None:
+                session_scope_id = "session_" + hashlib.sha256(
+                    job.parent_session_id.encode("utf-8")
+                ).hexdigest()[:24]
+                tables.insert("budget_scopes", {
                     "budget_scope_id": session_scope_id, "scope_kind": "session",
                     "session_id": job.parent_session_id, "job_id": None,
                     "max_total_tokens": session_tokens, "max_cost_microusd": session_cost,
                     "max_runtime_seconds": session_effective["max_runtime_seconds"],
                     "idle_timeout_seconds": session_effective["idle_timeout_seconds"],
                     "created_at": time.time(),
-                },
-                on_conflict="ignore",
-            )
-            tables.update(
-                "budget_scopes",
-                {"max_total_tokens": session_tokens, "max_cost_microusd": session_cost},
-                budget_scope_id=session_scope_id,
-                where=lambda row: (
-                    row["max_total_tokens"], row["max_cost_microusd"],
-                ) != (session_tokens, session_cost),
-            )
+                })
+            else:
+                session_scope_id = session["budget_scope_id"]
+                if (session["max_total_tokens"], session["max_cost_microusd"]) != (session_tokens, session_cost):
+                    tables.update(
+                        "budget_scopes",
+                        {"max_total_tokens": session_tokens, "max_cost_microusd": session_cost},
+                        budget_scope_id=session_scope_id,
+                    )
             parent_scope = session_scope_id
             if job.parent_job_id:
                 parent = self._admission(tables, job.parent_job_id)
@@ -353,18 +359,11 @@ class ResourceGovernor(TablesAccess, DispatchOperations, BorrowedOperations, Fin
                 "budget_scope_id": scope_id, "scope_kind": "job",
                 "session_id": job.parent_session_id, "job_id": job.id,
                 "parent_scope_id": parent_scope,
-                "max_total_tokens": (
-                    effective["max_total_tokens"]
-                    if resolved.fields["max_total_tokens"].source == "job"
-                    else None
-                ),
+                **envelope_fields,
+                "max_total_tokens": local.max_total_tokens,
                 "max_cost_microusd": (
-                    ResourceLimits.usd_to_microusd(effective["max_cost_usd"])
-                    if (
-                        effective["max_cost_usd"] is not None
-                        and resolved.fields["max_cost_usd"].source == "job"
-                    )
-                    else None
+                    ResourceLimits.usd_to_microusd(local.max_cost_usd)
+                    if local.max_cost_usd is not None else None
                 ),
                 "max_runtime_seconds": effective["max_runtime_seconds"],
                 "idle_timeout_seconds": effective["idle_timeout_seconds"],

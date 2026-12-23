@@ -143,6 +143,8 @@ class AgentContext(BaseModel):
     # The text of the user message this turn's prefix block went into, and the
     # block recalled for it, so later rounds put the same block in the same place.
     _prefetch_anchor: Any = PrivateAttr(default=None)
+    # That message with its block, as every request of the turn sends it.
+    _prefetch_carrier: list = PrivateAttr(default_factory=list)
     # Active Wave 21E/22B contextual bandit routing decision stashed per turn
     # so post-turn tool execution & mechanical verifiers can submit rewards.
     _active_bandit_decision: Any = PrivateAttr(default=None)

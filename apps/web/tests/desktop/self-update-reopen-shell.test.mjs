@@ -75,7 +75,7 @@ const { afterNextPaint } = await import("../../lib/nav/after-paint.ts");
 /** A tab click switches once the frame that lights the tab is painted. */
 const painted = () => new Promise((resolve) => afterNextPaint(resolve));
 const { useCenterTabs } = await import("../../lib/tabs/center-tabs-store.ts");
-const { readCenterTabsPayload, persistedState } = await import("../../lib/tabs/center-tabs-persistence.ts");
+const { flushCenterTabsPersist, readCenterTabsPayload, persistedState } = await import("../../lib/tabs/center-tabs-persistence.ts");
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
 const { runtimeState } = await import("../../lib/runtime-bridge/state.ts");
 const { useWS } = await import("../../lib/net/ws/use-ws.ts");
@@ -115,6 +115,9 @@ function Receiver() {
 }
 
 async function setup(tabs, activeId, windowId = "main") {
+  // The page before is left: what it had still to write lands under its own
+  // window, as on pagehide, and not in the middle of this test.
+  flushCenterTabsPersist();
   localStorage.clear(); sessionStorage.clear(); sockets = []; navigations = []; routerNavigations = []; ackRequests = []; ackTasks = [];
   window.location.pathname = "/chat";
   const intent = { schema: 1, update_id: "su_test", session_id: "origin", attempt: 1,
@@ -240,6 +243,7 @@ test("detached window keeps its own persisted tabs and never ACKs main recovery"
     assert.equal(useCenterTabs.getState().activeId, other.id);
     await act(async () => { transcript(socket); await Promise.all(ackTasks); });
     assert.deepEqual(ackRequests, []);
+    flushCenterTabsPersist();
     assert.equal(localStorage.getItem("centerTabs:main"), mainTabs);
     assert.notEqual(window.location.pathname, "/s/origin");
   });

@@ -32,7 +32,7 @@ export function EditorArea({
   const [findQuery, setFindQuery] = useState("");
   const [replaceQuery, setReplaceQuery] = useState("");
   const [matchCase, setMatchCase] = useState(false);
-  const [cursorInfo, setCursorInfo] = useState("Ln 1, Col 1");
+  const [cursor, setCursor] = useState({ line: 1, col: 1 });
 
   const lineCount = value.split("\n").length;
   const gutter = useMemo(
@@ -57,7 +57,7 @@ export function EditorArea({
     const pos = el.selectionStart ?? 0;
     const before = el.value.slice(0, pos);
     const lines = before.split("\n");
-    setCursorInfo(`Ln ${lines.length}, Col ${lines[lines.length - 1].length + 1}`);
+    setCursor({ line: lines.length, col: lines[lines.length - 1].length + 1 });
   };
 
   const closeFind = () => {
@@ -158,8 +158,10 @@ export function EditorArea({
           count={findQuery ? { total: matchCount } : null}
           onNext={() => findNext(false)} onPrevious={() => findNext(true)} onClose={closeFind}>
           <ToolbarButton icon={CaseSensitive} label={text("Match case", "区分大小写")} pressed={matchCase} onClick={() => setMatchCase((v) => !v)} />
-          <ToolbarSeparator />
-          <span className={cn(toolbarStyles.field, "flex w-40 min-w-24 shrink items-center gap-1.5 px-2")}>
+          <span className="inline-flex shrink-0 items-center @max-[480px]:hidden">
+            <ToolbarSeparator />
+          </span>
+          <span className={cn(toolbarStyles.field, "flex min-w-24 flex-1 items-center gap-1.5 px-2 @min-[481px]:w-40 @min-[481px]:flex-none")}>
             <Replace size={14} aria-hidden="true" />
             <input data-slot="toolbar-input" value={replaceQuery} className="min-w-0 flex-1"
               onChange={(event) => setReplaceQuery(event.target.value)}
@@ -174,9 +176,11 @@ export function EditorArea({
         </FindBar>
       ) : null}
       <div className={styles.editorWrap}>
-        <div ref={gutterRef} className={styles.editorGutter} aria-hidden="true">
-          {gutter}
-        </div>
+        {!wordWrap ? (
+          <div ref={gutterRef} className={styles.editorGutter} aria-hidden="true">
+            {gutter}
+          </div>
+        ) : null}
         <textarea
           ref={textareaRef}
           className={styles.editorTextarea}
@@ -202,14 +206,17 @@ export function EditorArea({
       <div className={`${previewStyles.controls} flex`}>
         <div className={`${previewStyles.subtoolbar} w-full justify-end border-t border-b-0`}>
           {path ? <span className={previewStyles.meta}>{fileExtension(path).toUpperCase() || "TXT"}</span> : null}
-          <span className={previewStyles.meta}>{cursorInfo}</span>
+          <span className={previewStyles.meta}>
+            {text(`Ln ${cursor.line}, Col ${cursor.col}`, `第 ${cursor.line} 行，第 ${cursor.col} 列`)}
+          </span>
           <span className="flex-1" />
           <div className="inline-flex shrink-0 items-center gap-0.5">
-            <button type="button" aria-pressed={wordWrap} onClick={() => setWordWrap((v) => !v)}>
+            <button type="button" className={previewStyles.subtoolbarButton} aria-pressed={wordWrap} onClick={() => setWordWrap((v) => !v)}>
               {text("Wrap", "自动换行")}
             </button>
             <button
               type="button"
+              className={previewStyles.subtoolbarButton}
               aria-pressed={findOpen}
               onClick={() => {
                 if (findOpen) closeFind();

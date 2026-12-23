@@ -247,7 +247,8 @@ export function screenStep(args: Args): { action: string; steps: number; url: st
  *  conversation's shell runs elsewhere ('[type="window", this computer]'). */
 const HEADER = /^\s*\[(?:device="[^"\n]*", )?type="(?:window|screen|browser)"(?:, app="[^"\n]*")?(?:, [^\]\n]*)?\][ \t]*(?:\r?\n|$)/i;
 // Tool guides delivered in front of a result are instructions, not the result.
-const GUIDES = /^(\s*<guide name="[^"]*">[\s\S]*?<\/guide>)+/;
+// One without its end is all that a cut result kept.
+const GUIDES = /^(\s*<guide name="[^"]*">[\s\S]*?(?:<\/guide>|$))+/;
 
 /** A result without the target header and the guides in front of it, in either order. */
 export function resultBody(raw: string): string {

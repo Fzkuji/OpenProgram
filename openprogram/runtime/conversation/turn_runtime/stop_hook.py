@@ -116,6 +116,11 @@ def continue_stop_hook_turns(
             detached=detached_from_window(prev_req),
             **runtime_authority(prev_req, "hook_continue"),
         )
+        # Not a field, so ``replace`` leaves it out. Without it the contract the
+        # turn records is invalid and no restart can continue the turn.
+        revision_id = getattr(prev_req, "_execution_revision_id", None)
+        if revision_id is not None:
+            setattr(next_req, "_execution_revision_id", revision_id)
         turn_kwargs: dict[str, Any] = {
             "on_event": on_event,
             "cancel_event": cancel_event,

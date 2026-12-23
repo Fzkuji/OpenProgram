@@ -59,6 +59,21 @@ def test_a_growing_transcript_reads_as_a_whole_reading_would(tmp_path) -> None:
     assert session.turns[-1].reply_text() == "answer 4"
 
 
+def test_turns_that_came_since_the_last_reading_are_all_given_whole(tmp_path) -> None:
+    """Else a conversation that rests for a while would be read from its start after each rest."""
+    path = tmp_path / "cli-1.jsonl"
+    _write(path, _turn(0, None) + _turn(1, "a0") + _turn(2, "a1"))
+    live = LiveTranscripts()
+    live.read(path)
+    for index in range(3, 7):  # looked at after each, as one being answered in its app is
+        _write(path, _turn(index, f"a{index - 1}"), "a")
+        live.activity(path, {})
+    session = live.read(path)
+    assert [turn.stub for turn in session.turns] == [True, True, False, False, False, False, False]
+    assert _shape(session) == _shape(claude_code.parse(path))
+    assert [turn.stub for turn in live.read(path).turns] == [True] * 5 + [False] * 2
+
+
 def test_a_rewind_reads_the_transcript_whole_again(tmp_path) -> None:
     path = tmp_path / "cli-1.jsonl"
     _write(path, _turn(0, None) + _turn(1, "a0") + _turn(2, "a1"))

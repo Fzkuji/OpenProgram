@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.runtime.context.session_database import SessionDB
+from openprogram.state.store.session.reading.index_refresh import refresh
 from openprogram.state.store.session.reading.search_index import build_fts_query, tokenize_for_fts
 
 
@@ -81,7 +82,7 @@ def test_incremental_updates_deletes_and_external_fingerprint(tmp_path: Path):
 
 
 def test_warm_fts5_scale_and_pagination(db: SessionDB):
-    # Populate 120 sessions x 5 messages = 600 rows (surpasses cold sync_budget=40 cleanly)
+    # Populate 120 sessions x 5 messages = 600 rows
     for i in range(120):
         sid = f"sess-{i:03d}"
         db.create_session(sid, "main")
@@ -92,12 +93,7 @@ def test_warm_fts5_scale_and_pagination(db: SessionDB):
             _add(db, sid, mid, "user", text, float(i * 10 + j), prev)
             prev = mid
 
-    # Backfill completely
-    idx = db.get_search_index()
-    while idx.backfill_batch(db, visible_extractor=lambda s, sid: s.get_messages(sid) and [
-        {**r, "_search_text": str(r.get("content") or "")} for r in s.get_messages(sid) if r.get("content")
-    ], batch_size=50) > 0:
-        pass
+    assert refresh(db, [f"sess-{i:03d}" for i in range(120)]) == {"left": [], "unread": {}}
 
     t0 = time.monotonic()
     page1 = db.search_messages("归档测试", limit=5, offset=0)
@@ -121,3 +117,113 @@ def test_corrupt_and_locked_sqlite_falls_back_to_memory(tmp_path: Path, monkeypa
     hits = idx.query_index(SessionDB(tmp_path / "sessions.sqlite"), "hello")
     assert hits == []
     idx.close()
+
+
+def _statements(monkeypatch) -> list[str]:
+    """Every statement run on a connection opened from now on."""
+    import sqlite3
+
+    run: list[str] = []
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(run.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    return run
+
+
+def test_a_word_nobody_wrote_is_not_looked_for_by_reading_the_text(db: SessionDB, monkeypatch):
+    db.create_session("s1", "main")
+    _add(db, "s1", "m1", "user", "fermented doubanjiang sauce", 1.0)
+    db.append_message("s1", {"id": "t1", "role": "tool", "function": "bash", "caller": "m1",
+                             "content": "warehouse inventory listing", "timestamp": 2.0})
+    db.search_messages("sauce")
+
+    run = _statements(monkeypatch)
+    assert db.search_messages("qzxjv") == []
+    assert [h["id"] for h in db.search_messages("banji")] == ["m1"]
+    # Tool output is found by whole words and their beginnings.
+    assert [h["id"] for h in db.search_messages("invent")] == ["t1"]
+    assert db.search_messages("ventory") == []
+    assert run and not any("instr(" in sql for sql in run)
+
+    # Too short for the index: only what was said is read.
+    assert [h["id"] for h in db.search_messages("nj")] == ["m1"]
+    assert [sql for sql in run if "instr(" in sql and "role <> 'tool'" not in sql] == []
+
+
+def test_a_cancelled_search_stops_reading(db: SessionDB, monkeypatch):
+    db.create_session("s1", "main")
+    prev = None
+    for i in range(50):
+        _add(db, "s1", f"m{i}", "user", f"line {i}", float(i), prev)
+        prev = f"m{i}"
+    db.search_messages("line")
+    run = _statements(monkeypatch)
+    read = lambda: sum("SELECT content FROM messages_meta" in sql for sql in run)  # noqa: E731
+    # A regex without literals has to read every row to find that none matches.
+    assert db.search_messages(r"^\d{4}$") == []
+    assert read() == 50
+    run.clear()
+    assert db.search_messages(r"^\d{4}$", cancelled=lambda: read() >= 5) == []
+    assert read() < 10
+
+
+def test_an_index_of_the_first_version_is_extended_in_place(tmp_path: Path, monkeypatch):
+    import sqlite3
+
+    root = tmp_path / "sessions.sqlite"
+    db = SessionDB(root)
+    db.create_session("s1", "main")
+    _add(db, "s1", "m1", "user", "fermented doubanjiang", 1.0)
+    assert db.search_messages("doubanjiang")
+    index = db.get_search_index()
+    index.close()
+    with sqlite3.connect(index.db_path) as conn:
+        conn.executescript("""
+            DROP TRIGGER conversation_trigrams_ai; DROP TRIGGER conversation_trigrams_ad;
+            DROP TABLE conversation_trigrams; DROP INDEX idx_messages_conversation;
+            DROP INDEX idx_messages_digest; ALTER TABLE messages_meta DROP COLUMN digest;
+            UPDATE index_meta SET value = '1' WHERE key = 'schema_version';
+        """)
+    conn.close()
+    monkeypatch.setattr(type(index), "_reindex_one", lambda *a, **k: pytest.fail("the logs were read again"))
+    assert [h["id"] for h in db.search_messages("banji")] == ["m1"]
+
+
+def test_indexing_a_session_again_writes_only_what_changed(db: SessionDB):
+    db.create_session("s1", "main")
+    prev = None
+    for i in range(30):
+        _add(db, "s1", f"m{i}", "user" if i % 2 == 0 else "assistant", f"zircon {i}", float(i + 1), prev)
+        prev = f"m{i}"
+    assert len(db.search_messages("zircon")) == 30
+    seen: set[int] = set()
+
+    def written() -> tuple[int, int]:
+        """Rows inserted and deleted since the last call; a rowid is never given twice."""
+        nonlocal seen
+        before = seen
+        seen = {row[0] for row in db.get_search_index()._conn.execute("SELECT rowid FROM messages_meta")}
+        return len(seen - before), len(before - seen)
+
+    assert written() == (30, 0)
+    # A streaming line that adds nothing searchable.
+    db.update_stream_progress("s1", "m29", change={"stream_seq": 4}, quiet=True)
+    assert len(db.search_messages("zircon")) == 30
+    assert written() == (0, 0)
+
+    _add(db, "s1", "m30", "user", "zircon at last", 40.0, "m29")
+    assert db.search_messages("zircon")[0]["id"] == "m30"
+    assert written() == (1, 0)
+
+    db.update_node("s1", "m30", output="zircon rewritten")
+    assert db.search_messages("rewritten")[0]["id"] == "m30"
+    assert written() == (1, 1)
+
+    db.delete_nodes("s1", ["m30"])
+    assert len(db.search_messages("zircon")) == 30
+    assert written() == (0, 1)

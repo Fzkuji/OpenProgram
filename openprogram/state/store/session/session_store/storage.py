@@ -57,6 +57,13 @@ class StorageOperations:
         """
         if (self, session_id) in shared._REWIND_RECOVERY_SESSIONS.get():
             return
+        if self.read_only:
+            from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+
+            if CheckpointStore(self._session_dir(session_id)).has_unfinished_rewind():
+                raise shared.UnfinishedRewindError(
+                    f"a rewind of session {session_id} did not finish, and a read-only store cannot finish it")
+            return
         from .. import rewind_recovery
 
         rewind_recovery.recover_session_rewinds(session_id, store=self)
@@ -64,6 +71,75 @@ class StorageOperations:
 
     def _session_dir(self, session_id: str) -> shared.Path:
         """Current readable or create placement for ``session_id``.
+
+        A turn asks for it many times a step and for every piece of a
+        streamed reply, so the answer is kept with what decided it: the
+        location index and the project registry as the files are now, and this
+        store's own notes. That the conversation was not deleted and that its
+        folder holds a log is looked at every time. Only an answer that is the
+        first place looked in is kept: nothing can come to be found before it.
+        """
+        sources = self._placement_sources()
+        placed: dict[str, tuple[tuple, shared.Path]] = self.__dict__.setdefault("_placed", {})
+        with self._lock:
+            held = placed.get(session_id)
+            decided_by = (sources, self._locations.get(session_id), self._project_ids.get(session_id))
+        if (held is not None and sources is not None and held[0] == decided_by
+                and not shared.is_deleted(self.root_path, session_id)
+                and shared.session_looks_present(held[1])):
+            return held[1]
+        found = self._find_session_dir(session_id)
+        with self._lock:
+            recorded = self._locations.get(session_id)
+            project_id = self._project_ids.get(session_id)
+        keep = sources is not None and found == self._first_place(session_id, recorded, project_id)
+        with self._lock:
+            placed.pop(session_id, None)
+            if keep:
+                if len(placed) >= shared.PLACED_LIMIT:
+                    placed.clear()
+                placed[session_id] = ((sources, recorded, project_id), found)
+        return found
+
+
+    def _placement_sources(self) -> shared.Optional[tuple]:
+        """The files that decide where conversations live, as they are now; None when that cannot be told."""
+        if hasattr(self, "_drain_remote_invalidations"):
+            self._drain_remote_invalidations()
+        from openprogram.host._platform.filesystem import filesystem_path
+        try:
+            info = shared.os.stat(filesystem_path(self._locations_path()))
+            locations = (info.st_ino, info.st_mtime_ns, info.st_size)
+        except FileNotFoundError:
+            locations = None
+        except OSError:
+            return None
+        if self._explicit_root:
+            return (locations,)
+        from openprogram.state.store.project import project_store
+        registry = project_store.published_identity()
+        return None if registry is None else (locations, registry)
+
+
+    def _first_place(
+        self, session_id: str, recorded: shared.Optional[str], project_id: shared.Optional[str],
+    ) -> shared.Optional[shared.Path]:
+        """The place ``_find_session_dir`` looks in before any other; None when it cannot be told."""
+        if recorded:
+            return shared.Path(recorded)
+        if not self._explicit_root:
+            from openprogram.state.store.project import project_store
+            try:
+                project = project_store.project_for_session(session_id)
+            except Exception:  # noqa: BLE001 - the answer is not kept then
+                return None
+            project_id = None if project is None or project.is_default else project.id
+        return shared.target_dir_for_project(
+            self.root_path, session_id, project_id=project_id, is_default=not project_id)
+
+
+    def _find_session_dir(self, session_id: str) -> shared.Path:
+        """Look for the placement in the location index, the project's folder and the older layouts.
 
         Prefers application-owned nested/default layouts. Stale workdir
         caches are not rewritten into a replacement folder. Deleted
@@ -147,11 +223,17 @@ class StorageOperations:
         )
 
 
-    def _open(self, session_id: str, *, create_if_missing: bool = False) -> shared.Optional[tuple[shared.SessionLog, shared.SessionMemoryIndex]]:
+    def _open(self, session_id: str, *, create_if_missing: bool = False,
+              settled: bool = True) -> shared.Optional[tuple[shared.SessionLog, shared.SessionMemoryIndex]]:
         """Return (log, idx). Loads from disk on first access. None if
-        session doesn't exist and ``create_if_missing`` is False."""
+        session doesn't exist and ``create_if_missing`` is False.
+
+        ``settled=False`` is for a caller that does not read a streaming
+        reply's ``metadata.extra`` (``SessionMemoryIndex.settle_streams``)."""
         if not is_session_id(session_id):
             return None
+        if create_if_missing and self.read_only:
+            raise shared.ReadOnlyStoreError(f"session {session_id} was opened for writing")
         if create_if_missing and shared.is_deleted(self.root_path, session_id):
             return None
         with self._session_lock(session_id):
@@ -162,6 +244,7 @@ class StorageOperations:
             if create_if_missing and shared.is_deleted(self.root_path, session_id):
                 return None
             verified_log: shared.SessionLog | None = None
+            stamp: shared.Optional[tuple] = None  # what the log files weigh, once looked at
             sdir = self._session_dir(session_id)
             if create_if_missing and not sdir.exists() and (
                     not self._explicit_root or session_id in self._project_ids):
@@ -188,10 +271,11 @@ class StorageOperations:
                     self._sessions.move_to_end(session_id)
                     self._used_at[session_id] = shared.time.monotonic()
             if not create_if_missing:
-                verified_log = shared.SessionLog(sdir)
-                if sdir.is_symlink():
+                verified_log = cached[0] if cached else shared.SessionLog(sdir)
+                if shared.os.path.islink(sdir):
                     return None
-                if not verified_log.exists():
+                stamp = verified_log.stat_fingerprint()
+                if not verified_log.exists(stamp):
                     return None
             if cached:
                 session_log, idx = cached
@@ -204,7 +288,7 @@ class StorageOperations:
                 # from disk when it happened. The log counts its own writes
                 # as loaded, so they never trigger a rebuild.
                 if (not shared._READING_CACHED_INDEX.get()
-                        and self._absorb_foreign_writes(session_log, idx)):
+                        and self._absorb_foreign_writes(session_log, idx, stamp)):
                     shared.report_foreign_change(session_id)
                 # A cached session may be the callback target of an active
                 # CheckpointStore transaction (its get_head/CAS callbacks
@@ -212,21 +296,33 @@ class StorageOperations:
                 # first public open after a process/session cache miss is the
                 # restart boundary that needs lazy replay; explicit rewind
                 # entry points also recover before planning or applying.
+                # A read-only store looks at every open: the process that
+                # writes can leave a rewind unfinished at any time.
+                if self.read_only:
+                    self._recover_session_rewinds_before_exposure(session_id)
+                if settled:
+                    idx.settle_streams()
                 return cached
             if not sdir.exists() and not create_if_missing:
                 return None
             session_log = verified_log or shared.SessionLog(sdir)
+            session_log.find_path = lambda: self._session_dir(session_id)
             idx = shared.SessionMemoryIndex()
             if session_log.exists():
                 fingerprint = session_log.stat_fingerprint()
+                nodes = session_log.list_history()
+                meta = session_log.read_meta()
                 idx.rebuild(
-                    session_log.list_history(),
-                    session_log.read_meta(),
+                    nodes,
+                    meta,
                     shared._node_conv_predecessor,
                     shared._node_caller,
                     skipped_lines=session_log.skipped_lines,
                 )
-                session_log.mark_synced(fingerprint)
+                self._note_read(session_log, meta)
+                session_log.mark_synced(fingerprint, from_fold=True)
+                if session_log.from_old_checkpoint():
+                    self._mark_search_dirty(session_id)  # ``index_refresh`` makes the node index.
                 session_log.release_fold_cache()
             with self._lock:
                 # New key lands at the MRU (end) of the OrderedDict.
@@ -256,11 +352,23 @@ class StorageOperations:
             return session_log, idx
 
 
-    def _absorb_foreign_writes(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex) -> bool:
-        """Bring the cached index up to date with writes from other processes; True when it rebuilt."""
+    def _absorb_foreign_writes(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex,
+                               stamp: shared.Optional[tuple] = None) -> bool:
+        """Bring the cached index up to date with writes from other processes; True when it changed.
+
+        Only the lines they appended are read, whatever the conversation
+        weighs. The whole log is read again when those lines cannot be added
+        to the index (``SessionLog.read_added``, ``apply_records``).
+        ``stamp``: the log's ``stat_fingerprint``, when the caller has just taken it.
+        """
         with idx._persist_lock:
-            if not session_log.exists() or not session_log.stale():
+            if stamp is None:
+                stamp = session_log.stat_fingerprint()
+            if not session_log.exists(stamp) or not session_log.stale(stamp):
                 return False
+            changed = self._absorb_added(session_log, idx, stamp)
+            if changed is not None:
+                return changed
             # Rebuild IN PLACE (reset + repopulate the SAME index
             # object): callers across a multi-step operation hold
             # (log, idx) from an earlier _open, and swapping the
@@ -277,9 +385,51 @@ class StorageOperations:
                 shared._node_caller,
                 skipped_lines=session_log.skipped_lines,
             )
-            session_log.mark_synced(fingerprint)
+            self._note_read(session_log, disk_meta)
+            session_log.mark_synced(fingerprint, from_fold=True)
             session_log.release_fold_cache()
+            self._mark_search_dirty(session_log.path.name)
             return True
+
+
+    def _absorb_added(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex,
+                      stamp: tuple) -> shared.Optional[bool]:
+        """Add what others appended to the index: whether that changed it, or None when it cannot be done."""
+        records = session_log.read_added()
+        if records is None:
+            return None
+        if records:
+            self._as_read.pop(session_log, None)
+            complete = False
+            try:
+                added = idx.apply_records(records, shared._node_conv_predecessor, shared._node_caller)
+                if added is None:
+                    return None
+                if added or any(record["type"] == "meta.patch" for record in records):
+                    # A head set before its message was there resolves only now.
+                    idx.take_meta(session_log.read_meta())
+                complete = True
+            finally:
+                if not complete:
+                    session_log.forget_indexed()
+            self._mark_search_dirty(session_log.path.name)
+        session_log.mark_synced(stamp)
+        return bool(records)
+
+
+    def _note_read(self, session_log: shared.SessionLog, meta: dict) -> None:
+        """Remember how far the logs were read for the index just built from them.
+
+        The conversation's facts are stored with these positions (``facts``).
+        They describe the index only while nothing changes it, so every write
+        forgets them (``_head_file_lock``). Fields read at another moment than
+        the messages describe no one state of the files.
+        """
+        folded = session_log._folded
+        if folded is None or folded[1].meta != meta:
+            self._as_read.pop(session_log, None)
+            return
+        self._as_read[session_log] = (session_log.path, dict(session_log._fold_progress.positions))
 
 
     def read_index(self, session_id: str, reader):
@@ -304,29 +454,70 @@ class StorageOperations:
     def _head_file_lock(self, session_log: shared.SessionLog):
         """Serialize durable writers by session id, then re-read placement."""
         session_id = session_log.path.name
+        if self.read_only:
+            raise shared.ReadOnlyStoreError(f"session {session_id} was to be written")
         with self._conversation_write_lock(session_id):
+            self._as_read.pop(session_log, None)
             if shared.is_deleted(self.root_path, session_id):
                 raise RuntimeError(f"session deleted: {session_id}")
             current = self._session_dir(session_id)
             if current != session_log.path:
                 session_log.path = current
-            yield
+            try:
+                yield
+            finally:
+                # A read made before the change, under this lock.
+                self._as_read.pop(session_log, None)
 
 
-    def _store_meta(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex, meta: dict) -> None:
+    @shared.contextmanager
+    def _opened_for_write(self, session_id: str, *, settled: bool = True):
+        """The conversation as it is inside its write lock: (log, idx), or None for no session.
+
+        Opened once, after the lock was got: what another process wrote
+        meanwhile is in the index, and the folder is where it is now.
+        """
+        with self._lock:
+            held = session_id in self._sessions
+        if not held and self._open(session_id, settled=settled) is None:
+            yield None  # No lock file is made for a session nobody created.
+            return
+        if self.read_only:
+            raise shared.ReadOnlyStoreError(f"session {session_id} was to be written")
+        with self._conversation_write_lock(session_id):
+            pair = self._open(session_id, settled=settled)
+            if pair is None:
+                yield None
+                return
+            if shared.is_deleted(self.root_path, session_id):
+                raise RuntimeError(f"session deleted: {session_id}")
+            self._as_read.pop(pair[0], None)
+            try:
+                yield pair
+            finally:
+                # A read made before the change, under this lock.
+                self._as_read.pop(pair[0], None)
+
+
+    def _store_meta(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex, meta: dict,
+                    **row: shared.Any) -> None:
         """Write the session's fields and give the cached index the same.
 
         ``meta`` is what the caller read from the log inside the session
         write lock it still holds, with its own change made on it. The
         cached copy is never written: it may have missed a write, and would
-        put the old value of every field back.
+        put the old value of every field back. The registry row is made from
+        the same fields (``row``: ``_project_row``).
         """
+        self._note_other_change(session_log)
         with idx._persist_lock:
             session_log.write_meta(meta)
             idx.take_meta(meta)
+        self._project_row(session_log, meta, **row)
 
 
-    def _update_meta(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex, mutate) -> shared.Any:
+    def _update_meta(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex, mutate,
+                     **row: shared.Any) -> shared.Any:
         """Read-modify-write the session's fields under the write lock.
 
         ``mutate(meta)`` changes the fields it owns and returns
@@ -336,7 +527,7 @@ class StorageOperations:
             meta = session_log.read_meta()
             write, value = mutate(meta)
             if write:
-                self._store_meta(session_log, idx, meta)
+                self._store_meta(session_log, idx, meta, **row)
             return value
 
 
@@ -416,5 +607,6 @@ class StorageOperations:
             session_log = self._stored_log(session_id)
             if session_log is None:
                 return None
-            session_log._ensure_init()
+            if not self.read_only:
+                session_log._ensure_init()
             return session_log.workdir_path

@@ -96,9 +96,19 @@ export async function loadOpenView(): Promise<void> {
 export const RightSidebar = memo(function RightSidebar() {
   const { t, text } = useTranslation();
   const open = useSessionStore((s) => s.rightDock.open);
-  const view = viewOf(useSessionStore((s) => s.rightDock.view));
+  const storedView = viewOf(useSessionStore((s) => s.rightDock.view));
+  const nodeSelected = useSessionStore((s) => s.nodeSelected);
+  const isNodeView = storedView === VIEW_DETAIL || storedView === VIEW_CONTEXT;
+  const view = isNodeView && !nodeSelected ? VIEW_FILES : storedView;
   const setRightDockOpen = useSessionStore((s) => s.setRightDockOpen);
   const setRightDockView = useSessionStore((s) => s.setRightDockView);
+  const pathname = usePathname();
+  const onChatRoute = pathname === "/" || pathname === "/chat" || (pathname ?? "").startsWith("/s/");
+  useEffect(() => {
+    if (isNodeView && !nodeSelected) {
+      setRightDockView(VIEW_FILES);
+    }
+  }, [isNodeView, nodeSelected, setRightDockView]);
   const [visible, setVisible] = useState(true);
   useEffect(() => {
     const update = () => setVisible(!document.hidden);
@@ -174,6 +184,8 @@ export const RightSidebar = memo(function RightSidebar() {
     defaultWidth: PANEL_SNAP_WIDTHS[0],
     snapWidths: PANEL_SNAP_WIDTHS,
     direction: -1,
+    railId: "right",
+    active: onChatRoute,
     storageKey: "openprogram.right-sidebar-width",
     maxWindowShare: 0.55,
     onCollapse: () => setRightDockOpen(false),
@@ -192,7 +204,6 @@ export const RightSidebar = memo(function RightSidebar() {
   );
   const canvasGroup = useCenterTabs(s => s.groups.find(group =>
     group.canvas && group.visibleIds.includes(s.activeId ?? "")));
-  const pathname = usePathname();
   const currentSessionId = useSessionStore((s) => s.currentSessionId);
   const [lastCanvasSessionId, setLastCanvasSessionId] = useState<string | null>(null);
   const canvasSessionId = useCenterTabs(s => {
@@ -241,16 +252,16 @@ export const RightSidebar = memo(function RightSidebar() {
   // project above falls back to the default one. The tree keeps the project
   // it last showed instead: switching it would load another project's tree
   // out of sight and load this one again on the way back.
-  const onChatRoute = pathname === "/chat" || (pathname ?? "").startsWith("/s/");
+  const onProjectChatRoute = pathname === "/chat" || (pathname ?? "").startsWith("/s/");
   const lastTreeProjectId = useRef<string | null>(null);
-  if (onChatRoute) lastTreeProjectId.current = routedProjectId;
-  const treeProjectId = onChatRoute ? routedProjectId : lastTreeProjectId.current;
+  if (onProjectChatRoute) lastTreeProjectId.current = routedProjectId;
+  const treeProjectId = onProjectChatRoute ? routedProjectId : lastTreeProjectId.current;
   // A conversation just opened resolves its project for a moment, and the
   // tree of the one before is not shown meanwhile. It stays mounted, hidden
   // and idle: put away for that moment and brought back with the same
   // project, it was built again whole (every node of the tree, on every
   // switch whose route commits before the project resolves).
-  const resolvingFrom = onChatRoute && activeTab?.kind !== "file" && currentProject === undefined && !treeProjectId
+  const resolvingFrom = onProjectChatRoute && activeTab?.kind !== "file" && currentProject === undefined && !treeProjectId
     ? shownProject.current.projectId : null;
   const folderHere = useMachines((s) =>
     !currentProject || currentProject.id !== treeProjectId || projectFolderHere(currentProject, s.items),

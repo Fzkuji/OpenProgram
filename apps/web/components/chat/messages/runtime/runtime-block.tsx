@@ -1,5 +1,5 @@
 "use client";
-import { adoptCheckedOutBranch, pendingBranchSettings } from "@/lib/agents/branch-settings";
+import { pendingBranchSettings } from "@/lib/agents/branch-settings";
 
 /**
  * Manual function run — renders a fn-form///run function call as the
@@ -21,7 +21,7 @@ import { surfaceOriginForChat } from "@/lib/desktop/desktop-bridge";
 import { formatUsageFooterLabel } from "@/lib/format-utils/format";
 import { renderMathIn } from "@/lib/format-utils/markdown";
 import { runtimeState } from "@/lib/runtime-bridge/state";
-import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
+import { followCheckout, sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import {
   selectRow,
   useSessionStore,
@@ -98,8 +98,8 @@ function checkoutSibling(
     body: JSON.stringify({ session_id: sessionId, msg_id: targetId }),
   }))
     .then(async (response) => {
-      if (response.ok) adoptCheckedOutBranch(sessionId, await response.json().catch(() => null));
-      wsSend({ action: "load_session", session_id: sessionId });
+      if (response.ok) followCheckout(sessionId, await response.json().catch(() => null));
+      else wsSend({ action: "load_session", session_id: sessionId });
     })
     .catch(() => {
       /* revert is handled by the optimisticAction timeout */

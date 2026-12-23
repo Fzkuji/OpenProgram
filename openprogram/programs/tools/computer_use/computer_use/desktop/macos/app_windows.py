@@ -291,14 +291,19 @@ class AppWindows:
         if frame is None:
             return 0
         x, y, width, height = frame
+        match = 0
         for row in self._window_rows():
             if int(row.get("kCGWindowOwnerPID", -1)) != pid or row.get("kCGWindowLayer") != 0:
                 continue
             bounds = row.get("kCGWindowBounds") or {}
             if (abs(float(bounds.get("X", 0)) - x) < 3 and abs(float(bounds.get("Y", 0)) - y) < 3
                     and abs(float(bounds.get("Width", 0)) - width) < 3 and abs(float(bounds.get("Height", 0)) - height) < 3):
-                return int(row.get("kCGWindowNumber", 0))
-        return 0
+                if match:
+                    return 0  # Multiple windows of this process share the same bounds.
+                match = int(row.get("kCGWindowNumber", 0))
+                if match <= 0:
+                    return 0
+        return match
 
     def _title_buttons(self, window) -> list[int] | None:
         """Where the window's close, minimize and zoom buttons sit, relative to the window."""

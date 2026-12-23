@@ -1,9 +1,8 @@
 """Shaping a loaded branch into transcript rows: spawn origins, compaction rows, runtime cards."""
 from __future__ import annotations
 
-import json
-
-from openprogram.interfaces.server.transcript.legacy import parsed_extra
+from openprogram.state.store.session.files.node_index import UnreadDict, copied
+from openprogram.state.store.session.reading.parts import arguments_of, call_of
 
 
 def _lookup_session_title(session_id: str, db=None) -> str | None:
@@ -154,14 +153,10 @@ def _spawning_call_description(root: dict, caller: str, messages: list[dict]) ->
     """
     calls = []
     for m in messages:
-        if m.get("caller") != caller or m.get("function") != "agent":
+        if m.get("caller") != caller or m.get("role") != "tool":
             continue
-        try:
-            arguments = (parsed_extra(m) or {}).get("tool_use", {}).get("arguments")
-            arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
-        except (json.JSONDecodeError, TypeError, AttributeError):
-            continue
-        if isinstance(arguments, dict):
+        call = call_of(m)
+        if "agent" in (m.get("function"), call.name) and (arguments := arguments_of(call.seen_input)):
             calls.append(arguments)
     prompt = str(root.get("content") or "").strip()
     match = next((a for a in calls if str(a.get("prompt") or "").strip() == prompt), None)
@@ -177,6 +172,7 @@ def _spawned_branch(
     *,
     session_id: str | None = None,
     db=None,
+    calls_of=None,
 ) -> dict | None:
     """Where a sub-agent branch came from, when the head is on one.
 
@@ -184,7 +180,8 @@ def _spawned_branch(
     spawn root and the conversation it was spawned from. A bounded load
     ships no graph, so the server names them: ``back_target`` is the
     newest conversation tip below the spawning reply, the main view the
-    user left.
+    user left. ``calls_of(reply id)`` gives a reply's calls when
+    ``messages`` leaves them out.
     """
     eff_sid = _infer_session_id(session_id, messages)
     by_id = {m.get("id"): m for m in messages if m.get("id")}
@@ -265,7 +262,7 @@ def _spawned_branch(
             label = _extract_attach_label(m)
             break
     if label is None:
-        label = _spawning_call_description(root, caller, messages)
+        label = _spawning_call_description(root, caller, messages if calls_of is None else calls_of(caller))
     return {
         "root_id": root["id"],
         "caller_id": caller,
@@ -414,19 +411,21 @@ def _runtime_card(m: dict, tree) -> dict:
     # dict). Read the real landed status first; keep is_error only as a
     # legacy fallback.
     status = m.get("status") or ("error" if m.get("is_error") else "done")
-    return {
-        **m,
+    card = copied(m)
+    card.update({
         "role": "assistant",
         "type": "status",
         "display": "runtime",
         "function": m.get("function") or "",
-        "content": m.get("content") or "",
         "status": status,
         "context_tree": tree,
         # Top-level card: no assistant parent, so the row stays on the main
         # list instead of folding into an LLM bubble's runtimeChildren.
         "predecessor": "",
-    }
+    })
+    if not (isinstance(card, UnreadDict) and card.unread("content")):
+        card["content"] = m.get("content") or ""
+    return card
 
 
 def _rebuild_runtime_cards(

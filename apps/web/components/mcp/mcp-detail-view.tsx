@@ -14,9 +14,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
 
@@ -146,16 +149,19 @@ export function DetailView({
   return (
     <div className="flex w-full min-w-0 flex-col gap-4">
       {updateAvailable && (
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-accent-blue bg-bg-secondary p-3">
-          <span className="text-fs-2xs font-semibold text-accent-blue">
-            ⬆ {text("Update available", "有可用更新")}
-          </span>
-          <span className="min-w-0 flex-1 text-fs-2xs text-text-muted">
-            {text("The catalog at ", "目录 ")}
-            <code className="break-all">{server.source_catalog_url}</code>
-            {text(" has a newer version of this server.", " 中有这个服务器的新版本。")}
-          </span>
+        <div className="flex flex-col gap-2.5 rounded-md border border-accent-blue bg-bg-secondary p-3 sm:flex-row sm:items-center sm:gap-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="text-fs-2xs font-semibold text-accent-blue">
+              ⬆ {text("Update available", "有可用更新")}
+            </span>
+            <span className="min-w-0 text-fs-2xs text-text-muted">
+              {text("The catalog at ", "目录 ")}
+              <code className="break-all">{server.source_catalog_url}</code>
+              {text(" has a newer version of this server.", " 中有这个服务器的新版本。")}
+            </span>
+          </div>
           <Button
+            className="shrink-0 self-start sm:self-center"
             onClick={() => void applyUpdate()}
             disabled={updateBusy}
           >
@@ -182,15 +188,22 @@ export function DetailView({
       )}
 
       {/* Config */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-border bg-bg-secondary px-3 py-2 text-fs-2xs">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-2 rounded-md border border-border bg-bg-secondary px-3 py-2.5 text-fs-2xs sm:grid-cols-2">
         <ConfigChip k={text("Transport", "传输")} v={server.type} />
-        <Sep />
+        <ConfigChip k={text("Prefix", "前缀")} v={<code>{server.name}__</code>} />
         {server.type === "local" ? (
-          <ConfigChip k={text("Command", "命令")} v={<code className="break-all">{(server.command || []).join(" ")}</code>} />
+          <ConfigChip
+            className="sm:col-span-2"
+            k={text("Command", "命令")}
+            v={<code className="break-all">{(server.command || []).join(" ")}</code>}
+          />
         ) : (
           <>
-            <ConfigChip k="URL" v={<code className="break-all">{server.url}</code>} />
-            <Sep />
+            <ConfigChip
+              className="sm:col-span-2"
+              k="URL"
+              v={<code className="break-all">{server.url}</code>}
+            />
             <ConfigChip
               k={text("Auth", "认证")}
               v={
@@ -223,15 +236,11 @@ export function DetailView({
             />
           </>
         )}
-        <Sep />
         <ConfigChip k={text("Timeout", "超时")} v={`${server.timeout_seconds}s`} />
-        <Sep />
         <ConfigChip
-          k={text("Schemas", "Schema")}
+          k={text("Schemas", "Schema 加载")}
           v={server.always_load ? text("always loaded", "始终加载") : text("deferred (tool_search)", "延迟加载（tool_search）")}
         />
-        <Sep />
-        <ConfigChip k={text("Prefix", "前缀")} v={<code>{server.name}__</code>} />
       </div>
 
       {Object.keys(server.env || {}).length > 0 && (
@@ -261,7 +270,9 @@ export function DetailView({
         )}
       </div>
 
-      {!detail ? null : (detail.tool_schemas || []).length === 0 ? (
+      {!detail ? (
+        <DelayedLoading rows={4} compact />
+      ) : (detail.tool_schemas || []).length === 0 ? (
         <div className="text-fs-xs text-text-muted">
           {server.error === "disabled"
             ? text("Tool list will appear here after you enable the server.", "启用服务器后，工具列表会显示在这里。")
@@ -338,7 +349,7 @@ function SecretMapPanel({
     <div className="rounded-md border border-border bg-bg-secondary p-3 font-mono text-fs-2xs">
       <SectionLabel className="mb-1 block">{title}</SectionLabel>
       {Object.entries(entries).map(([k, v]) => (
-        <div key={k}>
+        <div key={k} className="break-all">
           {k}{separator}
           <span className="text-text-muted">
             {v.has_value ? v.masked : text("(empty)", "（空）")}
@@ -358,30 +369,76 @@ function SectionLabel({ children, className }: { children: React.ReactNode; clas
   );
 }
 
-function Sep() {
+function ConfigChip({ k, v, className }: { k: string; v: React.ReactNode; className?: string }) {
   return (
-    <span aria-hidden className="text-text-muted opacity-50">·</span>
-  );
-}
-
-function ConfigChip({ k, v }: { k: string; v: React.ReactNode }) {
-  return (
-    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+    <span className={cn("inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5", className)}>
       <SectionLabel className="shrink-0">{k}</SectionLabel>
       <span className="min-w-0">{v}</span>
     </span>
   );
 }
 
+function formatInputSchema(schema: unknown): string | null {
+  if (!schema || typeof schema !== "object") return null;
+  const keys = Object.keys(schema as Record<string, unknown>);
+  if (keys.length === 0) return null;
+  try {
+    return JSON.stringify(schema, null, 2);
+  } catch {
+    return null;
+  }
+}
+
 function ToolRow({ server, tool }: { server: string; tool: ToolSchema }) {
+  const { text } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const fullDescription = tool.description || tool.title || "—";
+  const schemaText = formatInputSchema(tool.input_schema);
   return (
-    <div className="rounded-md border border-border bg-bg-secondary px-3 py-2 transition-colors">
-      <div className="truncate text-fs-xs font-medium text-text-bright">
-        {server}__{tool.name}
-      </div>
-      <div className="mt-0.5 truncate text-fs-2xs text-text-muted">
-        {tool.description || tool.title || "—"}
-      </div>
+    <div className="overflow-hidden rounded-md border border-border bg-bg-secondary transition-colors">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full cursor-pointer items-start gap-2 border-0 bg-transparent px-3 py-2 text-left transition-colors hover:bg-bg-hover"
+      >
+        <ChevronRight
+          size={14}
+          aria-hidden
+          className={cn("mt-0.5 shrink-0 text-text-muted op-disclosure-chev", expanded && "rotate-90")}
+        />
+        <div className="min-w-0 flex-1">
+          <div className={cn("text-fs-xs font-medium text-text-bright", !expanded && "truncate")}>
+            {server}__{tool.name}
+          </div>
+          {!expanded && (
+            <div className="mt-0.5 truncate text-fs-2xs text-text-muted">
+              {fullDescription}
+            </div>
+          )}
+        </div>
+      </button>
+      <MotionDrawer open={expanded}>
+        <div className="space-y-2 border-t border-border px-3 py-2.5 text-fs-xs">
+          <p className="whitespace-pre-wrap break-words text-text-secondary">
+            {fullDescription}
+          </p>
+          <div>
+            <SectionLabel className="mb-1 block">
+              {text("Input schema", "输入参数 Schema")}
+            </SectionLabel>
+            {schemaText ? (
+              <pre className="max-h-[240px] overflow-auto rounded-md border border-border bg-bg-input p-2.5 font-mono text-fs-2xs text-text-primary">
+                {schemaText}
+              </pre>
+            ) : (
+              <div className="text-fs-2xs text-text-muted">
+                {text("No input parameters", "无输入参数")}
+              </div>
+            )}
+          </div>
+        </div>
+      </MotionDrawer>
     </div>
   );
 }

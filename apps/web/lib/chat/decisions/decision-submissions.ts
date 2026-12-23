@@ -9,6 +9,12 @@ export interface DecisionSubmission {
   error?: string;
 }
 
+/** The answer a submission carries; a declined request has none. */
+export function submittedAnswer(submission: DecisionSubmission | undefined): unknown {
+  const payload = submission?.command.payload;
+  return payload && "answer" in payload ? payload.answer : undefined;
+}
+
 // Session UI receipts, not Workflow checkpoints. Keeping the command while
 // navigating also prevents an uncertain delivery from acquiring a new ID.
 export const useDecisionSubmissions = create<{

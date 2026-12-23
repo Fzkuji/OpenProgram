@@ -11,8 +11,12 @@
 <tr><th scope="row">模式</th><td><code translate="no">idle</code>、<code translate="no">fn-form</code></td></tr>
 <tr><th scope="row">函数表单</th><td>选择已注册函数打开 <code translate="no">FunctionForm</code>。字段、校验、过渡、关闭和发出动画都留在其中。</td></tr>
 <tr><th scope="row"><code translate="no">name(parameter=literal, ...)</code></th><td>完整的已注册表达式与表单共用派发器和 schema 校验。说明文字、不完整表达式和代码块仍是聊天文本。</td></tr>
-<tr><th scope="row">运行中</th><td>Enter 把消息加入当前轮次（steer）。Cmd/Ctrl+Enter 排到下一轮。按钮是停止，有没有草稿都一样。</td></tr>
-<tr><th scope="row">运行停在请求上</th><td>没有轮次在运行、但本对话有未答复的请求时，那次运行正等着它：Enter 把文字作为答复放在该请求的 decline 命令上发出，按钮是停止。带附件的文字不会发送。</td></tr>
+<tr><th scope="row">运行中</th><td>发出停止请求前，Enter 把消息加入当前执行（steer），Cmd/Ctrl+Enter 排到下一轮。无论有没有草稿，按钮都显示“停止”。</td></tr>
+<tr><th scope="row">等待接纳或停止确认</th><td>上一条消息仍在等待接纳确认且界面尚未显示运行中，或者停止请求还在处理中，此时按 Enter 会把新消息排入本对话的队列。它不会加入上一轮，也不会答复待处理的问题。</td></tr>
+<tr><th scope="row">切换分支</th><td>排队消息和附件留在<a href="../turn-lifecycle/send-queue-reliability.zh.html#branch-destination">原分支</a>，其他分支可以独立发送。若无法确定原分支，请在编辑器中核对草稿，再选择“在当前分支排队”。</td></tr>
+<tr><th scope="row">运行停在请求上</th><td>本对话只等用户答复时，按 Enter 会通过该请求的 decline 命令发送文字答复。按钮显示“停止”。带附件的文字不会发送。如果草稿来自尚未收到回执的消息，原文保留在编辑框，不会用作答复或插话。用户可以修改正文再回复，也可以直接在卡片里处理请求。</td></tr>
+<tr><th scope="row">快速输入</th><td>发给已打开会话的内容只带自己的文字，逐条发送。草稿、附件和录制保持不变。不自动发送或发不出的内容加到草稿后面。</td></tr>
+<tr><th scope="row">Live Control 会话</th><td>Enter 把文字作为指令发给它，粘贴的内容完整发出。会话接收后草稿才清空。附件和录制不会发送，并有提示。斜杠命令发给对话。</td></tr>
 </tbody>
 </table>
 
@@ -47,7 +51,7 @@
 
 <h2>讨论与事件</h2>
 <p>讨论操作有自己的反馈输入，把文字作为 reason 放在确切的规范 decline 命令上。模型在同一轮收到，不排队聊天消息。只有匹配的已应用回执才算送达；未确认的拒绝绝不授权执行。</p>
-<p>加入仍在运行的轮次的消息既不拒绝问题，也不作为答案；运行只是在等请求时，输入的文字就是对它的答复。</p>
+<p>只有本对话单独等待答复时提交的文字才会答复该请求。加入当前轮次或排队的消息都会保留待处理的问题。</p>
 <dl class="pairs">
 <dt>仅 UI 设置</dt><dd>直接更新 store。搜索和思考强度等执行设置还通过关联请求立即保存到当前分支。</dd>
 <dt>一次性用户操作</dt><dd>带关联的请求与响应</dd>
@@ -56,7 +60,8 @@
 
 <details>
 <summary>验收</summary>
-<p>输入框有内容时出现待处理问题：问题在输入框外，草稿和焦点保留，Enter 仍把消息加入运行中的轮次，运行只是在等请求时则答复该请求；其他对话照常发送。点卡片提交：立即反馈、匹配确认、保留回执、草稿不变、会话隔离、重试身份不变、原生 App 行为正常。</p>
+<p>待处理的问题显示在输入框外，保留草稿和焦点。检查按 Enter 的行为。运行中把消息加入当前轮次，等待接纳或停止确认时排队，只等用户答复时则答复该问题。其他对话照常发送。</p>
+<p>提交卡片时检查即时反馈、匹配确认、保留回执、草稿不变、会话隔离、重试身份不变和原生 App 行为。</p>
 </details>
 
 <p class="next"><a href="../../runtime/operations/user-input-requests.zh.html">用户输入请求</a> · <a href="../../runtime/execution/control.zh.html#decision-output">执行控制</a></p>

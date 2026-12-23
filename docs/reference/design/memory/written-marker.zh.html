@@ -43,7 +43,8 @@
 <tbody>
 <tr><th scope="row">键名含 provider</th><td>记忆接口可插拔，共用布尔值在出现第二个 provider 时就错。这个名字是历史遗留，保持不变：改了会让已标记节点失效。不能和消息字段重名，因为 <code translate="no">_node_to_msg</code> 把 metadata 展开到顶层。</td></tr>
 <tr><th scope="row">值是 workspace</th><td>会话目录自描述，靠复制迁移。回走只在遇到本 workspace（<code translate="no">store.workspace_id()</code>）或 <code translate="no">project_layer.written_elsewhere()</code> 里的 id 时停，所以恢复备份保留标记，从别处复制来的会话从头写。一轮只写进一层，切换项目写入开关不会复制对话。</td></tr>
-<tr><th scope="row">写入方式</th><td><code translate="no">SessionStore.merge_node_metadata_batch</code>，经 <code translate="no">SessionLog.patch_node</code> 每节点一条 <code translate="no">node.patch</code> 日志记录</td></tr>
+<tr><th scope="row">来源版本</th><td><code translate="no">memory_written_source_version</code> 是来源标识、归属、策略和内容的摘要。同一工作区内，已标记消息经过编辑后重新进入待写集合，即使它后面还有更新的标记。待写计数也使用同一检查。已有的无版本标记保留原有含义。</td></tr>
+<tr><th scope="row">写入方式</th><td><code translate="no">SessionStore.merge_node_metadata_batch</code> 一次准备整批来源标记，持久化到同一条带校验和的 <code translate="no">node.patch</code> 记录，成功后才更新会话索引。持久化成功前，任一标记失败都会回滚已安装的主题，重新打开会话后，整批消息仍可重试。<code translate="no">fsync</code> 成功后若关闭文件出错，系统会记录错误，并同时保留已提交的主题和标记。</td></tr>
 </tbody>
 </table>
 
@@ -52,15 +53,22 @@
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">过滤</th><td><code translate="no">writing._records</code>：只取可引用发言者的 user、assistant 文本；工具行和运行时调度的轮次根本不进入，自然被跳过。没有稳定 id 的行抛错。</td></tr>
-<tr><th scope="row">回走</th><td><code translate="no">online.unwritten_turns</code>：尾部无标记的连续段，旧的在前</td></tr>
+<tr><th scope="row">回走</th><td><code translate="no">runtime/batch_sources.py</code> 选取已变更版本和末尾未标记的连续段，旧的在前</td></tr>
 <tr><th scope="row">分批</th><td><code translate="no">_first_batch</code>：取开头够阈值的轮次，一天的积压分多次写</td></tr>
 <tr><th scope="row">每轮</th><td><code translate="no">conversation/turn_runtime</code> 的 后台任务 <code translate="no">_memory_write</code>：以 head 结尾的分支</td></tr>
-<tr><th scope="row">会话边界</th><td><code translate="no">session_watcher</code>（空闲 30 分钟，到期时查看，两次最多隔 5 分钟）强制 <code translate="no">write</code>：head 分支优先，再短也写；其余来自 <code translate="no">list_branches</code> 的存活、未归档尖端，未写文本够阈值才写</td></tr>
+<tr><th scope="row">会话边界</th><td><code translate="no">session_watcher</code>（默认空闲 360 分钟，到期时查看，两次最多隔 5 分钟）强制 <code translate="no">write</code>：head 分支优先，再短也写；其余来自 <code translate="no">list_branches</code> 的存活、未归档尖端，未写文本够阈值才写。<a href="../runtime/session/storage-consistency.zh.html#conversation-facts">存下的计数</a>显示没有要写的轮次时，不读这个对话</td></tr>
+<tr><th scope="row">有多少在等</th><td><code translate="no">writer_status.pending_turn_count</code>：把当时的设置用在每个对话存下的计数上，不打开任何对话。有轮次没有说明发言者时，只是不计入那个对话</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">should_incremental_write</code> 的空闲放行不适用于被放弃的尖端：它们的最后一条消息必然旧，否则每次重试都会被放行。被回退的轮次到不了这里，<code translate="no">get_branch</code> 已滤掉。</p>
 
 <h2 id="marking">什么时候标记一批</h2>
+<p>带有 <code translate="no">automation</code> 标记的自动唤醒可使用所有者权限，也可显示为普通网页回合。触发消息及回复都携带该标记，都不作为记忆来源。写入器在安装前再次核对。用户亲自输入相同文字仍可作为来源。</p>
+<p>后台写入在一个工作区内按会话互斥。调用模型前，先向会话存储核对选中的消息 ID。已标记批次即使收到过期快照也不会再次调用模型。之后追加的回合留给自己的批次。</p>
+<p>模型使用独立暂存区。等待模型时，前台的记忆编辑和其他会话能继续执行。每次独立写入调用有自己的提供方重试额度和五分钟时限。超时后向 Agent 发送中止信号，未提交的批次保留重试资格。</p>
+<p>一次空检查完成时，只能清除它开始时看到的压缩请求。检查期间再次压缩，仍会触发写入。</p>
+<p>安装前在工作区锁内再次核对来源原文、说话人、写入目标和权限。来源已更改、撤回或无法读取时禁止安装。遇到编辑冲突时重新获取批次。</p>
+<p>写入来源标记前，写入器重新检查记忆后端、写入器和导入历史的当前设置。即使未提取到事实，也要检查。关闭后端或写入器会取消待提交的写入。关闭 <code translate="no">memory.writer.imported_sessions</code> 会取消包含导入消息的批次，本地消息仍可写入。安装时保留备份，直到通过最终检查并成功写入来源标记。</p>
 <table class="stack">
 <thead><tr><th scope="col">写入器结果</th><th scope="col">审计判断</th><th scope="col">这一批</th></tr></thead>
 <tbody>

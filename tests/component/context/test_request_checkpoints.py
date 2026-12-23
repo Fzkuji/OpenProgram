@@ -5,8 +5,9 @@ import pytest
 
 from openprogram.runtime.agent.loop import agent_loop
 from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
-from openprogram.runtime.context.compaction.request import RequestCompactor
+from openprogram.runtime.context.compaction.request import CheckpointSummary, RequestCompactor
 from openprogram.runtime.context.compaction.summarize import Summarizer
+from openprogram.runtime.context.token_accounting import measure
 from openprogram.runtime.context.token_accounting.tokens import _text_tokens, estimate_history_tokens
 from openprogram.models.providers.types import (
     AssistantMessage, Context, EventDone, Model, SimpleStreamOptions,
@@ -76,6 +77,38 @@ def test_a_count_of_several_passes_is_not_the_request_size(kind):
         assert second.max_tokens == first.max_tokens
         assert prepared.messages == request.messages
     asyncio.run(run())
+
+
+def test_a_large_anthropic_request_does_not_turn_on_server_compaction():
+    """Durable compaction owns the history: a second compactor on the provider
+    side writes a summary that no later request reads."""
+    claude = model().model_copy(update={
+        'id': 'claude-opus-4-8', 'api': 'anthropic-messages', 'provider': 'anthropic',
+        'base_url': 'https://api.anthropic.com', 'context_window': 200_000, 'max_tokens': 8192})
+    request = Context(messages=[UserMessage(content='review ' * 150_000, timestamp=0)])
+    options = SimpleStreamOptions()
+    prepared = asyncio.run(RequestCompactor().prepare(request, claude, options))
+    assert prepared.messages == request.messages
+    assert options.server_compaction is None and options.compact_trigger is None
+
+
+def test_a_request_that_sends_a_compaction_block_back_leaves_no_anchor():
+    from openprogram.models.providers.types import CompactionContent
+    compacted = answer('work ' * 2000)
+    compacted.content.append(CompactionContent(content='summary'))
+    user = UserMessage(content='start', timestamp=0)
+
+    async def stream(m, context, options):
+        yield EventDone(reason='stop', message=_reply(900))
+
+    async def run():
+        context = AgentContext(messages=[user, compacted], tools=[], memory_prefetch='')
+        return await agent_loop([UserMessage(content='go on', timestamp=0)], context,
+                                AgentLoopConfig(model=model(), max_tokens=512, convert_to_llm=lambda m: m),
+                                stream_fn=stream).result()
+    reply = asyncio.run(run())[-1]
+    assert reply.usage.request_input_estimate == 0
+    assert measure.anchor_from(reply, reply.usage.request_input_estimate, 100_000) is None
 
 
 def install_summary(monkeypatch):
@@ -239,7 +272,11 @@ def test_failed_checkpoint_preserves_input_and_does_not_cache(monkeypatch, mode)
         prepared = asyncio.run(compactor.prepare(raw, model(), options))
         assert _fits(prepared, model(), options)
         assert prepared.messages[-1] == raw.messages[-1]
-    assert raw.model_dump_json() == before and compactor._checkpoint is None
+    assert raw.model_dump_json() == before
+    # No summary is kept, only what the request that was sent left out.
+    kept = compactor._checkpoint
+    assert kept is None or not any(isinstance(m, CheckpointSummary) for m in kept[2])
+    assert kept is None or (mode != 'cancelled' and prepared.messages[:len(kept[2])] == kept[2])
     assert 0 < len(calls) <= 32
     if mode != 'overflow_forever':
         assert len(calls) == 1

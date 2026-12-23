@@ -1,6 +1,10 @@
 """SessionStore branches operations."""
 from __future__ import annotations
+from ..nodes import with_texts
 from . import shared
+
+#: What the stored facts add to a ``branch_rows`` row (``facts.compute_facts``).
+LINE_FACTS = ("messages", "chars", "last_text")
 
 
 def _subtree(idx, head_msg_id: str) -> list[str]:
@@ -56,13 +60,217 @@ def _record_tip(meta: dict, nodes: dict, head: str) -> str:
     return found.pop() if len(found) == 1 else head
 
 
+def branch_nodes(idx, session_id: str, head_msg_id: shared.Optional[str] = None) -> list:
+    """The nodes of the visible branch that ends at ``head_msg_id`` (default: the head), oldest first."""
+    head = head_msg_id or idx.head_id
+    hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+    retired = set(idx.meta.get("rewind_hidden_heads") or [])
+    if not head or head not in idx.nodes_by_id or head in hidden or head in retired:
+        return []
+
+    # Pure predecessor-edge walk (dag/overview.md). A
+    # node without a predecessor must be a legal branch terminus
+    # (spawn root / ROOT / session first node) — anything else is
+    # broken data and raises. No caller/seq heuristics.
+    def _edge(node):
+        pred = shared._node_conv_predecessor(node)
+        if pred:
+            return pred
+        meta = node.metadata or {}
+        if shared.is_spawn_branch_root(meta):
+            return None          # spawn branch root — legal stop
+        if meta.get("display") == "root":
+            return None          # the ROOT node itself
+        if node.role not in (shared.ROLE_USER, shared.ROLE_LLM):
+            return None          # code node opening a run branch
+        if shared._is_first_conv_node(idx, node):
+            return None          # session first node — legal stop
+        if meta.get("covers_ids") is not None:
+            # Compaction summary covering from the very start of the
+            # session: it inherits the first node's empty predecessor
+            # and becomes the new chain terminus — the same exemption
+            # the write invariant grants (§8 above).
+            return None
+        raise shared.BrokenPredecessorChainError(session_id, node.id)
+
+    chain = idx.get_branch(head, _edge)
+    return [
+        n for n in chain
+        if (n.metadata or {}).get("display") != "root"
+        and not (n.metadata or {}).get("rewound")
+        and n.id not in hidden
+    ]
+
+
+def branch_rows(idx, merged: set[str]) -> list[dict[str, shared.Any]]:
+    """The conversation's branches, the one place that decides what a branch tip is.
+
+    ``merged`` are the heads another branch absorbed (``merged_heads``).
+    """
+    # A branch tip is a conv node (no caller) with no conv-child.
+    tips: list[dict[str, shared.Any]] = []
+    named = (idx.meta.get("branches") or {})
+    hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+    hidden_heads = set(idx.meta.get("rewind_hidden_heads") or [])
+
+    def _top_program_run(node: shared.Call) -> bool:
+        """A caller-less Program is a conversation-layer action."""
+        md = node.metadata or {}
+        return (
+            node.role == shared.ROLE_CODE
+            and (shared._node_caller(node) or "ROOT") == "ROOT"
+            and bool(node.name or md.get("function"))
+        )
+
+    def _conversation_node(child: shared.Call) -> bool:
+        """Whether a node participates in the predecessor conversation."""
+        if child.id in hidden:
+            return False
+        md = child.metadata or {}
+        if md.get("structural"):
+            return False
+        # A runtime-scheduled turn (an agent's completion notice, a
+        # merge prompt) is a user row the conversation continues
+        # through; other runtime rows are cards off to the side.
+        if md.get("display") == "root" or (
+            md.get("display") == "runtime" and child.role != shared.ROLE_USER
+        ):
+            return False
+        if md.get("function") == "attach":
+            return False
+        if str(child.name or "").startswith("context/"):
+            return False
+        if _top_program_run(child):
+            return True
+        if child.role not in (shared.ROLE_USER, shared.ROLE_LLM):
+            return False
+        caller = shared._node_caller(child)
+        if caller and caller != "ROOT":
+            caller_node = idx.nodes_by_id.get(caller)
+            if caller_node is not None and caller_node.role not in (
+                shared.ROLE_USER, shared.ROLE_LLM,
+            ):
+                return False
+        return True
+
+    def _turn_being_written(node_id: str) -> bool:
+        node = idx.nodes_by_id.get(node_id)
+        if node is None or node.role != shared.ROLE_USER or head is None:
+            return False
+        if node.predecessor != head or head not in referenced_heads:
+            return False
+        return not any(k in conv_ids for k in idx.children_by_predecessor.get(node_id, []))
+
+    from ..branch_config import branch_record
+    referenced_heads = {ref.get("head_id") for ref in (idx.meta.get("branch_refs") or {}).values()
+                        if ref.get("status") != "aborted"}
+    retained_tips = {ref.get("head_id") for ref in (idx.meta.get("branch_refs") or {}).values()
+                     if ref.get("status") != "aborted"}
+    # The conversation's head is a branch end even while a background
+    # branch (a scheduled task's) leaves from it.
+    head = idx.head_id
+    carried_on: set[str] = set()
+    conversation = [node for node in idx.beside_calls() if _conversation_node(node)]
+    conv_ids = {node.id for node in conversation}
+
+    for node_idx, node in enumerate(conversation, 1):
+        if (node_idx & 511) == 0:
+            shared.time.sleep(0)
+        if node.id in hidden_heads:
+            continue
+        kids = idx.children_by_predecessor.get(node.id, [])
+        def _opens_task_branch(kid_id: str) -> bool:
+            """A scheduled task's first message leaves this line without ending it."""
+            kid_md = idx.nodes_by_id[kid_id].metadata or {}
+            return kid_md.get("source") == "scheduler" and (node.metadata or {}).get("source") != "scheduler"  # noqa: B023 - called within this iteration
+
+        continued = [k for k in kids if k in conv_ids and not _opens_task_branch(k)]
+        side_only = node.id == head and all(
+            idx.nodes_by_id[k].role == shared.ROLE_USER for k in continued)
+        if continued and not side_only:
+            carried_on.add(node.id)
+            if node.id not in retained_tips:
+                continue
+        # Heads that a merge consumed don't surface as standalone
+        # branches anymore — their content lives on the merge tip.
+        if node.id in merged:
+            continue
+        label = named.get(node.id)
+        name = label.get("name") if isinstance(label, dict) else label
+        # No "main" special-case: the trunk tip is named exactly like
+        # any other branch — its own name, or None (→ id short-hex in
+        # the badge). The trunk identity is separate from the name.
+        # See branch-naming.md 决策 3.
+        tips.append({
+            "head_msg_id": node.id,
+            "name": name,
+            "created_at": (label or {}).get("created_at") if isinstance(label, dict) else node.created_at,
+            "updated_at": (label or {}).get("updated_at") if isinstance(label, dict) else node.created_at,
+            "archived": bool(label.get("archived")) if isinstance(label, dict) else False,
+        })
+    refs = idx.meta.get("branch_refs") or {}
+    active_id = idx.meta.get("active_branch_id")
+    referenced = {ref.get("head_id") for ref in refs.values() if ref.get("status") != "aborted"}
+    tips = [tip for tip in tips if tip["head_msg_id"] not in referenced]
+    # A turn's message written under the head of a recorded branch, in
+    # the moment before the branch is moved onto it (the node is in the
+    # index before the head and the record follow), is that branch's
+    # next message, not a branch of its own: listed, it showed for a
+    # moment as a second, unnamed branch beside the one it continues.
+    tips = [tip for tip in tips if not _turn_being_written(tip["head_msg_id"])]
+    # A conversation with one recorded branch has no sibling to tell apart:
+    # a record the line has since carried on past is only behind, not a tip.
+    only_line = len(referenced) == 1
+    for branch_id, ref in refs.items():
+        tip = ref.get("head_id")
+        if ref.get("status") == "aborted" or tip in hidden or tip in hidden_heads or tip not in idx.nodes_by_id:
+            continue
+        if tip in merged or (only_line and tip in carried_on):
+            continue
+        # Selected or not, the name is the branch's record (its tip's).
+        label = branch_record(idx.meta, branch_id)
+        config = ref.get("config") if isinstance(ref.get("config"), dict) else {}
+        agent_id = idx.meta.get("agent_id") if branch_id == active_id else config.get("agent_id")
+        tips.append({"head_msg_id": tip, "branch_id": branch_id, "name": label.get("name"),
+                     "created_at": label.get("created_at"), "updated_at": label.get("updated_at"),
+                     "archived": bool(label.get("archived")),
+                     **({"scheduled_task_id": ref["scheduled_task_id"]} if ref.get("scheduled_task_id") else {}),
+                     **({"agent_id": agent_id} if agent_id else {})})
+    # Compaction no longer clones the kept tail (§8): a summary node
+    # splices into the chain and the tail keeps its own ids, so the
+    # branch tips need no translation. A summary node that ends up a
+    # tip is still machinery, not a checkout target.
+    tips = [t for t in tips
+            if not str(t["head_msg_id"]).startswith("summary_")]
+    tips.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
+    return tips
+
+
+def live_heads(head: shared.Optional[str], rows: list[dict[str, shared.Any]]) -> list[str]:
+    """The conversation's head first, then the tips of its branches that are not archived."""
+    heads = [head] if head else []
+    for row in rows:
+        tip = row.get("head_msg_id")
+        if tip and not row.get("archived") and tip not in heads:
+            heads.append(tip)
+    return heads
+
+
 class BranchesOperations:
     def get_branch(
         self,
         session_id: str,
         head_msg_id: shared.Optional[str] = None,
     ) -> list[dict[str, shared.Any]]:
-        return [shared._node_to_msg(node, session_id) for node in self._branch_nodes(session_id, head_msg_id)]
+        nodes = with_texts(lambda: self._branch_nodes(session_id, head_msg_id))
+        return [shared._node_to_msg(node, session_id) for node in nodes]
+
+    def get_branch_outline(
+        self, session_id: str, head_msg_id: shared.Optional[str] = None,
+    ) -> list[dict[str, shared.Any]]:
+        """``get_branch`` for a holder of the rows that may never read them: each
+        text is read from the log when it is asked for."""
+        return [shared._node_to_outline(node, session_id) for node in self._branch_nodes(session_id, head_msg_id)]
 
     def get_branch_ids(self, session_id: str, head_msg_id: shared.Optional[str] = None) -> list[str]:
         """Walk the same visible branch without materializing message bodies."""
@@ -70,47 +278,7 @@ class BranchesOperations:
 
     def _branch_nodes(self, session_id, head_msg_id):
         pair = self._open(session_id)
-        if pair is None:
-            return []
-        _session_log, idx = pair
-        head = head_msg_id or idx.head_id
-        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
-        retired = set(idx.meta.get("rewind_hidden_heads") or [])
-        if not head or head not in idx.nodes_by_id or head in hidden or head in retired:
-            return []
-
-        # Pure predecessor-edge walk (dag/overview.md). A
-        # node without a predecessor must be a legal branch terminus
-        # (spawn root / ROOT / session first node) — anything else is
-        # broken data and raises. No caller/seq heuristics.
-        def _edge(node):
-            pred = shared._node_conv_predecessor(node)
-            if pred:
-                return pred
-            meta = node.metadata or {}
-            if shared.is_spawn_branch_root(meta):
-                return None          # spawn branch root — legal stop
-            if meta.get("display") == "root":
-                return None          # the ROOT node itself
-            if node.role not in (shared.ROLE_USER, shared.ROLE_LLM):
-                return None          # code node opening a run branch
-            if shared._is_first_conv_node(idx, node):
-                return None          # session first node — legal stop
-            if meta.get("covers_ids") is not None:
-                # Compaction summary covering from the very start of the
-                # session: it inherits the first node's empty predecessor
-                # and becomes the new chain terminus — the same exemption
-                # the write invariant grants (§8 above).
-                return None
-            raise shared.BrokenPredecessorChainError(session_id, node.id)
-
-        chain = idx.get_branch(head, _edge)
-        return [
-            n for n in chain
-            if (n.metadata or {}).get("display") != "root"
-            and not (n.metadata or {}).get("rewound")
-            and n.id not in hidden
-        ]
+        return [] if pair is None else branch_nodes(pair[1], session_id, head_msg_id)
 
     def get_branch_since(
         self,
@@ -332,12 +500,6 @@ class BranchesOperations:
                     if meta_update:
                         updated.update(meta_update)
                     self._store_meta(session_log, idx, updated)
-                    if (
-                        updated.get("agent_id") != durable.get("agent_id")
-                        and not self._is_uncreated_draft(session_id, updated, idx=idx)
-                    ):
-                        self._update_index_entry(session_id, agent_id=updated.get("agent_id"))
-                        self._schedule_index_flush()
                     self._mark_search_dirty(session_id)
                     return True
                 finally:
@@ -368,8 +530,8 @@ class BranchesOperations:
         pair = self._open(session_id)
         if pair is None or not ancestor_id or not descendant_id:
             return False
-        session_log, _idx = pair
-        nodes = {payload.get("id"): payload for payload in session_log.list_history()}
+        # A log object of its own: the open conversation's keeps no whole copy of the messages.
+        nodes = {payload.get("id"): payload for payload in shared.SessionLog(pair[0].path).list_history()}
         visited = set()
         current = descendant_id
         while current and current not in visited:
@@ -386,148 +548,18 @@ class BranchesOperations:
 
 
     def list_branches(self, session_id: str) -> list[dict[str, shared.Any]]:
+        """The branches as the list shows them (``branch_rows``). A conversation
+        that is not in memory is answered from its stored facts while they hold."""
+        with self._lock:
+            held = session_id in self._sessions
+        stored = None if held else self._stored_facts(session_id, self._load_locations())
+        if stored is not None:
+            return [{key: value for key, value in row.items() if key not in LINE_FACTS}
+                    for row in stored["branches"]]
         pair = self._open(session_id)
         if pair is None:
             return []
-        _session_log, idx = pair
-        # A branch tip is a conv node (no caller) with no conv-child.
-        tips: list[dict[str, shared.Any]] = []
-        named = (idx.meta.get("branches") or {})
-        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
-        hidden_heads = set(idx.meta.get("rewind_hidden_heads") or [])
-
-        def _top_program_run(node: shared.Call) -> bool:
-            """A caller-less Program is a conversation-layer action."""
-            md = node.metadata or {}
-            return (
-                node.role == shared.ROLE_CODE
-                and (shared._node_caller(node) or "ROOT") == "ROOT"
-                and bool(node.name or md.get("function"))
-            )
-
-        def _conversation_node(child: shared.Call) -> bool:
-            """Whether a node participates in the predecessor conversation."""
-            if child.id in hidden:
-                return False
-            md = child.metadata or {}
-            if md.get("structural"):
-                return False
-            # A runtime-scheduled turn (an agent's completion notice, a
-            # merge prompt) is a user row the conversation continues
-            # through; other runtime rows are cards off to the side.
-            if md.get("display") == "root" or (
-                md.get("display") == "runtime" and child.role != shared.ROLE_USER
-            ):
-                return False
-            if md.get("function") == "attach":
-                return False
-            if str(child.name or "").startswith("context/"):
-                return False
-            if _top_program_run(child):
-                return True
-            if child.role not in (shared.ROLE_USER, shared.ROLE_LLM):
-                return False
-            caller = shared._node_caller(child)
-            if caller and caller != "ROOT":
-                caller_node = idx.nodes_by_id.get(caller)
-                if caller_node is not None and caller_node.role not in (
-                    shared.ROLE_USER, shared.ROLE_LLM,
-                ):
-                    return False
-            return True
-
-        def _turn_being_written(node_id: str) -> bool:
-            node = idx.nodes_by_id.get(node_id)
-            if node is None or node.role != shared.ROLE_USER or head is None:
-                return False
-            if node.predecessor != head or head not in referenced_heads:
-                return False
-            return not any(k in conv_ids for k in idx.children_by_predecessor.get(node_id, []))
-
-        from ..branch_config import branch_record
-        referenced_heads = {ref.get("head_id") for ref in (idx.meta.get("branch_refs") or {}).values()
-                            if ref.get("status") != "aborted"}
-        retained_tips = {ref.get("head_id") for ref in (idx.meta.get("branch_refs") or {}).values()
-                         if ref.get("status") != "aborted"}
-        merged = self.merged_heads(session_id)
-        # The conversation's head is a branch end even while a background
-        # branch (a scheduled task's) leaves from it.
-        head = idx.head_id
-        carried_on: set[str] = set()
-        all_nodes = idx.all_nodes()
-        conv_ids = {node.id for node in all_nodes if _conversation_node(node)}
-
-        for node_idx, node in enumerate(all_nodes, 1):
-            if (node_idx & 511) == 0:
-                shared.time.sleep(0)
-            if node.id not in conv_ids or node.id in hidden_heads:
-                continue
-            kids = idx.children_by_predecessor.get(node.id, [])
-            def _opens_task_branch(kid_id: str) -> bool:
-                """A scheduled task's first message leaves this line without ending it."""
-                kid_md = idx.nodes_by_id[kid_id].metadata or {}
-                return kid_md.get("source") == "scheduler" and (node.metadata or {}).get("source") != "scheduler"  # noqa: B023 - called within this iteration
-
-            continued = [k for k in kids if k in conv_ids and not _opens_task_branch(k)]
-            side_only = node.id == head and all(
-                idx.nodes_by_id[k].role == shared.ROLE_USER for k in continued)
-            if continued and not side_only:
-                carried_on.add(node.id)
-                if node.id not in retained_tips:
-                    continue
-            # Heads that a merge consumed don't surface as standalone
-            # branches anymore — their content lives on the merge tip.
-            if node.id in merged:
-                continue
-            label = named.get(node.id)
-            name = label.get("name") if isinstance(label, dict) else label
-            # No "main" special-case: the trunk tip is named exactly like
-            # any other branch — its own name, or None (→ id short-hex in
-            # the badge). The trunk identity is separate from the name.
-            # See branch-naming.md 决策 3.
-            tips.append({
-                "head_msg_id": node.id,
-                "name": name,
-                "created_at": (label or {}).get("created_at") if isinstance(label, dict) else node.created_at,
-                "updated_at": (label or {}).get("updated_at") if isinstance(label, dict) else node.created_at,
-                "archived": bool(label.get("archived")) if isinstance(label, dict) else False,
-            })
-        refs = idx.meta.get("branch_refs") or {}
-        active_id = idx.meta.get("active_branch_id")
-        referenced = {ref.get("head_id") for ref in refs.values() if ref.get("status") != "aborted"}
-        tips = [tip for tip in tips if tip["head_msg_id"] not in referenced]
-        # A turn's message written under the head of a recorded branch, in
-        # the moment before the branch is moved onto it (the node is in the
-        # index before the head and the record follow), is that branch's
-        # next message, not a branch of its own: listed, it showed for a
-        # moment as a second, unnamed branch beside the one it continues.
-        tips = [tip for tip in tips if not _turn_being_written(tip["head_msg_id"])]
-        # A conversation with one recorded branch has no sibling to tell apart:
-        # a record the line has since carried on past is only behind, not a tip.
-        only_line = len(referenced) == 1
-        for branch_id, ref in refs.items():
-            tip = ref.get("head_id")
-            if ref.get("status") == "aborted" or tip in hidden or tip in hidden_heads or tip not in idx.nodes_by_id:
-                continue
-            if tip in merged or (only_line and tip in carried_on):
-                continue
-            # Selected or not, the name is the branch's record (its tip's).
-            label = branch_record(idx.meta, branch_id)
-            config = ref.get("config") if isinstance(ref.get("config"), dict) else {}
-            agent_id = idx.meta.get("agent_id") if branch_id == active_id else config.get("agent_id")
-            tips.append({"head_msg_id": tip, "branch_id": branch_id, "name": label.get("name"),
-                         "created_at": label.get("created_at"), "updated_at": label.get("updated_at"),
-                         "archived": bool(label.get("archived")),
-                         **({"scheduled_task_id": ref["scheduled_task_id"]} if ref.get("scheduled_task_id") else {}),
-                         **({"agent_id": agent_id} if agent_id else {})})
-        # Compaction no longer clones the kept tail (§8): a summary node
-        # splices into the chain and the tail keeps its own ids, so the
-        # branch tips need no translation. A summary node that ends up a
-        # tip is still machinery, not a checkout target.
-        tips = [t for t in tips
-                if not str(t["head_msg_id"]).startswith("summary_")]
-        tips.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
-        return tips
+        return branch_rows(pair[1], self.merged_heads(session_id))
 
 
     def set_branch_name(
@@ -911,7 +943,7 @@ class BranchesOperations:
                         shared._node_caller,
                         skipped_lines=session_log.skipped_lines,
                     )
-                    session_log.mark_synced(fingerprint)
+                    session_log.mark_synced(fingerprint, from_fold=True)
                     session_log.release_fold_cache()
                 self._absorb_foreign_writes(session_log, idx)
                 if head_msg_id not in idx.nodes_by_id:

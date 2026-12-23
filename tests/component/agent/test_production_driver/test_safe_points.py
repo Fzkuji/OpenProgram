@@ -1173,6 +1173,8 @@ def test_app_control_granted_before_the_boundary_still_records_the_tool_intent(
     """The manifest captured with the tool list said "waiting"; access was
     granted by the time the tool reached its boundary. No wait opens, and
     tool.started finds the dispatch intent like for any other tool."""
+    import pytest
+
     from tests.support import screen_targets
 
     from openprogram.host import system_access
@@ -1233,8 +1235,13 @@ def test_app_control_granted_before_the_boundary_still_records_the_tool_intent(
         "supports_idempotency_key": True,
     }) is False
     assert hook("provider.after", {
-        "message": {"role": "assistant", "content": [], "api": "fake", "provider": "fake", "model": "fake"},
+        "message": {
+            "role": "assistant", "api": "fake", "provider": "fake", "model": "fake",
+            "content": [{"type": "toolCall", "id": "gui-call", "name": "computer_use", "arguments": args}],
+            "stop_reason": "toolUse", "timestamp": 1,
+        },
         "provider_request_id": "request-system-granted", "usage": {},
+        "tool_call_ids": ["gui-call"], "next_tool_index": 0,
     }) is False
 
     granted = {
@@ -1252,6 +1259,8 @@ def test_app_control_granted_before_the_boundary_still_records_the_tool_intent(
     assert hook("tool.before", payload) is False
     assert payload["pre_wait"] is None
     assert DurableWaitStore(store).list_open(execution_id=execution.execution_id) == []
+    with pytest.raises(ValueError, match="absent from the current decision"):
+        hook("tool.started", {"tool_call_id": "another-call"})
     assert hook("tool.started", {"tool_call_id": "gui-call"}) is False
     from openprogram.runtime.context.session_database import default_db
     assert [

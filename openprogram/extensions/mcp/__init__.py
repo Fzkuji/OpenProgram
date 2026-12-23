@@ -34,6 +34,7 @@ interface: ``openprogram.interfaces.mcp_server``.
 """
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 __all__ = [
@@ -45,6 +46,16 @@ __all__ = [
     "server_status",
     "shutdown_mcp_servers",
 ]
+
+
+def server_status() -> list[dict[str, Any]]:
+    """The status of every loaded server (:func:`registry.server_status`).
+
+    A server is loaded through the registry, so before that module is
+    imported there is none; asking then does not import the MCP SDK.
+    """
+    registry = sys.modules.get(f"{__name__}.registry")
+    return [] if registry is None else registry.server_status()
 
 
 def __getattr__(name: str) -> Any:

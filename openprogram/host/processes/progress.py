@@ -113,6 +113,28 @@ def parse(text: str) -> dict | None:
     return found or best
 
 
+#: How much of new output is searched for bars and counters: they are drawn
+#: again and again, so the last ones say where the program is.
+SCAN_BYTES = 8 * 1024
+
+
+def latest(output: bytes) -> dict | None:
+    """The latest progress in new raw ``output``, read from its end.
+
+    A sequence a program sends on purpose may be followed by more output than
+    is searched, so the last one of each kind is looked up.
+    """
+    end = output[-SCAN_BYTES:]
+    before = output[:-SCAN_BYTES] if len(output) > SCAN_BYTES else b""
+    found = []
+    for mark in (b"\x1b]9;4;", b"##progress"):
+        at = before.rfind(mark)
+        if at >= 0:
+            start = max(before.rfind(b"\n", 0, at), before.rfind(b"\r", 0, at)) + 1
+            found.append(re.split(rb"[\r\n]", output[max(start, at - 200):at + 200])[0])
+    return parse(b"\n".join([*found, end]).decode("utf-8", errors="replace"))
+
+
 def merge(previous: dict | None, found: dict | None, now: float | None = None) -> dict | None:
     """The record's progress after new output reported ``found``."""
     if found is None:

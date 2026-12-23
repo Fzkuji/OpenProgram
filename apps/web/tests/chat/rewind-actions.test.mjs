@@ -108,6 +108,24 @@ test("the chosen mode's hash is applied and code only leaves the composer alone"
   assert.equal(useRewindStore.getState().flow, null);
 });
 
+test("a file changed while a command ran goes back only when selected, with the plan made for it", async () => {
+  const observed = [{ path: "/w/a.py", action: "restore" }];
+  answers["/api/chat/rewind_plan"] = plan({ has_changes: false, observed });
+  await actions.requestRewind("S", "u1", "hello");
+  assert.equal(useRewindStore.getState().flow.visible, true, "the file is shown before anything is applied");
+  answers["/api/chat/rewind_plan"] = plan({
+    has_changes: true, observed, plan_hashes: { code_and_conversation: "cc2" }, idempotency_key: "k2",
+  });
+  await actions.setObservedSelected("/w/a.py", true);
+  answers["/api/chat/rewind"] = reply({ status: "committed", user_text: "hello" });
+  await actions.confirmRewind();
+  assert.deepEqual(posts.map(post => [post.url, post.body.restore_observed, post.body.plan_hash]), [
+    ["/api/chat/rewind_plan", undefined, undefined],
+    ["/api/chat/rewind_plan", ["/w/a.py"], undefined],
+    ["/api/chat/rewind", ["/w/a.py"], "cc2"],
+  ]);
+});
+
 test("a stale plan stays open, says why and refreshes the hash", async () => {
   answers["/api/chat/rewind_plan"] = plan({ has_changes: true, summary: { files: 1 } });
   answers["/api/chat/rewind"] = { status: 409, data: { error: "Files changed since you asked to rewind. Rewind again." } };
@@ -358,4 +376,34 @@ test("Stop it, then rewind tries again when the run moves, not on a timer", asyn
   assert.equal(rewinds(), before + 1);
   assert.equal(useRewindStore.getState().flow, null);
   assert.equal(state.listeners.size, 0, "nothing is left listening");
+});
+
+test("a late response never brings back an old rewind action after a return visit", async () => {
+  const old = Promise.withResolvers();
+  const mark = variant => Response.json({ marks: [{ edge_id: "e", variant }] });
+  let calls = 0;
+  globalThis.fetch = async () => ++calls === 1 ? old.promise : mark("forward");
+  const first = actions.refreshRewindMarks("S");
+  await actions.refreshRewindMarks("S");
+  old.resolve(mark("back"));
+  await first;
+  assert.equal(useRewindStore.getState().marks.S[0].variant, "forward");
+});
+
+test("a committed undo retires the older mark read for its conversation only", async () => {
+  const old = Promise.withResolvers();
+  const signals = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === "/api/chat/rewind_undo") return Response.json({ marks: [{ edge_id: "e", variant: "forward" }] });
+    signals.push(init.signal);
+    return old.promise.then(() => Response.json({ marks: [{ edge_id: "e", variant: "back" }] }));
+  };
+  const first = actions.refreshRewindMarks("S");
+  const peer = actions.refreshRewindMarks("T");
+  await actions.switchRewindMark("S", { edge_id: "e", variant: "back" });
+  assert.deepEqual(signals.map(signal => signal.aborted), [true, false]);
+  old.resolve();
+  await Promise.all([first, peer]);
+  assert.equal(useRewindStore.getState().marks.S[0].variant, "forward");
+  assert.equal(useRewindStore.getState().marks.T[0].variant, "back");
 });

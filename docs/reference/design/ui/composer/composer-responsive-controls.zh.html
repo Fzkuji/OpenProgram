@@ -47,18 +47,24 @@
 </table>
 <p class="note"><code translate="no">focus-visible</code> 指示保留。</p>
 
+<h2>切换对话</h2>
+<p>每个控件跟随所在窗格的对话。工作文件夹列表按顺序比较，重复收到相同列表时保留现有行。显式指定空列表会覆盖项目文件夹。网页控件跟随配对页面、显示名称和可用操作。没有配对页面时，切换无关标签页不会触发该控件更新。</p>
+<p>项目名称、Git 菜单和额外工作目录共用当前窗格的项目列表。新列表未就绪时，窗格不会沿用其他对话的目录。</p>
+<p>即使同一对话同时显示在两个窗格中，项目菜单也只给所属对话添加一次工作树。草稿则把工作树设为自己的待用项目。</p>
+<p>切换对话或机器后，之前发起的文件夹选择不会改动当前对话。选择期间若同一对话的目录有更新，新增目录会合入最新列表。</p>
+
 <h2>上下文弹层</h2>
-<p><code translate="no">ContextBreakdownPanel</code> 关闭时卸载，因此用缓存避免重新打开时只显示 Loading 的卡片。</p>
+<p><code translate="no">ContextBreakdownPanel</code> 关闭时卸载。圆环按显示的占用量、窗口、估算标记和模型更新。打开的面板另行接收分类明细变化。会话记录的读取状态决定何时获取明细，状态变化本身不会重绘圆环。</p>
 <table class="stack">
 <thead><tr><th scope="col">情况</th><th scope="col">立即显示</th><th scope="col">后台</th></tr></thead>
 <tbody>
-<tr><th scope="row">同一会话和分支</th><td>上次完整的统计</td><td>重新请求，原地更新</td></tr>
-<tr><th scope="row">首次打开，无缓存</th><td>加载状态</td><td>请求，成功后缓存</td></tr>
-<tr><th scope="row">其他会话或分支</th><td>该 <code translate="no">sessionId + headId</code> 的缓存</td><td>取消旧请求，不能覆盖</td></tr>
+<tr><th scope="row">同一会话和分支</th><td>该分支上次的统计</td><td>会话记录读取结束后补齐缺失的明细</td></tr>
+<tr><th scope="row">首次打开，无缓存</th><td>已有计数或空圆环</td><td>使用会话记录带回的快照，缺少明细时另行请求</td></tr>
+<tr><th scope="row">其他会话或分支</th><td>该 <code translate="no">sessionId + headId</code> 的快照，缺失时先用本会话最近一份</td><td>请求所选分支的快照以补齐明细</td></tr>
 <tr><th scope="row">刷新失败</th><td>缓存内容</td><td>不显示错误页</td></tr>
 </tbody>
 </table>
-<p class="note">只存在于前端进程，32 个分支，最近最少使用淘汰（<code translate="no">apps/web/lib/chat/context-breakdown-cache.ts</code>）。同一 key 并发刷新时最新的生效。</p>
+<p class="note">前端保留 32 项，优先淘汰最近最少使用的项（<code translate="no">apps/web/lib/chat/context-breakdown-cache.ts</code>）。一次写入同时发布分支快照与会话最新快照。同一键并发刷新时最新请求生效。</p>
 
 <details>
 <summary>组件边界</summary>
@@ -104,6 +110,7 @@
 <li>变宽后所有标签恢复；重新选分栏、切换聊天和 DAG、刷新后依然如此。</li>
 <li>底部控件静止时有不透明表面，边框 0，无阴影；悬停或打开时背景更强。</li>
 <li>重新打开的上下文统计来自缓存；后台完成后更新缓存和圆环。</li>
-<li>缓存按会话和分支隔离；过期请求取消；刷新失败保留缓存；32 项淘汰。</li>
+<li>检查刷新失败时仍保留快照，同一键的旧响应不能覆盖新响应，淘汰后缓存最多保留 32 项。</li>
+<li>切换对话时用 React Profiler 验证。工作文件夹列表相同、读取会话记录后显示内容不变或无关会话的上下文更新时，对应控件都不会额外提交渲染。</li>
 </ol>
 </details>

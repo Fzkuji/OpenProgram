@@ -37,18 +37,24 @@ def render_blocks(context: Context) -> list:
     return blocks
 
 
-def add_to_messages(context: Context, messages, *, blocks=None):
-    """Add the named content to the last user message, never to system authority."""
+def add_to_messages(context: Context, messages, *, blocks=None, carrier: list | None = None):
+    """Add the named content to the last user message, never to system authority.
+
+    ``carrier`` is the caller's place for the message that carries it: the
+    same content on the same message is the same object in its next request.
+    """
+    from openprogram.models.providers.shared.message_history import history, is_user
     from openprogram.models.providers.types import TextContent
     blocks = render_blocks(context) if blocks is None else blocks
     result = list(messages)
-    if blocks:
-        for index in range(len(result) - 1, -1, -1):
-            message = result[index]
-            if getattr(message, 'role', None) == 'user':
-                content = list(message.content) if isinstance(message.content, list) else [TextContent(text=message.content)]
-                result[index] = message.model_copy(update={'content': blocks + content})
-                break
+    users = history(result).where(is_user)[0] if blocks else []
+    if users:
+        message = result[users[-1]]
+        if not (carrier and carrier[0] is message and carrier[1] == blocks):
+            content = list(message.content) if isinstance(message.content, list) else [TextContent(text=message.content)]
+            carrier = [] if carrier is None else carrier
+            carrier[:] = message, blocks, message.model_copy(update={'content': blocks + content})
+        result[users[-1]] = carrier[2]
     return result
 
 

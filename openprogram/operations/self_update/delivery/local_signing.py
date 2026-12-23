@@ -3,20 +3,27 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import runpy
 import secrets
-import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
+
+if __package__:
+    from . import signing_keychain
+else:
+    # Run by its path (scripts/release/local-macos-signing.py), so that an older installed package is not imported.
+    signing_keychain = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("signing_keychain.py"))))
 
 
 def run(*args: str) -> str:
@@ -130,10 +137,23 @@ def load(state: Path) -> dict | None:
 
 
 def create(state: Path) -> dict:
+    try:
+        return _create(state)
+    except BaseException:
+        # Nothing was signed with it, and an incomplete identity would refuse every later run.
+        keychain = state / "signing.keychain-db"
+        if keychain.exists():
+            with suppress(RuntimeError):
+                signing_keychain.delete(keychain)
+        for name in ("password", "certificate.der", "signing.keychain-db", "identity.json"):
+            (state / name).unlink(missing_ok=True)
+        raise
+
+
+def _create(state: Path) -> dict:
     password = secrets.token_hex(32)
     (state / "password").write_text(password, encoding="utf-8")
     (state / "password").chmod(0o600)
-    keychain = str(state / "signing.keychain-db")
     with tempfile.TemporaryDirectory(prefix="generate-", dir=state) as directory:
         stage = Path(directory)
         config = stage / "openssl.cnf"
@@ -151,12 +171,8 @@ def create(state: Path) -> dict:
         run("/usr/bin/openssl", "pkcs12", "-export", "-inkey", str(stage / "key.pem"),
             "-in", str(stage / "certificate.pem"), "-out", str(stage / "identity.p12"),
             "-passout", "file:" + str(state / "password"))
-        run("/usr/bin/security", "create-keychain", "-p", password, keychain)
-        run("/usr/bin/security", "unlock-keychain", "-p", password, keychain)
-        run("/usr/bin/security", "import", str(stage / "identity.p12"), "-k", keychain,
-            "-P", password, "-T", "/usr/bin/codesign")
-        run("/usr/bin/security", "set-key-partition-list", "-S", "apple-tool:", "-s",
-            "-k", password, keychain)
+        signing_keychain.create(state / "signing.keychain-db", password, stage / "identity.p12", password,
+                                partitions="apple-tool:")
     (state / "signing.keychain-db").chmod(0o600)
     value = {"schema": 1, "certificate": fingerprint((state / "certificate.der").read_bytes())}
     (state / "identity.json").write_text(json.dumps(value) + "\n", encoding="utf-8")
@@ -164,15 +180,15 @@ def create(state: Path) -> dict:
     return value
 
 
-def ready(state: Path) -> None:
-    keychain = str(state / "signing.keychain-db")
-    run("/usr/bin/security", "unlock-keychain", "-p", (state / "password").read_text(encoding="utf-8"), keychain)
-    # codesign needs the certificate's keychain on its search list, even with
-    # --keychain. Preserve all existing entries and never change the default
-    # keychain or certificate trust settings.
-    entries = shlex.split(run("/usr/bin/security", "list-keychains", "-d", "user"))
-    if keychain not in entries:
-        run("/usr/bin/security", "list-keychains", "-d", "user", "-s", *entries, keychain)
+@contextmanager
+def ready(state: Path):
+    """The keychain is unlocked, and codesign finds the certificate in it, within the block alone."""
+    keychain = state / "signing.keychain-db"
+    signing_keychain.unlock(keychain, (state / "password").read_text(encoding="utf-8"))
+    # Turning the automatic lock off writes the file; load() refuses one others can read.
+    keychain.chmod(0o600)
+    with signing_keychain.on_search_list(keychain):
+        yield
 
 
 def verify_signer(state: Path, identity: dict) -> None:
@@ -181,8 +197,9 @@ def verify_signer(state: Path, identity: dict) -> None:
     with tempfile.TemporaryDirectory(prefix="probe-", dir=state) as directory:
         probe = Path(directory) / "probe"
         shutil.copyfile("/usr/bin/true", probe)
-        run("/usr/bin/codesign", "--force", "--sign", identity["certificate"],
-            "--keychain", str(state / "signing.keychain-db"), "--timestamp=none", str(probe))
+        with ready(state):
+            run("/usr/bin/codesign", "--force", "--sign", identity["certificate"],
+                "--keychain", str(state / "signing.keychain-db"), "--timestamp=none", str(probe))
         run("/usr/bin/codesign", "--verify", "--strict", str(probe))
 
 
@@ -197,16 +214,16 @@ def sign(app: Path, state: Path, identity: dict, identifier=STABLE_IDENTIFIER) -
             raise RuntimeError("managed application or runtime is missing")
         check_app(bundle, identity["certificate"],
                   "ai.openprogram.runtime" if bundle == helper else identifier)
-    ready(state)
-    for bundle in bundles:
-        with (bundle / "Contents/Info.plist").open("rb") as stream:
-            identifier = plistlib.load(stream)["CFBundleIdentifier"]
-        requirement = f'identifier "{identifier}" and certificate leaf = H"{identity["certificate"]}"'
-        run("/usr/bin/codesign", "--force", "--sign", identity["certificate"],
-            "--keychain", str(state / "signing.keychain-db"), "--timestamp=none",
-            "--preserve-metadata=entitlements,flags", "--requirements", "=designated => " + requirement,
-            str(bundle))
-        run("/usr/bin/codesign", "--verify", "--strict", "-R", "=" + requirement, str(bundle))
+    with ready(state):
+        for bundle in bundles:
+            with (bundle / "Contents/Info.plist").open("rb") as stream:
+                identifier = plistlib.load(stream)["CFBundleIdentifier"]
+            requirement = f'identifier "{identifier}" and certificate leaf = H"{identity["certificate"]}"'
+            run("/usr/bin/codesign", "--force", "--sign", identity["certificate"],
+                "--keychain", str(state / "signing.keychain-db"), "--timestamp=none",
+                "--preserve-metadata=entitlements,flags", "--requirements", "=designated => " + requirement,
+                str(bundle))
+            run("/usr/bin/codesign", "--verify", "--strict", "-R", "=" + requirement, str(bundle))
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app))
 
 
@@ -223,12 +240,11 @@ def operate(action: str, app: Path, state: Path | None = None,
     if state.is_symlink() or app.is_symlink():
         raise RuntimeError("signing paths must not be symlinks")
     state = state.resolve()
-    with locked(state):
+    with signing_keychain.ended_by_signals(), locked(state):
         identity = load(state)
         check_app(app, identity["certificate"] if identity else None, identifier)
         if action == "prepare":
             identity = identity or create(state)
-            ready(state)
             verify_signer(state, identity)
         elif identity:
             sign(app, state, identity, identifier)
@@ -246,14 +262,20 @@ def sign_app(app: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "sign"))
-    parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("action", choices=("prepare", "sign", "clear"),
+                        help="clear: take what a killed signing left off the keychain search list")
+    parser.add_argument("--app", type=Path, help="required for prepare and sign")
     parser.add_argument("--state-dir", type=Path, default=state_directory())
     parser.add_argument("--development", action="store_true",
                         help="the App is the development App (no bundled runtime)")
     parser.add_argument("--identifier", choices=(STABLE_IDENTIFIER, DEVELOPMENT_IDENTIFIER, RUNTIME_DEVELOPMENT_IDENTIFIER),
                         help="override the expected CFBundleIdentifier for local signing")
     args = parser.parse_args()
+    if args.action == "clear":
+        signing_keychain.clear()
+        return
+    if args.app is None:
+        parser.error("--app is required")
     target_identifier = args.identifier or (DEVELOPMENT_IDENTIFIER if args.development else STABLE_IDENTIFIER)
     operate(args.action, args.app, args.state_dir, target_identifier)
     print("Local signing identity ready" if args.action == "prepare" else "Local application signature verified")

@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import ssl
 import threading
 import time
 from typing import Any
@@ -238,16 +239,6 @@ def _store(machine_id: str, kind: str, items: list[dict]) -> None:
             if _projects.get(machine_id) == items:
                 return
             _projects[machine_id] = items
-    try:
-        from openprogram.state.mesh_state import get_mesh_state_store
-
-        mstore = get_mesh_state_store()
-        if kind == "sessions":
-            mstore.upsert_sessions(machine_id, [r for r in items if isinstance(r, dict)])
-        else:
-            mstore.upsert_projects(machine_id, [p for p in items if isinstance(p, dict)])
-    except Exception:
-        _log.debug("mesh catalog sync skipped for %s", machine_id, exc_info=True)
     _lists_changed()
 
 
@@ -379,21 +370,71 @@ def ws_url(route: str) -> str:
             else "ws://" + route[len("http://"):]) + "/ws"
 
 
+#: Seconds one loaded trust store is used before it is read again.
+TLS_CONTEXT_SECONDS = 3600.0
+_tls_lock = threading.Lock()
+_tls: tuple[ssl.SSLContext, float] | None = None
+
+
+async def _tls_context() -> ssl.SSLContext:
+    """The client TLS context every remote connection shares, loaded off the event loop."""
+    held = _tls
+    if held is not None and time.monotonic() - held[1] < TLS_CONTEXT_SECONDS:
+        return held[0]
+    return await asyncio.to_thread(_load_tls_context)
+
+
+def _load_tls_context() -> ssl.SSLContext:
+    global _tls
+    with _tls_lock:
+        # ``_forget_tls_context`` clears the global without this lock.
+        held = _tls
+        if held is None or time.monotonic() - held[1] >= TLS_CONTEXT_SECONDS:
+            held = _tls = (ssl.create_default_context(), time.monotonic())
+        return held[0]
+
+
+def _forget_tls_context() -> None:
+    """Read the trust store again next time: it may have gained the certificate refused now."""
+    global _tls
+    _tls = None
+
+
 async def open_socket(route: str, token: str):
     """A WebSocket to another computer's Worker, signed in as this paired computer."""
     from websockets.asyncio.client import connect
 
+    from openprogram.host.security.websocket_proxy import client_connection
+    from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
+
     is_local = _is_local_route(route)
-    proxy_url = _ws_proxy_for(route)
-    return await connect(
-        ws_url(route),
-        additional_headers={"Authorization": f"Bearer {token}"},
-        open_timeout=5.0 if is_local else 15.0,
-        max_size=None,
-        proxy=proxy_url,
-        ping_interval=15,
-        ping_timeout=20,
-    )
+    # The system proxy lookup can take milliseconds and is asked on every
+    # attempt, so a proxy that changed is used by the next one.
+    proxy_url = None if is_local else await asyncio.to_thread(_ws_proxy_for, route)
+    url = ws_url(route)
+    # Left to the library, each attempt loads the trust store on the event loop.
+    tls: dict[str, Any] = {}
+    if url.startswith("wss://"):
+        tls["ssl"] = await _tls_context()
+    if proxy_url and proxy_url.startswith("https://"):
+        tls["proxy_ssl"] = await _tls_context()
+    try:
+        return await connect(
+            url,
+            # The hop header keeps the frames compressed when an SSH tunnel
+            # makes the other computer's address a loopback one.
+            additional_headers={"Authorization": f"Bearer {token}", REMOTE_HOP_HEADER: "1"},
+            open_timeout=5.0 if is_local else 15.0,
+            max_size=None,
+            proxy=proxy_url,
+            ping_interval=15,
+            ping_timeout=20,
+            create_connection=client_connection(),
+            **tls,
+        )
+    except ssl.SSLCertVerificationError:
+        _forget_tls_context()
+        raise
 
 
 async def open_best_socket(

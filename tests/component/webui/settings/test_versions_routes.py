@@ -49,8 +49,8 @@ def managed(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "current_runtime", lambda: paths.CurrentRuntime(layout, B))
     started = []
 
-    def start(title, text, *, tools):
-        started.append((title, text, tools))
+    def start(title, text, *, tools, guide_note=None):
+        started.append((title, text, tools, guide_note))
         return "versions_session"
 
     monkeypatch.setattr(versions, "_start_conversation", start)
@@ -84,11 +84,15 @@ def test_go_back_targets_the_version_and_undo_the_commit(api, managed):
     _layout, started = managed
     response = client.post("/api/versions/undo", headers=headers, json={"version": A, "how": "go_back"})
     assert response.json() == {"session_id": "versions_session"}
-    title, text, tools = started.pop()
+    title, text, tools, guide_note = started.pop()
     assert title == "Go back to Version 1" and f'target "{A}"' in text and tools == ["self_update"]
+    assert "exactly once" not in text
+    assert '<guide name="self_update.undo">' in guide_note
     client.post("/api/versions/undo", headers=headers, json={"version": B, "how": "undo_change"})
-    _title, text, tools = started.pop()
+    _title, text, tools, guide_note = started.pop()
     assert f'target "{"c" * 40}"' in text and tools == ["self_update"]
+    assert "exactly once" not in text
+    assert '<guide name="self_update.undo">' in guide_note
 
 
 def test_a_version_no_longer_kept_and_a_bad_body_are_refused(api, managed):
@@ -107,8 +111,8 @@ def test_apply_edits_points_the_agent_at_the_saved_patch(api, managed):
     assert client.post("/api/versions/edits/apply", headers=headers, json={"stamp": "missing"}).status_code == 404
     response = client.post("/api/versions/edits/apply", headers=headers, json={"stamp": saved.name})
     assert response.status_code == 200, response.text
-    _title, text, tools = started.pop()
-    assert str(saved) in text and tools is None
+    _title, text, tools, guide_note = started.pop()
+    assert str(saved) in text and tools is None and guide_note is None
 
 
 def test_notices_are_acknowledged(api, managed):

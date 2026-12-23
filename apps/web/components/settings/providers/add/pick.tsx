@@ -127,7 +127,7 @@ export function PickProvider({
           {(detected?.popular.length ?? 0) > 0 ? (
             <>
               <FieldTitle>{text("Popular", "常用")}</FieldTitle>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                 {detected!.popular.map((c) => (
                   <Button key={c.id} variant="ghost" className={TILE} data-provider={c.id} onClick={() => onPick({ ...c, auth: c.id === "anthropic" ? "api_key" : c.auth })}>
                     <ProviderIcon id={c.id} size={40} plate="brand" />
@@ -138,8 +138,8 @@ export function PickProvider({
               </div>
             </>
           ) : null}
-          <FieldTitle>{text("On this machine", "本机")}</FieldTitle>
-          <div className="grid grid-cols-4 gap-2">
+          <FieldTitle>{local.length > 0 ? text("On this machine", "本机") : text("Custom", "自定义")}</FieldTitle>
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
             {local.map((row) => {
               const p = byId.get(row.id);
               return (

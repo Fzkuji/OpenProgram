@@ -203,36 +203,32 @@ def run_merge_via_worker_or_local(
     base_spec: int | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run a cross-session/branch merge via the live Worker when up, with local fallback."""
-    from openprogram.interfaces.cli.commands.conversations.sessions import (
-        _try_worker_endpoint,
-        _worker_http,
-    )
+    from openprogram.interfaces.cli.commands.conversations.session_receipts import WorkerError
+    from openprogram.interfaces.cli.commands.conversations.sessions import _session_http, _try_worker_endpoint
 
     clean_branches = [str(b).strip() for b in (branches or []) if str(b or "").strip()]
     if not clean_branches:
         return 2, {"error": "no branches given"}
 
-    endpoint = _try_worker_endpoint()
-    if endpoint is not None:
-        code, resp = _worker_http(
-            endpoint,
-            "POST",
-            "/api/sessions/cross/merge",
-            {
-                "target": target,
-                "peers": clean_branches,
-                "message": message,
-                "agent_id": agent_id,
-                "base": base_spec,
-            },
-            timeout=600.0,
-        )
-        if code != 0 and isinstance(resp, dict):
-            if code in (400, 404):
-                return 2, {"error": str(resp.get("error") or "invalid merge arguments")}
-            if code == 409 or resp.get("failed"):
-                return 1, resp
-            return 0, resp
+    try:
+        endpoint = _try_worker_endpoint()
+        if endpoint is not None:
+            result = _session_http(
+                endpoint,
+                "POST",
+                "/api/sessions/cross/merge",
+                {
+                    "target": target,
+                    "peers": clean_branches,
+                    "message": message,
+                    "agent_id": agent_id,
+                    "base": base_spec,
+                },
+                target=target, timeout=600.0,
+            )
+            return 0, result
+    except WorkerError as exc:
+        return (2 if exc.status in (400, 404) else 1), {"error": str(exc)}
 
     from openprogram.interfaces.server.routes.sessions import (
         _session_meta,

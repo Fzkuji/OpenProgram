@@ -143,6 +143,22 @@
 <li>界面把 <code translate="no">shared_remaining</code> 标为共享实时余额，不是配额。</li>
 </ul>
 
+<h3>跨会话预算归属</h3>
+<p>派生的 Job 可以在不同会话运行。仅沿父任务链接遍历，会漏掉目标会话的上限。每次预留都检查祖先 Job 和这条路径中每个 Job 所属的会话。同一个请求多次经过同一会话，只计入该会话一次。</p>
+<p>预留前读取每个会话当前的令牌和费用上限，在运行表事务内同时检查未结算的预留和实际用量。每个作用域包含下级所有不同的 Job，包括委派给其他会话的工作。资源视图使用相同的归属规则。</p>
+<p>每个作用域按十进制累加已知费用，合计后再向上取整到微美元，用于判断预算和显示资源视图。提供方用量账本保留原始金额。若仍有价格未知的请求未结算，新增的硬性费用上限会阻止后续调用。</p>
+<p>请求只有在已预留状态下才能开始。派发前收到停止或释放信号，就不能开始新的调用。已归属其他请求的用量记录不能释放本次预留。已开始的调用要保留额度，直到对应的用量得到确认。崩溃后可以重复提交同一条结算记录。</p>
+<p>同步和异步子任务都继承仍在运行的祖先任务的剩余时长。工具调用与模型回合分别计数，每次获准的操作在进程内整条预算链上各扣减一次。工具次数耗尽后，只要模型预算允许，仍可回复文字。</p>
+<p>子任务的显式约束保存在 Job 的 <code translate="no">budget_scopes</code> 记录中。派发、重启和恢复后沿用收窄的工具权限、回合和工具次数上限以及绝对截止时间。显式总时限包含排队时间，Job 运行时长从领取任务开始计算。到期任务在启动驱动前终止。</p>
+<p>每次有次数上限的操作都在启动前，通过一次事务检查并扣减整条 Job 链上的对应次数。过期尝试不能使用新尝试的预算。未配置次数上限时不额外逐次写入。清理已结束的诊断记录时保留仍在运行的任务约束。</p>
+<p>验收通过 <code translate="no">ResourceGovernor.reserve_provider_request</code> 检查子任务并发、价格变化、取消和写入中断。即使重启，新请求也要服从最小剩余额度。计量覆盖宿主可见的工作，外部引擎内部的调用需要单独验收。</p>
+
+<p>派发预检和启动都检查 Job 的租约代数。缺少租约代数的预留不能启动调用。恢复时保留已启动的预留等待结算，未启动的预留按原截止时间过期。</p>
+<p>导入与预留使用同一套归属规则。只要任务仍在运行或请求尚未结算，就保留其祖先任务和每一层所属的会话，即使部分任务已经释放。新任务按已存标识加入原有会话预算，迟到的用量回执只结算原请求。</p>
+<p>执行驱动在启动时记录 Job 的租约代数。旧驱动无法通过发起新预留来消耗新尝试的预算。</p>
+<h3>外部引擎</h3>
+<p>外部派发检查租约、所属会话的最新额度、祖先预算和子代理约束。需要完整计量、保证按时终止，或要求宿主管理内部操作的 Job 不能使用外部引擎。</p>
+<p>派发前给 Job 的预算范围写入一次标记。该 Job 和各层所属预算的 token 总数及成本总额均为未知，重试也保留该标记。硬性上限要求完整计量。原生请求回执与引擎上报分开记录。未派发且没有调用提供商时，用量为已知的零。</p>
 <h2 id="enforcement">预算</h2>
 <table class="stack">
 <thead><tr><th scope="col">预算</th><th scope="col">计量</th><th scope="col">调用前</th><th scope="col">调用中和调用后</th><th scope="col">无法强制时</th></tr></thead>
@@ -199,7 +215,7 @@
 <li>claim 需要 <code translate="no">owner_instance_id</code> 和 worker 锁，通过探测真实 advisory lock 确认。写入由 <code translate="no">lease_generation</code> 隔离。reconcile 循环在其他线程提交运行表和持久等待到期时运行，两次至少相隔 5 秒，另有 60 秒的兜底同步。</li>
 <li>lease 证明 worker 所有权，不代表外部副作用已回滚。</li>
 <li>一个 Worker 内同一时刻只运行一轮资源意图对账。写入意图后再对账的调用方（暂停或终止时的释放、单步的 claim）在返回时看到意图已被消费，即使这条意图当时由 dispatcher 或 reconciler 的那一轮持有。</li>
-<li>排队 Job 的首个单步在 dispatcher 暂停 claim 期间写入 claim 意图并占用 admission，因此由调用方激活，返回时为暂停状态。</li>
+<li>手动执行首步和普通排队任务使用同一套执行槽、维护状态、预算检查和释放流程。容量不足时保持排队，容量充足时可向调用方返回单步执行后的暂停结果。</li>
 <li>run table 是持有配置档的进程内的内存表。每个事务向会话日志追加一行，并由日志重建。<code translate="no">budget_scopes</code> 使用一份全局日志。唯一键使 admission 和预占幂等。</li>
 <li><code translate="no">jobs.json</code> 每会话一份，存于其日志中，在会话锁和 <code translate="no">flock</code> 下写入。</li>
 <li>没有集群共识或远程调度。多 worker 需要 leader 选举、时钟假设和外部运行时隔离。</li>
@@ -259,12 +275,13 @@ budget_scopes(
   scope_kind: session | job,
   session_id, job_id UNIQUE, parent_scope_id,
   max_total_tokens, max_cost_microusd,
+  subagent_envelope_json, wall_deadline, turns_used, tool_calls_used,
   max_runtime_seconds, idle_timeout_seconds, created_at
 )
 
 usage_reservations(
   reservation_id PRIMARY KEY, job_id, session_id, budget_scope_id,
-  kind: token | cost,
+  lease_generation, kind: token | cost,
   state: reserved | started | settled | released,
   reserved_tokens, reserved_cost_microusd,
   request_started_at, settled_event_id, expires_at

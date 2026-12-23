@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { Composer } from "@/components/chat/composer";
@@ -11,11 +11,14 @@ import { refreshApplications } from "@/lib/net/application-list";
 import { loadAgentSettings, loadSessionAgentSettings } from "@/lib/runtime-bridge/providers";
 import { useSessionStore } from "@/lib/session-store";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
+import {
+  clampLiveComposerBoxWidth,
+  computeLiveComposerTargetHeight,
+  MIN_COMPOSER_HEIGHT,
+} from "../_lib/live-composer-layout";
 
 import styles from "./live-composer.module.css";
 
-const MIN_COMPOSER_HEIGHT = 184;
-const POPOVER_HEADROOM = 300;
 const SHRINK_DEBOUNCE_MS = 220;
 const STRIP_REVEAL_SETTLE_MS = 320;
 const HYDRATE_READY_TIMEOUT_MS = 1200;
@@ -25,15 +28,20 @@ const HYDRATE_READY_TIMEOUT_MS = 1200;
 const INTERACTIVE_POPUP_SELECTOR =
   '[role="menu"], [role="listbox"], [role="dialog"], [data-radix-menu-content], [data-radix-popover-content], .effort-card';
 
-function hasOpenInteractivePopup(): boolean {
+function inspectInteractivePopups(): { open: boolean; maxHeight: number } {
   const nodes = document.querySelectorAll<HTMLElement>(INTERACTIVE_POPUP_SELECTOR);
+  let open = false;
+  let maxHeight = 0;
   for (const node of nodes) {
     const state = node.getAttribute("data-state");
     if (state === "closed") continue;
     const rect = node.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) return true;
+    if (rect.width > 0 && rect.height > 0) {
+      open = true;
+      maxHeight = Math.max(maxHeight, rect.height);
+    }
   }
-  return false;
+  return { open, maxHeight };
 }
 
 function FloatingLiveComposer() {
@@ -43,10 +51,18 @@ function FloatingLiveComposer() {
   const sid = draftKeyParam || sessionId || "__new__";
   const rawWidth = Number(params.get("width"));
   const exactBoxWidth = Number.isFinite(rawWidth) && rawWidth >= 320 ? Math.round(rawWidth) : null;
+  const [viewportWidth, setViewportWidth] = useState(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const handoffMinHeightRef = useRef<number>(MIN_COMPOSER_HEIGHT);
   const revealFloorActiveRef = useRef<boolean>(true);
   const lastSentHeightRef = useRef<number>(MIN_COMPOSER_HEIGHT);
+
+  useEffect(() => {
+    const syncViewport = () => setViewportWidth(window.innerWidth);
+    syncViewport();
+    window.addEventListener("resize", syncViewport);
+    return () => window.removeEventListener("resize", syncViewport);
+  }, []);
 
   // Transparent page backdrop so ONLY the native raised Composer pills & box
   // float over the user's desktop with zero outer frame.
@@ -209,11 +225,13 @@ function FloatingLiveComposer() {
     const measure = () => {
       rafId = 0;
       const floor = currentFloor();
-      const baseHeight = Math.max(floor, Math.ceil(el.getBoundingClientRect().height));
-      const popupOpen = hasOpenInteractivePopup();
-      const targetHeight = popupOpen
-        ? Math.max(baseHeight, floor + POPOVER_HEADROOM)
-        : baseHeight;
+      const popup = inspectInteractivePopups();
+      const targetHeight = computeLiveComposerTargetHeight({
+        floor,
+        measuredContentHeight: el.getBoundingClientRect().height,
+        popupOpen: popup.open,
+        measuredPopupHeight: popup.maxHeight,
+      });
 
       if (targetHeight >= lastSentHeightRef.current) {
         if (shrinkTimer) {
@@ -230,9 +248,13 @@ function FloatingLiveComposer() {
       shrinkTimer = setTimeout(() => {
         shrinkTimer = undefined;
         const settledFloor = currentFloor();
-        const settledBase = Math.max(settledFloor, Math.ceil(el.getBoundingClientRect().height));
-        const stillOpen = hasOpenInteractivePopup();
-        commitHeight(stillOpen ? Math.max(settledBase, settledFloor + POPOVER_HEADROOM) : settledBase);
+        const settledPopup = inspectInteractivePopups();
+        commitHeight(computeLiveComposerTargetHeight({
+          floor: settledFloor,
+          measuredContentHeight: el.getBoundingClientRect().height,
+          popupOpen: settledPopup.open,
+          measuredPopupHeight: settledPopup.maxHeight,
+        }));
       }, SHRINK_DEBOUNCE_MS);
     };
 
@@ -260,12 +282,14 @@ function FloatingLiveComposer() {
     };
   }, []);
 
+  const clampedWidth = clampLiveComposerBoxWidth(exactBoxWidth, viewportWidth);
+
   return (
     <div className={styles.stage} data-floating-live-composer="">
       <div
         ref={contentRef}
         className={styles.content}
-        style={exactBoxWidth ? { width: `${exactBoxWidth}px` } : undefined}
+        style={clampedWidth ? { width: `${clampedWidth}px` } : undefined}
       >
         <SessionScopeProvider sid={sid}>
           <Composer sessionId={sessionId || undefined} />

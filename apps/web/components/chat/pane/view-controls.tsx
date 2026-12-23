@@ -133,9 +133,10 @@ export const ViewControls = memo(function ViewControls({
           aria-label={full ? text("Leave full screen", "退出全屏") : text("Full screen", "全屏")}
           aria-pressed={full}
           aria-keyshortcuts={full ? "Escape" : undefined}
-          onClick={() => {
+          onClick={(event) => {
             if (boundTabId && activeId !== boundTabId) setActive(boundTabId);
-            setCanvasFullscreen(!full);
+            const sourcePane = event.currentTarget.closest<HTMLElement>("[data-center-tab-id]");
+            setCanvasFullscreen(!full, sourcePane);
           }}
         >
           <SolarIcon name={full ? "quit-full-screen-square" : "full-screen-square"} size={16} />

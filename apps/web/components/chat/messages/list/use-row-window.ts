@@ -4,7 +4,8 @@ import { useShallow } from "zustand/react/shallow";
 import {
   collectAlwaysLive, decideLiveRows, heightsFor, topOfPlace, type WindowNode, type WindowOptions,
 } from "@/lib/chat/history/message-window";
-import { selectViewRows, useSessionStore } from "@/lib/session-store";
+import { useSessionStore } from "@/lib/session-store";
+import { selectRowStructure } from "@/lib/chat/history/row-structure";
 import { useMessageViewport } from "./use-message-viewport";
 import { useTranscriptOpening } from "./use-transcript-opening";
 
@@ -24,10 +25,10 @@ export function useRowWindow({ viewKey, chatKey, ids, paintRows, targets, areaRe
   areaRef?: RefObject<HTMLElement | null>;
 }): { liveRows: ReadonlySet<string> | null; notifyMeasured: () => void } {
   const nodes = useMemo<WindowNode[]>(() => ids.map((id) => ({ kind: "row", id })), [ids]);
-  const standing = useSessionStore(useShallow((s) => {
-    const rows = selectViewRows(viewKey)(s);
-    return [...collectAlwaysLive(ids, (id) => rows[id])];
-  }));
+  const selectStanding = useMemo(() => selectRowStructure(viewKey, (_, rows) =>
+    paintRows ? [...collectAlwaysLive(ids, (id) => rows[id])] : [],
+  ), [ids, paintRows, viewKey]);
+  const standing = useSessionStore(useShallow(selectStanding));
   const { view, measureGen, notifyMeasured } = useMessageViewport(chatKey, nodes, paintRows, areaRef);
   const opts = useMemo<WindowOptions | null>(() => {
     // The height cache changes in place; the count says when it did.

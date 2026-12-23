@@ -133,9 +133,9 @@ def resolve_external_source_session_ids(candidate_id: str) -> list[str]:
     if not needle:
         return []
     try:
-        from openprogram.state.store.session.external_import.ledger import Ledger
+        from openprogram.state.store.session.external_import.ledger import known
 
-        entries = Ledger().load().entries
+        entries = known()  # read again only once an import changed it
     except Exception:
         return []
 

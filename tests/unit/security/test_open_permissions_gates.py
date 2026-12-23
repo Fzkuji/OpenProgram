@@ -159,25 +159,26 @@ def test_the_model_cannot_enter_plan():
 
 @pytest.mark.parametrize("before,restored", [("bypass", "bypass"), ("ask", "ask"), (None, None)])
 def test_leaving_plan_restores_what_the_selector_said(monkeypatch, before, restored):
-    from openprogram.programs.tools.planning.plan_mode import exit as exit_plan
     from openprogram.runtime.permissions import modes, state
 
     seen, frames = [], []
+    monkeypatch.setattr(state, "session_row", lambda _sid: {"active_branch_id": "main"})
     monkeypatch.setattr(state, "permission_state",
-                        lambda _sid: {"mode": "plan", "version": 3, "before_plan": before})
+                        lambda _sid, branch_id: {"mode": "plan", "version": 3, "before_plan": before})
 
-    def update(sid, mode, version, actor):
-        seen.append((sid, mode, version))
+    def update(sid, mode, version, actor, *, branch_id):
+        seen.append((sid, mode, version, branch_id))
         return {"mode": mode, "version": version + 1}
 
     monkeypatch.setattr(state, "update_permission", update)
     monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", frames.append)
-    exit_plan._restore_mode("s")
     mode = restored or modes.DEFAULT_PERMISSION
-    assert seen == [("s", mode, 3)]
+    assert state.leave_plan("s", {}) == mode
+    assert seen == [("s", mode, 3, None)]
     # The composer's selector moves with it, as when the owner clicks it.
     assert frames == [{"type": "permission_changed", "data": {
-        "session_id": "s", "action": "set_permission", "mode": mode, "version": 4}}]
+        "session_id": "s", "action": "set_permission", "mode": mode, "version": 4,
+        "branch_id": "main", "active_branch_id": "main"}}]
 
 
 class _SessionRow:
@@ -211,62 +212,99 @@ def test_picking_plan_remembers_the_mode_a_conversation_inherited(monkeypatch, r
     assert updated.get("before_plan") == before
 
 
-def _open_wait(reason, speaker="owner/local"):
-    from openprogram.runtime.execution import waits
-    from openprogram.runtime.permissions import session_facts
+@pytest.fixture
+def reconcile(tmp_path, monkeypatch, owner):
+    """Real approval and turn records, stopping at the control service's answer boundary."""
+    from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.execution import run_control
+    from openprogram.runtime.execution.attempts import AttemptStore
+    from openprogram.runtime.execution.store import ExecutionConflict, ExecutionStore
+    from openprogram.runtime.execution.waits import DurableWaitStore
+    from openprogram.runtime.permissions.approvals import lifecycle
 
-    wait = SimpleNamespace(kind="approval", execution_id="e", wait_id="w", claim_generation=1, request={
-        "tool": "exit_plan_mode", "args": {"plan": "p"}, "approval_reason": reason, "permission_version": 0})
+    store = ExecutionStore(tmp_path / "approvals.db")
+    revision = store.create_revision(manifest={"entrypoint": "chat"})
     answers = []
 
-    class Service:
-        executions = SimpleNamespace(get_execution=lambda _id: SimpleNamespace(execution_id="e", session_id="s",
-                                                                                status_version=1),
-                                     get_agent_turn_input=lambda _id: {})
+    async def answer(**kwargs):
+        answers.append(kwargs)
+        # A concurrent answer owns settlement. Capture only the policy decision.
+        raise ExecutionConflict("conflict", "answered")
 
-        async def request_wait_answer(self, **kwargs):
-            answers.append(kwargs)
-            raise waits_conflict()
+    service = SimpleNamespace(executions=store, request_wait_answer=answer)
 
-    def waits_conflict():
-        from openprogram.runtime.execution.store import ExecutionConflict
-        return ExecutionConflict("conflict", "answered")
+    def run(reason, *, force, speaker="owner/local", helper=False, running=False, mode="bypass"):
+        request = owner(mode="plan" if reason == "PLAN_EXIT" else "ask", speaker_id=speaker)
+        execution = store.admit_execution(
+            session_id=request.session_id, revision_id=revision.revision_id, input_ref="input",
+            input_hash="input", entrypoint="chat", trusted_actor={"principal_id": OWNER},
+            config_snapshot_ref="config", agent_turn_payload=CanonicalAgentAdapter.payload_for(request),
+        )
+        attempts = AttemptStore(store)
+        leased, reserved = attempts.lease(
+            execution.execution_id, expected_version=execution.status_version, owner_id="chat",
+        )
+        attempt, active = attempts.activate(
+            leased.attempt_id, generation=leased.generation, expected_execution_version=reserved.status_version,
+        )
+        tool, args = ("exit_plan_mode", {"plan": "p"}) if reason == "PLAN_EXIT" else (
+            "write", {"file_path": str(tmp_path / "draft"), "content": "text"},
+        )
+        asking_session = "caller" if helper else active.session_id
+        wait = DurableWaitStore(store).open_wait(
+            execution_id=active.execution_id, attempt_id=attempt.attempt_id, generation=attempt.generation,
+            kind="approval", expires_at=0, policy_snapshot={"version": 1},
+            request={"tool": tool, "args": args, "approval_reason": reason, "permission_version": 0,
+                     **({"asked_in_session": asking_session} if helper else {})},
+        )
+        # A helper's wait is also visible in the caller's conversation. Only
+        # the helper's execution can still be running when its owner switches mode.
+        token = run_control.CancellationToken(active.session_id, active.execution_id) if running else None
 
-    request = SimpleNamespace(session_id="s", source="web", authority_tier="owner", interaction="interactive",
-                              principal_id=OWNER, speaker_id=speaker, permission_mode="bypass", permission_rules=None)
-    return wait, Service(), answers, request, waits, session_facts
+        def current_token(session_id, *, execution_id):
+            assert (session_id, execution_id) == (active.session_id, active.execution_id)
+            return token
+
+        monkeypatch.setattr(run_control, "current_token", current_token)
+        monkeypatch.setattr(lifecycle, "permission_state", lambda _sid, **_kw: {
+            "mode": mode, "version": 5 if reason == "PLAN_EXIT" else 0, "principal_id": OWNER,
+        })
+        # All migration cases except explicit Ask would otherwise allow this
+        # operation, including a historical owner tier on a non-local speaker.
+        current = lifecycle.current_permission_request(request)
+        decision = permission_decision(_tool(tool, []), current, args)
+        assert decision.outcome == ("allow" if mode == "bypass" else "ask")
+        asyncio.run(lifecycle.reconcile_permission_waits(asking_session, service=service, force=force))
+        for sent in answers:
+            assert (sent["execution_id"], sent["expected_version"]) == (active.execution_id, active.status_version)
+            assert (sent["wait_id"], sent["generation"]) == (wait.wait_id, wait.claim_generation)
+            assert sent["actor"]["principal_id"] == OWNER
+            assert sent["actor"]["surface"] == "permission-setting"
+            assert sent["answer"] == {"answer": "approve", "scope": "once"}
+        return answers
+
+    return run
 
 
 @pytest.mark.parametrize("force", [False, True])
-def test_changing_the_selector_does_not_approve_an_open_plan(monkeypatch, force):
-    from contextlib import nullcontext
-    from openprogram.runtime.permissions.approvals import lifecycle
-
-    wait, service, answers, request, waits, session_facts = _open_wait("PLAN_EXIT")
-    monkeypatch.setattr(waits.DurableWaitStore, "list_open", lambda _self, session_id: [wait])
-    monkeypatch.setattr(session_facts, "facts", lambda: SimpleNamespace(
-        turn_running=lambda *_a: False, turn_request_for=lambda *_a: request, bind_execution=lambda _id: nullcontext()))
-    monkeypatch.setattr(lifecycle, "current_permission_request",
-                        lambda _req: SimpleNamespace(**{**vars(request), "_permission_version": 5}))
-    asyncio.run(lifecycle.reconcile_permission_waits("s", service=service, force=force))
-    assert answers == []
+def test_changing_the_selector_does_not_approve_an_open_plan(reconcile, force):
+    assert reconcile("PLAN_EXIT", force=force) == []
 
 
 @pytest.mark.parametrize("speaker,answered", [("owner/local", True), ("7000000", False)])
-def test_the_migration_only_resumes_the_local_owners_waits(monkeypatch, speaker, answered):
-    from contextlib import nullcontext
-    from openprogram.runtime.permissions.approvals import lifecycle
+def test_the_migration_only_resumes_the_local_owners_waits(reconcile, speaker, answered):
+    answers = reconcile("MODE_APPROVAL", speaker=speaker, force=True)
+    assert len(answers) == int(answered)
 
-    wait, service, answers, request, waits, session_facts = _open_wait("MODE_APPROVAL", speaker)
-    monkeypatch.setattr(waits.DurableWaitStore, "list_open", lambda _self, session_id: [wait])
-    monkeypatch.setattr(session_facts, "facts", lambda: SimpleNamespace(
-        turn_running=lambda *_a: False, turn_request_for=lambda *_a: request, bind_execution=lambda _id: nullcontext()))
-    monkeypatch.setattr(lifecycle, "current_permission_request",
-                        lambda _req: SimpleNamespace(**{**vars(request), "_permission_version": 0}))
-    monkeypatch.setattr("openprogram.runtime.permissions.policy.permission_decision",
-                        lambda *_a: SimpleNamespace(outcome="allow"))
-    asyncio.run(lifecycle.reconcile_permission_waits("s", service=service, force=True))
-    assert bool(answers) is answered
+
+@pytest.mark.parametrize("running", [False, True])
+def test_the_migration_checks_the_helpers_own_turn_before_approval(reconcile, running):
+    answers = reconcile("MODE_APPROVAL", force=True, helper=True, running=running)
+    assert len(answers) == (0 if running else 1)
+
+
+def test_the_migration_never_turns_an_ask_into_approval(reconcile):
+    assert reconcile("MODE_APPROVAL", force=True, mode="ask") == []
 
 
 def test_a_sub_agent_is_not_told_it_cannot_delegate():

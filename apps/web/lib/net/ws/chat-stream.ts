@@ -35,12 +35,16 @@ import {
   clearPendingFirstAck,
   getPendingUserTimestamp,
   getPendingUserMessageId,
+  getPendingUserRequestId,
   hasPendingUserText,
   getPendingUserText,
   pendingUserHasAttachments,
   rejectPendingUserText,
 } from "@/lib/chat/send/pending-user-text";
-import { frameNamesPendingSend } from "./unacked-sends";
+import { hasObservedExecution } from "@/lib/chat/send/chat-admission";
+import { finishStoppedSend } from "@/lib/chat/run/pending-stop";
+import { admitSendBranch, observeBusyRefusal, requeueRejected } from "@/lib/chat/send/send-queue";
+import { conflictsWithPendingAck, frameNamesPendingSend, rejectUnadmittedSend } from "./unacked-sends";
 import { offSelectedBranch } from "../../chat/run/selected-branch.ts";
 import { appendCredentialNotice, patchHeldRow, placeCitations, queueTextFrame } from "./text-frames.ts";
 import { normalizeCitations } from "../../chat/transcript/web-sources.ts";
@@ -114,8 +118,8 @@ interface ChatResponseData {
   /** Rejection code. ``"run_active"`` means the backend refused the turn
    *  because that session already had one running. */
   code?: string;
-  /** The rejected message text, echoed back so the client can re-send it
-   *  without the user retyping. Only present on a ``run_active`` error. */
+  /** A busy refusal may echo the rejected text. Only the original
+   *  pending message in this client is eligible for automatic retry. */
   retry_query?: string;
   /** Set on every frame of a Job's turn: a sub-agent working in this session. */
   job_id?: string;
@@ -171,11 +175,17 @@ export function applyChatWsMessage(msg: WsEnvelope): void {
  *  brand-new chat that's the first time the server-assigned id is known.
  *  The locally stashed user turn takes the server's id here. */
 function handleAck(
-  d: { session_id?: string; msg_id?: string; text?: string; job_id?: string; client_request_id?: string; starts_goal?: boolean } | undefined,
+  d: { session_id?: string; msg_id?: string; text?: string; job_id?: string; client_request_id?: string; admitted_branch_id?: string; starts_goal?: boolean } | undefined,
 ): void {
   // A Job's ack names the Job's own turn; numbered updates draw it.
   if (!d?.session_id || d.job_id) return;
   const sid = d.session_id;
+  if (conflictsWithPendingAck(sid, d)) return;
+  admitSendBranch(sid, d.client_request_id, d.admitted_branch_id);
+  // The bookkeeping handler settles the original request without inserting
+  // a row into the branch that has since replaced it on screen.
+  if (offSelectedBranch(d.admitted_branch_id,
+    useSessionStore.getState().composerSettingsBySession[sid]?.active_branch_id)) return;
   const tabs = useCenterTabs.getState();
   const isActive = chatAckIsActive(sid);
   tabs.markSessionReady(sid);
@@ -235,6 +245,8 @@ function handleAck(
 
 function handleResponse(d: ChatResponseData | undefined): void {
   if (!d || !d.msg_id) return;
+  // The socket reader validates duplicate admission receipts before dispatch.
+  if (d.type === "error" && d.code === "request_admitted") return;
   // Older envelopes may lack `session_id`; their turn is then known from its
   // `chat_ack` or from the running task that owns the msg_id. Never the
   // conversation on screen: after a reload, a run started earlier would
@@ -245,7 +257,11 @@ function handleResponse(d: ChatResponseData | undefined): void {
   if (!sid) return;
   // A turn on a branch other than the selected one is not drawn: its rows
   // are not in this transcript, and switching to it loads them.
-  if (offSelectedBranch(d.branch_id,
+  // A pre-admission refusal still belongs to the original local request
+  // after checkout. It can restore that draft without drawing a turn.
+  const refusedPending = d.type === "error" && d.code === "run_active" && d.client_request_id
+    && d.client_request_id === getPendingUserRequestId(sid);
+  if (!refusedPending && offSelectedBranch(d.branch_id,
     useSessionStore.getState().composerSettingsBySession[sid]?.active_branch_id)) {
     if (isTurnEnd(d.type)) sessionByMsgId.delete(d.msg_id);
     return;
@@ -270,47 +286,34 @@ function handleResponse(d: ChatResponseData | undefined): void {
   if (isTurnEnd(d.type)) sessionByMsgId.delete(d.msg_id);
 
 
-  // `run_active`: the client believed the session was idle and dispatched
-  // a turn the backend then refused, because a run really was in flight
-  // (its own optimistic state can trail the server's by a beat). Nothing
-  // is wrong from the user's point of view — the message just needs to
-  // wait. Put it back in the send queue instead of surfacing an error
-  // bubble for a race they didn't cause and can't act on. The frame
-  // carries a msg_id of its own with no reply row behind it, so this
-  // must return here: it ends no turn.
+  // The Worker rejected this send because a different turn owns the slot.
+  // Resolve the matching Stop before dropping admission state. Deferring
+  // either operation could move a cancelled draft ahead of its follow-up,
+  // or consume the next send's Stop.
   if (d.type === "error" && d.code === "run_active") {
-    // Another send's rejection: this client's pending send is untouched.
-    if (!answersSend) return;
-    const rejected = typeof d.retry_query === "string" ? d.retry_query : "";
-    const hasAttachments = pendingUserHasAttachments(sid);
-    // Attachment turns cannot be represented by the text-only retry queue.
-    // Leave their original composer draft and files in place for an explicit
-    // retry instead of silently converting the turn to plain text.
-    if (rejected && !hasAttachments) {
-      void import("@/lib/chat/send/send-queue").then((m) =>
-        m.requeueRejected(sid, rejected),
-      );
-    }
-    if (hasAttachments) {
+    const requestId = getPendingUserRequestId(sid);
+    if (!answersSend || !hasPendingUserText(sid)) return;
+    if (requestId && (requestId !== d.client_request_id || hasObservedExecution(sid, requestId))) return;
+    const stopped = requestId && finishStoppedSend(sid, requestId);
+    const text = getPendingUserText(sid);
+    clearPendingFirstAck(sid);
+    useCenterTabs.getState().markSessionSent(sid, false);
+    if (!stopped && requestId && text && typeof d.retry_query === "string" && d.retry_query && !pendingUserHasAttachments(sid)) {
+      // Move the local payload into FIFO before an idle frame can drain
+      // later entries. Never send text supplied only by a server frame.
+      requeueRejected(sid, text);
+      clearPendingUserText(sid);
+      if (pendingId) useSessionStore.getState().applyLocalChange(sid, { kind: "local_remove", rowId: pendingId });
+    } else {
+      // A stopped send, its files or an incomplete response stay available
+      // for explicit retry through the original composer's rejection path.
       if (pendingId) useSessionStore.getState().applyLocalChange(sid, {
         kind: "local_patch", rowId: pendingId,
         fields: { status: "error", rawType: "error", errorReason: "run_active", ...notSentDetail(d) },
       });
-      rejectPendingUserText(sid);
-    } else {
-      clearPendingUserText(sid);
-      if (pendingId) useSessionStore.getState().applyLocalChange(sid, { kind: "local_remove", rowId: pendingId });
+      rejectPendingUserText(sid, { code: stopped ? "stopped_before_admission" : "run_active" });
     }
-    clearPendingFirstAck(sid);
-    useCenterTabs.getState().markSessionSent(sid, false);
-    // The refused send still holds the running slot it reserved, with no
-    // ids: no running_task_clear can match it, and the queue the text went
-    // back into does not drain while the slot is held. The send no longer
-    // waits for an ack, so ask the server what runs there: its answer names
-    // the turn or reports the session idle, and either releases the queue.
-    void import("@/lib/chat/send/send-queue").then((m) => m.recheckRunState(sid));
-    // A Stop pressed on the refused send has no ack to act on.
-    void import("@/lib/runtime-bridge/state").then(({ runtimeState }) => { delete runtimeState._optimisticStops[sid]; });
+    observeBusyRefusal(sid, requestId);
     return;
   }
 
@@ -330,9 +333,8 @@ function handleResponse(d: ChatResponseData | undefined): void {
         m.showToast(String(d.content || "The message was not sent."), { tone: "error" }),
       );
     }
-    rejectPendingUserText(sid);
-    clearPendingFirstAck(sid);
     useCenterTabs.getState().markSessionSent(sid, false);
+    rejectUnadmittedSend(sid, d.code);
     // The local row says why; the turn never started, so no reply stands behind it.
     if (hadSend) return;
   }
@@ -419,6 +421,16 @@ function releaseTurnAfterError(sid: string, msgId: string, rowId: string | undef
   );
 }
 
+function dropLocalSend(sessionId: string, requestId: string): void {
+  const store = useSessionStore.getState();
+  for (const id of store.messageOrder[sessionId] ?? []) {
+    const row = selectRow(sessionId, id)(store);
+    if (row?.localAnchor && row.clientRequestId === requestId) {
+      store.applyLocalChange(sessionId, { kind: "local_remove", rowId: id });
+    }
+  }
+}
+
 /**
  * Add the just-sent user turn so the bubble appears immediately, before the
  * server has it. Later frames for the same send replace it by request id.
@@ -435,6 +447,8 @@ export function appendLocalUserTurn(
 ): void {
   const store = useSessionStore.getState();
   if (selectRow(sessionId, msgId)(store)) return;
+  // A send repeated under its id replaces the row that says "Not sent".
+  if (clientRequestId) dropLocalSend(sessionId, clientRequestId);
   // The composer's optimistic turn: a draft holding it is no longer an
   // empty New chat, even before the backend acknowledges it.
   if (status === "pending") useCenterTabs.getState().markSessionSent(sessionId);

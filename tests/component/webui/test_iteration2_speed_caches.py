@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 def test_project_settings_cache_returns_copies_and_invalidates_on_save(monkeypatch, tmp_path):
     from openprogram.state.store.project import project_store as ps
 
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     ps.clear_project_settings_cache()
     proj = ps.get_default_project()
     ps.save_project_settings(proj.id, {"permission_mode": "auto", "nested": {"k": 1}})
@@ -34,7 +34,7 @@ def test_project_settings_cache_returns_copies_and_invalidates_on_save(monkeypat
 def test_agent_registry_cache_returns_copies_and_invalidates_on_update_and_delete(monkeypatch, tmp_path):
     from openprogram.runtime.agent_registry import manager
 
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     manager.clear_cache()
 
     created = manager.create("alpha", name="Alpha", model_id="m1")
@@ -88,7 +88,7 @@ def test_session_loaded_embeds_agent_settings_matching_http_endpoint(monkeypatch
     from openprogram.interfaces.server.routes.execution import runtime as _runtime
     from openprogram.interfaces.server.websocket_actions.session.load import _session_loaded_data
 
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(_s, "_init_providers", lambda: None)
     monkeypatch.setattr(_s, "_get_thinking_config_for_model", lambda p, m: {"supported": False})
     _rm = _s.runtime_management
@@ -139,7 +139,7 @@ def test_build_branches_payload_skips_graph_for_single_branch(monkeypatch, tmp_p
     from openprogram.state.store.session.graph import branches as _branches
     from openprogram.state.store.session.graph import builder as _builder
 
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     db = default_db()
     sid = "sess-single-branch-fast"
     db.create_session(sid, "main", title="Branch Fast")

@@ -20,11 +20,11 @@ place: a turn nobody answers is not given the question tool
 """
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 
+from scripts.testing.source_facts import module_name, package_modules
+
 ROOT = Path(__file__).resolve().parents[3]
-PACKAGE = ROOT / "openprogram"
 GATEWAYS = ("openprogram.host.resources.desktop_link", "openprogram.programs._host.framework.interface")
 
 WINDOW_USERS: dict[str, tuple[str, str]] = {
@@ -62,39 +62,10 @@ WINDOW_USERS: dict[str, tuple[str, str]] = {
 }
 
 
-def _module(path: Path) -> str:
-    return ".".join(path.relative_to(ROOT).with_suffix("").parts)
-
-
-def _imports(path: Path) -> set[str]:
-    """Absolute names this module imports, at any depth, relative ones resolved."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    package = _module(path).split(".")[:-1]
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                parent = package[:len(package) - node.level + 1]
-                base = ".".join([*parent, base] if base else parent)
-            found.add(base)
-            found.update(f"{base}.{alias.name}" for alias in node.names)
-    return found
-
-
 def _users() -> set[str]:
-    users = set()
-    for path in sorted(PACKAGE.rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
-        relative = path.relative_to(ROOT).as_posix()
-        if _module(path) in GATEWAYS:
-            continue
-        if _imports(path) & set(GATEWAYS):
-            users.add(relative)
-    return users
+    return {relative for relative, facts in package_modules(ROOT).items()
+            if module_name(relative) not in GATEWAYS
+            and any(name in GATEWAYS for one in facts.imports if not one.call for name in one.modules())}
 
 
 def test_every_module_reaching_a_window_is_listed() -> None:

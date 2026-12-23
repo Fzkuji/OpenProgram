@@ -220,8 +220,10 @@ def search(args: dict[str, Any]) -> str:
             break
         sessions[sid] = (row, hit)
     said = json_quote(query)
+    pending = store.unindexed_count()
+    unsearched = f"\nNot searched yet, because they are still being indexed: {pending} session(s)." if pending else ""
     if not sessions:
-        return f"No session says {said}."
+        return f"No session says {said}." + unsearched
     lines = [f"1 session says {said}:" if len(sessions) == 1
              else f"{len(sessions)} sessions say {said}, the newest first:"]
     for i, (sid, (row, hit)) in enumerate(sessions.items(), 1):
@@ -242,7 +244,7 @@ def search(args: dict[str, Any]) -> str:
     if cut:
         lines.append("\nThere may be more: ask for a higher limit, or more words.")
     lines.append("\nRead one with " + READ_TOOL + "(session, find).")
-    return "\n".join(lines)
+    return "\n".join(lines) + unsearched
 
 
 def json_quote(text: str) -> str:

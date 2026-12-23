@@ -17,56 +17,120 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
+from typing import Any, TypeVar
+
+from openprogram.state.store.session.conversation_work import run_for_conversation
 
 from .turn_request import _send_chat_error
-from .turn_request import client_request_id_of
+from .turn_request import client_request_id_of, request_receipt_fields
 
 SESSION_DELETED = "session_deleted"
 SESSION_DELETED_ERROR = "This conversation was deleted, so the message was not sent."
 
 #: How long a repeat waits for the first attempt to be admitted or refused.
-FIRST_ATTEMPT_WAIT_SECONDS = 60.0
+FIRST_ATTEMPT_WAIT_SECONDS = 1.0
 
-_in_admission: set[tuple[str, str]] = set()
+# Each duplicate gets its own loop-local notification. Disconnecting or
+# timing out one waiter must not cancel the owner or another waiter.
+_in_admission: dict[tuple[str, str], set[asyncio.Future[None]]] = {}
 _in_admission_lock = threading.Lock()
+_T = TypeVar("_T")
 
 
 class SessionDeleted(RuntimeError):
     """The conversation was deleted while the send was being admitted."""
 
 
-@asynccontextmanager
-async def one_attempt_at_a_time(session_id: str | None, request_id: str | None) -> AsyncIterator[None]:
-    """Admit one send at a time per ``client_request_id``.
+def _wake(waiter: asyncio.Future[None]) -> None:
+    if not waiter.done():
+        waiter.set_result(None)
 
-    The wait holds no thread and no lock. After ``FIRST_ATTEMPT_WAIT_SECONDS``
-    the repeat goes on; the run slot and the store's unique index still keep
-    it from starting a second turn."""
-    if not session_id or not request_id:
-        yield
+
+@asynccontextmanager
+async def one_attempt_at_a_time(session_id: str | None, request_id: str | None) -> AsyncIterator[bool]:
+    """Yield permission to admit, or only to read the durable receipt.
+
+    The first attempt may still be writing, or it may have been refused.
+    Wait without occupying a conversation thread. After the deadline a
+    duplicate must not open a session, change a goal or start a second run.
+    """
+    if not isinstance(session_id, str) or not session_id or not request_id:
+        yield True
         return
     key = (session_id, request_id)
-    deadline = time.monotonic() + FIRST_ATTEMPT_WAIT_SECONDS
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + FIRST_ATTEMPT_WAIT_SECONDS
     while True:
         with _in_admission_lock:
-            entered = key not in _in_admission
-            if entered:
-                _in_admission.add(key)
-        if entered or time.monotonic() >= deadline:
-            break
-        await asyncio.sleep(0.02)
-    try:
-        yield
-    finally:
-        if entered:
+            if key not in _in_admission:
+                _in_admission[key] = set()
+                break
+            waiters = _in_admission[key]
+            waiter = loop.create_future()
+            waiters.add(waiter)
+        expired = False
+        try:
+            async with asyncio.timeout_at(deadline):
+                await waiter
+        except TimeoutError:
+            expired = True
+        finally:
             with _in_admission_lock:
-                _in_admission.discard(key)
+                waiters.discard(waiter)
+        if expired:
+            yield False
+            return
+    try:
+        yield True
+    finally:
+        with _in_admission_lock:
+            waiting = tuple(_in_admission.pop(key))
+        for waiter in waiting:
+            target = waiter.get_loop()
+            try:
+                target.call_soon_threadsafe(_wake, waiter)
+            except RuntimeError:
+                if not target.is_closed():
+                    raise
 
 
-def admitted_send(session_id: str, request_id: str) -> dict:
+async def settle_transition(work: Coroutine[Any, Any, _T]) -> tuple[_T, asyncio.CancelledError | None]:
+    """Finish an ownership transition before propagating socket cancellation."""
+    task = asyncio.create_task(work)
+    interrupted = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            interrupted = exc
+    return task.result(), interrupted
+
+
+async def run_admission(session_id: str | None, run: Callable[..., _T], /, *args, **options) -> _T:
+    """A disconnected caller must not release its key while the thread can still write."""
+    result, interrupted = await settle_transition(run_for_conversation(session_id, run, *args, **options))
+    if interrupted is not None:
+        raise interrupted
+    return result
+
+
+async def run_one_attempt(session_id: str | None, request_id: str | None,
+                          run: Callable[..., _T], /, *args, **options) -> _T:
+    """Share keyed admission across HTTP functions, retries and edits."""
+    async with one_attempt_at_a_time(session_id, request_id) as owner:
+        if not owner:
+            options["lookup_only"] = True
+        return await run_admission(session_id, run, *args, **options)
+
+
+def pending_send() -> dict:
+    return {"code": "request_pending", "retry_after_ms": 1000,
+            "error": "This request is still being admitted."}
+
+
+def admitted_send(session_id: str, request_id: str, fingerprint: str | None = None) -> dict:
     """The refusal of a send ``request_id`` already admitted, else ``{}``.
 
     ``send_not_saved``: the execution ended and its message never reached the
@@ -81,34 +145,44 @@ def admitted_send(session_id: str, request_id: str) -> dict:
     from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES, ExecutionStatus
 
     store = default_store()
-    execution_id = store.execution_for_request(session_id, request_id)
-    if execution_id is None:
+    # The receipt and its status come from one read. Only a committed
+    # command with matching input may stand in for a new send. Recovery can
+    # query the identity alone without claiming an admitted branch.
+    receipt = store.request_receipt(session_id, request_id, fingerprint)
+    if receipt is None:
         return {}
-    # Read before the messages: whatever an ended turn stored is there now.
-    execution = store.get_execution(execution_id)
-    ended_early = (execution is not None and execution.status in TERMINAL_EXECUTION_STATUSES
-                   and execution.status is not ExecutionStatus.COMPLETED)
-    saved = store.get_execution_input(execution_id) if ended_early else None
+    matches = receipt.pop("matches")
+    if fingerprint is not None and not matches:
+        return {"code": "request_conflict", **receipt,
+                "error": "This request ID is already in use. Check the original message before sending again."}
+    if not receipt.get("execution_id"):
+        return pending_send()
+    status = receipt["status"]
+    ended_early = status in TERMINAL_EXECUTION_STATUSES and status != ExecutionStatus.COMPLETED
+    saved = store.get_execution_input(receipt["execution_id"]) if ended_early else None
     anchors = [node_id for node_id in (saved.user_message_id, saved.assistant_message_id)
                if node_id] if saved is not None else []
     if anchors and not default_db().message_was_written(session_id, anchors):
-        return {"code": "send_not_saved",
+        return {"code": "send_not_saved", **receipt,
                 "error": "The first attempt to send this message was not saved. Send it again."}
-    return {"code": "request_admitted", "execution_id": execution_id,
+    return {"code": "request_admitted", **receipt,
             "error": "This message was already sent; it is not started twice."}
 
 
-def repeated_send(session_id: str | None, request_id: str | None) -> dict:
+def repeated_send(session_id: str | None, request_id: str | None, fingerprint: str | None,
+                  lookup_only: bool = False) -> dict:
     """The answer to a send whose ``request_id`` was used before, else ``{}``."""
     from openprogram.interfaces.server import server as _s
 
-    if not session_id or not request_id:
-        return {}
-    return (admitted_send(session_id, request_id)
-            or _s.repeated_request_refusal(session_id, f"send:{request_id}") or {})
+    if session_id and request_id:
+        refusal = _s.repeated_request_refusal(session_id, f"send:{request_id}", fingerprint=fingerprint)
+        if refusal:
+            return refusal
+    return pending_send() if lookup_only else {}
 
 
-def refusal_before_open(session_id: str | None, cmd: dict) -> dict:
+def refusal_before_open(session_id: str | None, cmd: dict, fingerprint: str | None,
+                        lookup_only: bool = False) -> dict:
     """``session_deleted`` or the answer to a repeated send, else ``{}``.
 
     Asked before the conversation is opened: opening one that was deleted
@@ -119,12 +193,13 @@ def refusal_before_open(session_id: str | None, cmd: dict) -> dict:
         return {}
     if _s._session_deleted(session_id):
         return {"code": SESSION_DELETED, "error": SESSION_DELETED_ERROR}
-    return repeated_send(session_id, client_request_id_of(cmd))
+    return repeated_send(session_id, client_request_id_of(cmd), fingerprint, lookup_only)
 
 
 async def send_refusal(ws, session_id: str | None, refusal: dict) -> None:
     """Send a refusal; it carries no ``retry_query``, so no client queues it."""
     await _send_chat_error(
         ws, session_id, refusal["code"], refusal["error"], display="chat",
-        **{name: refusal[name] for name in ("execution_id", "branch_id", "op_id") if refusal.get(name)},
+        **request_receipt_fields(refusal),
+        **{name: refusal[name] for name in ("branch_id", "op_id") if refusal.get(name)},
     )

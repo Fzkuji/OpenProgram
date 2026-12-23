@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional, Protocol
 
+from .capabilities import ENGINES as _ENGINES
+
 
 class HarnessEngine(Protocol):
     """Runs one turn of a conversation in an outside agent.
@@ -28,17 +30,6 @@ class HarnessEngine(Protocol):
         ...
 
 
-#: Provider id → module path and class of its engine. A harness provider id
-#: ends in ``-harness`` (``claude-code-harness``, ``<agent>-harness`` for ACP).
-_ENGINES: dict[str, tuple[str, str]] = {
-    "codex-harness": ("openprogram.runtime.harnesses.codex.engine", "CodexEngine"),
-    "deepseek-harness": ("openprogram.runtime.harnesses.deepseek.engine", "DeepSeekHarnessEngine"),
-    "claude-code-harness": ("openprogram.runtime.harnesses.claude_code.engine", "ClaudeCodeEngine"),
-    "gemini-cli-harness": ("openprogram.runtime.harnesses.gemini_cli.engine", "GeminiCliEngine"),
-    "antigravity-harness": ("openprogram.runtime.harnesses.antigravity.engine", "AntigravityEngine"),
-    "hermes-harness": ("openprogram.runtime.harnesses.hermes.engine", "HermesEngine"),
-    "cursor-harness": ("openprogram.runtime.harnesses.cursor.engine", "CursorEngine"),
-}
 _loaded: dict[str, HarnessEngine] = {}
 
 
@@ -57,8 +48,9 @@ def engine_for(provider: Optional[str]) -> Optional[HarnessEngine]:
     engine = _loaded.get(provider)  # type: ignore[arg-type]
     if engine is None:
         import importlib
-        module, name = _ENGINES[provider]  # type: ignore[index]
-        engine = getattr(importlib.import_module(module), name)()
+        definition = _ENGINES[provider]  # type: ignore[index]
+        module = importlib.import_module(f"{__name__}.{definition.module}.engine")
+        engine = getattr(module, definition.class_name)()
         _loaded[provider] = engine  # type: ignore[index]
     return engine
 

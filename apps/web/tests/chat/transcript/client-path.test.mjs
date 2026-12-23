@@ -21,7 +21,7 @@ const { applyTranscriptUpdate, applyFirstRead } = await import("../../../lib/run
 const { handleExecutionCommandUpdated, handleChatResponse, wsHandleChatAck } = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
 const { applyReadToView } = await import("../../../lib/chat/transcript/apply-read.ts");
 const { stopOverlay } = await import("../../../lib/chat/transcript/apply-transcript-update.ts");
-const { useSessionHistory } = await import("../../../lib/chat/history/session-history.ts");
+const { beginHistoryConnection, useSessionHistory } = await import("../../../lib/chat/history/session-history.ts");
 const { setPendingUserText, clearPendingUserText } = await import("../../../lib/chat/send/pending-user-text.ts");
 const { useSendQueue } = await import("../../../lib/chat/send/send-queue.ts");
 const { settleSendsOnDisconnect } = await import("../../../lib/net/ws/unacked-sends.ts");
@@ -65,6 +65,27 @@ beforeEach(() => {
 test("a first read seeds the window and moves the cursor", () => {
   assert.deepEqual(order(), ["u0"]);
   assert.equal(useSessionHistory.getState().pages[SID].revision, 10);
+});
+
+test("an older first read cannot supersede this socket's transcript, but a new Worker can reset revisions", () => {
+  const read = { turns: [{ id: "other", rows: [{ ...user0, id: "other" }] }],
+    window: { ...window0, head_id: "other", revision: 3 } };
+  applyFirstRead(SID, read);
+  assert.deepEqual(order(), ["u0"]);
+  assert.equal(useSessionHistory.getState().pages[SID].revision, 10);
+  beginHistoryConnection();
+  applyFirstRead(SID, read);
+  assert.deepEqual(order(), ["other"]);
+  assert.equal(useSessionHistory.getState().pages[SID].revision, 3);
+});
+
+test("the first ordered update after reconnect also establishes this connection's revision", () => {
+  beginHistoryConnection();
+  update([]);
+  assert.equal(useSessionHistory.getState().pages[SID].revision, 11);
+  applyFirstRead(SID, { turns: [], window: window0 });
+  assert.deepEqual(order(), ["u0"]);
+  assert.equal(useSessionHistory.getState().pages[SID].revision, 11);
 });
 
 test("an ack carrying a first read replaces the pending row by request id", () => {

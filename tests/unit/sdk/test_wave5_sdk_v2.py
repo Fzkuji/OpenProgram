@@ -109,7 +109,7 @@ def test_turn_with_middleware_pydantic_parsed_and_options(monkeypatch):
             def __init__(self) -> None:
                 self._queue: asyncio.Queue = asyncio.Queue()
 
-            def listen(self, wants):
+            def listen(self, wants, *, bound=False):
                 return wants
 
             def unlisten(self, listener):
@@ -123,6 +123,7 @@ def test_turn_with_middleware_pydantic_parsed_and_options(monkeypatch):
                         "type": "chat_ack",
                         "data": {
                             "client_request_id": req_id,
+                            "session_id": "s1",
                             "msg_id": "m1",
                             "execution_id": "exec-1",
                             "status_version": 1,
@@ -177,7 +178,8 @@ def test_turn_with_middleware_pydantic_parsed_and_options(monkeypatch):
         assert sent_commands[0]["injected_mw"] is True
         assert sent_commands[0]["attachments"] == [{"type": "file", "path": "a.py"}]
         assert sent_commands[0]["max_iterations"] == 4
-        assert sent_commands[0]["idempotency_key"] == "idem-1"
+        assert sent_commands[0]["client_request_id"] == turn.request_id == "idem-1"
+        assert "idempotency_key" not in sent_commands[0]
         assert sent_commands[0]["response_format"]["name"] == "_OutputSchema"
         assert isinstance(res.parsed, _OutputSchema)
         assert res.parsed.answer == 42
@@ -195,7 +197,7 @@ def test_turn_timeout_raises_request_error():
         class _IdleConn:
             capabilities = frozenset()
 
-            def listen(self, wants):
+            def listen(self, wants, *, bound=False):
                 return wants
 
             def unlisten(self, listener):
@@ -208,7 +210,8 @@ def test_turn_timeout_raises_request_error():
                 await asyncio.Event().wait()
 
         conn = _IdleConn()
-        turn = AsyncTurn(conn, "s1", {"client_request_id": "r1"}, timeout=0.01)
+        turn = AsyncTurn(conn, "s1", {"action": "chat", "session_id": "s1", "client_request_id": "r1"},
+                         timeout=0.01)
         await turn._start()
         try:
             with pytest.raises(RequestError) as exc_info:
@@ -251,7 +254,7 @@ def test_turn_and_session_lifecycle_helpers(monkeypatch):
             async def replay_execution(self, execution_id: str, *, after_sequence: int = 0):
                 return await self.http("GET", f"/api/execution/{execution_id}/events?after_sequence={after_sequence}")
 
-            def listen(self, wants):
+            def listen(self, wants, *, bound=False):
                 return wants
 
             def unlisten(self, listener):
@@ -388,6 +391,12 @@ def test_attach_turn_already_terminal_finalizes_immediately(monkeypatch):
         from openprogram.interfaces.sdk import TurnFailed
 
         class _SnapConn:
+            def listen(self, wants, *, bound=False):
+                return wants
+
+            def unlisten(self, listener):
+                pass
+
             async def replay_execution(self, execution_id: str, *, after_sequence: int = 0):
                 if execution_id == "exec-done":
                     return {
@@ -432,7 +441,7 @@ def test_attach_turn_receives_chat_response_without_execution_id_and_middleware_
             def __init__(self) -> None:
                 self._queue: asyncio.Queue = asyncio.Queue()
 
-            def listen(self, wants):
+            def listen(self, wants, *, bound=False):
                 self._wants = wants
                 return wants
 
@@ -442,7 +451,7 @@ def test_attach_turn_receives_chat_response_without_execution_id_and_middleware_
             async def replay_execution(self, execution_id: str, *, after_sequence: int = 0):
                 return {
                     "execution_id": execution_id,
-                    "snapshot": {"status": "running", "status_version": 1},
+                    "snapshot": {"status": "running", "status_version": 1, "display": {"user_message_id": "m1"}},
                     "events": [],
                 }
 
@@ -457,7 +466,7 @@ def test_attach_turn_receives_chat_response_without_execution_id_and_middleware_
         # Simulate live chat_response result frame omitting execution_id.
         await conn._queue.put({
             "type": "chat_response",
-            "data": {"session_id": "s1", "type": "result", "content": "done"},
+            "data": {"session_id": "s1", "msg_id": "m1", "type": "result", "content": "done"},
         })
         with pytest.raises(RuntimeError, match="mw boom"):
             await turn.result()

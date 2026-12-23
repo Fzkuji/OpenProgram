@@ -386,6 +386,10 @@ def test_postgres_state_adapter_pooled_kv_locks_and_skip_locked_queue() -> None:
         leased = adapter.lease_next("jobs", consumer="worker-1", visibility_timeout_s=15.0)
         assert leased is not None and leased.job_id == jid and leased.payload == b"payload-1"
         assert adapter.queue_depth("jobs") == {"ready": 0, "leased": 1, "total": 1}
+        assert adapter.extend_lease("jobs", jid, consumer="worker-2") is False
+        assert adapter.extend_lease("jobs", jid, consumer="worker-1", visibility_timeout_s=30.0) is True
+        clock.now += 20.0
+        assert adapter.lease_next("jobs", consumer="worker-2") is None
         assert adapter.ack("jobs", jid, consumer="worker-1") is True
         assert adapter.queue_depth("jobs") == {"ready": 0, "leased": 0, "total": 0}
         assert any("FOR UPDATE SKIP LOCKED" in sql for _, sql in pool.sql_log)
@@ -417,7 +421,11 @@ def test_redis_state_adapter_zset_queue_avoids_scan() -> None:
     # visibility expiry redelivers leased job after timeout (attempt 3 after nack + re-lease)
     leased_2 = adapter.lease_next("q", consumer="w1", visibility_timeout_s=5.0)
     assert leased_2 is not None and leased_2.job_id == j_high and leased_2.attempts == 2
-    clock.now += 6.0
+    clock.now += 4.0
+    assert adapter.extend_lease("q", j_high, consumer="w1", visibility_timeout_s=5.0) is True
+    clock.now += 4.0
+    assert adapter.queue_depth("q") == {"ready": 1, "leased": 1, "total": 3}
+    clock.now += 2.0
     redelivered = adapter.lease_next("q", consumer="w2", visibility_timeout_s=5.0)
     assert redelivered is not None and redelivered.job_id == j_high and redelivered.attempts == 3
 
@@ -579,7 +587,6 @@ def test_all_ten_migrated_control_plane_stores_work_under_postgres_dialect(tmp_p
 
 def test_recover_execution_startup_preserves_peer_leased_workflows(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", "1")
     reset_state_backend_adapter()
 

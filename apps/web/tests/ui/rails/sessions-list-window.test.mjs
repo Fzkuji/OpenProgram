@@ -45,9 +45,16 @@ test('600 conversations render a bounded window of rows and boxes for the rest',
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   window.localStorage = storage;
   Object.assign(globalThis, {
-    window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements,
+    window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement, customElements: window.customElements,
     localStorage: storage, sessionStorage: storage, requestAnimationFrame: (fn) => setTimeout(fn, 0), IS_REACT_ACT_ENVIRONMENT: true,
   });
+  const resizes = new Map();
+  globalThis.ResizeObserver = class {
+    constructor(onResize) { this.onResize = onResize; }
+    observe(element) { resizes.set(element, this.onResize); }
+    unobserve(element) { resizes.delete(element); }
+    disconnect() { for (const [element, cb] of resizes) if (cb === this.onResize) resizes.delete(element); }
+  };
   const { act, createElement } = await import('react');
   const { createRoot } = await import('react-dom/client');
   const { SessionsList, useSessionStore, INITIAL_ROWS, OVERSCAN_PX } = await import(pathToFileURL(join(dir, 'test.mjs')));
@@ -86,14 +93,27 @@ test('600 conversations render a bounded window of rows and boxes for the rest',
 
     // Lay the rows out: row i at i * ROW in a VIEW-px scroller.
     let scrollTop = 0;
+    let height = 2 * VIEW;
     const rect = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 200, width: 200, x: 0, y: top });
     window.HTMLElement.prototype.getBoundingClientRect = function () {
-      if (this === scroller) return rect(0, VIEW);
+      if (this === scroller) return rect(0, height);
       const id = this.getAttribute('data-conv-row');
       if (id) return rect(Number(id.slice(1)) * ROW - scrollTop, ROW - 1);
       if (this.hasAttribute('data-row-run')) return rect(-scrollTop, 600 * ROW - 1);
       return rect(0, 0);
     };
+
+    // A smaller viewport, or content above a project growing, can leave
+    // all visible rows covered. Its old, larger window must still shrink.
+    const resize = () => act(async () => { resizes.get(scroller)([{ target: scroller }]); });
+    await resize();
+    assert.equal(drawn().length, Math.ceil((height + OVERSCAN_PX) / ROW) + 1);
+    height = VIEW;
+    await resize();
+    assert.equal(drawn().length, Math.ceil((height + OVERSCAN_PX) / ROW) + 1,
+      'an already covered viewport releases rows beyond overscan while retaining the open chat');
+    assert.ok(drawn().includes('c550'));
+    assert.equal(places(), 600);
 
     // Scrolled deep into the list: the rows around the view are drawn.
     scrollTop = 300 * ROW;
@@ -125,7 +145,20 @@ test('600 conversations render a bounded window of rows and boxes for the rest',
     assert.ok(reads.every((element) => element.hasAttribute('data-active-pill')), 'no row or box position read');
     assert.ok(reads.length <= 2, `${reads.length} reads of the highlight, at most 2`);
     assert.deepEqual(drawn(), deep.filter((id) => id !== 'c550'));
+    const current = scroller.querySelector('[data-conv-row="c310"]');
+    const pill = current.querySelector('[data-active-pill]');
+    assert.equal(scroller.querySelectorAll('[data-active-pill]').length, 1);
+    assert.equal(current.getAttribute('aria-current'), 'true');
+    assert.equal(current.getAttribute('role'), 'button');
+    assert.equal(current.getAttribute('tabindex'), '0');
+    assert.equal(pill.getAttribute('aria-hidden'), 'true');
+    assert.ok(pill.classList.contains('bg-bg-selected'));
+    await act(async () => useSessionStore.getState().setRunningTaskFor('c310', { session_id: 'c310', msg_id: 'running' }));
+    assert.ok(pill.classList.contains('bg-transparent'));
+    assert.ok(pill.querySelector('.convRunningGlow .convRunningFlow'));
     await act(async () => useSessionStore.setState({ currentSessionId: 'c550' }));
+    assert.equal(current.hasAttribute('aria-current'), false);
+    assert.equal(current.querySelector('[data-active-pill]'), null);
     assert.deepEqual(drawn(), deep);
 
     // A row in focus stays while the view leaves it, so the keyboard keeps its place.
@@ -150,6 +183,24 @@ test('600 conversations render a bounded window of rows and boxes for the rest',
     assert.deepEqual(first(), top);
     await act(async () => { scroller.dispatchEvent(new window.Event('pointerleave')); });
     assert.deepEqual(first(), ['c040', top[0]]);
+
+    // Once the list fits, its rows use the ordinary shared layout again.
+    await act(async () => {
+      useSessionStore.getState().setConversations(many.slice(0, 10));
+      useSessionStore.setState({ currentSessionId: 'c001' });
+    });
+    assert.equal(boxes().length, 0);
+    let sharedMeasurements = 0;
+    window.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.hasAttribute('data-active-pill')) sharedMeasurements += 1;
+      return measure.call(this);
+    };
+    try {
+      await act(async () => useSessionStore.setState({ currentSessionId: 'c002' }));
+      assert.ok(sharedMeasurements > 0, 'the small list animates its shared selection');
+    } finally {
+      window.HTMLElement.prototype.getBoundingClientRect = measure;
+    }
   } finally {
     await act(async () => root.unmount());
     scroller.remove();

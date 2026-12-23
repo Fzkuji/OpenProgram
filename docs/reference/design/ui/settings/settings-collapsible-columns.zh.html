@@ -7,19 +7,19 @@
 <table class="stack">
 <thead><tr><th scope="col">列</th><th scope="col">展开</th><th scope="col">收起</th><th scope="col">保存于</th><th scope="col">页头</th></tr></thead>
 <tbody>
-<tr><th scope="row">分类</th><td><code translate="no">--sidebar-width</code> − 1px</td><td>49px</td><td><code translate="no">settingsNavOpen</code></td><td><code translate="no">ManagePageHeader</code>：导航栏切换按钮，然后是“设置”</td></tr>
+<tr><th scope="row">分类</th><td><code translate="no">--sidebar-width</code> − 1px</td><td>47px</td><td><code translate="no">settingsNavOpen</code></td><td><code translate="no">ManagePageHeader</code>：导航栏切换按钮，然后是“设置”</td></tr>
 <tr><th scope="row">内容</th><td>剩余宽度；控件换行</td><td>相同</td><td>不保存</td><td>一个页面标题；记忆不加重复标题</td></tr>
 </tbody>
 </table>
 
 <h2>分类</h2>
-<p>十二个分类分成四组，按读者要找的东西命名。链接、图标、选中状态和键盘顺序都来自这一个数组。每组有一个 <code translate="no">RailGroupLabel</code>；导航栏收起时隐藏组名，图标排成一列。</p>
+<p>十六个分类分成四组，按读者要找的东西命名。上方的搜索框筛选列表。链接、图标、选中状态和键盘顺序都来自这一个数组。每组有一个 <code translate="no">RailGroupLabel</code>；导航栏收起时隐藏组名，图标排成一列。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">组</th><th scope="col">分类</th></tr></thead>
 <tbody>
-<tr><th scope="row">个人</th><td>通用、功能、外观</td></tr>
+<tr><th scope="row">个人</th><td>通用、权限、功能、外观、快捷键</td></tr>
 <tr><th scope="row">模型与能力</th><td>模型服务、Token 用量、第三方客户端、记忆、网页搜索、语音</td></tr>
-<tr><th scope="row">电脑与连接</th><td>机器、浏览器、消息渠道</td></tr>
+<tr><th scope="row">电脑与连接</th><td>设备、浏览器、消息渠道</td></tr>
 <tr><th scope="row">数据</th><td>导入对话、版本与更新</td></tr>
 </tbody>
 </table>
@@ -29,7 +29,7 @@
 <tbody>
 <tr><th scope="row">schema 组 <code translate="no">Models</code>：备用模型、总结阈值、Anthropic 缓存、密钥脱敏</th><td>模型服务 → 行为</td></tr>
 <tr><th scope="row">schema 组 <code translate="no">Ports</code></th><td>通用 → 网页服务</td></tr>
-<tr><th scope="row">这台电脑的系统权限</th><td>机器</td></tr>
+<tr><th scope="row">这台电脑的系统权限</th><td>权限</td></tr>
 <tr><th scope="row">应用版本和更新</th><td>“版本与更新”顶部，在 OpenProgram 保留的自身版本之上</td></tr>
 <tr><th scope="row">书签栏</th><td>浏览器</td></tr>
 </tbody>
@@ -39,7 +39,7 @@
 <tbody>
 <tr><th scope="row">切换按钮</th><td>原生按钮，带 <code translate="no">aria-expanded</code>、<code translate="no">aria-controls</code> 和明确名称，图标与下方分类图标同轴</td></tr>
 <tr><th scope="row">窄窗口</th><td>760px 及以下设置是单列：先是分区列表，选中后是该分区的页面，返回箭头回到列表（<a href="../phone-layout.zh.html">手机布局</a>）。缩窄时显示内容但不保存。变宽绝不展开：以保存的选择为准。</td></tr>
-<tr><th scope="row">行</th><td>y 位置、32px 行高和 1px 间距与主侧栏的行相同</td></tr>
+<tr><th scope="row">行</th><td>行高（<code translate="no">--ui-list-h</code>，30px）和 1px 间距与主侧栏的行相同</td></tr>
 <tr><th scope="row">标题</th><td>“设置”和内容标题使用 <code translate="no">--fs-title</code>（18px），行高 1.2，避免下伸部被裁切</td></tr>
 </tbody>
 </table>

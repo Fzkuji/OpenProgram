@@ -105,7 +105,7 @@ export function HtmlPreview({
           referrerPolicy="no-referrer"
           style={frameWidth ? { width: frameWidth, maxWidth: "100%" } : undefined}
           className={`h-full min-h-0 border-0 bg-(--bg-primary) ${
-            frameWidth ? "shrink-0 rounded-md border border-(--border-subtle)" : "w-full flex-1"
+            frameWidth ? "shrink-0 rounded-md border border-(--border-light)" : "w-full flex-1"
           }`}
         />
       </div>

@@ -43,7 +43,7 @@ from openprogram.runtime.agent.loop.guards import (
 )
 from openprogram.runtime.agent.loop.message_context import _durable_message
 from openprogram.runtime.agent.loop.streaming import _stream_assistant_response
-from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls, occupancy_ratio
+from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls, ends_the_run, occupancy_ratio
 from openprogram.runtime.agent.loop.progress_note import QuietStretch
 from openprogram.runtime.agent.loop.tool_loop_guard import ToolLoopGuard
 
@@ -253,17 +253,50 @@ async def _run_loop_with_recovery(
         rounds_since_mid_turn_compact = 0
         return True
 
+    # A synthetic note continues the same work. Only new user input
+    # establishes a new baseline for judging progress.
+    repeat_failures: dict[str, int] = {}
+    failure_results: dict[str, dict[str, str]] = {}
+    tool_loop = ToolLoopGuard()
+    quiet = QuietStretch()
+
+    def reset_on_user_input(messages: list[AgentMessage]) -> bool:
+        if any(isinstance(msg, UserMessage) and not msg.synthetic_note for msg in messages):
+            repeat_failures.clear()
+            failure_results.clear()
+            tool_loop.reset()
+            quiet.reset()
+            return True
+        return False
+
     while True:
         has_more_tool_calls = True
         steering_after_tools: list[AgentMessage] | None = None
-        repeat_failures: dict[str, int] = {}
-        tool_loop = ToolLoopGuard()
-        quiet = QuietStretch()
         incomplete_responses = 0
         length_continuations = 0
 
         while has_more_tool_calls or len(pending_messages) > 0:
             config.raise_if_stopped()
+            inner_iterations += 1
+            if iteration_cap is not None and inner_iterations > iteration_cap:
+                if pending_validation_error is not None:
+                    raise pending_validation_error
+                if structured_plan is not None and structured_plan.mode == "tool":
+                    from openprogram.models.providers.structured_output import (
+                        StructuredOutputValidationError,
+                    )
+
+                    raise StructuredOutputValidationError(
+                        "The model did not call the hidden structured-output submission tool",
+                        code="missing_submission",
+                    )
+                error = RuntimeError(
+                    f"{ITERATION_LIMIT_MESSAGE} ({iteration_cap}) reached with pending work"
+                )
+                error.retryable = False
+                raise error
+            if cancel_event is not None and cancel_event.is_set():
+                raise ExecCancelled("cancelled")
             from openprogram.state.subagent_envelope import (
                 current_subagent_envelope,
                 get_envelope_tracker,
@@ -285,24 +318,6 @@ async def _run_loop_with_recovery(
                     error = RuntimeError(f"Subagent budget envelope exhausted: {env_reason}")
                     error.retryable = False
                     raise error
-            inner_iterations += 1
-            if iteration_cap is not None and inner_iterations > iteration_cap:
-                if pending_validation_error is not None:
-                    raise pending_validation_error
-                if structured_plan is not None and structured_plan.mode == "tool":
-                    from openprogram.models.providers.structured_output import (
-                        StructuredOutputValidationError,
-                    )
-
-                    raise StructuredOutputValidationError(
-                        "The model did not call the hidden structured-output submission tool",
-                        code="missing_submission",
-                    )
-                error = RuntimeError(
-                    f"{ITERATION_LIMIT_MESSAGE} ({iteration_cap}) reached with pending work"
-                )
-                error.retryable = False
-                raise error
             if not first_turn:
                 ev_stream.push(AgentEventTurnStart())
             else:
@@ -732,6 +747,9 @@ async def _run_loop_with_recovery(
                 ctx_window = getattr(config.model, "context_window", None)
                 spec_pool = getattr(current_context, "_speculative_read_pool", None)
                 current_context._speculative_read_pool = None
+                occupancy = spec_pool.occupancy if spec_pool is not None else None
+                if occupancy is None:
+                    occupancy = occupancy_ratio(current_context.messages, ctx_window)
                 try:
                     execution = await _execute_tool_calls(
                         current_context.tools,
@@ -746,8 +764,9 @@ async def _run_loop_with_recovery(
                         context_window=ctx_window,
                         tool_output_weight=getattr(config.model, "tool_output_weight", None),
                         history=current_context.messages,
-                        occupancy_ratio=occupancy_ratio(current_context.messages, ctx_window),
+                        occupancy_ratio=occupancy,
                         speculative_pool=spec_pool,
+                        failure_results=failure_results,
                     )
                 finally:
                     if spec_pool is not None:
@@ -759,7 +778,7 @@ async def _run_loop_with_recovery(
                     current_context.messages.append(result)
                     new_messages.append(result)
 
-                if execution.get("stop_at_safe_point") or execution.get("hook_stop"):
+                if ends_the_run(execution):
                     with contextlib.suppress(Exception):
                         from openprogram.runtime.agent.loop.bandit_hook import finalize_turn_bandit_feedback
 
@@ -836,10 +855,7 @@ async def _run_loop_with_recovery(
 
             # Anything the user says mid-turn is progress; otherwise emit a
             # mid-streak self-correction nudge or end the turn when stuck.
-            if pending_messages:
-                quiet.reset()
-                tool_loop.reset()
-            elif tool_results:
+            if not reset_on_user_input(pending_messages) and tool_results:
                 if stuck := tool_loop.observe(message, tool_results):
                     notice = AssistantMessage(
                         content=[],
@@ -875,6 +891,7 @@ async def _run_loop_with_recovery(
             follow_up_messages = await config.get_follow_up_messages()
 
         if follow_up_messages:
+            reset_on_user_input(follow_up_messages)
             current_context._prefetch_anchor = None
             current_context._last_cache_hit = None
             pending_messages = follow_up_messages

@@ -38,13 +38,10 @@ def company_for(provider_id: str) -> str:
     """The company whose keys ``provider_id`` sees."""
     if provider_id in ISOLATED_KEY_WAYS:
         return provider_id
-    from openprogram.models.auth.login.login_method_registry import company_of
-    found = company_of(provider_id)
-    if found is not None:
-        return found[0].id
+    from openprogram.models.auth.login.login_method_registry import company_id_for_key
     from .services import _BY_ID
     svc = _BY_ID.get(provider_id)
-    return svc.company if svc is not None else provider_id
+    return company_id_for_key(provider_id, svc.company if svc is not None else provider_id)
 
 
 def takes_company_keys(provider_id: str) -> bool:

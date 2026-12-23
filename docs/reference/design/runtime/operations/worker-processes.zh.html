@@ -1,6 +1,6 @@
 <title>Worker 进程分工</title>
 <meta name="description" content="Worker 的进程划分、数据布局、协议和启动顺序，取自成熟的 Agent 框架和编辑器的做法。">
-<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py apps/desktop/main/worker/startup-probe.js apps/desktop/main/worker/worker-recovery-state.js apps/web/lib/net/ws/ws-request.ts">
+<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py openprogram/operations/utility_host/ openprogram/runtime/conversation/prepared_process.py openprogram/runtime/conversation/process_runner.py apps/desktop/main/worker/startup-probe.js apps/desktop/main/worker/worker-recovery-state.js apps/web/lib/net/ws/ws-request.ts">
 <h1>Worker 进程分工</h1>
 
 <p>OpenProgram 采用 Codex、OpenCode、Cline、VS Code 和 Telegram 共有的结构：一个回应窗口的轻进程，一个单独跑 Agent 的进程，做重活的低优先级进程，一份只追加的日志加上由它生成的索引，以及处处分页读取。</p>
@@ -37,18 +37,69 @@
 <tbody>
 <tr><th scope="row">前台</th><td>监听端口、登录、提供页面，通过只读连接从索引回答列表和分页，管每个窗口的订阅并把 Agent 主机的事件转给它们，转发命令</td><td>跑对话、写对话、导入功能包</td></tr>
 <tr><th scope="row">Agent 主机</th><td>对话、项目、设置和运行的唯一写入者；跑对话、工具和 MCP 客户端；每次变化都作为带序号的事件发布</td><td>直接回应窗口、跑后台任务</td></tr>
-<tr><th scope="row">辅助主机</th><td>低优先级任务：别家 App 的对话、搜索索引、索引补建、函数列表、用量扫描、记忆整理、组件包校验；每个任务记录进度</td><td>持有另外两个进程要用的内存状态</td></tr>
+<tr><th scope="row">辅助主机</th><td>低优先级进程，任务是一张固定的表。<code translate="no">follow</code> 跟进别家 App 的对话；<code translate="no">bulk</code> 做一次要读很多文件的事：搜索索引和对话摘要数据、用量扫描、导入列表、查找搬走的项目、补建、组件包校验；<code translate="no">docs</code> 只为源码检出的一次文档构建而存在。任务只返回读到的内容；搜索索引和摘要数据可以由日志重建，由它自己写入</td><td>写对话、项目或导入账本；持有另外两个进程要用的内存状态；做记忆整理</td></tr>
 <tr><th scope="row">已有的子进程</th><td>程序工具、应用、定时运行、MCP 服务、别家 App 的命令行、库预编译</td><td>比主人活得久：Windows 上它们放在 Job Object 里</td></tr>
 </tbody>
 </table>
-<p>三个进程启动一次后常驻，因为在 Windows 上启动一个 Python 进程要付一个新解释器加上它的导入。前台监管另外两个，任何一个挂了就带退避重启，重启期间前台照样用索引服务。</p>
+<p>前台和 Agent 主机启动一次后常驻，因为在 Windows 上启动一个 Python 进程要付一个新解释器加上它的导入。前台监管 Agent 主机，它挂了就带退避重启，期间前台照样用索引服务。辅助主机在需要时才启动。</p>
+<p>记忆整理留在 Agent 主机：它要读写对话、调用模型，大部分时间在等模型。</p>
+
+<h2 id="utility-host">辅助主机</h2>
+<p>代码在 <code translate="no">openprogram/operations/utility_host/</code>，目前归 Worker 所有。</p>
+<table>
+<thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">任务</th><td><code translate="no">harness.report</code> 和 <code translate="no">harness.scan</code>（<a href="../../integrations/third-party-harnesses.html">用量页</a>）、<code translate="no">import.summaries</code>（<a href="../session/external-import.html">导入列表</a>）、<code translate="no">project.markers</code>（<a href="../../ui/workspace/project-location.html">查找搬走的项目</a>）、<code translate="no">index.refresh</code>（<a href="#index-refresh">搜索索引和对话摘要数据</a>）、<code translate="no">import.transcript</code>（手动导入的一个对话）、<code translate="no">docs.build</code>（源码检出的<a href="../../docs-site/overview.zh.html">文档站点</a>，用单独的进程：构建约需 15 秒，搜索或导入列表曾排在它后面等待）。<code translate="no">follow.next</code> 是 <code translate="no">follow</code> 进程唯一的任务：<a href="../session/external-import.html#live">别家 App 新写内容</a>的下一批。<code translate="no">jobs.py</code> 写明每个任务的函数和时限</td></tr>
+<tr><th scope="row">消息</th><td>经子进程的标准输入和输出，每行一个 JSON 对象。子进程的第一行给出协议号和代码的哈希；长结果按 1 MiB 分段。任务打印的内容进 Worker 日志</td></tr>
+<tr><th scope="row">顺序</th><td>每个进程一次只跑一个任务。有人在等的先跑；定时任务在第一页之后开始，每步约 2 秒，两步之间休息和上一步一样久。相同的请求共用一次运行，但导入之后发出的请求不会并入导入之前开始的列表</td></tr>
+<tr><th scope="row">存续</th><td>第一个任务到来时启动，nice 为 10（Windows 上为低于正常）。60 秒没有任务就结束；任务结束后占用超过 300 MB 就结束；超过 2 GB 立即结束。<code translate="no">follow</code> 在对话同步打开期间一直运行；启动满一分钟后，占用超过 300 MB 就在两次回答之间换新进程，超过 800 MB 自行结束</td></tr>
+<tr><th scope="row">Worker 结束时</th><td>正常停止时，先结束该进程和它启动的进程，再释放 profile 的锁。Worker 被强杀时子进程的输入随之关闭，子进程里的一个线程当即结束整个进程。Windows 上它还放在 Job Object 里；其他系统上子进程会检查父进程是否还在，单次 C 调用占住解释器锁满 10 秒处理器时间时由内核定时器结束它</td></tr>
+<tr><th scope="row">崩溃或超时</th><td>依次等 1、5、30、300 秒再启动。期间定时任务等待；要等 2 秒以上时，其他请求在 Worker 里运行，让进程结束的那个请求和文件除外。进程没来得及报出文件名就结束时，重试会逐个报出文件名。让它结束过两次的文件在改动之前不再读取，Worker 日志会写出文件名。<code translate="no">follow.next</code> 等下一次启动，从不在 Worker 里运行</td></tr>
+<tr><th scope="row">不能用时</th><td>版本不同，或连续五次启动失败，请求在 Worker 里运行直到 Worker 重启，定时任务不运行；别家 App 的对话由 Worker 的一个线程跟进。<code translate="no">OPENPROGRAM_UTILITY_HOST=off</code> 让所有任务用同样的函数在 Worker 里运行</td></tr>
+<tr><th scope="row">记录</th><td>每次运行在 <code translate="no">logs/performance.jsonl</code> 写一行 <code translate="no">job</code>：名称、结果、等待、用时、CPU 时间和内存峰值，不含内容。<code translate="no">follow.next</code> 只在用了超过 0.25 秒 CPU 时间或失败时才写</td></tr>
+</tbody>
+</table>
+<p>在一台有负载的 Mac 上，子进程启动后 0.08 秒应答，占 24 MB，载入一个任务的模块后占 40 MB。列出 350 个已导入的记录（141 MB）让 Worker 增加 23 MB，没有打开任何对话。</p>
+
+<h2 id="index-refresh">搜索索引和对话摘要数据</h2>
+<p>Worker 知道哪些对话变了，把它们的编号发过去；<code translate="no">bulk</code> 进程把每个对话读一遍，同时写好它在 <code translate="no">search_index.sqlite</code> 里的行和它的 <code translate="no">checkpoint/facts.json</code>。页面打开对话所用的<a href="../session/storage.zh.html#node-index">节点索引</a>缺失或落后很多时，先写好它。仍然有效的只需看一眼文件状态。</p>
+<table>
+<thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">时机</th><td>有变化立即发送；其他进程写入的变化，下一次读取对话列表时从登记表发现，也会发送。同一个对话要隔上次读取用时的五倍才再次发送，搜索请求时除外。正在回答的对话最多每 10 秒发送一次，这一轮结束时再发送一次。第一页之后以及此后每 10 分钟，把列表里的所有对话从新到旧检查一遍，过期的补上</td></tr>
+<tr><th scope="row">一次调用</th><td>最多 200 个编号、约 2 秒；回答里写明还没处理到的编号，由 Worker 再次发送。没有人等待的部分，两次调用之间休息和上一次一样久</td></tr>
+<tr><th scope="row">搜索</th><td>请求更新有变化的对话，最多等 300 毫秒，再用自己的只读连接读取。能返回哪些对话由登记表决定，所以已删除的对话不会被搜到。回答里的 <code translate="no">index_pending</code> 是索引还缺少的对话数，页面会给出提示</td></tr>
+<tr><th scope="row">摘要数据</th><td>需要而缺少摘要数据的读取方发出请求，最多等 1 秒，其余按未知处理</td></tr>
+<tr><th scope="row">不写任何对话</th><td>该进程打开的存储只能读取，任何对话写入都会报错。中断的回退由 Worker 在下次打开该对话时完成；在此之前任务会报告该对话，Worker 日志写出它的编号，之后的请求会再次尝试，每分钟最多一次</td></tr>
+<tr><th scope="row">索引丢失或损坏</th><td>新建一个文件并从日志补全；期间搜索用已有的内容回答。上一版本的索引就地扩充</td></tr>
+<tr><th scope="row">没有该进程时</th><td>配置了 PostgreSQL 或 <code translate="no">OPENPROGRAM_UTILITY_HOST=off</code> 时，Worker 自己运行同一个函数。<code translate="no">openprogram sessions search</code> 只在没有 Worker 运行时才这样做</td></tr>
+</tbody>
+</table>
+<p>500 个对话，其中一个 56 MB 的正在回答，在负载为 17 的 Mac 上，100 次搜索中有 95 次不超过 49 毫秒。结束的消息 0.2 秒后可以搜到，正在生成的回复 8.5 秒后可以搜到。首次补全索引行和摘要数据用了 14 秒，Worker 增加 5 MB。</p>
+
+<h2 id="program-process">Program 的进程</h2>
+<p>Program 在自己的进程里运行，进程只接一次调用，结束就退出。启动它要一个新解释器和大约 1,100 个模块，在 Program 的第一行之前花 1.5 秒 CPU。</p>
+<p>所以运行过 Program 的 Worker 会再留一个已经加载完这些、正在等待的进程（<code translate="no">runtime/conversation/prepared_process.py</code>）。下一次调用在它里面运行，它随这次调用结束，然后再准备一个。</p>
+<table>
+<thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">隔离</th><td>没有进程会运行两次调用，所以一次调用的内存、环境变量、工作目录、线程和已导入的模块都到不了另一次。权限、沙箱、模型和对话随调用传入，入口和新进程相同</td></tr>
+<tr><th scope="row">加载什么</th><td>只加载代码：上一次调用用到的模块，不含它的 Program 自己导入的。不打开数据库、连接或线程，除了为所有者自己的 Program 包运行 Git，不运行任何命令</td></tr>
+<tr><th scope="row">什么时候不用它</th><td>加载时读过的每个文件和文件夹都记下时间和大小，设置和 Program 文件夹也在内，调用之前逐一比较。Worker 比较自己的环境变量、启动参数、导入路径和工作目录。有任何不同，就结束这个进程，调用另起一个新的</td></tr>
+<tr><th scope="row">有几个</th><td>最多一个，只有 Worker 会留，第一次调用之前没有。同一时刻多出来的调用各自启动进程。它占约 100 MB，5 分钟没有调用就结束，也随 Worker 结束，Worker 被杀掉时同样如此</td></tr>
+<tr><th scope="row">停止</th><td>它从一开始就是自己进程组的组长，所以停止会结束 Program 和它启动的一切，和新进程一样</td></tr>
+</tbody>
+</table>
+<p>从调用到 Program 的第一行，在有负载的 Mac 上测五次取中位数：新进程 1.99 秒，准备好的进程 0.02 秒，中间没有导入任何产品模块。</p>
+<p>如果调用到来时下一个进程还在加载，就等它加载完；除非这期间有文件变了，否则不会比启动新进程更久。在这段时间里被取消的调用不启动任何进程。</p>
 
 <h2 id="data">日志和它的索引</h2>
 <table>
 <thead><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
 <tbody>
 <tr><th scope="row">真相</th><td>每个对话只追加的日志，和现在一样</td></tr>
-<tr><th scope="row">索引</th><td>一个 WAL 模式的 SQLite 数据库，由日志生成、可从日志重建：对话及其排序键、标题、计数和 token 总数；每条记录一行，含序号、字节偏移、类型、token 数和预览；全文检索表</td></tr>
+<tr><th scope="row">索引</th><td>一个 WAL 模式的 SQLite 数据库，由日志生成、可从日志重建：对话及其排序键、标题和 token 总数；每条记录一行，含序号、字节偏移、类型、token 数和预览；全文检索表</td></tr>
+<tr><th scope="row">对话的计数</th><td>不在这个数据库里：需要全部消息的值（预览、分支大小、等待写入记忆的轮次）存在每份日志旁边的文件 <a href="../session/storage-consistency.zh.html#conversation-facts"><code translate="no">checkpoint/facts.json</code></a></td></tr>
 <tr><th scope="row">写入</th><td>Agent 主机追加日志并在同一批里写索引行，攒够若干条或过几毫秒就提交，和 TDLib 一样</td></tr>
 <tr><th scope="row">读取</th><td>列表是按 <code translate="no">(sort key, id)</code> 的键集查询；对话打开时按序号取最后一页，往前翻页；没有任何读取为了显示一部分而读整份日志</td></tr>
 <tr><th scope="row">恢复</th><td>每份日志已索引到的大小、修改时间和文件身份连同水位一起保存；启动时辅助主机只索引变过的日志，从水位接着做；索引坏了就挪到一边重建，期间前台用已索引的部分服务</td></tr>
@@ -83,9 +134,10 @@
 <thead><tr><th scope="col">规则</th><th scope="col">由什么保证</th></tr></thead>
 <tbody>
 <tr><th scope="row">分层</th><td>测试从每个进程的入口沿静态导入图走一遍，点名任何指向该进程不许加载的包的边</td></tr>
-<tr><th scope="row">事件循环上不阻塞</th><td>开发和测试时，在循环线程上读写文件、列目录、访问数据库、导入模块都会报错，和 Home Assistant、Chromium 一样；少数允许的位置放在冻结清单里，只能减少</td></tr>
+<tr><th scope="row">事件循环上不阻塞</th><td><code translate="no">scripts/checks/async_blocking.py</code> 从源代码找出协程自己做的文件、数据库、存储和首次导入调用。在服务器的组件测试里，审计钩子（<code translate="no">tests/support/loop_guard.py</code>）点名藏在辅助函数中的调用位置。两者各有一份原有位置的清单，只能减少；产品不带这个钩子</td></tr>
 <tr><th scope="row">功能按名字登记</th><td>实时连接的请求、接口、命令、模型提供方和任务都是“名字到模块”的索引，由契约测试保证与模块一致</td></tr>
-<tr><th scope="row">尽力而为的工作要等</th><td>第一页出来之前辅助任务就运行，测试即失败</td></tr>
+<tr><th scope="row">尽力而为的工作要等</th><td>第一页出来之前定时的辅助任务就运行，测试即失败</td></tr>
+<tr><th scope="row">请求旁边不再添新工作</th><td><code translate="no">tests/contracts/core/test_background_boundary.py</code> 列出 Worker 启动的每个线程和循环，以及它不作为辅助任务的理由；清单只能减少</td></tr>
 <tr><th scope="row">存活</th><td>没被确认的请求和缺失的心跳会连同对方的栈采样一起记下</td></tr>
 </tbody>
 </table>
@@ -102,7 +154,7 @@
 <tr><th scope="row">功能用到才加载</th><td>进行中：MCP 接口、实时连接的请求、应用服务、组网和加密库都改为第一次用到才加载；Mac 上 Worker 2.4 秒开始监听，原来 4.7 秒</td></tr>
 <tr><th scope="row">存好的 token 数和未结束运行登记表</th><td>进行中</td></tr>
 <tr><th scope="row">索引和分页读取</th><td>下一步</td></tr>
-<tr><th scope="row">辅助主机和它的任务</th><td>索引之后</td></tr>
+<tr><th scope="row">辅助主机和它的任务</th><td>进行中：<a href="#utility-host">两个进程</a>。其余循环仍在 Worker 里运行</td></tr>
 <tr><th scope="row">前台进程和订阅协议</th><td>辅助主机之后</td></tr>
 <tr><th scope="row">库归档</th><td>和前台进程一起</td></tr>
 </tbody>

@@ -69,8 +69,9 @@ def register(**hooks: Callable[..., Any]) -> None:
 def _hook(name: str) -> Callable[..., Any] | None:
     global _load_attempted
     if not _hooks and not _load_attempted:
-        _load_attempted = True
         runtime_facts.load_programs()
+        # Set afterwards: a call meanwhile waits for the load too.
+        _load_attempted = True
     return _hooks.get(name)
 
 

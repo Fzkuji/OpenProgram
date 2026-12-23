@@ -56,6 +56,19 @@ def _remote_config():
                            headers={"X-Key": "owned-fixture-secret"}, timeout_seconds=60)
 
 
+def _running_supervisor(client):
+    task = client._supervisor_task
+    assert task is not None and not task.done()
+    return task
+
+
+def _assert_drained(client, task):
+    # stop() relinquishes the handle. The original supervisor must actually
+    # be done before this test runs any fallback cleanup of its own.
+    assert task.done()
+    assert client._supervisor_task is None
+
+
 async def _request(app, path):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:18100",
                                headers={"Authorization": f"Bearer {app.state.owner_auth.token}"}) as client:
@@ -68,11 +81,10 @@ def test_public_health_ready_while_optional_mcp_waits_then_shutdown_drains(app_f
 
     async def run():
         entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        owned, supervisors = [], []
+        owned = []
 
         async def pending_auth(client):
-            owned.append(client)
-            supervisors.append(client._supervisor_task)
+            owned.append((client, _running_supervisor(client)))
             entered.set()
             waits = [asyncio.create_task(release.wait()), asyncio.create_task(client._shutdown.wait())]
             try:
@@ -99,19 +111,23 @@ def test_public_health_ready_while_optional_mcp_waits_then_shutdown_drains(app_f
             assert statuses[0]["ready"] is False and statuses[0]["tool_count"] == 0
             assert statuses[0]["error"] is None
             assert "owned-fixture-secret" not in str(statuses)
-            assert registry.get_client("owned-pending") is owned[0]
+            (pending, _), = owned
+            assert registry.get_client("owned-pending") is pending
         finally:
             # Release the owned lower transport even on RED; never leave the old
             # baseline's synchronous startup blocked after its readiness assertion.
             if not entering.done():
                 release.set()
                 await asyncio.wait_for(entering, _HANG_CEILING_SECONDS)
-            await lifecycle.__aexit__(None, None, None)
-            release.set()
-            for client in owned:
-                await client.stop()
-        assert finished.is_set()
-        assert supervisors and all(task.done() for task in supervisors)
+            try:
+                await lifecycle.__aexit__(None, None, None)
+                assert finished.is_set()
+                for client, supervisor in owned:
+                    _assert_drained(client, supervisor)
+            finally:
+                release.set()
+                for client, _ in owned:
+                    await client.stop()
         assert registry.list_clients() == []
         assert registry._registered_tool_names == {} and registry._loaded is False
         assert not [task for task in asyncio.all_tasks() if task.get_name() == "openprogram-mcp-startup"]
@@ -167,8 +183,8 @@ def test_public_app_successfully_registers_real_owned_mcp_tools_and_removes_them
             await asyncio.wait_for(app.state.owned_mcp_started.wait(), _HANG_CEILING_SECONDS)
             client = registry.get_client("owned-ready")
             assert client is not None
-            supervisor = client._supervisor_task
             await asyncio.wait_for(client._ready.wait(), _HANG_CEILING_SECONDS)
+            supervisor = _running_supervisor(client)
             await asyncio.sleep(0)
             status = (await _request(app, "/api/mcp/servers")).json()["servers"][0]
             assert status["ready"] is True and status["tool_count"] == 2
@@ -179,7 +195,7 @@ def test_public_app_successfully_registers_real_owned_mcp_tools_and_removes_them
             assert result.is_error is False and result.content[0].text == "OWNED"
         assert registry.list_clients() == []
         assert all(name not in _registry for name in names)
-        assert supervisor.done()
+        _assert_drained(client, supervisor)
     asyncio.run(run())
 
 
@@ -214,7 +230,7 @@ def test_public_queued_server_management_stays_authoritative(app_factory, monkey
 
         monkeypatch.setattr(MCPClient, "_build_remote_auth", pending_auth)
         app = app_factory()
-        patched_client = None
+        patched_client = patched_supervisor = None
         registered = []
         lifecycle = app.router.lifespan_context(app)
         await lifecycle.__aenter__()
@@ -231,9 +247,11 @@ def test_public_queued_server_management_stays_authoritative(app_factory, monkey
                     response = await client.post(endpoint + "/disable")
                 else:
                     response = await client.patch(endpoint, json={"timeout_seconds": 17})
-                    patched_client = registry.get_client(second.name)
-                    patched_supervisor = patched_client._supervisor_task
                 assert response.status_code == 200, response.text
+                if operation == "patch":
+                    patched_client = registry.get_client(second.name)
+                    assert patched_client is not None
+                    patched_supervisor = _running_supervisor(patched_client)
                 startup = next(task for task in asyncio.all_tasks()
                                if task.get_name() == "openprogram-mcp-startup")
                 release.set()
@@ -253,16 +271,15 @@ def test_public_queued_server_management_stays_authoritative(app_factory, monkey
                     assert len(registered) == 2
         finally:
             release.set()
-            await lifecycle.__aexit__(None, None, None)
-            # Also clean up the original public PATCH client on the failing
-            # baseline, where stale startup replaces its registry ownership.
-            if patched_client is not None:
-                finished_on_exit = patched_supervisor.done()
-                await patched_client.stop()
+            try:
+                await lifecycle.__aexit__(None, None, None)
+                if patched_supervisor is not None:
+                    _assert_drained(patched_client, patched_supervisor)
+            finally:
+                if patched_client is not None:
+                    await patched_client.stop()
         assert registry.list_clients() == []
         assert all(name not in _registry for name in registered)
-        if patched_client is not None:
-            assert finished_on_exit
 
     asyncio.run(run())
 
@@ -275,18 +292,22 @@ def test_real_callback_cancel_and_close_release_executor_waiter_and_socket():
         loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
         callback = LocalhostCallback(timeout=60)
         await callback.start()
-        server_thread = callback._thread
+        thread, server = callback._thread, callback._server
         waiter = asyncio.create_task(callback.wait())
         await asyncio.sleep(0)
         waiter.cancel()
         with suppress(asyncio.CancelledError):
             await waiter
         try:
+            assert thread is not None and thread.is_alive()
+            assert server is not None and server.socket.fileno() != -1
             await callback.close()
             # The executor has one actual worker: this public submitted job
             # cannot complete while the prior callback event wait is still alive.
             assert await asyncio.wait_for(loop.run_in_executor(None, lambda: "released"), _HANG_CEILING_SECONDS) == "released"
-            assert not server_thread.is_alive()
+            assert callback._result_event.is_set()
+            assert not thread.is_alive() and server.socket.fileno() == -1
+            assert callback._thread is None and callback._server is None
             async with httpx.AsyncClient(trust_env=False) as client:
                 with pytest.raises(httpx.ConnectError):
                     await client.get(callback.redirect_uri)
@@ -333,11 +354,10 @@ def test_canceled_public_lifespan_drains_pending_optional_startup(app_factory, m
 
     async def run():
         entered, serving = asyncio.Event(), asyncio.Event()
-        owned, supervisors = [], []
+        owned = []
 
         async def pending_auth(client):
-            owned.append(client)
-            supervisors.append(client._supervisor_task)
+            owned.append((client, _running_supervisor(client)))
             entered.set()
             await client._shutdown.wait()
             raise asyncio.CancelledError
@@ -358,13 +378,14 @@ def test_canceled_public_lifespan_drains_pending_optional_startup(app_factory, m
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert registry.list_clients() == [] and registry._loaded is False
-            assert supervisors and all(task.done() for task in supervisors)
+            for client, supervisor in owned:
+                _assert_drained(client, supervisor)
             assert not [task for task in asyncio.all_tasks() if task.get_name() == "openprogram-mcp-startup"]
         finally:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-            for client in owned:
+            for client, _ in owned:
                 await client.stop()
     asyncio.run(run())
 

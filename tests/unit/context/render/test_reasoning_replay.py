@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from openprogram.models.providers.types import Context, TextContent, ThinkingContent, ToolCall
+from openprogram.models.providers.types import Context, TextContent, ThinkingContent, ToolCall, ToolResultMessage
 from openprogram.runtime.agent.turns import request as agent_turn_request  # noqa: F401
 from tests.support.codex_turns import (  # noqa: F401  (fixtures)
     _model_and_profile,
@@ -103,8 +103,11 @@ def test_a_turn_resumed_from_its_journal_keeps_its_reasoning(tmp_db, lookup_tool
             if isinstance(block, ToolCall):
                 apply_journal_record(journal, {"type": TOOL_RESULT, "data": {
                     "position": 2 * n, "tool_call_id": block.id, "is_error": False,
-                    "result": {"content": [{"type": "text",
-                                            "text": f"value of {block.arguments['key']} is 42"}]}}})
+                    "result": ToolResultMessage(
+                        tool_call_id=block.id, tool_name=block.name, timestamp=reply.timestamp,
+                        content=[TextContent(text=f"value of {block.arguments['key']} is 42")],
+                    ).model_dump(mode="json"),
+                }})
     display = journal.display_blocks()
     assert [bool(block.get("round_start")) for block in display] == [True, False, True, False, False, True, False]
 

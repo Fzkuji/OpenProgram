@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Download, Folder, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 import { desktopBridge, type DesktopDownloadEntry } from "@/lib/desktop/desktop-bridge";
 import { useTranslation } from "@/lib/i18n";
 import styles from "../pages.module.css";
@@ -53,6 +54,21 @@ export function DownloadsPage() {
     );
   }
 
+  async function handleClear() {
+    if (!api) return;
+    if (!(await confirmAction({
+      title: text("Clear download history?", "清除下载记录？"),
+      description: text(
+        "Completed, cancelled, and interrupted entries will be removed from this list. Downloaded files on disk are kept.",
+        "已完成、已取消和已中断的记录将从列表中移除，磁盘上的已下载文件会保留。",
+      ),
+      confirmLabel: text("Clear", "清除记录"),
+      destructive: true,
+    }))) return;
+    await api.clear();
+    refresh();
+  }
+
   return (
     <PageFrame
       icon={<Download size={20} aria-hidden="true" />}
@@ -61,12 +77,17 @@ export function DownloadsPage() {
       onQueryChange={setQuery}
       searchPlaceholder={text("Search downloads", "搜索下载内容")}
       action={entries?.some((entry) => !entry.active) ? (
-        <Button type="button" variant="elevated"
-          onClick={() => void api.clear().then(refresh)}
-        >
-          <Trash2 size={14} aria-hidden="true" />
-          <span>{text("Clear", "清除记录")}</span>
-        </Button>
+        <div className={styles.builtinHeaderActions}>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            onClick={() => void handleClear()}
+          >
+            <Trash2 size={14} aria-hidden="true" />
+            <span>{text("Clear", "清除记录")}</span>
+          </Button>
+        </div>
       ) : null}
     >
       {entries === null ? null : entries.length === 0 ? (
@@ -89,9 +110,8 @@ export function DownloadsPage() {
                   ? text("Cancelled", "已取消")
                   : text("Interrupted", "已中断");
             return (
-              <div className="browsing-history-row" key={entry.id}>
+              <div className="downloads-row" key={entry.id}>
                 <Download size={16} aria-hidden="true" />
-                <span className="browsing-history-time">{state}</span>
                 <button
                   type="button"
                   className="browsing-history-title"
@@ -101,7 +121,8 @@ export function DownloadsPage() {
                 >
                   {entry.filename}
                 </button>
-                <span className="browsing-history-host">{progress}</span>
+                <span className="downloads-state">{state}</span>
+                <span className="downloads-progress">{progress}</span>
                 {entry.active ? (
                   <Button
                     type="button"

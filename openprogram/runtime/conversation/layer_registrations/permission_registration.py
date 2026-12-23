@@ -59,13 +59,9 @@ class ConversationSessionFacts(SessionFacts):
 
     def session_rules(self, session_id: str):
         from openprogram.runtime.conversation.session_settings import session_config
-        branch = self._turn_branch(session_id)
-        if branch:
-            from openprogram.runtime.context.session_database import default_db
-            from openprogram.state.store.session.branch_config import config_for_branch
-            row = default_db().get_session(session_id) or {}
-            return session_config._config_from_row(config_for_branch(row, branch["branch_id"])).permission_rules
-        return session_config.load_session_run_config(session_id).permission_rules
+        from openprogram.runtime.permissions.state import session_row
+        return session_config.load_session_run_config(
+            session_id, **self._turn_branch(session_id), row=session_row(session_id)).permission_rules
 
     def save_session_rules(self, session_id: str, agent_id: Any, rules: dict) -> None:
         from openprogram.runtime.conversation.session_settings import session_config

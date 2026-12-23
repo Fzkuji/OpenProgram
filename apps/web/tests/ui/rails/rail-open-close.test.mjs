@@ -27,9 +27,9 @@ import { createElement } from "react";
 import { useResizableRail } from "./components/layout/use-resizable-rail";
 export const handles = {};
 export const renders = { count: 0 };
-export function Rail({ open, direction = 1 }) {
+export function Rail({ open, direction = 1, railId }) {
   renders.count += 1;
-  const { style, shellProps, closedSettled } = useResizableRail({ open, minWidth: 200, maxWidth: 480, defaultWidth: 320, direction });
+  const { style, shellProps, closedSettled } = useResizableRail({ open, minWidth: 200, maxWidth: 480, defaultWidth: 320, direction, railId });
   handles.end = shellProps.onTransitionEnd;
   return createElement("div", { id: "rail", style, ...shellProps, "data-settled": String(closedSettled) },
     createElement("p", { className: "rail-open-only" }, createElement("span", { className: "rail-open-only" })),
@@ -42,7 +42,7 @@ const sidebarStubs = {
   '../animated-icons': 'import React,{forwardRef} from "react"; const Icon=forwardRef(({className},ref)=>React.createElement("i",{className})); export const PanelLeftCloseIcon=Icon,PanelLeftOpenIcon=Icon,PlusIcon=Icon,SearchIcon=Icon;',
   '@/lib/command-palette': 'export const openCommandPalette=()=>{};',
   '@/lib/keybindings/use-keybindings': 'export const useShortcut=()=>{}; export const useShortcutCaps=()=>""; export const useModKeyHeld=()=>false;',
-  'framer-motion': 'import React,{forwardRef} from "react"; export const motion={div:forwardRef(({layoutScroll,...props},ref)=>React.createElement("div",{...props,ref}))};',
+  'framer-motion': 'import React,{forwardRef} from "react"; export const useReducedMotion=()=>false; export const motion={div:forwardRef(({layoutScroll,...props},ref)=>React.createElement("div",{...props,ref})),span:forwardRef(({layoutId,transition,...props},ref)=>React.createElement("span",{...props,ref}))};',
   '../user-menu-footer': 'import React from "react"; export const UserMenuFooter=()=>React.createElement("div",{className:"user-menu-footer"});',
   './sessions/sessions-list': 'import React from "react"; export const SessionsList=()=>React.createElement("output",{"data-sessions":""});',
   './sessions/favorites-list': 'export const FavoritesList=()=>null;',
@@ -90,7 +90,7 @@ test.before(async () => {
   window.cancelAnimationFrame = (id) => { const i = frames.findIndex((f) => f.id === id); if (i >= 0) frames.splice(i, 1); };
   window.setTimeout = (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; };
   window.clearTimeout = (id) => { timers.delete(id); };
-  window.location = { pathname: '/s/a', search: '', hash: '' };
+  window.location = new URL('http://localhost/s/a');
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements, IS_REACT_ACT_ENVIRONMENT: true });
   globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
@@ -155,6 +155,39 @@ test('the width moves from the click in both directions; only a settled close is
     assert.equal(rail.style.width, '320px');
     assert.equal(rail.hasAttribute('data-rail-closed'), false);
   } finally { await view.done(); }
+});
+
+test('labels fade faster than the width moves, and narrow floating drawers ease out', async () => {
+  const before = window.innerWidth;
+  try {
+    for (const [width, easing] of [[1280, 'cubic-bezier(0.4, 0, 0.2, 1)'], [901, 'cubic-bezier(0.4, 0, 0.2, 1)'], [900, 'cubic-bezier(0, 0, 0.2, 1)']]) {
+      window.innerWidth = width;
+      const view = await mount(createElement(Rail, { open: true, railId: 'left' }));
+      try {
+        const { style } = view.host.querySelector('#rail');
+        assert.equal(style.getPropertyValue('--rail-move-duration'), '200ms');
+        assert.equal(style.getPropertyValue('--rail-fade-duration'), '150ms');
+        assert.equal(style.getPropertyValue('--rail-move-easing'), easing);
+        assert.equal(style.transition, `width 200ms ${easing}, min-width 200ms ${easing}`);
+      } finally { await view.done(); }
+    }
+  } finally {
+    window.innerWidth = before;
+  }
+});
+
+test('the closed width the script sets is the one the stylesheet adds up from the same parts', async () => {
+  const token = (path, name) => read(path).toString().match(new RegExp(`${name}: ([^;]+);`))[1];
+  const layout = 'app/styles/design/layout.css';
+  const parts = { '--ui-list-h': token('app/styles/design/controls.css', '--ui-list-h'), '--rail-card-pad': token(layout, '--rail-card-pad'), '--spacing': token('app/styles/design/shape.css', '--spacing') };
+  parts['--rail-collapsed-card-w'] = token(layout, '--rail-collapsed-card-w');
+  const px = (value) => {
+    const flat = value.replace(/var\((--[\w-]+)\)/g, (_, name) => `(${px(parts[name])})`).replaceAll('calc', '').replaceAll('px', '');
+    assert.match(flat, /^[\d\s()+*/-]+$/);
+    return Number(new Function(`return ${flat}`)());
+  };
+  const view = await mount(createElement(Rail, { open: false }));
+  try { assert.equal(view.host.querySelector('#rail').style.width, `${px(token(layout, '--rail-collapsed-w'))}px`); } finally { await view.done(); }
 });
 
 test('a close whose width never reports its end settles on the timeout; a reopen before it never settles', async () => {
@@ -424,14 +457,14 @@ function declarations(selector) {
 
 test('open-only parts fade by opacity alone, with no display switch', () => {
   const base = declarations('.rail-open-only');
-  assert.equal(base.get('transition'), 'opacity var(--rail-move-duration) var(--rail-move-easing)');
+  assert.equal(base.get('transition'), 'opacity var(--rail-fade-duration) var(--rail-move-easing)');
   const collapsed = declarations('.rail-shell.collapsed :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text)');
   assert.deepEqual(Object.fromEntries(collapsed), { opacity: '0' });
   assert.deepEqual(Object.fromEntries(declarations('.sidebar.collapsed .user-menu-footer-info')), { opacity: '0' });
   assert.deepEqual(Object.fromEntries(declarations('.sidebar.collapsed .user-menu-footer-chevron')), { opacity: '0' });
   // Laid out at the open width in both states, against the edge that stays put.
   assert.equal(declarations('.rail-shell').get('--rail-open-card-w'), 'calc(var(--rail-open-w) - 4 * var(--spacing))');
-  assert.equal(declarations('.rail-shell').get('--rail-row-pad-l'), 'calc((var(--rail-collapsed-w) - 4 * var(--spacing) - 2 * 8px - 2px - 16px) / 2)');
+  assert.equal(declarations('.rail-shell').get('--rail-row-pad-l'), 'calc((var(--rail-collapsed-card-w) - 2 * var(--rail-card-pad) - 2px - 16px) / 2)');
   assert.equal(declarations('.rail-shell .ui-list-item').get('padding-left'), 'var(--rail-row-pad-l)');
   assert.equal(declarations('.rail-open-width').get('width'), 'var(--rail-open-card-w)');
   assert.equal(declarations('.rail-open-width').get('align-self'), 'flex-start');
@@ -461,8 +494,8 @@ test('the toggles ride the moving edge: one inset per state, moved on the rail\'
   const header = declarations('.rail-header');
   assert.equal(header.get('padding'), '8px');
   assert.equal(header.get('transition'), 'padding-left var(--rail-move-duration) var(--rail-move-easing), padding-right var(--rail-move-duration) var(--rail-move-easing)');
-  // (62 - 16 - 30) / 2 = 8px: centred in the collapsed card.
-  const centred = 'calc((var(--rail-collapsed-w) - 4 * var(--spacing) - var(--ui-list-h)) / 2)';
+  // (46 - 30) / 2 = 8px: centred in the collapsed card.
+  const centred = 'calc((var(--rail-collapsed-card-w) - var(--ui-list-h)) / 2)';
   assert.equal(declarations('.sidebar.collapsed:not(.right-sidebar) .rail-header').get('padding-right'), centred);
   assert.equal(declarations('.right-sidebar.collapsed .rail-header').get('padding-left'), centred);
   assert.equal(declarations('.sidebar:not(.right-sidebar) .rail-header').get('justify-content'), 'flex-end');

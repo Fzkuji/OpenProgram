@@ -89,7 +89,7 @@ function WaysIn({ ways, change, hint, phone = false }: { phone?: boolean; ways: 
   const anywhere = ways?.anywhere;
   const open = hasWayIn(ways);
   const anywhereRunning = !!anywhere?.on && anywhere.state === "running";
-  const problemLine = problem ? <p className="text-fs-sm text-destructive">{problem}</p> : null;
+  const problemLine = problem ? <p role="alert" className="text-fs-sm text-destructive">{problem}</p> : null;
 
   if (!open && !anywhere?.on) {
     return (
@@ -201,13 +201,13 @@ export function AddDeviceDialog({
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       {/* One column no wider than the dialog: the pairing link would otherwise widen it past the edge. */}
-      <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-[560px]">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[86vh] flex-col overflow-hidden sm:max-w-[560px]">
+        <DialogHeader className="shrink-0">
           <DialogTitle>{titles[step]}</DialogTitle>
           {step === "choose" ? <DialogDescription>{text("What do you want to add?", "要添加什么设备？")}</DialogDescription> : null}
         </DialogHeader>
         {step === "choose" ? (
-          <div className="flex flex-col gap-2">
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
             <Choice
               icon={<Smartphone />}
               title={text("Phone or tablet", "手机或平板")}
@@ -232,30 +232,38 @@ export function AddDeviceDialog({
               sub={text("A virtual machine, Docker, a remote desktop… describe it.", "虚拟机、Docker、远程桌面……描述一下就行。")}
               onClick={() => setStep("agent")}
             />
-            <button type="button" className="self-start pt-1 text-fs-sm text-text-muted hover:text-text-primary" onClick={onManual}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="self-start text-text-muted hover:text-text-primary"
+              onClick={onManual}
+            >
               {text("Set up by hand", "手动设置")}
-            </button>
+            </Button>
           </div>
         ) : null}
         {step === "phone" ? (
-          <WaysIn
-            phone
-            ways={ways}
-            change={change}
-            hint={text(
-              "Scan with OpenProgram or the iPhone camera. If the app is missing, follow the TestFlight instructions.",
-              "用 OpenProgram 或 iPhone 系统相机扫码。未安装应用时，按 TestFlight 提示安装。",
-            )}
-          />
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <WaysIn
+                phone
+                ways={ways}
+                change={change}
+                hint={text(
+                  "Scan with OpenProgram or the iPhone camera. If the app is missing, follow the TestFlight instructions.",
+                  "用 OpenProgram 或 iPhone 系统相机扫码。未安装应用时，按 TestFlight 提示安装。",
+                )}
+              />
+            </div>
+            <DialogFooter className="shrink-0 sm:justify-start">
+              <Button type="button" variant="elevated" onClick={() => setStep("choose")}>{text("Back", "返回")}</Button>
+            </DialogFooter>
+          </>
         ) : null}
-        {step === "computer" ? <AnotherComputer ways={ways} change={change} onDone={onClose} /> : null}
-        {step === "ssh" ? <SshServer onDone={onClose} /> : null}
-        {step === "agent" ? <AskAgent onDone={onClose} /> : null}
-        {step !== "choose" ? (
-          <DialogFooter className="sm:justify-start">
-            <Button variant="ghost" onClick={() => setStep("choose")}>{text("Back", "返回")}</Button>
-          </DialogFooter>
-        ) : null}
+        {step === "computer" ? <AnotherComputer ways={ways} change={change} onBack={() => setStep("choose")} onDone={onClose} /> : null}
+        {step === "ssh" ? <SshServer onBack={() => setStep("choose")} onDone={onClose} /> : null}
+        {step === "agent" ? <AskAgent onBack={() => setStep("choose")} onDone={onClose} /> : null}
       </DialogContent>
     </Dialog>
   );
@@ -264,10 +272,12 @@ export function AddDeviceDialog({
 function AnotherComputer({
   ways,
   change,
+  onBack,
   onDone,
 }: {
   ways: Ways | null;
   change: Change;
+  onBack: () => void;
   onDone: () => void;
 }) {
   const { text } = useTranslation();
@@ -287,23 +297,28 @@ function AnotherComputer({
     else setError(res.error || "");
   }
 
-  return (
-    <div className="flex flex-col gap-4">
-      <ToggleGroup
-        type="single"
-        variant="segmented"
-        value={direction}
-        onValueChange={(value) => { if (value) setDirection(value as "here" | "there"); }}
-        aria-label={text("Direction", "方向")}
-      >
-        <ToggleGroupItem value="here">{text("Show its conversations here", "在这里看它的对话")}</ToggleGroupItem>
-        <ToggleGroupItem value="there">{text("Let it use this one", "让它用这台")}</ToggleGroupItem>
-      </ToggleGroup>
-      {direction === "here" ? (
-        <form onSubmit={connect} className="flex flex-col gap-3">
+  const directionSwitch = (
+    <ToggleGroup
+      type="single"
+      variant="segmented"
+      value={direction}
+      onValueChange={(value) => { if (value) setDirection(value as "here" | "there"); }}
+      aria-label={text("Direction", "方向")}
+      className="grid w-full max-w-full grid-cols-2"
+    >
+      <ToggleGroupItem value="here" className="min-w-0 truncate">{text("View its chats here", "在这里看它的对话")}</ToggleGroupItem>
+      <ToggleGroupItem value="there" className="min-w-0 truncate">{text("Share this computer", "让它用这台")}</ToggleGroupItem>
+    </ToggleGroup>
+  );
+
+  if (direction === "here") {
+    return (
+      <form onSubmit={connect} className="flex min-h-0 flex-1 flex-col gap-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+          {directionSwitch}
           <p className="text-fs-sm text-text-muted">
             {text(
-              "On the other computer open Settings → Devices → Add device → Another computer → Let it use this one, and paste its link here.",
+              "On the other computer open Settings → Devices → Add device → Another computer → Share this computer, and paste its link here.",
               "在另一台电脑上打开 设置 → 设备 → 添加设备 → 另一台电脑 → 让它用这台，把链接粘贴到这里。",
             )}
           </p>
@@ -315,24 +330,37 @@ function AnotherComputer({
             value={link}
             onChange={(e) => setLink(e.target.value)}
           />
-          {error ? <p className={styles.rowStatusError}>{error}</p> : null}
-          <Button type="submit" className="self-end" disabled={busy || !link.trim()}>{text("Connect", "连接")}</Button>
-        </form>
-      ) : (
+          {error ? <p role="alert" className={styles.rowStatusError}>{error}</p> : null}
+        </div>
+        <DialogFooter className="shrink-0">
+          <Button type="button" variant="elevated" className="sm:mr-auto" onClick={onBack}>{text("Back", "返回")}</Button>
+          <Button type="submit" disabled={busy || !link.trim()}>{text("Connect", "连接")}</Button>
+        </DialogFooter>
+      </form>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+        {directionSwitch}
         <WaysIn
           ways={ways}
           change={change}
           hint={text(
-            "On the other computer: Add device → Another computer → Show its conversations here, then paste this link.",
+            "On the other computer: Add device → Another computer → View its chats here, then paste this link.",
             "在另一台电脑上：添加设备 → 另一台电脑 → 在这里看它的对话，然后粘贴这个链接。",
           )}
         />
-      )}
+      </div>
+      <DialogFooter className="shrink-0 sm:justify-start">
+        <Button type="button" variant="elevated" onClick={onBack}>{text("Back", "返回")}</Button>
+      </DialogFooter>
     </div>
   );
 }
 
-function SshServer({ onDone }: { onDone: () => void }) {
+function SshServer({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
   const { text } = useTranslation();
   const [hosts, setHosts] = useState<string[]>([]);
   const [target, setTarget] = useState("");
@@ -365,44 +393,49 @@ function SshServer({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <form onSubmit={add} className="flex flex-col gap-3">
-      {hosts.length ? (
-        <>
-          <span className="text-fs-sm text-text-muted">{text("From your SSH configuration", "来自你的 SSH 配置")}</span>
-          <div className="flex flex-wrap gap-2">
-            {hosts.map((host) => (
-              <Button
-                key={host}
-                type="button"
-                variant="elevated"
-                size="sm"
-                aria-pressed={target === host}
-                className="font-mono"
-                onClick={() => setTarget(host)}
-              >
-                {host}
-              </Button>
-            ))}
-          </div>
-          <span className="pt-1 text-fs-sm text-text-muted">{text("Or type an address", "或者输入地址")}</span>
-        </>
-      ) : null}
-      <Input
-        autoFocus={!hosts.length}
-        spellCheck={false}
-        className={styles.authMono}
-        placeholder="user@host"
-        value={target}
-        onChange={(e) => setTarget(e.target.value)}
-      />
-      <p className="text-fs-sm text-text-muted">
-        {text(
-          "Keys come from your SSH agent and ~/.ssh/config. The connection is tested before you use it.",
-          "密钥来自你的 SSH agent 和 ~/.ssh/config。添加后会先测试连接。",
-        )}
-      </p>
-      {state.error ? <p className={`${styles.rowStatusError} [overflow-wrap:anywhere]`}>{state.error}</p> : null}
-      <Button type="submit" className="self-end" disabled={state.busy || !target.trim()}>{text("Add", "添加")}</Button>
+    <form onSubmit={add} className="flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+        {hosts.length ? (
+          <>
+            <span className="text-fs-sm text-text-muted">{text("From your SSH configuration", "来自你的 SSH 配置")}</span>
+            <div className="flex flex-wrap gap-2">
+              {hosts.map((host) => (
+                <Button
+                  key={host}
+                  type="button"
+                  variant="elevated"
+                  size="sm"
+                  aria-pressed={target === host}
+                  className="font-mono"
+                  onClick={() => setTarget(host)}
+                >
+                  {host}
+                </Button>
+              ))}
+            </div>
+            <span className="pt-1 text-fs-sm text-text-muted">{text("Or type an address", "或者输入地址")}</span>
+          </>
+        ) : null}
+        <Input
+          autoFocus={!hosts.length}
+          spellCheck={false}
+          className={styles.authMono}
+          placeholder="user@host"
+          value={target}
+          onChange={(e) => setTarget(e.target.value)}
+        />
+        <p className="text-fs-sm text-text-muted">
+          {text(
+            "Keys come from your SSH agent and ~/.ssh/config. The connection is tested before you use it.",
+            "密钥来自你的 SSH agent 和 ~/.ssh/config。添加后会先测试连接。",
+          )}
+        </p>
+        {state.error ? <p role="alert" className={`${styles.rowStatusError} [overflow-wrap:anywhere]`}>{state.error}</p> : null}
+      </div>
+      <DialogFooter className="shrink-0">
+        <Button type="button" variant="elevated" className="sm:mr-auto" disabled={state.busy} onClick={onBack}>{text("Back", "返回")}</Button>
+        <Button type="submit" disabled={state.busy || !target.trim()}>{text("Add", "添加")}</Button>
+      </DialogFooter>
     </form>
   );
 }
@@ -414,7 +447,7 @@ function agentPrompt(description: string, text: Text): string {
   );
 }
 
-function AskAgent({ onDone }: { onDone: () => void }) {
+function AskAgent({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
   const { text } = useTranslation();
   const [description, setDescription] = useState("");
 
@@ -428,24 +461,29 @@ function AskAgent({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <form onSubmit={start} className="flex flex-col gap-3">
-      <Textarea
-        autoFocus
-        rows={3}
-        value={description}
-        placeholder={text(
-          "The Ubuntu VM in UTM on this Mac; I want the agent to use its screen",
-          "这台 Mac 上 UTM 里的 Ubuntu 虚拟机，想让智能体操作它的屏幕",
-        )}
-        onChange={(e) => setDescription(e.target.value)}
-      />
-      <p className="text-fs-sm text-text-muted">
-        {text(
-          "Opens a new chat with this request. The agent finds the details, asks what it can't find, adds the device and tests it.",
-          "会打开一个新对话并填好请求。智能体自己查参数，查不到的再问你，然后添加并测试。",
-        )}
-      </p>
-      <Button type="submit" className="self-end" disabled={!description.trim()}>{text("Start", "开始")}</Button>
+    <form onSubmit={start} className="flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+        <Textarea
+          autoFocus
+          rows={3}
+          value={description}
+          placeholder={text(
+            "The Ubuntu VM in UTM on this Mac; I want the agent to use its screen",
+            "这台 Mac 上 UTM 里的 Ubuntu 虚拟机，想让智能体操作它的屏幕",
+          )}
+          onChange={(e) => setDescription(e.target.value)}
+        />
+        <p className="text-fs-sm text-text-muted">
+          {text(
+            "Opens a new chat with this request. The agent finds the details, asks what it can't find, adds the device and tests it.",
+            "会打开一个新对话并填好请求。智能体自己查参数，查不到的再问你，然后添加并测试。",
+          )}
+        </p>
+      </div>
+      <DialogFooter className="shrink-0">
+        <Button type="button" variant="elevated" className="sm:mr-auto" onClick={onBack}>{text("Back", "返回")}</Button>
+        <Button type="submit" disabled={!description.trim()}>{text("Start", "开始")}</Button>
+      </DialogFooter>
     </form>
   );
 }

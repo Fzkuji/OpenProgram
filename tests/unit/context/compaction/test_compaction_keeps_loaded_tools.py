@@ -230,9 +230,9 @@ def test_another_provider_reads_the_summary_first_and_offers_the_tool_in_its_arr
     summary = _compact(g, covered, ["scheduler"])
     messages = _messages(g, GEMINI)
     contents = _build_contents(Context(system_prompt="You help.", messages=messages, tools=[]), GEMINI)
-    assert contents[0].role == "model"
-    assert [p.text for p in contents[0].parts] == [summary.output]
-    assert not [p for c in contents for p in c.parts if p.function_call or p.function_response]
+    assert contents[0]["role"] == "model"
+    assert [p["text"] for p in contents[0]["parts"]] == [summary.output]
+    assert not [p for c in contents for p in c["parts"] if "functionCall" in p or "functionResponse" in p]
 
     from openprogram.models.providers.types import AgentTool
 

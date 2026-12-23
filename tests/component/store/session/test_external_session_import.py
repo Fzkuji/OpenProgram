@@ -1,4 +1,5 @@
 """Claude Code / Codex transcripts import as native sessions, idempotently."""
+import contextlib
 import json
 
 import pytest
@@ -6,7 +7,7 @@ import pytest
 from openprogram.state.store.session.nodes import Graph
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.state.store import SessionStore
-from openprogram.state.store.session.external_import import claude_code, codex, service
+from openprogram.state.store.session.external_import import claude_code, codex, ledger, service
 from openprogram.state.store.session.external_import.sanitize import clean_user_text
 
 
@@ -601,3 +602,86 @@ def test_live_imported_turn_grows_linearly_and_replays_losslessly(tmp_path):
             reopened.close()
     finally:
         store.close()
+
+
+def test_transcripts_read_in_another_process_get_their_state_here(homes, store, tmp_path, monkeypatch):
+    """The Utility host answers with plain rows; the state, the project and the ledger are added
+    by this process. No other process is waited for while the ledger is locked."""
+    monkeypatch.setattr(service, "_homes", lambda _homes, given=service._homes: given(homes))
+    monkeypatch.setattr("openprogram.state.store.session.external_import.ledger.default_root",
+                        lambda: tmp_path / "ledger")
+    held = []
+    ledger_lock = service.locked
+
+    @contextlib.contextmanager
+    def locked(root):
+        with ledger_lock(root) as ledger:
+            held.append(True)
+            yield ledger
+            held.clear()
+
+    monkeypatch.setattr(service, "locked", locked)
+
+    def elsewhere(agent):
+        assert not held
+        return json.loads(json.dumps(service.summaries(agent)))
+
+    here = service.list_candidates(store=store)
+    assert service.list_candidates(store=store, read_summaries=elsewhere) == here
+    assert [row["state"] for row in here] == ["new", "new"]
+    results = service.import_transcripts(store=store, agent_id="main", read_summaries=elsewhere)
+    assert [row["status"] for row in results] == ["created", "created"]
+    rows = service.list_candidates(store=store, read_summaries=elsewhere)
+    assert [row["state"] for row in rows] == ["imported", "imported"]
+    assert all(row["session_id"] for row in rows)
+
+
+def test_a_transcript_left_out_keeps_its_scan(homes, tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "_homes", lambda _homes, given=service._homes: given(homes))
+    monkeypatch.setattr(ledger, "default_root", lambda: tmp_path / "ledger")
+    assert len(service.summaries("claude-code")) == 1
+    before = ledger.load_scans()
+    assert service.summaries("claude-code", starting=lambda path: False) == []
+    assert ledger.load_scans() == before and len(before) == 1
+
+
+def test_two_listings_at_once_keep_the_scan_that_got_further(tmp_path):
+    here = tmp_path / "here.jsonl"
+    here.touch()
+
+    def scan(offset, inode=1):
+        return {"inode": inode, "cleaner": 1, "offset": offset}
+
+    ledger.save_scans({"a": scan(500), "b": scan(10), str(here): scan(5), "gone": scan(5)}, tmp_path)
+    ledger.save_scans({"a": scan(100), "b": scan(20), "c": scan(1)}, tmp_path)
+    assert ledger.load_scans(tmp_path) == {"a": scan(500), "b": scan(20), "c": scan(1), str(here): scan(5)}
+    ledger.save_scans({"a": scan(100, inode=2)}, tmp_path)  # the file was replaced
+    assert ledger.load_scans(tmp_path)["a"] == scan(100, inode=2)
+
+
+def test_a_scan_of_a_transcript_rewritten_shorter_replaces_the_longer_one(tmp_path):
+    """Kept, the old one would be found past the file's end and drop at every listing, until
+    the file grew past it and the title came from lines that are gone."""
+    transcript = tmp_path / "one.jsonl"
+    transcript.write_text("x" * 50)
+    ledger.save_scans({str(transcript): {"inode": 1, "cleaner": 1, "offset": 500}}, tmp_path)
+    shorter = {str(transcript): {"inode": 1, "cleaner": 1, "offset": 50}}
+    ledger.save_scans(shorter, tmp_path)
+    assert ledger.load_scans(tmp_path) == shorter
+
+
+def test_the_scan_cache_waits_for_who_is_writing_it(tmp_path):
+    import threading
+    import time
+
+    from openprogram.state.store.session.files.session_lock import registry_file_lock
+
+    ledger.save_scans({"a": {"offset": 1}}, tmp_path)
+    out = []
+    with registry_file_lock(tmp_path, ledger._SCANS_LOCK):
+        reader = threading.Thread(target=lambda: out.append(ledger.load_scans(tmp_path)))
+        reader.start()
+        time.sleep(0.2)
+        assert out == []
+    reader.join(5)
+    assert out == [{"a": {"offset": 1}}]

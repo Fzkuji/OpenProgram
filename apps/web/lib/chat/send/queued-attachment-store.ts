@@ -6,7 +6,8 @@
  *
  * localStorage carries the row with `attachmentsStored`; a restored row waits
  * (`attachmentsPending`) until its files are read back, and never sends
- * without them.
+ * without them. The bytes stay while the row is being sent, until the server
+ * answered: a page that closes first could not write them back in time.
  */
 import {
   deleteQueuedAttachments,
@@ -14,7 +15,7 @@ import {
   saveQueuedAttachments,
   type StoredAttachments,
 } from "@/components/chat/composer/attach/attach-idb";
-import { queuedHasAttachments, snapshotQueuedAttachments, type QueuedAttachments } from "./queued-attachments";
+import { queuedAttachmentIds, queuedFilesReady, queuedHasAttachments, snapshotQueuedAttachments, type QueuedAttachments } from "./queued-attachments";
 
 export interface QueuedAttachmentBackend {
   save(rowId: string, data: StoredAttachments): Promise<void>;
@@ -34,7 +35,7 @@ export function setQueuedAttachmentBackend(next: QueuedAttachmentBackend | null)
   backend = next ?? indexedDbBackend;
 }
 
-type Row = QueuedAttachments & { id: string; attachmentsPending?: boolean };
+type Row = QueuedAttachments & { id: string; attachmentsPending?: boolean; storedAttachmentIds?: string[] };
 type Queues = Record<string, Row[]>;
 
 // Writes run one after another: a row removed for sending and restored after
@@ -48,9 +49,27 @@ function serial(write: () => Promise<void>): Promise<void> {
 function rowsWithFiles(queues: Queues): Map<string, Row> {
   const rows = new Map<string, Row>();
   for (const list of Object.values(queues)) {
-    for (const row of list) if (queuedHasAttachments(row) || row.attachmentsPending) rows.set(row.id, row);
+    for (const row of list) if (queuedHasAttachments(row) || row.attachmentsPending || row.storedAttachmentIds) rows.set(row.id, row);
   }
   return rows;
+}
+
+/** Rows out of the queue whose send waits for its ACK, with their session. */
+const sending = new Map<string, string>();
+
+/** `rowId` leaves the queue to be sent: its files stay stored. */
+export function holdQueuedAttachments(sessionId: string, rowId: string): void {
+  sending.set(rowId, sessionId);
+}
+
+/** The send is settled and its row does not come back. */
+export function releaseQueuedAttachments(rowId: string): void {
+  if (sending.delete(rowId)) void serial(() => backend.remove(rowId));
+}
+
+/** The conversation is gone, and its sends with it. */
+export function releaseSessionAttachments(sessionId: string): void {
+  for (const [rowId, owner] of [...sending]) if (owner === sessionId) releaseQueuedAttachments(rowId);
 }
 
 /** Store the files of rows that gained or changed them; drop the files of
@@ -59,25 +78,32 @@ export function syncQueuedAttachments(previous: Queues, next: Queues): Promise<v
   const before = rowsWithFiles(previous);
   const after = rowsWithFiles(next);
   for (const [id, row] of after) {
+    // Back in the queue, or never sent.
+    sending.delete(id);
     const old = before.get(id);
-    if (!queuedHasAttachments(row) || (old && old.images === row.images && old.docs === row.docs)) continue;
+    if (!queuedHasAttachments(row) || old?.attachmentsPending || (old && old.images === row.images && old.docs === row.docs)) continue;
     const data = { images: row.images ?? [], docs: row.docs ?? [] };
     void serial(() => backend.save(id, data));
   }
-  for (const id of before.keys()) if (!after.has(id)) void serial(() => backend.remove(id));
+  for (const id of before.keys()) if (!after.has(id) && !sending.has(id)) void serial(() => backend.remove(id));
   return writes;
 }
 
 /** Read a restored row's files back; null when they are gone. */
-export async function restoreQueuedAttachments(rowId: string): Promise<Required<QueuedAttachments> | null> {
+export async function restoreQueuedAttachments(rowId: string, expected: readonly string[] = []): Promise<Required<QueuedAttachments> | null> {
   await writes;
   const stored = await backend.load(rowId).catch(() => null);
-  if (!stored || (!stored.images.length && !stored.docs.length)) return null;
+  if (!stored || !Array.isArray(stored.images) || !Array.isArray(stored.docs) || !queuedHasAttachments(stored)) return null;
   // The queue previews from data URLs; drop the object URLs the read made.
   for (const image of stored.images) {
-    if (image.previewUrl?.startsWith("blob:")) {
+    if (image?.previewUrl?.startsWith("blob:")) {
       try { URL.revokeObjectURL(image.previewUrl); } catch { /* ignore */ }
     }
   }
+  // The row and the bytes commit to different stores. A partial write
+  // or the previous edit's file set cannot satisfy this send.
+  if (!queuedFilesReady(stored)) return null;
+  const ids = queuedAttachmentIds(stored);
+  if (expected.length && (expected.length !== ids.length || expected.some((id, i) => id !== ids[i]))) return null;
   return snapshotQueuedAttachments(stored);
 }

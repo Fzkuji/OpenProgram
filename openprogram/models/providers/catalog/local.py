@@ -1,6 +1,10 @@
 """Explicit local-server identity; unrelated cloud providers retain auth requirements."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 LOCAL_PROVIDERS = {
     "ollama": ("Ollama", 11434),
     "lmstudio": ("LM Studio", 1234),
@@ -10,12 +14,44 @@ LOCAL_PROVIDERS = {
 }
 
 
+#: The configured local providers one synchronous catalog read settled on (see
+#: :func:`local_provider_snapshot`); ``None`` outside one.
+_pinned: ContextVar[list[frozenset[str]] | None] = ContextVar("local_provider_snapshot", default=None)
+
+
+@contextmanager
+def local_provider_snapshot() -> Iterator[None]:
+    """Settle which configured providers are local once for one synchronous catalog read.
+
+    Such a read asks about each of several hundred providers up to five
+    times, and every ask checks the configuration file. Never crosses requests."""
+    token = _pinned.set([])
+    try:
+        yield
+    finally:
+        _pinned.reset(token)
+
+
+def _configured_local() -> frozenset[str]:
+    from ..settings.config_read import read_providers_config
+    return frozenset(provider_id for provider_id, config in read_providers_config().items()
+                     if _marked_local(config))
+
+
+def _marked_local(config: object) -> bool:
+    return isinstance(config, dict) and config.get("source") == "custom" and config.get("local") is True
+
+
 def is_local_provider(provider_id: str) -> bool:
     if provider_id in LOCAL_PROVIDERS:
         return True
-    from ..settings.config_read import read_providers_config
-    config = read_providers_config().get(provider_id) or {}
-    return config.get("source") == "custom" and config.get("local") is True
+    pinned = _pinned.get()
+    if pinned is None:
+        from ..settings.config_read import read_providers_config
+        return _marked_local(read_providers_config().get(provider_id))
+    if not pinned:
+        pinned.append(_configured_local())
+    return provider_id in pinned[0]
 
 
 def validate_local_url(url: str) -> None:

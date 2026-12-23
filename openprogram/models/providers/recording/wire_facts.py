@@ -61,7 +61,7 @@ def wire_effort(wire: str, body: dict[str, Any]) -> Any:
 def wire_facts(request: Any) -> dict[str, Any]:
     """What one captured request carried (module docstring). Only names and
     digests are kept."""
-    units = request.units()
+    units = request.head_units()
     tools = [unit for unit in units if unit.label.startswith("tools:")]
     system = [unit for unit in units if unit.label == "system" or unit.label.startswith("system:")]
     body = request.body

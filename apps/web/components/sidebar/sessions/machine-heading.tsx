@@ -42,8 +42,10 @@ function MachineAway({ machineId }: { machineId: string }) {
 }
 
 /** The heading of a computer's group: its system's logo, its name, and a menu that pins it. */
-export function MachineSectionHeader({ machineId, count, collapsed, onToggle }: {
+export function MachineSectionHeader({ machineId, name, count, collapsed, onToggle }: {
   machineId: string;
+  /** What its projects call it, where Settings does not list it. */
+  name?: string;
   /** The computer's chats, loaded or not. */
   count: number;
   collapsed: boolean;
@@ -64,7 +66,7 @@ export function MachineSectionHeader({ machineId, count, collapsed, onToggle }: 
       machineId={machineId}
       icon={<MachineIcon machine={local ? null : machine} size={20} quiet />}
       iconFlip={`system:${machineId}`}
-      name={local ? text("This computer", "这台电脑") : nameOf(machine, machineId)}
+      name={local ? text("This computer", "这台电脑") : nameOf(machine, name ?? machineId)}
       count={count}
       running={running}
       attention={attention}

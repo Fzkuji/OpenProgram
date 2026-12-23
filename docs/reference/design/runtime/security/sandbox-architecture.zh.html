@@ -69,7 +69,7 @@
 <tr><th scope="row">竞争与重启</th><td>设置变更期间发布的等待，在旧运行时释放取消令牌后复查。启动恢复重新评估已持久化的变更。过期、取消或完成的工作不会复活。</td></tr>
 <tr><th scope="row">派生 Agent</th><td>可信派生接纳时，运行中的 Owner 父级把有效模式和规则写入子级不可变输入，绑定同一主体和确切的运行父级。交互式父级先解析最新确认模式；嵌套的非交互父级传递已冻结快照。已有输入不改写。子级保持非交互：无人批准的 ask 被拒绝；继承的 Bypass permissions 只跳过普通审批。</td></tr>
 <tr><th scope="row">不接受实时覆盖</th><td>独立定时任务、已配对频道、无关会话</td></tr>
-<tr><th scope="row">Plan</th><td>在工具边界强制，切入后已提议的写入也被阻止。工具目录保持稳定，中途切出不破坏续接。只能从选择器进入；<code translate="no">exit_plan_mode</code> 恢复之前的模式。</td></tr>
+<tr><th scope="row">Plan</th><td>在工具边界强制，切入后已提议的写入也被阻止。工具目录保持稳定，中途切出不破坏续接。只能从选择器进入；<code translate="no">exit_plan_mode</code> 把本轮所在分支恢复到之前的模式。</td></tr>
 <tr><th scope="row">已存模式</th><td>没有带版本状态时，可读取已有的 <code translate="no">permission_mode</code></td></tr>
 <tr><th scope="row">一次性批准</th><td>自更新和无法表示精确规则的操作只提供单次允许；规范校验强制同一范围列表。答复经服务器确认才算数；重新加载后执行版本必须匹配；允许的范围由服务决定。</td></tr>
 </tbody>

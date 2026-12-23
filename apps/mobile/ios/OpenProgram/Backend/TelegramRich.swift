@@ -463,6 +463,15 @@ enum TelegramRich {
         return .pageBlockParagraph(.init(text: .textConcat(.init(texts: buttons))))
     }
 
+    private static func makeShowMoreButton(turn: Int, rowIndex: Int, place: Int, zh: Bool) -> Api.PageBlock {
+        return .pageBlockParagraph(.init(text: .textButton(.init(
+            flags: 0,
+            text: .textPlain(.init(text: zh ? "显示更多" : "Show more")),
+            type: .inlineButtonTypeCallback(.init(flags: 0, data: Buffer(data: Data("opr:\(turn):\(rowIndex):\(place)".utf8)))),
+            style: nil
+        ))))
+    }
+
     private static func statusCardBlock(for group: [[String: Any]], running: Bool, groupIndex: Int = 0, thinkingContext: ThinkingContext? = nil) -> Api.PageBlock? {
         let zh = self.isChinese
         var thinkingTexts: [String] = []
@@ -624,9 +633,18 @@ enum TelegramRich {
                 }
             }
 
-            let rawResult = self.plain(block["result"], limit: 1500).trimmingCharacters(in: .whitespacesAndNewlines)
+            let result = TelegramToolResult.text(of: block["result"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            var rawResult = self.truncate(result, limit: TelegramToolResult.shown(block))
+            // The server sends only the start of an older result in a long turn.
+            if TelegramToolResult.isPartial(block), !rawResult.isEmpty, !rawResult.hasSuffix("…") {
+                rawResult += "…"
+            }
             if !rawResult.isEmpty {
                 inside.append(.pageBlockPreformatted(.init(text: .textPlain(.init(text: rawResult)), language: "")))
+                let more = TelegramToolResult.isPartial(block) || result.count > TelegramToolResult.shown(block)
+                if more, let ctx = thinkingContext, let place = block["place"] as? Int {
+                    inside.append(self.makeShowMoreButton(turn: ctx.turn, rowIndex: ctx.rowIndex, place: place, zh: zh))
+                }
             }
         }
 
@@ -638,7 +656,7 @@ enum TelegramRich {
             }
             let display = thinkingContext?.overrides[groupIndex]
             let activeMode = display?.mode ?? .original
-            let keepOpen = (display?.keepExpanded == true) || activeMode != .original
+            let keepOpen = (display?.keepExpanded == true) || activeMode != .original || toolBlocks.contains { $0["shown"] != nil }
             let detailsFlags: Int32 = keepOpen ? (1 << 0) : 0
             cardBlocks.append(.pageBlockDetails(.init(flags: detailsFlags, blocks: inside, title: .textPlain(.init(text: toggleTitle)))))
         } else {
@@ -675,6 +693,9 @@ enum TelegramRich {
                     result += "\u{1}q\(name)\(inputCount)"
                 } else {
                     result += "\u{1}f\(name)\(inputCount):\(resultCount):\(isRun):\(isErr)"
+                    if let shown = block["shown"] as? Int {
+                        result += ":\(shown)"
+                    }
                 }
             default:
                 break
@@ -734,7 +755,7 @@ enum TelegramRich {
                     page += self.blocks(text, context: context)
                 }
             case "thinking", "tool":
-                pendingGroup.append(block)
+                pendingGroup.append(block.merging(["place": index]) { $1 })
                 if index == lastNonTextIndex {
                     pendingHasLastNonText = true
                 }

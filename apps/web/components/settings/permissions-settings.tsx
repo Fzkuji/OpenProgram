@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { SolarIcon } from "@/components/solar-icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { Switch } from "@/components/ui/switch";
 import {
   PERMISSIONS_CONTEXT_EVENT,
@@ -254,9 +255,7 @@ export function PermissionsSettings() {
             <Badge variant="warning" dot>
               {needsRestart ? text("Restart to apply", "需重启生效") : text("Needs attention", "需授权")}
             </Badge>
-          ) : (
-            <span className="text-fs-sm text-text-muted">{text("Checking…", "检查中…")}</span>
-          )}
+          ) : null}
         </SettingsRow>
       </SettingsSection>
 
@@ -268,10 +267,14 @@ export function PermissionsSettings() {
         )}
       >
         {rows.length === 0 ? (
-          <SettingsRow
-            label={access.isLoading ? text("Checking permissions…", "正在检测系统权限…") : text("No OS capability entries", "暂无可配置的系统权限项")}
-            description={access.isError ? text("Could not reach local worker permission probe.", "暂时无法连接到本地权限检测服务。") : undefined}
-          />
+          access.isLoading ? (
+            <DelayedLoading loading rows={4} compact className="py-2" />
+          ) : (
+            <SettingsRow
+              label={text("No OS capability entries", "暂无可配置的系统权限项")}
+              description={access.isError ? text("Could not reach local worker permission probe.", "暂时无法连接到本地权限检测服务。") : undefined}
+            />
+          )
         ) : (
           rows.map((row) => {
             const ready = row.status === "granted" && !row.restart_required;

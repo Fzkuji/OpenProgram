@@ -17,51 +17,75 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from pathlib import Path
+from threading import Lock
 from typing import Any, TYPE_CHECKING
 
 from .backend import MemoryWriteFailureCode, WriteFailure
-from .project_layer import written_elsewhere
 from .management import load_memory_config, organize_topics
 from .management.agent import _run_agent
 from .management.api import extract_facts, render_writer_task
 from .management.transaction import (
+    BatchCommit,
     TransactionError,
     git_commit_state,
+    session_write_lock,
     workspace_write_lock,
+)
+from .runtime.batch_sources import (
+    BatchSources,
+    marked_ids as _marked_ids,
+    pending_turns,
 )
 from .runtime.online import OnlineMemoryRuntime
 from .runtime.state import ChatTurn
-from .chat_references import citable, is_runtime_turn, observed_at
+from .chat_references import observed_at
+from .policy import source_matches_execution
+from .waiting_turns import (
+    IMPORTED_SOURCE,
+    WRITTEN_NODE_MARKER as WRITTEN_NODE_MARKER,
+    scheduled_branch as _scheduled_branch,
+    turn_source,
+)
 
 if TYPE_CHECKING:
     from .writer_agent import MemoryWriterAgent
 
 logger = logging.getLogger(__name__)
 
-# Persisted in session-node metadata. The value is historical — it dates
-# from when the subsystem carried a code name — and it stays as written:
-# changing it would orphan every node already marked.
-WRITTEN_NODE_MARKER = "memory_written_scriptorium"
 
-#: ``source`` of a turn imported from another tool's conversation history.
-IMPORTED_SOURCE = "import"
+class _PendingCompactions:
+    """An empty pass may retire only the compaction that started it."""
 
-#: Conversations whose context was compacted in this process and that
-#: still owe memory turns: with ``memory.writer.trigger`` at
-#: ``compaction``, each of their following turns writes one batch until
-#: none is left. Lost on restart, where the idle watcher takes over.
-_compacted: set[str] = set()
+    def __init__(self) -> None:
+        self._requests: dict[str, object] = {}
+        self._lock = Lock()
+
+    def note(self, session_id: str) -> None:
+        with self._lock:
+            self._requests[session_id] = object()
+
+    def ticket(self, session_id: str) -> object | None:
+        with self._lock:
+            return self._requests.get(session_id)
+
+    def discard(self, session_id: str, ticket: object | None = None) -> None:
+        with self._lock:
+            if ticket is None or self._requests.get(session_id) is ticket:
+                self._requests.pop(session_id, None)
+
+
+# The idle watcher handles conversations still owed a write after restart.
+_compacted = _PendingCompactions()
 
 
 def note_compacted(session_id: str) -> None:
     """Record that ``session_id`` was compacted: its turns are now due."""
     if session_id:
-        _compacted.add(session_id)
+        _compacted.note(session_id)
 
 
 def write_due(session_id: str) -> bool:
-    return session_id in _compacted
-
+    return _compacted.ticket(session_id) is not None
 
 
 def _agent(
@@ -103,62 +127,33 @@ def _counter() -> Callable[[str], int]:
     return TokenCounter.resolve(requested_model="claude").count
 
 
-def _text_of(message: dict[str, Any]) -> str:
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = [
-            block.get("text", "")
-            for block in content
-            if isinstance(block, dict) and block.get("type") == "text"
-        ]
-        return "\n".join(part for part in parts if part)
-    return ""
-
-
 def _records(
     session_id: str, messages: list[dict[str, Any]]
 ) -> list[ChatTurn]:
     """Conversation turns as a write reads them, in session order.
 
-    Only what a person said and what the assistant replied, from speakers
-    whose words may become memory (``chat_refs.citable``). Tool calls and
-    their results are the machinery of a turn, not its content, and so are
-    the runtime's own scheduling turns.
+    The words that may become memory (``waiting_turns.turn_source``), from
+    turns this execution's memory policy covers.
     """
-    from openprogram.state.authority import is_legacy_message, normalize_authority
-
     imported = load_memory_config().writer_imported_sessions
     rows: list[ChatTurn] = []
     for index, message in enumerate(messages):
-        if message.get("role") not in ("user", "assistant"):
-            continue
+        if message.get("session_id") and message["session_id"] != session_id:
+            raise TransactionError("SOURCE_NOT_ALLOWED", "memory source belongs to another session")
         if not imported and message.get("source") == IMPORTED_SOURCE:
             # Another tool's history, brought in to be read here. Writing
             # it is a setting (memory.writer.imported_sessions).
             continue
-        if is_runtime_turn(message) or not _text_of(message).strip():
+        source = turn_source(message)
+        if source is None or not source_matches_execution(message):
             continue
-        message_id = str(message.get("id") or "").strip()
-        if not message_id:
-            raise ValueError("memory source message requires a stable id")
-        authority = normalize_authority(message)
-        if not authority and not is_legacy_message(message):
-            # A node this build wrote always carries authority. Missing it
-            # means the turn reached here by a path that never attributed
-            # it, so it is refused rather than written and believed.
-            raise ValueError(
-                "memory source message requires authority: " + message_id
-            )
-        if not citable(message):
-            continue
+        authority = source.authority
         rows.append(ChatTurn(
             session_id=session_id or "session",
-            message_id=message_id,
+            message_id=source.message_id,
             ordinal=index,
             role=message["role"],
-            content=_text_of(message),
+            content=source.text,
             timestamp=observed_at(message.get("timestamp")),
             speaker_id=authority.get("speaker_id", message.get("speaker_id")),
             speaker_display=authority.get(
@@ -169,21 +164,8 @@ def _records(
     return rows
 
 
-def _marked_ids(
-    messages: list[dict[str, Any]], workspace_id: str,
-) -> set[str]:
-    return {
-        str(message.get("id"))
-        for message in messages
-        if message.get("id") and (
-            message.get(WRITTEN_NODE_MARKER) == workspace_id
-            or message.get(WRITTEN_NODE_MARKER) in written_elsewhere()
-        )
-    }
-
-
 def _first_batch(
-    records: list[ChatTurn], counter: Any, threshold: int
+    records: list[ChatTurn], counter: Any, threshold: int, *, start: int = 0,
 ) -> list[ChatTurn]:
     """The leading turns that together reach the threshold.
 
@@ -192,11 +174,11 @@ def _first_batch(
     one model call can hold.
     """
     total = 0
-    for index, record in enumerate(records):
-        total += counter(record.content)
+    for index in range(start, len(records)):
+        total += counter(records[index].content)
         if total >= threshold:
-            return records[:index + 1]
-    return records
+            return records[start:index + 1]
+    return records[start:]
 
 
 def write_batch(
@@ -207,6 +189,7 @@ def write_batch(
     turns: list[tuple[str, str]],
     refs: list[str],
     config: Any = None,
+    batch_commit: BatchCommit | None = None,
 ) -> list[str] | None:
     """Write one batch in two phases. The changed topic files, ``[]`` when
     the batch holds nothing worth keeping, None when it is still owed.
@@ -225,6 +208,8 @@ def write_batch(
     facts = extract_facts(memory_dir, agent=agent, sessions=sessions, config=config)
     if facts == []:
         return []
+    if batch_commit is not None:
+        batch_commit.validate()
     audit = _run_agent(
         memory_dir,
         agent=agent,
@@ -232,6 +217,7 @@ def write_batch(
         config=config,
         stage="write",
         allowed_new_source_refs=set(refs),
+        batch_commit=batch_commit,
     )
     changed = _changed_files(audit)
     if not changed:
@@ -288,11 +274,9 @@ def _write_session(
         root, token_counter=counter, token_threshold=token_threshold,
         memory_config=memory_config,
     )
-    marked_ids = _marked_ids(messages, workspace_id)
-    pending = runtime.pending(records, marked_ids)
+    pending = pending_turns(records, messages, workspace_id)
     if not pending:
         return False
-    pending = _first_batch(pending, counter, token_threshold)
 
     agent = None
 
@@ -302,7 +286,10 @@ def _write_session(
             agent = _agent(model, session_model=chat_model(messages))
         return agent
 
-    def writer(space: Any, batch: tuple[ChatTurn, ...]) -> list[str] | None:
+    def commit_repair() -> None:
+        git_commit_state(root, "memory: verify batch")
+
+    def writer(commit: BatchCommit, batch: tuple[ChatTurn, ...]) -> list[str] | None:
         observed = next(
             (
                 record.timestamp[:10]
@@ -313,8 +300,8 @@ def _write_session(
         turns = [(r.speaker_label, r.content) for r in batch]
         refs = [r.ref for r in batch]
         changed = write_batch(
-            space.memory_dir, agent=get_agent(), observation_date=observed,
-            turns=turns, refs=refs, config=memory_config,
+            commit.memory_dir, agent=get_agent(), observation_date=observed,
+            turns=turns, refs=refs, config=memory_config, batch_commit=commit,
         )
         if not changed:
             return changed
@@ -322,28 +309,32 @@ def _write_session(
             from .management.verification import verify_after_write
 
             changed = sorted({*changed, *verify_after_write(
-                space.memory_dir, agent=get_agent(),
+                commit.memory_dir, agent=get_agent(),
                 observation_date=observed, turns=turns, refs=refs,
+                batch_commit=BatchCommit(root, commit.validate, commit_repair),
             )})
         return changed
 
-    def mark(batch: tuple[ChatTurn, ...]) -> None:
-        db.merge_node_metadata_batch(session_id, {
-            record.message_id: {WRITTEN_NODE_MARKER: workspace_id}
-            for record in batch
-        })
-
-    # Short wait: a chat session writing right now is ordinary, and the
-    # next turn brings this back around. The busy workspace raises
-    # rather than becoming a bare False, because a caller that cannot
-    # tell "not enough to write yet" from "somebody else holds the
-    # lock" has nothing truthful to report about either.
-    with workspace_write_lock(root, timeout_s=1.0):
+    # Reserve only this session across model calls. Another session's
+    # writer or an interactive edit needs the workspace only briefly.
+    with session_write_lock(root, session_id):
+        start = 0
+        while start < len(pending):
+            offer = _first_batch(pending, counter, token_threshold, start=start)
+            with workspace_write_lock(root, timeout_s=1.0):
+                sources = BatchSources(db, session_id, workspace_id, messages, offer)
+                selected = sources.select(offer)
+            if selected:
+                break
+            # An older snapshot may include whole batches already committed.
+            start += len(offer)
+        else:
+            return False
         wrote = runtime.process(
-            pending,
+            selected,
             writer,
-            marked_ids=marked_ids,
-            mark=mark,
+            validate=sources.validate,
+            mark=sources.mark,
             force=force,
             history_message=f"memory: write {_session_label(db, session_id)}",
         )
@@ -369,10 +360,7 @@ def _pending(
     records = _records(session_id, messages)
     if not records:
         return []
-    workspace_id = store.workspace_id()
-    return OnlineMemoryRuntime(
-        store.ensure(), token_counter=_counter()
-    ).pending(records, _marked_ids(messages, workspace_id))
+    return pending_turns(records, messages, store.workspace_id())
 
 
 def _eligible_session_branches(
@@ -381,32 +369,16 @@ def _eligible_session_branches(
     fallback: list[dict[str, Any]] | None,
 ) -> list[tuple[str | None, list[dict[str, Any]]]]:
     """Current head path first, followed by the other live tip paths."""
+    from openprogram.state.store.session.session_store.branches import live_heads
+
     session = db.get_session(session_id)
-    current = (session or {}).get("head_id")
-    heads: list[str] = [current] if current else []
-    for branch in db.list_branches(session_id):
-        head = branch.get("head_msg_id")
-        if head and not branch.get("archived") and head not in heads:
-            heads.append(head)
+    heads = live_heads((session or {}).get("head_id"), db.list_branches(session_id))
     branches = [
         (head, db.get_branch(session_id, head) or []) for head in heads
     ]
     if not branches and fallback is not None:
         branches.append((None, fallback))
     return [branch for branch in branches if not _scheduled_branch(branch[1])]
-
-
-def _scheduled_branch(rows: list[dict[str, Any]]) -> bool:
-    """Whether a branch ends in a run the scheduler started.
-
-    Routine runs are not memory sources, whether they finished or were
-    cut off. A branch the owner went on to reply on ends in their own row
-    and stays eligible.
-    """
-    last_user = next(
-        (row for row in reversed(rows) if row.get("role") == "user"), None
-    )
-    return last_user is not None and last_user.get("source") == "scheduler"
 
 
 def _force_branches(
@@ -519,6 +491,8 @@ def write(session_id: str, messages=None, *, token_threshold: int, force=False,
           due: bool = False):
     """Restore durable policy separately for each authorized destination."""
     from .policy import current, eligible, from_snapshot, node_policy, scope
+
+    ticket = _compacted.ticket(session_id) if due else None
     rows = messages if messages is not None else _branch(session_id)
     if force and session_id:
         _, branches = _force_branches(session_id, messages)
@@ -541,8 +515,8 @@ def write(session_id: str, messages=None, *, token_threshold: int, force=False,
         policies[key] = policy
     if not session_id:
         return _write_workspace(session_id, messages, token_threshold=token_threshold, force=force)
-    if due and not policies:
-        _compacted.discard(session_id)
+    if ticket is not None and not policies:
+        _compacted.discard(session_id, ticket)
     from .project_layer import write_target
     wrote_any: list[bool] = []
     for policy in policies.values():
@@ -556,8 +530,8 @@ def write(session_id: str, messages=None, *, token_threshold: int, force=False,
     # The compaction's pending turns are written once no memory the session
     # writes to took a batch this turn; one memory running out first leaves
     # the others their turns.
-    if due and not force and policies and not any(wrote_any):
-        _compacted.discard(session_id)
+    if ticket is not None and not force and policies and not any(wrote_any):
+        _compacted.discard(session_id, ticket)
     return None
 
 

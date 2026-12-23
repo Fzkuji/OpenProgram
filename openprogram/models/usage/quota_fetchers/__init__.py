@@ -475,10 +475,9 @@ def after_failure(provider: str, exc: BaseException) -> None:
     try:
         if fetcher_for(provider) is None:
             return
-        from openprogram.models.providers.failures.errors import _PERMANENT_MARKERS_QUOTA
+        from openprogram.models.providers.failures.errors import is_quota_spent
         status = getattr(exc, "http_status", None) or getattr(exc, "status_code", None)
-        text = f"{exc} {getattr(exc, 'error_text', '') or ''}".lower()
-        if status in (402, 429) or any(marker in text for marker in _PERMANENT_MARKERS_QUOTA):
+        if status in (402, 429) or is_quota_spent(f"{exc} {getattr(exc, 'error_text', '') or ''}"):
             refresh_later([provider], reason="failure")
     except Exception:
         _log.debug("quota read after a failure not scheduled", exc_info=True)

@@ -59,7 +59,7 @@ except Exception:
 </details>
 
 <h2 id="5-the-gate">门禁</h2>
-<pre translate="no"><code>.venv/bin/ruff check .</code></pre>
+<pre translate="no"><code>.venv/bin/ruff check --no-cache openprogram tests scripts</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">捕获</th></tr></thead>
 <tbody>
@@ -77,12 +77,13 @@ except Exception:
 <tr><th scope="row"><code translate="no">RUF006</code></th><td>没有引用的任务，可能运行到一半被回收；用 <code translate="no">host._platform.asyncio.run_in_background</code> 启动，它保留引用并记录失败</td></tr>
 <tr><th scope="row"><code translate="no">B039</code>、<code translate="no">B008</code></th><td>可变的 <code translate="no">ContextVar</code> 默认值、参数默认值里的调用：所有使用共享同一个值。FastAPI 参数标记和冻结 dataclass 列为不可变</td></tr>
 <tr><th scope="row"><code translate="no">B033</code>、<code translate="no">F811</code>、<code translate="no">PLE0605</code></th><td>集合里重复的成员、被后面同名定义遮住的定义、不是列表或元组的 <code translate="no">__all__</code></td></tr>
+<tr><th scope="row"><code translate="no">F821</code></th><td>引用未定义的名称，包括重命名后残留的旧名称、异常处理器中未定义的日志记录器，以及延迟求值的类型注解中缺失的类型</td></tr>
 <tr><th scope="row"><code translate="no">ASYNC110</code>、<code translate="no">ASYNC230</code>、<code translate="no">ASYNC240</code></th><td>轮询条件的 sleep 循环、异步函数里阻塞的文件和路径 I/O：会卡住事件循环。慢操作交给 <code translate="no">asyncio.to_thread</code> 或普通 <code translate="no">def</code> 路由</td></tr>
 </tbody>
 </table>
 <h3 id="scope">范围</h3>
 <ul>
-<li>覆盖整个 <code translate="no">openprogram/</code>。<code translate="no">tests/</code> 和 <code translate="no">scripts/</code> 静默：测试故意吞异常以断言后续行为，并按名字重定义 fixture；脚本手动运行。</li>
+<li>这些规则覆盖 <code translate="no">openprogram/</code>。门禁还使用 <code translate="no">F821</code> 检查 <code translate="no">tests/</code> 和 <code translate="no">scripts/</code> 中未定义的名称。这两个目录关闭了其余规则，允许测试重定义 fixture、脚本打印结果。</li>
 <li><code translate="no">per-file-ignores</code> 的 <code translate="no">*</code> 跨越 <code translate="no">/</code>，所以 <code translate="no">openprogram/*.py</code> 会静默每个模块。新模式要对照嵌套文件检查。</li>
 <li><code translate="no">BLE001</code> 关闭：记录日志并降级的边界处理器是正确设计，按“边界”一节评审。</li>
 <li>Ruff 只查这些规则；格式和导入顺序不管。<code translate="no">B904</code> 和 <code translate="no">B905</code> 关闭：在处理器里抛出的异常 Python 会保留原因，大多数 <code translate="no">zip</code> 配对的列表按构造等长。</li>
@@ -102,11 +103,11 @@ except Exception:
 <p class="note"><code translate="no">T201</code> 静默范围：<code translate="no">openprogram/interfaces/cli/**</code>、worker 命令（<code translate="no">operations/worker/lifecycle.py</code>、<code translate="no">runner.py</code>、<code translate="no">startup_log.py</code>、<code translate="no">services/**</code>）、<code translate="no">operations/self_update/**</code>、<code translate="no">models/providers/recording/**</code>、<code translate="no">**/probe_thinking.py</code>。</p>
 
 <h3 id="process-logging">进程日志</h3>
-<p>库代码不配置 logging。每个入口调用一次 <code translate="no">openprogram/host/process_logging.py</code> 的 <code translate="no">configure_process_logging()</code>：根 logger 上一个 stderr 处理器，格式 <code translate="no">%(asctime)s %(levelname)s %(name)s: %(message)s</code>，<code translate="no">httpx</code>、<code translate="no">httpcore</code>、<code translate="no">websockets</code>、<code translate="no">asyncio</code>、<code translate="no">mcp</code> 保持 <code translate="no">WARNING</code>（<code translate="no">DEBUG</code> 时全量输出）。</p>
+<p>库代码不配置 logging。每个入口调用一次 <code translate="no">openprogram/host/process_logging.py</code> 的 <code translate="no">configure_process_logging()</code>：根 logger 上一个 stderr 处理器，格式 <code translate="no">%(asctime)s %(levelname)s %(name)s: %(message)s</code>，带日期（终端上只有时间），<code translate="no">httpx</code>、<code translate="no">httpcore</code>、<code translate="no">websockets</code>、<code translate="no">asyncio</code>、<code translate="no">mcp</code> 保持 <code translate="no">WARNING</code>（<code translate="no">DEBUG</code> 时全量输出）。</p>
 <table class="stack">
 <thead><tr><th scope="col">进程</th><th scope="col">默认</th><th scope="col">原因</th></tr></thead>
 <tbody>
-<tr><th scope="row">Worker（<code translate="no">run_foreground</code>）</th><td><code translate="no">INFO</code></td><td>stdout 和 stderr 就是 worker 日志，与 <code translate="no">[worker +12.3s]</code> 行并列</td></tr>
+<tr><th scope="row">Worker（<code translate="no">run_foreground</code>）</th><td><code translate="no">INFO</code></td><td>stdout 和 stderr 就是 worker 日志，与 <code translate="no">[worker +12.3s]</code> 行并列。这个文件保存多次启动的内容，所以 <code translate="no">date_every_line()</code> 在每一行前写上日期，包括 traceback 和 print 的行；utility host 也一样</td></tr>
 <tr><th scope="row">独立调度器（<code translate="no">run_forever</code>）</th><td><code translate="no">INFO</code></td><td>终端就是它的日志</td></tr>
 <tr><th scope="row">前台 Server（<code translate="no">python -m openprogram.interfaces.server</code>）</th><td><code translate="no">INFO</code></td><td>同上</td></tr>
 <tr><th scope="row">CLI（<code translate="no">interfaces/cli/application.py</code> <code translate="no">main</code>）</th><td><code translate="no">WARNING</code></td><td>交互式聊天共用终端</td></tr>

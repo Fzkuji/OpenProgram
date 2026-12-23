@@ -78,7 +78,7 @@
 <tr><th scope="row">增量合并</th><td>同一块，25 毫秒内且小于 16 KiB。绝不跨节点或跨块。</td></tr>
 <tr><th scope="row">检查点</th><td>写入 <code translate="no">Call.metadata.stream</code>，每 0.25 秒或每 64 KiB 新内容一次；临时流不写</td></tr>
 <tr><th scope="row">帧大小</th><td>目标 64 KiB，内联预览 32 KiB。父进程拒收超过 96 KiB 的子进程帧。</td></tr>
-<tr><th scope="row">发送队列</th><td>每连接 256 帧、4 MiB。同一块、修订连续的相邻 <code translate="no">block_delta</code> 会合并；其他操作是关键帧。</td></tr>
+<tr><th scope="row">发送队列</th><td>每个连接最多缓存 256 帧、4 MiB。只有会话、节点和块都相同，修订号连续，且两帧序列化后的总大小不超过 32 KiB，队列才会合并相邻的 <code translate="no">block_delta</code> 帧。超过上限就分帧保留。执行流的其他操作都使用关键帧。</td></tr>
 </tbody>
 </table>
 </details>

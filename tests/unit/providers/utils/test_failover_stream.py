@@ -201,3 +201,62 @@ def test_a_restarted_reply_can_still_fail_over() -> None:
         assert events[-1].type == "done" and events[-1].message.model == "fallback"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("progress", ["servertool_start", "servertool_end", "structured_output_end"])
+@pytest.mark.parametrize("restart", [False, True])
+def test_replay_boundary_prevents_switch_after_remote_progress(progress, restart):
+    from openprogram.models.providers.types import EventRetry, ServerToolUse
+
+    primary = _Model(f"primary-boundary-{progress}-{restart}")
+    fallback = _Model("other-boundary")
+    calls = []
+
+    async def dispatch(model, context, options):
+        calls.append(model.id)
+        message = _message(model)
+        yield EventStart(partial=message)
+        if model is primary:
+            if progress == "structured_output_end":
+                yield {"type": progress, "attempt": 1, "mode": "native", "value": {"ok": True}}
+            else:
+                tool = ServerToolUse(name="web_search", id="hosted")
+                yield {"type": progress, "partial": message, "content_index": 0, "server_tool": tool}
+            if restart:
+                yield EventRetry(attempt=2, reason="transport", restart=True)
+            raise ProviderStreamError("ReadError: reset", retryable=True)
+        yield EventDone(reason="stop", message=message)
+
+    async def read():
+        events = stream_with_failover(dispatch, primary, object(), None, [fallback])
+        with pytest.raises(ProviderStreamError) as failure:
+            _ = [event async for event in events]
+        assert failure.value.retryable is False
+
+    asyncio.run(read())
+    assert calls == [primary.id]
+
+
+def test_replay_boundary_stop_between_models_does_not_contact_another_provider():
+    from types import SimpleNamespace
+
+    from openprogram.models.providers.failures.errors import ExecInterrupt
+
+    signal = asyncio.Event()
+    calls = []
+
+    async def dispatch(model, context, options):
+        calls.append(model.id)
+        yield EventStart(partial=_message(model))
+        signal.set()
+        raise ConnectionResetError("interrupted")
+
+    async def read():
+        events = stream_with_failover(
+            dispatch, _Model("first-stop"), object(), SimpleNamespace(signal=signal), [_Model("next-stop")],
+        )
+        with pytest.raises(ExecInterrupt):
+            _ = [event async for event in events]
+
+    asyncio.run(read())
+    assert calls == ["first-stop"]

@@ -15,6 +15,12 @@
 /** This computer: built in, never stored, never removed or switched off. */
 export const LOCAL_ID = "local";
 
+/** The machine a project is on: this computer for the home project and for a project that names none. */
+export function projectMachineId(project: { is_default?: boolean; machine_id?: string | null } | null | undefined): string {
+  if (!project || project.is_default) return LOCAL_ID;
+  return project.machine_id || LOCAL_ID;
+}
+
 /** What a stored secret setting reads as on the wire; the value never leaves the worker. */
 export const SECRET_MARKER = { secret: true } as const;
 

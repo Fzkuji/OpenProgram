@@ -20,7 +20,7 @@ window.requestAnimationFrame = globalThis.requestAnimationFrame = (callback) => 
 window.cancelAnimationFrame = globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
 const runFrame = () => { const callbacks = [...frames.values()]; frames.clear(); callbacks.forEach((callback) => callback(performance.now())); };
 
-const { createElement: h, createRef } = await import("react");
+const { createElement: h, createRef, startTransition, Suspense } = await import("react");
 const { EditorView } = await import("@codemirror/view");
 const { MarkdownEditor } = await import("../../../../components/chat/composer/input/markdown-editor.tsx");
 const { railsMoving } = await import("../../../../lib/tabs/canvas/rail-motion.ts");
@@ -151,4 +151,139 @@ test("a move that starts again before the frame after it keeps holding", async (
     runFrame(); runFrame();
     assert.equal(editor.measured(), 1);
   } finally { await editor.unmount(); }
+});
+
+/** Replacing an EditorView's state also asks it to measure a temporary
+ *  line, even when the field was never edited and both drafts are empty. */
+async function switchingEditor(t) {
+  const textareaRef = createRef();
+  const writes = [];
+  const field = (historyKey, value, sibling = null) => h(Suspense, null, h(MarkdownEditor, {
+    historyKey, value, textareaRef, id: "composer-chat-input", ariaLabel: "Write",
+    onChange: (text) => writes.push([historyKey, text]),
+    onCaret: noop, onKeyDown: noop, onPaste: noop, onFocus: noop, onBlur: noop,
+  }), sibling);
+  const rendered = await render(field("a", ""));
+  const view = EditorView.findFromDOM(rendered.container.querySelector(".cm-editor"));
+  view.measure = () => { view.measureScheduled = -1; };
+  runFrame();
+  t.after(() => rendered.unmount());
+  return {
+    view, writes, input: textareaRef.current,
+    show: (key, value = "") => rendered.rerender(field(key, value)),
+    begin: (key, sibling) => rendered.act(() => startTransition(() => rendered.root.render(field(key, "", sibling)))),
+  };
+}
+
+test("untouched empty editors change owner without recreating or measuring their line", async (t) => {
+  const { view, writes, show } = await switchingEditor(t);
+  const first = view.contentDOM.firstChild;
+  for (const key of ["b", "c", "d"]) {
+    await show(key);
+    assert.ok(view.contentDOM.firstChild === first, "an untouched empty line stays mounted");
+    assert.equal(frames.size, 0, "no new CodeMirror measurement");
+  }
+  view.dispatch({ changes: { from: 0, insert: "own" } });
+  assert.deepEqual(writes, [["d", "own"]]);
+});
+
+test("editing back to empty cannot transfer undo, redo, cursor or subsequent writes", async (t) => {
+  const { undo, redo, undoDepth } = await import("@codemirror/commands");
+  const { view, writes, show, input } = await switchingEditor(t);
+  view.dispatch({ changes: { from: 0, insert: "private" } });
+  view.dispatch({ changes: { from: 0, to: 7 } });
+  assert.ok(undoDepth(view.state) > 0);
+  await show("b");
+  assert.equal(undo(view), false);
+  assert.equal(redo(view), false);
+  assert.equal(input.value, "");
+  view.dispatch({ changes: { from: 0, insert: "next" } });
+  assert.deepEqual(writes.at(-1), ["b", "next"]);
+  input.setSelectionRange(1, 2);
+  await show("c", "next");
+  assert.deepEqual([input.selectionStart, input.selectionEnd], [4, 4]);
+  assert.equal(undo(view), false);
+  assert.deepEqual(writes, [["a", "private"], ["a", ""], ["b", "next"]]);
+});
+
+test("an IME, an uncommitted DOM edit, a pending cursor or a read-only extension requires a new editor state", async (t) => {
+  const { StateEffect, EditorState } = await import("@codemirror/state");
+  const { view, show, input, writes } = await switchingEditor(t);
+  for (const entry of ["IME", "DOM", "pending", "read-only"]) {
+    if (entry === "IME") Object.defineProperty(view, "compositionStarted", { value: true, configurable: true });
+    if (entry === "DOM") Object.defineProperty(view.contentDOM, "textContent", { value: "uncommitted", configurable: true });
+    if (entry === "pending") input.setSelectionRange(2, 2);
+    if (entry === "read-only") view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+    const before = view.state;
+    await show(entry);
+    delete view.compositionStarted;
+    delete view.contentDOM.textContent;
+    assert.ok(view.state !== before, entry);
+    assert.equal(view.state.readOnly, false);
+    assert.equal(input.value, "");
+    assert.equal(view.contentDOM.textContent, "");
+  }
+  await show("read-only", "incoming");
+  assert.equal(input.selectionStart, "incoming".length);
+  assert.deepEqual(writes, []);
+});
+
+test("uncommitted chat switches cannot redirect edits from the visible draft", async (t) => {
+  const { view, writes, begin, show } = await switchingEditor(t);
+  let blocked = false;
+  const pending = new Promise(noop);
+  function Wait() {
+    blocked = true;
+    throw pending;
+  }
+  await begin("b", h(Wait));
+  assert.ok(blocked);
+  view.dispatch({ changes: { from: 0, insert: "visible" } });
+  assert.deepEqual(writes, [["a", "visible"]]);
+  await show("c");
+  assert.equal(view.state.doc.length, 0);
+  view.dispatch({ changes: { from: 0, insert: "new" } });
+  assert.deepEqual(writes.at(-1), ["c", "new"]);
+});
+
+test("focus survives a full reset and an empty undo destination has no redo from the previous chat", async (t) => {
+  const { redo, undo, redoDepth } = await import("@codemirror/commands");
+  const { view, show } = await switchingEditor(t);
+  const before = view.state;
+  let focused = 0;
+  Object.defineProperty(view, "hasFocus", { value: true, configurable: true });
+  view.focus = () => { focused++; };
+  await show("b");
+  assert.ok(view.state !== before);
+  assert.equal(focused, 1);
+  delete view.hasFocus;
+  await show("c");
+  view.dispatch({ changes: { from: 0, insert: "history" } });
+  assert.ok(undo(view));
+  assert.equal(view.state.doc.length, 0);
+  assert.ok(redoDepth(view.state) > 0);
+  await show("d");
+  assert.equal(redo(view), false);
+});
+
+test("an active composition ends on the outgoing draft before focus returns", async (t) => {
+  const { view, writes, show } = await switchingEditor(t);
+  Object.defineProperties(view, {
+    hasFocus: { value: true, writable: true, configurable: true },
+    compositionStarted: { value: true, writable: true, configurable: true },
+  });
+  // A real browser finishes the IME when focus leaves its editable node.
+  view.contentDOM.blur = () => {
+    view.compositionStarted = false;
+    view.hasFocus = false;
+    view.dispatch({ changes: { from: 0, insert: "在" } });
+  };
+  view.focus = () => { view.hasFocus = true; };
+  await show("b");
+  assert.equal(view.compositionStarted, false);
+  assert.deepEqual(writes, [["a", "在"]]);
+  assert.equal(view.state.doc.length, 0);
+  assert.equal(view.hasFocus, true);
+  delete view.hasFocus;
+  delete view.compositionStarted;
 });

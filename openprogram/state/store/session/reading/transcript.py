@@ -13,11 +13,11 @@ coordinate/lane view. The output feeds the ``read_conversation`` tool.
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from openprogram.state.store.session.nodes import WITHIN_CALL, is_spawn_branch_root
+from openprogram.state.store.session.reading.parts import CallView, call_of, input_text
 from openprogram.state.store.session.reading.text_clip import clip_with_count
 
 # Per-field caps. A transcript is prompt material: one runaway tool
@@ -28,41 +28,17 @@ MAX_RESULT_CHARS = 600
 MAX_TOTAL_CHARS = 60_000
 
 
-def tool_use(msg: dict[str, Any]) -> dict[str, Any]:
-    """The ``tool_use`` blob a code node stores in ``extra``.
-
-    ``_node_to_msg`` writes ``extra`` as a JSON string, but callers that
-    build msg dicts by hand leave it a dict — accept both.
-    """
-    extra = msg.get("extra")
-    if isinstance(extra, str) and extra:
-        try:
-            extra = json.loads(extra)
-        except (ValueError, TypeError):
-            return {}
-    if not isinstance(extra, dict):
-        return {}
-    tu = extra.get("tool_use")
-    return tu if isinstance(tu, dict) else {}
-
-
-def _format_args(msg: dict[str, Any]) -> str:
-    args = tool_use(msg).get("arguments")
-    if args in (None, "", {}):
-        return ""
-    if not isinstance(args, str):
-        try:
-            args = json.dumps(args, ensure_ascii=False, default=str)
-        except (TypeError, ValueError):
-            args = str(args)
-    return clip_with_count(args, MAX_ARGS_CHARS)
+def shown_arguments(call: CallView) -> str:
+    """What the model called a tool with, as a rendered conversation shows it."""
+    return clip_with_count(input_text(call.seen_input or None), MAX_ARGS_CHARS)
 
 
 def _call_line(msg: dict[str, Any]) -> list[str]:
-    name = msg.get("function") or tool_use(msg).get("name") or "(unnamed call)"
+    call = call_of(msg)
+    name = msg.get("function") or call.name or "(unnamed call)"
     status = "FAILED" if msg.get("is_error") else "ok"
     lines = [f"  [call] {name} -> {status}"]
-    args = _format_args(msg)
+    args = shown_arguments(call)
     if args:
         lines.append(f"    args: {args}")
     result = clip_with_count(msg.get("content"), MAX_RESULT_CHARS)

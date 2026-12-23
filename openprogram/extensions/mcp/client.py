@@ -21,6 +21,7 @@ import contextlib
 import datetime
 import errno
 import logging
+import math
 import os
 import secrets
 import shlex
@@ -31,11 +32,12 @@ import time
 from dataclasses import replace
 from typing import Any, Callable, Optional
 
+from anyio import ClosedResourceError
 import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, Tool
-from pydantic import AnyUrl
+from pydantic import AnyUrl, ValidationError
 
 from openprogram.host.security.url_policy import URLPolicyError, normalize_origin
 from openprogram.host._platform.changes import signal
@@ -85,33 +87,97 @@ _PROXY_ENV_KEYS = frozenset({
 })
 
 
-# Recognise errors that indicate "the session/transport died but is
-# probably recoverable by reconnecting" — claude-code calls this
-# ``isMcpSessionExpiredError`` and uses the same signal to bounce.
-#
-# Conservative on purpose: false positives mean an extra reconnect
-# attempt (cheap); false negatives mean a stuck-broken session that
-# stays broken until the user notices.
-_SESSION_EXPIRED_HINTS = (
+# What is known about a request that got no result. It decides the two things
+# that follow: whether the connection is made again, and whether the request
+# may be sent a second time. A tool that writes must not run twice because an
+# answer was late, so "no answer" and "not executed" are never the same.
+_REFUSED = "refused"      # not executed: not sent, or turned away at the session
+_LOST = "lost"            # sent; the connection ended before an answer
+_SILENT = "silent"        # sent; no answer or progress within the limit
+_ANSWERED = "answered"    # the server answered with an error, or our own fault
+
+#: The transport refused or could not deliver the request.
+_REFUSED_HINTS = (
     "session expired",
     "session not found",
-    "Bad Request",          # streamable_http on a closed session_id
-    "ClosedResourceError",  # anyio: peer closed the channel
-    "EndOfStream",          # anyio: server hung up
-    "ConnectError",         # httpx: TCP / TLS dropped
-    "RemoteProtocolError",  # httpx: half-closed
-    "PoolTimeout",          # httpx: queue stalled
+    "session terminated",   # the SDK's word for a 404: the server restarted
+    "bad request",          # streamable_http on a closed session_id
+    "closedresourceerror",  # anyio: our side of the transport is closed
+    "brokenresourceerror",
+    "connecterror",         # httpx: TCP / TLS not established
+    "pooltimeout",          # httpx: never left the queue
     "401",                  # bearer / cookie auth expired
 )
+_LOST_HINTS = ("endofstream", "remoteprotocolerror", "readerror", "connection closed")
+#: What the SDK says for a server that does not know the session any more.
+_SESSION_GONE = frozenset({"session terminated", "session not found", "session expired"})
 
 
-def _is_session_expired(exc: BaseException) -> bool:
-    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
-        return True
+class MCPCallUnanswered(RuntimeError):
+    """A request the server may have carried out without telling the result."""
+
+
+class _ServerSilent(TimeoutError):
+    pass
+
+
+class _ConnectionLost(ConnectionError):
+    pass
+
+
+class _InvalidAnswer(RuntimeError):
+    """The tool ran and its result does not hold what the server declared."""
+
+
+def _failure_kind(exc: BaseException) -> str:
+    from mcp.shared.exceptions import McpError
+
+    if isinstance(exc, _ConnectionLost):
+        return _LOST
+    if isinstance(exc, (_InvalidAnswer, ValidationError)):
+        return _ANSWERED  # its text quotes the answer
+    if isinstance(exc, McpError):
+        # The text of an answered error is the server's own ("upstream said
+        # 401", "Session not found: tab 3"); only the SDK's own errors, whole,
+        # speak of the connection.
+        message = str(exc).strip().rstrip(".").lower()
+        if message in _SESSION_GONE:
+            return _REFUSED
+        return _LOST if message == "connection closed" else _ANSWERED
     text = f"{type(exc).__name__}: {exc}".lower()
-    if "timeout" in text or "timed out" in text:
-        return True
-    return any(h.lower() in text for h in _SESSION_EXPIRED_HINTS)
+    if any(hint in text for hint in _REFUSED_HINTS):
+        return _REFUSED
+    if any(hint in text for hint in _LOST_HINTS):
+        return _LOST
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timed out" in text:
+        return _SILENT
+    return _ANSWERED
+
+
+#: Pages of one ``*/list`` answer that are followed; a server whose cursor
+#: never ends is cut there.
+_MAX_LIST_PAGES = 100
+#: A connection that held this long starts the retry count anew.
+_STABLE_SECONDS = 60.0
+#: How long a request waits for a connection that is being made again.
+_RECONNECT_WAIT_SECONDS = 15.0
+#: The longest time between two pings of a connection.
+_PING_SECONDS = 30.0
+
+
+async def _every_page(list_page: Callable[..., Any], field: str) -> list:
+    """All entries of a ``tools/list``-like request, following ``nextCursor``."""
+    entries: list = []
+    cursor: str | None = None
+    seen: set[str] = set()
+    for _ in range(_MAX_LIST_PAGES):
+        result = await (list_page() if cursor is None else list_page(cursor))
+        entries.extend(getattr(result, field))
+        cursor = getattr(result, "nextCursor", None)
+        if not cursor or cursor in seen:
+            break
+        seen.add(cursor)
+    return entries
 
 
 def _leaf_exception(exc: BaseException) -> BaseException:
@@ -250,7 +316,39 @@ class AppsClientSession(ClientSession):
     ``capabilities.extensions["io.modelcontextprotocol/ui"]`` on its way out
     (Codex and ZCode send the same). Servers written against the MCP Apps SDK
     attach their views only when a client advertises it.
+
+    It also does two things the SDK leaves out: a request given up is told to
+    the server (``notifications/cancelled``), which otherwise works on for
+    nobody, and :attr:`ended` is set when the server's side of the connection
+    closes, so that nobody waits for an answer that cannot come.
     """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.ended = asyncio.Event()
+        self._cancel_notices: set[asyncio.Task] = set()
+
+    async def _receive_loop(self) -> None:
+        try:
+            await super()._receive_loop()
+        finally:
+            self.ended.set()
+
+    def _give_up(self, request_id: int) -> None:
+        from mcp.types import CancelledNotification, CancelledNotificationParams, ClientNotification
+
+        async def notify() -> None:
+            try:
+                await asyncio.wait_for(self.send_notification(ClientNotification(CancelledNotification(
+                    params=CancelledNotificationParams(requestId=request_id, reason="the client stopped waiting"),
+                ))), timeout=5.0)
+            except Exception:
+                _log.debug("MCP cancellation of request %s not sent", request_id, exc_info=True)
+
+        # A task of its own: the one that waited is being cancelled.
+        task = asyncio.get_running_loop().create_task(notify(), name=f"mcp-cancel:{request_id}")
+        self._cancel_notices.add(task)
+        task.add_done_callback(self._cancel_notices.discard)
 
     async def send_request(self, request, *args, **kwargs):  # noqa: ANN001 — SDK types
         from mcp.types import InitializeRequest
@@ -262,7 +360,22 @@ class AppsClientSession(ClientSession):
             extensions = dict(getattr(capabilities, "extensions", None) or {})
             extensions[EXTENSION_ID] = dict(CLIENT_SETTINGS)
             capabilities.extensions = extensions
-        return await super().send_request(request, *args, **kwargs)
+            # The protocol lets nobody cancel ``initialize``.
+            return await super().send_request(request, *args, **kwargs)
+        request_id = self._request_id
+        try:
+            return await super().send_request(request, *args, **kwargs)
+        except asyncio.CancelledError:
+            if not self.ended.is_set():
+                self._give_up(request_id)
+            raise
+
+    async def _validate_tool_result(self, name: str, result: CallToolResult) -> None:
+        # The tool has run by now, so whatever fails here is no reason to run it again.
+        try:
+            await super()._validate_tool_result(name, result)
+        except Exception as exc:
+            raise _InvalidAnswer(str(exc)) from exc
 
 
 async def _list_roots_callback(context):  # noqa: ANN001 — SDK type
@@ -353,6 +466,12 @@ class MCPClient:
         self._circuit_next_retry_at: float = 0.0
         self._session: Optional[ClientSession] = None
         self._session_generation: int = 0
+        #: Set when the current session ends, with or without our doing.
+        self._session_ended = asyncio.Event()
+        self._connected_at: float = float("inf")
+        self._health_checks: set[asyncio.Task] = set()
+        #: What the server says about using its tools (``initialize``).
+        self.instructions: str = ""
         self._ready = asyncio.Event()
         self._shutdown = asyncio.Event()
         self._warned_sandbox_fallback = False
@@ -369,8 +488,6 @@ class MCPClient:
         except ValueError:
             eff_conc = default_conc
         self._call_sem = asyncio.Semaphore(eff_conc)
-        # Alias preserved for callers accessing _call_lock as an async context manager.
-        self._call_lock = self._call_sem
 
     @property
     def is_ready(self) -> bool:
@@ -413,9 +530,9 @@ class MCPClient:
         async with self._refresh_lock:
             if self._session is None:
                 return list(self.tools)
-            async with self._call_lock:
-                result = await self._session.list_tools()
-            snapshot = list(result.tools)
+            # Not one of the bounded calls: those may hold every place for minutes.
+            snapshot = await asyncio.wait_for(
+                _every_page(self._session.list_tools, "tools"), timeout=self.config.timeout_seconds)
             self.tools = snapshot
             self.touch()
             for cb in list(self._tools_changed_callbacks):
@@ -500,8 +617,8 @@ class MCPClient:
         if self._session is None:
             raise self._connection_failure()
         try:
-            result = await asyncio.wait_for(
-                self._session.list_resources(),
+            resources = await asyncio.wait_for(
+                _every_page(self._session.list_resources, "resources"),
                 timeout=self.config.timeout_seconds,
             )
         except Exception:  # noqa: BLE001 — servers without capability or timed out
@@ -510,18 +627,60 @@ class MCPClient:
         # for the model to list; reading one by URI still works (Claude Code
         # leaves them out of its resource list the same way).
         return [r.model_dump(mode="json", exclude_none=True)
-                for r in result.resources if not str(r.uri).startswith("ui://")]
+                for r in resources if not str(r.uri).startswith("ui://")]
 
-    async def _run_with_reconnect(self, op_fn: Callable[[ClientSession], Any]):
-        remote_error: RuntimeError | None = None
+    async def _answer(self, session: ClientSession, op_fn: Callable[[ClientSession], Any],
+                      limit: float, heard: list[float]) -> Any:
+        """The answer to one request, or what is known about its absence.
+
+        ``limit`` counts from the last sign of the server: ``heard`` holds
+        when the request went out or its last progress arrived.
+        """
+        ended = self._session_ended
+        answer = asyncio.ensure_future(op_fn(session))
+        gone = asyncio.ensure_future(ended.wait())
+        heard[:] = [time.monotonic()]
+        try:
+            while True:
+                left = heard[0] + limit - time.monotonic()
+                if left <= 0:
+                    raise _ServerSilent(f"no answer within {limit:g} s")
+                await asyncio.wait({answer, gone}, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+                if answer.done():
+                    return answer.result()
+                if gone.done():
+                    raise _ConnectionLost("the connection ended before the server answered")
+        finally:
+            for task in (answer, gone):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(answer, gone, return_exceptions=True)
+
+    async def _run_with_reconnect(
+        self,
+        op_fn: Callable[[ClientSession], Any],
+        *,
+        repeatable: bool = True,
+        limit: float | None = None,
+        heard: list[float] | None = None,
+    ):
+        """One request, sent again at most once and only when that is safe.
+
+        A request that was refused is sent again on a new connection. One
+        whose connection ended is, only if it is ``repeatable``: it changes
+        nothing, or the same a second time. One without an answer in time
+        (``limit`` seconds of silence) never is.
+        """
+        limit = float(self.config.timeout_seconds if limit is None else limit)
         for attempt in range(2):
-            probe_timeout = (
-                min(15.0, max(3.0, float(self.config.timeout_seconds)))
-                if self.error_kind == "circuit_open" and time.monotonic() >= self._circuit_next_retry_at
-                else 0.0
-            )
+            if self.error_kind == "circuit_open":
+                probe_timeout = (min(15.0, max(3.0, float(self.config.timeout_seconds)))
+                                 if time.monotonic() >= self._circuit_next_retry_at else 0.0)
+            elif self._supervisor_task is not None and not self._supervisor_task.done():
+                probe_timeout = _RECONNECT_WAIT_SECONDS  # it connects again
+            else:
+                probe_timeout = 0.0
             await self._await_session_ready(timeout=probe_timeout)
-            retry = False
             session = self._session
             stale_generation = self._session_generation
             if session is None:
@@ -530,30 +689,55 @@ class MCPClient:
                 self.touch()
                 self._inflight_calls += 1
                 async with self._call_sem:
-                    return await op_fn(session)
+                    if self._session is not session:
+                        # Another connection was made while this call waited for its place.
+                        raise ClosedResourceError
+                    return await self._answer(session, op_fn, limit, heard if heard is not None else [])
             except Exception as e:  # noqa: BLE001
-                if attempt == 0 and _is_session_expired(e):
-                    retry = True
-                elif self.config.is_remote:
-                    remote_error = RuntimeError(_supervisor_error(self.config, e))
-                else:
-                    raise
+                kind = _failure_kind(e)
+                failure = e
             finally:
                 self._inflight_calls = max(0, self._inflight_calls - 1)
                 self.touch()
-            if retry:
+            if kind == _SILENT:
+                self._check_health(session, stale_generation)
+                raise MCPCallUnanswered(
+                    f"the server gave no answer within {limit:g} s and was told to stop. "
+                    "The request may have been carried out; it was not sent again.") from None
+            if kind in (_REFUSED, _LOST):
                 has_supervisor = self._supervisor_task is not None and not self._supervisor_task.done()
                 self._signal_reconnect(expected_generation=stale_generation)
-                await self._await_session_ready(
-                    timeout=15,
-                    after_generation=stale_generation if has_supervisor else None,
-                )
-                continue
-            if remote_error is not None:
-                break
-        if remote_error is not None:
-            raise remote_error from None
+                if attempt == 0 and (kind == _REFUSED or repeatable):
+                    await self._await_session_ready(
+                        timeout=_RECONNECT_WAIT_SECONDS,
+                        after_generation=stale_generation if has_supervisor else None,
+                    )
+                    continue
+                if kind == _LOST:
+                    raise MCPCallUnanswered(
+                        "the connection to the server ended before it answered. "
+                        "The request may have been carried out; it was not sent again.") from None
+            if self.config.is_remote:
+                raise RuntimeError(_supervisor_error(self.config, failure)) from None
+            raise failure
         raise RuntimeError("unreachable")
+
+    def _check_health(self, session: ClientSession, generation: int) -> None:
+        """After a request without an answer: a server that does not answer a
+        ping either is connected again, one that does keeps its other calls."""
+        if not hasattr(session, "send_ping"):
+            return
+
+        async def check() -> None:
+            try:
+                await asyncio.wait_for(session.send_ping(), timeout=10.0)
+            except Exception:
+                _log.info("'%s' does not answer; reconnecting", self.config.name)
+                self._signal_reconnect(expected_generation=generation)
+
+        task = asyncio.create_task(check(), name=f"mcp-health:{self.config.name}")
+        self._health_checks.add(task)
+        task.add_done_callback(self._health_checks.discard)
 
     async def read_resource(self, uri: str) -> list[dict]:
         """Server's resources/read response — list of content blocks."""
@@ -573,14 +757,14 @@ class MCPClient:
         if self._session is None:
             raise self._connection_failure()
         try:
-            result = await asyncio.wait_for(
-                self._session.list_prompts(),
+            prompts = await asyncio.wait_for(
+                _every_page(self._session.list_prompts, "prompts"),
                 timeout=self.config.timeout_seconds,
             )
         except Exception:  # noqa: BLE001
             return []
         return [p.model_dump(mode="json", exclude_none=True)
-                for p in result.prompts]
+                for p in prompts]
 
     async def get_prompt(self, name: str,
                          arguments: Optional[dict] = None) -> dict:
@@ -631,15 +815,31 @@ class MCPClient:
 
     async def call_tool(self, tool_name: str,
                         arguments: Optional[dict]) -> CallToolResult:
-        """Dispatch a ``tools/call`` to the server with timeout/drop auto-reconnect."""
-        timeout_delta = datetime.timedelta(seconds=self.config.timeout_seconds)
+        """Dispatch a ``tools/call``.
+
+        The server may take ``tool_timeout_seconds`` between two signs of
+        life; a progress notification is one. A call whose connection ended
+        is sent again only when the server declares the tool as read-only or
+        idempotent.
+        """
+        heard: list[float] = []
+
+        async def on_progress(_progress: float, _total: float | None, _message: str | None) -> None:
+            heard[:] = [time.monotonic()]
+
         return await self._run_with_reconnect(
             lambda session: session.call_tool(
-                tool_name,
-                arguments=arguments or {},
-                read_timeout_seconds=timeout_delta,
-            ),
+                tool_name, arguments=arguments or {}, progress_callback=on_progress),
+            repeatable=self._declared_repeatable(tool_name),
+            limit=self.config.call_limit_seconds,
+            heard=heard,
         )
+
+    def _declared_repeatable(self, tool_name: str) -> bool:
+        annotations = next((getattr(tool, "annotations", None) for tool in self.tools
+                            if tool.name == tool_name), None)
+        return (getattr(annotations, "readOnlyHint", None) is True
+                or getattr(annotations, "idempotentHint", None) is True)
 
     async def subscribe_resource(self, uri: str) -> None:
         """Subscribe to change notifications for resource ``uri``."""
@@ -723,13 +923,12 @@ class MCPClient:
                 )
             )
         )
-        timeout_delta = datetime.timedelta(seconds=self.config.timeout_seconds)
         created = await self._run_with_reconnect(
             lambda session: session.send_request(
                 req,
                 CreateTaskResult,
-                request_read_timeout_seconds=timeout_delta,
             ),
+            repeatable=self._declared_repeatable(tool_name),
         )
         task_info = created.task
         task_id = task_info.taskId
@@ -817,7 +1016,10 @@ class MCPClient:
         """Notify the supervisor to drop + rebuild the session."""
         if expected_generation is not None and self._session_generation != expected_generation:
             return
-        if self._supervisor_task is not None and not self._supervisor_task.done():
+        connecting = self._supervisor_task is not None and not self._supervisor_task.done()
+        if expected_generation is not None and connecting and self._session is None:
+            return  # it is being made again; a second signal would end the new connection
+        if connecting:
             self._session = None
             self._ready.clear()
         self._reconnect_signal.set()
@@ -902,6 +1104,11 @@ class MCPClient:
                 if (self._ready.is_set() and self._session is not None) or self._session_generation > 0:
                     ever_healthy = True
                 self._session = None
+                if time.monotonic() - self._connected_at >= _STABLE_SECONDS:
+                    # It worked for a while: this is a new failure, not one more of the last.
+                    attempt = 0
+                    backoff = self._reconnect_backoff_s
+                self._connected_at = float("inf")
                 first_boot_retry = (
                     not ever_healthy
                     and isinstance(exc, (ConnectionError, TimeoutError))
@@ -924,6 +1131,7 @@ class MCPClient:
                 if ever_healthy and attempt < max_transient_attempts:
                     self.error = "mcp_connection_transient"
                     self.error_kind = "transient"
+                    self._ready.clear()  # a request waits for the next connection
                     self._announce()
                     attempt += 1
                     _log.info(
@@ -1291,16 +1499,22 @@ class MCPClient:
                 consumer,
                 self.config.url,
                 owner_exception=exception,
+                # One response is a whole call, or with SSE the whole connection:
+                # a deadline on it would cut both. Whoever waits has a limit.
+                overall_timeout=math.inf,
             )
             if headers:
                 client.headers.update(headers)
             if timeout is not None:
-                timeout_seconds = (
-                    timeout.total_seconds()
-                    if isinstance(timeout, datetime.timedelta)
-                    else timeout
-                )
-                client.timeout = httpx.Timeout(timeout_seconds)
+                # The SDK hands its SSE client a complete ``httpx.Timeout``.
+                if isinstance(timeout, httpx.Timeout):
+                    timeout = timeout.connect
+                elif isinstance(timeout, datetime.timedelta):
+                    timeout = timeout.total_seconds()
+                # A server that works sends nothing meanwhile, so silence on the
+                # socket ends nothing: ``_answer`` limits a request, and a ping
+                # finds a connection that is gone.
+                client.timeout = httpx.Timeout(timeout, read=None)
             if auth is not None:
                 client._auth = auth
             return client
@@ -1385,12 +1599,18 @@ class MCPClient:
             logging_callback=_logging_callback,
             message_handler=_message_handler,
         ) as session:
-            await session.initialize()
-            result = await session.list_tools()
+            # ``start`` limits the first connection; nobody waits for a later one.
+            async with asyncio.timeout(self.config.timeout_seconds if self._session_generation else None):
+                initialized = await session.initialize()
+                tools = await _every_page(session.list_tools, "tools")
+            self.instructions = str(getattr(initialized, "instructions", None) or "").strip()
+            ended = getattr(session, "ended", None) or asyncio.Event()
+            self._session_ended = ended
+            self._connected_at = time.monotonic()
             self._session = session
             self._session_generation += 1
             session_gen = self._session_generation
-            self.tools = list(result.tools)
+            self.tools = tools
             self.touch()
             # Once we've reached this point at least once, clear any
             # leftover transient-error message so a successful
@@ -1411,15 +1631,31 @@ class MCPClient:
             # caught a session-expired error and wants the supervisor
             # to drop + rebuild). Either way, returning here exits the
             # ``async with`` and closes the underlying session.
+            async def _session_unknown() -> bool:
+                """Whether the server says that it does not know this session: it was
+                started again, and no answer to a running call can come. The SDK
+                does not tell when the stream of such a call breaks off. A server
+                that answers late is busy with the call."""
+                try:
+                    await asyncio.wait_for(session.send_ping(), timeout=10.0)
+                except Exception as exc:
+                    return _failure_kind(exc) == _REFUSED
+                return False
+
             async def _ping_watchdog() -> None:
-                interval_s = min(30.0, max(10.0, float(self.config.timeout_seconds)))
+                interval_s = min(_PING_SECONDS, max(10.0, float(self.config.timeout_seconds)))
                 consecutive_fails = 0
                 while not self._shutdown.is_set() and not self._reconnect_signal.is_set():
                     await asyncio.sleep(interval_s)
                     if self._shutdown.is_set() or self._reconnect_signal.is_set():
                         return
-                    if self._inflight_calls > 0 or not hasattr(session, "send_ping"):
+                    if not hasattr(session, "send_ping"):
+                        continue
+                    if self._inflight_calls > 0:
                         consecutive_fails = 0
+                        if self.config.is_remote and await _session_unknown():
+                            self._signal_reconnect(expected_generation=session_gen)
+                            return
                         continue
                     try:
                         async with self._call_sem:
@@ -1440,18 +1676,26 @@ class MCPClient:
 
             shutdown_task = asyncio.create_task(self._shutdown.wait())
             reconnect_task = asyncio.create_task(self._reconnect_signal.wait())
+            ended_task = asyncio.create_task(ended.wait())
             ping_task = asyncio.create_task(_ping_watchdog(), name=f"mcp-ping:{server_name}")
             try:
-                done, _ = await asyncio.wait(
-                    {shutdown_task, reconnect_task},
+                await asyncio.wait(
+                    {shutdown_task, reconnect_task, ended_task},
                     return_when=asyncio.FIRST_COMPLETED,
                 )
+                dropped = ended_task.done() and not (self._shutdown.is_set() or self._reconnect_signal.is_set())
             finally:
-                all_tasks = (shutdown_task, reconnect_task, ping_task, *list(refresh_tasks))
+                # Whoever waits for an answer of this session stops waiting.
+                ended.set()
+                all_tasks = (shutdown_task, reconnect_task, ended_task, ping_task, *list(refresh_tasks))
                 for t in all_tasks:
                     if not t.done():
                         t.cancel()
                 await asyncio.gather(*all_tasks, return_exceptions=True)
+            if dropped:
+                # The server ended or hung up. The supervisor connects again
+                # now, not when the next call or a ping finds out.
+                raise ConnectionError("the server closed the connection")
             # Either way, exit the with-block so the session closes
             # cleanly. The supervisor's outer loop reads the events
             # to decide whether to retry or stop.

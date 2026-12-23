@@ -29,7 +29,9 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from typing import Optional
+from typing import Any, Optional
+
+from openprogram.state.store.session.reading.parts import fact_of
 
 _log = logging.getLogger(__name__)
 
@@ -67,15 +69,9 @@ def covered_chain_ids(covered: list[dict]) -> list[str]:
         mid = m.get("id")
         if not mid:
             continue
-        # The msg adapter flattens ``extra`` into the top-level dict on
-        # the way out; accept both shapes. ``extra`` can survive as a
-        # raw JSON string on some rows — only dicts are readable.
-        nested = m.get("extra")
-        if not isinstance(nested, dict):
-            nested = m.get("metadata")
-        if not isinstance(nested, dict):
-            nested = {}
-        prev = m.get("covers_ids") or nested.get("covers_ids")
+        # A history message made from a node can keep its facts in ``metadata``.
+        nested = m.get("metadata")
+        prev = fact_of(m, "covers_ids") or (nested.get("covers_ids") if isinstance(nested, dict) else None)
         if isinstance(prev, (list, tuple)) and prev:
             out.extend(str(x) for x in prev if str(x) not in out)
         elif str(mid) not in out:
@@ -98,23 +94,26 @@ def rendered_history(db, session_id: str,
     ``get_branch`` walk re-summarises turns the previous summary
     already ate and produces a second summary with duplicate coverage.
     """
-    branch = db.get_branch(session_id, head_id) or []
     get_nodes = getattr(db, "get_nodes", None)
-    if get_nodes is None:
-        return branch
+    get_ids = getattr(db, "get_branch_ids", None)
+    if get_nodes is None or get_ids is None:
+        return db.get_branch(session_id, head_id) or []
     from openprogram.state.store.session.reading.summaries import active_summary_for_chain, summary_covers_ids
     try:
         row = getattr(db, "get_session", lambda _sid: None)(session_id)
         retracted = (row if isinstance(row, dict) else {}).get("rewind_hidden_nodes") or ()
-        summary = active_summary_for_chain(get_nodes(session_id) or [],
-                                           (m.get("id") for m in branch), retracted)
-        rows = db.get_messages_by_id(session_id, [summary.id]) if summary is not None else []
-    except Exception:
-        return branch
-    if not rows:
-        return branch
-    covered = set(summary_covers_ids(summary) or ())
-    return [rows[0]] + [m for m in branch if m.get("id") not in covered]
+        # The ids decide what is read: the covered turns' texts, most of a long
+        # conversation, never are.
+        ids = get_ids(session_id, head_id)
+        summary = active_summary_for_chain(get_nodes(session_id) or [], ids, retracted)
+        if summary is not None:
+            covered = set(summary_covers_ids(summary) or ())
+            rows = db.get_messages_by_id(session_id, [summary.id, *(i for i in ids if i not in covered)])
+            if rows and rows[0].get("id") == summary.id:
+                return rows
+    except Exception:  # noqa: BLE001 - the whole branch says the same, longer
+        _log.debug("summary in effect of %s not read", session_id, exc_info=True)
+    return db.get_branch(session_id, head_id) or []
 
 
 class Persister:
@@ -205,6 +204,10 @@ class Persister:
         policies = [node_policy(row) for row in covered if node_policy(row)]
         if policies:
             summary_row["memory_policy"] = restrict_history(from_snapshot(policies[-1]), covered).snapshot()
+        # HEAD stays, so the count stored for it would pass for the shorter
+        # context's. Dropped first: ending between the two only costs a count.
+        from openprogram.runtime.context.token_accounting import context_record
+        context_record.forget(session_id, db=db)
         try:
             db.append_message(session_id, summary_row)
         except Exception:

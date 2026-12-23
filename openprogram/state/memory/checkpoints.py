@@ -91,6 +91,7 @@ async def run_checkpoints(stop: asyncio.Event) -> None:
 
     It sleeps until the pending checkpoint is due; a manual edit that makes
     one pending wakes it (``TOPIC``)."""
+    from openprogram.host._platform import background_passes
     from openprogram.host._platform import changes
     from . import is_enabled
 
@@ -120,5 +121,6 @@ async def run_checkpoints(stop: asyncio.Event) -> None:
             finally:
                 for task in tasks:
                     task.cancel()
+            background_passes.because("signal" if wake.is_set() else "interval")
     finally:
         unsubscribe()

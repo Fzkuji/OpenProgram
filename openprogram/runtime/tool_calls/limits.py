@@ -38,16 +38,36 @@ def reads_only(tool: Any, args: Any) -> bool:
     """Whether ``tool`` called with ``args`` changes nothing, so it may run beside other reads."""
     if tool is None:
         return False
+    said = _profile_says("reads_only", tool, args)
+    return said if said is not None else (getattr(tool, "name", "") or "") in READ_ONLY_TOOLS
+
+
+def runs_beside_others(tool: Any, args: Any) -> bool:
+    """Whether a call may run at the same time as others of its message: a read, or a lookup its tool declares."""
+    return reads_only(tool, args) or (
+        tool is not None and bool(_profile_says("runs_beside_others", tool, args)))
+
+
+def _profile_says(question: str, tool: Any, args: Any) -> bool | None:
+    """The tool's own answer to a yes-or-no ``question`` of its profile, or ``None`` when it has none."""
     name = getattr(tool, "name", "") or ""
     try:
         from openprogram.runtime.permissions import tool_profiles
 
+        # A tool can be replaced under a read-only name. Explicit write
+        # declarations take precedence over both kinds of parallelism.
+        if "write" in (getattr(tool, "_path_params", None) or {}).values():
+            return False
         profile = tool_profiles.profile(name)
-        if profile is not None and profile.reads_only is not None:
-            return bool(profile.reads_only(args if isinstance(args, dict) else {}))
+        if profile is not None and (profile.written_paths is not None or profile.file_changes is not None):
+            return False
+        ask = getattr(profile, question, None)
+        if ask is not None:
+            return bool(ask(args if isinstance(args, dict) else {}))
     except Exception:
-        _log.debug("reads_only check failed for tool %s", name, exc_info=True)
-    return name in READ_ONLY_TOOLS
+        _log.debug("%s check failed for tool %s", question, name, exc_info=True)
+        return False
+    return None
 
 
 def resolve_current_session_id() -> str | None:

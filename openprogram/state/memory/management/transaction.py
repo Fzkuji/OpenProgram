@@ -54,6 +54,41 @@ class TransactionError(Exception):
 
 
 @dataclass
+class BatchCommit:
+    """Accept sources while rollback is possible, then record history once."""
+
+    memory_dir: Path
+    validate: Callable[[], None]
+    record_history: Callable[[], None]
+    mark: Callable[[], None] | None = None
+    _accepted: bool = field(default=False, init=False)
+    _finished: bool = field(default=False, init=False)
+
+    def accept(self) -> None:
+        """Called under the workspace and policy guards, before discarding backups."""
+        if self._accepted:
+            return
+        self.validate()
+        if self.mark is not None:
+            self.mark()
+        self._accepted = True
+
+    def finish(self) -> None:
+        from ..policy import commit_guard
+
+        if self._finished:
+            return
+        with workspace_write_lock(self.memory_dir):
+            if not self._accepted:
+                # No staged install for a clean decline. Its receipt needs
+                # the same permission check as a committed topic edit.
+                with commit_guard(self.memory_dir):
+                    self.accept()
+            self.record_history()
+            self._finished = True
+
+
+@dataclass
 class TransactionResult:
     revision: str
     block_ids: dict[str, str] = field(default_factory=dict)
@@ -112,11 +147,28 @@ def workspace_files(memory_dir: Path) -> dict[str, str]:
 @contextmanager
 def workspace_write_lock(memory_dir: Path, *, timeout_s: float = 10.0):
     """Exclusive cross-process lock covering one transaction."""
-    lock_path = (ensure_runtime_dir(memory_dir) / "write.lock").resolve()
+    with _file_lock(ensure_runtime_dir(memory_dir) / "write.lock", timeout_s, reentrant=True):
+        yield
+
+
+@contextmanager
+def session_write_lock(memory_dir: Path, session_id: str):
+    """Reserve a session throughout a model run without locking other writes."""
+    key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+    path = ensure_runtime_dir(memory_dir) / f"writer-{key}.lock"
+    with _file_lock(path, 0.0, reentrant=False):
+        yield
+
+
+@contextmanager
+def _file_lock(path: Path, timeout_s: float, *, reentrant: bool):
+    lock_path = path.resolve()
     held = getattr(_WRITE_LOCKS, "held", None)
     if held is None:
         held = _WRITE_LOCKS.held = {}
     if lock_path in held:
+        if not reentrant:
+            raise TransactionError("CONCURRENT_UPDATE", "session write already in progress", retryable=True)
         held[lock_path] += 1
         try:
             yield
@@ -153,8 +205,8 @@ def _acquire(handle: int, lock_path: Path, timeout_s: float) -> None:
             if time.monotonic() >= deadline:
                 raise TransactionError(
                     "CONCURRENT_UPDATE",
-                    "another write transaction holds the workspace lock",
-                    details={"lock": lock_path.name},
+                    "another memory transaction holds the requested lock",
+                    details={"lock": lock_path.name}, retryable=True,
                 ) from exc
             time.sleep(0.05)
 

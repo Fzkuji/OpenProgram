@@ -404,16 +404,15 @@ def _owner_process_alive(row: dict) -> bool:
     start = row.get("owner_process_start")
     if not isinstance(pid, int) or not isinstance(start, str) or not start:
         return False
-    from openprogram.state.store.file_operations import (
-        current_owner_identity, process_start_identity,
-    )
+    from openprogram.host._platform.processes import process_started_as
+    from openprogram.state.store.file_operations import current_owner_identity, process_start_identity
     instance_id, current_pid, _current_start = current_owner_identity()
     # The in-process active-operation registry is authoritative for this
     # worker. A stale record left by an interrupted local task is recoverable
     # even though its PID and process-start token still identify this process.
     if row.get("owner_instance_id") == instance_id and pid == current_pid:
         return False
-    return _process_alive(pid) and process_start_identity(pid) == start
+    return _process_alive(pid) and process_started_as(pid, start, process_start_identity) is not False
 
 
 def _invalidate_size_samples(project_id, payload, result):

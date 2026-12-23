@@ -69,6 +69,34 @@ test("every endless animation changes transform or opacity only", () => {
   assert.deepEqual(wrong(list), []);
 });
 
+// The compositor moves boxes. A path or a group inside an svg is none: each
+// step of it is a style pass, an svg layout and a repaint of the page.
+const SVG_PART = "g|path|rect|circle|ellipse|line|polygon|polyline|use|text";
+/** The class each endless animation is on, where a component gives it to a part of an svg. */
+function onSvgParts(sheets, sources) {
+  const classes = new Set();
+  for (const [name, css] of sheets) {
+    postcss.parse(css, { from: name }).walkDecls(/^animation(-iteration-count)?$/, (decl) => {
+      if (!/\binfinite\b/.test(decl.value) || !decl.parent.selectors) return;
+      for (const selector of decl.parent.selectors) classes.add(/\.([\w-]+)[^.\s]*$/.exec(selector)?.[1]);
+    });
+  }
+  classes.delete(undefined);
+  return sources.flatMap(([name, source]) => [...source.matchAll(new RegExp(`<(?:${SVG_PART})\\b[^>]*`, "g"))]
+    .flatMap(([tag]) => [/\bclassName=("[^"]*"|\{[^}]*\})/.exec(tag)?.[1] ?? ""])
+    .flatMap((named) => [...classes].filter((own) => new RegExp(`(?<![\\w-])${own}(?![\\w-])`).test(named)).map((own) => `${name}: .${own}`)));
+}
+
+test("no part of an svg in the app has an endless animation", () => {
+  const sheets = files(/\.css$/).map((name) => [name, read(name)]);
+  // The overlay drawn over a window an Agent controls is a page of its own, open only meanwhile.
+  const overlay = "app/menu-overlay/agent-control/page.tsx";
+  assert.deepEqual(onSvgParts(sheets, files(/\.tsx$/).map((name) => [name, read(name)])),
+    [".breathe", ".lightPulse", ".annotationPulse"].map((own) => `${overlay}: ${own}`));
+  const css = ".mark .leaf { animation: sway 1s infinite; } .mark { animation: spin 1s infinite; }";
+  assert.deepEqual(onSvgParts([["x.css", css]], [["x.tsx", '<span className="mark"><svg><path className="leaf" d="" /><path className="leaf-still" /></svg></span>']]), ["x.tsx: .leaf"]);
+});
+
 test("the check sees what a forbidden or a dead animation looks like", () => {
   const css = `
     @keyframes glow { 50% { filter: blur(2px); } } @keyframes ok { to { transform: none; } }

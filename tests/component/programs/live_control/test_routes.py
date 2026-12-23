@@ -70,6 +70,20 @@ def test_non_local_caller_refused_403(live_service, monkeypatch):
         assert resp.status_code == 403
 
 
+def test_whether_this_computer_is_supported_asks_for_no_access(live_service, monkeypatch):
+    """A menu's row asks this right after a start; the access check loads the
+    macOS capture frameworks (0.2 to 0.3 s of the Worker's processor time)."""
+    from openprogram.programs.applications.live_control import macos_capture
+
+    monkeypatch.setattr(macos_capture, "check_access", lambda: pytest.fail("loads the capture frameworks"))
+    app = FastAPI()
+    routes.register(app)
+    with TestClient(app, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 4000)) as client:
+        for available in (True, False):
+            monkeypatch.setattr(macos_capture, "support", lambda ok=available: {"available": ok, "reason": ""})
+            assert client.get("/api/live-control/supported").json() == {"supported": available}
+
+
 def test_full_http_session_lifecycle_and_audio_dispatch(live_service, monkeypatch):
     jpeg = _dummy_jpeg()
 
@@ -558,3 +572,187 @@ def test_start_omitted_mode_honors_default_and_needs_drive_dismiss_persists(live
         reopened = client.post("/api/live-control/sessions", json={"planner_model": "test/m"})
         assert reopened.status_code == 200 and reopened.json()["mode"] == "dry-run"
         client.post(f"/api/live-control/sessions/{reopened.json()['id']}/stop")
+
+
+@pytest.fixture
+def confirmation_client(live_service):
+    """Serve the actual HTTP and WS routes in one in-process ASGI loop."""
+    app = FastAPI()
+    routes.register(app)
+    with TestClient(app, base_url="http://127.0.0.1:18200", client=("127.0.0.1", 4000)) as client:
+        yield client
+
+
+async def _pending_confirmation(verify):
+    import asyncio
+    from openprogram.programs.applications.live_control.commands import parse_line
+    from openprogram.programs.applications.live_control.safety import Verdict
+
+    sess = sess_mod.LiveControlSession(
+        mode="background", planner_model="test/m", start_capture=False, start_input_tap=False,
+    )
+    sess._broadcast_overlay = lambda **_: None
+    sess.executor.release_all = lambda: None
+    sess.verify_physical_approval = verify
+    sess_mod.register_session(sess)
+    task = asyncio.create_task(sess._request_confirmation(
+        parse_line("press cmd+v"), Verdict("confirm", "clipboard"),
+    ))
+    await asyncio.sleep(0)
+    return sess, task, next(iter(sess._pending_confirms))
+
+
+def test_one_confirmation_receipt_across_http_and_websocket(confirmation_client):
+    """The owner loop stays busy until both transports have replied."""
+    import asyncio
+
+    async def scenario(client):
+        checks = []
+
+        def verify(**kw):
+            checks.append(kw["shown_at"])
+
+        sess, task, cid = await _pending_confirmation(verify)
+        entry = sess._pending_confirms[cid]
+        url = f"/api/live-control/sessions/{sess.id}/confirm/{cid}"
+        response = client.post(url, json={"approved": True})
+        assert response.status_code == 200 and response.json() == {"ok": True, "approved": True}
+        assert client.post(url, json={"approved": False}).status_code == 404
+        with client.websocket_connect(f"ws://127.0.0.1:18200/ws/live-control/{sess.id}") as ws:
+            snapshot = ws.receive_json()
+            assert snapshot["type"] == "snapshot"
+            ws.send_json({"type": "confirm", "id": cid, "approved": True})
+            error = ws.receive_json()
+            assert error["type"] == "error" and error["code"] == "confirmation_not_found"
+        assert checks == [entry["shown_at"]]
+        assert await task is True
+        sess_mod.clear_active(sess.id)
+
+    asyncio.run(scenario(confirmation_client))
+
+
+def test_decline_can_revoke_approval_during_physical_verification(confirmation_client):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    async def scenario(client):
+        entered, resume = threading.Event(), threading.Event()
+
+        def verify(**_):
+            assert not entered.is_set(), "the second request started a second physical check"
+            entered.set()
+            assert resume.wait(3), "the duplicate request blocked the event loop"
+
+        sess, task, cid = await _pending_confirmation(verify)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            approval = pool.submit(sess.resolve_confirmation, cid, True)
+            try:
+                assert entered.wait(2)
+                url = f"/api/live-control/sessions/{sess.id}/confirm/{cid}"
+                duplicate = client.post(url, json={"approved": True})
+                assert duplicate.status_code == 409
+                assert duplicate.json()["code"] == "confirmation_in_progress"
+                assert cid in sess._pending_confirms
+                with client.websocket_connect(f"ws://127.0.0.1:18200/ws/live-control/{sess.id}") as ws:
+                    assert ws.receive_json()["type"] == "snapshot"
+                    ws.send_json({"type": "confirm", "id": cid, "approved": True})
+                    assert ws.receive_json()["code"] == "confirmation_in_progress"
+                response = client.post(url, json={"approved": False})
+                assert response.status_code == 200 and response.json() == {"ok": True, "approved": False}
+            finally:
+                resume.set()
+            assert approval.result(timeout=2) is False
+        assert await task is False
+        assert client.post(url, json={"approved": True}).status_code == 404
+        sess_mod.clear_active(sess.id)
+
+    asyncio.run(scenario(confirmation_client))
+
+
+@pytest.mark.parametrize("source", ["http", "websocket", "same_socket"])
+def test_decline_can_overtake_a_physical_check_started_by_a_route(confirmation_client, source):
+    """A route cannot hold up another request or the next command on its socket."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import ExitStack
+    import threading
+
+    async def scenario(client):
+        entered, resume, timed_out = threading.Event(), threading.Event(), threading.Event()
+
+        def verify(**_):
+            entered.set()
+            if not resume.wait(2):
+                timed_out.set()
+
+        sess, task, cid = await _pending_confirmation(verify)
+        url = f"/api/live-control/sessions/{sess.id}/confirm/{cid}"
+        with ExitStack() as stack:
+            if source == "http":
+                pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+                approval = pool.submit(client.post, url, json={"approved": True})
+            else:
+                ws = stack.enter_context(client.websocket_connect(f"ws://127.0.0.1:18200/ws/live-control/{sess.id}"))
+                assert ws.receive_json()["type"] == "snapshot"
+                ws.send_json({"type": "confirm", "id": cid, "approved": True})
+            try:
+                assert entered.wait(2)
+                if source == "http":
+                    duplicate = client.post(url, json={"approved": True})
+                    assert duplicate.status_code == 409
+                    assert duplicate.json()["code"] == "confirmation_in_progress"
+                if source == "same_socket":
+                    ws.send_json({"type": "confirm", "id": cid, "approved": True})
+                    assert ws.receive_json()["code"] == "confirmation_in_progress"
+                    ws.send_json({"type": "confirm", "id": cid, "approved": False})
+                    # Read past the denial without spinning on a shared flag.
+                    ws.send_json({"type": "confirm", "id": "not-found", "approved": False})
+                    assert ws.receive_json()["code"] == "confirmation_not_found"
+                else:
+                    response = client.post(url, json={"approved": False})
+                    assert response.status_code == 200 and response.json() == {"ok": True, "approved": False}
+                assert not timed_out.is_set()
+                assert not sess.snapshot()["pending_confirmations"]
+            finally:
+                resume.set()
+            if source == "http":
+                assert approval.result(timeout=2).status_code == 404
+            else:
+                assert ws.receive_json()["code"] == "confirmation_not_found"
+        assert await task is False
+        sess_mod.clear_active(sess.id)
+
+    asyncio.run(scenario(confirmation_client))
+
+
+def test_disconnected_socket_cannot_commit_a_late_native_approval(confirmation_client):
+    import asyncio
+    import threading
+
+    async def scenario(client):
+        entered, resume, done = threading.Event(), threading.Event(), threading.Event()
+
+        def verify(**_):
+            entered.set()
+            assert resume.wait(2)
+            done.set()
+
+        sess, task, cid = await _pending_confirmation(verify)
+        entry = sess._pending_confirms[cid]
+        try:
+            with client.websocket_connect(f"ws://127.0.0.1:18200/ws/live-control/{sess.id}") as ws:
+                assert ws.receive_json()["type"] == "snapshot"
+                ws.send_json({"type": "confirm", "id": cid, "approved": True})
+                assert entered.wait(2)
+            assert not entry["decision"].checking
+        finally:
+            resume.set()
+        assert done.wait(2)
+        assert cid in sess._pending_confirms
+        response = client.post(f"/api/live-control/sessions/{sess.id}/confirm/{cid}", json={"approved": False})
+        assert response.status_code == 200
+        assert await task is False
+        sess_mod.clear_active(sess.id)
+
+    asyncio.run(scenario(confirmation_client))

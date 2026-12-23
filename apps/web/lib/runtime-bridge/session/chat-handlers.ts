@@ -1,5 +1,5 @@
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
-import { markStartupReady } from "@/lib/net/startup-ready";
+import { markListArrived } from "@/lib/net/startup-ready";
 import { showToast } from "@/lib/format-utils/toast";
 import { settleFunctionRetry } from "../actions/function-retry";
 /**
@@ -13,7 +13,8 @@ import { settleFunctionRetry } from "../actions/function-retry";
  * Imported for side effects + `initChatPage()` by `useWS`.
  */
 
-import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
+import { bindPendingStop, finishStopHold, finishStoppedSend, stopHolds } from "@/lib/chat/run/pending-stop";
+import { forgetConfirmedAdmission, observeAdmission } from "@/lib/chat/send/chat-admission";
 import {
   fetchBranches,
   newSession,
@@ -44,7 +45,7 @@ import {
 } from "../ui";
 import { loadAgentSettings } from "../providers";
 import { refreshHistoryContextRange } from "../dag";
-import { chatAckIsActive, useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { chatAckIsActive, isDraftSession, useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { visibleSessionIds } from "@/lib/tabs/navigation/shell-session";
 import { selectRow, useSessionStore } from "@/lib/session-store";
 import { offSelectedBranch } from "@/lib/chat/run/selected-branch";
@@ -60,10 +61,13 @@ import {
   getPendingUserText,
   hasPendingFirstAck,
   hasPendingUserText,
-  rejectPendingUserText,
 } from "@/lib/chat/send/pending-user-text";
-import { frameNamesPendingSend } from "@/lib/net/ws/unacked-sends";
+import { conflictsWithPendingAck, frameNamesPendingSend, rejectUnadmittedSend } from "@/lib/net/ws/unacked-sends";
+import { forgetQueuedSends, settleDelivered } from "@/lib/chat/send/send-queue";
+import { hasUnansweredSend } from "@/lib/chat/send/returned-sends";
 import {
+  canProjectForegroundTask,
+  projectRunTask,
   shouldHonorRunningTaskClear,
   type ClearedTaskIdentity,
 } from "@/lib/chat/decisions/running-task-clear";
@@ -72,7 +76,6 @@ import { recentConversations } from "@/lib/session-store/conversation-views";
 import { cacheSessionList } from "@/lib/mobile/session-list-cache";
 import { isBeingStopped, isOpen } from "../../chat/transcript/row-status.ts";
 import { appendLocalNotice } from "@/lib/chat/transcript/apply-read";
-import { stopOverlay } from "@/lib/chat/transcript/apply-transcript-update";
 import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
 import { applyFirstRead } from "./transcript-updates";
 
@@ -108,15 +111,10 @@ useSessionStore.subscribe((s) => {
 
 /* ===== chat_ack / chat_response / status ========================= */
 
-/** A command on the page's socket; `false` when it is not open. */
-function sendOnSocket(payload: unknown): boolean {
-  const sock = getSocket();
-  if (!sock || sock.readyState !== WebSocket.OPEN) return false;
-  sock.send(JSON.stringify(payload));
-  return true;
-}
-
 interface ChatAckData {
+  admitted_branch_id?: string;
+  /** A duplicate receipt proves admission but may describe a past turn. */
+  receiptStatus?: string;
   session_id?: string;
   client_request_id?: string;
   msg_id?: string;
@@ -138,10 +136,61 @@ interface ChatAckData {
   first_read?: { turns: WireTurn[]; window: TurnWindow };
 }
 
+function terminalReceipt(status?: string): boolean {
+  return ["completed", "failed", "cancelled", "interrupted"].includes(status ?? "");
+}
+
+/** The receipt identifies the original turn but carries no reply. The
+ * session reader owns both the transcript and the embedded branch list. */
+function recoverTerminalTurn(sid: string, executionId: string, messageId: string): boolean {
+  forgetConfirmedAdmission(sid, executionId);
+  useSessionStore.getState().recordTerminalReceipt(executionId, sid, messageId);
+  return requestSessionLoad({ action: "load_session", session_id: sid }, true);
+}
+
+/** The ACK has already settled the draft. The terminal receipt still owns
+ * one transcript repair even if a run clear has already released the queue. */
+export function finishAcknowledgedReceipt(data: ChatAckData): void {
+  const { session_id: sid, execution_id: eid, msg_id: msg, client_request_id: request, status_version: version } = data;
+  if (!sid || !eid || !msg || !request || !terminalReceipt(data.receiptStatus)
+    || version === undefined || !Number.isSafeInteger(version) || hasPendingUserText(sid)) return;
+  const state = useSessionStore.getState();
+  const current = state.runningTasks[sid];
+  if (current && (current.execution_id !== eid || current.msg_id !== msg
+    || (current.client_request_id && current.client_request_id !== request)
+    || version < (current.status_version ?? 0))) return;
+  const held = stopHolds.get(sid);
+  if (held && held.executionId !== eid) return;
+  recoverTerminalTurn(sid, eid, msg);
+  if (current || held) handleRunningTaskClear(sid, data);
+}
+
 export function wsHandleChatAck(data: ChatAckData): void {
   // A Job's turn is not the conversation's: it neither runs the session
   // nor consumes the composer's pending text (see wsHandleChatResponse).
   if (data.job_id) return;
+  if (data.session_id && conflictsWithPendingAck(data.session_id, data)) return;
+  const sid = data.session_id;
+  if (sid && offSelectedBranch(data.admitted_branch_id,
+    useSessionStore.getState().composerSettingsBySession[sid]?.active_branch_id)) {
+    if (!data.client_request_id || !frameNamesPendingSend(sid, data)) return;
+    // A checkout won the race. Settle the original send and its Stop, but
+    // never put its transcript, permissions or execution on the new branch.
+    const pending = getPendingUserMessageId(sid);
+    acknowledgePendingUserText(sid);
+    clearPendingUserText(sid);
+    clearPendingFirstAck(sid);
+    const state = useSessionStore.getState();
+    if (pending) state.applyLocalChange(sid, { kind: "local_remove", rowId: pending });
+    if (terminalReceipt(data.receiptStatus)) finishStoppedSend(sid, data.client_request_id, data.execution_id);
+    else bindPendingStop(sid, data, "ack");
+    const current = state.runningTasks[sid];
+    if (current?.client_request_id === data.client_request_id && !current.msg_id && !current.execution_id) {
+      state.setRunningTaskFor(sid, null, "always");
+    }
+    return;
+  }
+  if (sid && data.client_request_id && frameNamesPendingSend(sid, data)) settleDelivered(sid, data.client_request_id);
   if (data.session_id && data.first_read) applyFirstRead(data.session_id, data.first_read);
   if (data.session_id && data.function_run) settleFunctionRetry(data.session_id, data.retry_request_id);
   if (data.session_id) {
@@ -225,61 +274,44 @@ export function wsHandleChatAck(data: ChatAckData): void {
     // it's idempotent with the incoming running_task broadcast (which
     // overwrites the same key with a richer payload). Without this the
     // sending tab's row appears but doesn't flow until that round-trip.
-    const optimisticStop = runtimeState._optimisticStops[sid];
     // A Stop pressed before this ack is sent now that the turn has a name.
     // A stop names its execution; the version (absent from a function
     // run's ack) is only what the page last saw.
-    const stoppedOptimistically = Boolean(optimisticStop);
-    if (optimisticStop) {
-      delete runtimeState._optimisticStops[sid];
-      const replyId = data.execution_id || data.reply_id || "";
-      // A stop that already named the send is in force on the Worker; only
-      // one that could not is sent now, naming the execution.
-      const sentByRequest = Boolean(optimisticStop.commandId);
-      const commandId = optimisticStop.commandId || crypto.randomUUID();
-      const cancels = Boolean(data.execution_id);
-      if (replyId) {
-        useSessionStore.getState().applyLocalChange(sid, stopOverlay(replyId, cancels ? [{ until_command_rejected: commandId }] : []));
-      }
-      if (data.execution_id) {
-        const version = typeof data.status_version === "number" ? data.status_version : 0;
-        runtimeState._optimisticCancels[commandId] = {
-          sessionId: sid,
-          task: {
-            session_id: sid,
-            msg_id: data.msg_id || "",
-            execution_id: data.execution_id,
-            status_version: version,
-          },
-          messageId: optimisticStop.messageId || replyId || undefined,
-          previousMessageStatus: optimisticStop.previousMessageStatus,
-        };
-        if (!sentByRequest && !sendExecutionCancel(sendOnSocket, data.execution_id, version, commandId)) {
-          delete runtimeState._optimisticCancels[commandId];
-        }
-      }
+    const state = useSessionStore.getState();
+    const current = state.runningTasks[sid];
+    const finished = Boolean(data.execution_id && state.executionUpdateOrders[data.execution_id]?.terminal)
+      || terminalReceipt(data.receiptStatus);
+    const identified = current && (current.execution_id || current.msg_id || current.op_id);
+    const canBind = !data.receiptStatus && !finished && (!identified || canProjectForegroundTask(current, data));
+    const recovering = finished && data.receiptStatus && data.execution_id && data.msg_id
+      && recoverTerminalTurn(sid, data.execution_id, data.msg_id);
+    const stoppedSendEnded = finished && data.client_request_id && finishStoppedSend(sid, data.client_request_id, data.execution_id);
+    const stop = finished ? "unrelated" : bindPendingStop(sid, data, "ack");
+    const stoppedOptimistically = stop === "stopping";
+    if (stoppedOptimistically) {
+      if (isActive && canBind) setRunning(false);
+    } else if (canBind) {
+      handleRunningTask(data.admitted_branch_id ? { ...data, branch_id: data.admitted_branch_id } : data);
+    } else if (finished && ((!identified && (current || stoppedSendEnded))
+      || (data.execution_id && current?.execution_id === data.execution_id))) {
+      state.setRunningTaskFor(sid, null, "always");
       if (isActive) setRunning(false);
-    } else {
-      useSessionStore
-        .getState()
-        .setRunningTaskFor(sid, {
-          session_id: sid,
-          msg_id: data.msg_id || "",
-          execution_id: data.execution_id,
-          status_version: data.status_version,
-        });
+    }
+    if (data.receiptStatus && !finished && !identified && current) {
+      void import("@/lib/chat/send/send-queue").then(m => m.recheckRunState(sid));
     }
     if (isActive) {
       void loadAgentSettings();
       refreshChannelBadge();
     }
-    // A fresh session never went through `load_session`, so fetch the
-    // branch list now that the server registered the user turn.
-    delete runtimeState._branchesByConv[sid];
-    fetchBranches(sid).then(() => {
-      if (isActive) refreshBranchBadge();
-    });
-    if (isActive && !stoppedOptimistically) setRunActive(true);
+    if (!recovering) {
+      // A fresh session has no branch list until its first accepted turn.
+      delete runtimeState._branchesByConv[sid];
+      fetchBranches(sid).then(() => {
+        if (isActive) refreshBranchBadge();
+      });
+    }
+    if (isActive && canBind && !stoppedOptimistically) setRunActive(true);
   }
 }
 
@@ -301,6 +333,8 @@ export function wsHandleChatResponse(data: ChatResponseData): void {
   // own turn, not the conversation's: no running-state, unread or reply
   // bookkeeping here. chat-stream keeps them for the agent's step row.
   if (data.job_id) return;
+  // Duplicate receipts are validated before either reducer by receiveAdmission.
+  if (data.type === "error" && data.code === "request_admitted") return;
   // A turn on a branch the person switched away from runs on; its frames
   // change nothing on the branch shown, whose run state is its own.
   if (frameOffSelection(data)) return;
@@ -332,8 +366,8 @@ export function wsHandleChatResponse(data: ChatResponseData): void {
   // no reply stands behind it) leaves only the send's reservation in the
   // running slot; a running turn's slot names its ids and stays.
   if (data && data.type === "error" && typeof data.session_id === "string") {
-    // The send ended before its ack: a Stop pressed on it goes with it.
-    if (clearSendPlaceholder(data.session_id)) delete runtimeState._optimisticStops[data.session_id];
+    // The rejection callback can already have submitted another turn.
+    if (!hasPendingUserText(data.session_id)) clearSendPlaceholder(data.session_id);
   }
   // Cancelled envelope without a msg_id is the force-stop signal.
   if (data && data.type === "cancelled") {
@@ -367,6 +401,21 @@ export function wsHandleChatResponse(data: ChatResponseData): void {
       setRunActive(Boolean(sid && useSessionStore.getState().runningTasks[sid]));
     }
   }
+}
+
+/** The first send of a New chat lost its answer, and now the server lists the
+ *  conversation: the chat is no draft any more, and a read says whether it
+ *  holds the message. */
+function readListedDraft(sid: string): void {
+  if (!runtimeState.conversations[sid] || !isDraftSession(sid) || !hasUnansweredSend(sid)
+    || hasPendingUserText(sid)) return;
+  const shown = chatAckIsActive(sid);
+  useCenterTabs.getState().markSessionReady(sid);
+  if (!shown) return;
+  runtimeState.currentSessionId = sid;
+  useSessionStore.getState().setCurrentConv(sid);
+  if (window.location.pathname === "/chat") history.replaceState(null, "", "/s/" + sid);
+  requestSessionLoad({ action: "load_session", session_id: sid });
 }
 
 interface StatusMsg {
@@ -480,7 +529,9 @@ export function handleExecutionCommandUpdated(frame: unknown): void {
   const current = store.runningTasks[snapshotSessionId];
   // A queued follow-up may already own the session. An old rejection must
   // never replace that newer execution with the cancelled command's task.
-  if (current?.execution_id && current.execution_id !== executionId) {
+  if ((current && !canProjectForegroundTask(current, pending.task))
+    || store.executionUpdateOrders[executionId]?.terminal) {
+    store.applyLocalChange(snapshotSessionId, { kind: "overlay_command_rejected", commandId });
     delete runtimeState._optimisticCancels[commandId];
     return;
   }
@@ -810,10 +861,11 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
       nextSessionsCursor: cursor,
       loadingMoreSessions: false,
     });
-    markStartupReady();
-    keepListForNextStart();
-
     const sid = runtimeState.currentSessionId;
+    markListArrived(sid ?? null);
+    keepListForNextStart();
+    for (const c of rows) if (c?.id) readListedDraft(c.id);
+
     if (sid && !convs[sid] && !hasMore && prevServerListedIds?.has(sid)) {
       newSession();
     }
@@ -919,6 +971,7 @@ export function handleSessionUpdated(
     mirrorUpsertConv(created);
     keepListForNextStart();
     if ("status" in data) reconcileSessionStatusWithRunningTask(data.id, data.status);
+    readListedDraft(data.id);
     return;
   }
 
@@ -956,6 +1009,7 @@ export function handleSessionUpdated(
   mirrorUpsertConv(existing as Record<string, unknown>);
   keepListForNextStart();
   if ("status" in data) reconcileSessionStatusWithRunningTask(data.id, data.status);
+  readListedDraft(data.id);
 }
 
 export function handleSessionsBatchUpdated(
@@ -1002,12 +1056,14 @@ export function handleSessionsBatchDeleted(
     if (runtimeState.conversations[id]?.archived) archivedDelta -= 1;
     delete runtimeState.conversations[id];
   }
+  // First: clearing their run state would send what is queued.
+  forgetQueuedSends(ids);
   store.batchRemoveConversations(ids);
   if (archivedDelta !== 0) {
     store.setSessionsListMeta({ archivedCount: Math.max(0, store.archivedCount + archivedDelta) });
   }
   void import("@/lib/tabs/navigation/open-session").then(({ forgetSessionAndRefocus }) => {
-    for (const id of ids) forgetSessionAndRefocus(id);
+    for (const id of ids) forgetSessionAndRefocus(id, { alreadyRemoved: true });
   });
   keepListForNextStart();
 }
@@ -1058,22 +1114,11 @@ export function restoreForegroundExecutionTask(value: unknown, execution?: unkno
   const msgId = typeof task.msg_id === "string" && task.msg_id ? task.msg_id : eid;
   const store = useSessionStore.getState();
   const current = store.runningTasks[sid];
-  // A task restored before its ack carries the reply id as a stand-in;
-  // the same turn's canonical execution replaces it. A finished turn's
-  // stale execution id also yields to the next turn on this branch; one
-  // that has not ended keeps the slot, whatever another turn's frame says.
-  const priorOrder = current?.execution_id ? store.executionUpdateOrders[current.execution_id] : undefined;
-  const priorActive = Boolean(current?.execution_id && !priorOrder?.terminal);
-  if (
-    priorActive &&
-    current!.execution_id !== eid &&
-    current!.msg_id !== msgId
-  ) {
-    return;
-  }
-  if (Object.values(runtimeState._optimisticCancels).some(
-    (cancel) => cancel.sessionId === sid && cancel.task.execution_id === eid,
-  )) return;
+  if ((canonical?.execution_id && canonical.execution_id !== eid)
+    || (canonical?.session_id && canonical.session_id !== sid)
+    || store.executionUpdateOrders[eid]?.terminal
+    || (current && !(current.execution_id && store.executionUpdateOrders[current.execution_id]?.terminal)
+      && !canProjectForegroundTask(current, task))) return;
   handleRunningTask({ ...task, msg_id: msgId });
 }
 
@@ -1082,6 +1127,7 @@ export function handleRunningTask(rt: unknown): void {
   const t = rt as {
     session_id?: string;
     msg_id?: string;
+    client_request_id?: string;
     reply_id?: string;
     func_name?: string;
     started_at?: number;
@@ -1093,52 +1139,27 @@ export function handleRunningTask(rt: unknown): void {
     op_id?: string;
   };
 
-  // 先做 cancelled 守卫，再碰任何 occupancy。旧代码先 setRunning(true)
-  //（它会写入 {msg_id:""} 的占位 task）再检查取消，迟到的 running_task
-  // 既复活了槽位、又把已有 task 的 execution_id 冲掉——之后停止键发不出
-  // execution.cancel（turn-occupancy.md：迟到帧不得复活）。
   const sid = t.session_id;
-  const mid = t.msg_id;
+  if (!sid || !onSelectedBranch(t)) return;
+  observeAdmission(sid, t);
   const store = useSessionStore.getState();
-  const priorTask = sid ? store.runningTasks[sid] : undefined;
-  const replyId = t.reply_id || (priorTask?.msg_id === mid ? priorTask?.reply_id : undefined) || "";
-  const executionId = t.execution_id || priorTask?.execution_id || replyId;
-  const statusVersion = typeof t.status_version === "number"
-    ? t.status_version
-    : priorTask?.status_version;
-  const current = sid && executionId
-    ? selectRow(sid, executionId)(store) ?? (replyId ? selectRow(sid, replyId)(store) : undefined)
-    : undefined;
-  // Stop already marked this turn cancelled and released occupancy.
-  // A late running_task for the same msg_id must not revive the slot.
-  if (isBeingStopped(current?.status)) {
-    return;
-  }
+  const prior = store.runningTasks[sid];
+  if (prior?.client_request_id && !prior.msg_id && !prior.execution_id
+    && hasPendingUserText(sid) && t.client_request_id !== prior.client_request_id) return;
+  const task = projectRunTask(sid, prior, t);
+  const { execution_id: executionId, reply_id: replyId } = task;
+  if (executionId && store.executionUpdateOrders[executionId]?.terminal) return;
+  const stop = bindPendingStop(sid, task, "run");
+  if (stop === "stopping") return;
+  const current = (executionId ? selectRow(sid, executionId)(store) : undefined)
+    ?? (replyId ? selectRow(sid, replyId)(store) : undefined);
+  if (stop !== "failed" && isBeingStopped(current?.status)) return;
+  if (task.msg_id || task.execution_id || task.op_id) store.setRunningTaskFor(sid, task);
 
-  // 1) Remember the slot before flipping legacy setRunning(true) so
-  //    setRunning(true) never writes a transient id-less placeholder over
-  //    a known execution_id.
-  if (sid && (mid || executionId)) {
-    store.setRunningTaskFor(sid, {
-      session_id: sid,
-      msg_id: mid || "",
-      reply_id: replyId || undefined,
-      func_name: t.func_name,
-      started_at: t.started_at,
-      execution_id: executionId,
-      status_version: statusVersion,
-      // What the branch's operation is (a reply, /compact, a rewind ...) and
-      // the id a Stop of an operation with no execution names.
-      ...(t.op_kind ? { op_kind: t.op_kind } : {}),
-      ...(t.op_id ? { op_id: t.op_id } : {}),
-      ...(priorTask?.msg_id === mid && priorTask?.phase ? { phase: priorTask.phase } : {}),
-    });
-  }
-
-  // 2) Flip the composer's send/stop button immediately — but only
+  // Flip the composer's send/stop button immediately — but only
   //    if this event targets the currently-active session.
   const activeKey = store.activeChatKey ?? store.currentSessionId ?? runtimeState.currentSessionId;
-  if (!sid || sid === runtimeState.currentSessionId || sid === activeKey) {
+  if (sid === runtimeState.currentSessionId || sid === activeKey) {
     setRunning(true);
   }
 }
@@ -1160,16 +1181,13 @@ export function handleRunningTaskClear(
     }
     return false;
   }
+  if (!finishStopHold(sessionId, cleared?.force ? undefined : cleared) && !current) return false;
   store.setRunningTaskFor(sessionId, null, "always");
   // Nothing of the finished turn stays on the user's screen: the control
   // overlay over an app it operated closes with the turn.
   void import("@/lib/browser/control/native-window-store")
     .then(({ endNativeControl }) => endNativeControl(sessionId))
     .catch(() => { /* not a desktop shell */ });
-  // The server let the turn go: a queue held after Stop may send now.
-  void import("@/lib/chat/send/send-queue")
-    .then(({ releaseStopHold }) => releaseStopHold(sessionId, true, cleared?.force ? undefined : cleared?.execution_id))
-    .catch(() => { /* queue module unavailable: nothing is held */ });
   warmContextBreakdown(sessionId, store.heads[sessionId] ?? null);
   // If the clear is for the currently-active session, also drop the
   // legacy single-task / button state so the composer un-locks.
@@ -1235,10 +1253,9 @@ function settleUnscopedChatError(data: ChatResponseData): boolean {
       },
     });
   }
-  rejectPendingUserText(sid);
-  clearPendingFirstAck(sid);
   useCenterTabs.getState().markSessionSent(sid, false);
-  clearSendPlaceholder(sid);
+  rejectUnadmittedSend(sid, typeof data.code === "string" ? data.code : undefined);
+  if (!hasPendingUserText(sid)) clearSendPlaceholder(sid);
   return true;
 }
 

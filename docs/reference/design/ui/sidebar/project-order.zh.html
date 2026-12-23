@@ -15,6 +15,8 @@
 <tr><th scope="row">会话排序</th><td>明确的升序或降序</td></tr>
 <tr><th scope="row">鼠标在列表上时</th><td>最近活动会让行移动，和 ChatGPT、Claude、Codex 一样。鼠标在列表上时行的顺序不变：后台运行、同步更新等鼠标离开后才一次性排好。新建的会话立即出现在自己的位置；改排序、筛选或置顶立即生效。</td></tr>
 <tr><th scope="row">可见性</th><td>只显示有可见、未归档会话的项目，置顶项目也一样。归档最后一个会话时隐藏项目，恢复一个会话后重新显示。登记、选择、管理、归档内容和保存的顺序都不受影响。</td></tr>
+<tr><th scope="row">同名项目</th><td>选择项目的列表（项目筛选、移到项目、输入框的项目菜单）在有项目位于其他电脑时，把项目列在各自的电脑下。同一台电脑上的同名项目前面加上能区分它们的最短上级文件夹。每个项目只有一行文字的列表，在名称后写电脑名：“Work / OpenProgram · Mac Studio”。已连接的 mesh 节点使用其项目携带的名称。</td></tr>
+<tr><th scope="row">移到项目</th><td>列出与该聊天由同一个 OpenProgram 保存的其他项目。SSH 主机上的项目保存在这台电脑；<a href="../../integrations/remote-openprogram.zh.html">已配对电脑</a>的项目保存在那台电脑，因此无论用菜单还是拖动，聊天都不会在两者之间移动。选中的聊天分属两处时没有可移到的项目。</td></tr>
 </tbody>
 </table>
 <details>
@@ -98,4 +100,4 @@
 <li>真实菜单入口、计算出的聚焦和选中样式、亮暗主题、减少动态、取消和不变的保存载荷。</li>
 </ul>
 </details>
-<p class="note">已全部实现。来源：<code translate="no">apps/web/lib/projects/project-groups.ts</code>、<code translate="no">apps/web/components/sidebar/sessions/use-project-drag.ts</code>、<code translate="no">apps/web/components/sidebar/projects/project-menu.tsx</code>、<code translate="no">apps/web/lib/prefs/recents-view.ts</code>、<code translate="no">openprogram/state/store/project/project_store.py</code>。</p>
+<p class="note">已全部实现。来源：<code translate="no">apps/web/lib/projects/project-groups.ts</code>、<code translate="no">apps/web/lib/projects/duplicate-names.ts</code>、<code translate="no">apps/web/lib/projects/machine-sections.ts</code>、<code translate="no">apps/web/components/sidebar/sessions/use-project-drag.ts</code>、<code translate="no">apps/web/components/sidebar/projects/project-menu.tsx</code>、<code translate="no">apps/web/lib/prefs/recents-view.ts</code>、<code translate="no">openprogram/state/store/project/project_store.py</code>。</p>

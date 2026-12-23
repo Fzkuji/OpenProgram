@@ -8,6 +8,7 @@
  * springs in, and must be taken a little further to come off again.
  */
 
+import { PIP_HEADER_HEIGHT } from "./web-tab-pip-geometry";
 import type { WebTabPipRect } from "./web-tab-pip-store";
 
 /** The column's width (minimap.ts W) and the default preview's shape. */
@@ -42,11 +43,18 @@ export function dockTarget(column: HTMLElement, origin: DOMRect): WebTabPipRect 
   const top = map
     ? map.getBoundingClientRect().bottom + parseFloat(getComputedStyle(map).marginBottom) + parseFloat(style.rowGap)
     : box.top + parseFloat(style.paddingTop) - column.scrollTop;
+  // The slot does not exist at the start of a drag. Use its CSS gap to
+  // fit the same picture beside the toolbar, including in narrow panes.
+  const gap = parseFloat(style.getPropertyValue("--pip-dock-gap")) || 16;
+  const right = box.right - parseFloat(style.paddingRight) + 16 - gap;
+  const pane = column.closest(".center-pane-chat");
+  const left = (pane?.getBoundingClientRect().left ?? origin.left) + gap;
+  const width = Math.min(PIP_DOCK_WIDTH, Math.max(0, right - left));
   return {
-    x: box.right - parseFloat(style.paddingRight) - PIP_DOCK_WIDTH - origin.left,
+    x: right - width - origin.left,
     y: top - origin.top,
-    width: PIP_DOCK_WIDTH,
-    height: PIP_DOCK_HEIGHT,
+    width,
+    height: PIP_HEADER_HEIGHT + width * (PIP_DOCK_HEIGHT - PIP_HEADER_HEIGHT) / PIP_DOCK_WIDTH,
   };
 }
 

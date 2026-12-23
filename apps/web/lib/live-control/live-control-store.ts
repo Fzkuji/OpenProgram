@@ -30,6 +30,7 @@ import {
   type LiveControlNeedsDrive,
   type LiveControlSnapshot,
 } from "@/lib/live-control/live-control-application";
+import { createLiveConfirmations, scheduleConfirmationExpiry, type ConfirmationNotice } from "./confirmations";
 import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -71,8 +72,10 @@ interface SseEnvelope {
   type?: string;
   snapshot?: LiveControlAudioSnapshot;
   event?: {
+    session_id?: string;
     type?: string;
     data?: {
+      id?: string;
       control?: NativeControl;
       cue?: NativeActionCue;
       command?: string;
@@ -101,7 +104,7 @@ export interface LiveControlStoreState {
   lastTranscript: string;
   levels: VoiceLevel[];
   errorMsg: string;
-  confirmNotice: { confirmId: string; text: string } | null;
+  confirmNotice: ConfirmationNotice | null;
   missingPermission: MissingLivePermission | null;
   needsDrive: LiveControlNeedsDrive | null;
 
@@ -116,11 +119,16 @@ export interface LiveControlStoreState {
   resume: () => Promise<void>;
   sendUtterance: (rawText: string) => Promise<boolean>;
   toggleMic: () => Promise<void>;
-  answerConfirm: (confirmId: string, approved: boolean) => Promise<void>;
+  respondToConfirmation: (id: string, confirmId: string, approved: boolean) => Promise<void>;
   approveForegroundClick: () => Promise<void>;
   dismissNeedsDrive: () => Promise<void>;
   openSystemSettings: (capability: string) => Promise<void>;
   clearError: () => void;
+}
+
+/** The same surface must own the decision when shown and when submitted. */
+export function canShowLiveControlDecision(state: LiveControlStoreState): boolean {
+  return state.active && !state.floatingRemote && (!state.floatingSurface || state.floatingRevealed);
 }
 
 const REOPEN_SSE_MS = 2000;
@@ -136,10 +144,32 @@ let replacingSessionId: string | null = null;
 let floatingExitedSubscribed = false;
 let inFlightAudio = 0;
 
+const confirmations = createLiveConfirmations<LiveControlAudioSnapshot>();
+
+export function watchDecisionDeadline(snapshot: LiveControlAudioSnapshot | null) {
+  return scheduleConfirmationExpiry(snapshot, (current) => {
+    if (useLiveControlStore.getState().snapshot !== current) return;
+    useLiveControlStore.setState({ snapshot: confirmations.receive(current, current), confirmNotice: null });
+  });
+}
+
 function isLiveSnapshot(value: unknown): value is LiveControlAudioSnapshot {
   if (!value || typeof value !== "object") return false;
   const obj = value as Record<string, unknown>;
   return typeof obj.id === "string" && obj.id.length > 0 && typeof obj.state === "string";
+}
+
+// Action replies have no snapshot version. Apply one only if the snapshot
+// current when the action started is still current. An older empty reply
+// cannot prove that a prompt delivered by SSE has since been resolved.
+function applySessionUpdate(
+  before: LiveControlAudioSnapshot | null, incoming: unknown,
+  patch?: Pick<Partial<LiveControlStoreState>, "errorMsg" | "needsDrive">,
+) {
+  if (!before || useLiveControlStore.getState().snapshot !== before) return;
+  if (activeSessionId && activeSessionId !== before.id) return;
+  if (!isLiveSnapshot(incoming) || incoming.id !== before.id) return;
+  useLiveControlStore.setState({ ...patch, snapshot: confirmations.receive(incoming, before) });
 }
 
 function currentDraftSnapshot(matchedArea?: HTMLElement | null, fallbackKey?: string | null): FloatingComposerDraftPayload {
@@ -222,12 +252,14 @@ async function connectSse(id: string) {
   const source = new EventSource(`/api/live-control/sessions/${encodeURIComponent(id)}/events`);
   sseSource = source;
   source.onmessage = (ev) => {
-    if (sseSource !== source) {
+    if (sseSource !== source || activeSessionId !== id) {
       source.close();
       return;
     }
     try {
       const parsed = JSON.parse(ev.data) as SseEnvelope;
+      if (parsed.snapshot && parsed.snapshot.id !== id) return;
+      if (parsed.event?.session_id && parsed.event.session_id !== id) return;
       const isStopped =
         parsed.type === "session.stopped"
         || parsed.event?.type === "session.stopped"
@@ -245,7 +277,8 @@ async function connectSse(id: string) {
         return;
       }
       if (parsed.snapshot) {
-        const snap = parsed.snapshot;
+        const resolvedId = parsed.event?.type === "confirmation.resolved" ? parsed.event.data?.id : undefined;
+        const snap = confirmations.receive(parsed.snapshot, useLiveControlStore.getState().snapshot, resolvedId);
         const patch: Partial<LiveControlStoreState> = { snapshot: snap };
         if (snap.mode !== "background") {
           patch.needsDrive = null;
@@ -296,13 +329,13 @@ async function connectSse(id: string) {
   };
   source.onerror = () => {
     source.close();
-    if (sseSource === source) sseSource = null;
-    if (activeSessionId !== id) return;
+    if (sseSource !== source || activeSessionId !== id) return;
+    sseSource = null;
     void recoverOwnerAuth().finally(() => {
-      if (activeSessionId !== id) return;
+      if (activeSessionId !== id || sseSource) return;
       clearTimeout(sseReopenTimer);
       sseReopenTimer = setTimeout(() => {
-        if (activeSessionId === id) void connectSse(id);
+        if (activeSessionId === id && !sseSource) void connectSse(id);
       }, REOPEN_SSE_MS);
     });
   };
@@ -473,7 +506,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
 
       if (status.active && status.active.state !== "stopped") {
         activeSessionId = status.active.id;
-        set({ starting: false, snapshot: status.active, needsDrive: status.active.needs_drive ?? null });
+        set({ starting: false, snapshot: confirmations.receive(status.active, get().snapshot), needsDrive: status.active.needs_drive ?? null });
         void connectSse(status.active.id);
         return;
       }
@@ -490,7 +523,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
         }),
       });
       activeSessionId = snap.id;
-      set({ starting: false, snapshot: snap, needsDrive: snap.needs_drive ?? null });
+      set({ starting: false, snapshot: confirmations.receive(snap, get().snapshot), needsDrive: snap.needs_drive ?? null });
       void connectSse(snap.id);
     } catch (err) {
       set({
@@ -566,7 +599,8 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
   },
 
   async setPlannerModel(modelId: string) {
-    const id = activeSessionId ?? get().snapshot?.id;
+    const before = get().snapshot;
+    const id = activeSessionId ?? before?.id;
     const cleaned = modelId.trim();
     if (!id || !cleaned) return;
     try {
@@ -578,14 +612,15 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           body: JSON.stringify({ planner_model: cleaned }),
         },
       );
-      if (isLiveSnapshot(snap)) set({ snapshot: snap, errorMsg: "" });
+      applySessionUpdate(before, snap, { errorMsg: "" });
     } catch (err) {
       set({ errorMsg: errorDetailText(err, "切换模型失败。") });
     }
   },
 
   async clearOverlay() {
-    const id = activeSessionId ?? get().snapshot?.id;
+    const before = get().snapshot;
+    const id = activeSessionId ?? before?.id;
     if (!id) return;
     try {
       const snap = await jsonFetch<LiveControlAudioSnapshot>(
@@ -596,35 +631,37 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           body: JSON.stringify({ op: "clear" }),
         },
       );
-      if (isLiveSnapshot(snap)) set({ snapshot: snap });
+      applySessionUpdate(before, snap);
     } catch {
       // Best-effort clear.
     }
   },
 
   async pause() {
-    const id = activeSessionId ?? get().snapshot?.id;
+    const before = get().snapshot;
+    const id = activeSessionId ?? before?.id;
     if (!id) return;
     try {
       const snap = await jsonFetch<LiveControlAudioSnapshot>(
         `/api/live-control/sessions/${encodeURIComponent(id)}/pause`,
         { method: "POST" },
       );
-      set({ snapshot: snap, errorMsg: "" });
+      applySessionUpdate(before, snap, { errorMsg: "" });
     } catch (err) {
       set({ errorMsg: errorDetailText(err, "暂停失败。") });
     }
   },
 
   async resume() {
-    const id = activeSessionId ?? get().snapshot?.id;
+    const before = get().snapshot;
+    const id = activeSessionId ?? before?.id;
     if (!id) return;
     try {
       const snap = await jsonFetch<LiveControlAudioSnapshot>(
         `/api/live-control/sessions/${encodeURIComponent(id)}/resume`,
         { method: "POST" },
       );
-      set({ snapshot: snap, errorMsg: "" });
+      applySessionUpdate(before, snap, { errorMsg: "" });
     } catch (err) {
       set({ errorMsg: errorDetailText(err, "恢复失败。") });
     }
@@ -632,7 +669,8 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
 
   async sendUtterance(rawText: string) {
     const trimmed = rawText.trim();
-    const id = activeSessionId ?? get().snapshot?.id;
+    const before = get().snapshot;
+    const id = activeSessionId ?? before?.id;
     if (!trimmed || !id) return false;
     set({ errorMsg: "", lastTranscript: trimmed });
     try {
@@ -646,9 +684,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       );
       // `/utterance` returns `{ accepted, action }`, not a full snapshot;
       // preserve the active snapshot and let SSE deliver the state transition.
-      if (isLiveSnapshot(resp)) {
-        set({ snapshot: resp });
-      }
+      applySessionUpdate(before, resp);
       return true;
     } catch (err) {
       set({ errorMsg: errorDetailText(err, "发送指令失败。") });
@@ -718,7 +754,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
             const fullSnap = nextSnap as LiveControlAudioSnapshot;
             replacingSessionId = null;
             activeSessionId = fullSnap.id;
-            set({ snapshot: fullSnap });
+            set({ snapshot: confirmations.receive(fullSnap, get().snapshot) });
             void connectSse(fullSnap.id);
           },
           onError: (reason: string) => {
@@ -749,7 +785,8 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           }));
         },
         onPhrase: (wav: Blob) => {
-          const curId = activeSessionId ?? get().snapshot?.id;
+          const before = get().snapshot;
+          const curId = activeSessionId ?? before?.id;
           if (!curId) return;
           inFlightAudio += 1;
           set({ transcribing: true, errorMsg: "" });
@@ -772,9 +809,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
                 });
                 return;
               }
-              if (isLiveSnapshot(payload)) {
-                set({ snapshot: payload });
-              }
+              applySessionUpdate(before, payload);
               const heard = typeof payload?.text === "string" ? payload.text.trim() : "";
               if (heard) {
                 set({ lastTranscript: heard, errorMsg: "" });
@@ -798,30 +833,20 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
     }
   },
 
-  async answerConfirm(confirmId: string, approved: boolean) {
-    const id = activeSessionId ?? get().snapshot?.id;
-    if (!id) return;
-    set({ confirmNotice: null, errorMsg: "" });
-    try {
-      const resp = await jsonFetch<unknown>(
-        `/api/live-control/sessions/${encodeURIComponent(id)}/confirm/${encodeURIComponent(confirmId)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ approved }),
-        },
-      );
-      if (isLiveSnapshot(resp)) {
-        set({ snapshot: resp });
-      }
-    } catch (err) {
-      const msg = errorDetailText(err, "请亲自点击确认按钮。");
-      set({ confirmNotice: { confirmId, text: msg } });
-    }
-  },
+  respondToConfirmation: (id, confirmId, approved) => confirmations.respond(id, confirmId, approved, {
+    current: () => {
+      const state = get();
+      return canShowLiveControlDecision(state) && (!activeSessionId || activeSessionId === state.snapshot?.id)
+        ? state.snapshot : null;
+    },
+    publish: (confirmNotice, snapshot) => set({
+      confirmNotice, ...(snapshot && { snapshot }), ...(confirmNotice?.pending && { errorMsg: "" }),
+    }),
+  }),
 
   async approveForegroundClick() {
-    const id = activeSessionId ?? get().snapshot?.id;
+    const before = get().snapshot;
+    const id = activeSessionId ?? before?.id;
     if (!id) return;
     set({ errorMsg: "" });
     try {
@@ -833,7 +858,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           body: JSON.stringify({ mode: "drive", drive_consent: true }),
         },
       );
-      set({ snapshot: snap, needsDrive: null });
+      applySessionUpdate(before, snap, { needsDrive: null });
     } catch (err) {
       set({ errorMsg: errorDetailText(err, "无法切换前台操作。") });
     }

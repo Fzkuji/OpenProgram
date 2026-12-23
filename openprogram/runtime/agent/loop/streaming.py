@@ -15,7 +15,10 @@ from openprogram.models.providers.types import (
     Tool,
 )
 from openprogram.models.providers.failures.errors import ExecInterrupt, ExecCancelled
+from openprogram.models.providers.shared.list_values import shared_start
+from openprogram.models.providers.shared.message_history import history, needs_validation
 from openprogram.models.providers.streams.event_stream import EventStream, leave_unwinding
+from openprogram.models.providers.streams.waiting import Read
 
 from openprogram.runtime.events import emit_safe
 from openprogram.runtime.agent.loop.types import (
@@ -150,6 +153,17 @@ async def _cancel_response_stream(response_stream: Any, iterator: Any, *, cleanu
     await close_stream(response_stream, iterator, timeout=cleanup_timeout)
 
 
+def _leave_response_stream(iterator: Any) -> None:
+    """Close the reply's stream without waiting for it, once its last event is read.
+
+    The wrapped generators close from the outside in, in one task. Left to
+    the garbage collector they are closed one by one while the turn's loop
+    shuts them all down, and the second close of one fails.
+    """
+    if getattr(iterator, "ag_frame", None) is not None and not iterator.ag_running:
+        leave_unwinding(asyncio.ensure_future(iterator.aclose()))
+
+
 def _note_tool_loaded(config: Any, messages: Any) -> None:
     """Announce the cache break a loaded tool makes when it enters the tools
     array: every load without a native form, and any load from a non-``tool_search``
@@ -222,9 +236,6 @@ async def _prepare_llm_messages(
         result = convert(messages)
         llm_messages = await result if inspect.isawaitable(result) else result
 
-    from openprogram.runtime.agent.loop import hooks as _loop_hooks
-    _loop_hooks.observe_request(llm_messages)
-
     prefetch_block = context.memory_prefetch
     if prefetch_block is None and not getattr(config, "recall", True):
         prefetch_block = ""
@@ -291,7 +302,9 @@ async def _prepare_llm_messages(
         instruction = build_prompt_fallback(config.response_format)
         sys_prompt = f"{sys_prompt}\n\n{instruction}" if sys_prompt else instruction
     if prefetch_block:
-        _inject_memory_prefetch(llm_messages, prefetch_block, anchored[0])
+        _inject_memory_prefetch(llm_messages, prefetch_block, anchored[0], context._prefetch_carrier)
+    from openprogram.runtime.agent.loop import hooks as _loop_hooks
+    _loop_hooks.observe_request(llm_messages)
     return llm_messages, sys_prompt
 
 
@@ -307,7 +320,8 @@ def _build_request_context(
     from openprogram.runtime import program_host
     from openprogram.runtime.agent.loop import hooks as _loop_hooks, tool_epoch
 
-    _loaded = loaded_tools(llm_messages)
+    _known = history(llm_messages)
+    _loaded = loaded_tools(_known)
     _program_host = program_host.host() if (context.tools or _loaded) else None
     if _program_host is not None:
         _program_host.note_request_loaded(_loaded)
@@ -328,7 +342,7 @@ def _build_request_context(
         _provider_tools, _ = _program_host.split_tools_for_dispatch(
             [tool for tool in (context.tools or []) if tool.name not in _epoch.withheld],
             _loaded,
-            loaded_records(llm_messages),
+            loaded_records(_known),
         )
     else:
         _provider_tools = []
@@ -353,7 +367,12 @@ def _build_request_context(
                 _log.warning("tool snapshot not recorded for session %s", config.session_id, exc_info=True)
     if _epoch.submit is not None:
         _provider_tools = [*_provider_tools, Tool(**_epoch.submit)]
-    return Context(system_prompt=sys_prompt, messages=llm_messages, tools=_provider_tools)
+    if _known.where(needs_validation)[0]:
+        return Context(system_prompt=sys_prompt, messages=llm_messages, tools=_provider_tools)
+    # Validating reads every message of the conversation; these are validated.
+    # The list is the request's own: the loop appends to its history.
+    request = Context(system_prompt=sys_prompt, tools=_provider_tools)
+    return request.model_copy(update={"messages": list(llm_messages)})
 
 
 def _compatible_fallback_models(
@@ -430,11 +449,12 @@ def _build_stream_dispatch(
                 candidate_context = await context._request_compactor.prepare(
                     candidate_context, candidate, candidate_options, get_api_key=config.get_api_key)
             provider = snapshot.provider if snapshot is not None else None
-            async for event in stream_simple_with_provider(
+            async with contextlib.aclosing(stream_simple_with_provider(
                 provider, candidate, candidate_context, candidate_options,
                 get_api_key=config.get_api_key,
-            ):
-                yield event
+            )) as events:
+                async for event in events:
+                    yield event
 
         fn = snapshot_stream
         try:
@@ -544,7 +564,6 @@ async def _build_stream_options(
 async def _emit_safe_point_before(
     config: AgentLoopConfig,
     context: AgentContext,
-    llm_context: Context,
     stream_opts: Any,
     dispatch_models: list,
     dispatch_snapshots: dict[int, Any],
@@ -579,11 +598,6 @@ async def _emit_safe_point_before(
             for candidate in dispatch_models
             for snapshot in (dispatch_snapshots.get(id(candidate)),)
         ],
-        "context": {
-            "system_prompt": llm_context.system_prompt,
-            "messages": [_durable_message(message) for message in llm_context.messages],
-            "tools": [_durable_message(tool) for tool in (llm_context.tools or [])],
-        },
     }
     if await config.safe_point_hook("provider.before", provider_payload):
         raise _SafePointStop()
@@ -593,6 +607,28 @@ async def _emit_safe_point_before(
         stream_opts.idempotency_key = None
 
 
+class _SteerWake(asyncio.Event):
+    """The wake-up of one response's readers. They wait on one future until it
+    is set, not on a task of their own for every streamed event."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._fired: asyncio.Future[None] | None = None
+
+    def set(self) -> None:
+        super().set()
+        if self._fired is not None and not self._fired.done():
+            self._fired.set_result(None)
+
+    def fired(self) -> asyncio.Future[None]:
+        """Done once the event is set; the same future until then."""
+        if self._fired is None or (self._fired.done() and not self.is_set()):
+            self._fired = asyncio.get_running_loop().create_future()
+            if self.is_set():
+                self._fired.set_result(None)
+        return self._fired
+
+
 async def _poll_steerable_event(
     response_stream: Any,
     iterator: Any,
@@ -600,17 +636,17 @@ async def _poll_steerable_event(
     timeout: float | None,
     next_steer_check: float,
     *,
-    steer_wake: asyncio.Event | None = None,
+    steer_wake: _SteerWake | None = None,
 ) -> tuple[bool, Any, float, bool]:
     """Wait for the next stream event while polling ``provider.poll`` on wakeup or backstop."""
-    next_event = asyncio.ensure_future(iterator.__anext__())
+    read = Read(iterator.__anext__())
+    next_event = read.task
     deadline = time.monotonic() + timeout if timeout is not None else None
     poll_interval = 2.0 if steer_wake is not None else 0.1
     interrupt = False
     stopped = False
     reader_left = False
     event = None
-    wake_task: asyncio.Task | None = None
     try:
         while True:
             now = time.monotonic()
@@ -629,31 +665,13 @@ async def _poll_steerable_event(
             wait = max(0.0, next_steer_check - now)
             if deadline is not None:
                 wait = min(wait, max(0.0, deadline - now))
-            wait_set = {next_event}
-            if steer_wake is not None:
-                wake_task = asyncio.ensure_future(steer_wake.wait())
-                wait_set.add(wake_task)
-            ready, _ = await asyncio.wait(
-                wait_set, timeout=wait, return_when=asyncio.FIRST_COMPLETED,
-            )
-            if wake_task is not None:
-                if not wake_task.done():
-                    wake_task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await wake_task
-                else:
-                    with contextlib.suppress(BaseException):
-                        wake_task.result()
-                wake_task = None
-            if next_event in ready:
+            if await read.wait(wait, other=steer_wake.fired() if steer_wake is not None else None):
                 event = next_event.result()
                 break
     except (asyncio.CancelledError, ExecInterrupt):
         stopped = True
         raise
     finally:
-        if wake_task is not None and not wake_task.done():
-            wake_task.cancel()
         if not next_event.done():
             next_event.cancel()
             if stopped:
@@ -744,6 +762,8 @@ def _handle_terminal_event(
     if receipt is not None:
         receipt.update(stop_reason=final_message.stop_reason, usage=_durable_message(final_message.usage))
     if structured_plan is not None:
+        from openprogram.runtime.events.turn_performance import structured_terminal
+        structured_terminal(final_message)
         if partial_message is None:
             ev_stream.push(AgentEventMessageStart(message=final_message))
         return final_message
@@ -768,6 +788,8 @@ def _handle_terminal_event(
             config.model,
             llm_context.model_copy(update={"messages": [*llm_context.messages, final_message]}),
             options=stream_opts,
+            branch_id=getattr(config.compact_turn, "branch_id", None),
+            ended=True,
         )
     return final_message
 
@@ -845,25 +867,35 @@ async def _stream_in_conversation(
     if context._request_compactor is None:
         context._request_compactor = RequestCompactor(
             session_id=config.session_id if config.compact_turn is not None else None)
+    whole = llm_context.messages
     llm_context = await context._request_compactor.prepare(
         llm_context, config.model, stream_opts, get_api_key=config.get_api_key,
     )
-    anchor = getattr(config.compact_turn, "anchor_id", None)
+    from openprogram.runtime.context.token_accounting.measure import holds_compaction
+    server_compacted = holds_compaction(llm_context.messages)
+    # A summary may stand in only for what it read: a request cut to fit the
+    # window, or one the provider reads from its own summary on, is not one to
+    # fork, and the turn's earlier whole request stays.
+    is_whole = not server_compacted and len(whole) == len(llm_context.messages) == shared_start(
+        llm_context.messages, whole)
+    anchor = getattr(config.compact_turn, "anchor_id", None) if is_whole else None
     if anchor:
         from openprogram.runtime.context.compaction.fork import remember_request
-        remember_request(config.session_id, anchor, config.model, llm_context, options=stream_opts)
+        remember_request(config.session_id, anchor, config.model, llm_context, options=stream_opts,
+                         branch_id=getattr(config.compact_turn, "branch_id", None))
 
     from openprogram.runtime.context.token_accounting.budget import default_allocator
     from openprogram.runtime.context.token_accounting.tokens import real_context_window
-    request_input_estimate = default_allocator.allocate(
+    request_input_estimate = 0 if server_compacted else default_allocator.allocate(
         context_window=real_context_window(config.model),
         system_prompt=llm_context.system_prompt or "",
         history=llm_context.messages,
         tools=llm_context.tools or [],
+        history_tokens=context._request_compactor.history_tokens,
     ).input_used
 
     await _emit_safe_point_before(
-        config, context, llm_context, stream_opts,
+        config, context, stream_opts,
         dispatch_models, dispatch_snapshots, supports_idem,
     )
     _record_job_activity("operation_start")
@@ -884,7 +916,7 @@ async def _stream_in_conversation(
     sent: dict[int, int] = {}
     instant_steer = _instant_steer_enabled()
     can_steer = instant_steer and config.safe_point_hook is not None and structured_plan is None
-    steer_wake: asyncio.Event | None = None
+    steer_wake: _SteerWake | None = None
     steer_handle: int | None = None
     if can_steer:
         from openprogram.runtime.execution.run_control import get_current_execution_id
@@ -895,7 +927,7 @@ async def _stream_in_conversation(
 
         exec_id = get_current_execution_id()
         if exec_id:
-            steer_wake = asyncio.Event()
+            steer_wake = _SteerWake()
             steer_handle = register_execution(
                 exec_id, steer_wake.set, loop=asyncio.get_running_loop(),
             )
@@ -951,12 +983,15 @@ async def _stream_in_conversation(
                             )
                 except StopAsyncIteration:
                     break
-                except BaseException:
+                except BaseException as error:
                     if not reader_left:
-                        await _cancel_response_stream(
-                            response_stream, iterator,
-                            cleanup_timeout=0.5 if cancel_event and cancel_event.is_set() else None,
-                        )
+                        bound = 0.5 if cancel_event and cancel_event.is_set() else None
+                        if isinstance(error, ExecInterrupt):
+                            # A stop leaves the close to the loop's owner, also when
+                            # an event was ready as the poll saw it, which can be
+                            # before the loop's cancel event is set.
+                            bound = 0.0
+                        await _cancel_response_stream(response_stream, iterator, cleanup_timeout=bound)
                     raise
 
                 _record_job_activity("provider_data")
@@ -1041,6 +1076,8 @@ async def _stream_in_conversation(
                         handoff_speculative = True
                     return final_msg
         finally:
+            if not reader_left:
+                _leave_response_stream(iterator)
             if speculative_pool is not None and not handoff_speculative:
                 await speculative_pool.cancel_all()
             if steer_handle is not None:

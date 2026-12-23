@@ -58,6 +58,8 @@ test('JSON results are summarised instead of printed raw', () => {
   assert.equal(summarizeResult('plain\nsecond line', en), 'plain');
   assert.equal(summarizeResult('<guide name="self_update">\nHow it works.\n</guide>\n\n{"phase": "preparing", "status": "ok"}', en), 'ok');
   assert.equal(summarizeResult('<guide name="a">x</guide>\n\n<guide name="b">y</guide>\n\nNotes (running)', en), 'Notes (running)');
+  // A result cut inside its guide has nothing of its own to say.
+  assert.equal(summarizeResult('<guide name="a">\nHow it wor', en), '');
   assert.equal(summarizeResult('{"frame_id": "f1", "title": "Google", "url": "https://www.google.com/webhp', en), 'Google');
   assert.equal(summarizeResult('{"frame_id": "f1", "nodes": [1, 2', en), '', 'a cut-off result with no telling field adds nothing');
   assert.equal(summarizeResult('Done:\n1. clicked image\n2. typed text', en), 'Done: 1. clicked image');

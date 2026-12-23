@@ -59,7 +59,7 @@ afterEach(() => { document.body.innerHTML = ""; localStorage.removeItem("openpro
 
 describe("cards", () => {
   const card = (view, id) => view.container.querySelector(`[data-slot="card"][data-provider="${id}"]`);
-  const rowsOf = (el) => [...el.querySelectorAll("[data-credential], [role=button][data-provider]")];
+  const rowsOf = (el) => [...el.querySelectorAll("[data-cred-row]")];
   const end = (row) => row.querySelector("[data-end]");
 
   test("one card per company, one row per credential: who, up to three rings, and one last column", async () => {
@@ -67,7 +67,7 @@ describe("cards", () => {
     const view = await open();
     const cards = [...view.container.querySelectorAll('[data-slot="card"]')];
     assert.deepEqual(cards.map((c) => c.dataset.provider), ["openai-codex", "deepseek", "groq", "openrouter", "google", "moonshotai", "xai", "ollama"]);
-    const row = (id) => card(view, id).querySelector(".credRow, [role=button]");
+    const row = (id) => card(view, id).querySelector("[data-cred-row]");
     // Windowed: a ring per window, shortest first, each over when it resets.
     const rings = (id) => [...row(id).querySelectorAll("[data-limit]")].map((r) => [r.dataset.limit, r.textContent]);
     assert.deepEqual(rings("openai-codex"), [["5h", `5h${m.fmtReset(NOW + 4 * 3600, NOW)}`], ["week", `Week${m.fmtReset(NOW + 3 * 86400, NOW)}`]]);
@@ -108,7 +108,8 @@ describe("cards", () => {
     const realOpen = window.open;
     window.open = (...args) => { opened.push(args[0]); return null; };
     const view = await open();
-    await view.act(() => card(view, "deepseek").querySelector("[role=button]").click());
+    await view.act(() => card(view, "deepseek").querySelector("[data-cred-row]").click());
+    assert.equal(card(view, "google").querySelectorAll("button button, [role=button] button").length, 0, "no nested buttons inside credential rows");
     await view.act(() => card(view, "google").querySelector("[data-end]").closest("button").click());
     await view.act(() => card(view, "moonshotai").querySelector("[data-end]").closest("button").click());
     assert.deepEqual(globalThis.paths, ["/settings/providers/deepseek", "/settings/providers/google"], "the fix does not also open the row");

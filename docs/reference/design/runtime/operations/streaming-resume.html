@@ -7,7 +7,7 @@
 <tbody>
 <tr><th scope="row">Page refresh, worker alive</th><td>The running row with its latest saved state, then numbered updates and text frames placed by offset</td><td>The row as stored, <code translate="no">running_task</code> frame, <code translate="no">transcript_update</code></td></tr>
 <tr><th scope="row">Run ended during the load</th><td>The running slot closes</td><td><code translate="no">running_task_clear</code></td></tr>
-<tr><th scope="row">Worker restart</th><td>Row marked <code translate="no">interrupted</code>, amber, with “Worker restarted before this turn finished”</td><td><code translate="no">reconcile_interrupted_runs</code></td></tr>
+<tr><th scope="row">Worker restart</th><td>Row marked <code translate="no">interrupted</code>, amber, with “Worker restarted before this turn finished”; a row whose execution had ended shows that end</td><td><code translate="no">reconcile_interrupted_runs</code></td></tr>
 <tr><th scope="row">Open question or approval</th><td>The card is drawn again</td><td><code translate="no">_replay_open_waits</code></td></tr>
 </tbody>
 </table>
@@ -50,7 +50,8 @@
 <table class="grid">
 <thead><tr><th scope="col">Node</th><th scope="col">Result</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">running</code>, from before the start</th><td class="deny">Becomes <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row">Open, and its execution has ended</th><td class="deny">Takes <a href="../execution/control.html#owed-endings">that end</a>: completed, <code translate="no">error</code>, <code translate="no">cancelled</code> or <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row"><code translate="no">running</code>, from before the start, no execution active or ended</th><td class="deny">Becomes <code translate="no">interrupted</code></td></tr>
 <tr><th scope="row"><code translate="no">running</code>, opened or taken up again since</th><td class="run">Left alone</td></tr>
 <tr><th scope="row"><code translate="no">cancelling</code>, owner dead</th><td class="deny">Becomes <code translate="no">cancelled</code></td></tr>
 <tr><th scope="row"><code translate="no">cancelling</code>, owner alive</th><td class="run">Cancellation resumes</td></tr>
@@ -58,7 +59,7 @@
 <tr><th scope="row">Execution still active</th><td class="run">Left to the execution</td></tr>
 </tbody>
 </table>
-<p class="note">Continuing an execution after a restart is the job of <code translate="no">openprogram/runtime/execution/recovery/restart.py</code>, within <code translate="no">execution.auto_resume_window_seconds</code>. A <a href="../../../api/agent.html#durable-steps-and-code-selection">Program that keeps its steps</a> and goes on reads <code translate="no">running</code> again, in the node it had, and then shows its own end.</p>
+<p class="note">Continuing an execution after a restart is the job of <code translate="no">openprogram/runtime/execution/recovery/restart.py</code>, within <code translate="no">execution.auto_resume_window_seconds</code>. A <a href="../../../api/agent.html#durable-steps-and-code-selection">Program that keeps its steps</a> and goes on reads <code translate="no">running</code> again, in the node it had, and then shows its own end. Until it has decided whether an interrupted turn goes on, loads and run states carry <code translate="no">restart_undecided</code>, and clients <a href="../../ui/turn-lifecycle/send-queue-reliability.html#restart-undecided">keep their queued messages</a>.</p>
 
 <h2 id="implementation-status">Implementation status</h2>
 <table class="stack fixed">

@@ -290,6 +290,8 @@ interface ConvState {
    *  and only its readers are told (`useRow`, row-text.ts): the view's map
    *  keeps its identity, so a word costs the same in any conversation. */
   writeRowText: (view: string, row: ChatMsg) => void;
+  /** A durable receipt proves the execution ended, without claiming an event cursor. */
+  recordTerminalReceipt: (executionId: string, sessionId: string, messageId: string) => void;
   acceptExecutionUpdate: (
     executionId: string,
     eventSequence: unknown,
@@ -324,7 +326,7 @@ interface ConvState {
    *  instead of flashing the welcome screen. Cleared by
    *  ``loadSessionData`` when the capture lands. */
   transcriptReadStatus: Record<string, 'loading' | 'ready' | 'error' | 'disconnected'>;
-  setTranscriptReadStatus: (id: string, status: 'loading' | 'ready' | 'error' | 'disconnected') => void;
+  setTranscriptReadStatus: (id: string, status: 'loading' | 'ready' | 'error' | 'disconnected' | null) => void;
   transcriptLoadingId: string | null;
   setTranscriptLoading: (id: string | null) => void;
 
@@ -781,7 +783,43 @@ function writtenView(s: ConvState, view: string, next: ViewRows): Partial<ConvSt
   };
 }
 
-/** Forget the step choices of a removed session and its sub-agent views. */
+/** Every map keyed by a conversation id. The composer watches
+ *  `composerDrafts` and drops pasted text no draft names any more. */
+const SESSION_MAPS = [
+  "composerDrafts", "composerSettingsBySession", "pendingProjectsByChat", "additionalWorkingDirsBySession",
+  "agentSettingsBySession", "boundAgentBySession", "runningTasks", "trees", "tokens", "contextWindow", "heads",
+  "transcriptReadStatus",
+] as const;
+/** Every map keyed by a transcript view: a conversation or one of its sub-agents. */
+const VIEW_MAPS = ["messageOrder", "rowsByView", "overlaysByView", "heldFramesByView", "stepExpansion"] as const;
+
+/** What the state loses with the conversations `ids`: only the fields that
+ *  hold something of theirs. */
+function removedConversations(s: ConvState, ids: ReadonlySet<string>): Partial<ConvState> {
+  const owned = (view: string) => ids.has(view) || [...ids].some((id) => ownsSubAgentChatKey(id, view));
+  const patch: Record<string, unknown> = {};
+  const drop = (field: (typeof SESSION_MAPS | typeof VIEW_MAPS)[number], doomed: (key: string) => boolean) => {
+    const map: Record<string, unknown> = s[field];
+    const kept = Object.entries(map).filter(([key]) => !doomed(key));
+    if (kept.length !== Object.keys(map).length) patch[field] = Object.fromEntries(kept);
+  };
+  for (const field of SESSION_MAPS) drop(field, (key) => ids.has(key));
+  for (const field of VIEW_MAPS) drop(field, owned);
+  const executions = [
+    ...Object.entries(s.messageOrder).flatMap(([view, order]) => owned(view) ? order : []),
+    ...Object.entries(s.executionUpdateOrders).flatMap(([id, order]) => order.sessionId && ids.has(order.sessionId) ? [id] : []),
+  ];
+  const orders = removeExecutionUpdateOrders(s.executionUpdateOrders, executions);
+  if (Object.keys(orders).length !== Object.keys(s.executionUpdateOrders).length) patch.executionUpdateOrders = orders;
+  if (s.pendingDecisions.some((d) => ids.has(d.sessionId))) {
+    patch.pendingDecisions = s.pendingDecisions.filter((d) => !ids.has(d.sessionId));
+  }
+  if (s.currentSessionId && ids.has(s.currentSessionId)) patch.currentSessionId = null;
+  if (s.activeChatKey && ids.has(s.activeChatKey)) patch.activeChatKey = null;
+  return patch as Partial<ConvState>;
+}
+
+/** The step choices of every chat but `session` and its sub-agent views. */
 function withoutSessionViews<T>(views: Record<string, T>, session: string): Record<string, T> {
   return Object.fromEntries(Object.entries(views).filter(([view]) => view !== session && !ownsSubAgentChatKey(session, view)));
 }
@@ -944,132 +982,34 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
       loadedProjects: { ...s.loadedProjects, [projectId]: state },
     })),
 
-  removeConversation: (id) =>
-    set((s) => {
+  removeConversation: (id) => useSessionStore.getState().batchRemoveConversations([id]),
+
+  batchRemoveConversations: (ids) => {
+    if (!ids.length) return;
+    for (const id of ids) {
       forgetTakeLatestSession(id);
-      const { membership } = writeConversations(s.conversations, [], [id]);
-      const order = { ...s.messageOrder };
-      // The conversation's sub-agent transcripts go with it.
-      const doomed = Object.keys(order)
-        .filter((key) => key === id || ownsSubAgentChatKey(id, key))
-        .flatMap((key) => {
-          const ids = order[key] ?? [];
-          if (key !== id) delete order[key];
-          return ids;
-        });
-      const doomedExecutionIds = [
-        ...doomed,
-        ...Object.entries(s.executionUpdateOrders)
-          .filter(([, execution]) => execution.sessionId === id)
-          .map(([executionId]) => executionId),
-      ];
-      delete order[id];
-      const rowsByView = withoutSessionViews(s.rowsByView, id);
-      // Prune the deleted session's composer draft so the draft blob
-      // doesn't grow unboundedly over the lifetime of the tab. Paste
-      // entries referenced only by this draft are GC'd by the composer
-      // (it watches ``composerDrafts`` and retains only still-referenced
-      // ids in pasteStore).
-      const nextDrafts = { ...s.composerDrafts };
-      delete nextDrafts[id];
       dropSessionStore(id);
-      // What the conversation was doing goes with it: left behind, the
-      // sidebar's "something is running" kept counting a deleted chat.
-      useAppActivity.getState().set(id, null);
-      if (id in useOtherBranchRuns.getState().runs) {
-        useOtherBranchRuns.setState((runs) => {
-          const next = { ...runs.runs };
-          const applied = { ...runs.applied };
-          delete next[id];
-          delete applied[id];
-          return { runs: next, applied };
-        });
-      }
-      const runningTasks = { ...s.runningTasks };
-      delete runningTasks[id];
-      const nextPendingProjects = { ...s.pendingProjectsByChat };
-      delete nextPendingProjects[id];
-      persistComposerDrafts(nextDrafts);
-      updateSessionDraftState((state) => ({
-        ...state,
-        pendingProjectsByChat: nextPendingProjects,
-      }));
-      return {
-        membershipVersion: s.membershipVersion + Number(membership),
-        messageOrder: order,
-        rowsByView,
-        overlaysByView: withoutSessionViews(s.overlaysByView, id),
-        heldFramesByView: withoutSessionViews(s.heldFramesByView, id),
-        stepExpansion: withoutSessionViews(s.stepExpansion, id),
-        executionUpdateOrders: removeExecutionUpdateOrders(
-          s.executionUpdateOrders,
-          doomedExecutionIds,
-        ),
-        currentSessionId: s.currentSessionId === id ? null : s.currentSessionId,
-        activeChatKey: s.activeChatKey === id ? null : s.activeChatKey,
-        composerDrafts: nextDrafts,
-        pendingProjectsByChat: nextPendingProjects,
-        ...(id in s.runningTasks ? { runningTasks } : {}),
-        ...(s.pendingDecisions.some((d) => d.sessionId === id)
-          ? { pendingDecisions: s.pendingDecisions.filter((d) => d.sessionId !== id) } : {}),
-      };
-    }),
-
-  batchRemoveConversations: (ids) =>
+    }
+    // What the conversations were doing goes with them: left behind, the
+    // sidebar's "something is running" kept counting a deleted chat.
+    useAppActivity.getState().merge(ids.map((id) => ({ id })));
+    useOtherBranchRuns.getState().forget(ids);
     set((s) => {
-      if (!ids.length) return s;
       const { membership } = writeConversations(s.conversations, [], ids);
-      const order = { ...s.messageOrder };
-      let rowsByView = s.rowsByView;
-      let overlaysByView = s.overlaysByView;
-      let heldFramesByView = s.heldFramesByView;
-      let stepExpansion = s.stepExpansion;
-      const doomedExecutionIds: string[] = [];
-      const nextDrafts = { ...s.composerDrafts };
-      const nextPendingProjects = { ...s.pendingProjectsByChat };
-      let clearCurrent = false;
-      let clearActive = false;
-
-      for (const id of ids) {
-        forgetTakeLatestSession(id);
-        for (const key of Object.keys(order)) {
-          if (key === id || ownsSubAgentChatKey(id, key)) {
-            doomedExecutionIds.push(...(order[key] ?? []));
-            delete order[key];
-          }
-        }
-        for (const [eid, execution] of Object.entries(s.executionUpdateOrders)) {
-          if (execution.sessionId === id) doomedExecutionIds.push(eid);
-        }
-        rowsByView = withoutSessionViews(rowsByView, id);
-        overlaysByView = withoutSessionViews(overlaysByView, id);
-        heldFramesByView = withoutSessionViews(heldFramesByView, id);
-        stepExpansion = withoutSessionViews(stepExpansion, id);
-        delete nextDrafts[id];
-        dropSessionStore(id);
-        delete nextPendingProjects[id];
-        if (s.currentSessionId === id) clearCurrent = true;
-        if (s.activeChatKey === id) clearActive = true;
+      const gone = removedConversations(s, new Set(ids));
+      if (!membership && !Object.keys(gone).length) return s;
+      const { composerDrafts, composerSettingsBySession, pendingProjectsByChat } = gone;
+      if (composerDrafts || composerSettingsBySession || pendingProjectsByChat) {
+        updateSessionDraftState((state) => ({
+          ...state,
+          ...(composerDrafts ? { composerDrafts } : {}),
+          ...(composerSettingsBySession ? { composerSettingsBySession } : {}),
+          ...(pendingProjectsByChat ? { pendingProjectsByChat } : {}),
+        }));
       }
-      persistComposerDrafts(nextDrafts);
-      updateSessionDraftState((state) => ({
-        ...state,
-        pendingProjectsByChat: nextPendingProjects,
-      }));
-      return {
-        membershipVersion: s.membershipVersion + Number(membership),
-        messageOrder: order,
-        rowsByView,
-        overlaysByView,
-        heldFramesByView,
-        stepExpansion,
-        executionUpdateOrders: removeExecutionUpdateOrders(s.executionUpdateOrders, doomedExecutionIds),
-        currentSessionId: clearCurrent ? null : s.currentSessionId,
-        activeChatKey: clearActive ? null : s.activeChatKey,
-        composerDrafts: nextDrafts,
-        pendingProjectsByChat: nextPendingProjects,
-      };
-    }),
+      return { ...gone, membershipVersion: s.membershipVersion + Number(membership) };
+    });
+  },
 
   clearConversations: () =>
     set((s) => {
@@ -1222,6 +1162,17 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
     rowTextChanged(view, row.id);
   },
 
+  recordTerminalReceipt: (executionId, sessionId, messageId) => set(s => {
+    const previous = s.executionUpdateOrders[executionId];
+    if (previous?.terminal) return s;
+    return { executionUpdateOrders: { ...s.executionUpdateOrders, [executionId]: {
+      sequence: previous?.sequence ?? 0,
+      terminal: true,
+      sessionId,
+      messageIds: Array.from(new Set([...(previous?.messageIds ?? []), messageId])),
+    } } };
+  }),
+
   acceptExecutionUpdate: (executionId, eventSequence, status, sessionId, messageIds) => {
     let accepted = false;
     set((s) => {
@@ -1253,7 +1204,12 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
       // a session load or running_task in that window still names the
       // finished execution; restoring it would flash the row back to
       // running until running_task_clear arrives.
-      if (t?.execution_id && s.executionUpdateOrders[t.execution_id]?.terminal) t = null;
+      if (t?.execution_id && s.executionUpdateOrders[t.execution_id]?.terminal) {
+        // Ignoring an old start must not be interpreted as an idle event
+        // for a different task, including a retry of the same message.
+        if (s.runningTasks[sessionId]?.execution_id !== t.execution_id) return s;
+        t = null;
+      }
       const wasRunning = Boolean(s.runningTasks[sessionId]);
       const next = { ...s.runningTasks };
       if (t) next[sessionId] = t;
@@ -1291,7 +1247,12 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
   setWelcomeVisible: (v, fade = false) => set({ welcomeVisible: v, welcomeFade: !v && fade }),
 
   transcriptReadStatus: {},
-  setTranscriptReadStatus: (id, status) => set(s => ({ transcriptReadStatus: { ...s.transcriptReadStatus, [id]: status }, ...(status !== 'loading' && s.transcriptLoadingId === id ? { transcriptLoadingId: null } : {}) })),
+  setTranscriptReadStatus: (id, status) => set(s => {
+    const transcriptReadStatus = { ...s.transcriptReadStatus };
+    if (status === null) delete transcriptReadStatus[id];
+    else transcriptReadStatus[id] = status;
+    return { transcriptReadStatus, ...(status !== 'loading' && s.transcriptLoadingId === id ? { transcriptLoadingId: null } : {}) };
+  }),
   transcriptLoadingId: null,
   setTranscriptLoading: (id) => set({ transcriptLoadingId: id }),
 

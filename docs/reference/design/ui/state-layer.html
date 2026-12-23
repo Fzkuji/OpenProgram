@@ -69,14 +69,15 @@
 <tr><th scope="row"><code translate="no">messageOrder</code></th><td>ordered row-id list per view</td></tr>
 <tr><th scope="row"><code translate="no">overlaysByView</code>, <code translate="no">heldFramesByView</code></th><td>fields this browser shows ahead of the server over a row, each with the event that ends it, and text frames waiting for the row they belong to</td></tr>
 <tr><th scope="row"><code translate="no">pendingProjectsByChat</code></th><td>project chosen for an unsent chat, keyed by provisional chat key</td></tr>
-<tr><th scope="row"><code translate="no">runningTasks</code></th><td>per-session running task; drives each composer's send/stop button</td></tr>
+<tr><th scope="row"><code translate="no">runningTasks</code></th><td>The running task drives this composer's send and stop button. <code translate="no">executionUpdateOrders</code> records terminal receipts by execution ID. A late start for a finished execution cannot restart it or clear its successor.</td></tr>
+<tr><th scope="row"><code translate="no">transcriptReadStatus</code></th><td>Each session has its own read state (<code translate="no">loading</code>, <code translate="no">ready</code>, <code translate="no">error</code> or <code translate="no">disconnected</code>), so panes can load independently.</td></tr>
 <tr><th scope="row"><code translate="no">trees</code></th><td>latest live context tree per session</td></tr>
 <tr><th scope="row"><code translate="no">tokens</code></th><td>token usage per session</td></tr>
 <tr><th scope="row"><code translate="no">contextWindow</code></th><td>context-window size per session</td></tr>
 <tr><th scope="row"><code translate="no">heads</code></th><td>active DAG head (selected branch tip) per session</td></tr>
 <tr><th scope="row"><code translate="no">additionalWorkingDirsBySession</code></th><td>extra working directories per session</td></tr>
 <tr><th scope="row"><code translate="no">composerDrafts</code></th><td>unsent composer text per session, persisted to localStorage</td></tr>
-<tr><th scope="row"><code translate="no">composerSettingsBySession</code></th><td>active-branch tool toggles / thinking effort and branch identity, keyed by session for the visible projection; durable settings belong to branch references</td></tr>
+<tr><th scope="row"><code translate="no">composerSettingsBySession</code></th><td>Each session displays the controls and identity of its active branch. The branch owns durable settings. The live store and transfer journal carry the full branch response. Window drafts keep local controls and the Web search hint so the control shows its origin even before a fresh branch read.</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">pendingDecisions</code> is a flat FIFO whose entries carry <code translate="no">sessionId</code> (<code translate="no">session-store/types.ts</code>); every consumer filters it, and a mis-scoped one would swallow or duplicate another session's question.</p>
@@ -94,7 +95,7 @@
 <tr><th scope="row"><code translate="no">fnFormForkOf</code></th><td>fork anchor node for a re-run</td></tr>
 <tr><th scope="row"><code translate="no">fnFormClosing</code></th><td>close-animation flag for that form</td></tr>
 <tr><th scope="row"><code translate="no">welcomeVisible</code></th><td>whether the chat area shows the welcome screen — a per-pane condition</td></tr>
-<tr><th scope="row"><code translate="no">transcriptLoadingId</code></th><td>holds <em>one</em> in-flight session id; two panes can be loading at once</td></tr>
+<tr><th scope="row"><code translate="no">transcriptLoadingId</code></th><td>Tracks only one session. The message list uses it only when that session has no <code translate="no">transcriptReadStatus</code> entry.</td></tr>
 <tr><th scope="row"><code translate="no">branchInfo</code></th><td>branch chip for "the current conversation"</td></tr>
 <tr><th scope="row"><code translate="no">statusBadge</code></th><td>topbar status label; derived from one session's run state</td></tr>
 <tr><th scope="row"><code translate="no">paused</code></th><td>pause flag, per running session in principle</td></tr>
@@ -120,7 +121,7 @@
 <thead class="sr"><tr><th scope="col">Field</th><th scope="col">Destination</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">fnFormFunction</code>, <code translate="no">fnFormPrefill</code>, <code translate="no">fnFormForkOf</code>, <code translate="no">fnFormClosing</code></th><td>One <code translate="no">fnForm</code> property. Sidebar and favourites name an explicit target session. Consumers: <code translate="no">resolve-mode.ts</code>, <code translate="no">use-fn-form-state.ts</code>, <code translate="no">use-fn-form-wrapper.ts</code>, <code translate="no">use-pending-run-function.ts</code>, <code translate="no">favorites-list.tsx</code>, <code translate="no">sidebar.tsx</code>, <code translate="no">runtime-block.tsx</code></td></tr>
-<tr><th scope="row"><code translate="no">welcomeVisible</code>, <code translate="no">transcriptLoadingId</code></th><td>Per-session booleans read by <code translate="no">welcome-screen.tsx</code> and <code translate="no">message-list.tsx</code></td></tr>
+<tr><th scope="row"><code translate="no">welcomeVisible</code>, <code translate="no">transcriptLoadingId</code></th><td>The welcome screen belongs to its pane. <code translate="no">message-list.tsx</code> reads <code translate="no">transcriptReadStatus</code> by session ID.</td></tr>
 <tr><th scope="row"><code translate="no">composerFocusTick</code></th><td>Per-session counter, so focusing one pane does not yank the other</td></tr>
 <tr><th scope="row"><code translate="no">branchInfo</code>, <code translate="no">statusBadge</code>, <code translate="no">paused</code>, <code translate="no">providerInfo</code></th><td>Per session; the topbar reads the focused scope</td></tr>
 <tr><th scope="row"><code translate="no">currentSessionId</code>, <code translate="no">activeChatKey</code></th><td>Stay global as focus pointers, meaning "the focused pane's session"; <code translate="no">center-tabs-store</code> tracks it through <code translate="no">activeId</code></td></tr>
@@ -144,7 +145,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">currentSessionId</code></th><td>The legacy active session. Frames gated on <code translate="no">session_id === runtimeState.currentSessionId</code> in <code translate="no">chat-handlers.ts</code> and <code translate="no">conversations.ts</code> are dropped or misrouted for a non-focused session.</td></tr>
+<tr><th scope="row"><code translate="no">currentSessionId</code></th><td>The focused session for legacy controls. <code translate="no">chat-handlers.ts</code> applies acknowledgements and terminal receipts to the session they name. Focus still controls updates to the active pane, including its branch badge.</td></tr>
 <tr><th scope="row"><code translate="no">conversations</code></th><td>Heavy per-session map with full messages, distinct from the store's summaries</td></tr>
 <tr><th scope="row"><code translate="no">isRunning</code></th><td>One global flag</td></tr>
 </tbody>

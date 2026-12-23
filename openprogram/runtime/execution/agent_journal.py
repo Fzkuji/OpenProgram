@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from dataclasses import dataclass, field
 from typing import Any, Mapping
+
+from openprogram.runtime.execution.tool_identity import validate_call_ids
 
 AGENT_STATE_SCHEMA_VERSION = 1
 
@@ -39,25 +43,54 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _file_digest(path: str) -> str | None:
+def _file_evidence(path: str) -> str | None:
+    """Require a stable, regular file. A failed observation never proves equality."""
     try:
-        with open(path, "rb") as handle:
-            return hashlib.sha256(handle.read()).hexdigest()
-    except OSError:
+        before = os.stat(path)
+        if not stat.S_ISREG(before.st_mode):
+            return None
+        # A FIFO replacing a checked path must not block turn recovery.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as handle:
+            if not os.path.samestat(before, os.fstat(fd)):
+                return None
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        after = os.stat(path)
+        if not os.path.samestat(before, after) or (
+            before.st_size, before.st_mtime_ns, before.st_ctime_ns
+        ) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            return None
+        return _digest([os.path.realpath(path), after.st_dev, after.st_ino,
+                        after.st_mtime_ns, after.st_ctime_ns, digest])
+    except (OSError, ValueError):
         return None
 
 
-def _edit_target(arguments: Mapping[str, Any]) -> str | None:
-    """The local file an edit will touch; None when it cannot be compared here."""
-    value = arguments.get("file_path") or arguments.get("path")
-    if not isinstance(value, str) or not value:
-        return None
+def _edit_evidence(arguments: Mapping[str, Any]) -> dict[str, str]:
     from openprogram.host.machines.remote import remote_fs
     from openprogram.state.worktree.path_resolve import resolve_path
 
     if remote_fs() is not None:
-        return None
-    return resolve_path(value)[0]
+        return {}
+    targets = [arguments.get("file_path") or arguments.get("path")]
+    if arguments.get("source_path") is not None:
+        targets.append(arguments["source_path"])
+    evidence = {}
+    for raw in targets:
+        if not isinstance(raw, str) or not raw or raw.strip().startswith("mesh://"):
+            return {}
+        path = resolve_path(raw)[0]
+        if not os.path.isabs(path) or not (digest := _file_evidence(path)):
+            return {}
+        evidence[path] = digest
+    return evidence
+
+
+def _decision_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
+    calls = [dict(item) for item in message.get("content") or ()
+             if isinstance(item, Mapping) and item.get("type") == "toolCall"]
+    validate_call_ids(call.get("id") for call in calls)
+    return calls
 
 
 def _sessions():
@@ -80,10 +113,11 @@ class AgentJournal:
         self._snapshot_digest = _digest(self.state.snapshot) if self.state.snapshot else None
 
     def _append(self, kind: str, data: Mapping[str, Any]) -> None:
-        self.position += 1
-        record = {"execution_id": self.execution_id, "position": self.position, **data}
+        _validate_record(self.state, kind, data)
+        record = {"execution_id": self.execution_id, "position": self.position + 1, **data}
         sessions = self._sessions if self._sessions is not None else _sessions()
         sessions.append_turn_record(self.session_id, kind, record)
+        self.position += 1
         apply_journal_record(self.state, {"type": kind, "data": record})
 
     def record_snapshot(self, snapshot: Mapping[str, Any]) -> None:
@@ -106,16 +140,19 @@ class AgentJournal:
         data: dict[str, Any] = {"tool_call_id": tool_call_id, "tool_name": tool_name}
         if resumes:
             data["resumes"] = True
-        if tool_name in _FILE_EDIT_TOOLS and (target := _edit_target(arguments)):
-            data.update(path=target, file_digest=_file_digest(target))
+        if tool_name in _FILE_EDIT_TOOLS:
+            data["file_evidence"] = _edit_evidence(arguments)
         self._append(TOOL_STARTED, data)
 
     def record_tool_result(self, tool_call_id: str, result: Mapping[str, Any], *, is_error: bool,
                            outcome: str | None, repeat_failures: Mapping[str, int],
-                           loaded_deferred_tools=()) -> None:
+                           loaded_deferred_tools=(),
+                           failure_results: Mapping[str, Mapping[str, str]] | None = None) -> None:
         self._append(TOOL_RESULT, {
             "tool_call_id": tool_call_id, "result": dict(result), "is_error": is_error, "outcome": outcome,
             "repeat_failures": dict(repeat_failures), "loaded_deferred_tools": list(loaded_deferred_tools),
+            **({"failure_results": {key: dict(kept) for key, kept in failure_results.items()}}
+               if failure_results else {}),
         })
 
     def record_tool_suspended(self, tool_call_id: str) -> None:
@@ -149,6 +186,13 @@ class Decision:
     tool_calls: list[dict[str, Any]]
     steps: dict[str, ToolStep] = field(default_factory=dict)
     steers_after: list[dict[str, Any]] = field(default_factory=list)
+    execution_id: str = ""
+    position: int = 0
+
+    @property
+    def failed(self) -> bool:
+        """The provider answered with an error, so nothing was decided."""
+        return self.message.get("stop_reason") == "error"
 
 
 @dataclass
@@ -162,6 +206,7 @@ class JournalState:
     decisions: list[Decision] = field(default_factory=list)
     steers_before: list[dict[str, Any]] = field(default_factory=list)
     repeat_failures: dict[str, int] = field(default_factory=dict)
+    failure_results: dict[str, dict[str, str]] = field(default_factory=dict)
     loaded_deferred_tools: list[str] = field(default_factory=list)
 
     @property
@@ -256,17 +301,39 @@ def _result_text(result: Mapping[str, Any]) -> str:
     )
 
 
+def _validate_record(state: JournalState, kind: str, data: Mapping[str, Any]) -> None:
+    if kind == DECISION:
+        _decision_calls(data.get("message") or {})
+    if kind not in {TOOL_STARTED, TOOL_RESULT, TOOL_SUSPENDED}:
+        return
+    decision = state.last
+    call_id = data.get("tool_call_id")
+    if decision is None or not any(call["id"] == call_id for call in decision.tool_calls):
+        raise ValueError("tool call ID is absent from the current decision")
+    step = decision.steps.get(call_id)
+    if step is not None and step.result is not None:
+        raise ValueError("cannot change a completed tool call")
+    if kind == TOOL_RESULT and (data.get("result") or {}).get("tool_call_id") != call_id:
+        raise ValueError("tool receipt does not match the call")
+
+
 def apply_journal_record(state: JournalState, record: Mapping[str, Any]) -> None:
     data = record.get("data") or {}
     kind = record.get("type")
+    _validate_record(state, kind, data)
     state.position = max(state.position, int(data.get("position") or 0))
     if kind == SNAPSHOT:
         state.snapshot = dict(data.get("snapshot") or {})
     elif kind == DECISION:
         message = dict(data.get("message") or {})
-        calls = [item for item in message.get("content") or ()
-                 if isinstance(item, Mapping) and item.get("type") == "toolCall"]
-        state.decisions.append(Decision(str(data.get("action_id") or ""), message, [dict(c) for c in calls]))
+        calls = _decision_calls(message)
+        if state.last is not None and state.last.failed:
+            # The model was asked again, with any steering that came in between.
+            steers = state.decisions.pop().steers_after
+            (state.last.steers_after if state.last else state.steers_before).extend(steers)
+        state.decisions.append(Decision(
+            str(data.get("action_id") or ""), message, calls,
+            execution_id=str(data.get("execution_id") or ""), position=int(data.get("position") or 0)))
         state.turn = dict(data.get("turn") or state.turn)
         state.loaded_deferred_tools = list(data.get("loaded_deferred_tools") or ())
     elif kind in {TOOL_STARTED, TOOL_RESULT, TOOL_SUSPENDED} and state.decisions:
@@ -282,6 +349,7 @@ def apply_journal_record(state: JournalState, record: Mapping[str, Any]) -> None
             step.is_error = bool(data.get("is_error"))
             step.outcome = data.get("outcome")
             state.repeat_failures = dict(data.get("repeat_failures") or {})
+            state.failure_results = dict(data.get("failure_results") or {})
             state.loaded_deferred_tools = list(data.get("loaded_deferred_tools") or ())
     elif kind == STEER:
         target = state.decisions[-1].steers_after if state.decisions else state.steers_before
@@ -359,13 +427,14 @@ def interrupted_outcome(step: ToolStep) -> str:
     """What to do about a tool that started and never reported back.
 
     ``rerun`` when running it again is harmless, goes on where it stopped, or
-    when nothing shows it changed anything; otherwise ``report`` and let the
-    model look.
+    when all file evidence is intact. Otherwise ``report`` and let the model look.
     """
     started = step.started or {}
     if step.tool_name in _READ_ONLY_TOOLS or started.get("resumes"):
         return "rerun"
-    if step.tool_name in _FILE_EDIT_TOOLS and isinstance(started.get("path"), str):
-        if _file_digest(started["path"]) == started.get("file_digest"):
+    evidence = started.get("file_evidence")
+    if step.tool_name in _FILE_EDIT_TOOLS and isinstance(evidence, dict) and evidence:
+        if all(isinstance(path, str) and digest and _file_evidence(path) == digest
+               for path, digest in evidence.items()):
             return "rerun"
     return "report"

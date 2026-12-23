@@ -500,6 +500,9 @@ def agent_tools(
             _log.debug("tools.disabled unreadable; no tool hidden", exc_info=True)
     if only_available:
         picked = [t for t in picked if _is_available_agent_tool(t)]
+    # MCP servers connect in no fixed order. Their tools go last, by name, so
+    # that a restart sends the same array and the provider's cache still holds.
+    picked.sort(key=lambda t: (1, t.name) if getattr(t, "_mcp_server", None) else (0, ""))
     # Each tool as it describes itself now (the ``describe`` hook).
     return [_current_tool(t) for t in picked]
 

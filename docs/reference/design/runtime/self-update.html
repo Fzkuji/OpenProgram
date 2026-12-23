@@ -446,7 +446,8 @@ writer=controller</pre>
 </tbody>
 </table>
 <dl class="pairs">
-<dt>Recovery page</dt><dd>When <code translate="no">/healthz</code> fails for 120 s with no switch or migration, and the version is off probation or has no fallback. Lists the versions Settings shows, numbered from <code translate="no">version-numbers.json</code>, without never-committed candidates. Picking writes <code translate="no">writer=shell</code>. Offers re-seeding code, never over a non-empty <code translate="no">repo/</code>, and Download for a newer App. Needs neither Python nor the worker.</dd>
+<dt>Recovery page</dt><dd>When the worker <a href="#silent-worker">stays silent</a> with no switch or migration, and the version is off probation or has no fallback. Lists the versions Settings shows, numbered from <code translate="no">version-numbers.json</code>, without never-committed candidates. Picking writes <code translate="no">writer=shell</code>. Offers re-seeding code, never over a non-empty <code translate="no">repo/</code>, and Download for a newer App. Needs neither Python nor the worker.</dd>
+<dt id="silent-worker">Silent worker</dt><dd><code translate="no">/healthz</code> has failed for 120 s, or for 10 minutes while the worker's process is alive. A live one is reported on the waiting page after 20 s, with <strong>Restart background process</strong>. At the 10 minutes, a live worker this App did not start is restarted once and the count begins again.</dd>
 <dt>Stopping the worker</dt><dd>Before the page moves <code translate="no">current</code> or a full App update restarts into a replacement shell. POSIX: <code translate="no">SIGTERM</code>, 8 s for an orderly exit, then <code translate="no">SIGKILL</code>. Windows: a <code translate="no">worker.stop</code> request the worker reads, 8 s for an orderly exit, then <code translate="no">taskkill /T /F</code>. A worker still alive after 20 s changes nothing.</dd>
 <dt><code translate="no">shell_compat</code></dt><dd>A range: the shell declares min and max, each new shell accepts the previous compat. <code translate="no">spawnWorker</code> and the recovery and undo lists filter by it.</dd>
 <dt>During a switch</dt><dd><code translate="no">appInstallInProgress()</code> reads <code translate="no">switching</code> on every platform: a live pid inside its deadline makes the shell wait instead of spawning or restarting.</dd>
@@ -506,8 +507,8 @@ writer=controller</pre>
 </ol>
 <h3>Deploy</h3>
 <ol start="4">
-<li><code translate="no">openprogram dev deploy &lt;sha&gt;</code>, unless the instance already serves it. This restarts the worker that asked.</li>
-<li><code translate="no">system_probe</code> and browser probe on <code translate="no">18200</code>. Pass: <code translate="no">succeeded</code>, delivered by the restarted worker. Fail: <code translate="no">aborted</code>; the commit stays on <code translate="no">dev</code> and the next commit fixes it.</li>
+<li><code translate="no">openprogram dev deploy &lt;sha&gt;</code>, unless the instance already serves it. This restarts the worker that asked when <a href="../distribution/dev-instance.html#what-a-deploy-restarts">its code changed</a>.</li>
+<li><code translate="no">system_probe</code> and browser probe on <code translate="no">18200</code>. Pass: <code translate="no">succeeded</code>, delivered by the worker that runs then. Fail: <code translate="no">aborted</code>; the commit stays on <code translate="no">dev</code> and the next commit fixes it.</li>
 </ol>
 <p class="note">Undo here is <code translate="no">git revert</code> on <code translate="no">dev</code>, submitted like any change. The trial engine and version layout run in tests with temporary <code translate="no">HOME</code> and ephemeral ports.</p>
 

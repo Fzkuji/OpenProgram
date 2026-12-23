@@ -60,13 +60,24 @@ def reserve(session_id: str, owner: str, *, lock_wait: float | None = None,
     own wait). A lock not had in time raises ``SessionLockTimeout``: the
     slot may be free, so the caller retries or says the message was not
     delivered, never that a turn is running."""
-    if _port is None:
+    from .priority import wake_interrupted
+
+    port = _port
+    if port is None:
         from .turns import is_turn_running
-        return not is_turn_running(session_id)
+        return not is_turn_running(session_id) and not wake_interrupted(session_id, owner)
     options = {"lock_wait": lock_wait, "branch_id": branch_id}
-    taken = _parameters(_port.reserve)
-    return _port.reserve(session_id, owner, **{
-        name: value for name, value in options.items() if value is not None and name in taken})
+    taken = _parameters(port.reserve)
+    if not port.reserve(session_id, owner, **{
+            name: value for name, value in options.items() if value is not None and name in taken}):
+        return False
+    keep = False
+    try:
+        keep = not wake_interrupted(session_id, owner)
+        return keep
+    finally:
+        if not keep:
+            port.release(session_id, owner)
 
 
 def _parameters(method: Any) -> frozenset[str]:

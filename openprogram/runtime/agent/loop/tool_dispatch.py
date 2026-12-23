@@ -39,23 +39,36 @@ from openprogram.runtime.agent.loop.types import (
     AgentMessage,
     nothing_stops_it,
 )
-from openprogram.runtime.agent.loop import hooks
+from openprogram.runtime.agent.loop import failure_policy, hooks
 from openprogram.runtime.agent.loop.guards import _SafePointStop
 from openprogram.runtime.agent.loop.message_context import _durable_message
 from openprogram.runtime.agent.loop.lifecycle import (
     _job_operation_timeout,
     _record_job_activity,
 )
+from openprogram.runtime.agent.loop.tool_loop_guard import result_digest
+from openprogram.runtime.execution.tool_identity import validate_call_ids
 from openprogram.runtime.permissions import refusal
+from openprogram.runtime.tool_calls import resources
 from openprogram.runtime.tool_calls.call import GuardedToolCall
-from openprogram.runtime.tool_calls.limits import READ_ONLY_TOOLS, reads_only
+from openprogram.runtime.tool_calls.limits import (
+    READ_ONLY_TOOLS,
+    reads_only,
+    runs_beside_others,
+    wants_approval,
+)
 from openprogram.runtime.tool_calls.running import listed
-from openprogram.runtime.tool_calls.screening import screen
+from openprogram.runtime.tool_calls.screening import screen, text_of
 from openprogram.state.store.session.files import spill
 
 _log = logging.getLogger(__name__)
 
 _MAX_PARALLEL_READ_TOOLS = 8
+#: How long a stop waits for the ended calls of a group to be put on record.
+#: ``lifecycle._attach_cancellable_producer`` cuts a stopped run again after 1 s.
+_KEEP_AT_STOP_S = 0.3
+#: Members of a group that do more than read. They go to services that limit how fast they are asked.
+_MAX_PARALLEL_LOOKUPS = 4
 
 
 def _consume_verify_task_exc(task: asyncio.Task[Any]) -> None:
@@ -287,8 +300,7 @@ def _apply_call_arguments(tools: Any, tool: Any, call: ToolCall, occurrence_id: 
 
 
 def _tool_repeat_key(name: str, args: Any) -> str:
-    from openprogram.runtime.agent.loop.failure_policy import repeat_key
-    return repeat_key(name, args)
+    return failure_policy.repeat_key(name, args)
 
 
 _TOOL_NAME_ALIASES = {"Bash": "bash", "Read": "read", "ToolSearch": "tool_search"}
@@ -313,7 +325,7 @@ def _resolve_called_tool(tools: list[AgentTool] | None, call: ToolCall) -> tuple
 class _SpeculativeEntry:
     tool_name: str
     args_digest: str
-    task: asyncio.Task[AgentToolResult | None]
+    task: asyncio.Task[tuple[AgentToolResult, tuple[Any, ...]] | None]
     call: GuardedToolCall
 
 
@@ -349,8 +361,11 @@ class SpeculativeReadPool:
         self._poisoned: bool = False
         self._context_window = context_window
         self._tool_output_weight = tool_output_weight
-        self._history = history
-        self._occupancy: float | None = None
+        # As the request has it: the reply being streamed joins the loop's list.
+        self._history = list(history)
+        #: How full the window is, counted when the first read starts early.
+        #: The other calls of the message take the same number.
+        self.occupancy: float | None = None
 
     @classmethod
     def is_enabled(cls) -> bool:
@@ -387,11 +402,12 @@ class SpeculativeReadPool:
             raise_if_stopped=self._raise_if_stopped,
         )
 
-        from openprogram.runtime.agent.loop.tool_cache import _canonical_args, is_mutating_tool
+        from openprogram.runtime.agent.loop.tool_cache import _canonical_args, is_mutating_tool, local_files, read_stamp
 
         if (
             call.problem is not None
             or is_mutating_tool(tool.name)
+            or not local_files(call.checked)
             or getattr(tool, "task_effect", None) is not None
             or not reads_only(tool, call.checked)
         ):
@@ -405,19 +421,20 @@ class SpeculativeReadPool:
         if len(self._entries) >= _MAX_PARALLEL_READ_TOOLS:
             return False
 
-        if self._occupancy is None:
-            self._occupancy = occupancy_ratio(self._history, self._context_window)
+        if self.occupancy is None:
+            self.occupancy = occupancy_ratio(self._history, self._context_window)
 
-        async def _run_speculative() -> AgentToolResult | None:
+        async def _run_speculative() -> tuple[AgentToolResult, tuple[Any, ...]] | None:
             # The task has a context of its own, which ends with it.
-            spill.set_window(self._context_window, self._tool_output_weight, occupancy_ratio=self._occupancy)
+            spill.set_window(self._context_window, self._tool_output_weight, occupancy_ratio=self.occupancy)
             async with self._semaphore:
                 if self._cancel_event is not None and self._cancel_event.is_set():
                     return None
+                stamp = await asyncio.to_thread(read_stamp, call.checked)
                 res = await call.execute(self._cancel_event, timeout=_job_operation_timeout(None))
-                return res if isinstance(res, AgentToolResult) else None
+                return (res, stamp) if isinstance(res, AgentToolResult) else None
 
-        async def _guarded() -> AgentToolResult | None:
+        async def _guarded() -> tuple[AgentToolResult, tuple[Any, ...]] | None:
             try:
                 return await _run_speculative()
             except asyncio.CancelledError:
@@ -452,7 +469,7 @@ class SpeculativeReadPool:
         entry = self._entries.pop(call_id, None)
         if entry is None:
             return None
-        from openprogram.runtime.agent.loop.tool_cache import _canonical_args
+        from openprogram.runtime.agent.loop.tool_cache import _canonical_args, local_files, read_stamp
 
         if entry.tool_name != tool_name or entry.args_digest != _canonical_args(validated_args):
             if not entry.task.done():
@@ -463,15 +480,19 @@ class SpeculativeReadPool:
         try:
             result = await entry.task
         except asyncio.CancelledError:
-            if self._cancel_event is not None and self._cancel_event.is_set():
+            task = asyncio.current_task()
+            if (task and task.cancelling()) or (self._cancel_event is not None and self._cancel_event.is_set()):
                 raise
             return None
         except Exception:
             _log.debug("Speculative read wait failed for %s (%s)", tool_name, call_id, exc_info=True)
             return None
-        if result is None or getattr(result, "is_error", False):
+        if result is None or not local_files(validated_args):
             return None
-        return entry.call, result
+        answer, stamp = result
+        if answer.is_error or stamp != await asyncio.to_thread(read_stamp, validated_args):
+            return None
+        return entry.call, answer
 
     async def cancel_all(self) -> None:
         entries = list(self._entries.values())
@@ -490,9 +511,9 @@ def occupancy_ratio(messages: Sequence[Any], context_window: Any) -> float | Non
     if not isinstance(context_window, (int, float)) or context_window <= 0:
         return None
     try:
-        from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens
+        from openprogram.runtime.context.request_history import history_tokens
 
-        tokens = estimate_history_tokens(list(messages))
+        tokens = history_tokens(messages)
     except Exception:
         _log.debug("history not counted; its length stands in", exc_info=True)
         tokens = sum(len(str(message)) // 4 for message in messages)
@@ -513,10 +534,12 @@ async def _execute_tool_calls(*args: Any, context_window: int | None = None,
     ``history`` is the request's messages: the AGENTS.md files they already
     attach are not attached again (``shared.tool_attachments``).
     """
+    from openprogram.models.providers.shared import message_history
     from openprogram.models.providers.shared.tool_attachments import attached_paths
 
     loaded = None
     if history is not None:
+        history = message_history.history(history)
         from openprogram.models.providers.shared.tool_loads import loaded_records
 
         loaded = loaded_records(history)
@@ -534,6 +557,11 @@ async def _execute_tool_calls(*args: Any, context_window: int | None = None,
         spill.reset_window(window_token)
 
 
+def ends_the_run(execution: dict[str, Any]) -> bool:
+    """Whether a round of calls ended the run: it paused at one of them, or a hook stopped it there."""
+    return bool(execution.get("stop_at_safe_point") or execution.get("hook_stop"))
+
+
 async def _dispatch_tool_calls(
     tools: list[AgentTool] | None,
     assistant_message: AssistantMessage,
@@ -549,6 +577,7 @@ async def _dispatch_tool_calls(
     attached: set[str] | None = None,
     loaded: dict[str, dict[str, Any]] | None = None,
     speculative_pool: SpeculativeReadPool | None = None,
+    failure_results: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """
     Execute tool calls from an assistant message.
@@ -563,12 +592,17 @@ async def _dispatch_tool_calls(
     ``loaded`` is what the request's messages loaded
     (``tool_loads.loaded_records``); without it, the last request's
     loaded names (``runtime._request_loaded``).
+
+    ``failure_results`` is the last result of each call counted in
+    ``repeat_failures`` (``failure_policy.count_failure``).
     """
     if attached is None:
         attached = set()
     from openprogram.runtime.agent.durable_steps import FunctionSuspended
+    from openprogram.runtime.agent.loop.tool_cache import get_session_tool_cache, is_mutating_tool
 
     tool_calls = [c for c in assistant_message.content if isinstance(c, ToolCall)]
+    validate_call_ids(call.id for call in tool_calls)
     results: list[ToolResultMessage] = []
     steering_messages: list[AgentMessage] | None = None
     stop_at_safe_point = False
@@ -635,31 +669,40 @@ async def _dispatch_tool_calls(
             on_start=functools.partial(_record_started, str(tool_call.id)),
             raise_if_stopped=raise_if_stopped,
         )
-        fail_key = _tool_repeat_key(tool_call.name, call.checked)
-        streak = repeat_failures.get(fail_key, 0)
-        parallel_safe = (
-            tool is not None
-            and call.problem is None
-            and streak < 2
-            and task_effect is None
-            and reads_only(tool, call.checked)
-        )
-        return {
+        meta = {
             "index": index,
             "call": call,
             "sent": sent,
-            "fail_key": fail_key,
-            "streak": streak,
+            "asked": False,
+            "fail_key": _tool_repeat_key(tool_call.name, call.checked),
             "task_effect": task_effect,
             "task_note": task_note,
             "dag_expose": dag_expose,
-            "parallel_safe": parallel_safe,
             "pre_wait": None,
             "preapproved_wait_id": None,
         }
+        _look_at_effect(meta)
+        _read_streak(meta)
+        return meta
+
+    def _look_at_effect(meta: dict[str, Any]) -> None:
+        """Take what the call's checked arguments say it does."""
+        call: GuardedToolCall = meta["call"]
+        takes = call.tool is not None and call.problem is None and not is_mutating_tool(call.tool.name)
+        meta["reads_only"] = takes and reads_only(call.tool, call.checked)
+        meta["beside_others"] = takes and runs_beside_others(call.tool, call.checked)
+
+    def _read_streak(meta: dict[str, Any]) -> None:
+        """Take how often this call has failed by now, and whether it may still run in a group."""
+        meta["streak"] = repeat_failures.get(meta["fail_key"], 0)
+        meta["parallel_safe"] = (
+            meta["beside_others"] and meta["task_effect"] is None
+            and not meta["call"].rewritten and meta["streak"] < 2
+        )
 
     async def _run_preflight_and_manifest(meta: dict[str, Any]) -> None:
         call: GuardedToolCall = meta["call"]
+        meta["pre_wait"] = None  # a carried call may hold one from its lookahead
         if call.problem is not None or meta["streak"] >= 2:
             return  # the tool will not run, so there is nothing to ask the owner
         preflight = getattr(call.tool, "_permission_preflight", None)
@@ -681,13 +724,16 @@ async def _dispatch_tool_calls(
         ))
 
     async def _ask_hooks(meta: dict[str, Any]) -> bool:
-        """Ask the ``tool.before`` hooks. Returns whether they leave the call to run."""
+        """Ask the ``tool.before`` hooks, once per call. Returns whether they leave it to run."""
         call: GuardedToolCall = meta["call"]
-        await call.ask()
-        if call.rewritten:
-            meta["sent"] = call.tool_call
-            meta["parallel_safe"] = False
-            meta["fail_key"] = _tool_repeat_key(call.tool_call.name, call.checked)
+        if not meta["asked"]:
+            meta["asked"] = True
+            await call.ask()
+            if call.rewritten:
+                meta["sent"] = call.tool_call
+                _look_at_effect(meta)
+                meta["fail_key"] = _tool_repeat_key(call.tool_call.name, call.checked)
+                _read_streak(meta)
         return not call.denied and not call.stopped
 
     async def _reach_safe_point(meta: dict[str, Any], **extra: Any) -> bool:
@@ -743,10 +789,6 @@ async def _dispatch_tool_calls(
         tool, tool_call = call.tool, call.tool_call
         _record_job_activity("operation_start")
         timeout = _job_operation_timeout(None)
-        from openprogram.runtime.agent.loop.tool_cache import (
-            get_session_tool_cache,
-            is_mutating_tool,
-        )
 
         cache_session_id = "_default"
         try:
@@ -763,57 +805,76 @@ async def _dispatch_tool_calls(
         }
         cache = get_session_tool_cache()
         preapproved_wait_id = meta["preapproved_wait_id"]
-        cacheable = bool(
-            cache_enabled
-            and cache_session_id
-            and meta["parallel_safe"]
-            # Files are compared on a hit. Anything else a tool reads (how far
-            # an update got) moves on with nothing here to notice it by.
-            and tool.name in READ_ONLY_TOOLS
-            and not preapproved_wait_id
+        # Only the known file reads can be checked against a saved stamp.
+        file_cache = bool(cache_enabled and cache_session_id and tool.name in READ_ONLY_TOOLS)
+        # A lookup may run beside another tool without being a reusable read.
+        # Check the current permission before substituting a result for execution.
+        reusable = (
+            (file_cache or speculative_pool is not None)
+            and meta["parallel_safe"] and meta["reads_only"]
+            and meta["pre_wait"] is None and preapproved_wait_id is None
         )
-        cached_hit = await cache.aget(cache_session_id, tool.name, call.checked) if cacheable else None
-        if cached_hit is not None:
-            result = call.answer(cached_hit)
-        elif preapproved_wait_id:
-            from openprogram.runtime.agent.engine_link import preapproved_wait
-            with preapproved_wait(preapproved_wait_id):
-                result = await call.execute(cancel_event, on_update, timeout=timeout)
-        else:
-            from openprogram.state.trace_context import traced_span
+        if reusable:
+            try:
+                reusable = not wants_approval(tool, call.checked)
+                if reusable and getattr(tool, "_permission_managed", False):
+                    from openprogram.runtime.agent.turns.request import get_turn_request
+                    from openprogram.runtime.tool_calls.limits import refused_unasked
 
-            with traced_span(
-                "gen_ai.execute_tool",
-                {
-                    "gen_ai.operation.name": "execute_tool",
-                    "gen_ai.tool.name": str(tool.name),
-                    "gen_ai.tool.call.id": str(tool_call.id),
-                },
-            ) as tool_span:
-                early = (
-                    await speculative_pool.consume(tool_call.id, tool.name, call.checked)
-                    if speculative_pool is not None and meta["parallel_safe"]
-                    else None
-                )
-                if early is not None:
-                    result = await call.answer_from(*early)
-                else:
-                    result = await call.execute(cancel_event, on_update, timeout=timeout)
-                if result is not None:
-                    tool_span.set_attribute("gen_ai.tool.is_error", bool(result.is_error))
-                # The cache compares files with how they are when it keeps a
-                # result; since an early read they may have changed unnoticed.
-                cacheable = cacheable and early is None
-            if cacheable and result is not None and not result.is_error:
-                await cache.aput(cache_session_id, tool.name, call.checked, result)
+                    request = get_turn_request()
+                    reusable = request is not None and refused_unasked(tool, request, tool_call.id, call.checked) is None
+            except Exception:
+                # Let the normal approval wrapper decide, as for an early read.
+                _log.debug("read reuse not established for %s", tool.name, exc_info=True)
+                reusable = False
+
+        # Join an early read before reserving its files. Otherwise an earlier
+        # waiting writer could sit between this reader and the read it joins.
+        early = (
+            await speculative_pool.consume(tool_call.id, tool.name, call.checked)
+            if speculative_pool is not None and reusable
+            else None
+        )
+        cacheable = file_cache and reusable and early is None
+        # A writer must not slip between producing the result and capturing
+        # the state against which a later cache hit will be validated.
+        async with call.reserve(cancel_event) if cacheable else contextlib.nullcontext():
+            cached_hit = await cache.aget(cache_session_id, tool.name, call.checked) if cacheable else None
+            call.raise_if_stopped()
+            resources.check_stop(cancel_event)
+            if isinstance(cached_hit, AgentToolResult):
+                result = call.answer(cached_hit)
+            else:
+                from openprogram.state.trace_context import traced_span
+
+                with traced_span(
+                    "gen_ai.execute_tool",
+                    {
+                        "gen_ai.operation.name": "execute_tool",
+                        "gen_ai.tool.name": str(tool.name),
+                        "gen_ai.tool.call.id": str(tool_call.id),
+                    },
+                ) as tool_span:
+                    if preapproved_wait_id:
+                        from openprogram.runtime.agent.engine_link import preapproved_wait
+                        with preapproved_wait(preapproved_wait_id):
+                            result = await call.execute(cancel_event, on_update, timeout=timeout)
+                    elif early is not None:
+                        result = await call.answer_from(*early)
+                    else:
+                        result = await call.execute(cancel_event, on_update, timeout=timeout)
+                    if result is not None:
+                        tool_span.set_attribute("gen_ai.tool.is_error", bool(result.is_error))
+                if cacheable and result is not None and not result.is_error:
+                    await cache.aput(cache_session_id, tool.name, call.checked, result)
 
         speculative_verify_task: asyncio.Task[Any] | None = None
-        if is_mutating_tool(tool_call.name) or not meta["parallel_safe"]:
+        if is_mutating_tool(tool_call.name) or not meta["beside_others"]:
             await cache.ainvalidate_for_tool_call(
                 cache_session_id,
                 tool_call.name,
                 call.checked,
-                force=not meta["parallel_safe"],
+                force=not meta["beside_others"],
             )
             spec_verify_on = os.environ.get(
                 "OPENPROGRAM_SPECULATIVE_POST_EDIT_VERIFY", "1"
@@ -870,17 +931,10 @@ async def _dispatch_tool_calls(
         try:
             async with listed(call.occurrence_id, tool_call):
                 if skipped_repeat:
-                    n = meta["streak"] + 1
-                    from openprogram.runtime.agent.loop.failure_policy import record_failure
-                    record_failure(repeat_failures, meta["fail_key"], n)
                     result = AgentToolResult(
-                        content=[TextContent(
-                            type="text",
-                            text=(
-                                f"你已连续 {n} 次重复同一失败调用，"
-                                "请改变方法或向用户说明阻碍"
-                            ),
-                        )],
+                        content=[TextContent(type="text", text=failure_policy.refusal_text(
+                            meta["streak"], (failure_results or {}).get(meta["fail_key"]),
+                        ))],
                         details={},
                         is_error=True,
                     )
@@ -957,6 +1011,8 @@ async def _dispatch_tool_calls(
         skipped_repeat = outcome_rec["skipped_repeat"]
         outcome = "not_started" if not execution.started else ("failed" if result.is_error else "completed")
         result = _validate_tool_output_result(call.tool, result)
+        # What a failure is compared by: the host adds what differs per call, such as the path a long result is saved to.
+        returned = result
         if meta["task_note"]:
             result = result.model_copy(update={"content": [*(result.content or []), TextContent(text=meta["task_note"])]})
         if not result.is_error and tool_call.name in {"edit", "write", "apply_patch"} and not (
@@ -991,13 +1047,19 @@ async def _dispatch_tool_calls(
                 _log.debug("post-edit verification skipped for %s", tool_call.name, exc_info=True)
         result = call.finish(_rewrite_tool_result(tool_call, result, attached))
         if not skipped_repeat:
+            if execution.started and failure_policy.may_change_state(
+                call.tool, call.checked, failed=result.is_error,
+            ):
+                failure_policy.clear_after_change(repeat_failures, meta["fail_key"])
             if result.is_error and not execution.automatic_refusal:
-                from openprogram.runtime.agent.loop.failure_policy import record_failure
-                record_failure(repeat_failures, meta["fail_key"], repeat_failures.get(meta["fail_key"], 0) + 1)
+                failure_policy.count_failure(
+                    repeat_failures, failure_results, meta["fail_key"], result_digest(returned), text_of(result),
+                )
             else:
-                from openprogram.runtime.agent.loop.failure_policy import clear_after_wait
                 repeat_failures.pop(meta["fail_key"], None)
-                clear_after_wait(repeat_failures, tool_call.name, call.checked)
+                failure_policy.clear_after_wait(repeat_failures, tool_call.name, call.checked)
+            if failure_results is not None:
+                failure_policy.keep_counted(repeat_failures, failure_results)
 
         ev_stream.push(AgentEventToolEnd(
             tool_call_id=tool_call.id,
@@ -1028,6 +1090,7 @@ async def _dispatch_tool_calls(
                 "outcome": outcome, "execution_started": execution.started,
                 "next_tool_index": index + 1,
                 "repeat_failures": dict(repeat_failures),
+                "failure_results": {key: dict(kept) for key, kept in (failure_results or {}).items()},
                 "tool_call_ids": [str(call.id) for call in tool_calls],
             }
             if defer_stop:
@@ -1037,6 +1100,28 @@ async def _dispatch_tool_calls(
         ev_stream.push(AgentEventMessageStart(message=tool_result_msg))
         ev_stream.push(AgentEventMessageEnd(message=tool_result_msg))
         return paused
+
+    async def _keep_ended(outcomes: list[dict[str, Any]], *, within: float | None = None) -> None:
+        """Put the calls of a group that had ended when the run was stopped on record, in call order.
+
+        Nothing raised here replaces the stop. ``within`` is how many seconds
+        this may take, for a stop that is cut a second time when it is slow.
+        """
+        async def commit() -> None:
+            for out in outcomes:
+                if out["status"] == "ok":
+                    try:
+                        await _commit_outcome(out, defer_stop=True)
+                    except Exception:
+                        _log.warning("a finished call is not on record at the stop", exc_info=True)
+
+        task = asyncio.create_task(commit())
+        try:
+            await asyncio.wait({task}, timeout=within)
+        except asyncio.CancelledError:
+            pass  # cut a second time; the caller raises the stop
+        finally:
+            task.cancel()
 
     def _is_batchable_after_prepare(meta: dict[str, Any]) -> bool:
         call: GuardedToolCall = meta["call"]
@@ -1053,63 +1138,77 @@ async def _dispatch_tool_calls(
 
     cursor = start_index
     n_calls = len(tool_calls)
+    # The call that ended a group's lookahead. Its hooks may have been asked,
+    # so it runs next as it is; its permission is looked at again.
+    carried: dict[str, Any] | None = None
     while cursor < n_calls:
         raise_if_stopped()
-        first_meta = _resolve_meta(cursor)
+        if carried is not None:
+            first_meta, carried = carried, None
+            _read_streak(first_meta)
+        else:
+            first_meta = _resolve_meta(cursor)
         if await _prepare_for_execution(first_meta):
             stop_at_safe_point = True
             break
 
         batch: list[dict[str, Any]] = [first_meta]
-        trailing_prepared: dict[str, Any] | None = None
         stop_after_batch = False
         if _is_batchable_after_prepare(first_meta):
             look = cursor + 1
             while look < n_calls and len(batch) < _MAX_PARALLEL_READ_TOOLS:
                 nxt = _resolve_meta(look)
-                if not nxt["parallel_safe"]:
-                    break
-                paused, ready = await _prepare_lookahead_member(nxt)
+                paused = ready = False
+                lookups = sum(not member["reads_only"] for member in batch)
+                if nxt["parallel_safe"] and (nxt["reads_only"] or lookups < _MAX_PARALLEL_LOOKUPS):
+                    paused, ready = await _prepare_lookahead_member(nxt)
                 if paused:
                     stop_after_batch = True
                     break
-                if not ready:
+                if not ready or not _is_batchable_after_prepare(nxt):
+                    carried = nxt
                     break
-                if _is_batchable_after_prepare(nxt):
-                    _push_tool_start(nxt)
-                    batch.append(nxt)
-                    look += 1
-                else:
-                    trailing_prepared = nxt
-                    break
+                _push_tool_start(nxt)
+                batch.append(nxt)
+                look += 1
 
         if len(batch) >= 2:
             tasks = [asyncio.create_task(_run_prepared_call(m)) for m in batch]
+            # Results are put on record in call order, each as soon as it and
+            # those before it are there: a read of 5 ms is shown and stored
+            # while a search beside it still runs.
+            taken = 0
             try:
-                outcomes = await asyncio.gather(*tasks, return_exceptions=True)
-            except BaseException:
+                for idx, task in enumerate(tasks):
+                    await asyncio.wait({task})
+                    out = task.result()  # what stopped one call stops the run, once all have ended
+                    taken = idx + 1
+                    try:
+                        paused = await _commit_outcome(out, defer_stop=(idx < len(tasks) - 1))
+                    except Exception:
+                        await asyncio.wait(tasks)  # a result that cannot be recorded cuts no other call
+                        raise
+                    stop_at_safe_point = stop_at_safe_point or paused
+                    if out["meta"]["call"].stopped:
+                        hook_stopped = True
+                        hook_stop_reason = out["meta"]["call"].stop_reason
+            except BaseException as stopped:
+                # Did a call end the run, or was this whole step stopped?
+                own = asyncio.current_task()
+                by_call = taken < len(tasks) and tasks[taken].done() and not (own and own.cancelling()) and (
+                    tasks[taken].cancelled() or tasks[taken].exception() is stopped)
+                if by_call:
+                    try:
+                        await asyncio.wait(tasks)
+                    except asyncio.CancelledError:
+                        by_call = False  # stopped meanwhile; ``stopped`` is raised below
+                ended = [t.result() for t in tasks[taken:]
+                         if t.done() and not t.cancelled() and t.exception() is None]
                 for t in tasks:
-                    if not t.done():
-                        t.cancel()
+                    t.cancel()
+                await _keep_ended(ended, within=None if by_call else _KEEP_AT_STOP_S)
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
-            first_base_exc = next((o for o in outcomes if isinstance(o, BaseException)), None)
-            if first_base_exc is not None:
-                # What stopped one call stops the run. The calls that had ended by then stay on record.
-                for out in outcomes:
-                    if isinstance(out, dict) and out["status"] == "ok":
-                        try:
-                            await _commit_outcome(out, defer_stop=True)
-                        except Exception:
-                            _log.warning("a finished call is not on record at the stop", exc_info=True)
-                raise first_base_exc
-            for idx, out in enumerate(outcomes):
-                assert isinstance(out, dict)
-                if await _commit_outcome(out, defer_stop=(idx < len(outcomes) - 1)):
-                    stop_at_safe_point = True
-                if out["meta"]["call"].stopped:
-                    hook_stopped = True
-                    hook_stop_reason = out["meta"]["call"].stop_reason
         else:
             out = await _run_prepared_call(first_meta)
             if await _commit_outcome(out):
@@ -1120,18 +1219,6 @@ async def _dispatch_tool_calls(
 
         if hook_stopped or stop_at_safe_point:
             break
-        if trailing_prepared is not None:
-            _push_tool_start(trailing_prepared)
-            t_out = await _run_prepared_call(trailing_prepared)
-            if await _commit_outcome(t_out):
-                stop_at_safe_point = True
-                break
-            if trailing_prepared["call"].stopped:
-                hook_stopped = True
-                hook_stop_reason = trailing_prepared["call"].stop_reason
-                break
-            cursor = trailing_prepared["index"] + 1
-            continue
         if stop_after_batch:
             stop_at_safe_point = True
             break

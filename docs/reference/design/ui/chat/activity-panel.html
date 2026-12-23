@@ -415,7 +415,7 @@
 <li>tqdm and pip bars</li>
 <li>counters such as <code translate="no">Epoch 3/10</code>, <code translate="no">step 120 of 1000</code>, <code translate="no">[45/100]</code></li>
 </ol>
-<p>Once a more trusted source speaks, less trusted ones are ignored, so an inner per-batch bar never overwrites a sample count. Speed and time left are the bar's own, or measured since the count began. A redrawn bar takes one line of the 2,000-line limit, and the agent reading a background command gets each redraw once.</p>
+<p>Once a more trusted source speaks, less trusted ones are ignored, so an inner per-batch bar never overwrites a sample count. Speed and time left are the bar's own, or measured since the count began. A redrawn bar takes the room of its last frame in the kept output, and the agent reading a background command gets each redraw once.</p>
 </details>
 
 <h2 id="look">Look</h2>

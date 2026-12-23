@@ -324,3 +324,62 @@ def test_trailing_runtime_permission_note_does_not_report_a_prefix_break(ledger,
 
     broken = _check(_request("HI-CHANGED", "assistant-or-user-step", note), ledger, now=1010.0)
     assert broken.break_cause == "history:user"
+
+
+def test_a_reply_writes_the_part_of_its_baseline_that_changed(ledger, monkeypatch):
+    """What an answered request writes does not grow with its conversation,
+    and the baseline read back is the whole request."""
+    texts = [f"message {number}" for number in range(4 * prefix.UNITS_PER_PART)]
+    _check(_request(*texts), ledger)
+    written = []
+    connect = ledger._connect
+    monkeypatch.setattr(ledger, "_connect", lambda: _Statements(connect(), written))
+    request = _request(*texts, "one more")
+    _check(request, ledger, now=1010.0)
+    parts = [values for statement, values in written if statement.startswith("INSERT INTO prefix_baseline_units")]
+    assert [part for _lane, part, _units in parts] == [4]
+    assert max(len(str(values)) for _statement, values in written) < 20_000
+    prefix._memory.clear()  # as another process reads it
+    assert _check(_request(*texts, "one more", "and more"), ledger, now=1020.0).break_cause is None
+
+
+def test_a_baseline_is_read_whole_while_another_process_writes_it(ledger, monkeypatch, tmp_path):
+    texts = [f"message {number}" for number in range(2 * prefix.UNITS_PER_PART)]
+    _check(_request(*texts), ledger)
+    prefix._memory.clear()
+    other = UsageLedger(db_path=tmp_path / "usage.db")
+    connect = ledger._connect
+
+    class Overtaken(_Statements):
+        def execute(self, statement, values=()):
+            found = super().execute(statement, values).fetchall()
+            if len(self._written) == 1:
+                _check(_request("another start", *texts), other, now=1005.0)
+            return _Rows(found)
+
+    monkeypatch.setattr(ledger, "_connect", lambda: Overtaken(connect(), read))
+    read = []
+    units = [entry[0] for entry in prefix._baseline(ledger, prefix.lane(MAIN))["fingerprint"]["units"]]
+    assert units == [entry[0] for entry in prefix.fingerprint(_request(*texts))["units"]]
+
+
+class _Rows(list):
+    def fetchone(self):
+        return self[0] if self else None
+
+    def fetchall(self):
+        return self
+
+
+class _Statements:
+    """A connection that notes what is executed on it."""
+
+    def __init__(self, connection, written):
+        self._connection, self._written = connection, written
+
+    def execute(self, statement, values=()):
+        self._written.append((statement, values))
+        return self._connection.execute(statement, values)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)

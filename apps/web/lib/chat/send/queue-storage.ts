@@ -1,5 +1,7 @@
 import type { QueuedMessage } from "./send-queue";
 import { readPastedElements } from "./paste-elements.ts";
+import { readSendRequest } from "./returned-sends.ts";
+import { queuedAttachmentIds, queuedHasAttachments } from "./queued-attachments.ts";
 
 /**
  * Persistence for the send queue, so a message typed during a run survives a
@@ -11,6 +13,8 @@ import { readPastedElements } from "./paste-elements.ts";
  * window after a restart) under one exclusive lock, so two windows never take
  * the same row and a row is never sent twice. A drain removes its row before
  * the socket write, so a crash can lose that one send but never repeat it.
+ * A row keeps its request id, so one whose send got no answer is recognised
+ * when it is sent again after a reload.
  *
  * Attachment bytes never enter localStorage: a row with files is saved with
  * `attachmentsStored` and its bytes go to IndexedDB (queued-attachment-store).
@@ -62,15 +66,30 @@ function writeSaved(saved: Saved): void {
   else localStorage.removeItem(KEY);
 }
 
+/** Preserve only the identity that can be used to read a receipt.
+ *  Never serialize a second copy of a command's attachment payload. */
+function receiptIdentity(command: QueuedMessage["steerCommand"]): QueuedMessage["steerCommand"] {
+  if (!command) return undefined;
+  const { type, action, command_id, execution_id, expected_version } = command;
+  return { type, action, command_id, execution_id, expected_version };
+}
+
 /** The fields a row needs to be sent later, for the rows that can be stored. */
 export function storableQueues(queues: Queues): Queues {
   return Object.fromEntries(Object.entries(queues).map(([sid, rows]) => [sid,
     rows.map(row => ({id:row.id,text:row.text,queuedAt:row.queuedAt,
+        ...(row.branchId !== undefined ? { branchId: row.branchId } : {}),
+        ...(row.recording ? { recording: { id: row.recording.id, placeholder: row.recording.placeholder } } : {}),
         ...(row.textElements?.length ? {textElements:row.textElements} : {}),
-        ...(row.images?.length || row.docs?.length || row.attachmentsPending ? {attachmentsStored:true} : {}),
+        ...(queuedHasAttachments(row) || row.attachmentsPending || row.storedAttachmentIds ? {
+          attachmentsStored: true, storedAttachmentIds: row.storedAttachmentIds ?? queuedAttachmentIds(row),
+        } : {}),
         thinking:row.thinking,
         webSearchEnabled:row.webSearchEnabled,serviceTier:row.serviceTier,background:row.background,
-        deliveryError:row.deliveryError,steerCommand:row.steerCommand,steerError:row.steerError})),
+        ...(row.request ? {request:row.request} : {}),
+        ...(row.steerCommand && row.steerReplaced ? { steerReplaced: true } : {}),
+        deliveryError:row.deliveryError,deliveryReason:row.deliveryReason,steerCommand:receiptIdentity(row.steerCommand),steerError:row.steerError})),
+
   ]).filter(([, rows]) => (rows as QueuedMessage[]).length));
 }
 
@@ -100,16 +119,35 @@ export function parseQueues(saved: unknown): Queues {
         || !Number.isFinite(row.queuedAt) || typeof row.thinking !== "string"
         || typeof row.webSearchEnabled !== "boolean"
         || typeof row.background !== "boolean" || row.images?.length || row.docs?.length) continue;
+      // Losing the recording reference must never turn its caption into a
+      // plain chat. Only explicit retries can send a refused demonstration.
+      if (row.recording !== undefined && (!row.recording || typeof row.recording.id !== "string"
+        || !row.recording.id.trim() || typeof row.recording.placeholder !== "string"
+        || !row.recording.placeholder.trim())) continue;
       const command = row.steerCommand;
       if (command && (command.type !== "execution.command" || command.action !== "execution.steer"
         || typeof command.command_id !== "string" || typeof command.execution_id !== "string"
-        || !Number.isInteger(command.expected_version) || command.payload?.message !== row.text)) continue;
-      const held = ["cancelled", "ended"].includes(row.steerError) ? row.steerError : undefined;
+        || !command.command_id.trim() || !command.execution_id.trim()
+        || !Number.isSafeInteger(command.expected_version) || command.expected_version < 0)) continue;
+      const held = ["cancelled", "ended", "withdrawn"].includes(row.steerError) ? row.steerError : undefined;
       const textElements = readPastedElements(row.textElements);
-      const { attachmentsStored, ...stored } = row;
-      valid.push({...stored, textElements: textElements.length ? textElements : undefined,
-        injecting:false, editing:false, deliveryError:row.deliveryError === true,
-        ...(attachmentsStored === true ? { attachmentsPending: true } : {}),
+      const { attachmentsStored, storedAttachmentIds, request: storedRequest, ...stored } = row;
+      const request = readSendRequest(storedRequest);
+      const validBranch = row.branchId === null || (typeof row.branchId === "string" && row.branchId.trim());
+      const owned = validBranch && (storedRequest === undefined || (request
+        && (request.outcome === "unsent" || request.branchId === row.branchId)));
+      valid.push({...stored, ...(request ? { request } : {}),
+        branchId: owned ? row.branchId : undefined,
+        textElements: textElements.length ? textElements : undefined,
+        injecting:false, editing:false, deliveryError:row.deliveryError === true || !!row.recording || (storedRequest !== undefined && !request),
+        deliveryReason: row.deliveryReason === "request_conflict" || row.deliveryReason === "unconfirmed"
+          ? row.deliveryReason : undefined,
+        steerCommand: receiptIdentity(command),
+        steerReplaced: Boolean(command && row.steerReplaced === true),
+        ...(attachmentsStored === true || Array.isArray(storedAttachmentIds) ? {
+          attachmentsPending: true,
+          storedAttachmentIds: Array.isArray(storedAttachmentIds) ? storedAttachmentIds : [],
+        } : {}),
         steerError: held ?? (command ? "unconfirmed" : undefined)});
     }
     if (valid.length) Object.defineProperty(queues, sid, {value:valid,enumerable:true,writable:true,configurable:true});

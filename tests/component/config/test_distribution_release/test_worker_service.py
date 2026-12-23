@@ -442,6 +442,17 @@ def test_a_launchd_worker_is_succeeded_under_the_other_job(tmp_path: Path, monke
     assert manager.jobs == {manager.first: True}
 
 
+def test_a_successor_that_does_not_take_over_leaves_the_serving_job_loaded(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.operations.worker.services import launchd
+
+    manager = _Launchd(launchd, monkeypatch, tmp_path)
+    manager.jobs[manager.first] = True
+    launchd.start_successor(321)
+
+    assert launchd.cancel_successor(manager.second) == 0
+    assert manager.jobs == {manager.first: True}
+
+
 def test_a_worker_the_app_started_is_succeeded_by_the_login_job(tmp_path: Path, monkeypatch) -> None:
     from openprogram.operations.worker import handover
     from openprogram.operations.worker.services import launchd

@@ -231,7 +231,8 @@ def make_stream_tap(
                 persisted["split"] = tail
         if start < max(count, previous):
             change["from"] = start
-            change["blocks"] = blocks[start:]
+            # Copies: the store keeps the change, and the blocks here go on changing.
+            change["blocks"] = [dict(block) for block in blocks[start:]]
         if output.startswith(persisted["output"]):
             if len(output) > len(persisted["output"]):
                 change["output_tail"] = output[len(persisted["output"]):]
@@ -301,23 +302,25 @@ def make_stream_tap(
             else:
                 output = markers_as_names(reply_text(blocks))
             fast_append_delta = None
-            fields = {
-                "output": output,
-                "metadata": {
-                    **_memory_stamp(req),
-                    "extra": json.dumps({
-                        **extra,
-                        "blocks": blocks, "stream_seq": stream_seq,
-                    }, default=str),
-                },
-            }
             if persisted["written"]:
-                store.update_stream_progress(req.session_id, assistant_msg_id, change=_stream_change(output),
-                                             quiet=quiet, **fields)
-            elif quiet:
-                store.update_stream_progress(req.session_id, assistant_msg_id, **fields)
+                store.update_stream_progress(
+                    req.session_id, assistant_msg_id, change=_stream_change(output), quiet=quiet,
+                    output=output, metadata=_memory_stamp(req))
             else:
-                writer.update(assistant_msg_id, **fields)
+                fields = {
+                    "output": output,
+                    "metadata": {
+                        **_memory_stamp(req),
+                        "extra": json.dumps({
+                            **extra,
+                            "blocks": blocks, "stream_seq": stream_seq,
+                        }, default=str),
+                    },
+                }
+                if quiet:
+                    store.update_stream_progress(req.session_id, assistant_msg_id, **fields)
+                else:
+                    writer.update(assistant_msg_id, **fields)
             _remember(output)
             dirty = False
         except Exception:

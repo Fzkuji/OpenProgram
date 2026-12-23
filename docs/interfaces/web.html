@@ -156,7 +156,7 @@
 <tr><th scope="row">Steer size</th><td>Up to 4,096 characters, counting each attachment's name line; longer stays queued</td></tr>
 <tr><th scope="row">Steer attachments</th><td>Saved like a sent message's, read by path, shown to models that take images</td></tr>
 <tr><th scope="row">Queued text</th><td>Survives reload, closed windows and restart; the next window sends it in order when idle; two windows never send the same message</td></tr>
-<tr><th scope="row">Queued attachments</th><td>Live only in that window's memory</td></tr>
+<tr><th scope="row">Queued attachments</th><td>Saved on this device. If a file fails to load, the message stays in the queue. Choose <strong>Retry with attachments</strong> to load the files and send, or edit the message to attach the files again. Later messages can still go out.</td></tr>
 <tr><th scope="row">Pending steers, unconfirmed deliveries</th><td>Restore the same way, reusing the original command. Retries stay bound to the original execution; if replaced, the instruction stays unsent.</td></tr>
 <tr><th scope="row">After Stop</th><td>The queue waits for release, then goes in order. An instruction cancelled by Stop stays as an unsent draft.</td></tr>
 <tr><th scope="row">Consumed supplement</th><td>Between the earlier and later reply; before the reply in older history without a boundary</td></tr>
@@ -180,7 +180,7 @@
 <thead class="sr"><tr><th scope="col">Situation</th><th scope="col">Behavior</th></tr></thead>
 <tbody>
 <tr><th scope="row">Sent message</th><td>Appears at once, pending until confirmed. A placeholder follows (double-ring mark, static with reduced motion); text, thinking and tool blocks stream in order. Replies from a non-default agent carry its name.</td></tr>
-<tr><th scope="row">Disconnected</th><td>A sent message queues. If the connection drops before confirmation, nothing is resent automatically.</td></tr>
+<tr><th scope="row">Disconnected</th><td>A sent message queues. If the connection drops before confirmation, nothing is resent automatically: the text and files return to the input box, or to the queue. If the server has the message after all, the returned copy goes away. Sending the copy unchanged never starts a second turn.</td></tr>
 <tr><th scope="row">Refresh</th><td>Restores the active execution and its controls, including after an approval wait. Silence does not end one; an obsolete worker registration cannot keep one active.</td></tr>
 <tr><th scope="row">Failed history read</th><td>Shows retry, keeps cached messages. Reads expire after 15 seconds; retrying does not resubmit; late responses cannot replace newer ones.</td></tr>
 <tr><th scope="row">Expired snapshot</th><td><strong>Retry history</strong> rereads the position, <strong>Go to latest history</strong> opens the latest</td></tr>
@@ -370,7 +370,7 @@
 <tr><th scope="row"><strong>Regenerate</strong></th><td>Reruns the user turn as a sibling</td></tr>
 <tr><th scope="row"><strong>Save &amp; resend</strong>, after Edit message</th><td>Forks the turn. Files stay as they are.</td></tr>
 <tr><th scope="row"><strong>Rewind to here</strong> availability</th><td>Every sent user message; disabled, with the reason in its tip, while its branch runs or files upload. Message and attachments return above any draft.</td></tr>
-<tr><th scope="row">What it restores</th><td>Edit-tool changes only. Files changed only by shell commands, and commits, stay. Files another conversation changed later are left alone and listed.</td></tr>
+<tr><th scope="row">What it restores</th><td>Edit-tool changes. A file that changed while a shell command ran may be your own work, so the dialog lists it and leaves it as it is unless you select it. Commits stay. Files another conversation changed later are left alone and listed.</td></tr>
 <tr><th scope="row"><strong>Rewound here</strong>, <strong>Undo rewind</strong>, <strong>Redo rewind</strong></th><td>Rewound turns are kept and the row marks the spot. Sending again adds a version beside them. Undo and redo move the conversation only.</td></tr>
 <tr><th scope="row"><strong>Fork from here</strong></th><td>New conversation with the history through this message and its reply; this one stays. Its <strong>Branched from</strong> banner quotes the message, and <strong>Back to original</strong> returns to it. Also, with Rewind, in the right-click menu.</td></tr>
 <tr><th scope="row">‹ N / M ›</th><td>Switches version; never deletes</td></tr>

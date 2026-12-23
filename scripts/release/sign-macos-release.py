@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Sign and notarize a staged desktop application before producing release artifacts."""
+"""Sign and notarize a staged desktop application before producing release artifacts.
+
+The Developer ID keychain is on the keychain search list only while codesign
+signs: openprogram/operations/self_update/delivery/signing_keychain.py.
+"""
 from __future__ import annotations
 
 import argparse
@@ -8,12 +12,17 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import time
+from types import SimpleNamespace
 import zipfile
+
+signing_keychain = SimpleNamespace(**runpy.run_path(str(
+    Path(__file__).resolve().parents[2] / 'openprogram/operations/self_update/delivery/signing_keychain.py')))
 
 MACHO = {bytes.fromhex(value) for value in (
     'feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca',
@@ -69,7 +78,7 @@ def create_dmg(image: Path, dmg_path: Path) -> None:
 
 def codesign(*options: str) -> str:
     args = ['codesign']
-    keychain = os.environ.get('OPENPROGRAM_NOTARY_KEYCHAIN')
+    keychain = os.environ.get('OPENPROGRAM_SIGNING_KEYCHAIN') or os.environ.get('OPENPROGRAM_NOTARY_KEYCHAIN')
     if keychain:
         args.extend(['--keychain', keychain])
     return run(*args, *options)
@@ -325,6 +334,12 @@ def main() -> None:
     parser.add_argument('--arch', required=True, choices=('arm64', 'x64'))
     parser.add_argument('--identity', default=os.environ.get('OPENPROGRAM_SIGNING_IDENTITY'))
     parser.add_argument('--profile', default=os.environ.get('OPENPROGRAM_NOTARY_PROFILE'))
+    parser.add_argument('--keychain', default=os.environ.get('OPENPROGRAM_NOTARY_KEYCHAIN'),
+                        help='the keychain with the Developer ID certificate; by default the one in '
+                             '~/Library/Application Support/OpenProgram/developer-id')
+    parser.add_argument('--keychain-password-file', type=Path,
+                        help='its password, in a file only you can read; by default the one '
+                             'OPENPROGRAM_SIGNING_KEYCHAIN_PASSWORD_FILE names, else "password" beside it')
     args = parser.parse_args()
     if not args.identity or not args.profile:
         parser.error('Developer ID identity and notarization keychain profile are required')
@@ -338,7 +353,11 @@ def main() -> None:
     if any(p.exists() for p in targets):
         raise RuntimeError('Release output already exists')
     entitlements = Path(__file__).resolve().parents[2] / 'apps/desktop/build/entitlements.mac.plist'
-    sign(args.app, args.identity, entitlements)
+    keychain = signing_keychain.release_keychain(args.keychain)
+    if keychain:
+        os.environ['OPENPROGRAM_SIGNING_KEYCHAIN'] = str(keychain)
+    with signing_keychain.release_signing(keychain, args.keychain_password_file):
+        sign(args.app, args.identity, entitlements)
     with tempfile.TemporaryDirectory(prefix='openprogram-notarize-') as directory:
         work = Path(directory)
         upload = work / 'submission.zip'
@@ -354,7 +373,8 @@ def main() -> None:
         run('ditto', str(args.app), str(image / 'OpenProgram.app'))
         (image / 'Applications').symlink_to('/Applications')
         create_dmg(image, dmg_path)
-        codesign('--force', '--sign', args.identity, '--timestamp', str(dmg_path))
+        with signing_keychain.release_signing(keychain, args.keychain_password_file):
+            codesign('--force', '--sign', args.identity, '--timestamp', str(dmg_path))
         notarize(dmg_path, args.profile)
         run('xcrun', 'stapler', 'staple', str(dmg_path))
         run('xcrun', 'stapler', 'validate', str(dmg_path))

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import contextlib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import json
 import logging
 import os
@@ -12,12 +12,17 @@ import time
 from typing import Any, Callable, Sequence
 import uuid
 
+from openprogram.host._platform import background_passes, changes
+from openprogram.host._platform.processes import process_alive
 from openprogram.state.backend_adapter import get_state_backend_adapter
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import configured_relational_dialect
 
 _log = logging.getLogger(__name__)
 _FLEET_NS = "worker_fleet"
+_DRAIN_NS = "fleet_drain"
+#: Signalled when a Worker may have been ordered to drain, or the order taken back.
+DRAIN_TOPIC = "fleet.drain"
 
 
 def _join_hb(stop_evt: threading.Event | None, t: threading.Thread | None) -> None:
@@ -49,6 +54,10 @@ class WorkerNodeInfo:
     labels: dict[str, str] = field(default_factory=dict)
 
     def is_healthy(self, now: float | None = None) -> bool:
+        """It reported itself lately. A Worker alone on its computer (``ttl_s`` 0) reports to
+        nobody and lives as long as its process."""
+        if self.ttl_s <= 0:
+            return self.host == socket.gethostname() and process_alive(self.pid)
         t = time.time() if now is None else float(now)
         return (self.heartbeat_at + max(1.0, float(self.ttl_s))) > t
 
@@ -79,7 +88,7 @@ class WorkerNodeInfo:
             draining=bool(data.get("draining", False)),
             started_at=float(data.get("started_at") or 0.0),
             heartbeat_at=float(data.get("heartbeat_at") or 0.0),
-            ttl_s=max(1.0, float(data.get("ttl_s") or 30.0)),
+            ttl_s=max(0.0, float(data["ttl_s"] if data.get("ttl_s") is not None else 30.0)),
             region=str(data.get("region") or "").strip().lower(),
             zone=str(data.get("zone") or "").strip().lower(),
             gpu_type=str(data.get("gpu_type") or "").strip().lower(),
@@ -89,7 +98,14 @@ class WorkerNodeInfo:
 
 
 class WorkerRegistry:
-    """Cluster-shared worker liveness, capacity selection, and drain registry."""
+    """Cluster-shared worker liveness, capacity selection, and drain registry.
+
+    Workers that share their coordination store report to each other every few
+    seconds (:meth:`start_heartbeat_loop`). A Worker alone on its computer has
+    nobody to report to: :meth:`keep` holds its entry in memory, and the store
+    is written at its start, a drain and its stop. A drain another process
+    orders reaches it through a watch on the store's file.
+    """
 
     def __init__(self, *, adapter: Any = None, clock=time.time) -> None:
         self._adapter = adapter
@@ -97,6 +113,52 @@ class WorkerRegistry:
         self._lock = threading.Lock()
         self._hb_stop: threading.Event | None = None
         self._hb_thread: threading.Thread | None = None
+        #: This process's own entry when it is kept in memory, and what counts its jobs.
+        self._own: WorkerNodeInfo | None = None
+        self._own_jobs: Callable[[], int] | None = None
+
+    def keep(self, worker_id: str, *, active_jobs_fn: Callable[[], int] | None = None) -> None:
+        """Hold this process's registered Worker in memory: no other reads or writes the store."""
+        info = self._decode(self._kv().get(_FLEET_NS, worker_id))
+        if info is None:
+            raise KeyError(f"{worker_id} is not registered")
+        info = replace(info, ttl_s=0.0)
+        self._kv().set(_FLEET_NS, worker_id, self._encode(info))
+        with self._lock:
+            self._own, self._own_jobs = info, active_jobs_fn
+        path = getattr(self._kv(), "path", None)
+        if path is not None and str(path) != ":memory:":
+            changes.watch_database(path, DRAIN_TOPIC)
+        for wid in self._kv().list_prefix(_FLEET_NS, ""):
+            # Left by a Worker that ended without saying so.
+            other = self._decode(self._kv().get(_FLEET_NS, wid))
+            if wid != worker_id and other is not None and other.ttl_s <= 0 and not other.is_healthy():
+                self.deregister(wid)
+
+    def _kept(self) -> WorkerNodeInfo | None:
+        with self._lock:
+            info, count = self._own, self._own_jobs
+        if info is None:
+            return None
+        jobs = 0
+        if count is not None:
+            try:
+                jobs = max(0, int(count()))
+            except Exception:  # noqa: BLE001 - the Worker is there all the same
+                _log.debug("active job count failed", exc_info=True)
+        # The host by its name now: a computer that changes networks may be given another.
+        return replace(info, host=socket.gethostname(), active_jobs=jobs, heartbeat_at=float(self._clock()))
+
+    def read_drain(self) -> None:
+        """Take over a drain another process ordered or took back for this Worker."""
+        with self._lock:
+            info = self._own
+        if info is None:
+            return
+        ordered = self._kv().get(_DRAIN_NS, info.worker_id) is not None
+        with self._lock:
+            if self._own is not None:
+                self._own = replace(self._own, draining=ordered)
 
     def _kv(self) -> Any:
         return self._adapter if self._adapter is not None else get_state_backend_adapter()
@@ -161,10 +223,13 @@ class WorkerRegistry:
         )
         self._kv().set(_FLEET_NS, wid, self._encode(info), ttl_s=eff_ttl * 2.0)
         with contextlib.suppress(Exception):
-            self._kv().delete("fleet_drain", wid)
+            self._kv().delete(_DRAIN_NS, wid)
         return info
 
     def get(self, worker_id: str) -> WorkerNodeInfo | None:
+        own = self._kept()
+        if own is not None and own.worker_id == str(worker_id):
+            return own
         return self._decode(self._kv().get(_FLEET_NS, str(worker_id)))
 
     def heartbeat(
@@ -183,15 +248,15 @@ class WorkerRegistry:
                 return None
             sticky_drain = False
             if draining is True:
-                kv.set("fleet_drain", wid, b"1", ttl_s=86_400.0)
+                kv.set(_DRAIN_NS, wid, b"1", ttl_s=86_400.0)
                 sticky_drain = True
             elif draining is False:
                 with contextlib.suppress(Exception):
-                    kv.delete("fleet_drain", wid)
+                    kv.delete(_DRAIN_NS, wid)
             else:
-                sticky_drain = kv.get("fleet_drain", wid) is not None
+                sticky_drain = kv.get(_DRAIN_NS, wid) is not None
             now = float(self._clock())
-            eff_ttl = max(1.0, float(cur.ttl_s if ttl_s is None else ttl_s))
+            eff_ttl = max(1.0, float(ttl_s)) if ttl_s is not None else cur.ttl_s
             updated = WorkerNodeInfo(
                 worker_id=cur.worker_id,
                 host=cur.host,
@@ -210,20 +275,31 @@ class WorkerRegistry:
                 gpu_count=cur.gpu_count,
                 labels=dict(cur.labels),
             )
-            kv.set(_FLEET_NS, wid, self._encode(updated), ttl_s=eff_ttl * 2.0)
-            return updated
+            kv.set(_FLEET_NS, wid, self._encode(updated), ttl_s=eff_ttl * 2.0 if eff_ttl > 0 else None)
+            own = self._own is not None and self._own.worker_id == wid
+            if own:
+                self._own = updated
+        if own:
+            changes.signal(DRAIN_TOPIC)
+        return updated
 
     def mark_draining(self, worker_id: str) -> WorkerNodeInfo | None:
         return self.heartbeat(worker_id, draining=True)
 
     def deregister(self, worker_id: str) -> bool:
+        with self._lock:
+            if self._own is not None and self._own.worker_id == str(worker_id):
+                self._own = self._own_jobs = None
         with contextlib.suppress(Exception):
-            self._kv().delete("fleet_drain", str(worker_id))
+            self._kv().delete(_DRAIN_NS, str(worker_id))
         return bool(self._kv().delete(_FLEET_NS, str(worker_id)))
 
     def list_workers(self, *, include_stale: bool = False) -> list[WorkerNodeInfo]:
         kv = self._kv()
         now = float(self._clock())
+        own = self._kept()
+        if own is not None:
+            return [own]  # Alone in its store: nobody else is listed there.
         out: list[WorkerNodeInfo] = []
         for wid in kv.list_prefix(_FLEET_NS, ""):
             info = self._decode(kv.get(_FLEET_NS, wid))
@@ -352,7 +428,7 @@ class WorkerRegistry:
             self._hb_stop = stop_evt
 
             def _loop() -> None:
-                while not stop_evt.wait(timeout=interval):
+                while not background_passes.wait(stop_evt, interval):
                     try:
                         active = int(active_jobs_fn()) if callable(active_jobs_fn) else None
                         self.heartbeat(worker_id, active_jobs=active)

@@ -17,12 +17,12 @@
 <thead class="sr"><tr><th scope="col">Key</th><th scope="col">Action</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">Enter</code></th><td>Send</td></tr>
-<tr><th scope="row"><code translate="no">Enter</code> while generating</th><td>Queue the message above the input; queued messages are sent one per turn when the turn ends or is stopped</td></tr>
+<tr><th scope="row"><code translate="no">Enter</code> while generating</th><td>Queue ordinary messages for this branch. When it is idle, ready messages send one per turn. Refused or unconfirmed messages stay available to edit.</td></tr>
 <tr><th scope="row"><code translate="no">↑</code> on an empty prompt with messages queued</th><td>Select one: <code translate="no">Enter</code> or <code translate="no">e</code> edits it, <code translate="no">x</code> removes it, <code translate="no">Esc</code> goes back</td></tr>
 <tr><th scope="row"><code translate="no">Shift+Enter</code> <code translate="no">Alt+Enter</code></th><td>Newline. If Shift+Enter sends instead, run <code translate="no">/terminal-setup</code></td></tr>
 <tr><th scope="row"><code translate="no">?</code> on an empty prompt</th><td>Keyboard shortcut reference</td></tr>
-<tr><th scope="row"><code translate="no">Esc</code></th><td>Clear the input; while generating, abort the turn</td></tr>
-<tr><th scope="row"><code translate="no">Ctrl-C</code> while generating</th><td>First warns, second stops gracefully, third forces</td></tr>
+<tr><th scope="row"><code translate="no">Esc</code></th><td>Clear the input. During generation, request a stop.</td></tr>
+<tr><th scope="row"><code translate="no">Ctrl-C</code> while generating</th><td>The first press requests a stop. When idle, press twice within 800 ms to exit.</td></tr>
 <tr><th scope="row"><code translate="no">↑</code> <code translate="no">↓</code></th><td>Input history; moves within an open completion menu</td></tr>
 <tr><th scope="row"><code translate="no">Tab</code></th><td>Accept file or slash-command completion</td></tr>
 <tr><th scope="row"><code translate="no">→</code> at end of line, <code translate="no">Ctrl+E</code></th><td>Accept the autocomplete suggestion</td></tr>
@@ -53,11 +53,11 @@
 <tr><th scope="row"><code translate="no">/login &lt;provider&gt;</code> <code translate="no">/logout</code></th><td><a href="../models/auth.html">Provider login and logout</a></td></tr>
 <tr><th scope="row"><code translate="no">/agents</code> <code translate="no">/agent</code></th><td>Manage, switch agents</td></tr>
 <tr><th scope="row"><code translate="no">/jobs</code></th><td>Background job state</td></tr>
-<tr><th scope="row"><code translate="no">/steer</code></th><td>Give the current execution an instruction at its next safe point</td></tr>
+<tr><th scope="row"><code translate="no">/steer</code></th><td>If the current execution supports steering, send an instruction for its next safe point.</td></tr>
 <tr><th scope="row"><code translate="no">/fork</code> <code translate="no">/retry</code></th><td>Branch or retry an execution from a checkpoint</td></tr>
 <tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/memory</code></th><td>Same data as the Web UI pages</td></tr>
-<tr><th scope="row"><code translate="no">/cost</code></th><td>Token usage for this session</td></tr>
-<tr><th scope="row"><code translate="no">/usage [DAYS]</code></th><td>Tokens and cost over the last 30 days (or DAYS): models, programs, busiest days</td></tr>
+<tr><th scope="row"><code translate="no">/cost</code></th><td>Alias for <code translate="no">/usage</code></td></tr>
+<tr><th scope="row"><code translate="no">/usage [DAYS]</code></th><td>Show token and call totals, billed and included costs, and up to five model rows. A positive number of days limits the reporting period.</td></tr>
 <tr><th scope="row"><code translate="no">/references</code></th><td>List, add or remove the folders <code translate="no">@name</code> refers to (<a href="../capabilities/references.html">References</a>)</td></tr>
 <tr><th scope="row"><code translate="no">/security-review</code> <code translate="no">/commit-push-pr</code></th><td>Have the agent review the changes for vulnerabilities, or commit, push and open a pull request</td></tr>
 <tr><th scope="row"><code translate="no">/export</code> <code translate="no">/copy</code></th><td>Export the session, copy a reply</td></tr>
@@ -104,7 +104,7 @@
 <li>Releases include a self-contained Node.js Ink interface on Windows, macOS and Linux. No separate Node.js install.</li>
 <li>The check is real raw-input capability, not an OS list. Windows Terminal, PowerShell under ConPTY and modern integrated terminals get full screen. Without raw input: the Python Rich interface, with a message. Git Bash in MinTTY may land here; PowerShell in Windows Terminal, the recommended Windows setup, does not.</li>
 <li>Full screen needs stdin and stdout to be terminals. Redirected or piped runs skip Ink before any ANSI frame and use line output; for automation use <code translate="no">openprogram --print</code>.</li>
-<li>Both implementations connect to the local worker over WebSocket and share sessions with the Web UI.</li>
+<li>Ink connects to the local Worker over WebSocket. The Python Rich fallback uses a local chat runtime.</li>
 <li>The alternate screen restores the shell's contents on exit. Cursor and deletion work on whole Unicode grapheme clusters.</li>
 <li>With <code translate="no">--profile &lt;name&gt;</code>, startup diagnostics go to <code translate="no">~/.openprogram-&lt;name&gt;/logs/ink-startup.log</code>.</li>
 </ul>

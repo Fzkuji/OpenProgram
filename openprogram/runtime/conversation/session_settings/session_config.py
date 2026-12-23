@@ -138,6 +138,26 @@ def _project_value(session_id: str, name: str, defaults: dict) -> Any:
     return _normalize_thinking(defaults.get(name)) if name == "thinking_effort" else defaults.get(name)
 
 
+def _branch_record(session_id: str, branch_id: Optional[str], row: Optional[dict]) -> tuple[Optional[str], dict]:
+    """The branch asked for (the selected one without ``branch_id``) and the
+    conversation's fields with that branch's own settings in place."""
+    if row is None:
+        try:
+            from openprogram.runtime.context.session_database import default_db
+            row = default_db().get_session(session_id) or {}
+        except Exception:
+            row = {}
+    target = branch_id or row.get("active_branch_id")
+    if row and target:
+        from openprogram.state.store.session.branch_config import BranchConfigConflict, config_for_branch
+        try:
+            return target, {**row, **config_for_branch(row, target)}
+        except BranchConfigConflict:
+            if branch_id:
+                raise
+    return target, row
+
+
 def resolve_branch_settings(
     session_id: str,
     branch_id: Optional[str] = None,
@@ -156,22 +176,7 @@ def resolve_branch_settings(
     same for every entry (web, channels, scheduled runs, always-on, Goals,
     ``--print``). ``config`` keeps the branch's own values.
     """
-    if row is None:
-        try:
-            from openprogram.runtime.context.session_database import default_db
-            row = default_db().get_session(session_id) or {}
-        except Exception:
-            row = {}
-    target = branch_id or row.get("active_branch_id")
-    merged = row
-    if row and target:
-        from openprogram.state.store.session.branch_config import BranchConfigConflict, config_for_branch
-        try:
-            merged = {**row, **config_for_branch(row, target)}
-        except BranchConfigConflict:
-            if branch_id:
-                raise
-            merged = row
+    target, merged = _branch_record(session_id, branch_id, row)
     config = _config_from_row(merged)
     provider, model = merged.get("provider_override"), merged.get("model_override")
     own: dict[str, Any] = {
@@ -238,10 +243,13 @@ def fallback_value(session_id: str, name: str, *, agent: Any = None) -> tuple[An
     return None, FALLBACK_ORDER[name][-1]
 
 
-def load_session_run_config(session_id: str, branch_id: Optional[str] = None) -> SessionRunConfig:
-    """The run configuration of a branch (the selected one by default),
-    through ``resolve_branch_settings``."""
-    return resolve_branch_settings(session_id, branch_id).config
+def load_session_run_config(
+    session_id: str, branch_id: Optional[str] = None, *, row: Optional[dict] = None,
+) -> SessionRunConfig:
+    """The settings a branch (the selected one by default) has of its own, as
+    ``resolve_branch_settings`` takes them, without looking up what the unset
+    ones fall back to: the Agent, the project and the global defaults are files."""
+    return _config_from_row(_branch_record(session_id, branch_id, row)[1])
 
 
 def _config_from_row(row: dict) -> SessionRunConfig:

@@ -10,7 +10,7 @@
 <thead><tr><th scope="col">Source</th><th scope="col">Gives</th></tr></thead>
 <tbody>
 <tr><th scope="row">Session index (<code translate="no">list_sessions</code>)</th><td>Title, <code translate="no">source</code> / <code translate="no">channel</code>, <code translate="no">running</code> status of the current turn</td></tr>
-<tr><th scope="row">Session node graph (<code translate="no">list_branches</code>, <code translate="no">SessionNodeWriter.load</code>)</th><td>Every open branch tip, the model of its last reply, whether the tip starts at a sub-agent spawn root</td></tr>
+<tr><th scope="row">Session node graph (<code translate="no">list_branches</code>, <code translate="no">SessionNodeWriter.load</code>)</th><td>Every open branch tip, the model of its last reply, whether the tip starts at a sub-agent spawn root. When no provider is recorded and an outside agent harness ran the session, the harness stands in for it (<code translate="no">codex-harness</code>)</td></tr>
 <tr><th scope="row">Usage ledger <code translate="no">usage_events</code></th><td>Provider calls per session and model in the window; a <code translate="no">parent_session_id</code> naming another session marks a child session</td></tr>
 <tr><th scope="row">Usage ledger <code translate="no">route_events</code></th><td>One row per failover switch: calling session, failed <code translate="no">provider/model</code>, next <code translate="no">provider/model</code>, reason</td></tr>
 <tr><th scope="row">Credential store</th><td>Each account of a provider in use: status, end of its rate-limit cooldown</td></tr>
@@ -33,6 +33,7 @@
 <tr><th scope="row"><code translate="no">background</code></th><td>Ledger calls no listed session accounts for: program runtimes with their own <code translate="no">op-…</code> ids, titling, memory upkeep. Grouped by model under one Background calls entry, so the map adds up to the call count above it.</td></tr>
 </tbody>
 </table>
+<p>Models are grouped under their provider. An outside harness is a group of its own, with that harness's name and logo; it has no accounts, and its heading opens no provider page.</p>
 <p class="note">Live: the active tip of a running turn, or a ledger call in the last 90 seconds.</p>
 
 <details>

@@ -190,6 +190,10 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
         # noted, and shortens the wait.
         return _print_turn.hold_signals()
 
+    def _on_request(request_id: str) -> None:
+        if run is not None:
+            run.client_request_id = request_id
+
     def _on_execution(execution_id: str) -> None:
         if run is not None:
             run.execution_id = execution_id
@@ -227,6 +231,7 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
     try:
         turn = run_turn_via_worker(
             endpoint, session_id, text, response_format=response_format,
+            reply_deadline=run.reply_deadline if run is not None else None,
             model=model, project_id=project_id, effort=effort,
             permission_mode=permission_mode, branch_id=branch_id, no_web=no_web,
             # No one answers a --print run, terminal or not: the worker
@@ -240,6 +245,7 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
             if run is not None and (stream is not None or progress is not None) else None,
             on_stop=_on_stop,
             # The usage and transcript files name the run's execution.
+            on_request=_on_request,
             on_execution=_on_execution,
             on_ack=_on_ack,
             on_notice=_on_notice if stream is None and progress is None else None,
@@ -255,6 +261,10 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
             message = (f"{stop.detail}; the turn may still be running on the "
                        "worker, and the Web UI shows it")
             if run is not None:
+                if run.client_request_id:
+                    run.error_kind = "execution_unconfirmed" if run.execution_id else "admission_unknown"
+                    run.error_reason, run.error_retryable = "transport", False
+                    message += f" (session {session_id}, request {run.client_request_id})"
                 run.error = message
             _cancelled(run, message)
         elif stop.status == "completed":
@@ -286,7 +296,12 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
                 )
         if _busy(run, exc):
             sys.exit(1)
-        if response_format is not None:
+        # A schema request can also fail during transport, admission or
+        # execution. Only a structured-output error has its own exit code.
+        if response_format is not None and (exc.kind == "structured_output" or exc.code in {
+            "invalid_schema", "unsupported", "generation_failed", "invalid_json",
+            "validation_failed", "incomplete", "missing_submission", "mixed_submission",
+        }):
             raise structured_output_error(exc) from exc
         _failed(run, str(exc))
         sys.exit(1)
@@ -309,7 +324,20 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
         _say(run, turn.reply)
         return
     value = turn.structured_output
-    if value is None and "structured_output" in turn.worker_capabilities:
+    if turn.from_session:
+        from openprogram.models.providers.structured_output import (
+            StructuredOutputError,
+            normalize_response_format,
+            parse_and_validate_json,
+        )
+        try:
+            value = parse_and_validate_json(turn.reply, normalize_response_format(response_format))
+        except StructuredOutputError as exc:
+            if run is not None:
+                run.ended, run.error = _print_turn.ENDED_FAILED, str(exc)
+                run.error_kind, run.error_reason = "structured_output", exc.code
+            raise
+    elif value is None and "structured_output" in turn.worker_capabilities:
         # The Worker puts a structured reply in its field: none came.
         from openprogram.models.providers.structured_output import (
             StructuredOutputGenerationError,
@@ -322,7 +350,7 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
         raise StructuredOutputGenerationError(
             "the worker returned no structured output", code="generation_failed",
         )
-    if value is None:
+    elif value is None:
         # A worker that predates the structured_output field in the result
         # frame still returns the JSON as the reply text.
         try:
@@ -358,7 +386,7 @@ def _compact(run, session_id: str, args: dict, *, endpoint=None, agent_id: str |
     if endpoint is not None:
         from openprogram.interfaces.cli.print_mode.worker_turn import WorkerTurnError, compact_via_worker
         try:
-            text = compact_via_worker(endpoint, session_id, **args)
+            text = compact_via_worker(endpoint, session_id, reply_deadline=run.reply_deadline, **args)
         except KeyboardInterrupt:
             _print_turn.hold_signals()
             run.ended = _print_turn.ENDED_CANCELLED
@@ -366,6 +394,8 @@ def _compact(run, session_id: str, args: dict, *, endpoint=None, agent_id: str |
             sys.exit(_print_turn.print_stop.stopped_exit_code(_print_turn.stop_signal()))
         except WorkerTurnError as exc:
             run.ended, run.error = _print_turn.ENDED_FAILED, str(exc)
+            if exc.reason == "timeout":
+                run.error_reason, run.error_retryable, run.error_kind = exc.reason, exc.retryable, exc.kind
             if _busy(run, exc):
                 sys.exit(1)
             _failed(run, str(exc))
@@ -392,10 +422,20 @@ def _compact(run, session_id: str, args: dict, *, endpoint=None, agent_id: str |
             finally:
                 done.set()
 
+        if run.reply_deadline.expired():
+            run.timed_out("Timed out before starting local compaction.")
+            _failed(run, run.error)
+            sys.exit(1)
         threading.Thread(target=_work, daemon=True, name="openprogram-print-compact").start()
         try:
-            while not done.wait(0.2):
-                pass
+            if not run.reply_deadline.wait_for(done):
+                stop.set()
+                with _print_turn.signals_noted() as noted:
+                    run.left_running = not _print_turn.print_stop.StopClock(noted).wait_for(done)
+                run.timed_out("Timed out waiting for local compaction." + (
+                    " Its outcome is unknown." if run.left_running else ""))
+                _failed(run, run.error)
+                sys.exit(1)
         except KeyboardInterrupt:
             stop.set()
             noted = _print_turn.hold_signals()
@@ -595,7 +635,8 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
                       include_partial_messages: bool = False,
                       permission_mode: str | None = None, continue_last: bool = False,
                       new_session_id: str | None = None, at: str | None = None,
-                      no_project_binding: bool = False, no_web: bool = False) -> None:
+                      no_project_binding: bool = False, no_web: bool = False,
+                      wait_timeout: float | None = None) -> None:
     from openprogram.interfaces.cli.print_mode import print_events, print_progress
     from openprogram.interfaces.cli.print_mode import print_turn as _print_turn
     from openprogram.interfaces.cli.print_mode.print_session import PrintSessionError, resolve_target
@@ -645,7 +686,21 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
             # the worker holds the App's browser, the channels and the
             # sessions the Web UI shows, none of which a runtime in this
             # process can reach. ``--standalone`` keeps it here.
-            endpoint = None if standalone else resolve_worker()
+            from openprogram.host.security.backend_endpoint import OwnerAuthError
+
+            run.reply_deadline = _print_turn.print_stop.ReplyDeadline(wait_timeout)
+            try:
+                endpoint = None if standalone else resolve_worker()
+            except OwnerAuthError:
+                run.ended = _print_turn.ENDED_FAILED
+                run.error_kind = "worker_unverified"
+                run.error = "Could not verify this profile's Worker. No turn was submitted."
+                _failed(run, run.error)
+                sys.exit(1)
+            if run.reply_deadline.expired():
+                run.timed_out("Timed out before sending the request.")
+                _failed(run, run.error)
+                sys.exit(1)
             if endpoint is not None and target.branch_from:
                 _tell(run, "[note] a new branch from a message runs in this process "
                            "(--standalone)")
@@ -696,14 +751,17 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
         # on once the files are written (``leave_stopped``).
         run.stopped_by = _print_turn.stop_signal()
         stopped = run.ended == _print_turn.ENDED_CANCELLED or _print_turn.stopping()
-        if stopped:
+        # A turn whose end the store refuses is still busy too: an ordinary
+        # exit would wait for its thread.
+        leaving = stopped or run.left_running
+        if leaving:
             _print_turn.hold_signals()
-        with contextlib.nullcontext() if stopped else _print_turn.signals_noted():
+        with contextlib.nullcontext() if leaving else _print_turn.signals_noted():
             _finish_output(run, stream, usage_file=usage_file,
                            transcript_file=transcript_file)
-        if stopped:
+        if leaving:
             _print_turn.leave_stopped(
-                run, _print_turn.print_stop.stopped_exit_code(run.stopped_by))
+                run, _print_turn.print_stop.stopped_exit_code(run.stopped_by) if stopped else 1)
 
 
 def _finish_output(run, stream, *, usage_file: str | None,

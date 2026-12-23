@@ -22,6 +22,7 @@ deterministic, lossless steps.
 from __future__ import annotations
 
 import difflib
+import io
 import re
 from dataclasses import dataclass, field
 
@@ -93,6 +94,11 @@ def plan_edit(text: str, old: str, new: str, replace_all: bool = False) -> EditM
                 count=count,
                 line_numbers=_line_numbers_for_offsets(text, offsets),
             )
+        if "\n" not in old and line_ending(text) == "\r\n":
+            # Lines added to a CRLF file end as its other lines do. An ``old``
+            # with line ends of its own says what they are, so ``new`` may
+            # change them.
+            new = new.replace("\r\n", "\n").replace("\n", "\r\n")
         out = text.replace(old, new) if replace_all else text.replace(old, new, 1)
         return EditMatch("matched", out, count if replace_all else 1)
     if not old:
@@ -147,6 +153,25 @@ def line_ending(text: str) -> str | None:
     if not crlf:
         return "\n"
     return "\r\n" if crlf == text.count("\n") else None
+
+
+def split_lines(text: str) -> list[tuple[str, str]]:
+    """``(line, its own terminator)`` for every line; joined, they are ``text``.
+
+    ``\\n``, ``\\r\\n`` and a lone ``\\r`` end a line, as in the page ``read``
+    shows. ``str.splitlines`` also breaks at a form feed, U+2028 and others,
+    which are content.
+    """
+    rows = []
+    for row in io.StringIO(text, newline=""):
+        line = row.removesuffix("\n").removesuffix("\r")
+        rows.append((line, row[len(line):]))
+    return rows
+
+
+def line_texts(text: str) -> list[str]:
+    """The lines of :func:`split_lines` without their terminators."""
+    return [line for line, _end in split_lines(text)]
 
 
 # ---- strategies: return (spans in ``work``, replacement for a span) -------

@@ -195,14 +195,14 @@
      halved = 6px). Applied in BOTH open and collapsed states so icons
      never shift when the rail opens or closes, and every icon below them
      (Pinned, projects, chats) aligns on the same vertical axis. */
-  --rail-row-pad-l: calc((var(--rail-collapsed-w) - 4 * var(--spacing) - 2 * 8px - 2px - 16px) / 2);
+  --rail-row-pad-l: calc((var(--rail-collapsed-card-w) - 2 * var(--rail-card-pad) - 2px - 16px) / 2);
 }
 .rail-shell .ui-list-item {
   padding-left: var(--rail-row-pad-l);
 }
 .rail-open-only,
 .rail-shell .rail-row > :is(.sidebar-nav-label, .sidebar-nav-text) {
-  transition: opacity var(--rail-move-duration) var(--rail-move-easing);
+  transition: opacity var(--rail-fade-duration) var(--rail-move-easing);
 }
 /* Opacity only: the card clips what lies beyond it, the rows clip their
    labels, and `data-rail-hidden` (written at the settle) takes the rest out
@@ -220,7 +220,7 @@
   align-self: flex-end;
 }
 /* The header row: the toggle 8px in from the moving edge when open, and
-   centred in the collapsed card ((47 - 30) / 2 = 8.5px). The inset moves
+   centred in the collapsed card ((46 - 30) / 2 = 8px). The inset moves
    on the width's curve, so the toggle rides the moving edge. */
 .rail-header {
   position: relative;
@@ -237,10 +237,10 @@
 .sidebar:not(.right-sidebar) .rail-header { justify-content: flex-end; }
 .right-sidebar .rail-header { justify-content: flex-start; }
 .sidebar.collapsed:not(.right-sidebar) .rail-header {
-  padding-right: calc((var(--rail-collapsed-w) - 4 * var(--spacing) - var(--ui-list-h)) / 2);
+  padding-right: calc((var(--rail-collapsed-card-w) - var(--ui-list-h)) / 2);
 }
 .right-sidebar.collapsed .rail-header {
-  padding-left: calc((var(--rail-collapsed-w) - 4 * var(--spacing) - var(--ui-list-h)) / 2);
+  padding-left: calc((var(--rail-collapsed-card-w) - var(--ui-list-h)) / 2);
 }
 /* The toggle's two glyphs (hide, show) are stacked in one cell and
    cross-fade with the move: only the chevron differs between them. */
@@ -272,6 +272,9 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
 /* While the handle is dragged these follow the card itself, which is the
    same width: --rail-open-w holds until the drag ends, since every element
    in the rail inherits it (use-resizable-rail.ts). */
+.rail-scroll { contain: layout style; }
+.rail-shell[data-rail-sizing] { will-change: width; }
+.rail-shell[data-rail-sizing] .rail-scroll { pointer-events: none; }
 .rail-shell[data-rail-sizing] :is(.rail-open-width, .user-menu-footer) { width: 100%; }
 .rail-shell[data-rail-sizing] .rail-row > :is(.sidebar-nav-label, .sidebar-nav-text) { flex: 1; width: auto; }
 /* At rest collapsed, what only the open rail shows is out of reach and
@@ -396,12 +399,25 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
   }
 }
 
+@media (min-width: 901px) {
+  /* Defensive desktop floor: simultaneous wide rails can never crush the
+     centre conversation card to 0px. */
+  .app .center-col {
+    min-width: min(360px, 100%);
+  }
+}
+
 @media (min-width: 761px) and (max-width: 900px) {
   /* Above the phone breakpoint (<=760px), keep collapsed icon rails in
      flow beside the centre card so the collapsed left rail never overlaps
      the centre back button; expanded rails still slide over as drawers. */
   .app .sidebar[data-rail-closed] {
     position: relative;
+  }
+  .sidebar:not(.collapsed),
+  .right-sidebar:not(.collapsed) {
+    max-width: calc(100vw - var(--rail-collapsed-w));
+    z-index: calc(var(--z-drawer) + 1);
   }
 }
 

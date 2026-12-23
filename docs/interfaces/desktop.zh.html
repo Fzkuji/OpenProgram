@@ -149,7 +149,7 @@
 <tbody>
 <tr><th scope="row">历史</th><td>HTTP 和 HTTPS 访问，不超过支持的上限，合并</td></tr>
 <tr><th scope="row">书签</th><td>书签栏、其他、移动设备和嵌套文件夹；过滤无效 URL 和重复项</td></tr>
-<tr><th scope="row">Cookie</th><td>由临时的源浏览器进程解密，校验后通过 Electron API 写入。部分网站仍需重新登录。</td></tr>
+<tr><th scope="row">Cookie</th><td>由临时的源浏览器进程解密，校验后通过 Electron API 写入。macOS 上默认不勾选：macOS 可能会要求输入<a href="../capabilities/permissions.zh.html#password-prompts">登录这台 Mac 的密码</a>。部分网站仍需重新登录。</td></tr>
 </tbody>
 </table>
 <p class="note">绝不导入：密码、支付或地址自动填充、下载、缓存、localStorage、Service Worker、扩展及其存储。不修改源资料。</p>

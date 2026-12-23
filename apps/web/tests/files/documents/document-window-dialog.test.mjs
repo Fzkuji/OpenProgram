@@ -1,0 +1,161 @@
+// Regression coverage for BROW-02 (no window.prompt in DocumentWindow; controlled
+// radix-nova Dialog + Input with Cancel elevated left, Confirm default right),
+// BROW-04 (OfficeSurface hides empty host when fallback preview is active),
+// and BROW-11 (no native <select> in DocumentWindow).
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { installLoader } from "../../_support/load.mjs";
+import { installDom, render } from "../../_support/dom.mjs";
+
+const dialogStub = `
+import { createElement as h } from "react";
+export const Dialog = ({ open, children }) => (open ? h("div", { "data-dialog-open": "true" }, children) : null);
+export const DialogContent = ({ children, ...rest }) => h("div", { role: "dialog", "aria-modal": "true", ...rest }, children);
+export const DialogHeader = ({ children }) => h("div", null, children);
+export const DialogTitle = ({ children }) => h("h2", null, children);
+export const DialogDescription = ({ children }) => h("p", null, children);
+export const DialogFooter = ({ children }) => h("div", { "data-dialog-footer": "true" }, children);
+`;
+
+installLoader({
+  stubs: {
+    "@/components/ui/dialog": dialogStub,
+    "@/components/ui/dropdown-menu": `
+      import { createElement as h } from "react";
+      const pass = ({ children }) => h("div", null, children);
+      export const DropdownMenu = pass;
+      export const DropdownMenuTrigger = ({ children }) => children;
+      export const DropdownMenuContent = ({ children }) => h("div", { role: "menu" }, children);
+      export const DropdownMenuItem = ({ children, onSelect, disabled }) =>
+        h("button", { type: "button", role: "menuitem", disabled, onClick: () => !disabled && onSelect?.({ preventDefault() {} }) }, children);
+      export const DropdownMenuSeparator = () => h("hr");
+    `,
+    "@/components/ui/select": `
+      import { createElement as h } from "react";
+      export const SimpleSelect = ({ value, onValueChange, options, "aria-label": label }) =>
+        h("div", { "data-simple-select": label, "data-value": value }, options.map((o) => h("button", { key: o.value, type: "button", onClick: () => onValueChange(o.value) }, o.label)));
+    `,
+    "@/components/animated-icons": "export const FileTextIcon = () => null; export const RefreshCwIcon = () => null; export const SearchIcon = () => null; export const XIcon = () => null;",
+    "@/components/chat/messages/bubbles/use-action-icon-animation": "export const useActionIconAnimation = () => ({});",
+    "@/lib/documents/office-editor": "export const convertOfficeDocument = async (...args) => { (globalThis.__officeConvertCalls ??= []).push(args); return { path: args[2] }; };",
+    "@/lib/documents/raster-format": "export const convertRasterToPng = async (...args) => { (globalThis.__pngConvertCalls ??= []).push(args); return { path: args[2] }; };",
+  },
+  replace: {
+    "/components/files/surfaces/office-surface.tsx": "export const OfficeSurface = () => null;",
+    "/components/files/surfaces/pdf-surface.tsx": "export const PdfSurface = () => null;",
+    "/components/files/surfaces/raster-surface.tsx": "export const RasterSurface = () => null;",
+    "/components/files/surfaces/svg-surface.tsx": "export const SvgSurface = () => null;",
+  },
+});
+
+installDom();
+const { createElement: h } = await import("react");
+const { DocumentWindow } = await import("../../../components/files/surfaces/document-window.tsx");
+const { documentControllers } = await import("../../../lib/files/document/document-controller-registry.ts");
+const { documentIdentityKey } = await import("../../../lib/files/document/document-controller.ts");
+
+function makeController(path, bytes = new Blob(["fake-jpg"], { type: "image/jpeg" })) {
+  const state = {
+    identity: { kind: "project", projectId: "p1", path },
+    status: "idle",
+    snapshot: { bytes, mtime: 1, revision: "r1", binary: true },
+    draft: null,
+    generation: 1,
+    editorRevision: 1,
+    error: null,
+    restoring: false,
+    renaming: false,
+    externalChanged: false,
+  };
+  return {
+    identity: state.identity,
+    isClosing: () => false,
+    hasLocalChanges: () => false,
+    getState: () => state,
+    subscribe: () => () => {},
+    load: async () => {},
+    flush: async () => {},
+    reload: async () => {},
+    listVersions: async () => [],
+    readDisk: async () => ({ bytes }),
+    discardDraft: async () => {},
+    restore: async () => {},
+  };
+}
+
+test("BROW-02 & BROW-11: DocumentWindow source has zero window.prompt calls, zero native <select> elements, and every openPrompt provides description", () => {
+  const src = readFileSync(new URL("../../../components/files/surfaces/document-window.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /\bwindow\.prompt\b/, "DocumentWindow must never call window.prompt()");
+  assert.doesNotMatch(src, /<select\b/, "DocumentWindow must use shared SimpleSelect instead of native <select>");
+  assert.match(src, /MotionDrawer/, "DocumentWindow history aside must use MotionDrawer");
+  const openCalls = src.match(/openPrompt\(\{[\s\S]*?\}\)/g) ?? [];
+  assert.equal(openCalls.length, 3, "all 3 former window.prompt callsites use openPrompt");
+  for (const call of openCalls) {
+    assert.match(call, /\bdescription:/, `every openPrompt call must supply a DialogDescription: ${call}`);
+  }
+  assert.match(src, /aria-describedby=\{promptError \? promptErrorId : undefined\}/, "prompt Input links validation alert via aria-describedby");
+});
+
+test("BROW-02: PNG conversion opens controlled radix-nova Dialog (Cancel elevated left, Confirm default right) without calling window.prompt", async () => {
+  let nativePromptCalled = false;
+  globalThis.window.prompt = () => {
+    nativePromptCalled = true;
+    return "should-not-run.png";
+  };
+  globalThis.__pngConvertCalls = [];
+  const key = documentIdentityKey({ kind: "project", projectId: "p1", path: "images/photo.jpg" });
+  documentControllers.set(key, makeController("images/photo.jpg"));
+
+  const view = await render(h(DocumentWindow, { projectId: "p1", path: "images/photo.jpg" }));
+  const { container } = view;
+
+  const convertBtn = [...container.querySelectorAll("button")].find((b) =>
+    b.getAttribute("aria-label") === "Convert to PNG" || b.textContent?.includes("Convert to PNG")
+  );
+  assert.ok(convertBtn, "Convert to PNG trigger is rendered for non-PNG raster image");
+
+  await view.act(async () => { convertBtn.click(); });
+  assert.equal(nativePromptCalled, false, "native window.prompt must not be invoked");
+
+  const dialog = container.querySelector('[role="dialog"]');
+  assert.ok(dialog, "controlled Dialog opens for PNG target path");
+  assert.ok(dialog.querySelector("p")?.textContent?.length > 0, "Dialog renders DialogDescription");
+  const input = dialog.querySelector("input");
+  assert.ok(input, "Dialog renders an Input field");
+  assert.equal(input.value, "images/photo.png");
+
+  // Submitting an invalid path shows a role="alert" linked to the input via aria-describedby.
+  input.type ||= "text";
+  await view.act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, "images/photo.jpg");
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await view.act(async () => {
+    dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  });
+  const alertEl = dialog.querySelector('[role="alert"]');
+  assert.ok(alertEl, "invalid path displays inline role=alert error");
+  assert.equal(input.getAttribute("aria-describedby"), alertEl.getAttribute("id"), "Input aria-describedby links to validation error id");
+
+  const footerButtons = [...dialog.querySelectorAll('[data-dialog-footer="true"] button')];
+  assert.equal(footerButtons.length, 2, "Dialog footer has Cancel and Confirm buttons");
+  assert.equal(footerButtons[0].textContent, "Cancel");
+  assert.equal(footerButtons[0].getAttribute("data-variant"), "elevated", "Cancel button uses elevated variant on the left");
+  assert.equal(footerButtons[1].textContent, "Convert");
+  assert.equal(footerButtons[1].getAttribute("data-variant"), "default", "Confirm button uses default variant on the right");
+
+  await view.act(async () => { footerButtons[0].click(); });
+  assert.equal(container.querySelector('[role="dialog"]'), null, "Cancel closes the Dialog cleanly");
+  assert.equal(globalThis.__pngConvertCalls.length, 0, "Cancelling does not invoke conversion");
+
+  await view.unmount();
+  documentControllers.delete(key);
+  delete globalThis.__pngConvertCalls;
+});
+
+test("BROW-04: OfficeSurface hides its editor host when fallbackIdentity is active", () => {
+  const src = readFileSync(new URL("../../../components/files/surfaces/office-surface.tsx", import.meta.url), "utf8");
+  assert.match(src, /hidden=\{Boolean\(fallbackIdentity\)\}/, "Office host div must be hidden when fallback preview is active");
+  assert.match(src, /display:\s*fallbackIdentity\s*\?\s*"none"/, "Office host sets display:none when fallback preview is active");
+});

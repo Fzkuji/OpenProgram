@@ -132,51 +132,6 @@
   animation: updateProgressIndeterminate 1.4s ease-in-out infinite;
 }
 
-/* Monochrome platform-logo running micro-animations for the collapsed rail
-   (components/machines/system-logo.tsx). Kept in global plain CSS so
-   Turbopack CSS-module hashing never breaks @keyframes references. */
-@keyframes opAppleLeafSway {
-  0%, 100% { transform: rotate(-12deg); }
-  50%      { transform: rotate(12deg); }
-}
-.op-machine-run-mac .op-mac-leaf {
-  transform-origin: 12.05px 5.45px;
-  animation: opAppleLeafSway 1.5s ease-in-out infinite;
-}
-
-@keyframes opWinPaneBreathe {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.22; }
-}
-.op-machine-run-win .op-win-p1 {
-  animation: opWinPaneBreathe 1.5s ease-in-out infinite;
-}
-
-@keyframes opTuxFootLeft {
-  0%, 100% { transform: rotate(-6deg); }
-  50%      { transform: rotate(18deg); }
-}
-@keyframes opTuxFootRight {
-  0%, 100% { transform: rotate(6deg); }
-  50%      { transform: rotate(-18deg); }
-}
-.op-machine-run-linux .op-tux-foot-l {
-  transform-origin: 192px 436px;
-  animation: opTuxFootLeft 1.1s ease-in-out infinite;
-}
-.op-machine-run-linux .op-tux-foot-r {
-  transform-origin: 338px 436px;
-  animation: opTuxFootRight 1.1s ease-in-out infinite;
-  animation-delay: -0.55s;
-}
-
-@keyframes opMachineRunFallback {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.35; }
-}
-.op-machine-run-fallback {
-  animation: opMachineRunFallback 1.5s ease-in-out infinite;
-}
 /* ===== Reduced motion =====
    Blanket opt-out for users who asked the OS to stop animating things.
    Roughly twenty infinite animations (.spinner,

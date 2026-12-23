@@ -28,6 +28,7 @@ from openprogram.models.providers.types import (
 )
 from openprogram.runtime.agent.loop import agent_loop
 from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
+from tests.support.request_wire import sdk_body
 
 
 SCHEMA = {
@@ -313,7 +314,7 @@ def test_chat_completions_maps_normalized_schema_to_response_format(monkeypatch)
 
     class Completions:
         async def create(self, **params):
-            captured.update(params)
+            captured.update(sdk_body(params))
             return EmptyStream()
 
     class Client:
@@ -374,7 +375,7 @@ def test_anthropic_merges_json_schema_with_existing_output_config(monkeypatch):
         pass
 
     def on_payload(params, model):
-        captured.update(params)
+        captured.update(sdk_body(params))
         raise Captured
 
     monkeypatch.setattr(anthropic, "_build_client", lambda *args, **kwargs: (object(), False))

@@ -86,6 +86,18 @@ def test_the_guard_refuses_changes_to_the_checkout_and_allows_reads(tmp_path: Pa
     assert guard.take() == []
 
 
+def test_the_guard_refuses_the_persons_keychain(tmp_path: Path, monkeypatch) -> None:
+    host_guard, guard, _repo, _home = _guard(tmp_path)
+    monkeypatch.setattr(host_guard.sys, "platform", "darwin")
+    chrome = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", f"--user-data-dir={tmp_path}"]
+    for argv in (["security", "find-generic-password", "-w"], ["/usr/bin/security", "-i"], chrome):
+        with pytest.raises(host_guard.RealStateWrite):
+            guard("subprocess.Popen", (argv[0], argv, None, None))
+    assert len(guard.take()) == 3
+    guard("subprocess.Popen", (chrome[0], [*chrome, "--use-mock-keychain"], None, None))
+    assert guard.take() == []
+
+
 def test_the_guard_refuses_writes_to_the_persons_state(tmp_path: Path) -> None:
     host_guard, guard, repo, home = _guard(tmp_path)
     log = str(home / ".openprogram" / "logs" / "events.jsonl")

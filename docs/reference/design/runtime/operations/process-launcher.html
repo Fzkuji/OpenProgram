@@ -1,0 +1,69 @@
+<title>Starting external commands</title>
+<meta name="description" content="How the Worker starts Git, shells, hooks, MCP servers and tool processes at a cost that does not depend on its memory, and which rules keep it so.">
+<meta name="covers" content="openprogram/host/_platform/process_launcher.py openprogram/host/_platform/own_responsibility.py tests/contracts/core/test_process_launch_boundary.py">
+<h1>Starting external commands</h1>
+
+<p>Starting a command costs the Worker under 1 ms of processor time, whether it holds 20 MB or 900 MB.</p>
+
+<h2 id="cost">What a start costs</h2>
+<p>CPython starts a child on macOS with <code translate="no">fork</code>. The kernel then copies the page tables of the whole process while CPython holds the interpreter lock, so no other thread runs.</p>
+<p>The larger part follows: every page is marked copy-on-write, and the Worker takes a page fault for each one it writes to afterwards. In Python that is every page with an object that is used, because using an object changes its reference count.</p>
+<p><code translate="no">posix_spawn</code> creates the new program without copying the caller. Median processor time of one start of <code translate="no">/usr/bin/true</code> with a working directory and a session of its own, macOS 15.7, Python 3.13, load above 60:</p>
+<table>
+<thead><tr><th scope="col">Memory in use</th><th scope="col">Start by <code translate="no">fork</code></th><th scope="col">Page faults afterwards</th><th scope="col">Start by the launcher</th><th scope="col">Page faults afterwards</th></tr></thead>
+<tbody>
+<tr><th scope="row">20 MB</th><td>0.9 ms</td><td>1.7 ms</td><td>0.5 ms</td><td>None</td></tr>
+<tr><th scope="row">900 MB</th><td>4.6 ms</td><td>About 80 ms</td><td>0.7 ms</td><td>None</td></tr>
+</tbody>
+</table>
+
+<h2 id="launcher">The launcher</h2>
+<p>Every start in CPython ends in one function, <code translate="no">_posixsubprocess.fork_exec</code>. <code translate="no">process_launcher.install()</code> in <code translate="no">openprogram/host/_platform/process_launcher.py</code> replaces that function for the process that calls it. Code keeps using <code translate="no">subprocess</code>, <code translate="no">asyncio</code> and <code translate="no">multiprocessing</code>, and packages such as the MCP SDK are covered without a change to them.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Installed by</th><td>The Worker, the CLI, the Server run on its own, the standalone interface, the Utility host, and the processes that run a Program tool, a scheduled prompt or an application operation. A program that embeds OpenProgram is left as it is</td></tr>
+<tr><th scope="row">Linux</th><td>Unchanged. CPython uses <code translate="no">vfork</code> there, which shares the memory map</td></tr>
+<tr><th scope="row">Windows</th><td>Unchanged. <code translate="no">CreateProcess</code> copies nothing; job objects and creation flags stay with <code translate="no">ProcessTreeOwner</code></td></tr>
+<tr><th scope="row">Another Python</th><td>The function takes 23 arguments in Python 3.11 to 3.13 and 22 from 3.14. A call of another shape goes to CPython's own function, and the contract test fails</td></tr>
+</tbody>
+</table>
+
+<h2 id="child">What the child gets</h2>
+<p>The same as from CPython's own start, except where a row says otherwise:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Descriptors</th><td>Standard input, output and error and those in <code translate="no">pass_fds</code>. The kernel closes all others (<code translate="no">POSIX_SPAWN_CLOEXEC_DEFAULT</code>), including one that a native library left inheritable</td></tr>
+<tr><th scope="row">Session, process group</th><td>Set by the kernel before the program begins, so a process tree is ended as a whole</td></tr>
+<tr><th scope="row">Pseudo-terminal</th><td>Passed as the three standard streams; the command's group leader makes it the controlling terminal</td></tr>
+<tr><th scope="row">Working folder</th><td>Entered before the program is looked up. A program given relative to it is started by its full path, which a script reads as <code translate="no">$0</code></td></tr>
+<tr><th scope="row">Environment</th><td>The one passed, or <code translate="no">os.environ</code>. A variable set only with <code translate="no">os.putenv</code> or by a native library is not in it</td></tr>
+<tr><th scope="row">Program</th><td>Looked up in the <code translate="no">PATH</code> of the environment the child gets</td></tr>
+<tr><th scope="row">Signals</th><td>The caller's mask; the signals Python ignores get their default action back</td></tr>
+<tr><th scope="row">Privacy grants</th><td>The child answers to the caller's responsible process. The detached Worker is started as its own (<code translate="no">own_responsibility.spawn</code>, through the same function)</td></tr>
+<tr><th scope="row">Sandbox</th><td><code translate="no">sandbox-exec</code> is the started program and applies its profile itself</td></tr>
+<tr><th scope="row">A failed start</th><td>The same exception, error number and file name: the program, or the working folder when that is what is missing</td></tr>
+</tbody>
+</table>
+
+<h2 id="rules">Rules</h2>
+<p><code translate="no">tests/contracts/core/test_process_launch_boundary.py</code> fails when:</p>
+<ul>
+<li>product code uses an option CPython can only honour by <code translate="no">fork</code> (<code translate="no">preexec_fn</code>, <code translate="no">user</code>, <code translate="no">group</code>, <code translate="no">extra_groups</code>, <code translate="no">umask</code>), or <code translate="no">close_fds=False</code>;</li>
+<li>it starts a process past CPython's function, for example with <code translate="no">os.fork</code>, <code translate="no">pty.fork</code> or <code translate="no">os.posix_spawn</code>;</li>
+<li>a process entry, or the target of a <code translate="no">multiprocessing</code> child, does not install the launcher;</li>
+<li>a tool command, a managed command, a sandboxed hook, a Git read or an MCP server is started by <code translate="no">fork</code> on macOS;</li>
+<li>a start in a process of 400 MB takes more than 1.5 times the processor time it takes in one of 5 MB, plus 2 ms.</li>
+</ul>
+<p>The tests themselves run with the launcher installed.</p>
+
+<h2 id="rejected">Rejected</h2>
+<table>
+<thead><tr><th scope="col">Option</th><th scope="col">Why not</th></tr></thead>
+<tbody>
+<tr><th scope="row">A launcher function that callers must use</th><td>Several hundred places start commands, and <code translate="no">asyncio</code>, <code translate="no">multiprocessing</code> and packages would still fork</td></tr>
+<tr><th scope="row"><code translate="no">close_fds=False</code> with a full program path</th><td>CPython then uses <code translate="no">posix_spawn</code>, but only without a working folder, session or process group, and inheritable descriptors reach the child</td></tr>
+<tr><th scope="row">A small helper process that starts the commands</th><td>The commands would be the helper's children: waiting for them, ending them and their privacy grants would all go through it</td></tr>
+</tbody>
+</table>

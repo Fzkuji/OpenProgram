@@ -13,15 +13,17 @@ from functools import wraps
 
 import openprogram.programs.tools.planning.goal as goals
 from openprogram.programs._authoring import guides
+from openprogram.runtime.conversation.run_control.priority import (
+    USER_TURN_GRACE_S,
+    defer_for_user,
+    note_user_waiting as note_user_waiting,
+    user_waiting as user_waiting,
+)
 # The turn's Goal binding is owned by the usage ledger's port, which reads it.
 from openprogram.models.usage.goal_port import turn_goal as _turn_goal
 
 _locked_session: ContextVar[str | None] = ContextVar("chat_goal_lock", default=None)
 
-# A queued user message outranks an automatic continuation. The client says
-# when a conversation has one waiting; a continuation yields to it for at most
-# USER_TURN_GRACE_S, so a closed window cannot hold a Goal forever.
-USER_TURN_GRACE_S = 15.0
 # The longest anything waits for the Goal lock. Not the expected wait: holders
 # keep it for milliseconds. It bounds a holder stuck behind the conversation's
 # own write lock.
@@ -33,8 +35,6 @@ REFRESH_LOCK_WAIT_S = 2.0
 # A running turn's step redoes its Goal write this often when it runs without
 # the lock and meets a change it did not read.
 UNLOCKED_STEP_TRIES = 5
-_waiting_users: dict[str, float | None] = {}  # session -> first deferral time
-_waiting_lock = threading.Lock()
 
 
 class ContinuationSuperseded(goals.GoalConflictError):
@@ -228,20 +228,6 @@ def publish(session_id: str, goal: dict) -> dict:
     goals.save_goal(session_id, goal)
     goals._emit_goal_update(None, session_id, goal)
     return goal
-
-
-def note_user_waiting(session_id: str, waiting: bool) -> None:
-    """Record whether a user message is waiting to start this conversation's next turn."""
-    with _waiting_lock:
-        if waiting:
-            _waiting_users.setdefault(session_id, None)
-        else:
-            _waiting_users.pop(session_id, None)
-
-
-def user_waiting(session_id: str) -> bool:
-    with _waiting_lock:
-        return session_id in _waiting_users
 
 
 def used_tools(store, execution_id: str) -> bool:
@@ -997,11 +983,26 @@ def admit(entry, **kwargs):
     payload = kwargs["turn_payload"]
     request = payload.get("request") or {}
     sid = kwargs["session_id"]
-    if (payload.get("kind") != "chat" or request.get("source") not in {"web", "tui", "acp"}
-            or request.get("interaction") not in {None, "interactive"}):
+    if payload.get("kind") != "chat" or request.get("source") not in {"web", "tui", "acp"}:
         return entry._admit_without_goal(**kwargs)
+    actor = kwargs.get("trusted_actor") or {}
+    if request.get("interaction") not in {None, "interactive"} or actor.get("interaction") == "non-interactive":
+        # Ordinary unattended turns do not join the session's current Goal.
+        # Explicit controls bind the Goal separately on the trusted actor.
+        from openprogram.state.authority import normalize_authority
+
+        expected = request.get("goal_context")
+        if not request.get("goal_trigger") and not expected:
+            return entry._admit_without_goal(**kwargs)
+        caller = normalize_authority(actor)
+        if (request.get("goal_trigger") is not True or not isinstance(expected, dict)
+                or expected.keys() != {"goal_id", "revision", "run_id"}
+                or not expected["goal_id"] or actor.get("goal_id") != expected["goal_id"]
+                or actor.get("session_ids") != [sid] or actor.get("authority_tier") != "paired"
+                or not caller or caller != normalize_authority(request)):
+            raise ContinuationSuperseded("Goal turn is not bound to this caller")
     with locked(sid):
-        if not request.get("goal_trigger"):
+        if not request.get("goal_trigger") and not request.get("automation"):
             # Under the Goal lock, so a yielding continuation sees this turn's
             # admission and is superseded by it.
             note_user_waiting(sid, False)
@@ -1673,15 +1674,8 @@ def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id
     the Goal's execution_id). After the grace period the marker is dropped and
     the continuation proceeds as usual.
     """
-    with _waiting_lock:
-        if session_id not in _waiting_users:
-            return False
-        # The grace period runs from the first deferral, not from the enqueue.
-        deferred = _waiting_users[session_id] or time.time()
-        if time.time() - deferred >= USER_TURN_GRACE_S:
-            _waiting_users.pop(session_id, None)
-            return False
-        _waiting_users[session_id] = deferred
+    if not defer_for_user(session_id, USER_TURN_GRACE_S):
+        return False
 
     def retry():
         time.sleep(0.5)
@@ -1805,25 +1799,43 @@ def start_next(store, previous_execution_id: str, *, expected: dict):
         raise
 
 
-def start_from_controls(session_id: str, *, source: str = "web") -> dict:
-    """Owner-facing controls start an ordinary chat with current session settings."""
+def start_from_controls(session_id: str, *, source: str = "web", msg_id: str | None = None,
+                        client_request_id: str | None = None,
+                        client_request_fingerprint: str | None = None,
+                        trusted_actor: dict | None = None, expected: dict | None = None) -> dict:
+    """Start an ordinary chat as the verified caller with current session settings."""
     import asyncio
     import threading
-    from openprogram.runtime.permissions.authority import local_owner_authority
+    from openprogram.runtime.permissions.authority import local_owner_authority, restricted_mesh_peer_authority
+    from openprogram.state.authority import normalize_authority
     from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.conversation.session_settings.session_config import conversation_permission, load_session_run_config, tools_override_from_config
     from openprogram.runtime.events import emit_ws_frame
+    if trusted_actor is None:
+        # In-process TUI and automatic controls have no HTTP request.
+        trusted_actor = restricted_mesh_peer_authority() or local_owner_authority()
+    authority = normalize_authority(trusted_actor)
+    if not authority:
+        raise ValueError("Goal turn needs a verified caller")
     goal = goals.load_goal(session_id)
     if not goal or goal.get("status") != "active":
         raise ValueError("No active Goal")
+    goals.check_goal_preconditions(goal, expected)
+    if authority["interaction"] == "non-interactive":
+        if trusted_actor.get("session_ids", [session_id]) != [session_id]:
+            raise ValueError("Goal turn belongs to another session")
+        trusted_actor = {**trusted_actor, "session_ids": [session_id], "goal_id": goal["goal_id"]}
     if goal.get("execution_id"):
         # The Goal continues after its last turn's reply, on the branch that holds it.
         try:
             from openprogram.runtime.execution import default_store
             with locked(session_id):
-                goal = follow_last_turn(default_store(), session_id,
-                                        goals.load_goal(session_id) or goal, goal["execution_id"])
+                latest = goals.load_goal(session_id) or goal
+                goals.check_goal_preconditions(latest, identity(goal))
+                goal = follow_last_turn(default_store(), session_id, latest, goal["execution_id"])
+        except goals.GoalConflictError:
+            raise
         except Exception:
             logging.getLogger(__name__).debug("Goal branch of %s not followed", session_id, exc_info=True)
     # A Goal runs on the branch it was started on, whichever is selected.
@@ -1836,8 +1848,7 @@ def start_from_controls(session_id: str, *, source: str = "web") -> dict:
     if branch_id:
         from openprogram.state.store.session.branch_config import config_for_branch
         agent_id = config_for_branch(session, branch_id).get("agent_id") or agent_id
-    authority = local_owner_authority()
-    msg_id = uuid.uuid4().hex
+    msg_id = msg_id or uuid.uuid4().hex
     request = TurnRequest(
         session_id=session_id, user_text=goal["text"],
         agent_id=agent_id or "main", source=source,
@@ -1851,8 +1862,13 @@ def start_from_controls(session_id: str, *, source: str = "web") -> dict:
         **({"branch_id": branch_id} if branch_id else {}),
     )
     adapter = CanonicalAgentAdapter(event_sink=emit_ws_frame)
-    admission = adapter.admit(request, trusted_actor=authority, user_message_id=msg_id,
-                              assistant_message_id=f"{msg_id}_reply", config_snapshot_ref=f"session:{session_id}")
+    # Only this user submission owns the request key. Automatic Goal
+    # continuations use their own admission keys in start_next.
+    admission = adapter.admit(
+        request, trusted_actor=trusted_actor, user_message_id=msg_id,
+        assistant_message_id=f"{msg_id}_reply", config_snapshot_ref=f"session:{session_id}",
+        client_request_id=client_request_id, client_request_fingerprint=client_request_fingerprint,
+    )
     def activate():
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.execution.model import ExecutionStatus

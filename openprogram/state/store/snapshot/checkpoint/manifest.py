@@ -126,6 +126,7 @@ def record_prepared(
     unavailable_reason: str | None = None,
     project_locator: dict | None = None,
     first_sequence: int | None = None,
+    recorded_by: str | None = None,
 ) -> None:
     """Persist the first pre-turn image before a trusted mutator writes.
 
@@ -153,6 +154,8 @@ def record_prepared(
     }
     if first_sequence:
         entry["first_sequence"] = int(first_sequence)
+    if recorded_by:
+        entry["recorded_by"] = recorded_by
     if project_locator is not None:
         if not _valid_locator(project_locator):
             raise ValueError("invalid project locator")
@@ -173,6 +176,7 @@ def commit(
     stats: dict,
     diff_state: str,
     mutation_sequence: int,
+    recoverability: str | None = None,
 ) -> None:
     value = load(manifest_path)
     entry = value.get("files", {}).get(backup_basename)
@@ -188,6 +192,8 @@ def commit(
         "mutation_sequence": mutation_sequence,
         "committed_at": time.time(),
     })
+    if recoverability:
+        entry["recoverability"] = recoverability
     value["version"] = 2
     save(manifest_path, value)
 
@@ -237,4 +243,13 @@ def mark_pending(manifest_path: Path, backup_basename: str) -> None:
     entry = value["files"][backup_basename]
     if not entry.get("pending"):
         entry["pending"] = True
+        save(manifest_path, value)
+
+
+def mark_observed(manifest_path: Path, backup_basename: str) -> None:
+    """Say that part of what the entry records was not written by the turn's tools."""
+    value = load(manifest_path)
+    entry = value["files"][backup_basename]
+    if entry.get("recoverability") == "exact":
+        entry["recoverability"] = "observed"
         save(manifest_path, value)

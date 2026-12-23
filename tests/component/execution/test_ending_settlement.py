@@ -163,6 +163,20 @@ def test_clearing_an_older_ending_leaves_the_newer_one_owed(world):
     assert world.owed(last) == last.status_version
 
 
+@pytest.mark.parametrize("followed", [True, False])
+def test_a_stop_settled_late_leaves_the_status_of_the_turn_that_followed(world, followed):
+    world.open_reply()
+    stopped = world.end_unsettled(ExecutionStatus.CANCELLED)
+    if followed:
+        world.finish(ExecutionStatus.COMPLETED, name="msg-2")
+        world.sessions.update_session(SESSION, status="done")
+
+    assert event_effects.settle_ending(world.store, stopped.execution_id)
+
+    assert world.reply()["status"] == "cancelled"
+    assert world.sessions.get_session(SESSION)["status"] == ("done" if followed else "idle")
+
+
 def _statements(node: ast.AST):
     """The innermost function around every ``executions`` write in a module."""
     def walk(node, function):

@@ -52,7 +52,19 @@ def test_folding_restores_the_decision_and_finished_results():
     assert state.last.action_id == "p1"
     assert [item["tool_call_id"] for item in state.tool_results()] == ["c1"]
     assert state.repeat_failures == {"bash": 1}
+    assert state.failure_results == {}  # as in a journal written before results were kept
     assert state.interrupted_step() is None
+
+
+def test_the_results_of_counted_failures_are_restored():
+    sessions = MemorySessions()
+    journal = _journal(sessions)
+    journal.record_decision(_decision(("c1", "bash")), action_id="p1", turn=TURN)
+    kept = {"bash": {"digest": "d", "error": "1 failed"}}
+    journal.record_tool_result("c1", _result("c1", "bash"), is_error=True, outcome="failed",
+                               repeat_failures={"bash": 1}, failure_results=kept)
+    state = load_journal(SESSION, journal.pointer(), sessions=sessions)
+    assert state.failure_results == kept
 
 
 def test_a_read_only_tool_is_simply_run_again():
@@ -123,6 +135,19 @@ def test_steering_is_folded_once_and_kept_for_the_next_context():
     assert [item["command_id"] for item in state.decisions[-1].steers_after] == ["cmd-1"]
 
 
+def test_steering_before_the_model_is_asked_again_survives_the_failed_response():
+    sessions = MemorySessions()
+    journal = _journal(sessions)
+    journal.record_decision(_decision(("c1", "bash")), action_id="p1", turn=TURN)
+    journal.record_decision({**_decision(), "stop_reason": "error"}, action_id="failed", turn=TURN)
+    message = {"role": "user", "content": [{"type": "text", "text": "also this"}], "timestamp": 1}
+    journal.record_steer("cmd-1", "m1", message)
+    journal.record_decision(_decision(("c2", "bash")), action_id="p2", turn=TURN)
+    state = load_journal(SESSION, journal.pointer(), sessions=sessions)
+    assert [item.action_id for item in state.decisions] == ["p1", "p2"]
+    assert [item["command_id"] for item in state.decisions[0].steers_after] == ["cmd-1"]
+
+
 def test_a_branch_reads_its_source_up_to_the_fork_point():
     sessions = MemorySessions()
     source = _journal(sessions, "e1")
@@ -161,3 +186,51 @@ def test_a_resumed_tool_result_keeps_its_details():
     state = load_journal(SESSION, journal.pointer(), sessions=sessions)
     restored = [ToolResultMessage.model_validate(item) for item in state.tool_results()]
     assert restored[0].details == loads
+
+
+def test_interrupted_write_requires_positive_unchanged_file_evidence(tmp_path):
+    target = tmp_path / "target"
+    source = tmp_path / "source"
+    source.write_text("payload")
+
+    def interrupt():
+        sessions = MemorySessions()
+        journal = _journal(sessions)
+        journal.record_decision(_decision(("c1", "write")), action_id="p1", turn=TURN)
+        journal.record_tool_started("c1", "write", {"file_path": str(target), "source_path": str(source)})
+        return _interrupted(sessions)[1]
+
+    target.mkdir()
+    assert interrupted_outcome(interrupt()) == "report"
+    target.rmdir()
+    target.write_text("original")
+    step = interrupt()
+    source.write_text("changed")
+    assert interrupted_outcome(step) == "report"
+    step = interrupt()
+    replacement = tmp_path / "replacement"
+    replacement.write_text("original")
+    replacement.replace(target)
+    assert interrupted_outcome(step) == "report"
+
+
+def test_a_committed_tool_cannot_be_started_or_overwritten_and_the_journal_stays_readable():
+    import pytest
+
+    sessions = MemorySessions()
+    journal = _journal(sessions)
+    with pytest.raises(ValueError, match="tool call ID"):
+        journal.record_decision(_decision(("id", "write"), ("id", "read")), action_id="dup", turn=TURN)
+    journal.record_decision(_decision(("id", "write")), action_id="p1", turn=TURN)
+    with pytest.raises(ValueError, match="receipt"):
+        journal.record_tool_result("id", _result("other", "write"), is_error=False,
+                                   outcome="completed", repeat_failures={})
+    receipt = _result("id", "write")
+    journal.record_tool_result("id", receipt, is_error=False, outcome="completed", repeat_failures={})
+    position = journal.position
+    with pytest.raises(ValueError, match="completed"):
+        journal.record_tool_started("id", "write", {})
+    with pytest.raises(ValueError, match="completed"):
+        journal.record_tool_result("id", receipt, is_error=True, outcome="failed", repeat_failures={})
+    assert journal.position == position
+    assert load_journal(SESSION, journal.pointer(), sessions=sessions).tool_results() == [receipt]

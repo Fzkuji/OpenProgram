@@ -24,7 +24,7 @@ import asyncio
 import logging
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from openprogram.host._platform.changes import publish, signal
 
@@ -45,6 +45,9 @@ _clients: dict[str, MCPClient] = {}
 # Per-server registered AgentTool names — needed to unregister
 # precisely when a server is removed or restarted.
 _registered_tool_names: dict[str, list[str]] = {}
+#: Held while a server's tools are registered or removed: the routes that
+#: approve a pin do it in a thread, a new connection does it on the loop.
+_tools_lock = threading.RLock()
 _loaded = False
 _loaded_lock = threading.Lock()
 _lifecycle_lock: asyncio.Lock | None = None
@@ -84,7 +87,7 @@ def list_clients() -> list[MCPClient]:
 def server_status() -> list[dict[str, Any]]:
     """Diagnostic snapshot for the webui / CLI to render in settings."""
     out: list[dict[str, Any]] = []
-    for name, client in _clients.items():
+    for name, client in list(_clients.items()):
         out.append(_status_dict(name, client))
     return out
 
@@ -116,6 +119,7 @@ def _status_dict(name: str, client: MCPClient) -> dict[str, Any]:
         "type": cfg.type,
         "enabled": cfg.enabled,
         "timeout_seconds": cfg.timeout_seconds,
+        "tool_timeout_seconds": cfg.call_limit_seconds,
         "always_load": cfg.always_load,
         "ready": client.is_ready,
         "error": _public_error_code(client),
@@ -158,6 +162,22 @@ def _public_error_code(client: MCPClient) -> str | None:
     if not client.error:
         return None
     return "mcp_disabled" if client.error == "disabled" else "mcp_server_unavailable"
+
+
+def _prompt_sync() -> Callable[[list[MCPClient]], Awaitable[None]]:
+    from openprogram.runtime.commands.registry import sync_mcp_prompts
+    return sync_mcp_prompts
+
+
+async def _sync_prompts() -> None:
+    """Offer the servers' prompts as slash commands."""
+    try:
+        sync = await asyncio.to_thread(_prompt_sync)
+        await sync(list_clients())
+    except Exception:
+        # Optional: the servers stay usable, only their slash commands are
+        # missing until the next sync.
+        _log.warning("MCP prompt sync into slash commands failed", exc_info=True)
 
 
 async def load_mcp_servers() -> None:
@@ -212,12 +232,7 @@ async def load_mcp_servers() -> None:
 
         if _lifecycle_gen != start_gen:
             return
-        try:
-            from openprogram.runtime.commands.registry import sync_mcp_prompts
-            await sync_mcp_prompts(list_clients())
-        except Exception:
-            _log.warning("MCP prompt sync into slash commands failed",
-                         exc_info=True)
+        await _sync_prompts()
 
 
 async def shutdown_mcp_servers() -> None:
@@ -246,14 +261,7 @@ async def add_server(cfg: MCPServerConfig) -> dict[str, Any]:
     if cfg.name in _clients:
         await _stop_and_unregister(cfg.name)
     await _spawn_and_register(cfg)
-    try:
-        from openprogram.runtime.commands.registry import sync_mcp_prompts
-        await sync_mcp_prompts(list_clients())
-    except Exception:
-        # Prompt sync is optional: the servers stay usable, only their
-        # slash commands are missing until the next sync.
-        _log.warning("MCP prompt sync into slash commands failed",
-                     exc_info=True)
+    await _sync_prompts()
     return _status_dict(cfg.name, _clients[cfg.name])
 
 
@@ -281,36 +289,30 @@ async def restart_server(name: str,
     if name in _clients:
         await _stop_and_unregister(name)
     await _spawn_and_register(cfg)
-    try:
-        from openprogram.runtime.commands.registry import sync_mcp_prompts
-        await sync_mcp_prompts(list_clients())
-    except Exception:
-        # Prompt sync is optional: the servers stay usable, only their
-        # slash commands are missing until the next sync.
-        _log.warning("MCP prompt sync into slash commands failed",
-                     exc_info=True)
+    await _sync_prompts()
     return _status_dict(cfg.name, _clients[cfg.name])
 
 
 def _sync_client_tools(name: str, client: MCPClient) -> list[str]:
     """Synchronize registered AgentTool names with ``client.tools`` in place."""
-    if _clients.get(name) is not client:
-        return []
-    previous = _registered_tool_names.get(name, [])
-    updated: list[str] = []
-    for tool in client.tools:
-        registered = register_remote_tool(client, tool)
-        if registered:
-            updated.append(registered)
-    removed = [tname for tname in previous if tname not in updated]
-    if removed:
-        from openprogram.runtime import program_host
-        host = program_host.host()
-        for tname in removed:
-            host.unregister(tname, reason=f"MCP server '{name}' removed tool '{tname}'")
-    _registered_tool_names[name] = updated
-    setattr(client, "_last_synced_generation", getattr(client, "_session_generation", 0))
-    return updated
+    with _tools_lock:
+        if _clients.get(name) is not client:
+            return []
+        previous = _registered_tool_names.get(name, [])
+        updated: list[str] = []
+        for tool in client.tools:
+            registered = register_remote_tool(client, tool)
+            if registered:
+                updated.append(registered)
+        removed = [tname for tname in previous if tname not in updated]
+        if removed:
+            from openprogram.runtime import program_host
+            host = program_host.host()
+            for tname in removed:
+                host.unregister(tname, reason=f"MCP server '{name}' removed tool '{tname}'")
+        _registered_tool_names[name] = updated
+        setattr(client, "_last_synced_generation", getattr(client, "_session_generation", 0))
+        return updated
 
 
 def resync_server_tools(name: str) -> list[str]:
@@ -386,7 +388,8 @@ async def _stop_and_unregister(name: str) -> None:
             await client.stop()
         except Exception:  # noqa: BLE001
             _log.warning("stop '%s' failed", name, exc_info=True)
-    tool_names = _registered_tool_names.pop(name, [])
+    with _tools_lock:
+        tool_names = _registered_tool_names.pop(name, [])
     signal("mcp", name)
     if tool_names:
         from openprogram.runtime import program_host

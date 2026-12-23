@@ -6,11 +6,21 @@ graph and the transcript both render.
 """
 from __future__ import annotations
 
-import json
 import logging
 from typing import Optional
 
+from openprogram.state.store.session.reading.parts import attach_of, call_of, input_text
+
 _log = logging.getLogger(__name__)
+
+
+def _attach(m: dict) -> dict:
+    """The facts of an attach pointer row; empty for any other row."""
+    return (attach_of(m) or {}) if m.get("function") == "attach" else {}
+
+
+def _named(value: object) -> Optional[str]:
+    return value.strip() or None if isinstance(value, str) else None
 
 
 def _attach_info(m: dict) -> tuple[Optional[str], bool, Optional[str]]:
@@ -26,127 +36,39 @@ def _attach_info(m: dict) -> tuple[Optional[str], bool, Optional[str]]:
     the attach into items. Missing on legacy attach rows; callers
     must handle None (fallback to legacy single-item attach).
     """
-    if m.get("function") != "attach":
-        return None, False, None
-    raw = m.get("attach") or m.get("extra")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            return None, False, None
-    if isinstance(raw, dict) and "attach" in raw and isinstance(raw["attach"], dict):
-        raw = raw["attach"]
-    if not isinstance(raw, dict):
-        return None, False, None
-    h = raw.get("head_id")
-    src = h.strip() if isinstance(h, str) and h.strip() else None
-    manual = bool(raw.get("manual"))
-    cid = raw.get("source_commit_id")
-    source_commit_id = (
-        cid.strip() if isinstance(cid, str) and cid.strip() else None
-    )
-    return src, manual, source_commit_id
-
-
-def _attach_ref(m: dict) -> Optional[str]:
-    """Backward-compat shim. Prefer ``_attach_info`` for new code."""
-    src, _manual, _src_commit = _attach_info(m)
-    return src
+    attach = _attach(m)
+    return _named(attach.get("head_id")), bool(attach.get("manual")), _named(attach.get("source_commit_id"))
 
 
 def _extract_attach_session_id(m: dict) -> Optional[str]:
     """Return the session namespace referenced by an attach pointer."""
-    if m.get("function") != "attach":
-        return None
-    raw = m.get("attach") or m.get("extra")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            return None
-    if isinstance(raw, dict) and isinstance(raw.get("attach"), dict):
-        raw = raw["attach"]
-    if not isinstance(raw, dict):
-        return None
-    value = raw.get("session_id")
-    return value.strip() if isinstance(value, str) and value.strip() else None
+    return _named(_attach(m).get("session_id"))
 
 
 def _is_merge_temp_attach(m: dict) -> bool:
     """Whether an attach row is transient merge input, not a spawn."""
-    if m.get("function") != "attach":
-        return False
-    raw = m.get("attach") or m.get("extra")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            return False
-    if isinstance(raw, dict) and isinstance(raw.get("attach"), dict):
-        raw = raw["attach"]
-    return bool(isinstance(raw, dict) and raw.get("merge_temp"))
+    return bool(_attach(m).get("merge_temp"))
 
 
 def _extract_attach_label(m: dict) -> Optional[str]:
     """``attach.label`` from an attach pointer row, if present."""
-    if m.get("function") != "attach":
-        return None
-    raw = m.get("attach") or m.get("extra")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            return None
-    if isinstance(raw, dict) and "attach" in raw and isinstance(raw["attach"], dict):
-        raw = raw["attach"]
-    if isinstance(raw, dict):
-        v = raw.get("label")
-        if isinstance(v, str) and v.strip():
-            return v.strip()
-    return None
+    return _named(_attach(m).get("label"))
 
 
 def _extract_attach_job_id(m: dict) -> Optional[str]:
     """``attach.job_id`` from an attach pointer row: the Job that ran the
     spawned agent. Its branch root is the Job's admission id
     ``<job_id>_user``, which names the branch while the row has no head."""
-    if m.get("function") != "attach":
-        return None
-    raw = m.get("attach") or m.get("extra")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            return None
-    if isinstance(raw, dict) and "attach" in raw and isinstance(raw["attach"], dict):
-        raw = raw["attach"]
-    if isinstance(raw, dict):
-        v = raw.get("job_id")
-        if isinstance(v, str) and v.strip():
-            return v.strip()
-    return None
+    return _named(_attach(m).get("job_id"))
 
 
 def _extract_function_name(m: dict) -> Optional[str]:
     """For a tool node, the underlying function name (``bash``, ``task``,
-    ``read``, ...). Pulled from the legacy ``function`` field with a
-    ``extra.tool_use.name`` fallback. ``None`` for non-tool nodes."""
+    ``read``, ...). ``None`` for non-tool nodes."""
     if m.get("role") != "tool":
         return None
-    name = m.get("function")
-    if isinstance(name, str) and name:
-        return name
-    extra = m.get("extra")
-    if isinstance(extra, str) and extra:
-        try:
-            import json as _json
-            parsed = _json.loads(extra)
-            n = (parsed.get("tool_use") or {}).get("name")
-            if isinstance(n, str) and n:
-                return n
-        except Exception:
-            return None
-    return None
+    name = m.get("function") or call_of(m).name
+    return name if isinstance(name, str) and name else None
 
 
 def _extract_tool_is_error(m: dict) -> bool:
@@ -171,7 +93,7 @@ def _extract_llm_meta(m: dict) -> dict:
 
 
 def _extract_tool_input(m: dict) -> Optional[str]:
-    """Pull ``arguments`` out of a tool/code node's extra blob.
+    """What the model called a tool/code node with.
 
     The DAG tooltip uses this to show "what the LLM called this function
     with" alongside the result. Returns a JSON string (pretty-stable
@@ -180,26 +102,8 @@ def _extract_tool_input(m: dict) -> Optional[str]:
     """
     if m.get("role") != "tool":
         return None
-    extra = m.get("extra")
-    args = None
-    if isinstance(extra, str) and extra:
-        try:
-            import json as _json
-            parsed = _json.loads(extra)
-            args = (parsed.get("tool_use") or {}).get("arguments")
-        except Exception:
-            return None
-    elif isinstance(extra, dict):
-        args = (extra.get("tool_use") or {}).get("arguments")
-    if args is None:
-        return None
-    if isinstance(args, str):
-        return args
-    try:
-        import json as _json
-        return _json.dumps(args, ensure_ascii=False)
-    except Exception:
-        return str(args)
+    sent = call_of(m).seen_input
+    return None if sent is None else input_text(sent)
 
 
 def _attach_embed_stats(
@@ -243,7 +147,7 @@ def _session_nodes(session_id: str) -> dict:
     return load_unfrozen(SessionNodeWriter(current_store(), session_id)).nodes
 
 
-def runtime_started_heads(nodes: dict, heads: list[str], *, kept=()) -> set[str]:
+def runtime_started_heads(nodes: dict, heads: list[str], *, kept=(), counted=None) -> set[str]:
     """Tips of branches the runtime opened and no person ever wrote on.
 
     A branch's own part runs from its tip up to where it leaves another
@@ -261,11 +165,12 @@ def runtime_started_heads(nodes: dict, heads: list[str], *, kept=()) -> set[str]
     the older: a branch a person forked off a Goal's line looks like the
     Goal's line leaving the person's. ``kept`` names the tips the records
     say are in use (the selected branch's, the Goal's), and those are
-    never the runtime's.
+    never the runtime's. ``counted``: the nodes that can leave a message,
+    when the caller has them apart from the calls.
     """
     conversation = ("user", "assistant")
     under: dict[str, int] = {}
-    for node in nodes.values():
+    for node in nodes.values() if counted is None else counted:
         if node.role in conversation and node.predecessor:
             under[node.predecessor] = under.get(node.predecessor, 0) + 1
     started = set()
@@ -290,15 +195,15 @@ def runtime_started_heads(nodes: dict, heads: list[str], *, kept=()) -> set[str]
     return started
 
 
-def scheduled_heads(nodes: dict, heads: list[str], *, kept=()) -> set[str]:
+def scheduled_heads(nodes: dict, heads: list[str], *, kept=(), counted=None) -> set[str]:
     """Tips of lines a schedule wrote: every prompt on the line's own part, from
     the tip up to where it leaves another line, came from the scheduler. The
     reports a task posts there carry no prompt. A part that is only a reply
     (a run cut off before its reply, and continued from its prompt) is judged
     by the prompt it answers. ``kept`` tips are in use (the selected branch's)
-    and are never a task's."""
+    and are never a task's. ``counted`` as for ``runtime_started_heads``."""
     under: dict[str, int] = {}
-    for node in nodes.values():
+    for node in nodes.values() if counted is None else counted:
         if getattr(node, "role", None) in ("user", "llm", "assistant") and node.predecessor:
             under[node.predecessor] = under.get(node.predecessor, 0) + 1
     kept = set(kept)
@@ -417,15 +322,16 @@ def build_branches_payload(session_id: str | None, *, include_graph: bool = True
             sess = db.get_session(session_id)
             active_head = (sess or {}).get("head_id")
             leaves = db.list_branches(session_id)
-            nodes = _session_nodes(session_id)
+            pair = db._open(session_id, settled=False)
+            nodes, counted = ({}, []) if pair is None else (pair[1].nodes_by_id, pair[1].beside_calls())
             heads = [row["head_msg_id"] for row in leaves]
             spawned = _spawned_heads(session_id, heads, nodes)
             in_use = _branches_in_use(sess, leaves)
-            runtime_started = runtime_started_heads(nodes, heads, kept=in_use)
-            scheduled = scheduled_heads(nodes, heads, kept=in_use)
+            runtime_started = runtime_started_heads(nodes, heads, kept=in_use, counted=counted)
+            scheduled = scheduled_heads(nodes, heads, kept=in_use, counted=counted)
             if include_graph or len(leaves) > 1:
                 from openprogram.state.store.session.graph.builder import build_session_graph
-                built_graph = build_session_graph(session_id, active_head)
+                built_graph = build_session_graph(session_id, active_head, include_texts=include_graph)
                 if include_graph:
                     graph = built_graph
                 best_depth = -1.0

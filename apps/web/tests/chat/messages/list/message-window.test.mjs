@@ -481,3 +481,17 @@ test("no pending reply is shown once the last row is not the user's", async () =
 });
 
 
+
+test("the first screen at the end reads the same heights regardless of older history", () => {
+  const readsToOpen = n => {
+    const reads = [];
+    const heights = { get(id) { reads.push(id); return undefined; } };
+    const live = decideLiveRows({
+      nodes: nodes(n), heights, listLen: n,
+      scrollTop: Infinity, viewH: 800, tailRows: 2, always: new Set(["m1"]),
+    });
+    assert.deepEqual([...live], ["m1", "m" + (n - 2), "m" + (n - 1)]);
+    return reads.length;
+  };
+  assert.equal(readsToOpen(10_000), readsToOpen(100));
+});

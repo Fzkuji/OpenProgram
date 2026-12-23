@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from functools import partial
 
 from openprogram.runtime.context.token_accounting.tokens import _text_tokens, estimate_history_tokens, real_context_window
 from openprogram.models.providers.types import Context, SimpleStreamOptions, TextContent, UserMessage
@@ -86,6 +87,42 @@ async def summary_reply(model, context, options: SimpleStreamOptions, *,
     return final
 
 
+#: Counts after which the longest prefix found so far is taken.
+_CUT_COUNTS = 4
+
+
+async def _fitting_prefix(count, length: int, limit: int, fixed: int, signal) -> int:
+    """How many characters of a source fit in ``limit`` tokens, 0 for none.
+
+    ``count(size)`` is the tokens of a request with the first ``size`` of the
+    source's ``length`` characters, ``fixed`` of them without any. Every
+    count encodes its prefix anew, so the cut is worked out from the tokens
+    per character measured so far, and one within a tenth of the limit is
+    taken. A count runs off the event loop, and a stop is seen after it.
+    """
+    size = min(length, 8 * limit)  # few texts hold more characters per token
+    fits, fits_tokens, over, over_tokens, counted = 0, min(fixed, limit), None, 0, 0
+    while size > fits:
+        tokens = await asyncio.to_thread(count, size)
+        counted += 1
+        if signal is not None and signal.is_set():
+            raise asyncio.CancelledError()
+        if tokens <= limit:
+            fits, fits_tokens = size, tokens
+        else:
+            over, over_tokens = size, tokens
+        if fits and (counted >= _CUT_COUNTS or fits_tokens >= 0.9 * limit):
+            break
+        if over is None:
+            size = min(length, 4 * size)
+            continue
+        share = max(0.0, 0.96 * limit - fits_tokens) / max(1, over_tokens - fits_tokens)
+        size = fits + min(over - fits - 1, max(1, int((over - fits) * share)))
+        if counted >= _CUT_COUNTS - 1 and not fits:
+            size = min(size, over // 2)
+    return fits
+
+
 async def summarize_text(text, model, options: SimpleStreamOptions, *, instruction: str,
                          max_tokens: int, remaining: list[int] | None = None) -> str:
     """Roll a bounded summary over every character; commit only on success.
@@ -123,18 +160,18 @@ async def summarize_text(text, model, options: SimpleStreamOptions, *, instructi
         return Context(system_prompt=active_instruction, messages=[UserMessage(
             content=[TextContent(text=prompt)], timestamp=0)])
 
+    def prefix_tokens(start: int, active_instruction: str, size: int) -> int:
+        return estimate_history_tokens(context_for(text[start:start + size], active_instruction).messages)
+
     while position < len(text):
         if options.signal is not None and options.signal.is_set():
             raise asyncio.CancelledError()
         active_instruction = _active_instruction()
         limit = window - output - max(256, window // 20) - _text_tokens(active_instruction)
-        lo, hi = 0, min(len(text) - position, source_cap)
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if estimate_history_tokens(context_for(text[position:position + mid], active_instruction).messages) <= limit:
-                lo = mid
-            else:
-                hi = mid - 1
+        lo = await _fitting_prefix(
+            partial(prefix_tokens, position, active_instruction),
+            min(len(text) - position, source_cap), limit, _text_tokens(summary) + 32, options.signal,
+        )
         if lo == 0:
             raise ValueError('No input capacity for summarization')
         if remaining[0] <= 0:

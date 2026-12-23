@@ -19,6 +19,9 @@ def main():
     )
     args = parser.parse_args()
 
+    from openprogram.host._platform import process_launcher
+
+    process_launcher.install()  # before anything starts a command
     from openprogram.host.process_logging import configure_process_logging
 
     configure_process_logging("INFO")  # the foreground Server's terminal is its log

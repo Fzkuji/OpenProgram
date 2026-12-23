@@ -1,18 +1,6 @@
-/**
- * Per-session composer-draft persistence for the TUI.
- *
- * Mirrors what the web composer does (``composerDrafts`` in
- * ``apps/web/lib/session-store.ts``) but on disk: when the user quits the
- * TUI mid-typing or switches sessions, the unsent text is preserved.
- *
- * Layout: one JSON file at ``<state>/tui_drafts.json`` keyed by
- * session id. The ``"__new__"`` slot holds the draft typed before any
- * session was started — mirroring the same pseudo-key on the web side.
- *
- * Write strategy: on every save() we rewrite the whole blob. Cheap
- * because drafts are small; avoids needing partial-update locking
- * across the TUI's two long-lived processes (kit-host + repl).
- */
+/** Persist only the terminal editor's text, keyed by conversation and
+ * branch. The editor retains attachment contents for this process only. */
+import type { PendingAttachment } from './attachments.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { tuiStateDir } from './stateDir.js';
@@ -77,4 +65,37 @@ export function setDraft(sessionId: string | null | undefined,
  *  so the next typing-around starts clean. */
 export function clearDraft(sessionId: string | null | undefined): void {
   setDraft(sessionId, '');
+}
+
+/** Keep files in this terminal only. When a conversation's first read
+ * identifies its branch, the old editor unmounts before the new one reads
+ * the draft. Transfer that last edit exactly once, including its files. */
+export class EditorDrafts {
+  private readonly files = new Map<string, PendingAttachment[]>();
+  private readonly sources = new Map<string, string>();
+
+  identifyBranch(unassigned: string, selected: string): void {
+    this.sources.set(selected, unassigned);
+  }
+
+  open(key: string): { text: string; files: PendingAttachment[] } {
+    const source = this.sources.get(key);
+    if (source) {
+      this.sources.delete(key);
+      const text = getDraft(source);
+      if (text) {
+        this.save(key, text, this.files.get(source) ?? []);
+        clearDraft(source);
+      }
+      this.files.delete(source);
+    }
+    return { text: getDraft(key), files: this.files.get(key) ?? [] };
+  }
+
+  save(key: string, text: string, files: PendingAttachment[]): void {
+    const placed = files.filter(file => text.includes(file.label));
+    if (placed.length) this.files.set(key, placed);
+    else this.files.delete(key);
+    if (getDraft(key) !== text) setDraft(key, text);
+  }
 }

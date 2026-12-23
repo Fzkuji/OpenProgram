@@ -6,7 +6,7 @@
  and packaged release installer. This legacy script remains the editable
  source-development workflow.
  Brings up the OpenProgram HOST so `openprogram` just works:
-   1. Verify (or winget-install) the system toolchain: Python 3.11+, Node 22.12+, git
+   1. Verify (or winget-install) the system toolchain: Python 3.12+, Node 22.12+, git
    2. Python env (creates/reuses .\.venv unless -Python is supplied)
    3. OpenProgram (editable) + its deps
    4. Web + terminal UI: builds apps/web and the full Ink TUI in apps/cli
@@ -163,7 +163,7 @@ if (-not $Bootstrapped -and -not (Test-OpenProgramCheckout $HostRoot)) {
   if ($childExit -ne 0) { Die "the cloned installer stopped (exit $childExit); the message above says why" }
   return
 }
-Step "checking system toolchain (python3.11+, node22.12+, git)"
+Step "checking system toolchain (python3.12+, node22.12+, git)"
 if (-not (Have git))  { Step "installing git";    Winget-Install "Git.Git" }
 if (Have git)  { Ok "git: $(git --version)" } else { Die "git is still missing - install Git for Windows from https://git-scm.com/download/win, then run this installer again" }
 if (-not $Minimal -and -not (Have node)) { Step "installing Node.js"; Winget-Install "OpenJS.NodeJS.LTS" }
@@ -185,7 +185,7 @@ function Test-IsolatedCheckoutVenv {
   if (Select-String -LiteralPath $config -Pattern '^include-system-site-packages\s*=\s*true\s*$' -Quiet) {
     return $false
   }
-  & $python -c "import sys; assert sys.version_info[:2] >= (3,11)" *> $null
+  & $python -c "import sys; assert sys.version_info[:2] >= (3,12)" *> $null
   return ($LASTEXITCODE -eq 0)
 }
 
@@ -206,8 +206,7 @@ function Get-PythonCandidates {
     "$HOME\miniconda3\python.exe",
     "$HOME\anaconda3\python.exe",
     "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe",
-    "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
-    "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe"
+    "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
   )) {
     if (Test-Path $common) {
       $candidates.Add([pscustomobject]@{ Command=$common; Prefix=@() })
@@ -220,7 +219,7 @@ function Test-PythonCandidate($candidate) {
   if ($candidate.Command.StartsWith("$HostRoot\.venv\", [StringComparison]::OrdinalIgnoreCase)) {
     return $false
   }
-  & $candidate.Command @($candidate.Prefix) -c "import sys; assert sys.version_info[:2] >= (3,11)" *> $null
+  & $candidate.Command @($candidate.Prefix) -c "import sys; assert sys.version_info[:2] >= (3,12)" *> $null
   return ($LASTEXITCODE -eq 0)
 }
 
@@ -239,7 +238,7 @@ function New-CheckoutVenv([switch]$Clear) {
     & $candidate.Command @venvArgs
     if ($LASTEXITCODE -eq 0 -and (Test-IsolatedCheckoutVenv)) { return }
   }
-  Die "no working Python 3.11+ found - install Python 3.12 from https://www.python.org/downloads/windows/, then run this installer again"
+  Die "no working Python 3.12+ found - install Python 3.12 from https://www.python.org/downloads/windows/, then run this installer again"
 }
 
 function Resolve-Python {
@@ -255,8 +254,8 @@ function Resolve-Python {
   return "$HostRoot\.venv\Scripts\python.exe"
 }
 $PY = Resolve-Python
-& $PY -c "import sys; assert sys.version_info[:2] >= (3,11), sys.version" 2>$null
-if ($LASTEXITCODE -ne 0) { Die "Python 3.11+ required (got: $(& $PY --version 2>&1))" }
+& $PY -c "import sys; assert sys.version_info[:2] >= (3,12), sys.version" 2>$null
+if ($LASTEXITCODE -ne 0) { Die "Python 3.12+ required (got: $(& $PY --version 2>&1))" }
 Ok "python: $(& $PY --version 2>&1)  [$PY]"
 function Pip {
   & $PY -m pip @args 2>&1 | ForEach-Object { Write-Host $_ }

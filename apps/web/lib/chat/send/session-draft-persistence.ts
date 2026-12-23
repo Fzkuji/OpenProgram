@@ -86,6 +86,39 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
+/** Keep the window's drafts and controls. The Worker's resolved branch
+ *  settings can include every model default, tool and permission rule.
+ *  Before the next branch read only the search control uses that response,
+ *  to show its origin and inherited value. Live settings and transfer
+ *  journals keep the full response. */
+export function serializeSessionDraftState(
+  state: Omit<PersistedSessionDraftState, "version">,
+): string {
+  const controls = { ...state.composerSettingsBySession };
+  for (const [sid, settings] of Object.entries(controls)) {
+    const resolved = settings?.resolved;
+    if (!resolved) continue;
+    const source = resolved.sources?.web_search;
+    const value = resolved.values?.web_search;
+    const inherited = resolved.inherited?.web_search;
+    controls[sid] = {
+      ...settings,
+      resolved: typeof source === "string" ? {
+        sources: { web_search: source },
+        ...(value !== undefined ? { values: { web_search: value } } : {}),
+        ...(inherited !== undefined ? { inherited: { web_search: inherited } } : {}),
+      } : undefined,
+    };
+  }
+  return JSON.stringify({
+    version: 1,
+    composerDrafts: state.composerDrafts,
+    composerSettingsBySession: controls,
+    pendingProjectsByChat: state.pendingProjectsByChat,
+    draftChannelChoices: state.draftChannelChoices,
+  } satisfies PersistedSessionDraftState);
+}
+
 function parseState(raw: string | null): PersistedSessionDraftState | null {
   if (!raw) return null;
   try {
@@ -171,7 +204,7 @@ export function readSessionDraftState(): PersistedSessionDraftState {
     composerSettingsBySession,
   };
   if (pendingTransfers().length > 0) return migrated;
-  const serialized = JSON.stringify(migrated);
+  const serialized = serializeSessionDraftState(migrated);
   try {
     localStorage.setItem(key, serialized);
     if (localStorage.getItem(key) !== serialized) return migrated;
@@ -200,14 +233,7 @@ function writeSessionDraftState(
   state: PersistedSessionDraftState,
 ): boolean {
   try {
-    const projected = committedSessionProjection(state);
-    const serialized = JSON.stringify({
-      version: 1,
-      composerDrafts: projected.composerDrafts,
-      composerSettingsBySession: projected.composerSettingsBySession,
-      pendingProjectsByChat: projected.pendingProjectsByChat,
-      draftChannelChoices: projected.draftChannelChoices,
-    } satisfies PersistedSessionDraftState);
+    const serialized = serializeSessionDraftState(committedSessionProjection(state));
     // Unchanged drafts are not rewritten (each write also wakes every other
     // window's storage listeners). A changed one is read back: tab transfers
     // treat a write that did not land as a failed step.

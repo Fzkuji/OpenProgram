@@ -25,7 +25,11 @@ results its notice turns have answered (``answered``).
 
 Pending notices live in ``<caller-session-dir>/notices.json`` so a worker
 restart does not lose them; the worker loop (``run_job_notices``) delivers
-them.
+them. The entries one notice turn carries are taken as a batch
+(``in_flight``) and count as told only once that turn is durably admitted.
+A batch whose turn was never admitted goes back to the pending entries and
+is tried again after a growing wait; after ``ADMIT_ATTEMPTS`` tries the
+conversation gets an error row naming the results instead.
 """
 from __future__ import annotations
 
@@ -36,7 +40,9 @@ import threading
 import time
 from typing import Any, Optional
 
+from openprogram.host._platform import background_passes
 from openprogram.runtime.jobs.types import Job, JobStatus
+from openprogram.state.store.session.reading.parts import attach_of
 from openprogram.state.store.session.reading.text_clip import shorten
 
 #: The loop looks on its own only this often; otherwise it waits to be told.
@@ -47,6 +53,10 @@ RETRY_SECONDS = 2.0
 _retry = threading.Event()
 #: Signalled when a notice or a queued message becomes due.
 NOTICES_TOPIC = "agent_notices"
+#: How often a notice turn that cannot be admitted is tried, and the longest
+#: wait between two tries.
+ADMIT_ATTEMPTS = 8
+_ADMIT_WAIT_MAX_SECONDS = 60.0
 _REPLY_CHARS = 20_000
 # Jobs already told or read, remembered so a second terminal projection
 # of the same job cannot notify twice. Only recent ids matter: the
@@ -60,6 +70,9 @@ _lock = threading.Lock()
 _due: set[str] = set()
 # Job ids whose notice followup turn was dispatched and has not yet called answered().
 _inflight_followups: set[str] = set()
+# Batches a thread of this process is still admitting. Any other batch in a
+# notices file was left by a failed try or a Worker that ended.
+_admitting: set[str] = set()
 _seeded = False
 
 
@@ -75,34 +88,52 @@ def _path(session_id: str):
     return sessions.state_file(session_id, "notices.json")
 
 
-def _load(path) -> tuple[list[dict[str, Any]], list[str]]:
+def _blob(path) -> dict[str, Any]:
     try:
         blob = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return [], []
-    if not isinstance(blob, dict):
-        return [], []
-    entries, done = blob.get("entries"), blob.get("done")
-    return (entries if isinstance(entries, list) else [],
-            done if isinstance(done, list) else [])
+        return {}
+    return blob if isinstance(blob, dict) else {}
+
+
+def _list(blob: dict[str, Any], key: str) -> list:
+    value = blob.get(key)
+    return value if isinstance(value, list) else []
+
+
+def _load(path) -> tuple[list[dict[str, Any]], list[str]]:
+    blob = _blob(path)
+    return _list(blob, "entries"), _list(blob, "done")
 
 
 def _answered(path) -> list[str]:
-    try:
-        blob = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return []
-    answered = blob.get("answered") if isinstance(blob, dict) else None
-    return answered if isinstance(answered, list) else []
+    return _list(_blob(path), "answered")
+
+
+def _in_flight(path) -> list[dict[str, Any]]:
+    """The batches taken for a notice turn that is not known to be admitted."""
+    return _list(_blob(path), "in_flight")
+
+
+def _undelivered(path) -> list[dict[str, Any]]:
+    """Every entry not told yet: the pending ones and those in flight."""
+    blob = _blob(path)
+    return [*_list(blob, "entries"),
+            *(entry for batch in _list(blob, "in_flight") for entry in batch["entries"])]
 
 
 def _write(path, entries: list[dict[str, Any]], done: list[str],
-           answered: Optional[list[str]] = None) -> None:
+           answered: Optional[list[str]] = None,
+           in_flight: Optional[list[dict[str, Any]]] = None) -> None:
     if answered is None:
-        answered = _answered(path) if path.exists() else []
+        answered = _answered(path)
+    if in_flight is None:
+        in_flight = _in_flight(path)
     blob: dict[str, Any] = {"version": 1, "entries": entries, "done": done[-_DONE_KEPT:]}
     if answered:
         blob["answered"] = answered[-_DONE_KEPT:]
+    if in_flight:
+        blob["in_flight"] = in_flight
     path.write_text(json.dumps(blob), encoding="utf-8")
 
 
@@ -137,7 +168,8 @@ def hold(passing_on: Job, *, waits_on: Job) -> bool:
     wait = [deliver_session_of(waits_on), waits_on.id, waits_on.parent_session_id]
     with _lock:
         entries, done = _load(path) if path.exists() else ([], [])
-        if passing_on.id in done:
+        if passing_on.id in done or any(
+                e.get("job_id") == passing_on.id for b in _in_flight(path) for e in b["entries"]):
             return False
         for e in entries:
             if e.get("id") == entry_id:
@@ -158,6 +190,121 @@ def hold(passing_on: Job, *, waits_on: Job) -> bool:
     from openprogram.host._platform import changes
     changes.signal("roster", session_id)
     return True
+
+
+def _entry_ids(entry: dict[str, Any]) -> set[str]:
+    return {str(entry[key]) for key in ("id", "job_id") if entry.get(key)}
+
+
+def followup_key(batch_id: str) -> str:
+    """The admission key of the notice turn that carries this batch."""
+    return f"job-followup:{batch_id}"
+
+
+def _take(path, ids: set[str], job_ids: list[str]) -> str:
+    """Move these entries into a batch for one notice turn; its id. Caller
+    holds _lock."""
+    import uuid
+    entries, done = _load(path)
+    taken = [e for e in entries if (e.get("job_id") or e.get("id")) in ids]
+    for entry in taken:
+        entry.pop("not_before", None)
+        entry["attempts"] = int(entry.get("attempts") or 0) + 1
+    batch = {"id": uuid.uuid4().hex, "job_ids": job_ids, "entries": taken}
+    _write(path, [e for e in entries if e not in taken], done, in_flight=[*_in_flight(path), batch])
+    _admitting.add(batch["id"])
+    return batch["id"]
+
+
+def admitted(session_id: str, batch_id: str) -> None:
+    """The notice turn carrying this batch is durably admitted: its entries
+    are told."""
+    path = _path(session_id)
+    if path is None:
+        return
+    with _lock:
+        batches = _in_flight(path)
+        told = [e for b in batches if b["id"] == batch_id for e in b["entries"]]
+        pending, done = _load(path)
+        ids = {i for e in told for i in _entry_ids(e)}
+        _write(path, pending, done + sorted(ids - set(done)),
+               in_flight=[b for b in batches if b["id"] != batch_id])
+        _admitting.discard(batch_id)
+    if any(e.get("kind") == "relay" for e in told):
+        from openprogram.host._platform import changes
+        changes.signal("roster", session_id)
+
+
+def not_admitted(session_id: str, batch_id: str, job_ids: list[str]) -> None:
+    """The notice turn carrying this batch did not start, or its admission was
+    not recorded here: the next look at the conversation decides which, and
+    puts back the entries of one that did not (``_return_batches``)."""
+    with _lock:
+        _admitting.discard(batch_id)
+        _inflight_followups.difference_update(job_ids)
+        _due.add(session_id)
+    announce_due()
+
+
+def _return_batches(session_id: str, path) -> bool:
+    """Decide the batches nobody is admitting any more; False when one must
+    wait for the conversation to go quiet.
+
+    A turn that was admitted after all (the Worker ended before it recorded
+    that) has told its entries and is over or belongs to the restart's
+    recovery. The others go back to the pending entries, and the ones out of
+    tries are reported in the conversation.
+    """
+    with _lock:
+        left = [b for b in _in_flight(path) if b["id"] not in _admitting]
+    if not left:
+        return True
+    from openprogram.runtime.execution import default_store
+    store = default_store()
+    settled = True
+    for batch in left:
+        if store.get_execution(store.admission_execution_id(session_id, followup_key(batch["id"]))) is not None:
+            admitted(session_id, batch["id"])
+            answered(session_id, batch["job_ids"])
+            continue
+        with _lock:
+            done = set(_load(path)[1])
+        # The sender may have read a result meanwhile (``consume``).
+        untold = [e for e in batch["entries"] if not _entry_ids(e) & done]
+        given_up = [e for e in untold if int(e.get("attempts") or 0) >= ADMIT_ATTEMPTS]
+        if given_up:
+            jobs = _pending_jobs(session_id, given_up)[0]
+            if _busy(session_id, jobs):
+                settled = False
+                continue
+            report_undelivered(session_id, batch["id"], jobs)
+        with _lock:
+            entries, told = _load(path)
+            told = told + sorted({i for e in given_up for i in _entry_ids(e)} - set(told))
+            for entry in untold:
+                if not _entry_ids(entry) & set(told):
+                    wait = min(2.0 ** int(entry.get("attempts") or 0), _ADMIT_WAIT_MAX_SECONDS)
+                    entries.append({**entry, "not_before": time.time() + wait})
+            _write(path, entries, told, in_flight=[b for b in _in_flight(path) if b["id"] != batch["id"]])
+        if given_up:
+            answered(session_id, [j.id for j in jobs])
+    return settled
+
+
+def report_undelivered(session_id: str, batch_id: str, jobs: list[Job]) -> None:
+    """Say in the conversation that no turn could be started for these jobs."""
+    from openprogram.runtime.context.session_database import default_db
+    if not jobs:
+        return
+    # A watched branch has no job behind it; its first line names the branch.
+    lines = [_first_line(job) + ("" if _kind(job) == "idle" else f" Its result: read_conversation(\"{job.id}\").")
+             for job in jobs]
+    default_db().append_after_head(session_id, {
+        "id": f"notice_{batch_id[:12]}", "role": "system", "status": "error", "source": "job_followup",
+        "content": "\n".join(["[error] The turn that reports background agents could not start.", *lines]),
+        "timestamp": time.time(),
+    })
+    _log.error("no notice turn could be started in %s for jobs %s", session_id, [job.id for job in jobs])
 
 
 def _settle(path, ids: set[str]) -> None:
@@ -185,7 +332,7 @@ def queue(job: Job) -> bool:
         return False
     with _lock:
         entries, done = _load(path) if path.exists() else ([], [])
-        if job.id in done or any(e.get("job_id") == job.id for e in entries):
+        if job.id in done or any(e.get("job_id") == job.id for e in _undelivered(path)):
             return False
         entries.append({"job_id": job.id, "job_session_id": job.parent_session_id,
                         "queued_at": time.time(),
@@ -231,7 +378,7 @@ def queue_stalled(job: Job, *, minutes: int) -> bool:
     entry_id = f"stalled:{job.id}"
     with _lock:
         entries, done = _load(path) if path.exists() else ([], [])
-        if entry_id in done or any(e.get("id") == entry_id for e in entries):
+        if entry_id in done or any(e.get("id") == entry_id for e in _undelivered(path)):
             return False
         entries.append({"kind": "stalled", "id": entry_id, "stalled_job_id": job.id,
                         "job_session_id": job.parent_session_id, "minutes": int(minutes),
@@ -253,8 +400,7 @@ def stalled_told(job: Job) -> bool:
         return False
     entry_id = f"stalled:{job.id}"
     with _lock:
-        entries, done = _load(path)
-    return entry_id in done or any(e.get("id") == entry_id for e in entries)
+        return entry_id in _load(path)[1] or any(e.get("id") == entry_id for e in _undelivered(path))
 
 
 def watch(
@@ -473,7 +619,7 @@ def consume_reply(session_id: str, target_session_id: str, head_id: str) -> None
     with _lock:
         entries, done = _load(path)
         ids = set()
-        for e in entries:
+        for e in _undelivered(path):
             if e.get("kind") == "watch" or str(e.get("job_session_id") or session_id) != target_session_id:
                 continue
             job = load_job(target_session_id, str(e.get("job_id") or ""))
@@ -561,31 +707,38 @@ def deliver(session_id: str) -> bool:
     path = _path(session_id)
     if path is None or not path.exists():
         return True
+    returned = _return_batches(session_id, path)
     with _lock:
-        entries, _ = _load(path)
+        waiting, _ = _load(path)
+    if not waiting:
+        return returned
+    now = time.time()
+    entries = [e for e in waiting if float(e.get("not_before") or 0) <= now]
+    if len(entries) < len(waiting):
+        retry_soon()
     if not entries:
-        return True
+        return False
     jobs, ids = _pending_jobs(session_id, entries)
     if jobs and _busy(session_id, jobs):
         return False
-    had_relay = any(e.get("kind") == "relay" and (e.get("id") in ids or e.get("job_id") in ids) for e in entries)
-    with _lock:
-        if jobs:
-            _inflight_followups.update(j.id for j in jobs)
-        _settle(path, ids)
-    if had_relay:
-        from openprogram.host._platform import changes
-        changes.signal("roster", session_id)
     if not jobs:
-        return len(ids) == len(entries)
+        with _lock:
+            _settle(path, ids)
+        if any(e.get("kind") == "relay" and _entry_ids(e) & ids for e in entries):
+            from openprogram.host._platform import changes
+            changes.signal("roster", session_id)
+        return returned and len(ids) == len(waiting)
+    job_ids = [j.id for j in jobs]
+    with _lock:
+        batch_id = _take(path, ids, job_ids)
+        _inflight_followups.update(job_ids)
     from openprogram.runtime.jobs import get_runner
     try:
-        get_runner()._dispatch_followup(*jobs)
+        get_runner()._dispatch_followup(*jobs, batch_id=batch_id)
     except Exception:
-        with _lock:
-            _inflight_followups.difference_update(j.id for j in jobs)
+        not_admitted(session_id, batch_id, job_ids)
         raise
-    return True
+    return returned
 
 
 def _stalled(job: Job) -> bool:
@@ -617,17 +770,8 @@ def _card_leaves_result_to_notice(job: Job) -> bool:
         return True
     if node is None:
         return True
-    md = node.metadata or {}
-    attach = md.get("attach")
-    if not isinstance(attach, dict):
-        try:
-            extra = md.get("extra")
-            attach = (json.loads(extra) if isinstance(extra, str) else dict(extra or {})).get("attach")
-        except Exception:  # noqa: BLE001
-            attach = None
-    if not isinstance(attach, dict):
-        return True
-    return attach.get("result_in") == "notice"
+    attach = attach_of(node)
+    return attach is None or attach.get("result_in") == "notice"
 
 
 def _address(job: Job) -> str:
@@ -774,7 +918,7 @@ def _seed() -> None:
             path = sessions.state_file_at(sdir, "notices.json")
             with _lock:
                 _answer_interrupted(path)
-            if _load(path)[0]:
+            if _undelivered(path):
                 found.add(sid)
         with _lock:
             _due.update(found)
@@ -812,7 +956,8 @@ def sweep() -> None:
         if done:
             with _lock:
                 path = _path(session_id)
-                if path is None or not path.exists() or not _load(path)[0]:
+                if path is None or not path.exists() or not (
+                        _load(path)[0] or any(b["id"] not in _admitting for b in _in_flight(path))):
                     _due.discard(session_id)
 
 
@@ -893,6 +1038,7 @@ async def run_job_notices(stop: asyncio.Event) -> None:
             finally:
                 for task in (stopped, woken):
                     task.cancel()
+            background_passes.because("signal" if wake.is_set() else "interval")
     finally:
         for unsubscribe in unsubscribes:
             unsubscribe()

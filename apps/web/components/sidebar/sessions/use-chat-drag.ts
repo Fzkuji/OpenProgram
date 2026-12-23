@@ -211,12 +211,14 @@ export function useChatDrag(
     return {
       style: carried
         ? { touchAction: "none", transform: draggingChat.dx ? `translate(${draggingChat.dx}px, ${draggingChat.dy}px)` : `translateY(${draggingChat.dy}px)`, zIndex: 5 }
-        : shift ? { touchAction: "none", transform: `translateY(${shift}px)` } : { touchAction: "none" },
+        : shift ? { transform: `translateY(${shift}px)` } : undefined,
       "data-dragging": carried || undefined,
       "data-chat-row": id,
       onDragStart: event => event.preventDefault(),
       onPointerDown: event => {
+        // A finger scrolls the sidebar from here.
         if (!latest.current.enabled || current.current || !event.isPrimary || event.button !== 0
+          || event.pointerType === "touch"
           || (event.target as Element).closest("button, input")) return;
         suppressClick.current = null;
         const element = event.currentTarget;

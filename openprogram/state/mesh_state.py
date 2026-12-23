@@ -18,6 +18,7 @@ import weakref
 import zlib
 
 from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes
+from openprogram.state.mesh_use import USE_SQL, MeshUse, ask_store, forget, mesh_in_use, use_changed
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
@@ -500,6 +501,17 @@ CREATE INDEX IF NOT EXISTS idx_mesh_peer_vv_peer
 
 _SQL_V8_SQLITE = _SQL_V8.replace("BIGINT", "INTEGER").replace("DOUBLE PRECISION", "REAL")
 
+# Lists of computers that are not paired: those reached with a pairing link of their
+# own (``host.machines.peer``) were written here too, and revoking left the rest.
+_SQL_V9 = "".join(
+    f"""
+DELETE FROM {table}
+WHERE owner_node_id NOT IN (SELECT node_id FROM mesh_peers)
+  AND owner_node_id NOT IN (SELECT node_id FROM mesh_identity);
+"""
+    for table in ("mesh_sessions", "mesh_projects")
+)
+
 _MIGRATIONS = (
     SchemaMigration(
         version=1,
@@ -548,6 +560,12 @@ _MIGRATIONS = (
         description="add Wave 36B per-origin peer version vectors for anti-starvation sync",
         sql_sqlite=_SQL_V8_SQLITE,
         sql_postgres=_SQL_V8,
+    ),
+    SchemaMigration(
+        version=9,
+        description="drop the projects and sessions of computers that are not paired",
+        sql_sqlite=_SQL_V9,
+        sql_postgres=_SQL_V9,
     ),
 )
 
@@ -772,6 +790,11 @@ class MeshStateStore:
     def close(self) -> None:
         with self._lock:
             self._store.close()
+
+    def use(self) -> MeshUse:
+        """What the rows say of the mesh's use (``state.mesh_use``)."""
+        with self._lock:
+            return MeshUse.from_row(self._store.fetchone(USE_SQL))
 
     def _generate_sealed_ed25519(self) -> tuple[str, str]:
         import base64 as _b64
@@ -1037,6 +1060,7 @@ class MeshStateStore:
                 """,
                 (_sha256_hex(code), str(label)[:64] if label else None, json.dumps(perms), 1 if auto_mesh else 0, expires_at, now),
             )
+        use_changed()
         return code, expires_at
 
     def consume_pairing_code(self, code: str) -> dict[str, Any] | None:
@@ -1056,11 +1080,12 @@ class MeshStateStore:
             )
             if cur.rowcount != 1:
                 return None
-            return {
-                "label": row["label"],
-                "permissions": json.loads(str(row["permissions_json"] or "[]")),
-                "auto_mesh": bool(int(row["auto_mesh"])),
-            }
+        use_changed()
+        return {
+            "label": row["label"],
+            "permissions": json.loads(str(row["permissions_json"] or "[]")),
+            "auto_mesh": bool(int(row["auto_mesh"])),
+        }
 
     def is_revoked(self, node_id: str) -> bool:
         nid = str(node_id or "").strip()
@@ -1162,6 +1187,8 @@ class MeshStateStore:
                 )
             row = self._store.fetchone("SELECT * FROM mesh_peers WHERE node_id = ?", (nid,))
         assert row is not None
+        if existing is None or "revoked" in (existing["status"], status):
+            use_changed()
         return self._row_to_peer(row)
 
     def get_peer(self, node_id: str) -> MeshPeer | None:
@@ -1189,6 +1216,8 @@ class MeshStateStore:
                 (status, active_route, now, sync_clock, node_id),
             )
             row = self._store.fetchone("SELECT * FROM mesh_peers WHERE node_id = ?", (node_id,))
+        if status == "revoked":
+            use_changed()
         return self._row_to_peer(row) if row is not None else None
 
     def update_peer_permissions(self, node_id: str, permissions: list[str] | tuple[str, ...]) -> MeshPeer | None:
@@ -1252,6 +1281,16 @@ class MeshStateStore:
             "leases_revoked": int(getattr(cur3, "rowcount", 0) or 0),
         }
 
+    def _unpair_locked(self, node_id: str, *, ts: float) -> None:
+        # Its lists too: nothing brings them up to date any more.
+        for sql in (
+            "DELETE FROM mesh_peers WHERE node_id = ?",
+            "DELETE FROM mesh_sessions WHERE owner_node_id = ?",
+            "DELETE FROM mesh_projects WHERE owner_node_id = ?",
+        ):
+            self._store.execute(sql, (node_id,))
+        self._revoke_node_live_resources_locked(node_id, ts=ts)
+
     def revoke_node_live_resources(self, node_id: str) -> dict[str, int]:
         """Revoke all active PTYs, port tunnels, and compute leases belonging to or targeting *node_id*."""
         nid = str(node_id or "").strip()
@@ -1280,8 +1319,8 @@ class MeshStateStore:
                 """,
                 (nid, ident.node_id, str(reason or "")[:256], ts, now),
             )
-            self._store.execute("DELETE FROM mesh_peers WHERE node_id = ?", (nid,))
-            self._revoke_node_live_resources_locked(nid, ts=now)
+            self._unpair_locked(nid, ts=now)
+        use_changed()
         return {
             "node_id": nid,
             "revoked_by_node_id": ident.node_id,
@@ -1308,25 +1347,23 @@ class MeshStateStore:
             ts = _validate_lamport_ts(_safe_int(lamport_ts, 0), ident.lamport_clock)
             self._advance_clock_locked(ts)
             existing = self._store.fetchone("SELECT lamport_ts FROM mesh_revocations WHERE node_id = ?", (nid,))
-            if existing is not None and int(existing["lamport_ts"]) >= ts:
-                self._store.execute("DELETE FROM mesh_peers WHERE node_id = ?", (nid,))
-                self._revoke_node_live_resources_locked(nid, ts=now)
-                return False
-            self._store.execute(
-                """
-                INSERT INTO mesh_revocations (node_id, revoked_by_node_id, reason, lamport_ts, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(node_id) DO UPDATE SET
-                    revoked_by_node_id = excluded.revoked_by_node_id,
-                    reason = excluded.reason,
-                    lamport_ts = excluded.lamport_ts
-                WHERE excluded.lamport_ts > mesh_revocations.lamport_ts
-                """,
-                (nid, str(revoked_by_node_id), str(reason or "")[:256], ts, now),
-            )
-            self._store.execute("DELETE FROM mesh_peers WHERE node_id = ?", (nid,))
-            self._revoke_node_live_resources_locked(nid, ts=now)
-        return True
+            newer = existing is None or int(existing["lamport_ts"]) < ts
+            if newer:
+                self._store.execute(
+                    """
+                    INSERT INTO mesh_revocations (node_id, revoked_by_node_id, reason, lamport_ts, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(node_id) DO UPDATE SET
+                        revoked_by_node_id = excluded.revoked_by_node_id,
+                        reason = excluded.reason,
+                        lamport_ts = excluded.lamport_ts
+                    WHERE excluded.lamport_ts > mesh_revocations.lamport_ts
+                    """,
+                    (nid, str(revoked_by_node_id), str(reason or "")[:256], ts, now),
+                )
+            self._unpair_locked(nid, ts=now)
+        use_changed()
+        return newer
 
     # ── Unified Catalog: Projects & Sessions ──────────────────────────────
 
@@ -3038,7 +3075,8 @@ class MeshStateStore:
             )
             row = self._store.fetchone("SELECT * FROM mesh_relay_endpoints WHERE relay_id = ?", (rid,))
             assert row is not None
-            return dict(row)
+        use_changed()
+        return dict(row)
 
     def list_relay_endpoints(self, *, active_only: bool = True) -> list[dict[str, Any]]:
         sql = (
@@ -3707,7 +3745,8 @@ class MeshStateStore:
             )
             row = self._store.fetchone("SELECT * FROM mesh_compute_leases WHERE lease_id = ?", (lease_id,))
             assert row is not None
-            return self._row_to_lease(row)
+        use_changed()  # It runs out at a time of its own, in use or not.
+        return self._row_to_lease(row)
 
     def heartbeat_compute_lease(
         self,
@@ -3794,6 +3833,7 @@ class MeshStateStore:
 
 
 _DEFAULT_STORE: MeshStateStore | None = None
+ask_store(lambda: _DEFAULT_STORE)
 _STORE_LOCK = threading.Lock()
 _MESH_STORE_REGISTRY: weakref.WeakValueDictionary[str, MeshStateStore] = weakref.WeakValueDictionary()
 
@@ -3814,15 +3854,10 @@ def resolve_mesh_store_for_owner(owner_node_id: str | None = None) -> MeshStateS
             reg = _MESH_STORE_REGISTRY.get(oid)
             if reg is not None:
                 return reg
-        has_default = (
-            _DEFAULT_STORE is not None
-            or (get_state_dir() / "agents" / "mesh_federation.db").exists()
-            or configured_relational_dialect() == "postgres"
-        )
-        if not has_default:
-            return None
         default = _DEFAULT_STORE
     if default is None:
+        if not mesh_in_use():
+            return None
         default = get_mesh_state_store()
     if oid and str(default.get_identity().node_id or "").strip() != oid:
         return None
@@ -3834,6 +3869,7 @@ def get_mesh_state_store() -> MeshStateStore:
     with _STORE_LOCK:
         if _DEFAULT_STORE is None:
             _DEFAULT_STORE = MeshStateStore()
+            forget()
         return _DEFAULT_STORE
 
 
@@ -3846,6 +3882,7 @@ def reset_mesh_state_store() -> None:
                 _DEFAULT_STORE.close()
             finally:
                 _DEFAULT_STORE = None
+    forget()
 
 
 __all__ = [

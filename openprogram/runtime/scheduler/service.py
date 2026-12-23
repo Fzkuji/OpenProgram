@@ -68,6 +68,20 @@ def _validate_watch(task_type: str, watch: Any) -> str | None:
     return watch
 
 
+def _wake_origin(task_type: str, wake: bool, previous: dict | None = None) -> str | None:
+    """Only a one-time wake created by an executing turn has that turn's lifetime."""
+    if task_type != "once" or not wake:
+        return None
+    if previous and previous.get("type") == "once" and previous.get("wake"):
+        spec, error = store._verify_execution_spec(previous.get("execution"))
+        if error:
+            raise ValueError(error)
+        return spec.get("origin_execution_id")
+    from openprogram.runtime.execution.run_control import get_current_execution_id
+
+    return get_current_execution_id()
+
+
 def create_task(
     *,
     title: str,
@@ -169,6 +183,7 @@ def create_task(
             authority=authority,
             memory_refs=refs,
             wake=bool(wake),
+            origin_execution_id=_wake_origin(task_type, bool(wake)),
             watch=watch,
             input_data=input_data if body_kind == "workflow" else None,
         )
@@ -310,6 +325,7 @@ def update_task(
                 memory_refs=refs,
                 wake=bool(updated.get("wake")),
                 origin=origin,
+                origin_execution_id=_wake_origin(task_type, bool(updated.get("wake")), current),
                 watch=watch,
                 input_data=updated.get("input_data") if body_kind == "workflow" else None,
             )

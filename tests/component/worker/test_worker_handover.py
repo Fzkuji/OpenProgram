@@ -205,6 +205,36 @@ def test_a_service_that_cannot_run_two_workers_is_restarted_by_its_manager(prede
     assert lifecycle.restart_worker() == 7
 
 
+def test_the_job_of_a_successor_that_does_not_take_over_is_unloaded(predecessor, monkeypatch):
+    """launchd starts a job that failed again and again, beside the worker that goes on."""
+    unloaded = []
+    monkeypatch.setattr(services, "start_successor", lambda pid: handover.request(pid, job="next") or 0)
+    monkeypatch.setattr(services, "successor_running", lambda: False)
+    monkeypatch.setattr(services, "cancel_successor", unloaded.append)
+    assert lifecycle.prepare_successor() is False
+    assert unloaded == ["next"] and handover.on_disk() is None
+
+
+def test_a_request_left_by_a_process_that_ended_is_cancelled_after_it_expired(state, monkeypatch):
+    handover.request(1, job="next")
+    monkeypatch.setattr(handover.time, "time", lambda: 2**40)
+    unloaded = []
+    monkeypatch.setattr(services, "cancel_successor", unloaded.append)
+    assert handover.current() is None
+    lifecycle.cancel_successor()
+    assert unloaded == ["next"]
+
+
+def test_the_job_that_runs_the_worker_is_not_unloaded_for_an_old_request(state, monkeypatch):
+    """A computer that went down during a handover starts the worker at login under the job the request names."""
+    handover.request(1, job="next")
+    unloaded = []
+    monkeypatch.setattr(lifecycle, "current_worker_pid", lambda: 2)
+    monkeypatch.setattr(services, "cancel_successor", unloaded.append)
+    lifecycle.cancel_successor()
+    assert unloaded == [] and handover.on_disk() is None
+
+
 def test_stopping_the_worker_withdraws_the_request_before_anything_else(state, monkeypatch):
     handover.request(1)
     seen = []

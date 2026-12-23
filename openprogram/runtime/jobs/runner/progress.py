@@ -1,23 +1,9 @@
 """JobRunner progress operations."""
 from __future__ import annotations
-import json
 import time
+from openprogram.host._platform import background_passes
 from openprogram.runtime.jobs.runner import shared
-
-
-def _card_attach(node) -> tuple[dict, dict]:
-    """An attach card's ``attach`` dict and its ``extra`` JSON, as copies.
-    The top-level ``metadata.attach`` wins; ``extra.attach`` is where older
-    cards kept it."""
-    md = node.metadata or {}
-    extra_raw = md.get("extra")
-    try:
-        extra_json = json.loads(extra_raw) if isinstance(extra_raw, str) else dict(extra_raw or {})
-    except Exception:
-        extra_json = {}
-    if not isinstance(extra_json, dict):
-        extra_json = {}
-    return dict(md.get("attach") or extra_json.get("attach") or {}), extra_json
+from openprogram.state.store.session.reading.parts import attach_of, extra_of, extra_text
 
 
 class ProgressOperations:
@@ -34,7 +20,7 @@ class ProgressOperations:
                 busy = bool(self._jobs)
             if busy:
                 self._budget_tick()
-            self._budget_wake.wait(self._budget_timeout() if busy else shared._DISPATCH_RESYNC_SECS)
+            background_passes.wait(self._budget_wake, self._budget_timeout() if busy else shared._DISPATCH_RESYNC_SECS)
 
 
     def _budget_timeout(self) -> float:
@@ -366,7 +352,7 @@ class ProgressOperations:
             # ContextCommit that ended up on its branch. The existing
             # _run_spawn does this in synchronous mode — we mirror.
             source_commit_id = None
-            if job.head_id and not _card_attach(node)[0].get("source_commit_id"):
+            if job.head_id and not (attach_of(node) or {}).get("source_commit_id"):
                 try:
                     from openprogram.state.store.session.context_commit.store import (
                         load_commit_for_head,
@@ -407,7 +393,7 @@ class ProgressOperations:
             # errored / cancelled jobs remain visible so the user
             # can see what failed.
             # A /spawn the user waited on keeps its branch listed.
-            keeps_branch = job.wait and not _card_attach(node)[0].get("tool_call_id")
+            keeps_branch = job.wait and not (attach_of(node) or {}).get("tool_call_id")
             if (
                 card_session == target_session
                 and job.head_id
@@ -422,17 +408,15 @@ class ProgressOperations:
             # Update the persisted node's metadata + output text, merged
             # into the card as it is now.
             def settle(current) -> dict:
-                card, extra_json = _card_attach(current)
-                card.update(attach)
+                card = {**(attach_of(current) or {}), **attach}
                 if source_commit_id and not card.get("source_commit_id"):
                     card["source_commit_id"] = source_commit_id
-                extra_json["attach"] = card
                 return {
                     "output": job.result_text or error_text or job.error or current.output or "",
                     # The same attach dict goes on the top-level
                     # ``metadata.attach`` field, which readers check first,
                     # and into ``extra``, the older place for it.
-                    "metadata": {"extra": json.dumps(extra_json, default=str), "attach": card},
+                    "metadata": {"extra": extra_text({**extra_of(current), "attach": card}), "attach": card},
                 }
 
             try:
@@ -478,7 +462,7 @@ class ProgressOperations:
             )
 
 
-    def _dispatch_followup(self, job: shared.Job, *more: shared.Job) -> None:
+    def _dispatch_followup(self, job: shared.Job, *more: shared.Job, batch_id: str | None = None) -> None:
         """Start the turn that tells the sender its background job(s)
         ended (agent/job/notices.py decides when). Several jobs that
         finished while the sender was busy share one turn.
@@ -499,10 +483,15 @@ class ProgressOperations:
         Runs on a daemon thread so the caller doesn't block, and holds
         the delivery session's follow-up lock so two notices still
         append in sequence rather than both reading the same HEAD.
+
+        ``batch_id`` names the notice entries the turn carries
+        (``notices._take``): they are told once the turn is admitted, and
+        given back when it is not.
         """
         if not job.parent_session_id:
             return
         jobs = [job, *more]
+        from openprogram.runtime.jobs import notices
         from openprogram.runtime.jobs.notices import deliver_session_of, notice_items, notice_text
         # Deliver back to the INITIATOR's session. Same-session spawn:
         # caller_session_id is None → parent_session_id. Cross-session
@@ -528,68 +517,96 @@ class ProgressOperations:
                 if anc and anc not in self_addrs and anc not in chain_ancestors:
                     chain_ancestors.append(anc)
 
-        def _go():
+        def _admit():
+            """The adapter and the admitted turn; raises when none was admitted."""
+            from openprogram.runtime.agent.turns.request import TurnRequest
+            from openprogram.runtime import conversation_link
+            from openprogram.state.authority import runtime_authority
+            from openprogram.state.memory.policy import source_writable
+            memory_override = None if all(
+                source_writable(j.parent_session_id, j.head_id) for j in jobs
+            ) else {"mode": "read_only"}
+            marks = [(self._execution_store.get_job_agent_input(j.id) or {}).get("turn_request") or {} for j in jobs]
+            # The result returns to the branch of the turn that started
+            # the job, even when the person selected another meanwhile.
+            caller_branch = conversation_link.branch_holding(deliver_session, job.caller_msg_id or job.parent_msg_id)
+            deliver_agent_id = job.agent_id or "main"
             try:
-                from openprogram.runtime.agent.turns.request import TurnRequest
-                from openprogram.runtime import conversation_link
-                from openprogram.state.authority import runtime_authority
-                from openprogram.state.memory.policy import source_writable
-                memory_override = None if all(
-                    source_writable(j.parent_session_id, j.head_id) for j in jobs
-                ) else {"mode": "read_only"}
-                marks = [(self._execution_store.get_job_agent_input(j.id) or {}).get("turn_request") or {} for j in jobs]
-                # The result returns to the branch of the turn that started
-                # the job, even when the person selected another meanwhile.
-                caller_branch = conversation_link.branch_holding(deliver_session, job.caller_msg_id or job.parent_msg_id)
-                deliver_agent_id = job.agent_id or "main"
-                try:
-                    from openprogram.runtime.context.session_database import default_db
-                    from openprogram.state.store.session.branch_config import config_for_branch
-                    sess_row = default_db().get_session(deliver_session) or {}
-                    branch_cfg = config_for_branch(sess_row, caller_branch or sess_row.get("active_branch_id"))
-                    deliver_agent_id = str(branch_cfg.get("agent_id") or sess_row.get("agent_id") or deliver_agent_id)
-                except Exception:  # noqa: BLE001 - fall back to recorded agent id
-                    shared._log.debug("failed resolving branch agent_id for session %s", deliver_session, exc_info=True)
-                req = TurnRequest(
-                    **({"branch_id": caller_branch} if caller_branch else {}),
-                    session_id=deliver_session,
-                    automation=next((mark["automation"] for mark in marks if mark.get("automation")), None),
-                    detached=any(mark.get("detached") for mark in marks),
-                    memory_policy_override=memory_override,
-                    user_text=notice_text(jobs),
-                    notice=notice_items(jobs),
-                    agent_id=deliver_agent_id,
-                    source="job_followup",
-                    **conversation_link.conversation_permission(deliver_session),
-                    **runtime_authority(job, "job_followup"),
-                    # branch_from is left at INHERIT_PARENT: the dispatcher
-                    # resolves it to the tip of the turn's branch (the
-                    # delivery session's HEAD while that branch is selected)
-                    # and advances it, which is exactly the serial chain
-                    # this method's docstring describes.
-                )
-                from openprogram.runtime.events import emit_ws_frame
-                # The notice turn streams to the open chat like any turn.
-                adapter = conversation_link.agent_adapter(event_sink=emit_ws_frame)
-                admission = adapter.admit(
-                    req,
-                    trusted_actor=runtime_authority(job, "job_followup"),
-                    user_message_id=req.user_msg_id,
-                    config_snapshot_ref=f"job-followup:{job.id}",
-                )
-                shared.asyncio.run(adapter.activate(admission))
+                from openprogram.runtime.context.session_database import default_db
+                from openprogram.state.store.session.branch_config import config_for_branch
+                sess_row = default_db().get_session(deliver_session) or {}
+                branch_cfg = config_for_branch(sess_row, caller_branch or sess_row.get("active_branch_id"))
+                deliver_agent_id = str(branch_cfg.get("agent_id") or sess_row.get("agent_id") or deliver_agent_id)
+            except Exception:  # noqa: BLE001 - fall back to recorded agent id
+                shared._log.debug("failed resolving branch agent_id for session %s", deliver_session, exc_info=True)
+            req = TurnRequest(
+                **({"branch_id": caller_branch} if caller_branch else {}),
+                session_id=deliver_session,
+                automation=next((mark["automation"] for mark in marks if mark.get("automation")), None),
+                detached=any(mark.get("detached") for mark in marks),
+                memory_policy_override=memory_override,
+                user_text=notice_text(jobs),
+                notice=notice_items(jobs),
+                agent_id=deliver_agent_id,
+                source="job_followup",
+                **conversation_link.conversation_permission(deliver_session),
+                **runtime_authority(job, "job_followup"),
+                # branch_from is left at INHERIT_PARENT: the dispatcher
+                # resolves it to the tip of the turn's branch (the
+                # delivery session's HEAD while that branch is selected)
+                # and advances it, which is exactly the serial chain
+                # this method's docstring describes.
+            )
+            from openprogram.runtime.events import emit_ws_frame
+            # The notice turn streams to the open chat like any turn.
+            adapter = conversation_link.agent_adapter(event_sink=emit_ws_frame)
+            admission = adapter.admit(
+                req,
+                trusted_actor=runtime_authority(job, "job_followup"),
+                user_message_id=req.user_msg_id,
+                config_snapshot_ref=f"job-followup:{job.id}",
+                **({"admission_key": notices.followup_key(batch_id)} if batch_id else {}),
+            )
+            return adapter, admission
+
+        def _go():
+            job_ids = [j.id for j in jobs]
+            try:
+                adapter, admission = _admit()
             except Exception:
-                # Best-effort — don't blow up if the caller session is
-                # gone or the dispatcher errors.
-                shared._log.warning("job notice turn failed for %s", deliver_session, exc_info=True)
-            finally:
-                # An answer held for these replies (a message this
-                # conversation passed on, notices.hold) goes on now.
-                from openprogram.runtime.jobs.notices import answered
+                # The caller session may be gone, or its store locked.
+                shared._log.warning("job notice turn not admitted for %s", deliver_session, exc_info=True)
+                if batch_id:
+                    notices.not_admitted(deliver_session, batch_id, job_ids)
+                else:
+                    _answered(job_ids)
+                return
+            recorded = True
+            if batch_id:
                 try:
-                    answered(deliver_session, [j.id for j in jobs])
+                    notices.admitted(deliver_session, batch_id)
                 except Exception:
-                    shared._log.warning("answered replies not recorded for %s", deliver_session, exc_info=True)
+                    # Left in flight; the admission found by its key settles it.
+                    recorded = False
+                    shared._log.warning("told notices not recorded for %s", deliver_session, exc_info=True)
+            try:
+                shared.asyncio.run(adapter.activate(admission))
+            except Exception as exc:
+                shared._log.warning("job notice turn failed for %s", deliver_session, exc_info=True)
+                self._end_unstarted_notice(adapter, admission, batch_id, jobs, exc)
+            finally:
+                _answered(job_ids)
+                if batch_id and not recorded:
+                    # Not before the turn ended: settling it also answers its jobs.
+                    notices.not_admitted(deliver_session, batch_id, job_ids)
+
+        def _answered(job_ids):
+            # An answer held for these replies (a message this
+            # conversation passed on, notices.hold) goes on now.
+            try:
+                notices.answered(deliver_session, job_ids)
+            except Exception:
+                shared._log.warning("answered replies not recorded for %s", deliver_session, exc_info=True)
 
         def _serial():
             # A fresh thread starts with empty ContextVars, so the chain
@@ -624,3 +641,22 @@ class ProgressOperations:
 
         shared.threading.Thread(target=_serial, daemon=True).start()
 
+    @staticmethod
+    def _end_unstarted_notice(adapter, admission, batch_id, jobs, exc) -> None:
+        """An admitted notice turn did not start: end it and say so in the
+        conversation. A turn that wrote its message has its own reply for
+        that, and one a stopping Worker cut off stays for the next Worker."""
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.runtime.execution.model import ExecutionStatus
+        from openprogram.runtime.jobs import notices
+        try:
+            adapter.fail_admission(admission, reason_code="job_followup_activation_failed",
+                                   failure_text=f"The turn could not start: {exc}")
+            ended = adapter.store.get_execution(admission.execution_id)
+            if not batch_id or ended is None or ended.status is not ExecutionStatus.FAILED:
+                return
+            message_id = adapter.store.get_execution_input(admission.execution_id).user_message_id
+            if not default_db().message_exists(admission.session_id, message_id):
+                notices.report_undelivered(admission.session_id, batch_id, jobs)
+        except Exception:
+            shared._log.warning("failed job notice turn not reported in %s", admission.session_id, exc_info=True)

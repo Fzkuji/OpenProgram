@@ -78,7 +78,7 @@ export function VersionsSettings() {
               <div
                 key={version.id}
                 data-slot="version-row"
-                className="grid grid-cols-[6rem_4.5rem_1fr_auto] items-center gap-x-3 py-3 min-h-13"
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3 min-h-13 sm:grid sm:grid-cols-[6rem_4.5rem_1fr_auto]"
               >
                 <span className="font-medium">{versionName(version, text)}</span>
                 <span className="flex">

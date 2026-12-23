@@ -1203,20 +1203,21 @@ _followed: dict[str, float] = {"at": float("-inf")}
 _busy = threading.Lock()
 
 
-def keep_due(now: Optional[float] = None) -> None:
+def keep_due(now: Optional[float] = None) -> bool:
     """Start, on a thread of its own, what is due of the remotes: each list
     read again every :data:`LIST_EVERY`, each Library taken in every
     :data:`LIBRARY_EVERY`, the agents' picks followed every
-    :data:`PICKS_EVERY`. Nothing is asked while no remote is here."""
+    :data:`PICKS_EVERY`. Whether there is any: nothing is asked while no
+    remote is here."""
     every = remotes()
     if not every and not _lists and not _library_at:
         if _followers:
             stop_following()
-        return
+        return False
     keep_followed()
-    if not _busy.acquire(blocking=False):
-        return
-    threading.Thread(target=_keep, args=(every, now), name="remote-openprogram", daemon=True).start()
+    if _busy.acquire(blocking=False):
+        threading.Thread(target=_keep, args=(every, now), name="remote-openprogram", daemon=True).start()
+    return True
 
 
 def _keep(every: dict[str, dict[str, Any]], now: Optional[float]) -> None:

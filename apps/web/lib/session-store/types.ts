@@ -124,6 +124,8 @@ export interface AskOne {
 export interface ComposerSettings {
   /** Stable identity of the branch whose settings are currently loaded. */
   active_branch_id?: string | null;
+  /** A checkout selected a branch whose controls have not loaded yet. */
+  branchSettingsPending?: boolean;
   /** First-turn Agent intent, scoped and persisted with this composer draft. */
   agentInvocation?: import("@/lib/agents/start-conversation").AgentConversationIntent;
   thinking: string;
@@ -547,6 +549,7 @@ export interface ConvSummary {
 
 export interface RunningTask {
   session_id: string;
+  branch_id?: string;
   msg_id: string;
   /** The reply row the server writes for this turn, as the server names it. */
   reply_id?: string;

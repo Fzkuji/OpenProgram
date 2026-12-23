@@ -26,7 +26,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from openprogram.host._platform import changes
 from openprogram.state.paths import get_config_path
+
+#: Signalled after this process wrote the configuration.
+CONFIG_TOPIC = "configuration"
 
 
 def _document(path, raw: bytes | None) -> dict[str, Any]:
@@ -177,6 +181,7 @@ def write_config(cfg: dict[str, Any], *, expected_revision: str | None = None):
         expected_revision=expected_revision,
     )
     clear_config_cache()
+    changes.signal(CONFIG_TOPIC)
     return res
 
 
@@ -221,4 +226,5 @@ def update_config(
             expected_revision=expected_revision,
         )
     clear_config_cache()
+    changes.signal(CONFIG_TOPIC)
     return updated

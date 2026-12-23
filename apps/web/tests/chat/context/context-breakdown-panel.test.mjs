@@ -21,11 +21,14 @@ const rendered = (node) => node?.nodeType !== 1
 window.Element.prototype.getClientRects = function getClientRects() {
   return this.isConnected && rendered(this) ? [this.getBoundingClientRect()] : [];
 };
-const { createElement: h } = await import("react");
+const { createElement: h, Profiler } = await import("react");
 const { renderToStaticMarkup } = await import("react-dom/server");
 const { ContextBreakdownPanel } = await import("../../../components/chat/badges/context-breakdown-panel.tsx");
 const { ContextBadge } = await import("../../../components/chat/badges/context-badge.tsx");
 const cache = await import("../../../lib/chat/context-breakdown-cache.ts");
+const {
+  acceptSessionLoad, cancelViewReads, disposeSessionLoads, failSessionLoad, requestSessionLoad,
+} = await import("../../../lib/runtime-bridge/session/session-load.ts");
 const { setSocket } = await import("../../../lib/runtime-bridge/state.ts");
 const { SessionScopeProvider } = await import("../../../lib/session-store/session-scope.tsx");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
@@ -164,6 +167,66 @@ describe("ContextBreakdownPanel", () => {
 });
 
 describe("ContextBadge", () => {
+  test("a cached switch ignores read progress and identical ring values, while real changes stay live", async () => {
+    const sid = "badge-return";
+    const first = { total_used: 10, window: 100, basis: "measured", model: "alpha", tools: [] };
+    cache.writeContextBreakdownCache(sid, "h", first);
+    useSessionStore.setState({ currentSessionId: sid, heads: { [sid]: "h" } });
+    let commits = 0;
+    const state = useSessionStore.getState();
+    view = await render(h(SessionScopeProvider, { sid },
+      h(Profiler, { id: "ring", onRender: () => { commits++; } }, h(ContextBadge))));
+    const offset = () => Number(view.container.querySelectorAll(".context-ring-badge circle")[1].getAttribute("stroke-dashoffset"));
+    const mounted = commits;
+    await view.act(() => state.setTranscriptReadStatus(sid, "loading"));
+    await view.act(() => cache.writeContextBreakdownCache("other-chat", "h", { total_used: 15 }));
+    await view.act(() => cache.writeContextBreakdownCache(sid, "h", { ...first, messages: 8 }));
+    await view.act(() => state.setTranscriptReadStatus(sid, "ready"));
+    assert.equal(commits, mounted, "no extra commits for a read that changes no ring fields");
+    assert.deepEqual(fetches, [], "the complete snapshot needs no parallel read");
+    const write = (patch) => view.act(() => cache.writeContextBreakdownCache(sid, "h", { ...first, ...patch }));
+    await write({ model: "beta" });
+    assert.ok(commits > mounted, "a model change alone updates the tip");
+    const old = offset();
+    await write({ model: "beta", window: 50 });
+    assert.ok(offset() < old, "the model window changes the ring at the same head");
+    await view.act(() => view.container.querySelector(".context-ring-badge").click());
+    await write({ model: "beta", window: 50, total_used: 25 });
+    assert.match(document.querySelector(".context-breakdown-panel").textContent, /25 \/ 50/);
+    assert.ok(Math.abs(offset() - 5 * Math.PI) < 1e-9, "the open panel and ring agree");
+  });
+
+  test("only the settled read's current head may warm the context, even after failure", async () => {
+    const sid = "badge-reread";
+    const commands = [];
+    const socket = { readyState: 1, send: (raw) => commands.push(JSON.parse(raw)) };
+    setSocket(socket);
+    useSessionStore.setState({ currentSessionId: sid, heads: { [sid]: "old" } });
+    const load = () => requestSessionLoad({ action: "load_session", session_id: sid });
+    try {
+      load();
+      view = await render(h(SessionScopeProvider, { sid }, h(ContextBadge)));
+      assert.deepEqual(fetches, [], "reading the transcript has priority");
+      await view.act(() => acceptSessionLoad(socket, { id: sid, request_id: commands.at(-1).request_id }, () => {
+        useSessionStore.getState().setHead(sid, "new");
+        cache.writeContextBreakdownCache(sid, "new", { total_used: 5, window: 10, tools: [] });
+      }));
+      assert.deepEqual(fetches, [], "the read supplied the new head's own snapshot");
+      await view.act(load);
+      await view.act(() => useSessionStore.getState().setHead(sid, "next"));
+      assert.deepEqual(fetches, []);
+      globalThis.fetch = async (url) => { fetches.push(url); throw new Error("offline"); };
+      await view.act(() => failSessionLoad(socket, { request_id: commands.at(-1).request_id }));
+      assert.deepEqual(fetches, ["/api/sessions/badge-reread/context?head_id=next"]);
+      const offset = Number(view.container.querySelectorAll(".context-ring-badge circle")[1].getAttribute("stroke-dashoffset"));
+      assert.ok(Math.abs(offset - 5 * Math.PI) < 1e-9, "a failed refresh preserves the existing estimate");
+      await view.act(load);
+      await view.act(() => useSessionStore.getState().setHead(sid, "closed"));
+      await view.act(() => cancelViewReads(sid));
+      assert.equal(fetches.length, 1, "closing a view must not start its deferred read");
+    } finally { disposeSessionLoads(socket); }
+  });
+
   // A new chat before its first context_stats: the card showed the cached
   // estimate while the ring read only the (empty) stats and said "Context 0".
   test("before any context_stats the ring fills from the snapshot the card shows", async () => {

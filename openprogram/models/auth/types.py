@@ -109,6 +109,9 @@ class Credential:
     enabled: bool = True
     status: CredentialStatus = "ready"
     cooldown_until_ms: int = 0
+    #: When the last rate limit was first reported. A request sent before it
+    #: and refused after it met the same limit, not another one.
+    cooldown_since_ms: int = 0
     #: model id -> ms until which this credential is not used for that model.
     blocked_models: dict = field(default_factory=dict)
     #: ``{"code", "message", "at"}`` of the last failure, or ``None``.
@@ -119,7 +122,8 @@ class Credential:
     #: ``use_count`` it is read from the provider's ``usage.json``, never
     #: from ``credentials.json``.
     uses_today: int = field(default=0, compare=False)
-    #: Consecutive throttles; doubles the next cooldown, reset by a success.
+    #: Consecutive rate limits, each counted once however many requests it
+    #: refused; doubles the next cooldown, reset by a success.
     strikes: int = 0
     created_at_ms: int = field(default_factory=lambda: int(time.time() * 1000))
     updated_at_ms: int = field(default_factory=lambda: int(time.time() * 1000))
@@ -171,6 +175,7 @@ class Credential:
             "enabled": self.enabled,
             "status": self.status,
             "cooldown_until_ms": self.cooldown_until_ms,
+            "cooldown_since_ms": self.cooldown_since_ms,
             "blocked_models": dict(self.blocked_models),
             "last_error": self.last_error,
             "last_used_at_ms": self.last_used_at_ms,
@@ -199,6 +204,7 @@ class Credential:
             enabled=bool(d.get("enabled", True)),
             status=d.get("status") or "ready",
             cooldown_until_ms=int(d.get("cooldown_until_ms") or 0),
+            cooldown_since_ms=int(d.get("cooldown_since_ms") or 0),
             blocked_models={str(k): int(v) for k, v in (d.get("blocked_models") or {}).items()},
             last_error=d.get("last_error") if isinstance(d.get("last_error"), dict) else None,
             last_used_at_ms=int(d.get("last_used_at_ms") or 0),

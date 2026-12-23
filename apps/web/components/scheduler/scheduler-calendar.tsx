@@ -177,7 +177,8 @@ export default function SchedulerCalendar({ tasks, locale, onOpenTask, onCreateA
         const scroller = root.querySelector<HTMLElement>(".sx__view-container");
         if (!scroller) return;
         const height = grid.clientHeight || WEEK_GRID_HEIGHT;
-        const target = Math.round((height / 24) * DEFAULT_SCROLL_HOUR);
+        // Pull back 16px above the 08:00 gridline so the vertically centered 8 AM / 8时 label is never decapitated.
+        const target = Math.max(0, Math.round((height / 24) * DEFAULT_SCROLL_HOUR) - 16);
         if (typeof scroller.scrollTo === "function") {
           scroller.scrollTo({ top: target, behavior: "instant" as ScrollBehavior });
         } else {

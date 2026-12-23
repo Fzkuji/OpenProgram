@@ -32,6 +32,8 @@ import logging
 import threading
 from typing import Any, Optional
 
+from openprogram.state.store.session.reading.parts import attach_of
+
 _log = logging.getLogger(__name__)
 
 
@@ -657,7 +659,6 @@ def write_attach_pointer_for_spawn(
     here by the full row. A result with no head can only close an existing
     placeholder, because a new row would have nothing to open.
     """
-    import json as _json
     import time as _time
     import uuid as _uuid
 
@@ -705,7 +706,7 @@ def write_attach_pointer_for_spawn(
             # as it is now, not the copy read above, so its usage and
             # execution fields stay.
             def settle(current) -> dict:
-                merged = dict((current.metadata or {}).get("attach") or {})
+                merged = dict(attach_of(current) or {})
                 if not delivery:
                     merged.pop("delivery", None)
                 # A field this caller could not fill (no commit found, no
@@ -730,7 +731,7 @@ def write_attach_pointer_for_spawn(
                 "timestamp": _time.time(),
                 "is_error": failed,
                 "agent_id": chosen_agent,
-                "extra": _json.dumps({"attach": attach}, default=str),
+                "attach": dict(attach),
             }, advance_head=False)
         # Hide the spawned sub-branch from the Branches panel — its
         # content is now reachable from main via the attach pointer.
@@ -781,7 +782,6 @@ def write_attach_placeholder_for_spawn(
     path that ends the job patches it. ``delivery="tool_result"`` keeps the
     row out of the next request: the reply arrives as the tool's result.
     """
-    import json as _json
     import time as _time
     import uuid as _uuid
 
@@ -819,7 +819,7 @@ def write_attach_placeholder_for_spawn(
             "timestamp": _time.time(),
             "is_error": False,
             "agent_id": chosen_agent,
-            "extra": _json.dumps({"attach": attach}, default=str),
+            "attach": dict(attach),
         }, advance_head=False)
         return attach_node_id
     except Exception:

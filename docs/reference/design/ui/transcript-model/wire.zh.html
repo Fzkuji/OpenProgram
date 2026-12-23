@@ -12,9 +12,20 @@
 <tr><th scope="row"><code translate="no">session_loaded</code></th><td><code translate="no">messages</code> 和 <code translate="no">history</code> 替换为 <code translate="no">turns</code> 和 <code translate="no">window</code>；其余字段不变</td></tr>
 <tr><th scope="row"><code translate="no">session_history_page</code></th><td><code translate="no">{ id, turns, window, request_id, action }</code></td></tr>
 <tr><th scope="row"><code translate="no">sub_agent_transcript</code></th><td>其视图键的 <code translate="no">turns</code> 和 <code translate="no">window</code></td></tr>
-<tr><th scope="row"><code translate="no">chat_ack</code></th><td>socket 未持有该会话视图时增加 <code translate="no">first_read: { turns, window }</code>。函数和重试确认增加聊天确认已带的 <code translate="no">client_request_id</code>。</td></tr>
+<tr><th scope="row"><code translate="no">chat_ack</code></th><td>首次发送成功后，确认帧返回 <code translate="no">client_request_id</code>。函数和重试的确认帧也返回此标识。连接上还没有该会话的视图时，确认帧附带 <code translate="no">first_read: { turns, window }</code>。重复发送通过 <code translate="no">chat_response.data.code</code> 确认同一请求，不带 <code translate="no">retry_query</code>。错误帧有独立的消息标识。</td></tr>
+<tr><th scope="row"><code translate="no">request_pending</code></th><td>已预留，执行尚未持久化。保留待确认消息。如果仍未收到确认，等待 <code translate="no">retry_after_ms</code> 毫秒后使用原内容、原 <code translate="no">client_request_id</code> 和新的 <code translate="no">request_id</code> 重试。</td></tr>
+<tr><th scope="row"><code translate="no">request_admitted</code></th><td>原始命令与已持久化的指纹相同。用 <code translate="no">execution_id</code> 和 <code translate="no">original_msg_id</code> 核对对应消息。执行快照包含 <code translate="no">status</code> 和 <code translate="no">status_version</code>。</td></tr>
+<tr><th scope="row"><code translate="no">request_conflict</code></th><td>命令不同或原内容无法核验。标识指向初始执行和消息。保留未发送内容供用户核对。</td></tr>
+<tr><th scope="row"><code translate="no">run_state</code></th><td><code translate="no">get_run_state</code> 可用 <code translate="no">request_id</code> 标识一次读取。Worker 仅向这次调用的发起者返回该标识。空闲响应只能解除发起此次读取的回合的等待。</td></tr>
+<tr><th scope="row"><code translate="no">operation_error</code></th><td>聊天消息的每次传输都有独立的 <code translate="no">request_id</code>。错误只回答它所标明的那次传输。错误码说明消息被拒绝，还是可能正在运行，见<a href="../turn-lifecycle/send-queue-reliability.zh.html#send-refusal">处理程序之前的拒绝</a>。<code translate="no">load_session</code> 的错误只对页面仍在等待的读取有效。</td></tr>
 </tbody>
 </table>
+<p>普通聊天的确认帧和匹配的重放回执用 <code translate="no">admitted_branch_id</code> 标明接收该请求的分支。只有请求标识匹配时，客户端才能据此把新会话的草稿关联到首个分支。</p>
+<p>回执不改变当前选择。缺少分支标识时，不能据此将消息投递到其他分支。确认帧中的 <code translate="no">branch_id</code> 仍标明消息显式指定的旁支。</p>
+<p><strong>恢复已完成的回合。</strong>收到匹配的终态回执后，客户端通过 <code translate="no">load_session</code> 读取一次转录和分支列表。如果普通 ACK 先到，终态回执必须与请求、用户消息和执行都匹配，且版本不低于当前版本。切换会话后，回复仍归原会话。</p>
+<p>客户端按会话保存当前连接上最近确认的请求，缓存有容量上限。清除运行指示或停止执行后，仍可恢复转录。新发送的请求取代旧请求。收到 ACK 前和等待停止期间，运行快照和有序执行事件都会推进已知版本。</p>
+<p>等待 ACK 时，客户端为同一会话中尚未绑定到请求的执行暂存版本，记录数设有上限。请求确定执行标识后，只使用这一执行的版本。连接断开时清除这些记录。匹配的终态回执只解除一次队列等待。回执不会将旧执行设为当前回合。</p>
+<p>回合结束后的迟到 ACK 不改变草稿、当前会话或运行状态。Web 客户端忽略同一连接上版本较旧的 <code translate="no">first_read</code> 和 <code translate="no">session_loaded</code>。Worker 重启后，新连接可以建立新的版本序列。</p>
 <p><strong>新帧。</strong></p>
 <pre translate="no" tabindex="0">transcript_update { session_id, view, previous, revision, changes: [...] }
   turn_upsert   { turn, afterTurnId }
@@ -31,15 +42,27 @@ view_closed     { session_id, view }    critical</pre>
 <p>一个轮次的每个 <code translate="no">chat_response</code> 都带回复的 <code translate="no">row_id</code>，由该轮次的 <code translate="no">naming_reply_row</code> 包装加上。浏览器按这些 id 查找行，从不由一个 id 构造另一个。</p>
 <p><strong><code translate="no">ws_delivery.py</code>。</strong></p>
 <ul>
-<li>新帧种类 <code translate="no">transcript</code>，绝不替换或淘汰。溢出时移除该会话已排队的 transcript 帧并入队一个 critical <code translate="no">transcript_gap</code>；该会话后续的 transcript 帧被丢弃，直到这个 gap 离开队列。<code translate="no">_evict_replaceable_for</code> 把一个会话的 transcript 帧折叠成一个 gap，而不是移除。</li>
-<li><code translate="no">_merge_adjacent</code> 只在同一 <code translate="no">item_id</code> 按 <code translate="no">offset</code> 连续时合并流式文本。</li>
-<li>读取进行中时，在 <code translate="no">QueuedWebSocket</code> 上按会话暂存会写行的帧。</li>
+<li>发送队列溢出时，移除受影响会话的待发记录更新，在协议 3 中同时移除该会话的文本和思考增量。入队一个关键的 <code translate="no">transcript_gap</code> 帧，在它离开队列前略过同一会话后续的行更新。客户端重新读取该会话。</li>
+<li><code translate="no">_merge_adjacent</code> 只合并同一 <code translate="no">item_id</code> 按 <code translate="no">offset</code> 连续的流式文本。每个合并块最多 32 KiB。</li>
+<li><code translate="no">QueuedWebSocket</code> 在读取期间按会话暂存行更新。多个读取共享连接的暂存字节预算。超出预算时，读取结束后通过同一缺口通知恢复。</li>
 <li>协议 3 的过滤放在 <code translate="no">_enqueue</code> 内，用它已有的解析。</li>
 </ul>
 <p><strong>协议 3 socket 不接收</strong> <code translate="no">stream_event</code> 的 <code translate="no">tool_use</code> 和 <code translate="no">tool_result</code>、<code translate="no">tree_update</code> 和 <code translate="no">user_message</code>；它们改变的内容由发布器以会话记录更新发送。</p>
 <p>它们接收 <code translate="no">text</code>、<code translate="no">thinking</code>、<code translate="no">text_end</code>、<code translate="no">retry</code>、<code translate="no">structured_output_retry</code>，终态 <code translate="no">chat_response</code> 帧（只有运行级效果，不写行），<code translate="no">chat_ack</code>、<code translate="no">running_task</code>、<code translate="no">running_task_clear</code>、<code translate="no">branch_running_task</code> 及其清除帧（未选中分支上的轮次）、状态、<code translate="no">context_stats</code>、<code translate="no">goal_update</code>、<code translate="no">execution.updated</code>。斜杠命令 <code translate="no">/spawn</code> 和 <code translate="no">/merge</code> 的结果帧为其他 socket 保留；协议 3 的 reducer 不能把它们应用到行上。</p>
 <p>带 <code translate="no">restart</code> 的 <code translate="no">retry</code> 帧表示这次回复从头重发。流式 tap 把这一行的块截回到这次回复开始的位置并写入该行，所以后续文字帧的偏移以截短后的行为准。</p>
 <p>跨部署保持打开的标签页不需要新机制：<code translate="no">frontend_build</code> 会重新加载它们。</p>
+<h2 id="frame-definition">命令、发送及其回应</h2>
+<p>这些帧在 Python 中只有一份定义，各客户端的类型都由它生成。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">部分</th><th scope="col">位置</th></tr></thead>
+<tbody>
+<tr><th scope="row">执行命令</th><td><code translate="no">openprogram/runtime/execution/control/command_schema.py</code>：九个命令，以及指明某次发送的停止命令。Worker 按它检查键和类型，Python SDK 按它构造命令。</td></tr>
+<tr><th scope="row">帧</th><td><code translate="no">openprogram/interfaces/server/wire_schema.py</code>：<code translate="no">chat</code>、<code translate="no">chat_ack</code>、对发送的拒绝、一轮的结果和错误、<code translate="no">execution.command.updated</code>、<code translate="no">question.asked</code>、<code translate="no">question.replied</code>、<code translate="no">question.rejected</code> 和 <code translate="no">history_fragment</code>。</td></tr>
+<tr><th scope="row">生成的文件</th><td><code translate="no">python -m scripts.generators.wire_types</code> 写出 <code translate="no">apps/web/lib/net/ws/wire.generated.ts</code>、<code translate="no">apps/cli/src/ws/wire.generated.ts</code> 和 <code translate="no">apps/mobile/ios/OpenProgram/Backend/Wire.generated.swift</code>。终端客户端用到的命令和帧，类型都取自它的那一份。</td></tr>
+<tr><th scope="row">测试</th><td>生成的文件与定义不一致时，<code translate="no">tests/contracts/core/test_wire_definition.py</code> 失败。<code translate="no">apps/cli/tests/ws/wireTypes.test.ts</code> 在改名的字段仍能通过终端客户端类型检查时失败。<code translate="no">tests/component/sdk/test_wire_frames.py</code> 检查运行中的 Worker 与 SDK 互相发送的帧。</td></tr>
+</tbody>
+</table>
+<p>命令带有定义之外的键时会被拒绝。<code translate="no">chat</code> 中未知的键会被 Worker 忽略。长度和空值由代码检查。这里没有列出的帧在读取处声明类型，下次改动时再移入定义。</p>
 <h2 id="modules">模块</h2>
 <h3>新增</h3>
 <table class="stack fixed">
@@ -53,7 +76,7 @@ view_closed     { session_id, view }    critical</pre>
 <tr><th scope="row"><code translate="no">.../transcript/children.py</code></th><td><code translate="no">attachCards</code>、<code translate="no">runtimeChildren</code>、<code translate="no">callRoots</code>、<code translate="no">blockId</code> 解析</td></tr>
 <tr><th scope="row"><code translate="no">.../transcript/navigation.py</code></th><td>通过子节点表的同级导航，规则与 <code translate="no">git/dag.py</code> 相同</td></tr>
 <tr><th scope="row"><code translate="no">.../transcript/status.py</code></th><td>状态词表和所有存储形式的映射</td></tr>
-<tr><th scope="row"><code translate="no">.../transcript/legacy.py</code></th><td>每种旧记录形状。未知形状画成普通行。</td></tr>
+<tr><th scope="row"><code translate="no">.../transcript/legacy.py</code></th><td>行的每种旧形状。回复和调用的存储形式由 <a href="../../runtime/session/conversation-record.html#parts-of-a-message"><code translate="no">reading/parts.py</code></a> 读取。未知形状画成普通行。</td></tr>
 <tr><th scope="row"><code translate="no">.../transcript/reader.py</code></th><td><code translate="no">first_read</code>、<code translate="no">page</code>、<code translate="no">one_turn</code>、<code translate="no">search</code>；由 <code translate="no">load.py</code>、<code translate="no">sub_agent.py</code>、<code translate="no">search.py</code> 和聊天确认使用</td></tr>
 <tr><th scope="row"><code translate="no">.../transcript/publisher.py</code></th><td>排空观察者记录，解析、投影、编号、发送；持有者、视图上限、<code translate="no">notice_tree</code>、Stop 规则</td></tr>
 <tr><th scope="row"><code translate="no">.../transcript/flat_rows.py</code></th><td>供 CLI、<code translate="no">worker_turn</code>、<code translate="no">rehearsal</code>、HTTP 使用的 <code translate="no">id</code>、<code translate="no">role</code>、<code translate="no">content</code> 列表</td></tr>
@@ -71,7 +94,7 @@ view_closed     { session_id, view }    critical</pre>
 <table class="stack fixed">
 <thead><tr><th scope="col">路径</th><th scope="col">变更</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">state/store/session/files/session_log.py</code></th><td><code translate="no">_append</code> 末尾的观察者，由 <code translate="no">is_main_writer</code> 把关；<code translate="no">patch_node</code> 上的 <code translate="no">quiet</code></td></tr>
+<tr><th scope="row"><code translate="no">state/store/session/files/session_log.py</code></th><td><code translate="no">append_records</code> 末尾的观察者，由 <code translate="no">is_main_writer</code> 把关；<code translate="no">patch_node</code> 上的 <code translate="no">quiet</code></td></tr>
 <tr><th scope="row"><code translate="no">state/store/session/session_store/messages.py</code>、<code translate="no">storage.py</code>、<code translate="no">service.py</code></th><td><code translate="no">append_message(advance_head=...)</code>、<code translate="no">update_stream_progress</code>、过期重建和 <code translate="no">invalidate_cache</code> 处的外部变更通知</td></tr>
 <tr><th scope="row"><code translate="no">state/store/session/memory_index.py</code></th><td><code translate="no">rebuild</code> 原子交换</td></tr>
 <tr><th scope="row"><code translate="no">runtime/conversation/turn_runtime/stream_tap.py</code></th><td>先持久化后发送；<code translate="no">row_id</code>、<code translate="no">item_id</code>、<code translate="no">item_index</code>、<code translate="no">offset</code>；<code translate="no">naming_reply_row</code> 给该轮次的其他每个帧加上 <code translate="no">row_id</code></td></tr>
@@ -82,7 +105,7 @@ view_closed     { session_id, view }    critical</pre>
 <tr><th scope="row"><code translate="no">runtime/execution/projections/dag.py</code></th><td>对账关闭作业不活跃的 attach 行</td></tr>
 <tr><th scope="row"><code translate="no">runtime/execution/event_effects.py</code></th><td>终态执行落定未结束的锚定行；写入 <code translate="no">paused</code> 及回到 <code translate="no">running</code>；开始前已停止的聊天一轮补上它的回复行，状态为 <code translate="no">cancelled</code></td></tr>
 <tr><th scope="row"><code translate="no">runtime/context/git/dag.py</code></th><td><code translate="no">_is_chat_lane</code> 拒绝 <code translate="no">covers_ids</code>。<code translate="no">deepest_leaf</code> 和带索引的 <code translate="no">latest_child</code> 跳过 <code translate="no">_is_side_row</code>（<code translate="no">function=attach</code>、带 <code translate="no">display=runtime</code> 的 <code translate="no">type=status</code>、<code translate="no">covers_ids</code>），除非有普通行从它延续。<code translate="no">active_branch_chain</code> 按分支顺序。</td></tr>
-<tr><th scope="row"><code translate="no">interfaces/server/persistence.py</code></th><td><code translate="no">aggregate_tool_messages</code> 复制列表（<code translate="no">:166</code>），并在没有 <code translate="no">extra</code> 的行上合并迟到的调用</td></tr>
+<tr><th scope="row"><code translate="no">interfaces/server/persistence.py</code></th><td><code translate="no">aggregate_tool_messages</code> 复制列表并合并迟到的调用，对整条追加的回复同样有效</td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/ws_delivery.py</code></th><td><a href="#wire-protocol">通信协议</a></td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/server_runtime/websocket_dispatch.py</code></th><td>版本 3</td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/websocket_actions/session/load.py</code></th><td>变薄：解析、读取、发送</td></tr>
@@ -99,7 +122,7 @@ view_closed     { session_id, view }    critical</pre>
 <tr><th scope="row"><code translate="no">apps/web/components/chat/messages/list/use-history-window.ts</code>、<code translate="no">components/page-shell.tsx</code>、<code translate="no">navigation/conversation-find.tsx</code></th><td>用窗口存在性判断代替 <code translate="no">snapshot</code>；没有快照令牌</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/components/chat/messages/list/rows/message-rows.tsx</code>、<code translate="no">bubbles/assistant-bubble.tsx</code>、<code translate="no">runtime/runtime-block.tsx</code></th><td>按 <code translate="no">rowKind</code> 分发，按 <code translate="no">blockId</code> 取子项，稳定的 key，状态来自行</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/components/chat/messages/bubbles/user-bubble.tsx</code></th><td><code translate="no">NotSent</code> 绘制行的 <code translate="no">errorDetail</code></td></tr>
-<tr><th scope="row"><code translate="no">apps/cli/src/screens/repl/useWsEvents.ts</code></th><td>不变</td></tr>
+<tr><th scope="row"><code translate="no">apps/cli/src/screens/repl/useWsEvents.ts</code></th><td>Ink 从 <code translate="no">session_loaded.messages</code> 读取会话记录。匹配的 <code translate="no">chat_ack</code> 或 <code translate="no">request_admitted</code> 可将草稿关联至 <code translate="no">admitted_branch_id</code> 标识的分支。迟到的回执不会切换已选分支。</td></tr>
 </tbody>
 </table>
 <h2 id="deleted">删除的内容</h2>

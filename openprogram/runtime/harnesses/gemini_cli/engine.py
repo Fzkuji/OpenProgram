@@ -132,15 +132,6 @@ class GeminiTurn(DshTurn):
                 raise
             _log.info("Gemini CLI kept its model for %s (%s)", self.session_id, exc)
 
-    def _settled(self, answer: Any) -> None:
-        usage = (answer or {}).get("usage") if isinstance(answer, dict) else None
-        if not isinstance(usage, dict):
-            return
-        for ours, theirs in (("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"),
-                             ("cache_read_tokens", "cachedReadTokens")):
-            if isinstance(usage.get(theirs), int):
-                self.usage[ours] = usage[theirs]
-
     def _update(self, update: dict) -> None:
         kind = update.get("sessionUpdate")
         if kind == "user_message_chunk" or (kind == "tool_call" and update.get("status") in ("completed", "failed")):

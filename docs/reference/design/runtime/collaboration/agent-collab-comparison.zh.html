@@ -14,7 +14,7 @@
 <table class="stack">
 <thead><tr><th scope="col">系统</th><th scope="col">派生</th><th scope="col">直接消息</th><th scope="col">追踪</th><th scope="col">级联取消</th></tr></thead>
 <tbody>
-<tr><th scope="row">本项目</th><td>进程内；深度可选</td><td>任意到任意</td><td><code translate="no">execution_id</code>，两个工具</td><td>是</td></tr>
+<tr><th scope="row">本项目</th><td>进程内，默认深度 1</td><td>可投递的分支和会话</td><td><code translate="no">execution_id</code>，两个工具</td><td>是</td></tr>
 <tr><th scope="row">Claude Code</th><td>会话内，深度 3</td><td>是，可跨机器</td><td><code translate="no">agentId</code>、<code translate="no">ListAgents</code>、<code translate="no">TaskStop</code></td><td>未公开</td></tr>
 <tr><th scope="row">codex-cli</th><td>进程内；V1 深度 1，V2 不限</td><td>是，兄弟直连</td><td>ThreadId，四个工具</td><td>部分</td></tr>
 <tr><th scope="row">openclaw</th><td>进程内或外部，深度 1</td><td>是，需启用</td><td>runId，仅列表</td><td>是</td></tr>
@@ -28,7 +28,7 @@
 <table class="stack">
 <thead><tr><th scope="col">系统</th><th scope="col">防循环机制</th><th scope="col">工具限制</th><th scope="col">寻址</th><th scope="col">行数</th></tr></thead>
 <tbody>
-<tr><th scope="row">本项目</th><td>4 项开启，3 项可选</td><td>按剩余额度移除</td><td>分支名或 <code translate="no">SID:HEAD</code></td><td>9.3k</td></tr>
+<tr><th scope="row">本项目</th><td>深度、并发、跳数和发送限制，循环与收件箱检查</td><td>按剩余额度移除</td><td>分支名或 <code translate="no">SID:HEAD</code></td><td>9.3k</td></tr>
 <tr><th scope="row">Claude Code</th><td>7</td><td>到深度上限时移除，fork 调用时报错</td><td>名称或 agent ID</td><td>未公开</td></tr>
 <tr><th scope="row">codex-cli</th><td>2</td><td>移除；V1 同时拒绝</td><td>路径 <code translate="no">/root/x</code></td><td>7k</td></tr>
 <tr><th scope="row">openclaw</th><td>8</td><td>移除，派生时复查</td><td>会话 key</td><td>17k</td></tr>
@@ -112,7 +112,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">系统</th><th scope="col">连接与投递</th></tr></thead>
 <tbody>
-<tr><th scope="row">本项目</th><td><code translate="no">send_message(to=)</code>，任意 agent 到任意未归档分支，跨会话同路径，不查所有权。目标忙时进会话收件箱排队。</td></tr>
+<tr><th scope="row">本项目</th><td><code translate="no">send_message(to=)</code> 可投递给同一配置中的活动分支或可接收消息的会话，包括符合条件的外部引擎会话。已归档的目标和试用会话不接受跨会话投递。忙碌的目标可以接受转向或将投递排队。</td></tr>
 <tr><th scope="row">Claude Code</th><td><code translate="no">SendMessage</code>。<code translate="no">to</code>：队友或子 agent 的名称、<code translate="no">main</code>、agent ID，或其他会话的名称；本机会话的收件地址以 <code translate="no">uds:</code> 开头。没有广播，每个收件人发一条。队友用文件邮箱 <code translate="no">~/.claude/teams/{team}/inboxes/{name}.json</code>。发给已结束的子 agent 会恢复它。</td></tr>
 <tr><th scope="row">codex-cli</th><td><code translate="no">send_message</code>、<code translate="no">followup_task</code> 直达目标线程。绝对路径让兄弟互相寻址。投递可只排队，或唤醒收件方运行一轮。</td></tr>
 <tr><th scope="row">openclaw</th><td><code translate="no">sessions_send</code>，默认关闭：需配置开关和成对白名单。有界的来回循环。子 agent 不能使用，经父级公告队列返回。</td></tr>
@@ -123,7 +123,6 @@
 <tr><th scope="row">weclaw</th><td><code translate="no">@a @b message</code> 把同一消息发给多个 agent，各自带前缀回复人。agent 彼此不可见。</td></tr>
 </tbody>
 </table>
-<p class="note">跨进程：Claude Code 到其他本地会话和机器，本项目到任意会话，openclaw 用会话 key。</p>
 <details>
 <summary>代码位置</summary>
 <table class="stack fixed">
@@ -178,7 +177,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">系统</th><th scope="col">机制</th></tr></thead>
 <tbody>
-<tr><th scope="row">本项目</th><td>开启：并发 4、收件箱 50（淘汰最旧）、60 秒重复窗口、拒绝投递给自己。可选，默认关闭：深度、每链消息、每轮扇出。聊天轮次没有工具轮数上限。</td></tr>
+<tr><th scope="row">本项目</th><td>每个会话默认同时运行 6 个 Job，派生深度默认 1。普通发送方默认限 4 跳，每个发送会话每小时 20 条。指定协调者另有额度。拒绝自投递和循环投递。收件箱超过 50 条时淘汰最旧项，对仍在队列中的重复消息检查 60 秒。每链消息数和每轮扇出上限可选。</td></tr>
 <tr><th scope="row">Claude Code</th><td>默认深度 3、并发 20，总派生量不限；fork 不能再 fork；队友不能派生队友。跨会话消息：按发送方限速、丢弃短时间内的相同消息、最多排队 50 条。</td></tr>
 <tr><th scope="row">codex-cli</th><td>深度（V1 为 1，V2 无）；并发全局 6、V2 每会话 4。无去重、计数、限速或环检测，兄弟可寻址时没有东西能阻止两个 agent 无限互派。</td></tr>
 <tr><th scope="row">openclaw</th><td>深度 1（到 5）；每 agent 5 个子（到 20）；并发 8 和 4；对话 5 轮（到 20）；转向 2 秒限速；公告重试 3 次；子 key 去重；工具循环检测，默认关闭。</td></tr>
@@ -215,7 +214,7 @@
 <table class="stack">
 <thead><tr><th scope="col">系统</th><th scope="col">方式</th><th scope="col">内容与条件</th></tr></thead>
 <tbody>
-<tr><th scope="row">本项目</th><td>按剩余额度 A，再加拒绝</td><td>只有 <code translate="no">agent</code>，只在消息预算用尽时（<code translate="no">delegation_budget_left</code>），因为每次派发都花一条消息。代数用尽不移除：仍可把工作交给已有 agent。其他工具都保留。有意二值：按层的工具集会打碎 prompt 缓存。</td></tr>
+<tr><th scope="row">本项目</th><td>按剩余额度 A，再加拒绝</td><td>消息预算用尽或达到派生深度上限时，<code translate="no">delegation_budget_left</code> 会隐藏 <code translate="no">agent</code>。达到深度上限的 fork 子代理为复用缓存保留工具定义，实际执行时拒绝继续派生。</td></tr>
 <tr><th scope="row">Claude Code</th><td>A 和 B</td><td>到深度上限时不给 <code translate="no">Agent</code>；fork 仍保留该工具，调用时报错。</td></tr>
 <tr><th scope="row">codex-cli</th><td>V1 A+B，V2 A</td><td>到上限时工具列表省略协作工具；V1 处理器也拒绝。角色用叠加配置文件，不用白名单。</td></tr>
 <tr><th scope="row">openclaw</th><td>A+B</td><td>所有子 agent 失去网关、agent 列表、会话状态、定时任务和跨 agent 消息。叶子还失去子 agent 列表、会话列表、历史和派生。派生时复查深度。</td></tr>
@@ -296,9 +295,9 @@
 <thead><tr><th scope="col">领域</th><th scope="col">工具</th><th scope="col">承载</th></tr></thead>
 <tbody>
 <tr><th scope="row">计划</th><td><code translate="no">task_start</code>、<code translate="no">task_step</code>、<code translate="no">task_list</code></td><td>一个有名字的任务和它的步骤；编辑不运行任何东西</td></tr>
-<tr><th scope="row">执行</th><td><code translate="no">read_conversation</code>、<code translate="no">close_agent</code></td><td>一个 id、一个状态、保证返回、级联取消</td></tr>
+<tr><th scope="row">执行</th><td><code translate="no">read_conversation</code>、<code translate="no">close_agent</code></td><td>Job 状态、完成通知与级联取消</td></tr>
 <tr><th scope="row">实体</th><td><code translate="no">agent</code>、<code translate="no">list_agents</code>、<code translate="no">send_message</code></td><td>agent 是会话图中的一条分支</td></tr>
-<tr><th scope="row">通信</th><td><code translate="no">send_message</code>、<code translate="no">read_conversation</code></td><td>不建任务记录的消息；任意分支的记录</td></tr>
+<tr><th scope="row">通信</th><td><code translate="no">send_message</code>、<code translate="no">read_conversation</code></td><td>消息投递、转向和分支记录。可以读取归档历史，但不能向已归档的分支投递。</td></tr>
 </tbody>
 </table>
 <table class="stack">
@@ -307,12 +306,12 @@
 <tr><th scope="row">工具名 <code translate="no">agent</code>、<code translate="no">list_agents</code>、<code translate="no">send_message</code></th><td>Claude Code</td><td>模型已经认识</td></tr>
 <tr><th scope="row">计划用 <code translate="no">todo_*</code></th><td>与 Claude Code 不同</td><td>它的 <code translate="no">TaskList</code> 是计划板；我们把运行中的工作和计划分开</td></tr>
 <tr><th scope="row">寻址分支而非进程</th><td>类似 codex-cli 路径、openclaw key</td><td>(会话, head) 可唯一标识，无需 agent 表</td></tr>
-<tr><th scope="row">任意 agent 可给任意 agent 发消息</th><td>比 openclaw 宽松；类似 codex-cli V2、Claude Code</td><td>消息不建任务、不会级联，最坏结果是没回应</td></tr>
-<tr><th scope="row">一个消息工具：<code translate="no">send_message</code> 总是建 Job</th><td>Codex <code translate="no">send_input</code>、Claude Code <code translate="no">SendMessage</code></td><td>返回、取消和级联属于 Job；一个工具免去在三种寻址方式间选择</td></tr>
-<tr><th scope="row">每链消息预算；设置时取 8，含返回</th><td>只有 openclaw 也计数</td><td>仅靠深度挡不住已有 agent 互相委派。8 介于 openclaw 的 5 和 20 之间，因为我们还计入派生和派发。返回时重绑计数，一次往返花 1；代数恢复为派发方的值，协调者可派下一批。</td></tr>
-<tr><th scope="row">设置时深度取 1，不取 3</th><td>openclaw、codex-cli V1、hermes、opencode</td><td>深度 3 适合有人看着的嵌套。我们的无人值守路径是 <code translate="no">run_in_background=True</code>。</td></tr>
-<tr><th scope="row">每轮扇出；设置时取 8</th><td>只有 openclaw 有真正的扇出上限</td><td>派生不改父级计数，两个链计数器都看不到兄弟。openclaw 的 5 个活跃子 agent（1–20）是可借鉴的单位；hermes 的 3 和 pi-mono 的 8 是批量参数，而 <code translate="no">agent</code> 每次只建一个。8 是两倍线程池：填满、再排一批，第九个拒绝并指向已有八个。</td></tr>
-<tr><th scope="row">不做转向限速和子 agent 硬超时</th><td>openclaw 2 秒；hermes 600 秒</td><td>openclaw 的限速保护会中止子轮次的 steer；我们排队，不打断。hermes 的超时是调用侧等待后放弃线程。<code translate="no">job_output(timeout=)</code> 就是这种等待，<code translate="no">execution.cancel</code> 还会终止运行时，并在 30 秒后强制进入终态。</td></tr>
+<tr><th scope="row">向可接收消息的对端投递</th><td>比 openclaw 宽松；类似 codex-cli V2、Claude Code</td><td>目标必须能唯一确定。发送方不能投递给自己的当前回合，也不能形成循环投递。</td></tr>
+<tr><th scope="row"><code translate="no">send_message</code> 的投递与转向</th><td>Codex <code translate="no">send_input</code>、Claude Code <code translate="no">SendMessage</code></td><td>普通投递通过 Job 运行，转向复用已有执行。向不属于发送会话的前台回合提交转向时，不会自动发回回复通知。</td></tr>
+<tr><th scope="row">可选的每链消息预算</th><td>只有 openclaw 也计数</td><td>仅限制深度无法约束已有 agent 之间的委派。可选的消息预算同时计算派生和派发。</td></tr>
+<tr><th scope="row">默认派生深度为 1</th><td>openclaw、codex-cli V1、hermes、opencode</td><td>深度 3 适合有人看着的嵌套。我们的无人值守路径是 <code translate="no">run_in_background=True</code>。</td></tr>
+<tr><th scope="row">可选的每轮扇出上限</th><td>只有 openclaw 有真正的扇出上限</td><td>该上限统计一轮内派生的同级子代理。<code translate="no">agent</code> 每次派生一个子代理。同时能运行的数量由并发限制单独控制。</td></tr>
+<tr><th scope="row">消息速率和 Job 时限</th><td>openclaw 2 秒；hermes 600 秒</td><td>消息发送速率限制也适用于转向请求。Job 可设置运行和空闲时限。调用方等待超时与 <code translate="no">execution.cancel</code> 是两种独立操作。</td></tr>
 <tr><th scope="row">按额度移除工具，二值</th><td>其他系统无条件或按深度分层移除</td><td>分层使 prompt 缓存失效</td></tr>
 <tr><th scope="row">额外工具 <code translate="no">close_agent</code>、<code translate="no">read_conversation</code></th><td>Codex <code translate="no">close_agent</code>；Claude Code <code translate="no">TaskStop</code></td><td>一次调用停止并收起助手，不读原始会话文件也能读历史</td></tr>
 </tbody>

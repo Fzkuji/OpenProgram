@@ -79,6 +79,12 @@ class _AsyncScriptedPool:
         pass
 
 
+def _script_route(monkeypatch, client, pool):
+    """Have ``client`` reach ``pool`` on the provider's connections instead of a server."""
+    monkeypatch.setattr(client._transport, "_first_hop",
+                        lambda decision, _resolver=None: ((), decision, lambda **_options: pool))
+
+
 def _small_client(monkeypatch, response, *, cap=8):
     registry = dict(safe_http.CONSUMER_REGISTRY)
     registry["tool.web_fetch"] = replace(
@@ -928,8 +934,7 @@ def test_provider_stream_has_no_default_total_duration_limit(monkeypatch, explic
         consumer='provider.openai.sdk', configured_origin='https://public.test',
         security=OutboundSecurityConfig(resolver=lambda _host, _port: ('93.184.216.34',)),
     )
-    monkeypatch.setattr(client._transport, '_pool',
-                        lambda _decision: _AsyncScriptedPool(response, chunks()))
+    _script_route(monkeypatch, client, _AsyncScriptedPool(response, chunks()))
 
     async def exercise():
         async with client:
@@ -956,9 +961,10 @@ def test_google_provider_uses_unbounded_stream_duration(monkeypatch, asynchronou
     client = options.httpx_async_client if asynchronous else options.httpx_client
     monkeypatch.setattr(client._transport, '_security', OutboundSecurityConfig(
         resolver=lambda _host, _port: ('93.184.216.34',)))
-    pool = (_AsyncScriptedPool(response, [b'data: done\n\n']) if asynchronous
-            else _ScriptedPool(response))
-    monkeypatch.setattr(client._transport, '_pool', lambda _decision: pool)
+    if asynchronous:
+        _script_route(monkeypatch, client, _AsyncScriptedPool(response, [b'data: done\n\n']))
+    else:
+        monkeypatch.setattr(client._transport, '_pool', lambda _decision: _ScriptedPool(response))
 
     async def exercise():
         async with client.stream('GET', 'https://public.test/response') as result:

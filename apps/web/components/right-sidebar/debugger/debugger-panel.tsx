@@ -234,8 +234,8 @@ export function DebuggerPanel({
   // really is empty.
   if (!snapshot) {
     return (
-      <section className={styles.panel} aria-label="Execution details">
-        {!sessionId ? <SidebarNotice>Run a message to see its execution here.</SidebarNotice>
+      <section className={styles.panel} aria-label={text("Execution details", "执行详情")}>
+        {!sessionId ? <SidebarNotice>{text("Run a message to see its execution here.", "发送消息后可在此查看执行记录。")}</SidebarNotice>
           : fetchedAt ? <SidebarNotice>No executions in this conversation.</SidebarNotice> : null}
       </section>
     );
@@ -276,17 +276,17 @@ export function DebuggerPanel({
           <ExecutionBranchDialog open={editor === "branch"} onOpenChange={open => setEditor(open ? "branch" : null)} snapshot={snapshot} draft={selectedDraft} onCreateDraft={onCreateDraft} onUpdateDraft={onUpdateDraft} onDraftAction={onDraftAction} /></>;
 
   return (
-    <section className={styles.panel} aria-label="Execution details">
+    <section className={styles.panel} aria-label={text("Execution details", "执行详情")}>
       {/* The outcome of the user's own optimistic action stays; loading and
           reconnecting are never narrated. */}
       {connection.state === "conflict" && <div className={styles.connectionLine} data-health="stale">
-        <span data-tip={connection.message || "The server rejected an optimistic version"}>Conflict{fetchedAt ? ` · ${shortTime(fetchedAt)}` : ""}</span>
+        <span data-tip={connection.message || text("The server rejected an optimistic version", "服务器拒绝了乐观版本")}>{text("Conflict", "冲突")}{fetchedAt ? ` · ${shortTime(fetchedAt)}` : ""}</span>
       </div>}
 
       <div className={`${styles.layout} ${(detailOnly || executions.length === 1) ? styles.singleExecution : ""}`}>
-        {!detailOnly && executions.length > 1 && <aside className={`${styles.executionRail} min-w-0 overflow-y-auto p-[0_8px_8px]`} aria-label="Executions">
-          <SectionHeader name={`Executions · ${total}`} collapsible={false} collapsed={false} onToggle={() => {}} className="px-3 py-2" />
-          {executions.length ? <ExecutionTree executions={executions} total={total} selectedId={snapshot.execution_id} onSelect={selectExecution} /> : <div className={styles.empty}>No executions available.</div>}
+        {!detailOnly && executions.length > 1 && <aside className={`${styles.executionRail} min-w-0 overflow-y-auto p-[0_8px_8px]`} aria-label={text("Executions", "执行列表")}>
+          <SectionHeader name={text(`Executions · ${total}`, `执行列表 · ${total}`)} collapsible={false} collapsed={false} onToggle={() => {}} className="px-3 py-2" />
+          {executions.length ? <ExecutionTree executions={executions} total={total} selectedId={snapshot.execution_id} onSelect={selectExecution} /> : <div className={styles.empty}>{text("No executions available.", "暂无可用执行记录。")}</div>}
           {onShowEarlier && total > executions.length && <Button type="button" variant="link" size="xs" onClick={onShowEarlier}>
             {text(`Show ${Math.min(EARLIER, total - executions.length)} earlier`, `显示更早的 ${Math.min(EARLIER, total - executions.length)} 个`)}
           </Button>}

@@ -13,20 +13,29 @@ moves the conversation here; what is said in the app still arrives.
 
 A thread OpenProgram's engine started is already a session here: only the
 turns made in the app after it was first seen are appended to it.
+
+``sync`` reads each thread it needs, or takes what ``read_thread`` read before
+(``reading``); every decision and every write is made here, under the
+ledger's lock.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from openprogram.host._platform import stopping
+from openprogram.state.store.session.files.session_log import SessionLog
+from openprogram.state.store.session.session_store.shared import SessionPlacementError
 
 from . import codex, codex_threads
 from .ledger import locked, session_id_for
 from .model import CLAUDE_CODE, CODEX, ExternalSession
+from .passing import Passing
+from .reading import Reading, Wanted, entry_state, in_parts, timed
 from .sanitize import remove_secret_values, remove_secrets
 from .writer import node_prefix, reply_id, user_id, with_pictures, write_turns
 
@@ -436,6 +445,28 @@ def _name_once(store, session_id: str, entry: dict, agent: str, source_id: str,
     _repair_once(store, session_id, "named", budget, repair)
 
 
+def _repair_from_transcript(store, session_id: str, row: dict, entry: dict, agent: str, source_id: str,
+                            read: Callable[[], ExternalSession], pictures: list[int], names: list[int]) -> None:
+    """Make the repairs that need the transcript (``_picture_once``, ``_name_once``), if the
+    conversation lacks one and this sync may still make it.
+
+    The transcript is had before either starts: one that cannot be read is no failed try,
+    which would mark the repair done after a few. Raises ``Wanted`` when it has to be read."""
+    imported = row.get("imported_from")
+    if not isinstance(imported, dict) or not any(
+            not imported.get(flag) and budget[0] > 0 for flag, budget in (("pictured", pictures), ("named", names))):
+        return
+    try:
+        session = read()
+    except Wanted:
+        raise
+    except Exception:  # noqa: BLE001 - tried again on a later sync
+        _log.debug("%s conversation %s not read for its repairs", agent, source_id, exc_info=True)
+        return
+    _picture_once(store, session_id, entry, agent, source_id, lambda: session, pictures)
+    _name_once(store, session_id, entry, agent, source_id, lambda: session, names)
+
+
 def _chat_folder(cwd: str) -> bool:
     """A folder an app made for one chat, or a temporary one."""
     import tempfile
@@ -486,6 +517,22 @@ def _prefix_digest(session: ExternalSession, count: int) -> str:
     return digest.hexdigest()
 
 
+def _same_prefix(session: ExternalSession, entry: dict) -> bool:
+    """Whether the turns the ledger counts are still the first ones of ``session``."""
+    done = int(entry.get("turns") or 0)
+    if done > len(session.turns):
+        return False
+    if not done:
+        return True
+    last = session.turns[done - 1]
+    if entry.get("last_fingerprint") and last.fingerprint() != entry["last_fingerprint"]:
+        return False
+    if entry.get("last_turn_id") and last.turn_id != entry["last_turn_id"]:
+        return False
+    saved = entry.get("prefix_digest")
+    return saved is None or saved == _prefix_digest(session, done - 1)
+
+
 def _append(store, session_id: str, thread: codex_threads.Thread, session: ExternalSession,
             entry: dict, since: int = 0, open_turn: bool = False,
             refreshed: Optional[list[bool]] = None) -> int:
@@ -501,18 +548,12 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
     # A rollback or rewritten prefix must not overwrite nodes still used by
     # another local branch. Write the new source branch under fresh node IDs.
     # Engine-owned turns carry local context, so leave those branches intact.
-    same_prefix = done <= len(session.turns) and (
-        not done or not entry.get("last_fingerprint")
-        or session.turns[done - 1].fingerprint() == entry["last_fingerprint"])
-    if same_prefix and done and entry.get("last_turn_id"):
-        same_prefix = session.turns[done - 1].turn_id == entry["last_turn_id"]
-    saved_digests = entry.get("prefix_digest")
-    if same_prefix and saved_digests is not None:
-        same_prefix = saved_digests == _prefix_digest(session, max(0, done - 1))
-    if (not same_prefix and not own and done > 0
+    if (not _same_prefix(session, entry) and not own and done > 0
             and tip == reply_id(prefix, offset + done - 1)
             and (row.get("imported_from") or {}).get("source_id") == thread.id):
         from .engine_turns import Busy, unchanged
+        if any(turn.stub for turn in session.turns):
+            raise Wanted()  # every turn is written, the ones read as stubs too
         with unchanged((HARNESS_PROVIDER, thread.id), since) as still:
             if not still:
                 raise Busy()
@@ -543,6 +584,8 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
         indices.insert(0, done - 1)
     if not indices:
         return 0
+    if any(session.turns[i].stub for i in indices):
+        raise Wanted()
     from .engine_turns import Busy, unchanged
     # Written only if no engine turn started since the reading: its turn ids are not kept yet.
     with unchanged((HARNESS_PROVIDER, thread.id), since) as still:
@@ -563,15 +606,44 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
     return len([i for i in indices if i >= done])
 
 
-def _sessions_by_thread(store) -> dict[str, str]:
-    """Thread id → the session whose Codex record names it."""
+#: By store folder and conversation: its log and how that stood, and the agent sessions its
+#: record names, by provider.
+_threads_named: dict[str, dict[str, tuple[Optional[SessionLog], tuple, dict[str, list[str]]]]] = {}
+
+
+def threads_here(store, provider: str) -> dict[str, str]:
+    """Every agent session of ``provider`` → the conversation here whose record names it.
+
+    An import asks this for each batch that holds a new conversation, so only the
+    conversations whose log moved since the last time are read."""
+    root = str(getattr(store, "root_path", ""))
+    before, now = _threads_named.get(root, {}), {}
     found: dict[str, str] = {}
-    for row in store.list_sessions(limit=100_000, include_archived=True):
-        meta = _session_meta(store, row["id"]) or {}
-        for record in ((meta.get(THREADS_FIELD) or {}).get(HARNESS_PROVIDER) or {}).values():
-            if isinstance(record, dict) and record.get("thread_id"):
-                found.setdefault(record["thread_id"], row["id"])
+    # Every conversation: one switched back to OpenProgram still owns its agent sessions.
+    for row in store.list_sessions(limit=1_000_000, include_archived=True):
+        session_id = str(row["id"])
+        known = before.get(session_id)
+        if known is None or not known[1] or known[0].stat_fingerprint() != known[1]:
+            known = _threads_of(store, session_id)
+        now[session_id] = known
+        for thread in known[2].get(provider, ()):
+            found.setdefault(thread, session_id)
+    if root:
+        _threads_named[root] = now
     return found
+
+
+def _threads_of(store, session_id: str) -> tuple[Optional[SessionLog], tuple, dict[str, list[str]]]:
+    log, stands = None, ()
+    if hasattr(store, "_session_dir"):
+        with contextlib.suppress(SessionPlacementError):
+            log = SessionLog(store._session_dir(session_id))  # noqa: SLF001 - no public way to it
+            # Before it is read: what is added meanwhile is read the next time.
+            stands = log.stat_fingerprint() if log.exists() else ()
+    threads = (_session_meta(store, session_id) or {}).get(THREADS_FIELD) or {}
+    return log, stands, {name: [str(record["thread_id"]) for record in records.values()
+                                if isinstance(record, dict) and record.get("thread_id")]
+                         for name, records in threads.items() if isinstance(records, dict)}
 
 
 def file_signature(thread: codex_threads.Thread) -> Optional[list]:
@@ -591,14 +663,97 @@ def _written(thread: codex_threads.Thread) -> float:
         return thread.updated_at
 
 
+def _at_rest(thread: codex_threads.Thread, entry: dict, alive: bool, signature: Optional[list],
+             open_now: bool) -> bool:
+    """Whether the ledger has the thread as Codex says it stands: nothing of it is read."""
+    if thread.updated_at > float(entry.get("last_message_at") or 0) or (
+            signature is not None and entry.get("file_signature") != signature):
+        return False
+    return bool(entry.get("empty") or (entry.get("linked") and alive and bool(entry.get("open")) == open_now))
+
+
+def _replaced(before: Optional[list], after: Optional[list]) -> bool:
+    """Whether the rollout is another file, or was cut short, since ``before``. One that only
+    grew is what was read, with lines after it for the next sync."""
+    return before != after and not (before and after and before[:2] == after[:2] and after[2] > before[2])
+
+
+def read_thread(thread: codex_threads.Thread, entry: dict, *, live: bool = False, whole: bool = False) -> Reading:
+    """``thread`` read for a later ``sync``, without the ledger's lock; its fields are brought
+    up to date. As ``app_sync.read_item``."""
+    [reading] = read_parts(thread, lambda: entry, live=live, whole=whole)
+    return reading
+
+
+def read_parts(thread: codex_threads.Thread, entry_of: Callable[[], dict], *, live: bool = False,
+               whole: bool = False, characters: Optional[int] = None) -> Iterator[Reading]:
+    """``thread`` read as :func:`read_thread` does, in readings of about ``characters`` of new
+    text. As ``app_sync.read_parts``."""
+    from .engine_turns import is_running, started
+    entry = entry_of()
+    thread.updated_at = _written(thread)
+    # Taken before the rollout is opened: whatever moves after that, ``sync`` finds.
+    signature = file_signature(thread)
+    reading = Reading(signature, started((HARNESS_PROVIDER, thread.id)), entry_state(entry))
+    if not whole and (entry.get("deleted") or _at_rest(thread, entry, bool(entry.get("session_id")), signature, live)):
+        yield reading
+        return
+    if is_running((HARNESS_PROVIDER, thread.id)):
+        yield reading
+        return
+    try:
+        session = _parse(thread)
+        if _replaced(signature, file_signature(thread)):
+            yield reading
+            return
+        thread.originator = thread.originator or codex_threads.originator(thread.path)
+        # The turns before the last one written here stand: their digests are compared, no more.
+        stands = not whole and entry.get("linked") and entry.get("session_id") and _same_prefix(session, entry)
+        # A thread that is new here and not OpenProgram's own, or goes on from what is here. Of
+        # one started here the turns it has when first seen are only counted.
+        cut = (characters is not None and not whole
+               and (stands or not entry.get("session_id") and thread.originator != codex_threads.OPENPROGRAM_ORIGINATOR))
+        done = int(entry.get("turns") or 0) if stands else 0
+        given = max(0, done - 1)
+        for turn in session.turns[:given] if cut else ():
+            turn.let_go()
+        for part in in_parts(session, characters) if cut else (session,):
+            if part.more and (len(part.turns) <= done or not any(turn.blocks for turn in part.turns)):
+                continue
+            reading.carry(part, stubs=given)
+            yield reading
+            if not part.more:
+                return
+            given = len(part.turns)
+            for turn in part.turns:
+                turn.let_go()
+            entry = entry_of()
+            done = int(entry.get("turns") or 0)
+            if done != given or not entry.get("linked") or not _same_prefix(session, entry):
+                return
+            reading = Reading(signature, reading.since, entry_state(entry))
+    except Exception as exc:  # noqa: BLE001 - ``sync`` reports it as it reports its own failures
+        _log.debug("Codex thread %s not read", thread.id, exc_info=True)
+        yield Reading(signature, reading.since, reading.seen, error=remove_secret_values(str(exc)))
+
+
+def _wanted(thread: codex_threads.Thread, session_id: Optional[str], placed: bool) -> dict[str, Any]:
+    return {"thread_id": thread.id, "status": "wanted",
+            **({"session_id": session_id, "placed": True} if placed else {})}
+
+
 def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path] = None,
          agent_id: Optional[str] = None, live: Optional[dict[str, Any]] = None,
-         found: Optional[list[codex_threads.Thread]] = None) -> list[dict[str, Any]]:
+         found: Optional[list[codex_threads.Thread]] = None,
+         took: Optional[dict[tuple[str, str], float]] = None,
+         passing: Optional[Passing] = None) -> list[dict[str, Any]]:
     """Bring every changed Codex conversation in; one row per thread that changed.
 
     ``live`` names the threads being answered in Codex now (by thread id): the last
     turn of each is written running, and written again once it ends. ``found`` limits
-    the reading to those threads."""
+    the reading to those threads. One whose ``reading`` lacks text that is needed is left
+    as it is, with the status ``wanted``: it is given again, read whole. ``took`` gets the
+    CPU time of each, by ``(CODEX, thread id)``. ``passing`` as in ``app_sync.sync``."""
     from .service import _default_agent_id, _default_store
     home = Path(home or codex.default_home())
     store = store or _default_store()
@@ -609,22 +764,31 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
     started_here: Optional[dict[str, str]] = None
     unwraps, pictures, names = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
     from .app_removals import in_trash
+    from .engine_turns import Busy, is_running, started
     held = in_trash()
     # The pass is marked until the ledger is saved, after its last conversation.
     with stopping.items(), locked(ledger_root) as ledger:
-        for thread in found:
+        def session_of(thread: codex_threads.Thread) -> str:
+            return (ledger.get(CODEX, thread.id) or {}).get("session_id") or session_id_for(CODEX, thread.id)
+
+        let_go = (passing or Passing()).through(
+            store, found, session_of, lambda thread: bool(live and thread.id in live))
+        for thread in timed(let_go, took, lambda thread: (CODEX, thread.id)):
             if stopping.requested():
                 break  # the worker is stopping; the next start goes on from here
             # One conversation is created, written and recorded in the ledger as a whole.
             stopping.working_on(f"importing Codex thread {thread.id}")
             if f"{CODEX}:{thread.id}" in held:
                 continue  # in OpenProgram's trash: neither brought in nor followed until restored
-            thread.updated_at = _written(thread)
-            open_now = bool(live and thread.id in live)
+            reading: Optional[Reading] = getattr(thread, "reading", None)
+            if reading is None:
+                thread.updated_at = _written(thread)
+            more = reading is not None and reading.more
+            # Of a part, the last turn is complete, whatever the thread is doing.
+            open_now = bool(live and not more and thread.id in live)
             entry = ledger.get(CODEX, thread.id) or {}
-            seen_at = float(entry.get("last_message_at") or 0)
-            signature = file_signature(thread)
-            unchanged_file = signature is None or entry.get("file_signature") == signature
+            state = entry_state(entry)
+            signature = file_signature(thread) if reading is None else reading.stamp
             session_id = entry.get("session_id")
             row = _session_meta(store, session_id) if session_id else None
             alive = row is not None
@@ -643,33 +807,38 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                 placed = _place_once(store, session_id, row, thread.cwd)
                 if needs_repair(row, CODEX):
                     _unwrap_once(store, session_id, unwraps)
-                    _picture_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), pictures)
-                    _name_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), names)
-            if (entry.get("linked") and alive and thread.updated_at <= seen_at and unchanged_file
-                    and bool(entry.get("open")) == open_now):
+                    try:
+                        _repair_from_transcript(
+                            store, session_id, row, entry, CODEX, thread.id,
+                            lambda thread=thread, reading=reading: _parse(thread) if reading is None else reading.whole(),
+                            pictures, names)
+                    except Wanted:
+                        if not is_running((HARNESS_PROVIDER, thread.id)):
+                            results.append(_wanted(thread, session_id, placed))
+                            continue
+            if _at_rest(thread, entry, alive, signature, open_now):
                 if placed:
                     results.append({"thread_id": thread.id, "session_id": session_id, "status": "unchanged",
                                     "turns_added": 0, "placed": True})
                 continue
-            if entry.get("empty") and thread.updated_at <= seen_at and unchanged_file:
-                continue
-            from .engine_turns import Busy, is_running, started
-            since = started((HARNESS_PROVIDER, thread.id))
+            since = started((HARNESS_PROVIDER, thread.id)) if reading is None else reading.since
             if is_running((HARNESS_PROVIDER, thread.id)):
                 # An engine turn here is writing it: read once that turn ends and records its ids.
                 results.append({"thread_id": thread.id, "status": "deferred"})
                 continue
             try:
-                session = _parse(thread)
-                after_read = file_signature(thread)
-                if signature != after_read and not (
-                    signature and after_read and signature[:2] == after_read[:2] and after_read[2] > signature[2]
-                ):
-                    # A live append is safe to import on the next wake. A
-                    # replacement during this read must not move the head.
-                    continue
+                if reading is None:
+                    session = _parse(thread)
+                    if _replaced(signature, file_signature(thread)):
+                        # A live append is safe to import on the next wake. A
+                        # replacement during this read must not move the head.
+                        continue
+                else:
+                    session = reading.session(state)
+                    if not (alive and entry.get("linked")) and any(turn.stub for turn in session.turns):
+                        raise Wanted()  # made or linked anew, it needs every turn
                 if not any(t.blocks for t in session.turns) and not (
-                    alive and getattr(session, "rolled_back", False)
+                    alive and session.rolled_back
                 ):
                     # A partial read must never discard an existing link or
                     # reset its revision offset before the next response.
@@ -687,7 +856,7 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                 if not alive and (thread.originator or codex_threads.originator(thread.path)) == codex_threads.OPENPROGRAM_ORIGINATOR:
                     # Started here: what it had when first seen is here already.
                     if started_here is None:
-                        started_here = _sessions_by_thread(store)
+                        started_here = threads_here(store, HARNESS_PROVIDER)
                     session_id = started_here.get(thread.id)
                     if session_id is None:
                         ledger.put(CODEX, thread.id, {"empty": True, "path": str(thread.path),
@@ -724,17 +893,20 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                     "turns": len(session.turns), "last_node_id": head,
                     "node_offset": int(entry.get("node_offset") or 0),
                     "prefix_digest": source_prefix,
-                    "file_signature": signature,
+                    # Of a thread that is here in part, not yet: the rest is read next.
+                    "file_signature": None if more else signature,
                     "last_fingerprint": session.turns[-1].fingerprint() if session.turns else None,
                     "last_turn_id": session.turns[-1].turn_id if session.turns else None,
                     "last_digest": source_last,
-                    "last_message_at": thread.updated_at, "imported_at": time.time(),
+                    "last_message_at": thread.updated_at - 1 if more else thread.updated_at, "imported_at": time.time(),
                     **({"open": True} if open_now else {}),
                 })
                 results.append({"thread_id": thread.id, "session_id": session_id, "status": status,
                                 "turns_added": added, "title": remove_secret_values(session.title),
                                 **({"refreshed": True} if did_refresh and not added else {}),
                                 **({"placed": True} if placed else {})})
+            except Wanted:
+                results.append(_wanted(thread, session_id, placed))
             except Exception as exc:  # noqa: BLE001 - one unreadable thread must not stop the rest
                 _log.warning("Codex thread %s not synced", thread.id, exc_info=True)
                 results.append({"thread_id": thread.id, "status": "failed", "error": str(exc)})

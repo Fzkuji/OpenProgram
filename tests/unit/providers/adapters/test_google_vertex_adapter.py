@@ -44,20 +44,17 @@ def test_fetch_and_normalize_skips_openai_compat_for_google_vertex(monkeypatch):
 
 def test_google_adapter_configures_vertexai_client_and_keeps_ai_studio_separate(monkeypatch):
     from google import genai
+    from google.genai import types
     from openprogram.models.providers.adapters.google import google as adapter
 
     captured: list[dict] = []
 
-    class _FakeStream:
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            raise StopAsyncIteration
+    async def _finished():
+        yield types.GenerateContentResponse(candidates=[types.Candidate(finish_reason="STOP")])
 
     class _FakeModels:
         async def generate_content_stream(self, **_kwargs):
-            return _FakeStream()
+            return _finished()
 
     class _FakeAio:
         models = _FakeModels()

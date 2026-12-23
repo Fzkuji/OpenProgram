@@ -8,6 +8,9 @@ session_key 登记就能唯一找到"当前这一轮". 两个读者:
   会话, 会话行只记得第一个).
 * 群里的 ``/answer`` · ``/decline`` — 一轮停在 runtime.ask 时, 只有发起
   这一轮的人能回答它的问题.
+
+停在审批或提问上的一轮会让出线程, 登记也就撤了; 答复之后由新的一次执行接着
+跑. 这时来自哪个聊天、谁发起的, 从准入时存下的请求里读 (:func:`turn_of`).
 """
 from __future__ import annotations
 
@@ -51,6 +54,39 @@ def end(session_key: str) -> None:
 def get(session_key: str) -> ActiveTurn | None:
     with _lock:
         return _turns.get(session_key)
+
+
+def turn_of(session_key: str, execution_id: str) -> ActiveTurn | None:
+    """The channel turn that execution ``execution_id`` belongs to, running or
+    paused. A sub-agent's execution belongs to the turn that started it."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.projections.foreground import CHANNEL_SOURCES
+
+    store = default_store()
+    seen: set[str] = set()
+    while execution_id and execution_id not in seen:
+        seen.add(execution_id)
+        payload = store.get_agent_turn_input(execution_id) or {}
+        request = payload.get("request") if payload.get("kind") == "chat" else None
+        if request and request.get("source") in CHANNEL_SOURCES and request.get("peer_id"):
+            origin = request.get("channel_origin") or {}
+            return ActiveTurn(
+                channel=request["source"],
+                account_id=str(origin.get("account_id") or _session_account(session_key)),
+                peer_id=str(request["peer_id"]),
+                peer_kind=request.get("peer_kind") or "direct",
+                speaker_id=str(request.get("speaker_id") or ""),
+                ambient=bool(origin.get("ambient")),
+                thread_id=str(origin.get("thread_id") or ""),
+            )
+        execution = store.get_execution(execution_id)
+        execution_id = (execution.parent_execution_id or "") if execution is not None else ""
+    return get(session_key)
+
+
+def _session_account(session_key: str) -> str:
+    from openprogram.runtime.context.session_database import default_db
+    return str((default_db().get_session(session_key) or {}).get("account_id") or "")
 
 
 def sessions_for_peer(channel: str, account_id: str, peer_id: str) -> list[str]:

@@ -59,6 +59,12 @@ class HistoryOperations:
             store = _store.get()
             if store is None:
                 return ""
+
+            def _as_sent(held):
+                if arguments is None or "input" in (held.metadata or {}).get(MODEL_CALL, {"input": None}):
+                    return None
+                return {"metadata": model_side(held, name=tool_name, input=arguments)}
+
             graph = store.load()
             for node in graph.nodes.values():
                 metadata = node.metadata or {}
@@ -70,9 +76,7 @@ class HistoryOperations:
                         else metadata.get("tool_call_id") == tool_call_id
                     )
                 ):
-                    if arguments is not None and "input" not in metadata.get(MODEL_CALL, {"input": None}):
-                        store.merge(node.id, lambda held: {
-                            "metadata": model_side(held, name=tool_name, input=arguments)})
+                    store.merge(node.id, _as_sent)
                     return node.id
             node_id = tool_node_id(parent_node_id, identity)
             if node_id in graph.nodes:
@@ -96,6 +100,9 @@ class HistoryOperations:
                     },
                 )
             )
+            # A Program that started since ``load`` has put its own record there,
+            # and the append left it as it was.
+            store.merge(node_id, _as_sent)
             return node_id
         except Exception:
             return ""

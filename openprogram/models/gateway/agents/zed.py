@@ -8,9 +8,16 @@ images and reasoning effort), and ``agent.default_model`` naming it. Zed
 reads a provider's API key not from its settings but from the system
 credential store, keyed by the API URL, so the gateway key Zed sends is saved
 there first (``keychain.py``); a credential that can't be saved leaves the
-settings alone. Disconnecting puts back the provider and model Zed had; the
-saved credential stays (Zed finds nothing at that URL once the provider is
-gone).
+settings alone. Disconnecting puts back the provider and model Zed had.
+
+On macOS that store is the person's keychain, so the key is saved only with
+Save Key in Keychain on (:data:`KEYCHAIN`, the person's permission) and as
+they connect Zed themselves. What was saved is noted (``saved`` among the
+row's kept choices): a re-apply in the background with the same address and
+key leaves the keychain alone, one with another says to pick the model again.
+Turning the permission off, or disconnecting Zed, takes the key out again. On
+Linux and Windows the saved credential stays (Zed finds nothing at that URL
+once the provider is gone).
 
 The provider may reach the gateway through a proxy in front of it (magpie
 ``zedReach``; ``reach.py``): a company's reverse proxy, or
@@ -19,6 +26,7 @@ answers through it and a bili prefix stays when the gateway's port moves.
 """
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -28,6 +36,8 @@ from ..edit import ConfigText, ConfigUnreadable
 from . import context_cap, keychain, reach
 from .base import Agent, Field, Live, Pick, Wiring, Write, find_tool
 
+_log = logging.getLogger(__name__)
+
 PROVIDER = "language_models.openai_compatible.openprogram"
 MODEL = "agent.default_model"
 NAME = "openprogram"
@@ -35,6 +45,13 @@ NAME = "openprogram"
 #: Zed that reads the field takes (a value a Zed doesn't know is reported as
 #: a settings error; max and none came after).
 LEVELS = ("minimal", "low", "medium", "high")
+#: The kept choice that lets OpenProgram save Zed's key in macOS' keychain.
+KEYCHAIN = "keychain"
+#: What is kept of the key saved there: its address and a mark of the key.
+SAVED = "saved"
+KEYCHAIN_NOTE = ("Zed reads a provider's API key from macOS' keychain only. OpenProgram saves its own gateway key there "
+                 "as you connect Zed, for Zed to read; it reads nothing there, and macOS may ask you to allow it. "
+                 "Turning this off or disconnecting Zed takes the key out")
 PROCESSES = r"(^|/)(zed|zeditor|zed-editor)( |$)"
 
 
@@ -169,30 +186,101 @@ def app_path() -> str:
     return ""
 
 
+def permitted() -> bool:
+    from ..kept_picks import kept
+    return kept("zed").get(KEYCHAIN) == "on"
+
+
+def _saved() -> tuple[str, str]:
+    """The address and the key's mark of the key in macOS' keychain, ``""`` for none."""
+    from ..kept_picks import kept
+    url, _, mark = kept("zed").get(SAVED, "").rpartition(" ")
+    return url, mark
+
+
+def _note_saved(url: str, mark: str) -> None:
+    from ..kept_picks import keep
+    keep("zed", {SAVED: f"{url} {mark}" if url else ""})
+
+
+def _take_out() -> None:
+    """The key OpenProgram saved goes out of macOS' keychain again."""
+    from .engine import AgentConfigError
+    url, _ = _saved()
+    if not url:
+        return
+    try:
+        keychain.remove_url_password(url, "Bearer")
+    except keychain.CredentialError as exc:
+        raise AgentConfigError(f"take Zed's gateway credential out: {exc}") from exc
+    _note_saved("", "")
+
+
+def _apply_kept(picks: dict[str, str]) -> None:
+    if picks.get(KEYCHAIN) != "on":
+        _take_out()
+
+
 def save_credential(url: str, key: str) -> None:
     """Zed's key for ``url`` in the system credential store, where GPUI looks it up."""
     from .engine import AgentConfigError
     trusted: list[str] = []
     if sys.platform == "darwin":
+        if not permitted():
+            raise AgentConfigError("Zed reads its API key from macOS' keychain only: turn on Save Key in Keychain in "
+                                   "Zed's advanced settings first, then pick its model")
         app = app_path()
         if not app:
             raise AgentConfigError("configure Zed gateway credential: cannot find Zed.app to authorize access")
-        trusted = [app, "/usr/bin/security"]
+        trusted = [app]
     try:
         keychain.save_url_password(url, "Bearer", key, label="zed-github-account", trusted=trusted,
-                                   windows_target=f"zed:url={url}")
+                                   windows_target=f"zed:url={url}", permitted=permitted())
     except keychain.CredentialError as exc:
         raise AgentConfigError(f"configure Zed gateway credential: {exc}") from exc
 
 
 def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
+    from .engine import key_mark
     url = zed_reach(at, config_path())
+    if sys.platform != "darwin":
+        save_credential(url, at.key)
+        return {"credential": url}
+    was, mark = _saved()
+    if not permitted() and (was or kept.get("credential") == ""):
+        _take_out()  # the permission is withdrawn: Zed stays connected, with no key
+        return {"credential": ""}
+    if (was, mark) == (url, key_mark(at.key)) or not permitted() and kept.get("credential") == url:
+        return {"credential": url}  # there already: a re-apply leaves the keychain alone
     save_credential(url, at.key)
+    if permitted():
+        _note_saved(url, key_mark(at.key))
+        if was and was != url:
+            try:
+                keychain.remove_url_password(was, "Bearer")
+            except keychain.CredentialError as exc:
+                _log.info("the key saved for Zed at its former address stays: %s", exc)
     return {"credential": url}
 
 
+def _disconnect(kept: dict[str, Any]) -> None:
+    """By the person's act the key goes too; a quit that puts Zed back leaves
+    it for the next start, which connects Zed again."""
+    from openprogram.host._platform.keychain import in_act
+    if in_act():
+        _take_out()
+
+
 def _notice() -> str:
+    from .. import stash
+    from ..address import worker_base_url
     from .running import any_running
+    record = stash.entry("zed") or {}
+    if sys.platform == "darwin" and record.get("address") not in (None, worker_base_url(stable=True)):
+        return ("OpenProgram's address changed, and Zed's key for it is saved in macOS' keychain only as you ask: "
+                "pick Zed's model again.")
+    if (record.get("live") or {}).get("credential") == "":
+        return ("Zed has no key for OpenProgram, as Save Key in Keychain is off: turn it on, or disconnect Zed.")
     if any_running(PROCESSES):
         return ("Restart Zed if it still asks for an API key: OpenProgram has saved its gateway credential "
                 "in the system credential store.")
@@ -200,8 +288,10 @@ def _notice() -> str:
 
 
 def agent() -> Agent:
+    permission = [Field(KEYCHAIN, "Save Key in Keychain", quiet=True, kept=True, keychain=True,
+                        options=lambda: [("on", "On", KEYCHAIN_NOTE)])] if sys.platform == "darwin" else []
     return Agent(
         id="zed", name="Zed", icon="zed", kind="ide", protocol="openai-chat", bin="zed", dir=home,
-        path=config_path, fields=[Field("model", "Model")], ua=("zed",), wire=_wire,
-        notice=_notice, live=Live(connect=_connect, disconnect=lambda kept: None),
+        path=config_path, fields=[Field("model", "Model"), *permission], ua=("zed",), wire=_wire,
+        notice=_notice, live=Live(connect=_connect, disconnect=_disconnect), apply_kept=_apply_kept,
     )

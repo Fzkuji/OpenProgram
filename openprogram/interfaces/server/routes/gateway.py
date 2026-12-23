@@ -411,7 +411,7 @@ def register(app) -> None:
 
     async def serve_beside(rest: str, request: Request):
         rest = "/" + rest.strip("/")
-        sign = codex_beside.signin()
+        sign = codex_beside.signin() or codex_beside.sent_signin(request.headers)
         try:
             if request.method == "GET" and rest == "/models":
                 return await beside_models(request, sign)

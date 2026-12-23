@@ -55,7 +55,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">最近失败表</th><td>上限是 <code translate="no">AgentCheckpointV1</code> 强制的 16 项，循环和序列化器共用。淘汰只限制存储，不限制权限或执行预算。完整历史留在事件中；失败次数不会宣告任务完成。</td></tr>
+<tr><th scope="row">最近失败表</th><td>上限是 <code translate="no">MAX_AGENT_REPEAT_FAILURES</code>，16 项。淘汰只限制存储，不限制权限或执行预算。完整历史留在事件中；失败次数不会宣告任务完成。</td></tr>
 <tr><th scope="row">身份</th><td>按工具定义：排除 Bash description 这类仅展示字段，保留命令、工作目录和权限。其他工具名为 description 的字段保留。绝不推断 shell 程序等价。旧检查点可读；只有工具契约已知时才规范化旧键。</td></tr>
 <tr><th scope="row">回退阈值</th><td>连续 3 次或累计 20 次分类器拒绝时转为手动提示，使用现有的所有者审批等待；绝不覆盖显式拒绝</td></tr>
 <tr><th scope="row">范围</th><td>会话和所有者策略版本；权限版本变化开始新的周期</td></tr>

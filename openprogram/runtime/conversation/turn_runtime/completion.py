@@ -1,30 +1,145 @@
-"""One completion boundary for new and resumed turns after reply persistence."""
+"""One completion boundary for new and resumed turns after reply persistence.
+
+A turn ends in two parts. Its content (the reply row, the head, the file
+snapshots) is stored first. Its *close* then writes the conversation status,
+marks the run slot as finishing, sends the result or error frame and delivers
+queued messages. The close announces that the run is over, so the turn of a
+driver-owned attempt leaves it to the driver, which runs it once the
+execution's end is recorded (``TurnClose``). A turn no execution stands for
+closes at once.
+"""
 from __future__ import annotations
 
+import contextvars
 import logging
 import time
+from collections.abc import Callable
+from typing import Any
 
 from .turn_writer import beside_conversation, mark_session_finished
 from .types import TurnResult
 
 _log = logging.getLogger(__name__)
 
+#: The close a turn has not run, on its result or on the interruption it raises.
+_CLOSE = "_deferred_turn_close"
+
+
+class TurnClose:
+    """Where a driver-owned turn leaves its close, whatever carries its outcome.
+
+    The turn runner between the driver and the turn may return another object
+    or raise, so the close travels here and not on the result alone.
+    """
+
+    def __init__(self) -> None:
+        self._close: Callable[..., None] | None = None
+
+    def __bool__(self) -> bool:
+        return self._close is not None
+
+    def leave(self, close: Callable[..., None]) -> None:
+        self._close = close
+
+    def run(self) -> None:
+        """Run the close once; nothing when there is none left."""
+        close, self._close = self._close, None
+        if close is not None:
+            close()
+
+
+_expected: contextvars.ContextVar[TurnClose | None] = contextvars.ContextVar("expected_turn_close", default=None)
+
+
+def expect_close() -> TurnClose:
+    """Have the next turn started in this context leave its close here."""
+    expected = TurnClose()
+    _expected.set(expected)
+    return expected
+
+
+def take_expected_close() -> TurnClose | None:
+    """The driver's place for this turn's close. Taken once, so a turn that
+    starts another one inside itself keeps it."""
+    expected = _expected.get()
+    if expected is not None:
+        _expected.set(None)
+    return expected
+
+
+def deferred_close(run: Callable[..., None]) -> Callable[..., None]:
+    """``run`` as a close: once, with the context variables it is made under.
+    The bindings of the turn are released by the time the driver runs it."""
+    context = contextvars.copy_context()
+    closed = False
+
+    def close(**options: Any) -> None:
+        nonlocal closed
+        if not closed:
+            closed = True
+            context.run(run, **options)
+
+    return close
+
+
+def attach_close(carrier: Any, close: Callable[..., None] | None) -> None:
+    setattr(carrier, _CLOSE, close)
+
+
+def detach_close(carrier: Any) -> Callable[..., None] | None:
+    close = getattr(carrier, _CLOSE, None)
+    if not callable(close):
+        return None
+    attach_close(carrier, None)
+    return close
+
+
+def hand_over_close(carrier: Any, expected: TurnClose | None) -> None:
+    """Leave the close ``carrier`` still holds to the driver, or run it when
+    no driver waits for it."""
+    close = detach_close(carrier)
+    if close is None:
+        return
+    if expected is not None:
+        expected.leave(close)
+    else:
+        close()
+
+
+def end_without_reply(result: TurnResult, frame: dict, *, session_id: str, on_event, defer: bool) -> TurnResult:
+    """Announce a turn maintenance did not admit: ``frame`` says what became of it."""
+    from openprogram.runtime.conversation import turn_runtime as runtime
+
+    def close(*, continuing: bool = False) -> None:
+        if not continuing:
+            runtime._run_slot.finishing(session_id, result.user_msg_id)
+        on_event({"type": "chat_response", "data": frame})
+
+    attach_close(result, deferred_close(close))
+    if not defer:
+        hand_over_close(result, None)
+    return result
+
 
 def complete_turn(
     *, db, req, session, writer, user_msg_id, assistant_msg_id, project_baseline,
     on_event, started_at, assistant_msg, blocks, usage, tool_calls, tap, cancel_event,
-    final_text="", attached_files=None, bound_reply=None, defer=False, cancelled=False,
+    final_text="", attached_files=None, bound_reply=None, defer=False,
+    interruption: BaseException | None = None,
 ) -> TurnResult | None:
     """Commit first, then admit side work and publish exactly one result.
 
-    An internal interrupt still closes the persisted partial turn but returns
-    None so the caller can re-raise the original interruption. A stop hook can
-    defer delivery until it knows whether to keep the conversation reserved.
+    ``interruption`` is what cut the turn off. One nobody asked for still
+    closes the persisted partial turn but returns None so the caller can
+    re-raise it; the close then travels on it. ``defer`` leaves the close to
+    whoever ends the turn: a stop hook that may keep the conversation
+    reserved, then the driver.
     """
     from openprogram.runtime.conversation import turn_runtime as runtime
     from openprogram.runtime.events import emit_safe
 
     sid = req.session_id
+    cancelled = interruption is not None
     profile, window = runtime._resolve_finalize_context(req)
     runtime.finalize_turn(
         db=db, req=req, session=session, usage=usage, assistant_msg=assistant_msg,
@@ -33,7 +148,7 @@ def complete_turn(
         head_id=writer.head_for_finalize(assistant_msg_id),
     )
     stopped = bool(cancel_event and cancel_event.is_set())
-    # Capture the original policy before a deferred close leaves its scope.
+    # Submitted here, under the policy the turn ran with.
     # A stream may return a committed partial reply with stopped=True.
     # Only the exception path lacks a completed stream to offer.
     if not cancelled:
@@ -54,13 +169,8 @@ def complete_turn(
         structured_output_mode=getattr(req, "structured_output_mode", None),
         structured_output_attempt=getattr(req, "structured_output_attempt", None),
     )
-    closed = False
 
     def close(*, continuing: bool = False) -> None:
-        nonlocal closed
-        if closed:
-            return
-        closed = True
         marked = True
         if not continuing and not beside_conversation(req):
             try:
@@ -73,28 +183,29 @@ def complete_turn(
             runtime._release_prepared_update(sid, assistant_msg_id)
         if not continuing:
             runtime._run_slot.finishing(sid, user_msg_id)
-            if not getattr(req, "background", False):
-                runtime._drain_send_message_inbox(sid)
-        if cancelled and not stopped:
-            return
-        on_event({"type": "chat_response", "data": {
-            "type": "result", "session_id": sid, "msg_id": user_msg_id,
-            "assistant_msg_id": assistant_msg_id, "content": final_text,
-            "blocks": blocks or (list(tap.blocks) if tap is not None else []),
-            **runtime._structured_output_fields(req), **runtime._usage_fields(usage),
-        }})
-        if bound_reply is not None:
-            bound_reply.finish(final_text, attached_files=attached_files)
+        if not cancelled or stopped:
+            on_event({"type": "chat_response", "data": {
+                "type": "result", "session_id": sid, "msg_id": user_msg_id,
+                "assistant_msg_id": assistant_msg_id, "content": final_text,
+                "blocks": blocks or (list(tap.blocks) if tap is not None else []),
+                **runtime._structured_output_fields(req), **runtime._usage_fields(usage),
+            }})
+            if bound_reply is not None:
+                bound_reply.finish(final_text, attached_files=attached_files)
+        if not continuing and not getattr(req, "background", False):
+            # Last: a delivered message starts a turn, which shows after this one's end.
+            runtime._drain_send_message_inbox(sid)
 
-    if defer:
-        setattr(result, "_deferred_turn_close", close)
-    else:
-        close()
-    return None if cancelled and not stopped else result
+    returned = result if not cancelled or stopped else None
+    carrier = interruption if returned is None else returned
+    attach_close(carrier, deferred_close(close))
+    if not defer:
+        hand_over_close(carrier, None)
+    return returned
 
 
-def fail_turn(*, req, exc, bound_reply, user_msg_id, assistant_msg_id, **state) -> TurnResult:
-    """Persist the failure and release the slot before dispatching queued input."""
+def fail_turn(*, req, exc, bound_reply, user_msg_id, assistant_msg_id, defer=False, **state) -> TurnResult:
+    """Persist the failure; its close announces it before queued input is dispatched."""
     from openprogram.runtime.conversation import turn_runtime as runtime
     from openprogram.runtime.events import emit_safe
 
@@ -107,6 +218,6 @@ def fail_turn(*, req, exc, bound_reply, user_msg_id, assistant_msg_id, **state) 
     result = runtime.handle_turn_error(
         req=req, exc=exc, user_msg_id=user_msg_id, assistant_msg_id=assistant_msg_id, **state,
     )
-    if not getattr(req, "background", False):
-        runtime._drain_send_message_inbox(req.session_id)
+    if not defer:
+        hand_over_close(result, None)
     return result

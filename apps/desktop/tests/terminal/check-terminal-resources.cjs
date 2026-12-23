@@ -1,7 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { createTerminalResourceManager, MAX_OUTPUT, MAX_INPUT } = require("../../main/terminal/terminal-resource-manager");
+const { createTerminalResourceManager, MAX_OUTPUT, MAX_INPUT, MAX_READ } = require("../../main/terminal/terminal-resource-manager");
 function deferred() { let resolve; return { promise: new Promise(r => { resolve = r; }), resolve: v => resolve(v) }; }
 async function bounded(promise) {
   let timer;
@@ -118,6 +118,49 @@ test("bounded output reports gaps and preserves surrogate pairs", async t => {
   f.pties[0].output("😀"); out = f.manager.human("read", { ...f.binding(r), cursor: MAX_OUTPUT + 1 }, f.host);
   assert.equal(out.data, "😀");
   assert.equal(f.manager.human("read", { ...f.binding(r), cursor: Number.MAX_SAFE_INTEGER }, f.host).ok, false);
+});
+// What the terminal must show: the last MAX_OUTPUT characters, copied per chunk.
+function copiedPerChunk(text, chunk) {
+  const kept = (text + chunk).slice(-MAX_OUTPUT);
+  return /^[\uDC00-\uDFFF]/.test(kept) ? kept.slice(1) : kept;
+}
+test("snapshots from any cursor match a backlog trimmed at every chunk", async t => {
+  const f = fixture(t); const r = await f.open();
+  let seed = 7; const random = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  const pieces = ["build ok\r\n", "编译完成 ", "😀🚀", "x".repeat(5_003), "é漢😀".repeat(3_001)];
+  let kept = "", end = 0;
+  while (end < 4.5 * MAX_OUTPUT) {
+    const text = Array.from({ length: 1 + random(6) }, () => pieces[random(pieces.length)]).join("");
+    // A cut may split a surrogate pair, as a chunk boundary can.
+    const cut = random(text.length);
+    for (const chunk of [text.slice(0, cut), text.slice(cut)]) {
+      f.pties[0].output(chunk); kept = copiedPerChunk(kept, chunk); end += chunk.length;
+    }
+    const start = end - kept.length;
+    for (const cursor of [0, start - 1, start, start + 1, start + random(kept.length), random(end), end]) {
+      if (cursor < 0) continue;
+      const out = f.manager.human("read", { ...f.binding(r), cursor }, f.host);
+      let from = Math.max(cursor, start);
+      if (from > start && /[\uDC00-\uDFFF]/.test(kept.charAt(from - start))) from += 1;
+      let to = Math.min(end, from + MAX_READ);
+      if (to < end && /[\uD800-\uDBFF]/.test(kept.charAt(to - start - 1))) to -= 1;
+      assert.equal(out.data === kept.slice(from - start, to - start), true, `text from cursor ${cursor} of ${end}`);
+      assert.deepEqual([out.next_cursor, out.truncated, out.has_more, out.output_end], [to, cursor < start, to < end, end]);
+    }
+  }
+});
+test("a chunk after the backlog is full does not copy the backlog", async t => {
+  for (const line of ["build " + "x".repeat(1_018), "编译 " + "x".repeat(1_021)]) {
+    const f = fixture(t, { emit() {} }); await f.open();
+    const timed = run => { const began = process.hrtime.bigint(); run(); return Number(process.hrtime.bigint() - began); };
+    const print = chunks => { for (let i = 0; i < chunks; i += 1) f.pties[0].output(line); };
+    print(1_000);
+    let kept = line.repeat(1_000);
+    // Measured beside each other, so a busy machine slows both.
+    const copying = timed(() => { for (let i = 0; i < 1_000; i += 1) kept = copiedPerChunk(kept, line); });
+    const printing = timed(() => print(5_000));
+    assert.ok(printing / 5 < copying / 5, `1000 chunks took ${printing / 5e6} ms, copying takes ${copying / 1e6} ms`);
+  }
 });
 test("delivery is not completion and duplicate input is not replayed", async t => {
   const f = fixture(t); const r = await f.open(); const seen = await f.agent("observe", f.binding(r));

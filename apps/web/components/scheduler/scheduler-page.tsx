@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { Bell, CalendarClock, Clock3, Eye, Link2, Pause, Pencil, Play, Trash2 } from "lucide-react";
 
+import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
@@ -35,6 +37,7 @@ import {
   actionAccessibleName,
   calendarEmptyReason,
   calendarHiddenCounts,
+  calendarWebhookCount,
   coerceSchedulerView,
   filterTasks,
   numberedTasks,
@@ -99,10 +102,16 @@ interface Task {
   memory_refs: Array<Pick<MemoryRef, "workspace_id" | "memory_id">>;
 }
 
+function quietly(cause: unknown): void {
+  if (!isAbort(cause)) console.warn("[scheduler] read failed", cause);
+}
+
 const EMPTY_FORM = {
   title: "",
   type: "once" as TaskType,
   prompt: "",
+  reminder: "",
+  command: "",
   watch: "",
   runAt: "",
   cron: "0 9 * * *",
@@ -130,10 +139,6 @@ export function ScheduledTasks({ header, onCountChange }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [pageError, setPageError] = useState("");
-  // The dialog keeps showing pendingDelete through its exit animation, so
-  // open state is separate from the task being confirmed.
-  const [pendingDelete, setPendingDelete] = useState<Task | null>(null);
-  const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [view, setView] = useState<SchedulerView>("list");
   const [calendarTruncated, setCalendarTruncated] = useState(false);
@@ -170,19 +175,23 @@ export function ScheduledTasks({ header, onCountChange }: {
     }
   }
 
-  // Opening: both lists are read side by side; a failed read keeps what is
-  // shown and is tried again quietly.
+  // A failed read keeps what is shown and is tried again quietly.
   useEffect(() => {
     const controller = new AbortController();
-    const quiet = (cause: unknown) => { if (!isAbort(cause)) console.warn("[scheduler] read failed", cause); };
     readUntilAnswered(TASKS_KEY, readTasks, controller.signal)
       .then((data) => { setTasks(data as Task[]); setLoadedOnce(true); setLoading(false); })
-      .catch(quiet);
-    readUntilAnswered(MEMORY_REFS_KEY, readMemoryRefs, controller.signal)
-      .then((data) => setMemoryRefs(data as MemoryRef[]))
-      .catch(quiet);
+      .catch(quietly);
     return () => controller.abort();
   }, []);
+  // Only the form shows the memory a task can use.
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    readUntilAnswered(MEMORY_REFS_KEY, readMemoryRefs, controller.signal)
+      .then((data) => setMemoryRefs(data as MemoryRef[]))
+      .catch(quietly);
+    return () => controller.abort();
+  }, [open]);
   // A change made here is kept too, for the next visit.
   useEffect(() => {
     if (!loadedOnce) return;
@@ -191,13 +200,19 @@ export function ScheduledTasks({ header, onCountChange }: {
   }, [loadedOnce, tasks, onCountChange]);
 
   const visible = useMemo(() => filterTasks(tasks, filter, search) as Task[], [filter, search, tasks]);
-  const counts = useMemo(() => taskCounts(tasks) as Record<TaskFilter, number>, [tasks]);
+  const counts = useMemo(
+    () => ({ ...taskCounts(tasks), webhook: calendarWebhookCount(tasks) }) as Record<TaskFilter, number>,
+    [tasks],
+  );
 
   const filters: Array<{ id: TaskFilter; label: string }> = [
     { id: "all", label: text("All tasks", "全部任务") },
     { id: "once", label: text("One-time", "一次性") },
     { id: "recurring", label: text("Recurring", "周期任务") },
     { id: "monitor", label: text("Monitors", "监控任务") },
+    ...(counts.webhook > 0 || filter === "webhook"
+      ? [{ id: "webhook" as const, label: text("Webhooks", "Webhook") }]
+      : []),
   ];
 
   function begin(template?: Partial<typeof EMPTY_FORM>) {
@@ -223,7 +238,8 @@ export function ScheduledTasks({ header, onCountChange }: {
     setSaving(true);
     setError("");
     try {
-      const selected = memoryRefs.find((ref) => ref.memory_id === form.memoryId);
+      // The task's own reference stands also while the list has not arrived.
+      const selected = [...memoryRefs, ...(existing?.memory_refs ?? [])].find((ref) => ref.memory_id === form.memoryId);
       const payload = taskPayload(form, selected, existing);
       const response = await fetch(existing ? `/api/scheduler/tasks/${existing.id}` : "/api/scheduler/tasks", {
         method: existing ? "PATCH" : "POST",
@@ -273,12 +289,24 @@ export function ScheduledTasks({ header, onCountChange }: {
     }
   }
 
-  async function confirmDelete() {
-    if (!pendingDelete || deleting) return;
+  async function askDelete(task: Task) {
+    if (deleting) return;
+    const confirmed = await confirmAction({
+      title: text("Delete scheduled task", "删除定时任务"),
+      description: text(
+        `“${task.title}” will stop running and be removed.`,
+        `“${task.title}”将停止运行并被删除。`,
+      ),
+      confirmLabel: text("Delete", "删除"),
+      destructive: true,
+    });
+    if (!confirmed) return;
     setDeleting(true);
-    const ok = await remove(pendingDelete);
-    setDeleting(false);
-    if (ok) setDeleteOpen(false);
+    try {
+      await remove(task);
+    } finally {
+      setDeleting(false);
+    }
   }
 
   const activeCount = tasks.filter((task) => taskState(task) === "active").length;
@@ -288,6 +316,8 @@ export function ScheduledTasks({ header, onCountChange }: {
   const rowsBusy = loading || deleting;
   const detailTask = detailId ? tasks.find((task) => task.id === detailId) ?? null : null;
   const editingTask = editingId ? tasks.find((task) => task.id === editingId) ?? null : null;
+  // A reference the list does not hold (yet) is named by its ID.
+  const unlistedRef = editingTask?.memory_refs?.[0]?.memory_id;
   const { webhookCount, pausedCount } = calendarHiddenCounts(visible);
   const summaryText = loadedOnce && tasks.length > 0
     ? text(`${activeCount} of ${tasks.length} active`, `已启用 ${activeCount}/${tasks.length} 个`)
@@ -403,15 +433,15 @@ export function ScheduledTasks({ header, onCountChange }: {
                       )}
                       meta={(
                         <>
-                          <span className={shared.badge}>{typeLabel(task.type, text)}</span>
+                          <Badge variant="outline">{typeLabel(task.type, text)}</Badge>
                           {task.reminder !== undefined && (
-                            <span className={shared.badge}>
+                            <Badge variant="outline">
                               {task.wake ? text("Reminder · wakes agent", "提醒 · 唤醒 Agent") : text("Reminder", "提醒")}
-                            </span>
+                            </Badge>
                           )}
-                          <span className={`${shared.badge} ${stateBadge(taskState(task))}`}>
+                          <Badge variant={stateBadgeVariant(taskState(task))} dot>
                             {stateLabel(taskState(task), text)}
-                          </span>
+                          </Badge>
                           {!!task.memory_refs?.length && (
                             <span className={styles.memory}><Link2 aria-hidden />{text(`${task.memory_refs.length} memory ${task.memory_refs.length === 1 ? "reference" : "references"}`, `${task.memory_refs.length} 条记忆引用`)}</span>
                           )}
@@ -432,7 +462,7 @@ export function ScheduledTasks({ header, onCountChange }: {
                           <ManageIconButton
                             danger
                             disabled={rowsBusy}
-                            onClick={() => { setPendingDelete(task); setDeleteOpen(true); }}
+                            onClick={() => void askDelete(task)}
                             label={actionAccessibleName(text("Delete", "删除"), task.title)}
                             tooltip={text("Delete", "删除")}
                           >
@@ -485,12 +515,12 @@ export function ScheduledTasks({ header, onCountChange }: {
                   </>
                 )}
               </dl>
-              <DialogFooter>
+              <DialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:flex-row sm:justify-end">
                 <Button
                   variant="destructive"
                   className="sm:mr-auto"
                   disabled={rowsBusy}
-                  onClick={() => { setDetailOpen(false); setPendingDelete(detailTask); setDeleteOpen(true); }}
+                  onClick={() => { const target = detailTask; setDetailOpen(false); void askDelete(target); }}
                 >
                   <Trash2 aria-hidden />{text("Delete", "删除")}
                 </Button>
@@ -503,37 +533,35 @@ export function ScheduledTasks({ header, onCountChange }: {
                     {detailTask.enabled ? text("Pause", "暂停") : text("Resume", "恢复")}
                   </Button>
                 )}
-                <Button onClick={() => setDetailOpen(false)}>{text("Done", "完成")}</Button>
+                <Button
+                  className={detailTask.once_result ? "col-span-2 sm:col-span-1" : undefined}
+                  onClick={() => setDetailOpen(false)}
+                >
+                  {text("Done", "完成")}
+                </Button>
               </DialogFooter>
             </>
           )}
         </DialogContent>
       </Dialog>
 
-      <Dialog open={deleteOpen} onOpenChange={(next) => { if (!deleting) setDeleteOpen(next); }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{text("Delete scheduled task", "删除定时任务")}</DialogTitle>
-            <DialogDescription>
-              {text(`“${pendingDelete?.title ?? ""}” will stop running and be removed.`, `“${pendingDelete?.title ?? ""}”将停止运行并被删除。`)}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="elevated" disabled={deleting} onClick={() => setDeleteOpen(false)}>{text("Cancel", "取消")}</Button>
-            <Button variant="destructive" disabled={deleting} onClick={() => void confirmDelete()}>{deleting ? text("Deleting…", "删除中…") : text("Delete", "删除")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-[460px]">
+        <DialogContent className="flex max-h-[86vh] flex-col overflow-hidden sm:max-w-[460px]">
           <DialogHeader>
             <DialogTitle>{editingTask ? text("Edit scheduled task", "编辑定时任务") : text("Create scheduled task", "创建定时任务")}</DialogTitle>
             <DialogDescription>{editingTask
-              ? text(`${typeLabel(editingTask.type, text)} task. Changes apply from its next run.`, `${typeLabel(editingTask.type, text)}任务。更改从下一次运行起生效。`)
+              ? editingTask.once_result
+                ? text(
+                    `${typeLabel(editingTask.type, text)} task (${stateLabel(taskState(editingTask), text)}). Update the schedule to run it again, or edit its details.`,
+                    `${typeLabel(editingTask.type, text)}任务（${stateLabel(taskState(editingTask), text)}）。如需重新运行请调整时间，或更新其内容。`,
+                  )
+                : text(
+                    `${typeLabel(editingTask.type, text)} task. Changes apply from its next run.`,
+                    `${typeLabel(editingTask.type, text)}任务。更改从下一次运行起生效。`,
+                  )
               : text("The task runs with the current owner's permissions, frozen when it is created.", "任务按创建时冻结的当前所有者权限执行。")}</DialogDescription>
           </DialogHeader>
-          <div className={`${styles.form} flex flex-col gap-[13px]`}>
+          <div className={`${styles.form} flex min-h-0 flex-1 flex-col gap-[13px] overflow-y-auto px-0.5 pr-1`}>
             <label>{text("Title", "标题")}<Input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>
             {!editingTask && (
               <label>{text("Type", "类型")}<SimpleSelect label={text("Type", "类型")} className="w-full max-w-none" value={form.type} onValueChange={(value) => setForm({ ...form, type: value })} options={[
@@ -562,11 +590,35 @@ export function ScheduledTasks({ header, onCountChange }: {
             <label>{text("Task prompt", "任务提示")}<Textarea className="resize-y" value={form.prompt} onChange={(event) => setForm({ ...form, prompt: event.target.value })} rows={4} /></label>
             <label>{text("Memory context (optional)", "记忆上下文（可选）")}<SimpleSelect label={text("Memory context", "记忆上下文")} className="w-full max-w-none" contentClassName="max-w-[min(520px,90vw)]" value={form.memoryId} onValueChange={(value) => setForm({ ...form, memoryId: value })} options={[
               { value: "", label: text("No Memory reference", "不引用记忆") },
+              ...(unlistedRef && !memoryRefs.some((ref) => ref.memory_id === unlistedRef)
+                ? [{ value: unlistedRef, label: text(`Memory ${unlistedRef}`, `记忆 ${unlistedRef}`) }] : []),
               ...memoryRefs.map((ref) => ({ value: ref.memory_id, label: `${ref.topic_path} · ${ref.content.slice(0, 70)}` })),
             ]} /></label>
             </>}
-            {error && <div className={styles.error} role="alert">{error}</div>}
+            {editingTask && typeof editingTask.reminder === "string" && (
+              <label>
+                {editingTask.wake ? text("Reminder · wakes agent", "提醒 · 唤醒 Agent") : text("Reminder", "提醒")}
+                <Textarea
+                  className="resize-y"
+                  value={form.reminder}
+                  onChange={(event) => setForm({ ...form, reminder: event.target.value })}
+                  rows={4}
+                />
+              </label>
+            )}
+            {editingTask && typeof editingTask.command === "string" && (
+              <label>
+                {text("Command", "命令")}
+                <Textarea
+                  className="resize-y font-mono"
+                  value={form.command}
+                  onChange={(event) => setForm({ ...form, command: event.target.value })}
+                  rows={4}
+                />
+              </label>
+            )}
           </div>
+          {error && <div className={styles.error} role="alert">{error}</div>}
           <DialogFooter>
             <Button variant="elevated" onClick={() => setOpen(false)}>{text("Cancel", "取消")}</Button>
             <Button onClick={() => void saveTask()} disabled={saving}>{editingTask
@@ -587,11 +639,11 @@ function stateLabel(state: string, text: (en: string, zh: string) => string) {
   return text("Paused", "已暂停");
 }
 
-function stateBadge(state: string) {
-  if (state === "active") return shared.badgeGreen;
-  if (state === "failed") return shared.badgeRed;
-  if (state === "missed") return shared.badgeYellow;
-  return "";
+function stateBadgeVariant(state: string): BadgeVariant {
+  if (state === "active") return "success";
+  if (state === "failed") return "destructive";
+  if (state === "missed") return "warning";
+  return "muted";
 }
 
 function typeLabel(type: TaskType, text: (en: string, zh: string) => string) {
@@ -605,6 +657,7 @@ function filterLabel(filter: TaskFilter, text: (en: string, zh: string) => strin
   if (filter === "all") return text("All scheduled tasks", "全部定时任务");
   if (filter === "once") return text("One-time tasks", "一次性任务");
   if (filter === "monitor") return text("Monitors", "监控任务");
+  if (filter === "webhook") return text("Webhook tasks", "Webhook 任务");
   return text("Recurring tasks", "周期任务");
 }
 

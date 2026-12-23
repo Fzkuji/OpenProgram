@@ -1,16 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { usePhoneViewport } from "../../lib/layout/phone.ts";
 
-// Keep in sync with --rail-collapsed-w in app/styles/design/layout.css.
-const COLLAPSED_RAIL_WIDTH = 62;
+// --rail-collapsed-w in app/styles/design/layout.css, from the same parts:
+// a square row (--ui-list-h), the card's padding (--rail-card-pad) and the
+// shell's gutter on either side.
+const COLLAPSED_RAIL_WIDTH = 30 + 2 * 8 + 2 * 8;
 // The rail moves the whole centre column, so the curve starts from rest:
 // one that front-loads the travel puts a third of it into the first frame.
 export const RAIL_MOVE_MS = 200;
 export const RAIL_EASING = "cubic-bezier(0.4, 0, 0.2, 1)";
-const RAIL_TRANSITION = `width ${RAIL_MOVE_MS}ms ${RAIL_EASING}, min-width ${RAIL_MOVE_MS}ms ${RAIL_EASING}`;
+// A floating rail moves nothing but itself, so it sets out at once.
+export const RAIL_FLOATING_EASING = "cubic-bezier(0, 0, 0.2, 1)";
+// What only the open rail shows is gone before the edge arrives.
+const RAIL_FADE_MS = 150;
+const DOCKED_PACE = { duration: RAIL_MOVE_MS, easing: RAIL_EASING };
+const FLOATING_PACE = { duration: RAIL_MOVE_MS, easing: RAIL_FLOATING_EASING };
 // A move whose width does not report its end settles after this.
 const SETTLE_FALLBACK_MS = RAIL_MOVE_MS + 120;
 const KEYBOARD_STEP = 24;
@@ -36,6 +43,111 @@ const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
 // At or below this the rail floats over the page (styles/base/layout.css),
 // so its width takes nothing from the centre column.
 const FLOATING_WINDOW_WIDTH = 900;
+const MIN_CENTER_WIDTH_DESKTOP = 420;
+const MIN_CENTER_WIDTH_COMPACT = 360;
+const COMPACT_CENTER_BREAKPOINT = 1200;
+
+export type RailSide = "left" | "right";
+
+export interface CoordinatedRailInput {
+  open: boolean;
+  width: number;
+  minWidth: number;
+  maxWidth: number;
+  maxWindowShare?: number;
+}
+
+/** Minimum width reserved for `.center-col` when both rails sit in desktop flow. */
+export function minCenterWidthFor(windowWidth: number): number {
+  return windowWidth < COMPACT_CENTER_BREAKPOINT ? MIN_CENTER_WIDTH_COMPACT : MIN_CENTER_WIDTH_DESKTOP;
+}
+
+/** Computes the effective displayed width and upper resize cap for one rail,
+ *  enforcing tablet floating-rail viewport bounds (`<= 900px`) and reserving
+ *  `minCenterWidthFor(windowWidth)` between simultaneous wide desktop rails
+ *  (`> 900px`) without mutating stored width preferences. */
+export function computeRailLimits(
+  self: CoordinatedRailInput,
+  other: CoordinatedRailInput | null,
+  windowWidth: number | null,
+): { limit: number; shownWidth: number } {
+  const ownWidth = Math.max(self.minWidth, Math.min(self.maxWidth, self.width));
+  if (windowWidth === null || windowWidth <= 0) {
+    return { limit: self.maxWidth, shownWidth: ownWidth };
+  }
+  if (windowWidth <= FLOATING_WINDOW_WIDTH) {
+    const floatingCap = Math.max(self.minWidth, Math.min(self.maxWidth, windowWidth - COLLAPSED_RAIL_WIDTH));
+    return { limit: floatingCap, shownWidth: Math.min(ownWidth, floatingCap) };
+  }
+  const shareCap = self.maxWindowShare
+    ? Math.max(self.minWidth, Math.min(self.maxWidth, Math.round(windowWidth * self.maxWindowShare)))
+    : self.maxWidth;
+  const selfWant = Math.min(ownWidth, shareCap);
+  if (!other) {
+    return { limit: shareCap, shownWidth: selfWant };
+  }
+  const available = windowWidth - minCenterWidthFor(windowWidth);
+  if (!other.open) {
+    const desktopCap = Math.max(self.minWidth, Math.min(shareCap, available - COLLAPSED_RAIL_WIDTH));
+    return { limit: desktopCap, shownWidth: Math.min(selfWant, desktopCap) };
+  }
+  const otherShareCap = other.maxWindowShare
+    ? Math.max(other.minWidth, Math.min(other.maxWidth, Math.round(windowWidth * other.maxWindowShare)))
+    : other.maxWidth;
+  const otherWant = Math.min(Math.max(other.minWidth, Math.min(other.maxWidth, other.width)), otherShareCap);
+  if (!self.open) {
+    const desktopCap = Math.max(self.minWidth, Math.min(shareCap, available - otherWant));
+    return { limit: desktopCap, shownWidth: Math.min(selfWant, desktopCap) };
+  }
+  if (selfWant + otherWant <= available) {
+    const desktopCap = Math.max(self.minWidth, Math.min(shareCap, available - otherWant));
+    return { limit: desktopCap, shownWidth: selfWant };
+  }
+  const spare = Math.max(0, available - self.minWidth - other.minWidth);
+  const selfExtra = Math.max(0, selfWant - self.minWidth);
+  const otherExtra = Math.max(0, otherWant - other.minWidth);
+  const totalExtra = selfExtra + otherExtra;
+  const compressedSelf = totalExtra > 0
+    ? self.minWidth + Math.floor((spare * selfExtra) / totalExtra)
+    : self.minWidth;
+  const compressedOther = totalExtra > 0
+    ? other.minWidth + Math.floor((spare * otherExtra) / totalExtra)
+    : other.minWidth;
+  const clampedSelf = Math.min(shareCap, Math.max(self.minWidth, compressedSelf));
+  const desktopCap = Math.max(self.minWidth, Math.min(shareCap, available - compressedOther));
+  return { limit: Math.min(shareCap, Math.max(clampedSelf, desktopCap)), shownWidth: clampedSelf };
+}
+
+const railRegistry: Partial<Record<RailSide, CoordinatedRailInput>> = {};
+const railListeners = new Set<() => void>();
+const NOOP_SUBSCRIBE = () => () => {};
+
+function subscribeRails(listener: () => void) {
+  railListeners.add(listener);
+  return () => { railListeners.delete(listener); };
+}
+
+function railEntryEqual(a: CoordinatedRailInput | undefined, b: CoordinatedRailInput | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.open === b.open
+    && a.width === b.width
+    && a.minWidth === b.minWidth
+    && a.maxWidth === b.maxWidth
+    && a.maxWindowShare === b.maxWindowShare;
+}
+
+function publishRail(side: RailSide, entry: CoordinatedRailInput | null) {
+  const prev = railRegistry[side];
+  if (entry === null) {
+    if (prev === undefined) return;
+    delete railRegistry[side];
+  } else {
+    if (railEntryEqual(prev, entry)) return;
+    railRegistry[side] = entry;
+  }
+  for (const listener of railListeners) listener();
+}
 
 /** Puts the rail's open-only parts (`.rail-open-only`, outermost ones) out
  *  of reach or back, on the elements themselves: `data-rail-hidden` skips
@@ -73,6 +185,10 @@ interface ResizableRailOptions {
   /** Closes the rail: called by a drag that goes COLLAPSE_PAST_PX past the
    *  narrowest width. The width from before the drag is what it opens to. */
   onCollapse?: () => void;
+  /** Identifies this rail to coordinate dual-rail width limits with the opposite side. */
+  railId?: RailSide;
+  /** False while a persistent rail is hidden off-route so it does not claim desktop width. */
+  active?: boolean;
 }
 
 const COLLAPSE_PAST_PX = 60;
@@ -106,7 +222,8 @@ function storeWidth(storageKey: string, width: number, defaultWidth: number) {
  *  and closing"): what only the open rail shows stays mounted at the open
  *  width and fades, what both states show stays put or moves with the
  *  card's edge on the width's own duration and curve, which the shell
- *  passes down as --rail-move-duration and --rail-move-easing. */
+ *  passes down as --rail-move-duration and --rail-move-easing; fades take
+ *  --rail-fade-duration on the same curve. */
 export function useResizableRail({
   open,
   minWidth,
@@ -117,12 +234,16 @@ export function useResizableRail({
   maxWindowShare,
   snapWidths,
   onCollapse,
+  railId,
+  active = true,
 }: ResizableRailOptions) {
   const collapseRef = useRef(onCollapse);
-  collapseRef.current = onCollapse;
   const snaps = snapWidths ?? [defaultWidth];
   const snapsRef = useRef(snaps);
-  snapsRef.current = snaps;
+  useLayoutEffect(() => {
+    collapseRef.current = onCollapse;
+    snapsRef.current = snaps;
+  });
   const [width, setWidth] = useState(() => {
     if (!storageKey || typeof window === "undefined") return defaultWidth;
     const stored = readStoredWidth(storageKey);
@@ -130,20 +251,45 @@ export function useResizableRail({
   });
   const widthRef = useRef(width);
   widthRef.current = width;
+  const trackWindowWidth = Boolean(maxWindowShare || railId);
   const [windowWidth, setWindowWidth] = useState<number | null>(() =>
-    maxWindowShare && typeof window !== "undefined" ? window.innerWidth : null,
+    trackWindowWidth && typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth > 0
+      ? window.innerWidth
+      : null,
   );
   useLayoutEffect(() => {
-    if (!maxWindowShare) return;
-    const read = () => setWindowWidth((prev) => (prev === window.innerWidth ? prev : window.innerWidth));
+    if (!trackWindowWidth) return;
+    const read = () => {
+      const next = typeof window.innerWidth === "number" && window.innerWidth > 0 ? window.innerWidth : null;
+      setWindowWidth((prev) => (prev === next ? prev : next));
+    };
     read();
     window.addEventListener("resize", read);
     return () => window.removeEventListener("resize", read);
-  }, [maxWindowShare]);
-  const limit = maxWindowShare && windowWidth !== null && windowWidth > FLOATING_WINDOW_WIDTH
-    ? Math.max(minWidth, Math.min(maxWidth, Math.round(windowWidth * maxWindowShare)))
-    : maxWidth;
-  const shownWidth = Math.min(width, limit);
+  }, [trackWindowWidth]);
+  const oppositeSide: RailSide | null = railId === "left" ? "right" : railId === "right" ? "left" : null;
+  const oppositeRail = useSyncExternalStore(
+    railId ? subscribeRails : NOOP_SUBSCRIBE,
+    () => (oppositeSide ? (railRegistry[oppositeSide] ?? null) : null),
+    () => null,
+  );
+  useLayoutEffect(() => {
+    if (!railId) return;
+    if (!active) {
+      publishRail(railId, null);
+      return;
+    }
+    publishRail(railId, { open, width, minWidth, maxWidth, maxWindowShare });
+  }, [railId, active, open, width, minWidth, maxWidth, maxWindowShare]);
+  useLayoutEffect(() => {
+    if (!railId) return;
+    return () => publishRail(railId, null);
+  }, [railId]);
+  const { limit, shownWidth } = computeRailLimits(
+    { open, width, minWidth, maxWidth, maxWindowShare },
+    active ? oppositeRail : null,
+    windowWidth,
+  );
   const limitRef = useRef(limit);
   limitRef.current = limit;
   useLayoutEffect(() => {
@@ -210,16 +356,37 @@ export function useResizableRail({
     return () => window.clearTimeout(timer);
   }, [open, phone]);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const handleRef = useRef<HTMLDivElement | null>(null);
+  const dragRafRef = useRef(0);
+  const liveWidthRef = useRef(shownWidth);
   const [gliding, setGliding] = useState(false);
   const glide = useRef(0);
+  const cancelDragRaf = useCallback(() => {
+    if (!dragRafRef.current) return;
+    window.cancelAnimationFrame(dragRafRef.current);
+    dragRafRef.current = 0;
+  }, []);
   const stopGlide = useCallback(() => {
     if (!glide.current) return;
     window.cancelAnimationFrame(glide.current);
     glide.current = 0;
     setGliding(false);
   }, []);
-  useEffect(() => stopGlide, [stopGlide]);
+  useEffect(() => () => {
+    stopGlide();
+    cancelDragRaf();
+  }, [stopGlide, cancelDragRaf]);
 
+  const applyLiveWidth = useCallback((w: number, snapped: boolean) => {
+    const shell = shellRef.current;
+    if (shell) shell.style.width = `${w}px`;
+    const handle = handleRef.current;
+    if (handle && typeof handle.setAttribute === "function") {
+      if (storageKey) handle.setAttribute("aria-valuenow", String(w));
+      if (snapped) handle.setAttribute("data-snapped", "");
+      else handle.removeAttribute("data-snapped");
+    }
+  }, [storageKey]);
 
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -228,36 +395,61 @@ export function useResizableRail({
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
       stopGlide();
+      cancelDragRaf();
+      handleRef.current = event.currentTarget;
+      liveWidthRef.current = shownWidth;
       dragRef.current = { startX: event.clientX, startWidth: shownWidth };
       setResizing(true);
     },
-    [shownWidth, open, stopGlide],
+    [shownWidth, open, stopGlide, cancelDragRaf],
   );
 
   const finishResize = useCallback(() => {
-    if (dragRef.current && storageKey) storeWidth(storageKey, widthRef.current, defaultWidth);
+    cancelDragRaf();
+    const wasDragging = dragRef.current !== null;
+    const finalWidth = shellRef.current ? liveWidthRef.current : widthRef.current;
+    if (wasDragging) {
+      if (shellRef.current) {
+        widthRef.current = finalWidth;
+        setWidth(finalWidth);
+      }
+      if (storageKey) storeWidth(storageKey, finalWidth, defaultWidth);
+    }
     dragRef.current = null;
     setResizing(false);
-  }, [storageKey, defaultWidth]);
+  }, [storageKey, defaultWidth, cancelDragRaf]);
 
   const resetWidth = useCallback(() => {
     if (!storageKey || !open) return;
     storeWidth(storageKey, defaultWidth, defaultWidth);
     stopGlide();
+    cancelDragRaf();
     const from = Math.min(widthRef.current, limitRef.current);
     const still = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (still || Math.abs(from - defaultWidth) < 2) { setWidth(defaultWidth); return; }
+    if (still || Math.abs(from - defaultWidth) < 2) {
+      liveWidthRef.current = defaultWidth;
+      setWidth(defaultWidth);
+      return;
+    }
     const started = performance.now();
     setGliding(true);
     const step = () => {
       const progress = Math.min(1, (performance.now() - started) / RESET_MS);
-      setWidth(Math.round(from + (defaultWidth - from) * easeOut(progress)));
+      const next = Math.round(from + (defaultWidth - from) * easeOut(progress));
+      liveWidthRef.current = next;
+      if (shellRef.current) {
+        applyLiveWidth(next, progress >= 1);
+      } else {
+        setWidth(next);
+      }
       if (progress < 1) { glide.current = window.requestAnimationFrame(step); return; }
       glide.current = 0;
+      widthRef.current = defaultWidth;
+      setWidth(defaultWidth);
       setGliding(false);
     };
     glide.current = window.requestAnimationFrame(step);
-  }, [defaultWidth, open, stopGlide, storageKey]);
+  }, [defaultWidth, open, stopGlide, cancelDragRaf, applyLiveWidth, storageKey]);
 
   const onKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -304,16 +496,32 @@ export function useResizableRail({
       }
       const moved = drag.startWidth + (event.clientX - drag.startX) * direction;
       if (collapseRef.current && moved < minWidth - COLLAPSE_PAST_PX) {
+        cancelDragRaf();
         dragRef.current = null;
+        liveWidthRef.current = drag.startWidth;
+        if (shellRef.current) applyLiveWidth(drag.startWidth, false);
         setResizing(false);
         setWidth(drag.startWidth);
         collapseRef.current();
         return;
       }
       const next = storageKey ? snapWidth(moved, snapsRef.current) : moved;
-      setWidth(Math.max(minWidth, Math.min(limitRef.current, next)));
+      const clamped = Math.max(minWidth, Math.min(limitRef.current, next));
+      liveWidthRef.current = clamped;
+      if (!shellRef.current) {
+        setWidth(clamped);
+        return;
+      }
+      if (!dragRafRef.current) {
+        dragRafRef.current = window.requestAnimationFrame(() => {
+          dragRafRef.current = 0;
+          const w = liveWidthRef.current;
+          const snapped = Boolean(storageKey && snapsRef.current.includes(w));
+          applyLiveWidth(w, snapped);
+        });
+      }
     },
-    [direction, minWidth, finishResize, storageKey],
+    [direction, minWidth, finishResize, storageKey, cancelDragRaf, applyLiveWidth],
   );
 
   // While the width follows a drag or a glide, what is laid out at the open
@@ -321,26 +529,34 @@ export function useResizableRail({
   // --rail-open-w holds: it is inherited, so each step that wrote it
   // restyled the whole rail (4,000 to 5,800 elements a step, traced).
   const sizing = resizing || gliding;
-  const restWidth = useRef(shownWidth);
-  if (!sizing) restWidth.current = shownWidth;
+  const [restWidth, setRestWidth] = useState(shownWidth);
+  if (!sizing && restWidth !== shownWidth) setRestWidth(shownWidth);
+  useLayoutEffect(() => {
+    if (!sizing) liveWidthRef.current = shownWidth;
+  }, [sizing, shownWidth]);
 
+  const pace = windowWidth !== null && windowWidth <= FLOATING_WINDOW_WIDTH ? FLOATING_PACE : DOCKED_PACE;
+  const move = `${pace.duration}ms ${pace.easing}`;
   const style = {
     width: `${open ? shownWidth : COLLAPSED_RAIL_WIDTH}px`,
     minWidth: `${open ? minWidth : COLLAPSED_RAIL_WIDTH}px`,
-    transition: resizing || gliding ? "none" : RAIL_TRANSITION,
+    transition: resizing || gliding ? "none" : `width ${move}, min-width ${move}`,
     // The open width: what only the open rail shows is laid out at it in
     // both states (styles/base/layout.css). It changes only while the
     // handle is dragged, never on opening or closing.
     "--rail-open-w": `${shownWidth}px`,
     // The rail's move as a duration and a curve, for what moves or fades
     // with the width inside it.
-    "--rail-move-duration": `${RAIL_MOVE_MS}ms`,
-    "--rail-move-easing": RAIL_EASING,
+    "--rail-move-duration": `${pace.duration}ms`,
+    "--rail-move-easing": pace.easing,
+    "--rail-fade-duration": `${RAIL_FADE_MS}ms`,
   } as CSSProperties & Record<"--rail-open-w", string>;
-  if (sizing) style["--rail-open-w"] = `${restWidth.current}px`;
+  if (sizing) style["--rail-open-w"] = `${restWidth}px`;
 
   return {
     style,
+    /** The duration and curve of the move, for what is animated by script with it. */
+    pace,
     /** Closed and at rest: true once a close has arrived, false from the
      *  render that opens. */
     closedSettled,

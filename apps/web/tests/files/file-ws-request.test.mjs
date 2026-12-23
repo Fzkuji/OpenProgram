@@ -726,3 +726,19 @@ test("a busy Worker's late answer still reaches the reader", async (t) => {
   assert.equal(await never, null, "an answer that never comes still ends the request");
   setSocket(null);
 });
+
+test("a folder's Git status is taken from its own reply, not from an earlier read's", async () => {
+  const socket = new FakeSocket();
+  setSocket(socket);
+  const ask = () => wsRequest("git_folder_status", { path: "/repo" }, "git_folder_status");
+  const answer = (index, branch) => socket.emit("message", JSON.stringify({ type: "git_folder_status", data: {
+    request_id: socket.sent[index].request_id, action: "git_folder_status", path: "/repo", status: { branch },
+  } }));
+  const before = ask();
+  const afterSwitch = ask();
+  answer(0, "main");
+  assert.equal((await before).status.branch, "main");
+  answer(1, "feature");
+  assert.equal((await afterSwitch).status.branch, "feature");
+  setSocket(null);
+});

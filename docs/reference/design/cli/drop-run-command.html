@@ -30,12 +30,14 @@
 <pre translate="no" tabindex="0">POST /api/function/{name}
 {"session_id": "...", "project_id": "...", "kwargs": {"task": "..."}}
 
-{"session_id": "...", "msg_id": "..."}</pre>
+{"session_id": "...", "msg_id": "...", "execution_id": "...", "node_id": "..."}</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Field</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">session_id</code></th><td>Optional. Omitted: the server creates a session.</td></tr>
+<tr><th scope="row"><code translate="no">session_id</code></th><td>Optional for the local owner. A restricted caller starting a Goal must name an authorized session.</td></tr>
+<tr><th scope="row"><code translate="no">/api/function/goal</code></th><td>Send <code translate="no">prompt</code> and any of <code translate="no">max_tokens</code>, <code translate="no">max_elapsed_s</code> and <code translate="no">max_cost_usd</code> together in <code translate="no">kwargs</code>. A successful start also returns <code translate="no">execution_id</code>. Mixing nested and top-level arguments is rejected.</td></tr>
 <tr><th scope="row"><code translate="no">project_id</code></th><td>Optional for an existing session; required when a pending Project selection must be bound before the first call. Execution uses the selected Project directory, else the configured default Project.</td></tr>
+<tr><th scope="row"><code translate="no">client_request_id</code></th><td>Optional. A repeat with the same id after a lost answer starts nothing: 409 with <code translate="no">request_admitted</code> and the first run's <code translate="no">execution_id</code>. A deleted conversation answers 410 <code translate="no">session_deleted</code>. The rule is the one for <a href="../ui/turn-lifecycle/send-queue-reliability.html">chat sends</a>.</td></tr>
 <tr><th scope="row">Flat parameters</th><td>Older callers may post function parameters at the top level. The server moves them into <code translate="no">kwargs</code> and ignores control keys such as <code translate="no">session_id</code> and <code translate="no">project_id</code>.</td></tr>
 </tbody>
 </table>

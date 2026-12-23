@@ -739,9 +739,17 @@ def _fast_tools_on() -> bool:
 def _apply_kept(picks: dict[str, str]) -> None:
     # fast tools set on the row, connected or not (magpie agyFastTools Set)
     _fast_tools(picks.get(FAST_TOOLS) == "on")
-    if picks.get(SWITCH_ONLY) != "on":
-        from . import agy_pick
+    _apply_accounts(picks)
+
+
+def _apply_accounts(picks: dict[str, str]) -> None:
+    """Only switch agy's sign-in and the account picked, as they are now."""
+    from . import agy_accounts, agy_pick
+    if picks.get(SWITCH_ONLY) == "on":
+        agy_accounts.look()
+    else:
         agy_pick.pick_done()  # a pick held for later can't be made any more
+        agy_accounts.withdraw()
     _pick_account(picks.get(ACCOUNT) or "")
 
 
@@ -750,7 +758,7 @@ def _after(written: bool, record: dict[str, Any]) -> None:
     if written:
         _fast_tools(_fast_tools_on())
         from ..kept_picks import kept
-        _pick_account(kept("agy").get(ACCOUNT) or "")
+        _apply_accounts(kept("agy"))
 
 
 # agy's own Google sign-in, switched among its accounts (magpie SwitchOnly on
@@ -763,6 +771,10 @@ ADD = "+add"
 SWITCH_NOTE = ("Picking one of the Google accounts below signs agy, and the Antigravity app, which reads the same "
                "keyring entry, in to it. OpenProgram's gateway serves no request on these accounts: agy's requests "
                "on them go straight to Google.")
+
+KEYCHAIN_NOTE = (" agy keeps its sign-in in macOS' keychain only, so OpenProgram reads it there as you turn this on "
+                 "and as you pick an account, writes the account picked, and keeps the one it replaces; macOS may "
+                 "ask you to allow it. Off, OpenProgram doesn't use the keychain.")
 
 
 def _account_options() -> list[tuple[str, ...]]:
@@ -778,13 +790,16 @@ def _account_options() -> list[tuple[str, ...]]:
     except agy_accounts.KeyringError as exc:
         on, unread = "", str(exc)
     held = agy_pick.waiting()
+    by_act = agy_accounts.by_act()
     out: list[tuple[str, ...]] = []
     listed = agy_accounts.accounts()
     for account in listed:
         if held is not None and held.to.lower() == account.email.lower():
             note = held.said()
         elif on and account.email.lower() == on.lower():
-            note = "agy and the Antigravity app are signed in to it"
+            note = ("agy and the Antigravity app were signed in to it when OpenProgram last used macOS' keychain; "
+                    "turn Only Switch agy's Sign-in off and on to look again" if by_act else
+                    "agy and the Antigravity app are signed in to it")
         elif unread:
             note = f"agy's sign-in couldn't be read ({unread}), so who it is on is unknown"
         elif not account.home:
@@ -792,7 +807,8 @@ def _account_options() -> list[tuple[str, ...]]:
                     "again")
         else:
             note = ("kept by OpenProgram: picking it signs agy in to it, and keeps the account agy is on now; "
-                    "agy and the Antigravity app read it at start")
+                    "agy and the Antigravity app read it at start"
+                    + ("; agy's sign-in in macOS' keychain is read and written for it" if by_act else ""))
         out.append((account.email, account.email, note))
     if on and not any(account.email.lower() == on.lower() for account in listed):
         out.insert(0, (on, on, "agy is signed in to it outside OpenProgram, which keeps no copy of it"))
@@ -802,7 +818,7 @@ def _account_options() -> list[tuple[str, ...]]:
 
 
 def _switch_only_options() -> list[tuple[str, ...]]:
-    return [("on", "On", SWITCH_NOTE)]
+    return [("on", "On", SWITCH_NOTE + (KEYCHAIN_NOTE if sys.platform == "darwin" else ""))]
 
 
 def _read_back() -> dict[str, str]:
@@ -866,7 +882,8 @@ def agent() -> Agent:
                 Field(FAST_TOOLS, "Fast Tools", quiet=True, options=lambda: [("on", "On")], kept=True),
                 # magpie's "Only switch agy's sign-in" and agy-cli's accounts:
                 # agy's own Google sign-in, switched in its keyring
-                Field(SWITCH_ONLY, "Only Switch agy's Sign-in", quiet=True, options=_switch_only_options, kept=True),
+                Field(SWITCH_ONLY, "Only Switch agy's Sign-in", quiet=True, options=_switch_only_options, kept=True,
+                      keychain=True),
                 Field(ACCOUNT, "Google Account", quiet=True, options=_account_options, kept=True)],
         named_key=True, wire=_wire, unwire=_unwire, launch=_launch, notice=_notice, on_route=_on_route,
         after=_after, keep=_keep, apply_kept=_apply_kept, check=_check, read_back=_read_back,

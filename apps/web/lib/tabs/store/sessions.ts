@@ -72,13 +72,14 @@ export function sessionsActions(set: StoreApi<CenterTabsState>["setState"], get:
       const tab = draftTab();
       set((s) => {
         const activeIdx = s.tabs.findIndex((t) => t.id === s.activeId);
-        const tabs =
-          activeIdx >= 0 && s.tabs[activeIdx].kind === "ntp"
-            ? s.tabs.map((item, i) => (i === activeIdx ? recordTabPage(item, tab) : item))
-            : [...s.tabs, tab];
-        const replacedId = activeIdx >= 0 && s.tabs[activeIdx].kind === "ntp"
-          ? s.tabs[activeIdx].id
-          : null;
+        const replace =
+          activeIdx >= 0 &&
+          s.tabs[activeIdx].kind === "ntp" &&
+          !s.tabs[activeIdx].navigationRoute;
+        const tabs = replace
+          ? s.tabs.map((item, i) => (i === activeIdx ? recordTabPage(item, tab) : item))
+          : [...s.tabs, tab];
+        const replacedId = replace ? s.tabs[activeIdx].id : null;
         return commitCenterTabsState(s, {
           tabs,
           activeId: tab.id,

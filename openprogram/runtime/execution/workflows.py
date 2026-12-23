@@ -10,8 +10,6 @@ import math
 import time
 import uuid
 from dataclasses import dataclass, field
-
-_log = logging.getLogger(__name__)
 from typing import Any, Awaitable, Callable, Literal, Sequence
 
 from openprogram.runtime.execution.recovery.effects import (
@@ -21,6 +19,8 @@ from openprogram.runtime.execution.recovery.effects import (
     EffectStatus,
     EffectStore,
 )
+
+_log = logging.getLogger(__name__)
 
 
 def _is_pydantic_model(tp: Any) -> bool:
@@ -155,14 +155,12 @@ class DurableWorkflowRuntime:
         self._cancel_check = cancel_check
         self._inspect_mode = bool(inspect_mode)
         self._depth = max(0, int(depth))
-        try:
-            self._preexisting_keys: frozenset[str] = frozenset(
-                r.idempotency_key
-                for r in self.effects.list_committed_for_execution(self.execution_id)
-                if getattr(r, "idempotency_key", None)
-            )
-        except Exception:
-            self._preexisting_keys = frozenset()
+        committed = self.effects.list_committed_for_execution(self.execution_id)
+        self._preexisting_keys = frozenset(r.idempotency_key for r in committed if r.idempotency_key)
+        # An explicit fork inherits its completed ancestors with their original inputs.
+        self._forked_steps = {
+            r.idempotency_key: r.metadata for r in committed if r.metadata.get("forked_from")
+        }
 
     def _is_cancelled(self) -> bool:
         try:
@@ -200,157 +198,97 @@ class DurableWorkflowRuntime:
         *,
         step_key: str | None = None,
     ) -> tuple[Any, _CommittedStep | None]:
+        from openprogram.state.step_cache import canonical_input_hash
+
         self._check_cancelled()
         typed_in = _validate_typed(raw_input, step.input_model)
         key = step_key or step.name
         effect_id, idem_key = self._step_ids(key)
 
-        existing = self.effects.find_by_idempotency_key(self.execution_id, idem_key)
-        if existing is not None:
-            if existing.status is EffectStatus.COMMITTED:
-                typed_out = _validate_typed(existing.receipt.get("output"), step.output_model)
-                return typed_out, _CommittedStep(
-                    step=step,
-                    effect_id=existing.effect_id,
-                    typed_input=typed_in,
-                    typed_output=typed_out,
-                )
-            if existing.status is EffectStatus.COMPENSATED:
-                raise EffectConflict(
-                    "already_compensated",
-                    f"workflow step {step.name!r} was already compensated",
-                )
-            if (
-                existing.status in {EffectStatus.DISPATCHED, EffectStatus.UNCERTAIN}
-                and step.classification is EffectClassification.NONREPEATABLE
-            ):
-                raise EffectConflict(
-                    "nonrepeatable_uncertain",
-                    f"cannot re-run NONREPEATABLE step {step.name!r} in state {existing.status.value}",
-                )
+        # Registration compares identity and returns the winning record atomically.
+        # A separate lookup followed by an unconditional invocation races another owner.
+        rec = self.effects.register(
+            effect_id=effect_id,
+            execution_id=self.execution_id,
+            attempt_id=self.attempt_id,
+            action_id=f"step:{step.name}",
+            classification=step.classification,
+            idempotency_key=idem_key,
+            metadata=self._forked_steps.get(idem_key) or {
+                "step": step.name, "key": key, "input_hash": canonical_input_hash(_to_json_value(typed_in)),
+            },
+        )
+        if rec.status is EffectStatus.COMMITTED:
+            if step.compensate is not None:
+                rollback = self.effects.find_by_idempotency_key(self.execution_id, f"rollback:{rec.effect_id}")
+                if rollback is not None:
+                    raise EffectConflict("rollback_started", f"step {step.name!r} entered compensation")
+            if rec.receipt.get("step") != step.name or "output" not in rec.receipt:
+                raise EffectConflict("receipt_invalid", f"missing output receipt for step {step.name!r}")
+            typed_out = _validate_typed(rec.receipt["output"], step.output_model)
+            return typed_out, _CommittedStep(step, rec.effect_id, typed_in, typed_out)
+        if rec.status is EffectStatus.COMPENSATED:
+            raise EffectConflict("already_compensated", f"workflow step {step.name!r} was already compensated")
+        if rec.status is not EffectStatus.PLANNED and not rec.classification.repeatable:
+            raise EffectConflict(
+                "nonrepeatable_uncertain",
+                f"cannot repeat {rec.classification.value} step {step.name!r} in state {rec.status.value}",
+            )
 
         cache_store = None
         cache_input_hash: str | None = None
-        valid_cache_ttl = (
-            step.cache_ttl_s is not None
+        if (
+            rec.classification.repeatable
+            and rec.status is EffectStatus.PLANNED
             and not isinstance(step.cache_ttl_s, bool)
             and isinstance(step.cache_ttl_s, (int, float))
             and math.isfinite(float(step.cache_ttl_s))
             and float(step.cache_ttl_s) > 0.0
-        )
-        if existing is None and valid_cache_ttl:
-            from openprogram.state.step_cache import canonical_input_hash, get_workflow_step_cache_store
+        ):
+            from openprogram.state.step_cache import get_workflow_step_cache_store
 
             cache_store = self._step_cache or get_workflow_step_cache_store()
             key_src = step.cache_key_fn(typed_in) if callable(step.cache_key_fn) else typed_in
             cache_input_hash = canonical_input_hash(_to_json_value(key_src))
             hit, cached_val = cache_store.get(
-                self._workspace_id,
-                self._workflow_name,
-                step.name,
-                cache_input_hash,
-                now=float(self._clock()),
+                self._workspace_id, self._workflow_name, step.name, cache_input_hash, now=float(self._clock()),
             )
             if hit:
-                rec = self.effects.register(
-                    effect_id=effect_id,
-                    execution_id=self.execution_id,
-                    attempt_id=self.attempt_id,
-                    action_id=f"step:{step.name}",
-                    classification=step.classification,
-                    idempotency_key=idem_key,
-                    metadata={"step": step.name, "key": key, "cache_hit": True},
-                )
-                rec = self.effects.mark_dispatched(rec.effect_id, expected_status=EffectStatus.PLANNED)
                 typed_out = _validate_typed(cached_val, step.output_model)
+                self._check_cancelled()
+                rec = self.effects.mark_dispatched(rec.effect_id, expected_status=EffectStatus.PLANNED)
                 self.effects.resolve(
                     rec.effect_id,
                     expected_status=rec.status,
                     outcome=EffectStatus.COMMITTED,
                     receipt={"step": step.name, "output": _to_json_value(typed_out), "cache_hit": True},
                 )
-                return typed_out, _CommittedStep(
-                    step=step,
-                    effect_id=rec.effect_id,
-                    typed_input=typed_in,
-                    typed_output=typed_out,
-                )
+                return typed_out, _CommittedStep(step, rec.effect_id, typed_in, typed_out)
 
-        if existing is None:
-            rec = self.effects.register(
-                effect_id=effect_id,
-                execution_id=self.execution_id,
-                attempt_id=self.attempt_id,
-                action_id=f"step:{step.name}",
-                classification=step.classification,
-                idempotency_key=idem_key,
-                metadata={"step": step.name, "key": key},
-            )
-        else:
-            rec = existing
-
+        self._check_cancelled()
         if rec.status is EffectStatus.PLANNED:
             rec = self.effects.mark_dispatched(rec.effect_id, expected_status=EffectStatus.PLANNED)
 
         from openprogram.runtime.events.bus import emit_safe
 
-        emit_safe(
-            "workflow.step.started",
-            "workflow",
-            {
-                "execution_id": self.execution_id,
-                "step_id": key,
-                "step_name": step.name,
-            },
-        )
-        policy = step.retry or RetryPolicy(max_attempts=1)
-        last_exc: BaseException | None = None
-        raw_out: Any = None
-        for attempt_idx in range(max(1, policy.max_attempts)):
-            try:
-                raw_out = await self._invoke(step.fn, typed_in, timeout_s=step.timeout_s)
-                last_exc = None
-                break
-            except (WorkflowSuspended, WorkflowCancelled):
-                raise
-            except policy.retryable as exc:
-                last_exc = exc
-                if attempt_idx + 1 >= max(1, policy.max_attempts):
-                    break
-                delay = policy.delay_for(attempt_idx)
-                if delay > 0:
-                    await self._sleep_fn(delay)
-            except BaseException as exc:
-                last_exc = exc
-                break
-
-        if last_exc is not None:
-            if rec.status in {EffectStatus.PLANNED, EffectStatus.DISPATCHED, EffectStatus.UNCERTAIN}:
-                self.effects.resolve(
-                    rec.effect_id,
-                    expected_status=rec.status,
-                    outcome=EffectStatus.NOT_COMMITTED,
-                    receipt={"step": step.name, "error": f"{type(last_exc).__name__}: {last_exc}"},
-                )
-            emit_safe(
-                "workflow.step.failed",
-                "workflow",
-                {
-                    "execution_id": self.execution_id,
-                    "step_id": key,
-                    "step_name": step.name,
-                    "error": f"{type(last_exc).__name__}: {last_exc}",
-                },
+        event = {"execution_id": self.execution_id, "step_id": key, "step_name": step.name}
+        emit_safe("workflow.step.started", "workflow", event)
+        try:
+            raw_out = await self._invoke_step(step, typed_in)
+            typed_out = _validate_typed(raw_out, step.output_model)
+            self.effects.resolve(
+                rec.effect_id,
+                expected_status=rec.status,
+                outcome=EffectStatus.COMMITTED,
+                receipt={"step": step.name, "output": _to_json_value(typed_out)},
             )
-            raise last_exc
+        except WorkflowSuspended:
+            raise
+        except BaseException as exc:
+            self._record_interruption(rec, exc)
+            emit_safe("workflow.step.failed", "workflow", {**event, "error": type(exc).__name__})
+            raise
 
-        typed_out = _validate_typed(raw_out, step.output_model)
-        self.effects.resolve(
-            rec.effect_id,
-            expected_status=rec.status,
-            outcome=EffectStatus.COMMITTED,
-            receipt={"step": step.name, "output": _to_json_value(typed_out)},
-        )
         if cache_store is not None and cache_input_hash is not None and step.cache_ttl_s is not None:
             try:
                 cache_store.put(
@@ -364,20 +302,50 @@ class DurableWorkflowRuntime:
                 )
             except Exception:
                 _log.debug("failed populating step cache for %s:%s", self._workflow_name, step.name, exc_info=True)
-        emit_safe(
-            "workflow.step.completed",
-            "workflow",
-            {
-                "execution_id": self.execution_id,
-                "step_id": key,
-                "step_name": step.name,
-            },
-        )
-        return typed_out, _CommittedStep(
-            step=step,
-            effect_id=rec.effect_id,
-            typed_input=typed_in,
-            typed_output=typed_out,
+        emit_safe("workflow.step.completed", "workflow", event)
+        return typed_out, _CommittedStep(step, rec.effect_id, typed_in, typed_out)
+
+    async def _invoke_step(self, step: StepDefinition, typed_in: Any) -> Any:
+        policy = step.retry or RetryPolicy(max_attempts=1)
+        attempts = max(1, policy.max_attempts) if step.classification.repeatable else 1
+        for attempt_idx in range(attempts):
+            self._check_cancelled()
+            try:
+                return await self._invoke(step.fn, typed_in, timeout_s=step.timeout_s)
+            except (WorkflowSuspended, WorkflowCancelled, asyncio.CancelledError):
+                raise
+            except policy.retryable:
+                if attempt_idx + 1 >= attempts:
+                    raise
+                delay = policy.delay_for(attempt_idx)
+                if delay > 0:
+                    await self._sleep_fn(delay)
+
+    def _record_interruption(self, rec: EffectRecord, exc: BaseException) -> None:
+        """Preserve ambiguity, even when an output validator or the receipt write failed."""
+        if rec.status is not EffectStatus.DISPATCHED:
+            return
+        try:
+            self.effects.mark_uncertain(
+                rec.effect_id, expected_status=rec.status, receipt={"error": type(exc).__name__},
+            )
+        except EffectConflict:
+            # A receipt may have committed before the connection failed. Never undo it.
+            current = self.effects.get(rec.effect_id)
+            if current is None or current.status is EffectStatus.DISPATCHED:
+                raise
+
+    def permits_retry(self, *, new_namespace: bool) -> bool:
+        """A new compensation epoch cannot bypass outstanding or committed effects."""
+        records = self.effects.list_unresolved(self.execution_id)
+        if new_namespace:
+            # Compensation reverses a result without changing the original
+            # operation's classification. A child needs its original execution ID.
+            commits = self.effects.list_committed_for_execution(self.execution_id, include_compensated=True)
+            records.extend(record for record in commits if not record.action_id.startswith("rollback:"))
+        return all(
+            record.classification.repeatable and not (new_namespace and record.action_id.startswith("child:"))
+            for record in records
         )
 
     async def run_step(
@@ -390,6 +358,34 @@ class DurableWorkflowRuntime:
         out, _ = await self._run_step_with_tracking(step, raw_input, step_key=step_key)
         return out
 
+    async def _compensate_once(self, entry: _CommittedStep) -> None:
+        """The rollback can itself commit externally before its acknowledgement arrives."""
+        undo = entry.step.compensate
+        if undo is None:
+            return
+        rec = self.effects.register(
+            effect_id=f"wf_undo_{uuid.uuid4().hex}",
+            execution_id=self.execution_id,
+            attempt_id=self.attempt_id,
+            action_id=f"rollback:{entry.step.name}",
+            classification=EffectClassification.NONREPEATABLE,
+            idempotency_key=f"rollback:{entry.effect_id}",
+            metadata={"effect_id": entry.effect_id},
+        )
+        if rec.status is not EffectStatus.PLANNED:
+            raise EffectConflict("rollback_started", f"compensation already started for {entry.step.name!r}")
+        rec = self.effects.mark_dispatched(rec.effect_id, expected_status=rec.status)
+        try:
+            await self._invoke(undo, entry.typed_input, entry.typed_output)
+            self.effects.resolve(
+                rec.effect_id, expected_status=rec.status, outcome=EffectStatus.COMMITTED,
+                receipt={"effect_id": entry.effect_id},
+            )
+        except BaseException as exc:
+            self._record_interruption(rec, exc)
+            raise
+        self.effects.compensate(entry.effect_id, receipt={"compensated_step": entry.step.name})
+
     async def _compensate_all(
         self, committed: list[_CommittedStep],
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -399,8 +395,7 @@ class DurableWorkflowRuntime:
             if entry.step.compensate is None:
                 continue
             try:
-                await self._invoke(entry.step.compensate, entry.typed_input, entry.typed_output)
-                self.effects.compensate(entry.effect_id, receipt={"compensated_step": entry.step.name})
+                await self._compensate_once(entry)
                 compensated.append(entry.step.name)
             except Exception as exc:
                 _log.warning("compensation failed for step %s: %s", entry.step.name, exc, exc_info=True)
@@ -465,14 +460,23 @@ class DurableWorkflowRuntime:
                     outputs[step.name] = out
                     if record is not None:
                         committed.append(record)
-                except WorkflowCancelled as canc:
-                    cancel_seen.append(canc)
+                except WorkflowCancelled:
+                    raise
                 except WorkflowSuspended as susp:
                     susp_seen.append(susp)
                 except Exception as exc:
                     err_seen.append(exc)
 
-        await asyncio.gather(*(_worker(s, i) for s, i in steps))
+        tasks = [asyncio.create_task(_worker(step, value)) for step, value in steps]
+        try:
+            await asyncio.gather(*tasks)
+        except WorkflowCancelled as exc:
+            cancel_seen.append(exc)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         if cancel_seen or self._is_cancelled():
             return WorkflowRunResult(
                 execution_id=self.execution_id,
@@ -629,6 +633,8 @@ class DurableWorkflowRuntime:
         max_concurrency: int | None = None,
     ) -> dict[str, Any]:
         """Launch and durably await a linked child workflow execution."""
+        from openprogram.state.step_cache import canonical_input_hash
+
         self._check_cancelled()
         if self._depth >= MAX_CHILD_WORKFLOW_DEPTH:
             raise ValueError(
@@ -641,24 +647,26 @@ class DurableWorkflowRuntime:
             raise ValueError("workflow_name must be non-empty")
         ckey = str(child_key or wf_name).strip()
         effect_id, idem_key = self._step_ids(f"child:{ckey}")
-        existing = self.effects.find_by_idempotency_key(self.execution_id, idem_key)
-        if existing is not None and existing.status is EffectStatus.COMMITTED:
-            return dict(existing.receipt.get("outputs") or {})
-
         ns_seed = f"{self._step_namespace}:{ckey}" if self._step_namespace else ckey
         child_eid = f"{self.execution_id}__child_{hashlib.sha256(ns_seed.encode('utf-8')).hexdigest()[:12]}"
-        if existing is None:
-            rec = self.effects.register(
-                effect_id=effect_id,
-                execution_id=self.execution_id,
-                attempt_id=self.attempt_id,
-                action_id=f"child:{wf_name}",
-                classification=EffectClassification.IDEMPOTENT,
-                idempotency_key=idem_key,
-                metadata={"child_workflow": wf_name, "child_execution_id": child_eid, "key": ckey},
-            )
-        else:
-            rec = existing
+        expected_input = canonical_input_hash(dict(input_data or {}))
+        rec = self.effects.register(
+            effect_id=effect_id,
+            execution_id=self.execution_id,
+            attempt_id=self.attempt_id,
+            action_id=f"child:{wf_name}",
+            classification=EffectClassification.IDEMPOTENT,
+            idempotency_key=idem_key,
+            metadata={
+                "child_workflow": wf_name, "child_execution_id": child_eid, "key": ckey,
+                "input_hash": expected_input,
+            },
+        )
+        if rec.status is EffectStatus.COMMITTED:
+            return self._child_result(rec, child_eid, wf_name)
+        if rec.status is EffectStatus.COMPENSATED:
+            raise EffectConflict("already_compensated", "child workflow was already compensated")
+        self._check_cancelled()
         if rec.status is EffectStatus.PLANNED:
             rec = self.effects.mark_dispatched(rec.effect_id, expected_status=EffectStatus.PLANNED)
 
@@ -669,35 +677,43 @@ class DurableWorkflowRuntime:
             child_execution_id=child_eid,
             max_concurrency=max_concurrency,
         )
+        if (
+            getattr(child_rec, "execution_id", None) != child_eid
+            or getattr(child_rec, "parent_execution_id", None) != self.execution_id
+            or getattr(child_rec, "workflow_name", None) != wf_name
+            or canonical_input_hash(getattr(child_rec, "input_data", None)) != expected_input
+        ):
+            raise EffectConflict("child_mismatch", "child workflow returned a different execution or input")
         cstatus = str(getattr(child_rec, "status", "") or "")
-        if cstatus == "cancelled":
-            self.effects.resolve(
-                rec.effect_id,
-                expected_status=rec.status,
-                outcome=EffectStatus.NOT_COMMITTED,
-                receipt={"child_execution_id": child_eid, "status": "cancelled"},
-            )
-            raise WorkflowCancelled(f"child workflow {wf_name!r} ({child_eid}) was cancelled")
         if cstatus == "suspended":
             raise WorkflowSuspended(signal_key=f"child:{child_eid}", step_name=f"child:{wf_name}")
-        if cstatus != "completed":
-            err_msg = str(getattr(child_rec, "last_error", None) or f"child workflow ended with status {cstatus}")
-            self.effects.resolve(
-                rec.effect_id,
-                expected_status=rec.status,
-                outcome=EffectStatus.NOT_COMMITTED,
-                receipt={"child_execution_id": child_eid, "status": cstatus, "error": err_msg},
-            )
-            raise RuntimeError(f"child workflow {wf_name!r} failed: {err_msg}")
-
-        child_outputs = dict(getattr(child_rec, "outputs", None) or {})
-        self.effects.resolve(
-            rec.effect_id,
-            expected_status=rec.status,
-            outcome=EffectStatus.COMMITTED,
-            receipt={"child_execution_id": child_eid, "outputs": _to_json_value(child_outputs)},
+        if cstatus not in {"completed", "cancelled", "dead_lettered", "failed"}:
+            raise EffectConflict("child_incomplete", f"child workflow has no terminal outcome ({cstatus!r})")
+        receipt: dict[str, Any] = {"child_execution_id": child_eid, "status": cstatus}
+        if cstatus == "completed":
+            if not isinstance(getattr(child_rec, "outputs", None), dict):
+                raise EffectConflict("receipt_invalid", "child workflow has no output evidence")
+            receipt["outputs"] = _to_json_value(child_rec.outputs)
+        elif cstatus != "cancelled":
+            receipt["error"] = str(getattr(child_rec, "last_error", None) or cstatus)
+        # The launch committed even when its child did not finish successfully.
+        rec = self.effects.resolve(
+            rec.effect_id, expected_status=rec.status, outcome=EffectStatus.COMMITTED, receipt=receipt,
         )
-        return child_outputs
+        return self._child_result(rec, child_eid, wf_name)
+
+    @staticmethod
+    def _child_result(rec: EffectRecord, child_eid: str, wf_name: str) -> dict[str, Any]:
+        if rec.receipt.get("child_execution_id") != child_eid:
+            raise EffectConflict("receipt_invalid", "different child workflow execution")
+        status = rec.receipt.get("status")
+        if status == "cancelled":
+            raise WorkflowCancelled(f"child workflow {wf_name!r} ({child_eid}) was cancelled")
+        if status in {"dead_lettered", "failed"}:
+            raise RuntimeError(f"child workflow {wf_name!r} failed: {rec.receipt.get('error')}")
+        if status != "completed" or not isinstance(rec.receipt.get("outputs"), dict):
+            raise EffectConflict("receipt_invalid", "missing child workflow receipt")
+        return dict(rec.receipt["outputs"])
 
     async def run_dag(
         self,
@@ -765,6 +781,18 @@ class DurableWorkflowRuntime:
 
         from openprogram.runtime.events.bus import emit_safe
 
+        def _upstream_outputs(sdef: StepDefinition) -> dict[str, Any]:
+            # Completion order can change when a worker recovers from receipts.
+            # Only the declared ancestors are guaranteed to precede this step.
+            pending = list(sdef.depends_on)
+            ancestors: set[str] = set()
+            while pending:
+                name = pending.pop()
+                if name not in ancestors:
+                    ancestors.add(name)
+                    pending.extend(step_map[name].depends_on)
+            return {name: outputs[name] for name in sorted(ancestors, key=order_index.__getitem__)}
+
         async def _exec_node(sdef: StepDefinition) -> tuple[str, Any, _CommittedStep | None]:
             async with sem:
                 exp = explicit_inputs[sdef.name]
@@ -773,8 +801,8 @@ class DurableWorkflowRuntime:
                 elif sdef.depends_on:
                     raw_in = {
                         "input": initial_input,
-                        "deps": {d: outputs.get(d) for d in sdef.depends_on},
-                        "outputs": dict(outputs),
+                        "deps": {d: outputs[d] for d in sdef.depends_on},
+                        "outputs": _upstream_outputs(sdef),
                     }
                 else:
                     raw_in = initial_input
@@ -804,7 +832,7 @@ class DurableWorkflowRuntime:
 
         async def _eval_when(sdef: StepDefinition) -> bool:
             assert sdef.when is not None
-            snap = dict(outputs)
+            snap = _upstream_outputs(sdef)
             if inspect.iscoroutinefunction(sdef.when) or inspect.iscoroutinefunction(getattr(sdef.when, "__call__", None)):
                 res = await sdef.when(snap)
             else:

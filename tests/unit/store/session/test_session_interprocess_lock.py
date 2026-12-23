@@ -8,7 +8,7 @@ from openprogram.state.store.session.files.session_lock import (
 
 
 def test_lock_is_reported_held_and_reentrant_in_its_thread(tmp_path, monkeypatch):
-    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     with session_interprocess_lock("sid-1"):
         assert session_lock_available("sid-1") is False
         # The holder nests on its one flock instead of opening a second
@@ -25,7 +25,7 @@ def test_another_process_holding_the_flock_times_out_naming_the_conversation(tmp
         SessionLockTimeout, session_lock_path,
     )
 
-    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     # A second open file description stands in for another process.
     with session_lock_path("sid-2").open("a+") as other:
         locking.flock(other.fileno(), locking.LOCK_EX)
@@ -45,7 +45,7 @@ def test_another_process_holding_the_flock_times_out_naming_the_conversation(tmp
 
 
 def test_an_error_inside_releases_the_lock(tmp_path, monkeypatch):
-    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     try:
         with session_interprocess_lock("sid-3"):
             with session_interprocess_lock("sid-3"):

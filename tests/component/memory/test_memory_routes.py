@@ -720,7 +720,7 @@ def test_save_gives_up_while_the_workspace_lock_is_held(
 
     with workspace_write_lock(memory):
         r = client.put("/api/memory/topics/note.md", json={"content": edited})
-    assert r.status_code == 400, r.text
+    assert r.status_code == 503, r.text
     assert "lock" in r.json()["error"]
     assert (memory / "topics/note.md").read_text(encoding="utf-8") == NOTE
 

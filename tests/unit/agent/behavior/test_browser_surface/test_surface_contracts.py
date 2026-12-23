@@ -391,7 +391,7 @@ def test_the_browser_is_available_with_no_app_window_where_one_can_be_started(mo
 
 
 def test_turn_surface_grant_allows_only_computer_use_after_rules(monkeypatch):
-    from types import SimpleNamespace
+    from openprogram.host.cancellation import Cancelled
 
     from openprogram.runtime.permissions.authority import local_owner_authority
     from openprogram.runtime.agent.turns.request import TurnRequest
@@ -436,12 +436,15 @@ def test_turn_surface_grant_allows_only_computer_use_after_rules(monkeypatch):
         unexpected_approval,
     )
 
-    result = asyncio.run(
-        wrap_with_approval(tool, req, lambda _event: None).execute(
-            "call-1", {"type": "browser", "action": "click", "args": {"ref": "e1"}}, SimpleNamespace(), lambda _event: None,
-        )
-    )
-
+    wrapped = wrap_with_approval(tool, req, lambda _event: None)
+    args = {"type": "browser", "action": "click", "args": {"ref": "e1"}}
+    stop = asyncio.Event()
+    result = asyncio.run(wrapped.execute("call-1", args, stop, lambda _event: None))
     assert calls == ["executed"]
     assert result.is_error is False
+
+    stop.set()
+    with pytest.raises(Cancelled):
+        asyncio.run(wrapped.execute("call-2", args, stop, lambda _event: None))
+    assert calls == ["executed"]
 

@@ -23,6 +23,10 @@ A conversation is read again only when the app records newer activity;
 an archived one is left out. The import ledger is shared with
 ``openprogram sessions import``, so a conversation imported by hand
 earlier is the one the app's new turns go to.
+
+``sync`` reads each conversation it needs, or takes what ``read_item`` read
+before (``reading``); every decision and every write is made here, under the
+ledger's lock.
 """
 from __future__ import annotations
 
@@ -33,7 +37,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from openprogram.host._platform import stopping
 from openprogram.state.files.unchanged import Unchanged
@@ -41,9 +45,11 @@ from openprogram.state.files.unchanged import Unchanged
 from . import _fast_json
 
 from . import antigravity, claude_code, claude_copies, cursor, deepseek_harness, hermes
-from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _clean_once, _deleted_here, _name_once, _picture_once, _place_once, _project_of, _retitle, _unwrap_once, _tip, _write_records, needs_repair, thread_records
+from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _clean_once, _deleted_here, _place_once, _project_of, _repair_from_transcript, _retitle, _unwrap_once, _tip, _write_records, needs_repair, thread_records, threads_here
 from .ledger import locked, session_id_for
 from .model import AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity, ExternalSession
+from .passing import Passing
+from .reading import Reading, Wanted, entry_state, in_parts, timed
 from .sanitize import remove_secret_values, remove_secrets
 from .writer import node_prefix, reply_id, user_id, write_turns
 
@@ -85,6 +91,21 @@ class Item:
     #: ``log`` is a database that holds the app's other conversations too: a write to it
     #: is this one's only when ``updated_at`` moved with it, or while this one runs.
     shared_log: bool = False
+    #: What it said when it was read before ``sync`` (``read_item``); None: ``sync`` reads it.
+    #: ``read`` then gives that reading's turns, or raises ``Wanted`` when one is not whole.
+    reading: Optional[Reading] = None
+    #: ``read`` for a long conversation, a part at a time (``reading.in_parts``), where its app's
+    #: reader can do that without holding all of it.
+    read_in_parts: Optional[Callable[[int], Iterator[ExternalSession]]] = None
+
+    def parts(self, characters: Optional[int]) -> Iterator[ExternalSession]:
+        """What ``read`` gives, up to where each ``characters`` or so end, at last whole."""
+        if characters is None:
+            yield self.read()
+        elif self.read_in_parts is not None:
+            yield from self.read_in_parts(characters)
+        else:
+            yield from in_parts(self.read(), characters)
 
     def take_written(self) -> None:
         """Count its files' newest write as when it last moved, as a new listing would."""
@@ -160,16 +181,22 @@ def _claude_items(app_dir: Path | list[Path], transcripts: dict[str, Path], arch
         title = str(meta.get("title") or "")
         model = str(meta.get("model") or "")
 
-        def read(path=transcript, title=title, model=model, cwd=meta.get("cwd")) -> ExternalSession:  # noqa: B008 - binds this row's cwd on purpose
-            session = claude_code.parse(path)
+        def listed(session, title=title, model=model, cwd=meta.get("cwd")) -> ExternalSession:  # noqa: B008 - binds this row's cwd on purpose
             session.title = title or session.title
             session.cwd = session.cwd or cwd
             session.model = session.model or model
             return session
 
+        def read(path=transcript, listed=listed) -> ExternalSession:
+            return listed(claude_code.parse(path))
+
+        def read_in_parts(characters, path=transcript, listed=listed) -> Iterator[ExternalSession]:
+            return map(listed, claude_code.parse_parts(path, characters))
+
         # The app moves ``lastActivityAt`` when a turn starts; the transcript is written all through it.
         updated = max(float(meta.get("lastActivityAt") or 0) / 1000, _mtime(transcript))
-        items.append(Item(CLAUDE_CODE, cli_id, title, meta.get("cwd"), updated, read, transcript, transcript))
+        items.append(Item(CLAUDE_CODE, cli_id, title, meta.get("cwd"), updated, read, transcript, transcript,
+                          read_in_parts=read_in_parts))
     return items
 
 
@@ -309,7 +336,8 @@ def _claude_cli_items(transcripts: dict[str, Path], listed: set[str], archived: 
             updated = path.stat().st_mtime
         except OSError:
             continue
-        found.append(Item(CLAUDE_CODE, path.stem, "", None, updated, lambda path=path: claude_code.parse(path), path, path))
+        found.append(Item(CLAUDE_CODE, path.stem, "", None, updated, lambda path=path: claude_code.parse(path), path, path,
+                          read_in_parts=lambda characters, path=path: claude_code.parse_parts(path, characters)))
     return found
 
 
@@ -629,6 +657,8 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
             return True
         if not records or turn.blocks or turn.turn_id:
             return False
+        if turn.stub:
+            raise _Whole()  # its message is compared below
         # A message an engine here sent and stopped before any answer: DeepSeek Harness
         # names no id for it, but the conversation shows it already (after any handoff note).
         if shown is None:
@@ -696,20 +726,10 @@ def _running(item: Item) -> bool:
 
 def _engine_threads(store, agent: str) -> dict[str, str]:
     """Every agent session an engine ran a conversation in → the conversation here that holds it."""
-    provider = ENGINES[agent][0]
-    threads: dict[str, str] = {}
     try:
-        # Every conversation: one switched back to OpenProgram still owns its agent sessions.
-        rows = store.list_sessions(limit=1_000_000, include_archived=True)
+        return threads_here(store, ENGINES[agent][0])
     except Exception:  # noqa: BLE001
-        return threads
-    for listed in rows or []:
-        row = _session_meta(store, listed.get("id")) or {}
-        records = (row.get("harness_threads") or {}).get(provider) or {}
-        for record in records.values():
-            if isinstance(record, dict) and record.get("thread_id"):
-                threads.setdefault(str(record["thread_id"]), str(listed.get("id")))
-    return threads
+        return {}
 
 
 def _read(item: Item, entry: dict, alive: bool) -> ExternalSession:
@@ -719,18 +739,125 @@ def _read(item: Item, entry: dict, alive: bool) -> ExternalSession:
         from .claude_live import transcripts
         session = transcripts.read(item.transcript)
         if session is not None:
+            # As ``item.read`` has them: the app's own title is not in the transcript.
+            session.title = item.title or session.title
+            session.cwd = session.cwd or item.cwd
             return session
     return item.read()
+
+
+def _read_clean(item: Item, entry: dict, alive: bool) -> ExternalSession:
+    """The conversation as written so far, secrets removed from the last turn written here
+    and those after it; from every turn when that one is not found."""
+    raw = _read(item, entry, alive)
+    done = int(entry.get("turns") or 0) if alive else 0
+    if 0 < done <= len(raw.turns) and raw.turns[done - 1].fingerprint() == entry.get("last_fingerprint"):
+        return remove_secrets(raw, start=done - 1)
+    return remove_secrets(raw)
+
+
+def _read_whole(item: Item) -> ExternalSession:
+    """Every turn of the conversation, secrets removed."""
+    session = item.read()
+    return session if item.reading is not None else remove_secrets(session)
+
+
+def _at_rest(item: Item, entry: dict, alive: bool, stamp: Optional[list], open_now: bool) -> bool:
+    """Whether the ledger has the conversation as its app says it stands: nothing of it is read."""
+    stored = entry.get("file_stamp")
+    moved = stamp is not None and stored is not None and stored != stamp
+    return bool((alive or entry.get("empty")) and item.updated_at <= float(entry.get("last_message_at") or 0)
+                and not moved and bool(entry.get("open")) == open_now)
+
+
+def read_item(item: Item, entry: dict, *, live: bool = False, asked: bool = False, whole: bool = False) -> Reading:
+    """``item`` read for a later ``sync``, without the ledger's lock.
+
+    ``entry`` is its ledger entry (``{}`` for none), ``live`` and ``asked`` say whether the
+    ``live`` and ``refresh`` given to ``sync`` name it. One that ``sync`` will leave as it is
+    gets no text, and so does one an engine here is writing. ``whole``: ``sync`` answered
+    ``wanted``, so every turn is read."""
+    [reading] = read_parts(item, lambda: entry, live=live, asked=asked, whole=whole)
+    return reading
+
+
+def read_parts(item: Item, entry_of: Callable[[], dict], *, live: bool = False, asked: bool = False,
+               whole: bool = False, characters: Optional[int] = None) -> Iterator[Reading]:
+    """``item`` read as :func:`read_item` does, in readings of about ``characters`` of new text.
+
+    The next one is made when it is asked for: the one before has been given to ``sync`` by then,
+    and ``entry_of`` answers the ledger entry it left. Where that is not the entry of the turns
+    given (they were not written), nothing more is read. ``whole`` is always one reading."""
+    entry = entry_of()
+    provider = _provider(item)
+    # Taken before the file is opened: whatever moves after that, ``sync`` finds.
+    reading = Reading(_file_stamp(item, live), 0, entry_state(entry))
+    if provider:
+        from .engine_turns import started
+        reading.since = started((provider, item.id))
+    session_id = entry.get("session_id")
+    if not whole and (entry.get("deleted") or (entry.get("engine") and not session_id)
+                      or (not asked and _at_rest(item, entry, bool(session_id), reading.stamp, live))):
+        yield reading
+        return
+    if _running(item):
+        yield reading
+        return
+    done = int(entry.get("turns") or 0) if session_id else 0
+    try:
+        session = remove_secrets(item.read()) if whole else _grown(item, entry)
+        if session is not None:
+            reading.carry(session)
+            yield reading
+            return
+        given = max(0, done - 1)
+        for session in item.parts(characters):
+            follows = not done or (done <= len(session.turns)
+                                   and session.turns[done - 1].fingerprint() == entry.get("last_fingerprint"))
+            if session.more and (not follows or len(session.turns) <= done
+                                 or not any(turn.blocks for turn in session.turns)):
+                continue  # nothing new to give yet, or a rewind, which is told from the whole of it
+            stubs = given if follows else 0
+            reading.carry(remove_secrets(session, start=stubs), stubs=stubs)
+            yield reading
+            if not session.more:
+                return
+            given, last = len(session.turns), session.turns[-1].fingerprint()
+            for turn in session.turns:
+                turn.let_go()
+            entry = entry_of()
+            done = int(entry.get("turns") or 0)
+            if done != given or entry.get("last_fingerprint") != last:
+                return
+            reading = Reading(reading.stamp, reading.since, entry_state(entry))
+    except Exception as exc:  # noqa: BLE001 - ``sync`` reports it as it reports its own failures
+        _log.debug("%s conversation %s not read", item.agent, item.id, exc_info=True)
+        yield Reading(reading.stamp, reading.since, reading.seen, error=remove_secret_values(str(exc)))
+
+
+def _grown(item: Item, entry: dict) -> Optional[ExternalSession]:
+    """A Claude Code transcript already here as it grew (``claude_live``), cleaned of secrets
+    from the last turn written on; None when more was added than is kept as it grows, or the
+    conversation is to be read from the start."""
+    if item.transcript is None or not entry.get("session_id") or not entry.get("turns"):
+        return None
+    session = _read_clean(item, entry, True)
+    return None if any(turn.stub for turn in session.turns[max(0, int(entry["turns"]) - 1):]) else session
 
 
 def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[str] = None,
          found: Optional[list[Item]] = None, settle: float = 0.0,
          live: Optional[dict[str | tuple[str, str], Any]] = None,
-         refresh: Optional[set[tuple[str, str]]] = None) -> list[dict[str, Any]]:
+         refresh: Optional[set[tuple[str, str]]] = None,
+         took: Optional[dict[tuple[str, str], float]] = None,
+         passing: Optional[Passing] = None) -> list[dict[str, Any]]:
     """Bring every changed conversation in; one row per conversation that changed.
 
     ``live`` names the conversations being answered in their app now (by agent and source id, or by source id for legacy callers):
-    the last turn of each is written running, and written again once it ends."""
+    the last turn of each is written running, and written again once it ends.
+    One whose ``reading`` lacks text that is needed is left as it is, with the status
+    ``wanted``: it is given again, read whole. ``took`` gets the CPU time of each. ``passing``: the caller's, when
+    a conversation's parts come in several calls."""
     from .service import _default_agent_id, _default_store
     store = store or _default_store()
     found = items() if found is None else found
@@ -743,7 +870,12 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
     held = in_trash()
     # The pass is marked until the ledger is saved, after its last conversation.
     with stopping.items(), locked(ledger_root) as ledger:
-        for item in found:
+        def session_of(item: Item) -> str:
+            return (ledger.get(item.agent, item.id) or {}).get("session_id") or session_id_for(item.agent, item.id)
+
+        let_go = (passing or Passing()).through(
+            store, found, session_of, lambda item: bool(live and ((item.agent, item.id) in live or item.id in live)))
+        for item in timed(let_go, took, lambda item: (item.agent, item.id)):
             if stopping.requested():
                 break  # the worker is stopping; the next start goes on from here
             # One conversation is created, written and recorded in the ledger as a whole.
@@ -751,7 +883,7 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
             if f"{item.agent}:{item.id}" in held:
                 continue  # in OpenProgram's trash: neither brought in nor followed until restored
             entry = ledger.get(item.agent, item.id) or {}
-            seen_at = float(entry.get("last_message_at") or 0)
+            reading, state = item.reading, entry_state(entry)
             session_id = entry.get("session_id")
             row = _session_meta(store, session_id) if session_id else None
             alive = row is not None
@@ -787,24 +919,29 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                     _unwrap_once(store, session_id, unwraps)
                     if item.agent == CLAUDE_CODE:
                         _clean_once(store, session_id, cleans)
-                    _picture_once(store, session_id, entry, item.agent, item.id,
-                                  lambda item=item: remove_secrets(item.read()), pictures)
-                    _name_once(store, session_id, entry, item.agent, item.id,
-                               lambda item=item: remove_secrets(item.read()), names)
+                    try:
+                        _repair_from_transcript(store, session_id, row, entry, item.agent, item.id,
+                                                lambda item=item: _read_whole(item), pictures, names)
+                    except Wanted:
+                        if not _running(item):
+                            results.append(_wanted(item, session_id, placed))
+                            continue
             if alive and _unlinked(row, item):
                 try:
                     _link_existing(store, session_id, item, row, entry)  # synced before its engine existed
+                except Wanted:
+                    if not _running(item):
+                        results.append(_wanted(item, session_id, placed))
+                        continue
                 except Exception:  # noqa: BLE001 - tried again next time
                     _log.warning("%s conversation %s not put on its engine", item.agent, item.id, exc_info=True)
-            open_now = bool(live and ((item.agent, item.id) in live or item.id in live))
-            stamp = _file_stamp(item, open_now)
-            stored_stamp = entry.get("file_stamp")
-            file_moved = bool(stamp is not None and stored_stamp is not None and stored_stamp != stamp)
+            more = reading is not None and reading.more
+            # Of a part, the last turn is complete, whatever the conversation is doing.
+            open_now = bool(live and not more and ((item.agent, item.id) in live or item.id in live))
+            stamp = _file_stamp(item, open_now) if reading is None else reading.stamp
             if ((not refresh or (item.agent, item.id) not in refresh)
-                    and (alive or entry.get("empty")) and item.updated_at <= seen_at
-                    and not file_moved
-                    and bool(entry.get("open")) == open_now):
-                if stamp is not None and stored_stamp is None and entry:
+                    and _at_rest(item, entry, alive, stamp, open_now)):
+                if stamp is not None and entry.get("file_stamp") is None and entry:
                     ledger.put(item.agent, item.id, {**entry, "file_stamp": stamp})
                 if placed:
                     results.append({"agent": item.agent, "source_id": item.id, "session_id": session_id,
@@ -818,22 +955,18 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                 continue
             from .engine_turns import started
             provider = _provider(item)
-            since = started((provider, item.id)) if provider else 0
+            if reading is not None:
+                since = reading.since
+            else:
+                since = started((provider, item.id)) if provider else 0
             try:
-                raw = _read(item, entry, alive)
-                done = int(entry.get("turns") or 0) if alive else 0
-                if (
-                    done > 0
-                    and done <= len(raw.turns)
-                    and raw.turns[done - 1].fingerprint() == entry.get("last_fingerprint")
-                ):
-                    session = remove_secrets(raw, start=done - 1)
-                else:
-                    session = remove_secrets(raw)
+                session = _read_clean(item, entry, alive) if reading is None else reading.session(state)
+                if not alive and any(turn.stub for turn in session.turns):
+                    raise Wanted()  # made anew, it needs every turn
                 # A last message with no answer and no id yet is read once it has one; one
                 # left like that is a message stopped before any answer, written as such.
                 waiting = False
-                if not open_now and time.time() - item.updated_at < UNANSWERED_SECONDS:
+                if not open_now and not more and time.time() - item.updated_at < UNANSWERED_SECONDS:
                     written = int(entry.get("turns") or 0) if alive else 0
                     while (len(session.turns) > written and not session.turns[-1].blocks
                            and not session.turns[-1].turn_id):
@@ -860,7 +993,7 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                         try:
                             added = _append(store, session_id, item, session, attempt, since, open_now, did_refresh)
                         except _Whole:
-                            session = remove_secrets(item.read())
+                            session = _read_whole(item)
                             attempt = dict(entry)
                             did_refresh.clear()
                             added = _append(store, session_id, item, session, attempt, since, open_now, did_refresh)
@@ -899,11 +1032,12 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                     "turns": len(session.turns), "last_node_id": head,
                     "last_fingerprint": session.turns[-1].fingerprint(),
                     "last_digest": session.turns[-1].digest(),
-                    # One waiting for its answer is read again until it has one or stops waiting.
-                    "last_message_at": item.updated_at - 1 if waiting else item.updated_at,
+                    # One waiting for its answer is read again until it has one or stops waiting,
+                    # one here in part until the rest is.
+                    "last_message_at": item.updated_at - 1 if waiting or more else item.updated_at,
                     "imported_at": time.time(),
                     "offset": int(entry.get("offset") or 0) if alive else 0,
-                    **({"file_stamp": stamp} if stamp is not None else {}),
+                    **({"file_stamp": stamp} if stamp is not None and not more else {}),
                     **({"open": True} if open_now else {}),
                 })
                 results.append({"agent": item.agent, "source_id": item.id, "session_id": session_id,
@@ -911,10 +1045,17 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                                 "title": remove_secret_values(session.title),
                                 **({"refreshed": True} if did_refresh and not added else {}),
                                 **({"placed": True} if placed else {})})
+            except Wanted:
+                results.append(_wanted(item, session_id, placed))
             except Exception as exc:  # noqa: BLE001 - one unreadable conversation must not stop the rest
                 _log.warning("%s conversation %s not synced", item.agent, item.id, exc_info=True)
                 results.append({"agent": item.agent, "source_id": item.id, "status": "failed", "error": str(exc)})
     return results
+
+
+def _wanted(item: Item, session_id: Optional[str], placed: bool) -> dict[str, Any]:
+    return {"agent": item.agent, "source_id": item.id, "status": "wanted",
+            **({"session_id": session_id, "placed": True} if placed else {})}
 
 
 #: How long a last message with no answer and no id waits for one before it is written as stopped.

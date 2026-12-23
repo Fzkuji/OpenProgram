@@ -87,8 +87,11 @@ def is_checkout_target(node) -> bool:
 
 def _refused(refusal: dict) -> dict:
     """A refusal of the run slot or of a repeated request, as a fork result."""
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import request_receipt_fields
+
     return {"__error__": (refusal["error"], 409),
-            **{key: refusal[key] for key in ("code", "kind", "execution_id") if refusal.get(key)}}
+            **{key: refusal[key] for key in ("code", "kind") if refusal.get(key)},
+            **request_receipt_fields(refusal)}
 
 
 def _deleted_fork(session_id: str) -> dict:
@@ -102,15 +105,15 @@ def _fork_response(result: dict) -> JSONResponse:
     """The answer to ``/api/chat/retry`` and ``/api/chat/edit``."""
     if "__error__" not in result:
         return JSONResponse(content=result)
-    msg, status = result["__error__"]
-    return JSONResponse(status_code=status, content={
-        "error": msg,
-        **{key: result[key] for key in ("code", "kind", "execution_id") if result.get(key)}})
+    content = dict(result)
+    msg, status = content.pop("__error__")
+    return JSONResponse(status_code=status, content={"error": msg, **content})
 
 
 def _fork_user_turn_and_run(
     session_id: str, pivot_id: str, new_content: str | None,
     attachments: list[dict] | None = None, client_request_id: str | None = None,
+    lookup_only: bool = False,
 ) -> dict:
     """Shared engine for retry / edit.
 
@@ -133,7 +136,18 @@ def _fork_user_turn_and_run(
     from openprogram.interfaces.server import server as _srv  # lazy — avoids circular import
     from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import repeated_send
 
-    repeated = repeated_send(session_id, client_request_id)
+    if _srv._session_deleted(session_id):
+        return _deleted_fork(session_id)
+    fingerprint = None
+    if client_request_id:
+        from openprogram.interfaces.server.websocket_actions.chat.turn_request import request_fingerprint
+
+        # A changed pivot, edit or attachment is a different request even
+        # when the first fork has since moved off the selected branch.
+        fingerprint = request_fingerprint("edit" if new_content is not None else "retry", {
+            "pivot_id": pivot_id, "content": new_content, "attachments": attachments or [],
+        })
+    repeated = repeated_send(session_id, client_request_id, fingerprint, lookup_only)
     if repeated:
         return _refused(repeated)
 
@@ -182,6 +196,7 @@ def _fork_user_turn_and_run(
     refusal = _srv.reserve_operation(
         session_id, "edit" if new_content is not None else "retry", new_msg_id,
         key=f"send:{client_request_id}" if client_request_id else None, on_repeat="refuse",
+        fingerprint=fingerprint,
     )
     if refusal is not None:
         return _refused(refusal)
@@ -256,13 +271,13 @@ def _fork_user_turn_and_run(
             user_message_id=new_msg_id,
             assistant_message_id=f"{new_msg_id}_reply",
             config_snapshot_ref=f"session:{session_id}",
-            client_request_id=client_request_id,
+            client_request_id=client_request_id, client_request_fingerprint=fingerprint,
         )
     except Exception as exc:
         _srv._release_run_reservation(session_id, new_msg_id)
         if getattr(exc, "code", None) == "request_admitted":
             # The first attempt was admitted after the look above.
-            return _refused(repeated_send(session_id, client_request_id))
+            return _refused(repeated_send(session_id, client_request_id, fingerprint, True))
         return {"__error__": (f"retry admission failed: {type(exc).__name__}: {exc}", 500)}
 
     if _srv._session_deleted(session_id):
@@ -379,14 +394,15 @@ def _fork_user_turn_and_run(
 
 async def _fork_once(body: dict, session_id: str, pivot_id: str, **fork: Any) -> JSONResponse:
     """Run a retry or an edit off the event loop, a repeat of it after its first attempt."""
-    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import one_attempt_at_a_time
+    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import run_one_attempt
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import client_request_id_of
 
     request_id = client_request_id_of(body)
     if request_id:
         fork["client_request_id"] = request_id
-    async with one_attempt_at_a_time(session_id, request_id):
-        result = await run_in_threadpool(_fork_user_turn_and_run, session_id, pivot_id, **fork)
+    result = await run_one_attempt(
+        session_id, request_id, _fork_user_turn_and_run, session_id, pivot_id, **fork,
+    )
     return _fork_response(result)
 
 
@@ -420,7 +436,13 @@ async def post_chat_retry(request: Request = None, body: dict = None):
 REWIND_MODES = ("code_and_conversation", "conversation", "code")
 
 
-def _rewind_plan(session_id: str, msg_id: str, mode: str) -> dict:
+def _observed_paths(body: dict) -> list[str] | None:
+    """The files a rewind request asks to put back too; ``None`` when malformed."""
+    value = body.get("restore_observed") or []
+    return value if isinstance(value, list) and all(isinstance(path, str) for path in value) else None
+
+
+def _rewind_plan(session_id: str, msg_id: str, mode: str, restore_observed: list[str]) -> dict:
     """The dry run behind the Rewind dialog. Writes nothing, and leaves crash
     recovery alone while a run owns the session."""
     from openprogram.interfaces.server import server as _srv
@@ -428,9 +450,11 @@ def _rewind_plan(session_id: str, msg_id: str, mode: str) -> dict:
 
     plan = plan_rewind(
         session_id, msg_id, mode=mode, recover=not _srv._is_run_active(session_id),
+        restore_observed=restore_observed,
     )
     return {key: plan.get(key) for key in (
         "status", "mode", "files", "summary", "has_changes", "skipped",
+        "observed", "shell_gaps",
         "code_available", "code_unavailable_reason", "checkpoint", "conflicts",
         "unavailable", "plan_hash", "plan_hashes", "idempotency_key", "user_text",
         "attachments", "linked_impacts", "turns_reverted", "error", "error_code",
@@ -461,6 +485,7 @@ def _with_reserved_run(session_id: str, action, *, scope: str = "branch",
 
 def _apply_rewind(
     session_id: str, msg_id: str, plan_hash: str, idempotency_key: str, mode: str,
+    restore_observed: list[str],
 ) -> dict:
     """Do exactly the confirmed plan on the current branch; recovery history
     is not exposed as a sibling when the user continues."""
@@ -474,6 +499,7 @@ def _apply_rewind(
             idempotency_key=idempotency_key,
             expected_plan_hash=plan_hash,
             mode=mode,
+            restore_observed=restore_observed,
         )
         if result.get("status") != "committed":
             if result.get("error") == "stale_plan":
@@ -522,10 +548,15 @@ async def post_chat_rewind_plan(request: Request = None, body: dict = None):
         return JSONResponse(content={"error": "session_id and msg_id required"}, status_code=400)
     if mode not in REWIND_MODES:
         return JSONResponse(content={"error": f"unknown mode {mode!r}"}, status_code=400)
+    restore_observed = _observed_paths(body)
+    if restore_observed is None:
+        return JSONResponse(content={"error": "restore_observed must be a list of paths"}, status_code=400)
     tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
-    return JSONResponse(content=await run_in_threadpool(_rewind_plan, session_id, msg_id, mode))
+    return JSONResponse(content=await run_in_threadpool(
+        _rewind_plan, session_id, msg_id, mode, restore_observed,
+    ))
 
 
 @router.post("/api/chat/rewind_points")
@@ -585,6 +616,9 @@ async def post_chat_rewind(request: Request = None, body: dict = None):
         )
     if mode not in REWIND_MODES:
         return JSONResponse(content={"error": f"unknown mode {mode!r}"}, status_code=400)
+    restore_observed = _observed_paths(body)
+    if restore_observed is None:
+        return JSONResponse(content={"error": "restore_observed must be a list of paths"}, status_code=400)
     if mode != "conversation" and isinstance(actor, dict):
         from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
 
@@ -596,7 +630,9 @@ async def post_chat_rewind(request: Request = None, body: dict = None):
     tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
-    result = await run_in_threadpool(_apply_rewind, session_id, msg_id, plan_hash, idempotency_key, mode)
+    result = await run_in_threadpool(
+        _apply_rewind, session_id, msg_id, plan_hash, idempotency_key, mode, restore_observed,
+    )
     if "__error__" in result:
         message, code = result["__error__"]
         # A refusal names what runs (``kind``) and, for a rewind that
@@ -614,6 +650,7 @@ async def post_chat_rewind(request: Request = None, body: dict = None):
         "user_text": result.get("user_text", ""),
         "restored_paths": result.get("total_restored_paths") or [],
         "skipped": result.get("skipped") or [],
+        "observed": result.get("observed") or [],
         "marks": result.get("marks") or [],
         "errors": [str(error) for error in result.get("errors") or []],
     })

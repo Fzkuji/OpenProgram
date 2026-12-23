@@ -142,7 +142,6 @@ def register_builtin(
     opaque marker (e.g. the action name string) that the host UI maps
     to its own local implementation — the TUI does the latter.
     """
-    from .frontmatter import ParsedCommand
     raw = ParsedCommand(
         name=name,
         aliases=list(aliases or []),
@@ -294,8 +293,6 @@ async def sync_mcp_prompts(clients: Any) -> None:
     servers. Runs in an event loop so it can await
     ``client.list_prompts()`` against live sessions. Called from the
     MCP registry after a server reaches ready state."""
-    from .frontmatter import ParsedCommand
-
     with _lock:
         _buckets["mcp"] = {}
         _aliases["mcp"] = {}

@@ -549,6 +549,8 @@ def _last_good(cache: Path) -> str:
 
 
 def _remember_good(cache: Path, commit: str) -> None:
+    if _last_good(cache) == commit:
+        return  # every process that loads Programs comes here, and nothing is new
     scratch = cache / f".{_GOOD_FILE}-{os.getpid()}-{threading.get_ident()}"
     scratch.write_text(commit, encoding="utf-8")
     replace_file(scratch, cache / _GOOD_FILE)

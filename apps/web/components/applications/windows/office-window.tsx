@@ -99,7 +99,7 @@ export function OfficeWindow() {
               const Icon = ICONS[kind];
               return <button key={kind} type="button" className={styles.kind} data-kind={kind} disabled={!project || busy !== null} onClick={() => void create(kind)}>
                 <span className={styles.kindIcon}><Icon size={24} aria-hidden /></span>
-                <span className="grid min-w-0 gap-[3px]"><strong>{busy === kind ? text("Creating…", "正在新建…") : title}</strong><small>{detail}</small></span>
+                <span className={`${styles.kindLabel} grid min-w-0 gap-[3px]`}><strong>{busy === kind ? text("Creating…", "正在新建…") : title}</strong><small>{detail}</small></span>
               </button>;
             })}
           </div>

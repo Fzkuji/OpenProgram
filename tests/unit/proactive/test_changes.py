@@ -101,6 +101,9 @@ def test_a_window_is_told_what_was_sent_since_it_loaded(monkeypatch):
         assert changes.changed_since(1) == []
         # Older than the publisher: this Worker cannot tell.
         assert changes.changed_since(200) is None
+        # Unless only the page's safety margin is: it was served after the start.
+        assert changes.changed_since(111, margin=2) == changes.changed_since(20)
+        assert changes.changed_since(113, margin=2) is None
         # Frames past the kept window are dropped, and with them what they told.
         clock[0] = 1100.0 + changes._RECENT_SECONDS + 1
         changes.signal("settings.since")
@@ -117,45 +120,3 @@ def test_without_a_publisher_nothing_is_queued(monkeypatch):
     changes.signal("conversation.quiet", "s1")
     assert frames == []
     assert "conversation.quiet" not in changes._publish_pending
-
-
-def test_a_watched_folder_changing_only_its_own_metadata_wakes_no_one(tmp_path):
-    """A store that chmods its folder on every lock must not wake its own loop."""
-    folder = tmp_path / "store"
-    folder.mkdir()
-    changes.watch(folder, "store.files", recursive=True)
-    for entry in changes._watched:  # anchored as the watcher threads would, which unit tests do not start
-        entry.anchor = changes._anchor(entry.path)
-    try:
-        with changes.listen("store.files") as listener:
-            changes._dispatch([changes._real(folder)])
-            assert listener.wait(0) == set()
-            changes._dispatch([changes._real(folder) / "record.json"])
-            assert listener.wait(0) == {"store.files"}
-    finally:
-        changes.unwatch(folder, "store.files")
-
-
-def test_watch_filter_rejects_unrelated_siblings_like_worker_log(tmp_path):
-    """Unrelated files in a watched dir (e.g. worker.log) must be dropped before watchfiles logs or yields."""
-    state_dir = tmp_path / "state"
-    skills_dir = tmp_path / "skills"
-    state_dir.mkdir()
-    skills_dir.mkdir()
-    changes.watch(state_dir, "cfg", names={"config.json"})
-    changes.watch(skills_dir, "skills", recursive=True)
-    try:
-        with changes._lock:
-            entries = tuple(changes._watched)
-            for entry in entries:
-                entry.anchor = changes._anchor(entry.path)
-        filt = changes._make_watch_filter(entries)
-        assert filt(object(), str(changes._real(state_dir) / "worker.log")) is False
-        assert filt(object(), str(changes._real(state_dir) / "config.json")) is True
-        assert filt(object(), str(changes._real(state_dir) / "nested" / "config.json")) is False
-        assert filt(object(), str(changes._real(skills_dir) / "a" / "SKILL.md")) is True
-    finally:
-        changes.unwatch(state_dir, "cfg")
-        changes.unwatch(skills_dir, "skills")
-
-

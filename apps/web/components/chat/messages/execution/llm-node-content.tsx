@@ -81,8 +81,13 @@ function ThinkingFold({
         aria-expanded={open}
       >
         <span>{tr("Thinking", "思考摘要")}</span>
-        <span className="llm-nc-muted">
-          {running ? tr("streaming…", "生成中…") : open ? "▾" : "▸"}
+        <span className="llm-nc-muted inline-flex items-center gap-1">
+          {running ? tr("streaming…", "生成中…") : null}
+          <ChevronRight
+            size={12}
+            className={cn("op-disclosure-chev shrink-0", open && "rotate-90")}
+            aria-hidden="true"
+          />
         </span>
       </button>
       <MotionDrawer open={open} slidePx={6} scaleFrom={0.99}>
@@ -220,7 +225,14 @@ function ToolRefRow({
           onClick={toggle}
           aria-expanded={open}
         >
-          <span className="llm-nc-tool-name">{open ? "▾" : "▸"} {name}</span>
+          <span className="llm-nc-tool-name inline-flex items-center gap-1">
+            <ChevronRight
+              size={12}
+              className={cn("op-disclosure-chev shrink-0", open && "rotate-90")}
+              aria-hidden="true"
+            />
+            <span>{name}</span>
+          </span>
         </button>
         <button type="button" className="llm-nc-link" onClick={openDetail}>
           {running
@@ -506,6 +518,35 @@ function AttemptBody({
   );
 }
 
+function localizeAttemptStatus(status: string, tr: (en: string, zh: string) => string): string {
+  switch (status.toLowerCase()) {
+    case "running": return tr("running", "运行中");
+    case "completed":
+    case "finished": return tr("completed", "已完成");
+    case "failed":
+    case "error":
+    case "errored": return tr("failed", "失败");
+    case "cancelled":
+    case "canceled": return tr("cancelled", "已取消");
+    case "superseded": return tr("superseded", "已被替代");
+    case "interrupted": return tr("interrupted", "已中断");
+    default: return status;
+  }
+}
+
+function localizeAttemptReason(reason: string, tr: (en: string, zh: string) => string): string {
+  switch (reason.toLowerCase()) {
+    case "initial": return tr("initial", "首次尝试");
+    case "retry": return tr("retry", "重试");
+    case "fallback": return tr("fallback", "回退");
+    case "resync": return tr("resync", "重新同步");
+    case "legacy": return tr("legacy", "历史记录");
+    case "rate_limit": return tr("rate limit", "触发限流");
+    case "timeout": return tr("timeout", "超时");
+    default: return reason;
+  }
+}
+
 function AttemptFold({
   attempt,
   treeRoot,
@@ -537,7 +578,7 @@ function AttemptFold({
         />
         <span>
           {tr("Earlier attempt", "更早尝试")} #{attempt.attempt_index + 1}
-          {attempt.reason ? ` · ${attempt.reason}` : ""} · {attempt.status}
+          {attempt.reason ? ` · ${localizeAttemptReason(attempt.reason, tr)}` : ""} · {localizeAttemptStatus(attempt.status, tr)}
         </span>
       </button>
       <MotionDrawer open={open}>

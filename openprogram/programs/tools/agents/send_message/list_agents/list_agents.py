@@ -13,11 +13,9 @@ from __future__ import annotations
 import logging
 
 from openprogram.programs._host.runtime import function
-from openprogram.programs.tools.agents.send_message.shared import (
-    _db,
-    _last_text,
-)
+from openprogram.programs.tools.agents.send_message.shared import _db
 from openprogram.programs._authoring.helpers import current_session_id
+from openprogram.state.store.session.reading.text_clip import shorten
 
 _log = logging.getLogger(__name__)
 
@@ -180,17 +178,40 @@ def _session_workdir(row: dict) -> str:
     return text
 
 
-def _branch_stats(db, sid: str, head: str) -> str:
-    """`— N turns, ~Xk chars` for one branch; empty on any failure."""
+def _read_line(db, sid: str, head: str) -> dict:
+    """What a branch's line says of its messages, read from them. The stored
+    facts of a conversation have the same fields for each branch."""
     try:
-        chain = db.get_branch(sid, head) or []
-        if not chain:
-            return ""
-        chars = sum(len(str(m.get("content") or "")) for m in chain)
-        size = f"~{chars // 1000}k chars" if chars >= 1000 else "<1k chars"
-        return f" — {len(chain)} turns, {size}"
+        texts = [m.get("content") for m in db.get_branch(sid, head) or []]
     except Exception:
+        texts = []
+    return {
+        "messages": len(texts),
+        "chars": sum(len(str(text or "")) for text in texts),
+        "last_text": shorten(next(filter(None, reversed(texts)), ""), 70),
+    }
+
+
+def _branch_stats(row: dict) -> str:
+    """`— N turns, ~Xk chars` for one branch; empty when it has none or they
+    are not known."""
+    if not row["messages"]:
         return ""
+    chars = row["chars"]
+    size = f"~{chars // 1000}k chars" if chars >= 1000 else "<1k chars"
+    return f" — {row['messages']} turns, {size}"
+
+
+def _facts_of(db, sids: list[str]) -> dict[str, dict | None]:
+    """The stored facts of these conversations; None for those to be read.
+
+    One that is in memory is read there: while its turn runs its stored facts
+    are always behind, so waiting for them would only cost time.
+    """
+    facts = db.facts_for(sids, wait=0)
+    held = db.in_memory()
+    missing = [sid for sid in sids if facts[sid] is None and sid not in held]
+    return {**facts, **db.facts_for(missing)} if missing else facts
 
 
 def _turn_running(session_id: str) -> bool | None:
@@ -228,6 +249,8 @@ def _branch_task(db, sid: str, head: str) -> str:
 
 
 _WORK_ROWS = 20
+#: How long ``sync`` waits for the other apps' conversations before the list is given as it is.
+_SYNC_WAIT_SECONDS = 5.0
 
 
 def _work_lines(session_id: str) -> list[str]:
@@ -290,12 +313,18 @@ def _session_lines(
     model: str = "",
     busy: bool | None = None,
     workdir: str | None = None,
+    facts: dict | None = None,
+    may_read: bool = True,
 ) -> tuple[list[str], int]:
     """Render one session header + its branch lines; returns (lines,
     n_branches). ``archived`` flips the view: False (default) lists the
     live branch tips, True lists the archived branches — read off the
     archive flag rather than filtered out of the live tips, so a branch
-    a merge absorbed is still listed once it is archived."""
+    a merge absorbed is still listed once it is archived.
+
+    ``facts`` are the conversation's stored facts, which answer without its
+    messages. Without them it is read, or with ``may_read`` False only its
+    selected branch is listed, by the head in its metadata."""
     sid = r.get("id", "?")
     mark = "  ← current session" if sid == cur else ""
     title = r.get("title") or "(untitled)"
@@ -321,16 +350,9 @@ def _session_lines(
     cwd = _session_workdir(r) if workdir is None else workdir
     cwd_part = f"  dir={cwd}" if cwd else ""
     lines = [f"{sid}  [{sess_agent} | {engine_label}]  {title}{status}{cwd_part}{mark}"]
-    try:
-        if archived:
-            branches = db.list_archived_branches(sid) or []
-        else:
-            branches = [b for b in db.list_branches(sid) or []
-                        if not b.get("archived")]
-    except Exception:
-        branches = []
     # Spawned agents go by the name they were spawned with, even once
     # their branch is renamed or, finished, retired from the tip list.
+    # Matching a job to its branch needs the ids of the branch's messages.
     agents: dict[str, str] = {}
     if not archived:
         from openprogram.runtime.conversation.peer_agents.addressing import (
@@ -338,11 +360,22 @@ def _session_lines(
         )
         for agent_label, tip in agent_tips(sid):
             agents.setdefault(tip, agent_label)
-        listed = {b.get("head_msg_id") for b in branches}
-        branches = branches + [
-            {"head_msg_id": tip, "name": (db.get_branch_meta(sid, tip) or {}).get("name")}
-            for tip in agents if tip not in listed
-        ]
+    known = facts is not None or may_read or bool(agents)
+    try:
+        if archived:
+            branches = db.list_archived_branches(sid) or []
+        elif not known:
+            branches = []
+        else:
+            branches = [b for b in (facts["branches"] if facts is not None else db.list_branches(sid)) or []
+                        if not b.get("archived")]
+    except Exception:
+        branches = []
+    listed = {b.get("head_msg_id") for b in branches}
+    branches = branches + [
+        {"head_msg_id": tip, "name": (db.get_branch_meta(sid, tip) or {}).get("name")}
+        for tip in agents if tip not in listed
+    ]
     for b in branches:
         head = b.get("head_msg_id", "?")
         name = b.get("name")
@@ -352,25 +385,27 @@ def _session_lines(
         task = _branch_task(db, sid, head)
         if task:
             label += f" [scheduled task: {task}]"
-        stats = _branch_stats(db, sid, head)
-        line = f"  - to={sid}:{head}{label}{stats}"
-        if preview:
-            tip = _last_text(sid, head_id=head)
-            if tip:
-                line += f"\n      “{tip}”"
+        row = b if "messages" in b else _read_line(db, sid, head)
+        line = f"  - to={sid}:{head}{label}{_branch_stats(row)}"
+        if preview and row["last_text"]:
+            line += f"\n      “{row['last_text']}”"
         lines.append(line)
     if not branches:
         if archived:
             lines.append("  (no branches)")
         else:
             meta_row = _load_session_meta(db, str(sid), r)
-            has_turns = bool(meta_row.get("head_id") or meta_row.get("last_node_id"))
+            head = meta_row.get("head_id") or meta_row.get("last_node_id")
+            has_turns = bool(head)
             if not has_turns and hasattr(db, "list_archived_branches"):
                 try:
                     has_turns = bool(db.list_archived_branches(sid))
                 except Exception:
                     has_turns = False
-            if has_turns:
+            if head and not known:
+                lines.append(f"  - to={sid}:{head} (the selected branch; its size and any other branch are "
+                             "not read yet, list_agents again shows them)")
+            elif has_turns:
                 lines.append("  (all branches archived)")
             else:
                 lines.append(f"  - to={sid} (no turns yet — send_message starts it)")
@@ -430,13 +465,14 @@ def _list_agents_impl(
     db = _db()
     cur = current_session_id()
 
+    unfinished = ""
     if scope == "all" and sync:
         try:
-            from openprogram.state.store.session.external_import import app_sync, codex_sync
-            if not harness_filter or harness_filter == "codex":
-                codex_sync.sync(store=db)
-            if harness_filter != "codex":
-                app_sync.sync(store=db)
+            from openprogram.state.store.session.external_import import app_sync, live
+            agents = {"codex"} if harness_filter == "codex" else {*app_sync.APPS} if harness_filter else None
+            if not live.sync_now(agents, _SYNC_WAIT_SECONDS, store=db).finished:
+                unfinished = ("\n[list_agents] conversations of other apps are still being synced; "
+                              "ones that are not listed yet appear in a later call.")
         except Exception:
             _log.debug("external session sync failed (harness_filter=%s)", harness_filter, exc_info=True)
 
@@ -463,7 +499,8 @@ def _list_agents_impl(
         if not cur_row:
             return "(current session not found)"
         lines, total_branches = _session_lines(
-            db, cur_row, cur, preview=True, archived=archived_scope)
+            db, cur_row, cur, preview=True, archived=archived_scope,
+            facts=None if archived_scope else db.facts_for([cur], wait=0)[cur])
         emit_safe(
             "agents.listed", "agent",
             {"sessions": 1, "branches": total_branches},
@@ -531,15 +568,21 @@ def _list_agents_impl(
             break
 
     if not matched:
-        return "(no matching sessions)" if (harness_filter or status_filter or query_filter) else "(no sessions)"
+        return ("(no matching sessions)" if (harness_filter or status_filter or query_filter)
+                else "(no sessions)") + unfinished
 
     lines: list[str] = []
     total_branches = 0
+    facts = _facts_of(db, [str(r["id"]) for r, *_ in matched])
+    held = db.in_memory()
     for r, sess_harness, sess_model, sess_busy, cwd in matched:
-        s_lines, n = _session_lines(
-            db, r, cur, preview=bool(include_preview),
-            harness=sess_harness, model=sess_model, busy=sess_busy, workdir=cwd,
-        )
+        sid = str(r["id"])
+        with db.passing_through(sid):
+            s_lines, n = _session_lines(
+                db, r, cur, preview=bool(include_preview),
+                harness=sess_harness, model=sess_model, busy=sess_busy, workdir=cwd,
+                facts=facts[sid], may_read=sid in held,
+            )
         lines.extend(s_lines)
         total_branches += n
     lines.extend(_work_lines_all([r for r, _, _, _, _ in matched]))
@@ -553,7 +596,7 @@ def _list_agents_impl(
         "recently active first — pass a `to` below to send_message "
         "(a «name» or SID works directly as `to` too):"
     )
-    return "\n".join([header, *lines])
+    return "\n".join([header, *lines]) + unfinished
 
 
 @function(name="list_agents", description=_DESCRIPTION, toolset=["core"])

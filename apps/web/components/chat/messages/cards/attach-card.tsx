@@ -27,7 +27,7 @@ import { agentCardLive, agentCardState, costOf, taskWords, type AgentCardState }
 import { onFindReveal } from "@/lib/chat/transcript/conversation-find";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import { useTranslation } from "@/lib/i18n";
-import { platformKeyCaps } from "@/lib/shortcut-keys";
+import { hasPrimaryModifier } from "@/lib/shortcut-keys";
 import type { JobResourceView } from "@/lib/net/ws/ws-events";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { fetchBranches, openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
@@ -38,6 +38,7 @@ import { DURATION_CADENCE, duration } from "@/components/right-sidebar/running/r
 import { useNow } from "@/lib/clock/use-now";
 import { RosterBadge, usageTip } from "@/components/right-sidebar/running/agent-roster";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import {
@@ -47,6 +48,7 @@ import {
 import { renderMarkdown, useMarkdownReady } from "../bubbles/markdown";
 import { MessageTimestamp } from "../bubbles/message-actions";
 import { useRowSessionId } from "../list/transcript-view-scope";
+import { ConversationOpenTip } from "./conversation-open-tip";
 
 /** Commands go out as they are; a `load_session` goes through the managed
  *  session read, since the transcript applies only the reply to a read it
@@ -317,12 +319,12 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
     };
   }, [jobId]);
 
-  function open(e?: React.MouseEvent) {
+  function open(e: React.MouseEvent) {
     const destSid = targetSessionId || (sameSession ? currentSessionId || "" : "");
     if (!destSid) return;
     void openSessionAtBranch(destSid, targetHead || undefined, {
       currentSessionId,
-      split: Boolean(e?.metaKey || e?.ctrlKey),
+      split: hasPrimaryModifier(e),
     });
   }
 
@@ -436,7 +438,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
               // it scroll out of view with the card.
               data-msg-id={followupMsgId || undefined}
             >
-              <div className="attach-card-followup-label">{text("Auto follow-up", "自动 follow-up")}</div>
+              <div className="attach-card-followup-label">{text("Auto follow-up", "自动后续跟进")}</div>
               <div className="attach-card-followup-body">{followupNotice}</div>
             </div>
           ) : null}
@@ -454,15 +456,14 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
                     sameSession ? (
                       text("Switch to this branch", "切换到这个分支")
                     ) : (
-                      <TipBody
-                        title={text("Open peer session", "打开关联会话")}
-                        detail={text(`${platformKeyCaps("⌘")}-click to open in split view`, `按住 ${platformKeyCaps("⌘")} 点击以分屏打开`)}
-                      />
+                      <ConversationOpenTip title={text("Open peer session", "打开关联会话")} />
                     )
                   }
                 >
-                  <button
+                  <Button
                     type="button"
+                    variant="elevated"
+                    size="xs"
                     className="attach-card-open"
                     onClick={open}
                     onMouseEnter={() => switchIconRef.current?.startAnimation?.()}
@@ -471,7 +472,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
                   >
                     {sameSession ? text("Switch", "切换") : text("Open", "打开")}
                     <ArrowUpRightIcon ref={switchIconRef} size={14} />
-                  </button>
+                  </Button>
                 </HoverTip>
                 {!sameSession ? (
                   <HoverTip
@@ -482,8 +483,10 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
                       />
                     }
                   >
-                    <button
+                    <Button
                       type="button"
+                      variant="elevated"
+                      size="xs"
                       className="attach-card-split"
                       onClick={() => {
                         void openSessionAtBranch(targetSessionId, targetHead || undefined, {
@@ -495,23 +498,24 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
                     >
                       <Columns2 size={12} aria-hidden="true" />
                       {text("Split", "分屏打开")}
-                    </button>
+                    </Button>
                   </HoverTip>
                 ) : null}
               </>
             ) : null}
             {canCancel ? (
-              <button
+              <Button
                 type="button"
+                variant="destructive"
+                size="xs"
                 className="attach-card-cancel"
                 onClick={() => {
                   sendExecutionCancel(sendRuntimeCommand, executionId, expectedVersion);
                 }}
-                title={text("Cancel execution", "取消运行")}
                 aria-label={text("Cancel execution", "取消运行")}
               >
                 {text("Cancel execution", "取消运行")}
-              </button>
+              </Button>
             ) : null}
             <div className="message-actions-footer attach-card-time">
               <div className="message-actions">

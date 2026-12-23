@@ -3,14 +3,47 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from . import store
-from .markdown import parse_topic_tree
+from .management import ownership
+from .markdown.file_reads import read_kept
+from .markdown.models import MemoryUnit
+from .markdown.parser import read_topic_file, settle_ids, topic_files
 
 
 MAX_REFS = 16
 _MEMORY_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _blocks() -> list[MemoryUnit]:
+    """Every block a task can refer to, OpenProgram's own files first.
+
+    Files are read leniently, as memory is read everywhere: what another
+    tool or a person wrote into ``topics/`` never stops the blocks beside
+    it. A copied ID stays with our own file, so a saved reference cannot
+    come to name another tool's text. A paragraph without an ID has a
+    derived one that changes with its text, so nothing can refer to it.
+    """
+    topics = store.topics_dir()
+
+    def read(path: Path) -> tuple[list[MemoryUnit], dict[str, Any]]:
+        data = path.read_bytes()
+        units, _problem = read_topic_file(path, topics, data=data)
+        return units, ownership.file_entry(data, units)
+
+    files: list[tuple[str, list[MemoryUnit]]] = []
+    entries: dict[str, dict[str, Any]] = {}
+    for path in topic_files(topics):
+        relative = path.relative_to(topics).as_posix()
+        try:
+            units, entries[relative] = read_kept(path, "units", read)
+        except OSError:
+            continue
+        files.append((relative, units))
+    outside = ownership.outside_paths(topics.parent, entries)
+    return [unit for unit in settle_ids(files, after=outside).units if not unit.derived_id]
 
 
 def list_refs(query: str = "", *, limit: int = 100) -> list[dict[str, Any]]:
@@ -18,7 +51,7 @@ def list_refs(query: str = "", *, limit: int = 100) -> list[dict[str, Any]]:
     workspace_id = store.workspace_id()
     wanted = query.strip().casefold()
     rows = []
-    for unit in parse_topic_tree(store.topics_dir()):
+    for unit in _blocks():
         if wanted and wanted not in " ".join((
             unit.memory_id, unit.topic_path, unit.content,
         )).casefold():
@@ -74,7 +107,7 @@ def resolve(refs: Any) -> list[dict[str, Any]]:
     ]
     if foreign:
         raise ValueError("memory ref belongs to a different workspace")
-    units = {unit.memory_id: unit for unit in parse_topic_tree(store.topics_dir())}
+    units = {unit.memory_id: unit for unit in _blocks()}
     resolved = []
     for ref in normalized:
         unit = units.get(ref["memory_id"])

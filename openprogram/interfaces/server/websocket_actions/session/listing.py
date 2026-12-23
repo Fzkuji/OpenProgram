@@ -1,6 +1,7 @@
 """The sidebar session list: build, broadcast and reply."""
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Callable, Iterable
 
@@ -174,6 +175,33 @@ def broadcast_sessions_changed(session_ids: Iterable[str]) -> None:
         return
     for session_id in changed:
         broadcast_session_upsert(session_id)
+
+
+_registry_followed = False
+
+
+def _follow_registry() -> None:
+    """Tell every client what another process changed in the conversation
+    registry, once this process's store has read it. Called with the first list."""
+    global _registry_followed
+    if _registry_followed:
+        return
+    _registry_followed = True
+    from openprogram.host._platform import changes
+    from openprogram.state.store.session.session_store.index import ROWS_TOPIC
+
+    changes.subscribe(ROWS_TOPIC, _registry_rows_changed)
+
+
+def _registry_rows_changed(session_ids: tuple[str, ...]) -> None:
+    from openprogram.interfaces.server import server as _s
+    from openprogram.runtime.context.session_database import default_db
+
+    database = default_db()
+    deleted = {session_id for session_id in session_ids if database.listed_session(session_id) is None}
+    for session_id in sorted(deleted):
+        _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
+    broadcast_sessions_changed(set(session_ids) - deleted)
 
 
 def _row_visible(row: dict) -> bool:
@@ -390,7 +418,10 @@ def broadcast_sessions_list() -> None:
 
 
 async def handle_list_sessions(ws, cmd: dict):
-    """List sessions from registry (pure memory, no disk I/O)."""
+    """List sessions from the registry rows in memory."""
+    from openprogram.state.store.session.session_store.index import first_list_served
+
+    _follow_registry()
     local_only = cmd.get("local_only") is True
     include_archived = cmd.get("include_archived")
     if include_archived is None:
@@ -404,6 +435,11 @@ async def handle_list_sessions(ws, cmd: dict):
     exclude_ids = cmd.get("exclude_ids") if isinstance(cmd.get("exclude_ids"), list) else None
     project_id = (cmd.get("project_id") or "").strip() or None
 
+    from openprogram.interfaces.server.server_runtime.waiting import waiting_session_ids
+
+    # The first call reads the open questions from the run tables, whose lock
+    # the Job runner holds while it starts; later ones answer from memory.
+    await asyncio.to_thread(waiting_session_ids)
     page = build_sessions_page(
         local_only=local_only,
         include_archived=include_archived,
@@ -427,3 +463,4 @@ async def handle_list_sessions(ws, cmd: dict):
     if cmd.get("request_id") is not None:
         payload["request_id"] = cmd.get("request_id")
     await ws.send_text(json.dumps(payload, default=str))
+    first_list_served.set()

@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 from openprogram.operations.project_site import INSTALL_SCRIPT_URL
-from ._support import POSIX_SHELL_INTEGRATION, ROOT, _desktop_package, subprocess
+from ._support import POSIX_SHELL_INTEGRATION, ROOT, subprocess
 
 
 def test_docs_publish_short_installer_at_the_domain_root() -> None:
@@ -283,8 +283,7 @@ def test_download_page_is_registered_and_lists_every_app_file() -> None:
 
 
 
-def test_public_install_docs_pin_current_product_version() -> None:
-    version = _desktop_package()["version"]
+def test_install_docs_name_no_version_a_release_would_outdate() -> None:
     english = (ROOT / "docs" / "install" / "install.html").read_text(encoding="utf-8")
     chinese = (ROOT / "docs" / "install" / "install.zh.html").read_text(
         encoding="utf-8"
@@ -306,14 +305,19 @@ def test_public_install_docs_pin_current_product_version() -> None:
         / "implementation-plan.html"
     ).read_text(encoding="utf-8")
 
-    # The docs must not go stale at each release, so the pin example is generic.
+    # The docs must not go stale at each release: the pin example is generic,
+    # and the current version is named by where it is written. A number here
+    # was a copy that every release had to remember and did not.
     assert "OPENPROGRAM_VERSION=X.Y.Z sh" in english
     assert "OPENPROGRAM_VERSION=X.Y.Z sh" in chinese
-    assert f"Official releases</strong>: v{version}" in design
     chinese_design = (
         ROOT / "docs/reference/design/distribution/installation-packaging.zh.html"
     ).read_text(encoding="utf-8")
-    assert f"正式版本</strong>：v{version}" in chinese_design
+    for page, label in ((design, "Official releases"), (chinese_design, "正式版本")):
+        (line,) = [line for line in page.splitlines() if f"<strong>{label}</strong>" in line]
+        said = line.split(f"<strong>{label}</strong>", 1)[1].split("GitHub Releases</a>", 1)[0]
+        assert "pyproject.toml" in said and "/OpenProgram/releases" in said
+        assert not re.search(r"\d+\.\d+\.\d+", line)
     assert 'id="release-acceptance"' in plan
 
 

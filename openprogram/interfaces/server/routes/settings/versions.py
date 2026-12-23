@@ -51,7 +51,8 @@ def _layout():
     return None if runtime is None else runtime.layout
 
 
-def _start_conversation(title: str, text: str, *, tools: list[str] | None) -> str:
+def _start_conversation(title: str, text: str, *, tools: list[str] | None,
+                        guide_note: str | None = None) -> str:
     """Open a conversation and start the owner's turn in it."""
     from openprogram.runtime.agent_registry.manager import get_default
     from openprogram.runtime.context.session_database import default_db
@@ -68,7 +69,7 @@ def _start_conversation(title: str, text: str, *, tools: list[str] | None) -> st
         # The turn pins the chat model again at dispatch.
         _log.debug("chat model not pinned for versions session %s", session_id, exc_info=True)
     start_owner_turn(session_id, agent_id, text, tools=tools, name="versions-action",
-                     reason_code="versions_action_failed")
+                     reason_code="versions_action_failed", guide_note=guide_note)
     return session_id
 
 
@@ -76,18 +77,26 @@ def _label(layout, manifest: dict[str, Any]) -> str:
     return overview.version_label(layout, str(manifest["id"])) or str(manifest["id"])
 
 
+def _undo_guide() -> str:
+    """The guide ``self_update`` requires before an undo, so its first call runs."""
+    import openprogram.programs.tools.system.self_update  # noqa: F401 - registers the guide
+    from openprogram.programs._authoring import guides
+
+    _tool, guide = guides.find("self_update.undo")
+    return guides.render(guide)
+
+
 def _undo_turn(layout, manifest: dict[str, Any], how: str) -> tuple[str, str]:
     label = _label(layout, manifest)
     if how == "go_back":
         target = str(manifest["id"])
         return (f"Go back to {label}",
-                f"Go back to {label}. Call self_update with action \"undo\" and target \"{target}\" "
-                "exactly once, then say in one short sentence what happens next.")
+                f"Go back to {label}. Call self_update with action \"undo\" and target \"{target}\", "
+                "then say in one short sentence what happens next.")
     target = str(manifest["commit"])
     return (f"Undo the change in {label}",
             f"Undo the change that made {label}, and keep everything after it. Call self_update with "
-            f"action \"undo\" and target \"{target}\" exactly once, then say in one short sentence what "
-            "happens next.")
+            f"action \"undo\" and target \"{target}\", then say in one short sentence what happens next.")
 
 
 def _apply_turn(entry: dict[str, Any]) -> tuple[str, str]:
@@ -129,8 +138,8 @@ def register(app):
         if manifest is None:
             return _refusal(404, "That version is no longer kept.")
         title, text = _undo_turn(layout, manifest, body.how)
-        return JSONResponse({"session_id": _start_conversation(title, text, tools=["self_update"])},
-                            headers=_HEADERS)
+        session_id = _start_conversation(title, text, tools=["self_update"], guide_note=_undo_guide())
+        return JSONResponse({"session_id": session_id}, headers=_HEADERS)
 
     @app.post("/api/versions/edits/apply")
     def api_versions_apply_edits(request: Request, body: ApplyEdits):

@@ -160,7 +160,7 @@
 </table>
 <dl class="pairs">
 <dt>Off switch</dt><dd><code translate="no">memory.writer.enabled</code>, default on</dd>
-<dt>A write only writes</dt><dd><code translate="no">runtime/online.py</code> <code translate="no">process()</code> runs the writer, marks the turns, commits and counts the write; it never organizes, so a write costs the same however large the memory has grown. The count is saved even when marking or committing fails.</dd>
+<dt>Write isolation</dt><dd><code translate="no">runtime/online.py</code> runs extraction and editing without holding the workspace lock. The install checks source versions and authorization under the lock, marks the turns, commits and counts the batch. Stale sources stay unmarked. An accepted write counts even if marking or committing fails. Organizing runs separately.</dd>
 <dt>Two phases</dt><dd>Extract, then consolidate; see <a href="#two-phases">Two phases</a></dd>
 <dt>Writer model</dt><dd>The model the conversation chatted with: the newest assistant reply's provider and model. <code translate="no">memory.writer.model</code> overrides it only when set. Why: grok-build's writer runs on the session's own model, so memory works on whatever model the user picked, with no second model to configure or pay for.</dd>
 <dt>Why not per turn</dt><dd>A model call each, and memory shaped like a transcript</dd>
@@ -184,10 +184,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Mark</th><td><code translate="no">metadata.memory_written_scriptorium = &lt;workspace-id&gt;</code> on each written source node, after a successful transaction; a session is a DAG</td></tr>
-<tr><th scope="row">Writer</th><td>Walks the selected branch from its tip to the nearest mark for this workspace; writes the unmarked suffix oldest first</td></tr>
+<tr><th scope="row">Mark</th><td>Each accepted source node carries a workspace ID and the digest of the source version written</td></tr>
+<tr><th scope="row">Writer</th><td>Rechecks edited versions and writes the unmarked branch suffix, oldest first</td></tr>
 <tr><th scope="row">Fork</th><td>Inherits marks on its shared prefix; a position would change meaning at a branch</td></tr>
-<tr><th scope="row">What marks</th><td>Exactly the batch of a write that changed a file, of an extraction that found nothing to keep, or of a clean run with nothing to keep (<code translate="no">runtime/online.py</code> computes pending turns per branch)</td></tr>
+<tr><th scope="row">What marks</th><td>Exactly the batch of a write that changed a file, of an extraction that found nothing to keep, or of a clean run with nothing to keep (<code translate="no">runtime/batch_sources.py</code> selects pending turns per branch)</td></tr>
 <tr><th scope="row">Forced</th><td>Current head, then other live tips, never re-writing a shared prefix</td></tr>
 </tbody>
 </table>
@@ -323,6 +323,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <table class="stack fixed">
 <thead><tr><th scope="col">Automatic recall</th><th scope="col">Rule (<code translate="no">local_backend.py</code>, <code translate="no">retrieval/bm25.py</code>)</th></tr></thead>
 <tbody>
+<tr><th scope="row">Empty personal workspace</th><td>When the directory has no entries, automatic recall defers Git setup until a write or explicit initialization. It still searches other authorized memory spaces and enabled project memory. Existing files and pending recovery follow the normal initialization path.</td></tr>
 <tr><th scope="row">A message that names nothing</th><td>No content words after stopwords and fillers ("ok, go on", "thanks"): nothing recalled</td></tr>
 <tr><th scope="row">Pool</th><td>Twice <code translate="no">top_k</code> fetched (at most 10), so the hits the floor drops leave room for the next relevant ones</td></tr>
 <tr><th scope="row">Coverage</th><td>Each BM25 hit's IDF-weighted share of the message's content words the paragraph holds; kept at 0.35 or more. Measured on a 1,500-paragraph memory: hits on the subject asked after sit at 0.46 to 1.0, unrelated ones BM25Plus still ranks in the top five at 0 to 0.30. A hit only the embedding found has no coverage and is judged by score.</td></tr>
@@ -332,6 +333,35 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 </tbody>
 </table>
 <p class="note">Why: OpenClaw's recall keeps only hits above a score floor and cites each by <code translate="no">path#lines</code>. A ranking always returns its top five, relevant or not, and an unlabelled paragraph cannot be followed back to its file.</p>
+<h3 id="search-index">The search index</h3>
+<p><code translate="no">topics.sqlite</code> in the runtime directory holds every event and an entry for each of its words. It holds only what the Topic files say: it is left out of Git and of backups, and is made again when it is missing, damaged or was made by another rule for words.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Topic</th><th scope="col">Rule (<code translate="no">retrieval/index.py</code>, <code translate="no">retrieval/words.py</code>, <code translate="no">retrieval/bm25.py</code>)</th></tr></thead>
+<tbody>
+<tr><th scope="row">Following the files</th><td>Each search lists the Topic files and compares time, size and inode. A file that differs is read; when its content is the same only the stamp is noted, because an install replaces the whole <code translate="no">topics/</code> tree. A block ID that two files hold belongs to the first by path, as in the reader. An install brings the index up to its own files, so the next turn reads none.</td></tr>
+<tr><th scope="row">A file or folder that cannot be read for a moment</th><td>Its entries stay, and the next search tries again</td></tr>
+<tr><th scope="row">What a search reads</th><td>The entries of the message's content words and of the parts of its identifiers: at most 64 words, the first 48 and the last 16, and about 30,000 places in the texts, the rarest words first. A word beyond that counts only for the coverage. Without a content word every word of the query is looked up. No paragraph is split again.</td></tr>
+<tr><th scope="row">A word in nearly every paragraph</th><td>The rarest word is always read, whatever the limit. When it is the only word asked for and stands in nearly all of 50,000 paragraphs, a search takes 0.35 s of CPU</td></tr>
+<tr><th scope="row">Words</th><td>A run of Chinese, Japanese or Korean characters gives its characters and its pairs of neighbours, and ends where Latin letters begin, so <code translate="no">用Redis实现</code> is found by <code translate="no">redis</code>. A name in mixed case is kept whole and with its parts. A date is also one word, and its month another.</td></tr>
+<tr><th scope="row">A turn's wait</th><td>Automatic recall reads changed files for at most one second and answers from what is indexed; a thread reads the rest. The second is for the project's and the personal memory and for words and vectors together; new paragraphs are encoded in batches of 64, of which the turn waits for at least one. <code translate="no">memory_search</code> and the CLI wait for all of it.</td></tr>
+<tr><th scope="row">Vectors</th><td>Kept by model and paragraph text, in memory and in <code translate="no">embeddings.sqlite</code>. A changed file encodes only its new paragraphs. Vectors of paragraphs that are gone are deleted once they outnumber those in use by 1,000.</td></tr>
+<tr><th scope="row">A failure</th><td>The turn goes on without memory. Each kind of failure is logged once per process as a warning.</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">Before a turn's first request</th><th scope="col">100 paragraphs</th><th scope="col">5,000</th><th scope="col">50,000</th></tr></thead>
+<tbody>
+<tr><th scope="row">Recall, nothing changed</th><td>1 to 2 ms (was 3 to 6)</td><td>9 to 16 ms (was 45 to 250)</td><td>30 to 85 ms (was 470 to 2,870)</td></tr>
+<tr><th scope="row">Recall after one changed file</th><td>4 ms (was 25)</td><td>14 ms (was 1,360)</td><td>82 ms (was 21,700)</td></tr>
+<tr><th scope="row">First recall of a new process, index ready</th><td>as unchanged (was 31)</td><td>as unchanged (was 1,210)</td><td>as unchanged (was 13,080)</td></tr>
+<tr><th scope="row">Making the index</th><td>30 ms</td><td>0.7 s</td><td>8 s, one of them in the turn</td></tr>
+<tr><th scope="row">Memory of the process, index on disk</th><td>under 1 MB, 0.1 MB</td><td>10 MB, 6 MB (was 122 MB of memory)</td><td>15 MB, 57 MB (was 1,210 MB of memory)</td></tr>
+<tr><th scope="row"><code translate="no">MEMORY.md</code> for the prompt, layers and policy</th><td colspan="3">under 1 ms</td></tr>
+</tbody>
+</table>
+<p class="note">CPU time on an M-series Mac, ten paragraphs per file, half English and half Chinese. A turn writes nothing to memory: it stores the policy and the recalled text with its user message, and the background writer begins after the reply.</p>
+<p class="note">The importing of SQLite support costs a new process about 150 ms once, which a Worker that has read a conversation has already paid.</p>
+<p class="note">Results were compared on 60 invented messages with known answers and 12 unrelated ones (<code translate="no">tests/support/memory_recall_set.py</code>). An answer stands first for 97% (was 83%), and for all 31 Chinese messages (was 77%). Automatic recall shows it for 98% (was 87%), with 0.07 other paragraphs per message (was 0.10), and stays silent for 9 of the 12 unrelated messages (was 8).</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Hybrid step</th><th scope="col">Rule</th></tr></thead>
 <tbody>
@@ -627,11 +657,12 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row"><code translate="no">policy.py</code></th><td>Per-execution access and spaces</td></tr>
 <tr><th scope="row"><code translate="no">scheduler.py</code></th><td>Daemon thread for the nightly pass; <code translate="no">organize_due_spaces()</code> for every memory</td></tr>
 <tr><th scope="row"><code translate="no">session_watcher.py</code></th><td>Idle-session writes; <code translate="no">organize_after_scan()</code></td></tr>
+<tr><th scope="row"><code translate="no">waiting_turns.py</code></th><td>Which turns may become memory, apart from the live settings; how many wait, from the counts stored beside each conversation</td></tr>
 <tr><th scope="row"><code translate="no">writing.py</code></th><td>Accumulate, write, verify, the nightly pass; picks the writer model</td></tr>
 <tr><th scope="row"><code translate="no">organizing.py</code></th><td>The scoped organize pass: scope, chunks, step caps, saved progress</td></tr>
 <tr><th scope="row"><code translate="no">budget.py</code></th><td>Each memory's daily organizing cap</td></tr>
 <tr><th scope="row"><code translate="no">management/</code></th><td>Transaction, staging, validation, <code translate="no">verification.py</code>; <code translate="no">filing.py</code> finds misfiled notes, folds single-note folders and moves files; <code translate="no">block_views.py</code> checks new citations; <code translate="no">agent.py</code> runs a stage and records its history</td></tr>
-<tr><th scope="row"><code translate="no">retrieval/</code></th><td>BM25, embedding, <code translate="no">fusion.py</code>, <code translate="no">layers.py</code></td></tr>
+<tr><th scope="row"><code translate="no">retrieval/</code></th><td><code translate="no">index.py</code> and <code translate="no">words.py</code> (<a href="#search-index">the search index</a>), BM25, embedding, <code translate="no">fusion.py</code>, <code translate="no">layers.py</code></td></tr>
 <tr><th scope="row"><code translate="no">markdown/</code></th><td>The Topic format</td></tr>
 <tr><th scope="row"><code translate="no">prompts/</code></th><td>What the writer is told</td></tr>
 <tr><th scope="row"><code translate="no">runtime/</code></th><td>Node marks, thresholds, derived views, writer status</td></tr>
@@ -645,7 +676,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Writer</th><td><code translate="no">OpenProgramAgent</code>, a detached AgentSession in <code translate="no">openprogram/runtime/conversation/memory_agent.py</code>. Memory sits below the runtime: it asks <code translate="no">writer_agent.writer_agent()</code>, and the runtime registers the factory on load.</td></tr>
-<tr><th scope="row">Ports</th><td><code translate="no">openprogram/runtime/lower_layers.py</code> fills them in <code translate="no">openprogram/state</code>: active session store (<code translate="no">store/current.py</code>), bound session and saved Agents (<code translate="no">facts/execution.py</code>), event bus (<code translate="no">event_sink.py</code>)</td></tr>
+<tr><th scope="row">Ports</th><td><code translate="no">openprogram/runtime/lower_layers.py</code> fills them in <code translate="no">openprogram/state</code>: active session store (<code translate="no">store/current.py</code>), bound session and saved Agents (<code translate="no">facts/execution.py</code>), event bus (<code translate="no">event_sink.py</code>). <code translate="no">openprogram/__init__.py</code> gives the session store memory's rule for waiting turns (<code translate="no">facts/memory.py</code>)</td></tr>
 <tr><th scope="row">Turn policy</th><td>Decided in <code translate="no">openprogram/runtime/conversation/memory_execution.py</code>; held with its scopes in <code translate="no">policy.py</code></td></tr>
 <tr><th scope="row">Model</th><td>The user's login, no separate credential. A write runs on its conversation's model; an organize pass on the last used, then the default Agent's. Overrides: <code translate="no">memory.writer.model</code> (live), <code translate="no">openprogram memory sleep --model</code>, <code translate="no">scheduler.start_nightly_reorganizer(model=...)</code>. No usable model raises <code translate="no">WriterModelUnavailable</code>.</td></tr>
 <tr><th scope="row">Provider failures</th><td>Authentication, authorization and no usable model pause writing for every conversation (credential scope), so the idle watcher does not repeat them per conversation</td></tr>

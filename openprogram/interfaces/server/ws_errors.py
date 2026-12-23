@@ -41,6 +41,7 @@ _MESSAGES = {
     "cursor_not_on_branch": "That part of the conversation is no longer on this branch",
     "unknown_action": "Unknown action",
     "machine_unreachable": "That computer is not connected",
+    "machine_connection_lost": "The connection to that computer ended while the command was being sent",
 }
 
 _ACTION_SCOPES = {

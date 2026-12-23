@@ -148,7 +148,7 @@ export function AddCredentialDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-credential-dialog={intent.mode} data-step={ready ? shown : "loading"}>
+      <DialogContent className="max-h-[86vh] overflow-y-auto" data-credential-dialog={intent.mode} data-step={ready ? shown : "loading"}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{ready ? description : null}</DialogDescription>
@@ -158,7 +158,7 @@ export function AddCredentialDialog({
           <>
             <MethodChoices methods={choices} value={picked} onValueChange={setMethod} />
             <DialogFooter>
-              <Button variant="ghost" onClick={() => onOpenChange(false)}>{text("Cancel", "取消")}</Button>
+              <Button variant="elevated" onClick={() => onOpenChange(false)}>{text("Cancel", "取消")}</Button>
               <Button disabled={!picked} onClick={() => { setMethod(picked); setStep(picked === KEY_METHOD ? "key" : "login"); }}>{text("Continue", "继续")}</Button>
             </DialogFooter>
           </>
@@ -179,9 +179,9 @@ export function AddCredentialDialog({
             </FieldGroup>
             <DialogFooter>
               {back ? (
-                <Button variant="ghost" onClick={backToChoices}>{text("Back", "返回")}</Button>
+                <Button variant="elevated" onClick={backToChoices}>{text("Back", "返回")}</Button>
               ) : (
-                <Button variant="ghost" onClick={() => onOpenChange(false)}>{text("Cancel", "取消")}</Button>
+                <Button variant="elevated" onClick={() => onOpenChange(false)}>{text("Cancel", "取消")}</Button>
               )}
               <Button disabled={!key || refused || !checked || saving} onClick={() => void commit()}>
                 {saving ? <Spinner /> : null}
@@ -194,8 +194,8 @@ export function AddCredentialDialog({
             <ProviderLogin provider={{ ...provider, login_methods: loginMethods }} bare method={picked}
               onChanged={() => { onDone?.(); onOpenChange(false); }} />
             <DialogFooter>
-              {back ? <Button variant="ghost" onClick={backToChoices}>{text("Back", "返回")}</Button>
-                : <Button variant="ghost" onClick={() => onOpenChange(false)}>{text("Cancel", "取消")}</Button>}
+              {back ? <Button variant="elevated" onClick={backToChoices}>{text("Back", "返回")}</Button>
+                : <Button variant="elevated" onClick={() => onOpenChange(false)}>{text("Cancel", "取消")}</Button>}
             </DialogFooter>
           </>
         )}

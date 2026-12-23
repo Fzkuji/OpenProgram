@@ -7,6 +7,7 @@ import { describe, test } from "node:test";
 import {
   hasContextBreakdown,
   readContextBreakdownCache,
+  subscribeContextBreakdownCache,
   refreshContextBreakdown,
   warmContextBreakdown,
   warmDraftContextBreakdown,
@@ -24,6 +25,21 @@ function deferredFetcher() {
 }
 
 describe("context breakdown cache", () => {
+  test("one notification publishes the selected branch and the session fallback atomically", () => {
+    const sid = "session-notified";
+    writeContextBreakdownCache(sid, "old", { total_used: 1 });
+    const updates = [];
+    const unsubscribe = subscribeContextBreakdownCache(() => updates.push([
+      readContextBreakdownCache(sid, "new")?.total_used,
+      readContextBreakdownCache(sid, null)?.total_used,
+      readContextBreakdownCache(sid, "old")?.total_used,
+    ]));
+    try {
+      writeContextBreakdownCache(sid, "new", { total_used: 2 });
+      assert.deepEqual(updates, [[2, 2, 1]]);
+    } finally { unsubscribe(); }
+  });
+
   test("an unknown head falls back to the session-latest snapshot; another session has none", () => {
     const snapshot = { total_used: 12_345, window: 200_000 };
     writeContextBreakdownCache("session-a", "head-a", snapshot);

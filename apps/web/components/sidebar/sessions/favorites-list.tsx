@@ -60,7 +60,7 @@ export const FavoritesList = memo(function FavoritesList({ line = false }: { lin
   const { text } = useTranslation();
   const router = useAppRouter();
   const launcher = useApplicationLauncher(() => router.push("/chat"));
-  const room = useLineRoom();
+  const room = useLineRoom(entries.length);
 
   // With too many for the line, its last place is the menu's.
   const shown = line && entries.length > room ? entries.slice(0, Math.max(0, room - 1)) : entries;

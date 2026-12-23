@@ -123,6 +123,38 @@ def test_head_tail_buffer_keeps_both_ends():
     assert buffer.text() == "abcde\n... 5 bytes omitted ...\n56789"
 
 
+def test_head_tail_buffer_counts_what_the_record_did_not_keep_once():
+    from openprogram.host.processes.output import omitted
+    from openprogram.programs.tools.files.bash.session import HeadTailBuffer
+
+    cut = HeadTailBuffer(10)
+    cut.push(b"abcdefgh" + omitted(900) + b"12345678", 900)
+    assert cut.text() == "abcde\n... 906 bytes omitted ...\n45678"
+    whole = HeadTailBuffer(100)
+    whole.push(b"abc" + omitted(900) + b"123", 900)
+    assert whole.text() == "abc\n... 900 bytes omitted ...\n123"
+
+
+def test_much_output_reaches_the_agent_and_another_command_meanwhile(tools):
+    """Twenty mebibytes, and one line of three: both ends are read, and the
+    shared database stays free for a second command."""
+    import threading
+
+    _, call, bash, _, store = tools
+    replies = {}
+    commands = {"many": "seq 1 3000000; echo last", "long": "head -c 3000000 /dev/zero | tr '\\0' x; echo end", "other": "echo quick"}
+    threads = [threading.Thread(target=lambda name=name, command=command: replies.update(
+        {name: call(bash, command=command, yield_time_ms=30_000)})) for name, command in commands.items()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(40)
+    outputs = {name: text.split("Output:\n", 1)[1] for name, (_, text) in replies.items()}
+    assert outputs["other"] == "quick\n"
+    assert outputs["many"].startswith("1\n2\n3\n") and outputs["many"].rstrip().endswith("\nlast")
+    assert outputs["long"].startswith("xxx") and outputs["long"].rstrip().endswith("xend")
+
+
 def test_yield_times_are_clamped_as_in_codex():
     from openprogram.programs.tools.files.bash import session
 
@@ -132,3 +164,20 @@ def test_yield_times_are_clamped_as_in_codex():
     assert session.clamp_write_yield(None, "x") == 250
     assert session.clamp_write_yield(None, "") == 5_000
     assert session.clamp_write_yield(999_999, "") == 300_000
+
+
+def test_the_file_scan_around_a_command_closes_when_it_goes_to_the_background(tools, monkeypatch):
+    """By the time the command ends, the user and other turns have written there too."""
+    from openprogram.state.store.snapshot.checkpoint import helpers
+
+    _, call, bash, write_stdin, _ = tools
+    scans = []
+    monkeypatch.setattr(helpers, "prepare_bash_checkpoint", lambda _workdir: {"files": {}})
+    monkeypatch.setattr(
+        helpers, "record_bash_mutations",
+        lambda _workdir, _before, *, still_running=False: scans.append(still_running),
+    )
+    _, text = call(bash, command="sleep 1", yield_time_ms=250)
+    assert scans == [True]
+    result, _ = call(write_stdin, session_id=_session_id(text), yield_time_ms=5000)
+    assert result.details["running"] is False and scans == [True]

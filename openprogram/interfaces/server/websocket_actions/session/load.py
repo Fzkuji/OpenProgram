@@ -9,6 +9,7 @@ import os
 import time
 from typing import Any, Callable
 
+from openprogram.host._platform import json_codec
 from openprogram.state.store.session.conversation_work import (
     _timing_observer as _lane_timing_observer,
     run_beside_conversation,
@@ -333,7 +334,7 @@ async def _send_session_loaded(ws, _s, cmd: dict, conv: dict, session_id, transc
     if trace is not None:
         trace.add_stage("payload_ms", time.monotonic() - t0)
     t_encode = time.monotonic()
-    payload = json.dumps({"type": "session_loaded", "data": data}, ensure_ascii=False, default=str)
+    payload = json_codec.dumps_text({"type": "session_loaded", "data": data})
     if trace is not None:
         trace.add_stage("encode_ms", time.monotonic() - t_encode)
     t_send = time.monotonic()
@@ -368,6 +369,9 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
     _effective_permission = permission_from_config(
         run_cfg, default=project_defaults(conv["id"]).get("permission_mode"))
     _run_seq = _s._next_run_seq()
+    # Before the run, as ``run_state_data`` reads the two.
+    from .run_state import restart_undecided_field
+    _undecided = restart_undecided_field(session_id)
     # ``run_active`` / ``run_task`` keep meaning the selected branch's turn;
     # ``running_branches`` names every running turn with its branch.
     _run_active = _s._is_selected_run_active(conv["id"])
@@ -452,6 +456,7 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         "run_task": _run_task,
         "running_branches": _running_branches,
         "run_seq": _run_seq,
+        **_undecided,
         "status": _db_sess.get("status", "idle"),
     }
     return data, _run_task, refresh_context_after_load
@@ -659,7 +664,7 @@ async def _mirror_branch(_s, db, conv: dict, session_id, head, load_started_head
 
     async def _do_mirror() -> None:
         try:
-            branch = await _session_io(db.get_branch, session_id, head) or []
+            branch = await _session_io(db.get_branch_outline, session_id, head) or []
         except Exception as exc:  # noqa: BLE001  # the mirror is a cache; the read already succeeded
             _log.warning("[load_session] mirror of %s not refreshed: %r", session_id, exc)
             return
@@ -714,10 +719,10 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
         raise _read_failed(session_id, exc) from exc
     if is_history_page:
         t_encode = time.monotonic()
-        payload = json.dumps({"type": "session_history_page", "data": {
+        payload = json_codec.dumps_text({"type": "session_history_page", "data": {
             "id": session_id, "turns": turns, "window": window,
             "request_id": cmd.get("request_id"), "action": "load_session",
-        }}, ensure_ascii=False, default=str)
+        }})
         if trace is not None:
             trace.add_stage("encode_ms", time.monotonic() - t_encode)
         t_send = time.monotonic()

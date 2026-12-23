@@ -66,9 +66,11 @@ class Channels:
         from openprogram.interfaces.channels.inbound._conversation import _deliver_outbound_files
         return _deliver_outbound_files(channel, account_id, peer_id, text, attached_files=attached_files)
 
-    def open_reply(self, channel: str, account_id: str, peer_id: str, *, flatten: bool = False) -> Any:
+    def open_reply(self, channel: str, account_id: str, peer_id: str, *, flatten: bool = False,
+                   thread_id: str = "") -> Any:
         from openprogram.interfaces.channels.delivery import bound_reply
-        return bound_reply.open_reply(channel, account_id, peer_id, flatten=flatten)
+        return bound_reply.open_reply(channel, account_id, peer_id, flatten=flatten,
+                                      thread_id=thread_id)
 
     def flatten_tables(self, text: str) -> str:
         from openprogram.interfaces.channels.delivery import _format

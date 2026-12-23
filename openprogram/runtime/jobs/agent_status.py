@@ -103,7 +103,7 @@ def _relaying_job_ids(session_id: str) -> set[str]:
         if path is None or not path.exists():
             return set()
         with notices._lock:  # noqa: SLF001
-            entries, _ = notices._load(path)  # noqa: SLF001
+            entries = notices._undelivered(path)  # noqa: SLF001
         return {
             str(entry.get("job_id"))
             for entry in entries
@@ -169,9 +169,11 @@ class RosterFacts:
         return row
 
     def cost_of(self, jobs: Iterable[Job]) -> Optional[str]:
-        """What the helpers cost together in USD, helpers under them
-        included; None when the cost of none of them is known."""
-        known = [cost for job in jobs if (cost := self.facts(job)["usage"]["cost_usd"]) is not None]
+        """Sum known prices only where all helpers have host accounting."""
+        usage = [self.facts(job)["usage"] for job in jobs]
+        if any(row.get("external_usage_unavailable") for row in usage):
+            return None
+        known = [row["cost_usd"] for row in usage if row["cost_usd"] is not None]
         return format(sum(map(Decimal, known), Decimal(0)), "f") if known else None
 
     def outgoing(self, session_id: str, jobs: Iterable[Job]) -> list[dict[str, Any]]:

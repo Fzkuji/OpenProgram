@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
+
+from openprogram.runtime.permissions import tool_profiles
 
 _log = logging.getLogger(__name__)
 
@@ -91,4 +94,56 @@ def owned_change_set_closure(
         "owned_turn_ids": included,
         "blockers": blockers,
         "linked": linked,
+    }
+
+
+_SHELL_TOOLS = {"bash", "write_stdin"}
+_EDIT_TOOLS = {"write", "edit", "apply_patch", "notebook_edit"}
+
+
+def _named_files(node) -> set[str]:
+    """The base names of the files an edit call names, not of any its text mentions."""
+    args = node.input if isinstance(node.input, dict) else {}
+    paths = [args.get(key) for key in ("file_path", "path", "notebook_path")]
+    for change in tool_profiles.file_changes(node.name, args) or ():
+        paths += [change.path, change.moved_to]
+    return {os.path.basename(path.strip()) for path in paths if isinstance(path, str)}
+
+
+def unattributed_records(index, journal, turn_ids: list[str]) -> set[tuple[str, str]]:
+    """Older ``(turn id, path)`` records that a shell command's scan may have made.
+
+    Records written before ``recorded_by`` existed call a file that appeared or
+    disappeared around a command an exact ``create`` or ``delete``, the same as
+    an edit tool's. One counts here when its turn ran a command and none of its
+    edit calls names the file.
+    """
+    unclear = [
+        (turn_id, str(row["path"])) for turn_id in dict.fromkeys(turn_ids)
+        for row in journal.list_mutations(turn_id)
+        if row.get("operation") in {"create", "delete"} and not row.get("recorded_by")
+        and row.get("recoverability", "exact") == "exact"
+        and not str(row["path"]).startswith("mesh://")
+    ]
+    if not unclear:
+        return set()
+    turns = {turn_id for turn_id, _path in unclear}
+    shell: set[str] = set()
+    edits: dict[str, set[str]] = {}
+    for node in index.all_nodes():
+        if node.name not in _SHELL_TOOLS | _EDIT_TOOLS:
+            continue
+        owner, seen = node, set()
+        while owner is not None and owner.id not in turns and owner.id not in seen:
+            seen.add(owner.id)
+            owner = index.nodes_by_id.get(owner.caller)
+        if owner is None or owner.id not in turns:
+            continue
+        if node.name in _SHELL_TOOLS:
+            shell.add(owner.id)
+        else:
+            edits.setdefault(owner.id, set()).update(_named_files(node))
+    return {
+        (turn_id, path) for turn_id, path in unclear
+        if turn_id in shell and os.path.basename(path) not in edits.get(turn_id, ())
     }

@@ -77,6 +77,11 @@ def find(typed: str, *, titles: bool = True, partial: bool = False) -> Found:
     meta = getattr(db, "get_session_meta", None) or db.get_session
     if meta(wanted) is not None:
         return Found(typed, wanted)
+    from openprogram.runtime.conversation.peer_agents.addressing import literal_target
+
+    if literal_target(wanted):
+        # A missing generated ID must not be redirected to a matching conversation title.
+        return Found(typed)
     rows, folded = _rows(), wanted.casefold()
     looks: list[Any] = []
     if titles:

@@ -246,7 +246,8 @@ def serve(package: Path, data: Path, *, settings_from: Path | None, port: int = 
     server_file = _server_file(data)
     server_file.write_text(json.dumps({"port": chosen, "pid": os.getpid()}), encoding="utf-8")
     # Open windows hold event streams: stopping does not wait for them long.
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on", timeout_graceful_shutdown=3))
+    from openprogram.interfaces.server.ws_protocol import listener
+    server = listener(uvicorn.Config(app, log_level="warning", lifespan="on", timeout_graceful_shutdown=3))
 
     def watch_idle() -> None:
         while not server.should_exit:

@@ -4,11 +4,11 @@
    tab's find pill. */
 .anchor {
   position: absolute;
-  top: 9px;
-  right: 48px;
-  z-index: 8;
+  top: 16px;
+  right: 60px;
+  z-index: var(--z-floating);
   container-type: inline-size;
-  width: min(500px, calc(100% - 64px));
+  width: min(460px, calc(100% - 76px));
   display: flex;
   justify-content: flex-end;
   pointer-events: none;

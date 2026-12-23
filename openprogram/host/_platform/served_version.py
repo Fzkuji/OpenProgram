@@ -7,7 +7,8 @@ running: ``adopt`` points every reader here at that version's files. The code
 stays the one loaded, which is the same in both.
 
 ``serving.json`` under the version store says which versions a running worker
-still needs, so cleaning up never removes them.
+still needs, so cleaning up never removes them. The releases of the
+development runtime (``dev_releases``) are served and recorded the same way.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import os
 from pathlib import Path
 import threading
 
-from . import runtime_layout
+from . import dev_releases, runtime_layout
 from .filesystem import write_json_atomic
 from .runtime_layout import CurrentRuntime, Layout
 
@@ -28,9 +29,14 @@ _lock = threading.Lock()
 _adopted: list[str] = []
 
 
+def running() -> CurrentRuntime | None:
+    """The version whose code this process loads: a sealed version or a development release."""
+    return runtime_layout.current_runtime() or dev_releases.running()
+
+
 def serving() -> CurrentRuntime | None:
-    """The version whose files this process serves; ``None`` outside the version store."""
-    runtime = runtime_layout.current_runtime()
+    """The version whose files this process serves; ``None`` in a checkout or an App's own runtime."""
+    runtime = running()
     if runtime is None or not _adopted:
         return runtime
     return CurrentRuntime(runtime.layout, _adopted[-1])
@@ -46,7 +52,7 @@ def package_dir(version: str | None = None) -> Path:
         version = _adopted[-1] if _adopted else None
     if version is None:
         return PACKAGE
-    runtime = runtime_layout.current_runtime()
+    runtime = running()
     if runtime is None:
         return PACKAGE
     own = Path(os.path.realpath(runtime.layout.version(runtime.version)))
@@ -55,7 +61,7 @@ def package_dir(version: str | None = None) -> Path:
 
 def earlier() -> tuple[str, ...]:
     """Versions this process served before the present one, newest first."""
-    runtime = runtime_layout.current_runtime()
+    runtime = running()
     if runtime is None or not _adopted:
         return ()
     return tuple(dict.fromkeys(reversed([runtime.version, *_adopted[:-1]])))
@@ -74,9 +80,9 @@ def release() -> str:
 
 def adopt(version: str) -> None:
     """Serve ``version``'s files from now on. The caller has checked that its code is the code loaded here."""
-    runtime = runtime_layout.current_runtime()
+    runtime = running()
     if runtime is None:
-        raise RuntimeError("this process does not run from the version store")
+        raise RuntimeError("this process runs from no version that another can replace")
     with _lock:
         if serving().version == version:
             return
@@ -86,7 +92,7 @@ def adopt(version: str) -> None:
 
 def note_running() -> None:
     """Say on disk which versions this worker reads from."""
-    runtime = runtime_layout.current_runtime()
+    runtime = running()
     if runtime is not None:
         write_json_atomic(runtime.layout.root / RECORD, {
             "pid": os.getpid(), "loaded": runtime.version, "serving": serving().version,
@@ -107,4 +113,4 @@ def needed_by_worker(layout: Layout) -> frozenset[str]:
     return frozenset(name for name in named if runtime_layout.valid_id(name))
 
 
-__all__ = ["adopt", "earlier", "needed_by_worker", "note_running", "package_dir", "release", "serving"]
+__all__ = ["adopt", "earlier", "needed_by_worker", "note_running", "package_dir", "release", "running", "serving"]

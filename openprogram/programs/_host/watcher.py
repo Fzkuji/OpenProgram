@@ -146,7 +146,7 @@ class _Watcher:
     def __init__(self, programs: str) -> None:
         self.programs = programs
         self.previous: tuple | None = None
-        self.watched: set[tuple[str, bool, frozenset[str] | None]] = set()
+        self.watched: dict[tuple[str, bool, frozenset[str] | None], changes.Watched] = {}
         #: When to look again without an event; ``None`` when nothing asks for it.
         self.retry_at: float | None = None
 
@@ -185,13 +185,11 @@ class _Watcher:
         except Exception:  # noqa: BLE001 - the directories watched so far stay
             logger.debug("programs watcher: sources not read", exc_info=True)
             return
-        gone = {path for path, _recursive, _names in self.watched - wanted}
-        for path in gone:
-            changes.unwatch(path, TOPIC)
-        for path, recursive, names in sorted(wanted, key=lambda t: (t[0], t[1], sorted(t[2] or ()))):
-            if path in gone or (path, recursive, names) not in self.watched:
-                changes.watch(path, TOPIC, recursive=recursive, names=names)
-        self.watched = wanted
+        for target in wanted - self.watched.keys():
+            path, recursive, names = target
+            self.watched[target] = changes.watch(path, TOPIC, recursive=recursive, names=names)
+        for target in self.watched.keys() - wanted:
+            self.watched.pop(target).close()
 
 
 def start_in_worker(

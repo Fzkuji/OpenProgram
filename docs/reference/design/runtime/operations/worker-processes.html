@@ -1,6 +1,6 @@
 <title>Worker processes</title>
 <meta name="description" content="The process layout, data layout, protocol and start-up order of the Worker, taken from how mature agent harnesses and editors are built.">
-<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py apps/desktop/main/worker/startup-probe.js apps/desktop/main/worker/worker-recovery-state.js apps/web/lib/net/ws/ws-request.ts">
+<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py openprogram/operations/utility_host/ openprogram/runtime/conversation/prepared_process.py openprogram/runtime/conversation/process_runner.py apps/desktop/main/worker/startup-probe.js apps/desktop/main/worker/worker-recovery-state.js apps/web/lib/net/ws/ws-request.ts">
 <h1>Worker processes</h1>
 
 <p>OpenProgram follows the shape that Codex, OpenCode, Cline, VS Code and Telegram share: a light process that answers windows, a separate process that runs agents, low-priority processes for heavy work, an append-only log with an index built from it, and paged reads everywhere.</p>
@@ -37,18 +37,69 @@
 <tbody>
 <tr><th scope="row">Front</th><td>Binds the port, signs in, serves the page, answers lists and pages from the index through a read-only connection, keeps each window's subscriptions and relays the agent host's events to them, forwards commands</td><td>Runs a turn, writes a conversation, imports a feature package</td></tr>
 <tr><th scope="row">Agent host</th><td>The only writer of conversations, projects, settings and runs; runs turns, tools and MCP clients; publishes every change as a sequenced event</td><td>Answers a window directly, runs a background job</td></tr>
-<tr><th scope="row">Utility host</th><td>Low-priority jobs: other apps' conversations, the search index, backfills of the index, the function catalog, usage scans, memory passes, pack checks; each job records its progress</td><td>Holds state the other two need in memory</td></tr>
+<tr><th scope="row">Utility host</th><td>Low-priority processes with a fixed table of jobs. <code translate="no">follow</code> keeps up with other apps' conversations; <code translate="no">bulk</code> does what reads many files at once: the search index and the facts of conversations, usage scans, import lists, searches for moved projects, backfills, pack checks; <code translate="no">docs</code> lives for one documentation build of a source checkout. Each returns what it read; the search index and the facts, which can be made again from the logs, it writes itself</td><td>Writes a conversation, a project or the import ledger; holds state the other two need in memory; runs a memory pass</td></tr>
 <tr><th scope="row">Children that exist</th><td>Program tools, applications, scheduled runs, MCP servers, other apps' command lines, library readiness</td><td>Outlive their owner: on Windows they sit in a Job Object</td></tr>
 </tbody>
 </table>
-<p>The three are started once and kept, because starting a Python process on Windows costs a fresh interpreter and its imports. The front supervises the other two, restarts either with backoff, and keeps serving the index while one restarts.</p>
+<p>The front and the agent host are started once and kept, because starting a Python process on Windows costs a fresh interpreter and its imports. The front supervises the agent host, restarts it with backoff, and keeps serving the index meanwhile. The utility host is started when it is needed.</p>
+<p>Memory passes stay with the agent host: they read and write conversations and call models, and most of their time is spent waiting for a model.</p>
+
+<h2 id="utility-host">The utility host</h2>
+<p>Built in <code translate="no">openprogram/operations/utility_host/</code>, with today's Worker as its owner.</p>
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Jobs</th><td><code translate="no">harness.report</code> and <code translate="no">harness.scan</code> (the <a href="../../integrations/third-party-harnesses.html">usage page</a>), <code translate="no">import.summaries</code> (the <a href="../session/external-import.html">import list</a>), <code translate="no">project.markers</code> (the <a href="../../ui/workspace/project-location.html">search for a moved project</a>), <code translate="no">index.refresh</code> (<a href="#index-refresh">the search index and conversation facts</a>), <code translate="no">import.transcript</code> (one conversation imported by hand), <code translate="no">docs.build</code> (a source checkout's <a href="../../docs-site/overview.html">documentation site</a>, in a process of its own: the build takes about 15 s, and a search or an import list waited behind it). <code translate="no">follow.next</code> is the one job of the <code translate="no">follow</code> process: the next batch of <a href="../session/external-import.html#live">what other apps wrote</a>. <code translate="no">jobs.py</code> names each one's function and time limit</td></tr>
+<tr><th scope="row">Messages</th><td>One JSON object per line over the child's standard input and output. The child's first line names the protocol and a hash of the code; a long answer comes in parts of 1 MiB. What a job prints goes to the Worker log</td></tr>
+<tr><th scope="row">Order</th><td>One job at a time in each process. What somebody waits for goes first; scheduled jobs begin after the first page, run in steps of about 2 s and rest between steps for as long as the last one took. Equal requests share one run, but a request made after an import does not join a listing that began before it</td></tr>
+<tr><th scope="row">Life</th><td>Started for the first job, at nice 10 (below normal on Windows). Ends after 60 s without a job, after a job that leaves it larger than 300 MB, and at once above 2 GB. <code translate="no">follow</code> lives for as long as conversation sync is on; after its first minute it is started anew between two answers once it is larger than 300 MB, and it ends itself above 800 MB</td></tr>
+<tr><th scope="row">End of the Worker</th><td>A normal stop ends the process and what it started before the profile's lock is released. A Worker that is killed closes the child's input, and a thread of the child ends the process at that moment. On Windows it also sits in a Job Object; elsewhere the child looks whether its parent is still there, and a kernel timer ends it when one call into C has kept the interpreter lock for 10 s of processor time</td></tr>
+<tr><th scope="row">Crash or time limit</th><td>Started again after 1, 5, 30, then 300 s. Meanwhile scheduled jobs wait; when the wait is longer than 2 s, other requests run in the Worker, never the one that ended the process nor a file that did. When the process ended before it named a file, the repeated run names each one. A file that ended it twice is left out until it changes, and the Worker log names it. <code translate="no">follow.next</code> waits for the next start and is never run in the Worker</td></tr>
+<tr><th scope="row">Not usable</th><td>With another version, or after five failed starts, requests run in the Worker until it restarts and scheduled jobs do not run; other apps are followed on a thread of the Worker. <code translate="no">OPENPROGRAM_UTILITY_HOST=off</code> runs every job in the Worker through the same functions</td></tr>
+<tr><th scope="row">Record</th><td>One <code translate="no">job</code> line per run in <code translate="no">logs/performance.jsonl</code>: name, outcome, wait, duration, CPU time and peak memory, nothing of the content. <code translate="no">follow.next</code> gets one only when it took more than 0.25 s of CPU time or failed</td></tr>
+</tbody>
+</table>
+<p>On a Mac under load the child answered 0.08 s after its start with 24 MB, and held 40 MB with a job's modules loaded. Listing 350 imported transcripts (141 MB) added 23 MB to the Worker and opened no conversation.</p>
+
+<h2 id="index-refresh">The search index and conversation facts</h2>
+<p>The Worker knows which conversations changed and sends their ids; the <code translate="no">bulk</code> process reads each one once and writes both its rows in <code translate="no">search_index.sqlite</code> and its <code translate="no">checkpoint/facts.json</code>. The <a href="../session/storage.html#node-index">node index</a> a page opens the conversation from is written first when it is missing or far behind. What still holds costs a look at the files.</p>
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">When</th><td>Every change is sent at once, also one another process made, which the next conversation list notices in the registry. The same conversation is sent again only after five times what reading it took, unless a search asks. A conversation being answered is sent at most every 10 s, and once more when its turn ends. After the first page, and every 10 minutes from then on, all listed conversations are looked at, newest first, and what is out of date is brought up to date</td></tr>
+<tr><th scope="row">One call</th><td>At most 200 ids and about 2 s; it answers which ids it did not come to, and they are sent again. What nobody waits for rests between calls for as long as the last one took</td></tr>
+<tr><th scope="row">A search</th><td>Asks for what changed, waits at most 300 ms and reads through its own read-only connection. The registry decides which conversations it may return, so a deleted one is never found. <code translate="no">index_pending</code> in the answer counts the conversations the index does not have yet, and the page says so</td></tr>
+<tr><th scope="row">Facts</th><td>A reader that needs missing facts asks for them, waits at most 1 s and treats the rest as unknown</td></tr>
+<tr><th scope="row">No conversation is written</th><td>The process opens a store that only reads, and every write to a conversation raises. A rewind that was interrupted is finished by the Worker when it next opens the conversation; until then the job reports the conversation, the Worker log names it, and a later request tries it again, at most once a minute</td></tr>
+<tr><th scope="row">A lost or damaged index</th><td>A new file is begun and filled from the logs; searches answer meanwhile from what is there. An index of the previous version is extended in place</td></tr>
+<tr><th scope="row">Without the process</th><td>With PostgreSQL configured or <code translate="no">OPENPROGRAM_UTILITY_HOST=off</code> the Worker runs the same function itself. <code translate="no">openprogram sessions search</code> does so only when no Worker runs</td></tr>
+</tbody>
+</table>
+<p>With 500 conversations and one of 56 MB being answered, on a Mac at load 17, 95 of 100 searches took at most 49 ms. A finished message was found after 0.2 s and a running reply after 8.5 s. The first fill of rows and facts took 14 s and added 5 MB to the Worker.</p>
+
+<h2 id="program-process">The process of a Program</h2>
+<p>A Program runs in a process of its own, which takes one call and ends. Starting it means a new interpreter and about 1,100 modules, 1.5 s of CPU, before the first line of the Program.</p>
+<p>A Worker that has run a Program therefore keeps one more process that has loaded all of this and waits (<code translate="no">runtime/conversation/prepared_process.py</code>). The next call runs in it, it ends with that call, and another one is prepared.</p>
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Isolation</th><td>No process runs two calls, so memory, environment, working directory, threads and imported modules of one call never reach another. Permissions, sandbox, model and conversation come with the call, through the same entry a new process has</td></tr>
+<tr><th scope="row">What it loads</th><td>Code only: the modules the last call needed, without those its Program imported. No database, connection or thread is opened, and no command runs except Git for the owner's own Program packages</td></tr>
+<tr><th scope="row">When it is not used</th><td>Every file and folder read while loading is noted with its time and size, the settings and the folder of Programs too, and compared before the call. The Worker compares its environment, arguments, import path and working directory. On any difference the process is ended and the call starts a new one</td></tr>
+<tr><th scope="row">How many</th><td>One at most, for a Worker only, none before the first call. Calls beyond the first at the same moment start their own. It holds about 100 MB, and is ended after 5 minutes without a call and with the Worker, also when the Worker is killed</td></tr>
+<tr><th scope="row">Stopping</th><td>It leads its own process group from the start, so a stop ends the Program and everything it started, as in a new process</td></tr>
+</tbody>
+</table>
+<p>From the call to the first line of the Program, median of five on a Mac under load: 1.99 s in a new process, 0.02 s in a prepared one, with no product module imported in between.</p>
+<p>A call that comes while the next one is still loading waits for it, which takes no longer than a new process unless a file changed meanwhile. A call cancelled in that time starts nothing.</p>
 
 <h2 id="data">The log and its index</h2>
 <table>
 <thead><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
 <tbody>
 <tr><th scope="row">Truth</th><td>Each conversation's append-only log, as now</td></tr>
-<tr><th scope="row">Index</th><td>One SQLite database in WAL mode, derived from the logs and rebuildable from them: conversations with their sort keys, titles, counts and token totals; one row per record with its sequence number, byte offset, kind, token count and preview; the full-text table</td></tr>
+<tr><th scope="row">Index</th><td>One SQLite database in WAL mode, derived from the logs and rebuildable from them: conversations with their sort keys, titles and token totals; one row per record with its sequence number, byte offset, kind, token count and preview; the full-text table</td></tr>
+<tr><th scope="row">Counts of a conversation</th><td>Not in this database: what needs every message (preview, branch sizes, turns waiting for memory) is in a file beside each log, <a href="../session/storage-consistency.html#conversation-facts"><code translate="no">checkpoint/facts.json</code></a></td></tr>
 <tr><th scope="row">Writing</th><td>The agent host appends to the log and writes the index rows in one batch, committed after a number of writes or a few milliseconds, as TDLib does</td></tr>
 <tr><th scope="row">Reading</th><td>A list is a keyset query on <code translate="no">(sort key, id)</code>; a conversation opens on its last page by sequence number and pages backwards; nothing reads a whole log to show part of it</td></tr>
 <tr><th scope="row">Recovery</th><td>Each log's indexed size, modification time and file id are kept with a watermark; at start the utility host indexes only the logs that changed, from their watermark; a damaged index is set aside and rebuilt while the front serves what is indexed</td></tr>
@@ -74,7 +125,7 @@
 <tbody>
 <tr><th scope="row">Serving</th><td>The front binds, opens the index and serves the page and lists</td></tr>
 <tr><th scope="row">Agents</th><td>The agent host opens the open-runs registry, resumes only the runs listed there, and starts accepting turns</td></tr>
-<tr><th scope="row">Best effort</th><td>After the first page, the utility host starts its jobs; plugins, MCP servers and provider warm-up load without being awaited by any handler</td></tr>
+<tr><th scope="row">Best effort</th><td>After the first page, the utility host starts its scheduled jobs; plugins, MCP servers and provider warm-up load without being awaited by any handler</td></tr>
 </tbody>
 </table>
 
@@ -83,9 +134,10 @@
 <thead><tr><th scope="col">Rule</th><th scope="col">Enforced by</th></tr></thead>
 <tbody>
 <tr><th scope="row">Layering</th><td>A test walks the static import graph from each process's entry and names any edge into a package that process may not load</td></tr>
-<tr><th scope="row">No blocking on the event loop</th><td>In development and tests, file, directory, database and import calls on the loop thread raise, as Home Assistant and Chromium do; the few allowed sites are a frozen list that may only shrink</td></tr>
+<tr><th scope="row">No blocking on the event loop</th><td><code translate="no">scripts/checks/async_blocking.py</code> reads the source for file, database, store and first-import calls a coroutine makes itself. In the server's component tests an audit hook (<code translate="no">tests/support/loop_guard.py</code>) names the call sites that helper functions hide. Each has a list of what was there before, which may only shrink; the product carries no hook</td></tr>
 <tr><th scope="row">Features register by name</th><td>WebSocket actions, routes, commands, providers and jobs are indexes of names and modules, each kept equal to its modules by a contract test</td></tr>
-<tr><th scope="row">Best effort waits</th><td>A test fails if a utility job runs before the first page is served</td></tr>
+<tr><th scope="row">Best effort waits</th><td>A test fails if a scheduled utility job runs before the first page is served</td></tr>
+<tr><th scope="row">Nothing new beside the requests</th><td><code translate="no">tests/contracts/core/test_background_boundary.py</code> lists every thread and loop the Worker starts, with the reason it is not a utility job; the list may only shrink</td></tr>
 <tr><th scope="row">Liveness</th><td>Unacknowledged requests and missing heartbeats are logged with a stack sample of the peer</td></tr>
 </tbody>
 </table>
@@ -102,7 +154,7 @@
 <tr><th scope="row">Features load on use</th><td>In progress: MCP routes, WebSocket actions, the application service, mesh and cryptography load on first use; on a Mac the Worker binds at 2.4 s instead of 4.7 s</td></tr>
 <tr><th scope="row">Stored token counts and the open-runs registry</th><td>In progress</td></tr>
 <tr><th scope="row">The index and paged reads</th><td>Next</td></tr>
-<tr><th scope="row">Utility host and its jobs</th><td>After the index</td></tr>
+<tr><th scope="row">Utility host and its jobs</th><td>In progress: <a href="#utility-host">both processes</a>. The other loops still run in the Worker</td></tr>
 <tr><th scope="row">Front process and the subscription protocol</th><td>After the utility host</td></tr>
 <tr><th scope="row">Library archive</th><td>With the front process</td></tr>
 </tbody>

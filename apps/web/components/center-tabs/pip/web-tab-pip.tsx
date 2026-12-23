@@ -66,9 +66,12 @@ import {
   pipChatRect,
   pipHostMode,
   resizePipRect,
+  samePipBox,
   setSnapshot,
   startWebTabCaptureLoop,
   useWebTabPip,
+  PIP_HEADER_HEIGHT,
+  type PipBox,
   type PipResizeDir,
   type WebTabPipRect,
 } from "@/lib/browser/web-tab/web-tab-pip-store";
@@ -87,8 +90,12 @@ import { WebTabPipSurface } from "./web-tab-pip-surface";
  *  the pointer too; the deeper one only while it is dragged or resized
  *  (.webPipDragging), so grabbing it is what lifts it. Geometry (position,
  *  size) stays in the CSS module and inline styles. */
-export const PIP_FRAME = "rounded-lg bg-popover text-popover-foreground ring-1 ring-(color:--popover-ring) shadow-(--popover-shadow) transition-shadow";
+export const PIP_FRAME = "@container/pip rounded-lg bg-popover text-popover-foreground ring-1 ring-(color:--popover-ring) shadow-(--popover-shadow) transition-shadow";
 export const PIP_STAGE = "rounded-b-lg";
+/** At the canvas minimum, reserve space for the actions before labels. */
+export const PIP_CHROME = cn(styles.webPipChrome, "gap-[6px] px-[10px] @max-[128px]/pip:gap-0 @max-[128px]/pip:px-1");
+export const PIP_MODE = "truncate min-w-0 max-w-[5.5em] flex-[0_2_auto] text-fs-2xs text-text-muted";
+export const PIP_ACTIONS = "relative z-[5] flex flex-none items-center gap-[2px] @max-[128px]/pip:max-w-full @max-[128px]/pip:gap-0";
 /** Header icon buttons are the official ghost icon Button (`icon-xs`, 21px
  *  at the app's 14px root) carried on plain <button>s so the menu trigger
  *  and drag handle keep their refs. Icons stay 14px like the toolbar's.
@@ -97,6 +104,7 @@ export const PIP_STAGE = "rounded-b-lg";
  *  the fill is mixed toward the foreground instead. */
 export const PIP_ICON_BUTTON = cn(
   buttonVariants({ variant: "ghost", size: "icon-xs" }),
+  "@max-[128px]/pip:shrink",
   "hover:bg-[color-mix(in_oklch,var(--popover),var(--foreground)_9%)]",
   "aria-expanded:bg-[color-mix(in_oklch,var(--popover),var(--foreground)_9%)]",
   "dark:hover:bg-[color-mix(in_oklch,var(--popover),var(--foreground)_12%)]",
@@ -105,6 +113,8 @@ export const PIP_ICON = "size-[14px]";
 
 /** How far a pressed pointer may wander and still be a click. */
 const PIP_PRESS_SLOP = 3;
+
+type PipPointer = Pick<PointerEvent, "pointerId" | "clientX" | "clientY">;
 
 export type PipDrag = {
   kind: "move" | "resize";
@@ -130,11 +140,12 @@ export type PipDrag = {
   spring?: AnimationPlaybackControls;
   /** The free size it takes once out of the dock. */
   freeSize?: { width: number; height: number };
+  freeOrigin?: WebTabPipRect;
   pointerId: number;
   startX: number;
   startY: number;
   origin: WebTabPipRect;
-  bounds: WebTabPipRect;
+  bounds: PipBox;
   tabId: string;
   target: HTMLElement;
   dir?: PipResizeDir;
@@ -157,44 +168,65 @@ export function followUntilSettled(read: () => string, follow: () => void): void
 }
 
 /** The pane box as a comparable value. */
-export function boxKey(box: WebTabPipRect): string {
-  return `${box.x},${box.y},${box.width},${box.height}`;
+export function boxKey(box: PipBox): string {
+  return [box.x, box.y, box.width, box.height, box.corner?.width, box.corner?.height].join();
 }
 
-export function containerBox(el: HTMLElement): WebTabPipRect {
-  const box = rawContainerBox(el);
+/** Between the preview and the pane's own controls (the gap the controls
+ *  keep from the pane's edge, chat/pane/center-pane.css). */
+const PIP_CONTROLS_GAP = 16;
+
+/** What the preview must leave free in its owner's pane: the message input
+ *  with the rows around it, and in the top-right corner the view controls
+ *  and, under them in the graph view, the zoom column. */
+function reservedParts(pane: HTMLElement | null): (HTMLElement | null)[] {
+  return ["[data-composer-input-area]", ".chat-view-controls", ".dag-zoom-column"]
+    .map(selector => pane?.querySelector<HTMLElement>(selector) ?? null);
+}
+
+/** Where the preview may stand in its owner's pane. */
+export function containerBox(el: HTMLElement): PipBox {
+  const { box, pane, origin } = rawContainerBox(el);
   // Keep 12px outward corner targets clear of the adjacent 8px sidebar hit area,
   // plus 2px separation. This is outside the preview, never page padding.
   const insetX = Math.min(22, box.width / 2);
-  const insetY = Math.min(22, box.height / 2);
-  return { x: box.x + insetX, y: box.y + insetY,
-    width: box.width - insetX * 2, height: box.height - insetY * 2 };
+  const [input, ...corner] = reservedParts(pane).map(part => {
+    const rect = part?.getBoundingClientRect();
+    return rect?.width && rect.height ? rect : null;
+  });
+  const controls = corner.filter(rect => rect !== null);
+  // In a pane the input nearly fills, the header with Close stays in reach.
+  const height = !input ? box.height
+    : Math.min(box.height, Math.max(input.top - origin.top - box.y, PIP_HEADER_HEIGHT + 2 * 22));
+  const insetY = Math.min(22, height / 2);
+  const area = { x: box.x + insetX, y: box.y + insetY,
+    width: box.width - insetX * 2, height: height - insetY * 2 };
+  if (!controls.length) return area;
+  return { ...area, corner: {
+    width: Math.max(0, area.x + area.width - (Math.min(...controls.map(rect => rect.left)) - origin.left - PIP_CONTROLS_GAP)),
+    height: Math.max(0, Math.max(...controls.map(rect => rect.bottom)) - origin.top + PIP_CONTROLS_GAP - area.y),
+  } };
 }
 
 function ownerPane(el: HTMLElement, parent: HTMLElement): HTMLElement | null {
   const owner = el.dataset.pipOwnerTabId;
-  return [...parent.querySelectorAll<HTMLElement>("[data-center-tab-id]")]
-    .find(pane => pane.dataset.centerTabId === owner)
-    ?? parent.querySelector<HTMLElement>(".center-pane-chat");
+  const panes = parent.querySelectorAll<HTMLElement>("[data-center-tab-id]");
+  if (owner && panes.length) return [...panes].find(pane => pane.dataset.centerTabId === owner) ?? null;
+  return parent.querySelector<HTMLElement>(".center-pane-chat");
 }
 
-function rawContainerBox(el: HTMLElement): WebTabPipRect {
+function rawContainerBox(el: HTMLElement): { box: WebTabPipRect; pane: HTMLElement | null; origin: { left: number; top: number } } {
   const parent = el.offsetParent as HTMLElement | null;
   if (!parent) {
-    return { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+    return { box: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }, pane: null, origin: { left: 0, top: 0 } };
   }
-  const parentRect = parent.getBoundingClientRect();
+  const origin = parent.getBoundingClientRect();
   const chat = ownerPane(el, parent);
   if (chat instanceof HTMLElement && getComputedStyle(chat).display !== "none") {
     const rect = chat.getBoundingClientRect();
-    return {
-      x: rect.left - parentRect.left,
-      y: rect.top - parentRect.top,
-      width: rect.width,
-      height: rect.height,
-    };
+    return { box: { x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width, height: rect.height }, pane: chat, origin };
   }
-  return { x: 0, y: 0, width: parentRect.width, height: parentRect.height };
+  return { box: { x: 0, y: 0, width: origin.width, height: origin.height }, pane: null, origin };
 }
 
 function withLag(rect: WebTabPipRect, lag: WebTabPipRect | undefined): WebTabPipRect {
@@ -406,7 +438,7 @@ export function PipFrame({
   const rect = useWebTabPip((s) => s.rect);
   const expandedSize = useWebTabPip((s) => s.expandedSize);
   const rootRef = frameRef;
-  const [chatBox, setChatBox] = useState<WebTabPipRect | null>(null);
+  const [chatBox, setChatBox] = useState<PipBox | null>(null);
   /** Over the graph column's slot while docked, with how much of it the
    *  column's scroll hides. */
   const [dockBox, setDockBox] = useState<{ rect: WebTabPipRect; top: number; bottom: number } | null>(null);
@@ -420,15 +452,7 @@ export function PipFrame({
       return;
     }
     const next = containerBox(el);
-    setChatBox((prev) => (
-      prev
-        && prev.x === next.x
-        && prev.y === next.y
-        && prev.width === next.width
-        && prev.height === next.height
-        ? prev
-        : next
-    ));
+    setChatBox((prev) => (prev && samePipBox(prev, next) ? prev : next));
   }, [rootRef, live, expanded, rect, expandedSize, paneSet, activeId, tabId, ownerTabId]);
 
   useEffect(() => {
@@ -440,14 +464,13 @@ export function PipFrame({
       const box = containerBox(el);
       // Layout hydration and split resizing also move a preview that has no
       // saved drag rectangle. Always refresh its owner bounds first.
-      setChatBox(prev => prev && prev.x === box.x && prev.y === box.y
-        && prev.width === box.width && prev.height === box.height ? prev : box);
+      setChatBox(prev => prev && samePipBox(prev, box) ? prev : box);
       // An expanded preview keeps its place unclamped, as before.
       followPipBox(box, !expanded, !!dragRef.current);
     };
     // Where the frame is placed from: its pane, and the dock slot while docked.
     const layout = () => {
-      const slot = measureDockRef.current ? useWebTabPip.getState().dockSlot?.getBoundingClientRect() : null;
+      const slot = measureDockRef.current ? useWebTabPip.getState().dockSlot?.element.getBoundingClientRect() : null;
       return `${boxKey(containerBox(el))};${slot ? boxKey({ x: slot.left, y: slot.top, width: slot.width, height: slot.height }) : ""}`;
     };
     // Put the frame where this frame's layout wants it, synchronously. A
@@ -461,6 +484,7 @@ export function PipFrame({
     // sidebar that slides open would otherwise drag it along one frame late.
     // The page inside is told once the frame is in place, never before.
     const ro = new ResizeObserver(() => {
+      watchReserved();
       settle();
       if (!dragRef.current) el.dispatchEvent(new Event("op:pip-geometry"));
     });
@@ -468,6 +492,25 @@ export function PipFrame({
     ro.observe(el);
     const chat = ownerPane(el, parent);
     if (chat instanceof HTMLElement) ro.observe(chat);
+    // The input grows with its text without resizing the pane, and a removed
+    // part is reported at size zero.
+    const reserved = new Set<HTMLElement>();
+    let absent: boolean | null = null;
+    const watchReserved = () => {
+      const found = reservedParts(chat);
+      const parts = new Set(found.filter(part => part !== null));
+      for (const part of reserved) if (!parts.has(part)) { ro.unobserve(part); reserved.delete(part); }
+      for (const part of parts) if (!reserved.has(part)) { reserved.add(part); ro.observe(part); }
+      // Neither a part that mounts later nor the graph view's column resizes
+      // the pane. The transcript changes with every token, so the pane's
+      // content is watched only until the input and view controls are there.
+      const waiting = !found[0] || !found[1];
+      if (!chat || waiting === absent) return;
+      absent = waiting;
+      mounts.observe(chat, { attributes: true, attributeFilter: ["data-center-view"], childList: waiting, subtree: waiting });
+    };
+    const mounts = new MutationObserver(watchReserved);
+    watchReserved();
     // The surface asks for this before it measures where the page goes
     // (web-tab-pip-surface.tsx): measured ahead of the observer, the frame
     // still has last frame's offset inside a pane that already moved.
@@ -475,6 +518,7 @@ export function PipFrame({
     follow();
     return () => {
       ro.disconnect();
+      mounts.disconnect();
       el.removeEventListener("op:pip-settle", settle);
     };
   }, [rootRef, dragRef, live, expanded, tabId, paneSet, activeId, ownerTabId]);
@@ -496,6 +540,10 @@ export function PipFrame({
       if (!parent || !column || !dockSlot.isConnected) return;
       const origin = parent.getBoundingClientRect();
       const slot = dockSlot.getBoundingClientRect();
+      if (!slot.width || !slot.height) {
+        setDockBox(null);
+        return;
+      }
       const clip = dockClip(slot, column.getBoundingClientRect());
       const next = { rect: { x: slot.left - origin.left, y: slot.top - origin.top, width: slot.width, height: slot.height }, ...clip };
       setDockBox(prev => prev && prev.rect.x === next.rect.x && prev.rect.y === next.rect.y
@@ -728,7 +776,8 @@ export function WebTabPip() {
   }, [motion]);
 
   const { dragRef, endActiveDragRef, onDragPointerDown, onDragPointerMove, onDragPointerUp, onDragPointerCancel } = usePipGestures({
-    rootRef, presentedRef, live, expanded, dockedHere, subject: tabId ?? "", busy: !!motion,
+    rootRef, presentedRef, live, expanded, dockedHere,
+    subject: JSON.stringify([ownerSessionId, ownerTabId, branchId, tabId]), busy: !!motion,
     onGestureStart: () => captureLoopRef.current?.pause(),
     onGestureEnd: () => captureLoopRef.current?.resume(),
   });
@@ -806,7 +855,7 @@ export function WebTabPip() {
       state={controlState || "readonly"}
     >
       <div
-        className={styles.webPipChrome}
+        className={PIP_CHROME}
         onPointerDown={(event) => onDragPointerDown("move", event)}
         onPointerMove={onDragPointerMove}
         onPointerUp={onDragPointerUp}
@@ -822,13 +871,13 @@ export function WebTabPip() {
             acts or needs the reader. Auto or fixed preview is set in More. */}
         {stateText ? (
           <small
-            className={cn(styles.webPipMode, "truncate text-fs-2xs text-text-muted")}
+            className={cn(PIP_MODE, "@max-[128px]/pip:hidden")}
             aria-label={stateText}
           >
             {stateText}
           </small>
         ) : null}
-        <div className={styles.webPipActions} onPointerDown={(event) => event.stopPropagation()}>
+        <div className={PIP_ACTIONS} onPointerDown={(event) => event.stopPropagation()}>
           <HoverTip label={<TipBody title={openPage} detail={openPageHint} />}>
             <button
               type="button"
@@ -948,10 +997,10 @@ export function usePipGestures({
 }) {
   const setRect = useWebTabPip((s) => s.setRect);
   const dragRef = useRef<PipDrag | null>(null);
-  const pendingRectRef = useRef<WebTabPipRect | null>(null);
   const rafRef = useRef(0);
   const dragFinishingRef = useRef(false);
   const endActiveDragRef = useRef<(persist: boolean) => void>(() => {});
+  const pointerUpRef = useRef<(event: PipPointer) => void>(() => {});
   const subjectRef = useRef(subject);
   subjectRef.current = subject;
   const gestureRef = useRef({ start: onGestureStart, end: onGestureEnd });
@@ -970,12 +1019,13 @@ export function usePipGestures({
     // it. Finish at the window boundary as well so the next gesture can start.
     const finish = () => endActiveDragRef.current(true);
     const released = (event: MouseEvent) => { if (event.buttons === 0) finish(); };
-    window.addEventListener("pointerup", finish);
+    const pointerUp = (event: PointerEvent) => pointerUpRef.current(event);
+    window.addEventListener("pointerup", pointerUp);
     window.addEventListener("mouseup", finish);
     window.addEventListener("blur", finish);
     window.addEventListener("mousemove", released, true);
     return () => {
-      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointerup", pointerUp);
       window.removeEventListener("mouseup", finish);
       window.removeEventListener("blur", finish);
       window.removeEventListener("mousemove", released, true);
@@ -1057,27 +1107,29 @@ export function usePipGestures({
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
     }
-    const next = pendingRectRef.current;
-    pendingRectRef.current = null;
+    // Persist only the pointer destination. Spring samples are presentation
+    // state and may still be at the dock when the pointer has already lifted.
+    const next = drag.place;
     const el = rootRef.current;
     if (drag.target.hasPointerCapture(drag.pointerId)) {
       drag.target.releasePointerCapture(drag.pointerId);
     }
     const pip = useWebTabPip.getState();
     const commit = persist && !!next && live && subjectRef.current === drag.tabId;
-    if (commit && pip.dockHover) {
+    if (commit && drag.snapped && pip.dockHover) {
       // Dropped at the column: it docks, and keeps its free place for later.
       // Land exactly on the slot: React may not restyle a preview whose
       // docked place did not change while it was dragged.
       useWebTabPip.setState({ docked: true, dockHover: false });
-      const slot = useWebTabPip.getState().dockSlot;
+      const slot = useWebTabPip.getState().dockSlot?.element;
       const parent = el?.offsetParent as HTMLElement | null;
-      if (el && slot && parent) {
-        const box = slot.getBoundingClientRect();
+      const column = el && parent ? dockColumn(ownerPane(el, parent)) : null;
+      const box = slot?.isConnected && column?.contains(slot) ? slot.getBoundingClientRect() : null;
+      if (el && parent && box && box.width > 0 && box.height > 0) {
         const origin = parent.getBoundingClientRect();
         applyInlineRect(el, { x: box.left - origin.left, y: box.top - origin.top, width: box.width, height: box.height });
       } else if (el) {
-        applyInlineRect(el, drag.place ?? next ?? drag.origin);
+        applyInlineRect(el, next);
       }
     } else if (commit && next && !drag.docked) {
       if (drag.fromDock) useWebTabPip.setState({ docked: false });
@@ -1088,7 +1140,7 @@ export function usePipGestures({
     }
     if (pip.dockHover) useWebTabPip.setState({ dockHover: false });
     el?.dispatchEvent(new Event("op:pip-gesture-end"));
-    if (persist) gestureRef.current.end?.();
+    gestureRef.current.end?.();
     dragFinishingRef.current = false;
   };
   endActiveDragRef.current = finishDrag;
@@ -1121,7 +1173,6 @@ export function usePipGestures({
       target: event.currentTarget,
       dir,
     };
-    pendingRectRef.current = dragRef.current.origin;
     el.classList.add(styles.webPipDragging);
     gestureRef.current.start?.();
   };
@@ -1130,9 +1181,7 @@ export function usePipGestures({
   const drawDrag = (drag: PipDrag) => {
     const node = rootRef.current;
     if (!node || !drag.place || dragRef.current !== drag) return;
-    const next = withLag(drag.place, drag.lag);
-    pendingRectRef.current = next;
-    previewRect(node, drag, next);
+    previewRect(node, drag, withLag(drag.place, drag.lag));
   };
 
   /** Start a spring from `from` (where it is drawn) to `to` (where it now
@@ -1153,7 +1202,7 @@ export function usePipGestures({
     });
   };
 
-  const onDragPointerMove = (event: React.PointerEvent<HTMLElement>) => {
+  const onDragPointerMove = (event: PipPointer) => {
     const drag = dragRef.current;
     const el = rootRef.current;
     if (!drag || drag.pointerId !== event.pointerId || !el) return;
@@ -1173,21 +1222,24 @@ export function usePipGestures({
       // distance, then comes out at its free size and springs to the
       // pointer, keeping the pointer's offset in the header where it fits.
       const free = drag.freeSize ?? { width: drag.origin.width, height: drag.origin.height };
-      const offset = drag.startX - (el.offsetParent as HTMLElement).getBoundingClientRect().left - drag.origin.x;
+      const parent = el.offsetParent;
+      if (!parent) return;
+      const offset = drag.startX - parent.getBoundingClientRect().left - drag.origin.x;
       // The store stays docked until the drop, so the column keeps the
       // place open and nothing re-lays the preview out under the drag.
       drag.docked = false;
       drag.armed = false;
-      drag.origin = { x: drag.origin.x + offset - Math.min(offset, free.width - 24), y: drag.origin.y, ...free };
-      springFrom(drag, drag.shown ?? drag.origin, clampPipRect(
-        { ...drag.origin, x: drag.origin.x + dx, y: drag.origin.y + dy }, drag.bounds));
+      drag.freeOrigin = { x: drag.origin.x + offset - Math.min(offset, free.width - 24), y: drag.origin.y, ...free };
+      springFrom(drag, drag.origin, clampPipRect(
+        { ...drag.freeOrigin, x: drag.freeOrigin.x + dx, y: drag.freeOrigin.y + dy }, drag.bounds));
     }
     const column = drag.kind === "move" && el.offsetParent
       ? dockColumn(ownerPane(el, el.offsetParent as HTMLElement))
       : null;
+    const origin = drag.freeOrigin ?? drag.origin;
     const free = drag.kind === "move"
       ? clampPipRect(
-        { ...drag.origin, x: drag.origin.x + dx, y: drag.origin.y + dy },
+        { ...origin, x: origin.x + dx, y: origin.y + dy },
         drag.bounds,
       )
       : null;
@@ -1215,25 +1267,24 @@ export function usePipGestures({
         drag.dir ?? "se",
       );
     drag.place = base;
-    const next = withLag(base, drag.lag);
-    pendingRectRef.current = next;
     if (rafRef.current) return;
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = 0;
-      const liveDrag = pendingRectRef.current;
-      const current = dragRef.current;
-      const node = rootRef.current;
-      if (!liveDrag || !current || !node) return;
-      previewRect(node, current, liveDrag);
+      drawDrag(drag);
     });
   };
 
-  const onDragPointerUp = (event: React.PointerEvent<HTMLElement>) => {
+  const onDragPointerUp = (event: PipPointer) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     onDragPointerMove(event);
     finishDrag(true);
   };
+
+  // The window listener must use the last committed drag handler.
+  useLayoutEffect(() => {
+    pointerUpRef.current = onDragPointerUp;
+  });
 
   const onDragPointerCancel = (event: React.PointerEvent<HTMLElement>) => {
     const drag = dragRef.current;

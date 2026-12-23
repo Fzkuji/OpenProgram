@@ -38,7 +38,8 @@ globalThis.window = {
   dispatchEvent(event) {
     listeners.get(event.type)?.(event);
   },
-  location: { pathname: "/s/origin", hash: "" },
+  location: new URL("http://localhost/s/origin"),
+  fetch: () => { throw new Error("Unexpected request during desktop startup"); },
 };
 globalThis.localStorage = {
   getItem: (key) => storage.get(key) ?? null,

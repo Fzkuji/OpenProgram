@@ -4,7 +4,7 @@
 // and Wait, and a spent balance offers Top up. Nothing switches by itself:
 // only a button re-sends, with the model it names, on this branch.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { installLoader, STUBS } from "../../../_support/load.mjs";
 import { installDom, render } from "../../../_support/dom.mjs";
 
@@ -55,9 +55,12 @@ const { QuotaActions, QuotaCardHead, QuotaIcon } = card;
 globalThis.__card = card;
 const S = await import("../../../../lib/models/provider-state.ts");
 
+// Noon, so that a run around midnight has the reset on the same day.
+const noon = new Date();
+noon.setHours(12, 0, 0, 0);
+mock.timers.enable({ apis: ["Date"], now: noon });
 const NOW = Date.now() / 1000;
-const reset = new Date(); reset.setHours(23, 59, 0, 0);
-const RESET = reset.getTime() / 1000 > NOW ? reset.getTime() / 1000 : NOW + 60;
+const RESET = NOW + 3600;
 const codexCause = {
   cause: "quota_exhausted", http_status: 429, provider: "openai-codex", limit: "5h", resets_at: RESET, account: null,
   other_limits: [{ label: "Week", left_fraction: 0.71, resets_at: null }],

@@ -102,7 +102,7 @@ export function SettingsHeading({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex items-end justify-between gap-4">
+    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
       <div className="flex min-w-0 flex-col gap-1">
         {title ? <h3 className="text-fs-md font-medium text-text-primary">{title}</h3> : null}
         {description ? <p className="text-fs-base text-text-muted">{description}</p> : null}
@@ -154,6 +154,7 @@ export function SettingsRow({
   description,
   htmlFor,
   stacked = false,
+  action,
   children,
   className,
 }: {
@@ -161,6 +162,8 @@ export function SettingsRow({
   description?: ReactNode;
   htmlFor?: string;
   stacked?: boolean;
+  /** Optional right-aligned header action for stacked rows. */
+  action?: ReactNode;
   children?: ReactNode;
   className?: string;
 }) {
@@ -172,10 +175,20 @@ export function SettingsRow({
   if (stacked) {
     return (
       <Field className={cn("py-4", className)}>
-        <FieldContent className="min-w-0">
-          {heading}
-          {description ? <FieldDescription>{description}</FieldDescription> : null}
-        </FieldContent>
+        {action ? (
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <FieldContent className="min-w-0 flex-1">
+              {heading}
+              {description ? <FieldDescription>{description}</FieldDescription> : null}
+            </FieldContent>
+            <div className="flex shrink-0 items-center gap-2">{action}</div>
+          </div>
+        ) : (
+          <FieldContent className="min-w-0">
+            {heading}
+            {description ? <FieldDescription>{description}</FieldDescription> : null}
+          </FieldContent>
+        )}
         {children}
       </Field>
     );

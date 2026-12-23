@@ -3,19 +3,19 @@
 Local builtin commands execute backend-side. Status/clear return a
 local reply and stop. A command may instead return one ``invoke``
 descriptor: dispatch that registered Agent method through the
-same forced-call boundary as Programs. /goal uses this path, so the
-command and form execute the same Goal Workflow rather than separate
-chat-turn and function loops.
+same forced-call boundary as Programs. A Goal starts or resumes through
+an ordinary chat turn and its acknowledgement.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 
 from .turn_request import _ChatRequest
 from .turn_request import _send_chat_error
+from .turn_repeat import run_admission
 from .turn_request import _client_request_id
 from .turn_request import _with_client_request_id
+from .turn_request import request_receipt_fields
 
 # ``_validate_local_surface`` result when the Page context was rejected.
 _STALE = object()
@@ -83,7 +83,7 @@ async def _send_local_error(ws, session_id: str, code: str, content: str) -> Non
 
 
 async def _run_local_invocation(ws, _invoke: dict, session_id: str,
-                                _validated_surface) -> None:
+                                _validated_surface, *, chat_request_fingerprint: str | None = None) -> None:
     """Dispatch the Agent method a local command returned, then ack it."""
     _name = str(_invoke.get("name") or "")
     _kwargs = _invoke.get("kwargs")
@@ -105,15 +105,18 @@ async def _run_local_invocation(ws, _invoke: dict, session_id: str,
     _request_id = _client_request_id.get()
     if _request_id:
         _run_options["client_request_id"] = _request_id
-    # The run slot and the call's records take the conversation's lock:
-    # off the event loop, so a held conversation delays this only.
-    _run = await asyncio.to_thread(
-        run_agent_method_call, _name, _kwargs, session_id, **_run_options,
+        if chat_request_fingerprint:
+            _run_options["chat_request_fingerprint"] = chat_request_fingerprint
+    # The chat handler already owns the send key. Keep it until this
+    # thread has finished, even when the socket disconnects.
+    _run = await run_admission(
+        session_id, run_agent_method_call, _name, _kwargs, session_id, **_run_options,
     )
     if "error" in _run:
-        await _send_local_error(
+        await _send_chat_error(
             ws, session_id, _run.get("code") or "function_call_failed",
             str(_run.get("error") or "Function call failed."),
+            **request_receipt_fields(_run),
         )
         return
     if not _run.get("execution_id"):
@@ -151,6 +154,11 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
         return True
     _local_res = _resolve_local_command(text, session_id)
     if _local_res is None:
+        # A missing registry entry must never send a Goal control to the model.
+        if text.split(maxsplit=1)[0].lower() == "/goal":
+            await _send_local_error(ws, session_id, "goal_command_unavailable",
+                                    "The Goal command is unavailable. No turn was started.")
+            return False
         return True
     _validated_surface = await _validate_local_surface(
         ws, req.surface_ref, session_id,
@@ -159,14 +167,22 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
         return False
     from openprogram.runtime.conversation.turn_admission import local_commands
     # The command runs on the branch it was sent on.
-    _outcome = await asyncio.to_thread(local_commands.run, _local_res, session_id,
-                                       branch_id=req.side_branch_id)
+    _outcome = await run_admission(
+        session_id, local_commands.run, _local_res, session_id, branch_id=req.side_branch_id,
+    )
     _out = {"text": _outcome.text, "invoke": _outcome.invoke, "send_text": _outcome.send_text}
     _reply_text = str(_out.get("text") or "")
     if _outcome.starts_goal:
         # The message that sets a Goal is labelled Goal in the transcript;
         # it says what a reply line would, so none is sent.
         req.starts_goal = True
+        _reply_text = ""
+    elif not (_reply_text or _outcome.invoke or _outcome.send_text):
+        # Nothing follows this frame: without it the sender waits for good.
+        _reply_text = f"/{_local_res.command_name} finished without output."
+    elif _outcome.command == "goal" and _outcome.send_text:
+        # Resume is an ordinary turn. A local_command reply would tell
+        # the client to release this send before its chat_ack arrives.
         _reply_text = ""
     if _reply_text:
         await ws.send_text(json.dumps({
@@ -178,7 +194,8 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
         }))
     _invoke = _out.get("invoke")
     if isinstance(_invoke, dict):
-        await _run_local_invocation(ws, _invoke, session_id, _validated_surface)
+        await _run_local_invocation(
+            ws, _invoke, session_id, _validated_surface, chat_request_fingerprint=req.client_request_fingerprint)
         return False
     _send_text = _out.get("send_text")
     if not _send_text:

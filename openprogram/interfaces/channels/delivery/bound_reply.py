@@ -6,7 +6,7 @@ in the channel too, whatever started the turn: a message typed in the
 App, an always-on wake, a scheduled job, the reply to a handoff. Turns
 that receive a handoff message answer its sender instead. Turns from the
 channel are answered by the inbound dispatcher (``_conversation``) and
-never reach this module; ``openprogram.runtime.conversation.bound_reply``
+reach this module only when they resume after a pause; ``openprogram.runtime.conversation.bound_reply``
 decides which turns do.
 
 The reply goes out exactly like an inbound turn's reply on a platform
@@ -25,12 +25,15 @@ from typing import Any, Sequence
 class ReplyDelivery:
     """One reply on its way to ``(channel, account_id, peer_id)``."""
 
-    def __init__(self, channel: str, account_id: str, peer_id: str, *, flatten: bool = False) -> None:
+    def __init__(self, channel: str, account_id: str, peer_id: str, *, flatten: bool = False,
+                 thread_id: str = "") -> None:
         from openprogram.interfaces.channels.inbound._conversation import _BlockStreamer
         self.channel = channel
         self.account_id = account_id
         self.peer_id = peer_id
-        self._streamer = _BlockStreamer(channel, account_id, peer_id, flatten=flatten)
+        self.thread_id = thread_id or None
+        self._streamer = _BlockStreamer(channel, account_id, peer_id, flatten=flatten,
+                                        thread_id=self.thread_id)
 
     def feed(self, delta: str) -> None:
         """A piece of reply text from the stream."""
@@ -83,12 +86,13 @@ class ReplyDelivery:
         if unsent.strip():
             text = _deliver_outbound_files(
                 self.channel, self.account_id, self.peer_id, unsent,
-                attached_files=attached_files,
+                attached_files=attached_files, thread_id=self.thread_id,
             )
             if text.strip() and text != "(empty reply)":
                 streamer.send(text)
         return list(streamer.failures)
 
 
-def open_reply(channel: str, account_id: str, peer_id: str, *, flatten: bool = False) -> ReplyDelivery:
-    return ReplyDelivery(channel, account_id, peer_id, flatten=flatten)
+def open_reply(channel: str, account_id: str, peer_id: str, *, flatten: bool = False,
+               thread_id: str = "") -> ReplyDelivery:
+    return ReplyDelivery(channel, account_id, peer_id, flatten=flatten, thread_id=thread_id)

@@ -252,6 +252,193 @@ def test_finish_retry_re_reads_cancellation_state(tmp_path):
 
 
 
+def _finishing_driver(tmp_path, monkeypatch, *, failures, on_failure=None):
+    """A running attempt whose ending the store refuses ``failures`` times."""
+    from openprogram.runtime.conversation.production_driver import AgentProductionDriver, finalization
+
+    monkeypatch.setattr(finalization, "FINISH_BACKOFF_SECONDS", (0.01, 0.02))
+    store, execution = _admitted(tmp_path, execution_id="exec-finish-later")
+    driver = AgentProductionDriver(executions=store, turn_runner=lambda **_kwargs: None)
+    attempts = AttemptStore(store)
+    attempt, leased = attempts.lease(
+        execution.execution_id, expected_version=execution.status_version, owner_id="agent-owner")
+    active, running = attempts.activate(
+        attempt.attempt_id, generation=attempt.generation, expected_execution_version=leased.status_version)
+    control = driver._control_service()
+    real_finish = control.finish_attempt
+    calls = []
+
+    def refuse(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) <= failures:
+            if len(calls) == failures and on_failure is not None:
+                on_failure(driver, store, active, running)
+            raise OSError(28, "No space left on device")
+        return real_finish(*args, **kwargs)
+
+    control.finish_attempt = refuse
+    return driver, store, active, calls
+
+
+def _close(ran):
+    from openprogram.runtime.conversation.turn_runtime.completion import TurnClose
+
+    close = TurnClose()
+    close.leave(lambda: ran.append(True))
+    return close
+
+
+def test_an_ending_the_store_keeps_refusing_is_written_once_it_accepts(tmp_path, monkeypatch, caplog):
+    from openprogram.runtime.conversation.production_driver.finalization import FINISH_RETRIES
+
+    driver, store, active, calls = _finishing_driver(tmp_path, monkeypatch, failures=FINISH_RETRIES + 3)
+    ended, closed = [], []
+    driver.run_ended = lambda _store, execution, result: ended.append((execution.status, result))
+    result = SimpleNamespace(failed=False, error=None)
+
+    driver._finish_attempt(active, result, threading.Event(), close=_close(closed))
+
+    assert store.get_execution(active.execution_id).status is ExecutionStatus.COMPLETED
+    assert len(calls) == FINISH_RETRIES + 4
+    assert ended == [(ExecutionStatus.COMPLETED, result)] and closed == [True]
+    [logged] = [record for record in caplog.records if "could not be recorded" in record.message]
+    assert logged.levelname == "ERROR" and "No space left on device" in str(logged.exc_info[1])
+
+
+def test_each_refused_ending_is_told_to_the_clients_that_wait_for_it(tmp_path, monkeypatch):
+    from openprogram.runtime.conversation.production_driver.finalization import FINISH_RETRIES
+
+    driver, _store, active, _calls = _finishing_driver(tmp_path, monkeypatch, failures=FINISH_RETRIES + 2)
+    frames = []
+    driver.event_sink = frames.append
+
+    driver._finish_attempt(active, SimpleNamespace(failed=False, error=None), threading.Event(), close=_close([]))
+
+    assert [(frame["type"], frame["execution"]["execution_id"], frame["execution"]["status"],
+             frame["data"]["ending_refused"]) for frame in frames] == [
+        ("execution.updated", active.execution_id, "running", "[Errno 28] No space left on device")] * 3
+
+
+def test_a_late_ending_follows_a_stop_that_landed_meanwhile(tmp_path, monkeypatch):
+    from openprogram.runtime.conversation.production_driver.finalization import FINISH_RETRIES
+
+    def stop(_driver, store, active, running):
+        store.accept_command_with_transition(
+            command_id="cancel-late", execution_id=active.execution_id,
+            expected_version=running.status_version, kind=CommandKind.CANCEL,
+            target=ExecutionStatus.CANCELLING, payload={"reason_code": "cancel.user"},
+            actor={"surface": "test"}, reason_code="cancel.user",
+        )
+
+    driver, store, active, calls = _finishing_driver(
+        tmp_path, monkeypatch, failures=FINISH_RETRIES, on_failure=stop)
+    closed = []
+    driver._finish_attempt(active, SimpleNamespace(failed=False, error=None), threading.Event(),
+                           close=_close(closed))
+
+    assert store.get_execution(active.execution_id).status is ExecutionStatus.CANCELLED
+    assert store.get_command("cancel-late").status is CommandStatus.APPLIED
+    assert calls[-1]["command_id"] == "cancel-late"
+    assert closed == [True]
+
+
+@pytest.mark.parametrize("ends", ["replaced", "worker_stopping"])
+def test_a_late_ending_is_dropped_when_it_is_no_longer_this_owners(tmp_path, monkeypatch, ends):
+    """Its close is dropped with it: the turn goes on in another attempt."""
+    from openprogram.runtime.conversation import run_control
+    from openprogram.runtime.conversation.production_driver.finalization import FINISH_RETRIES
+
+    stopping = threading.Event()
+    monkeypatch.setattr(run_control, "_worker_stopping", stopping)
+
+    def change(driver, _store, active, _running):
+        if ends == "worker_stopping":
+            stopping.set()
+        else:
+            driver._control_service().recover_owner_loss(
+                active.execution_id, attempt_id=active.attempt_id, generation=active.generation, continuable=True)
+
+    driver, store, active, calls = _finishing_driver(
+        tmp_path, monkeypatch, failures=FINISH_RETRIES, on_failure=change)
+    closed = []
+    driver._finish_attempt(active, SimpleNamespace(failed=False, error=None), threading.Event(),
+                           close=_close(closed))
+
+    assert len(calls) == FINISH_RETRIES
+    assert store.get_execution(active.execution_id).status is (
+        ExecutionStatus.PAUSED if ends == "replaced" else ExecutionStatus.RUNNING)
+    assert closed == []
+
+
+def test_an_ending_recorded_by_somebody_else_still_closes_the_turn(tmp_path, monkeypatch):
+    """A stop the turn did not answer ends the execution; the turn returns later."""
+    from openprogram.runtime.execution import event_effects
+
+    driver, store, active, calls = _finishing_driver(tmp_path, monkeypatch, failures=0)
+    driver._control_service().recover_owner_loss(
+        active.execution_id, attempt_id=active.attempt_id, generation=active.generation, continuable=False)
+    assert event_effects.settle_ending(store, active.execution_id)
+    assert store.ending_owed(active.execution_id) is None
+    closed = []
+    driver._finish_attempt(active, SimpleNamespace(failed=False, error=None), threading.Event(),
+                           close=_close(closed))
+    assert (calls, closed) == ([], [True])
+    assert active.execution_id not in event_effects._live_closes
+
+
+@pytest.mark.parametrize("ending", ["finished", "owner_lost"])
+def test_a_turn_closes_when_another_thread_was_settling_its_execution(tmp_path, monkeypatch, ending):
+    """That thread may apply the ending before the close; the close still runs."""
+    from openprogram.runtime.execution import event_effects
+
+    driver, store, active, _calls = _finishing_driver(tmp_path, monkeypatch, failures=0)
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with event_effects.settling(store, active.execution_id):
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert held.wait(30)
+    threading.Timer(0.2, release.set).start()
+    closed = []
+    if ending == "finished":
+        driver._finish_attempt(active, SimpleNamespace(failed=False, error=None), threading.Event(),
+                               close=_close(closed))
+    else:
+        store.transition_execution(
+            active.execution_id, expected_version=store.get_execution(active.execution_id).status_version,
+            target=ExecutionStatus.CANCELLING, reason_code="cancel.user")
+        driver._recover_owner_loss(active, close=_close(closed))
+    holder.join(30)
+    assert closed == [True]
+
+
+def test_an_owner_loss_that_cannot_be_recorded_is_logged_and_tried_again(tmp_path, monkeypatch, caplog):
+    from openprogram.runtime.conversation.production_driver.finalization import FINISH_RETRIES
+
+    driver, store, active, _calls = _finishing_driver(tmp_path, monkeypatch, failures=0)
+    control = driver._control_service()
+    recover, refused = control.recover_owner_loss, []
+
+    def refuse(*args, **kwargs):
+        if len(refused) < FINISH_RETRIES + 2:
+            refused.append(True)
+            raise OSError(28, "No space left on device")
+        return recover(*args, **kwargs)
+
+    control.recover_owner_loss = refuse
+    closed = []
+    driver._recover_owner_loss(active, close=_close(closed))
+
+    assert store.get_execution(active.execution_id).status is ExecutionStatus.PAUSED
+    assert closed == []
+    [logged] = [record for record in caplog.records if "could not be recorded" in record.message]
+    assert "No space left on device" in str(logged.exc_info[1])
+
+
 def test_startup_recovers_active_agent_owner_loss(
     tmp_path,
 ):

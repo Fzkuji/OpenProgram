@@ -77,7 +77,7 @@ async def _call_asgi(
 
 
 def test_work_board_and_team_tools_and_rest_routes(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     close_work_boards()
     reset_team_coordinators()
     assert work_board_manage.name == "work_board_manage"

@@ -32,7 +32,7 @@ const GROUPS: [en: string, zh: string, rows: Row[]][] = [
     ["Zoom", "缩放", [{ key: "Wheel" }, { key: "Pinch" }]],
   ]],
   ["Camera", "镜头", [
-    ["Find the working agent", "找到正在工作的 agent", "graph.focusAgent"],
+    ["Find the working Agent", "定位运行中的 Agent", "graph.focusAgent"],
     ["Show the whole graph", "显示整张图", "graph.fit"],
     ["Back to 100%", "回到 100%", "graph.resetZoom"],
     ["Zoom in", "放大", "graph.zoomIn"],

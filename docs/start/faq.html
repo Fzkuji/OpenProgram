@@ -36,8 +36,10 @@ openprogram logs tail runtime    # worker, runtime or ink</code></pre>
 </details>
 <details>
 <summary>Where the App was slow</summary>
-<p>Both the page and the service note every pause long enough to feel, on this computer only. The report lists the worst of the last week:</p>
+<p>The local report covers the last seven days. Compare sample counts and p95 times for the execution queue, context preparation, first text, tools, final delivery and finish. Browser long frames have their own table.</p>
 <pre translate="no"><code>openprogram performance report</code></pre>
+<p>To inspect one run, replace <code translate="no">ID</code> with the execution ID or the digest shown beside <code translate="no">execution</code>. A missing measurement means the Worker did not observe that stage.</p>
+<pre translate="no"><code>openprogram performance report --execution ID</code></pre>
 </details>
 <details>
 <summary>Two OpenPrograms on one machine</summary>

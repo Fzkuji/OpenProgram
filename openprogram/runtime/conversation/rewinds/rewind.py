@@ -4,8 +4,10 @@ from __future__ import annotations
 import logging
 import hashlib
 import uuid
+from collections.abc import Iterable
 from typing import Any
 
+from openprogram.state.store.session.reading.parts import fact_of
 from openprogram.state.store.session.rewind_recovery import (
     cas_for_intent as _cas_for_intent,
     head as _head,
@@ -23,7 +25,9 @@ from openprogram.state.store.snapshot.checkpoint.restore_plan import (
     first_writes,
     writes_by_other_prompts,
 )
+from openprogram.state.store.snapshot.checkpoint.store import with_provenance
 
+from .history_ownership import unattributed_records
 from .rewind_marks import forget_read_baselines, rewind_meta_updates
 
 _log = logging.getLogger(__name__)
@@ -160,7 +164,7 @@ def list_rewind_points(
             "user_text": output,
             "created_at": getattr(node, "created_at", 0) or 0,
             "files_affected": files,
-            "attachments": (node.metadata or {}).get("attachments") or [],
+            "attachments": fact_of(node, "attachments") or [],
             "code_available": gap is None,
             "code_unavailable_reason": gap,
             "checkpoint": "prompt" if has_checkpoint else "legacy",
@@ -174,9 +178,17 @@ def plan_rewind(
     *,
     mode: str = CODE_AND_CONVERSATION,
     recover: bool = True,
+    restore_observed: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Return a read-only rewind plan. This function never changes HEAD/files."""
-    plan = _build_plan(session_id, target_msg_id, mode, recover=recover, capture_current=False)
+    """Return a read-only rewind plan. This function never changes HEAD/files.
+
+    ``observed`` lists the files that changed while a command ran. The plan
+    leaves them as they are except for the paths in ``restore_observed``.
+    """
+    plan = _build_plan(
+        session_id, target_msg_id, mode, recover=recover, capture_current=False,
+        restore_observed=restore_observed,
+    )
     plan.pop("_actions", None)
     return plan
 
@@ -188,6 +200,7 @@ def _build_plan(
     *,
     recover: bool,
     capture_current: bool,
+    restore_observed: Iterable[str] = (),
 ) -> dict[str, Any]:
     if mode not in MODES:
         return _err(session_id, target_msg_id, f"unsupported rewind mode {mode!r}")
@@ -259,9 +272,18 @@ def _build_plan(
     session_dir = store._session_dir(session_id)
     journal = CheckpointStore(session_dir)
     session = store.get_session(session_id) or {}
+    journal.unattributed = unattributed_records(index, journal, turn_ids)
     targets, by_path, gap, kind = _restore_targets(
         journal, index, session_dir, suffix, turn_ids, bool(session.get("branched_from")),
     )
+    seen_changed = {
+        path: target for path, target in (targets or {}).items() if target.pop("observed", False)
+    }
+    selected = set(restore_observed) & set(seen_changed)
+    left_alone = {path: target for path, target in seen_changed.items() if path not in selected}
+    targets = targets if targets is None else {
+        path: target for path, target in targets.items() if path not in left_alone
+    }
     if targets is None:
         actions: list[dict] = []
         rows: list[dict] = []
@@ -278,6 +300,19 @@ def _build_plan(
         CONVERSATION: journal.rewind_plan_hash(turn_ids, source_head, target_head, [], source_branch_id),
         CODE: journal.rewind_plan_hash(turn_ids, source_head, source_head, actions, source_branch_id),
     }
+    _, observed = build_restore_plan(
+        journal, left_alone, capture_current=False,
+        with_stats=not capture_current, turn_ids_by_path=by_path,
+    )
+    gap_reasons, unsaved = PromptCheckpoints(session_dir).shell_gaps(
+        [node.id for node in suffix if node.role == "user"],
+    )
+    observed += [
+        {"path": path, "action": "skip", "reason": "no_backup",
+         "additions": 0, "deletions": 0, "turn_ids": []}
+        for path in unsaved if path not in (targets or {}) and path not in seen_changed
+    ] + [{**row, "selected": True} for row in rows if row["path"] in selected]
+    observed.sort(key=lambda row: row["path"])
     unavailable = gap is not None and mode != CONVERSATION
     changing = [row for row in rows if row["action"] != "skip"]
     skipped = [row for row in rows if row["action"] == "skip"]
@@ -299,7 +334,7 @@ def _build_plan(
         "turns_reverted": len(turn_ids),
         "nodes_rewound": len(suffix),
         "user_text": _node_text(target),
-        "attachments": (target.metadata or {}).get("attachments") or [],
+        "attachments": fact_of(target, "attachments") or [],
         "plan_hash": hashes[mode],
         "plan_hashes": hashes,
         "idempotency_key": uuid.uuid4().hex,
@@ -312,6 +347,8 @@ def _build_plan(
         },
         "has_changes": bool(changing),
         "skipped": skipped,
+        "observed": observed,
+        "shell_gaps": gap_reasons,
         "code_available": gap is None and not skipped,
         "code_unavailable_reason": gap or ("conflict" if skipped else None),
         "error_code": "file_conflict" if conflicts else None,
@@ -335,16 +372,20 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         if branched and states and "turn_mutations" not in provenance:
             return None, {}, "journal_gap", "prompt"
         origin = provenance.get("turn_mutations") or {}
-        records = [(turn, row) for turn in reversed(turn_ids)
+        records = [(turn, with_provenance(row)) for turn in reversed(turn_ids)
                    for row in (journal.list_file_history(turn) or origin.get(turn, []))]
         records.sort(key=lambda item: item[1].get("mutation_sequence") or 0)
-        latest, by_path, changed = {}, {}, set()
+        latest, by_path, changed, observed = {}, {}, set(), set()
+        first_before: dict[str, tuple[str, dict]] = {}
         for turn, row in records:
             path = row.get("path")
             if not path:
                 continue
             by_path.setdefault(path, []).append(turn)
             before, after = row.get("before") or {}, row.get("after") or {}
+            first_before.setdefault(path, (turn, before))
+            if row.get("recoverability") == "observed":
+                observed.add(path)
             if path in latest and not journal._same_recorded_state(latest[path], before):
                 changed.add(path)
             if after.get("kind") not in {"regular", "absent", "mesh_file", "mesh_absent"}:
@@ -366,10 +407,25 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
             )
             states.update(beside)
             changed |= overwritten
+            # Between this range's own edits that write is a known conflict.
+            observed -= overwritten & {row.get("path") for _, row in records if row.get("recorded_by") == "tool"}
+        for path, (turn, before) in first_before.items():
+            if (path in observed or before.get("kind") not in {"regular", "absent"}
+                    or (states.get(path) or {}).get("kind") not in {"regular", "absent"}
+                    or journal._same_recorded_state(states[path], before)):
+                continue
+            # Something else changed the file between the prompt and this
+            # range's first write: go back to that write, not past the change.
+            exact = journal._state_with_blob(turn, before)
+            if journal._blob_is_exact(exact):
+                states[path] = {**exact, "captured_sequence": states[path].get("captured_sequence")}
+            else:
+                observed.add(path)
         # Prompt snapshots include paths untouched by this suffix. Only its
         # recorded writes authorize restoring a path, including copied turns.
         targets = {path: {**states.get(path, {"kind": "unavailable"}),
-                          "changed_since_edit": path in changed}
+                          "changed_since_edit": path in changed,
+                          "observed": path in observed}
                    for path in latest}
         if _write_tool_turns(index, turn_ids) - {turn for turn, _ in records}:
             return None, {}, "journal_gap", "prompt"
@@ -378,7 +434,8 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
     if gap:
         return None, {}, gap, "legacy"
     folded = journal.plan_rewind_operation(turn_ids)
-    if folded.get("status") == "unavailable":
+    observed = folded.get("observed") or []
+    if folded.get("status") == "unavailable" and not (observed and not folded["actions"]):
         return None, {}, "journal_gap", "legacy"
     changed = set(folded.get("conflicts") or [])
     return (
@@ -389,6 +446,8 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
                 "changed_since_edit": action["path"] in changed,
             }
             for action in folded.get("actions", [])
+        } | {
+            path: {"kind": "unavailable", "observed": True} for path in observed
         },
         {action["path"]: action.get("turn_ids", []) for action in folded.get("actions", [])},
         None,
@@ -438,6 +497,7 @@ def rewind_to(
     idempotency_key: str | None = None,
     expected_plan_hash: str | None = None,
     mode: str = CODE_AND_CONVERSATION,
+    restore_observed: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Apply a confirmed plan; files and withdrawal commit on the current branch."""
     try:
@@ -460,6 +520,7 @@ def rewind_to(
             idempotency_key=idempotency_key,
             expected_plan_hash=expected_plan_hash,
             mode=mode,
+            restore_observed=frozenset(restore_observed),
         )
     if result is not None and result.get("status") == "committed" and not result.get("replayed"):
         forget_read_baselines(session_id)
@@ -478,6 +539,7 @@ def _rewind_to_locked(
     idempotency_key: str | None,
     expected_plan_hash: str | None,
     mode: str,
+    restore_observed: frozenset[str],
 ) -> tuple[dict | None, dict[str, Any]]:
     """Body of :func:`rewind_to`; the caller holds the conversation write lock.
 
@@ -508,7 +570,10 @@ def _rewind_to_locked(
                 nodes_rewound=len(existing.get("turn_ids") or []) * 2,
             )
 
-    plan = _build_plan(session_id, target_msg_id, mode, recover=True, capture_current=True)
+    plan = _build_plan(
+        session_id, target_msg_id, mode, recover=True, capture_current=True,
+        restore_observed=restore_observed,
+    )
     if expected_plan_hash and plan.get("plan_hash") and expected_plan_hash != plan.get("plan_hash"):
         plan.pop("_actions", None)
         return None, {
@@ -524,7 +589,10 @@ def _rewind_to_locked(
         return None, plan
 
     def current_actions():
-        fresh = _build_plan(session_id, target_msg_id, mode, recover=False, capture_current=True)
+        fresh = _build_plan(
+            session_id, target_msg_id, mode, recover=False, capture_current=True,
+            restore_observed=restore_observed,
+        )
         actions = fresh.pop("_actions", [])
         if fresh.get("plan_hash") != plan["plan_hash"]:
             return {"status": "aborted", "error": "stale_plan"}
@@ -581,7 +649,7 @@ def _rewind_to_locked(
             forward_meta_update=forward,
             rollback_meta_update=rollback,
             action_planner=current_actions,
-            intent_extra={"mode": mode, "skipped": skipped, "expected_active_branch_id": plan["expected_active_branch_id"]},
+            intent_extra={"mode": mode, "skipped": skipped, "observed": plan["observed"], "expected_active_branch_id": plan["expected_active_branch_id"]},
         )
     if result.get("status") == "blocked" and result.get("conflicts"):
         result = {**result, "status": "aborted", "error": "stale_plan"}

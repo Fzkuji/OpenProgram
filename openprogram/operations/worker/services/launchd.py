@@ -205,10 +205,10 @@ def _loaded_state(label: str | None = None) -> tuple[bool | None, int, str]:
     return None, rc, msg
 
 
-def _unload(*options: str, keep: str = "") -> int:
-    """Unload this profile's jobs, except ``keep``; unloading one stops its worker."""
+def _unload(*options: str, keep: str = "", only: str = "") -> int:
+    """Unload this profile's jobs, except ``keep`` or ``only`` one; unloading one stops its worker."""
     for label, plist_file in _jobs().items():
-        if label == keep or not plist_file.is_file():
+        if label == keep or (only and label != only) or not plist_file.is_file():
             continue
         loaded, rc, msg = _loaded_state(label)
         if loaded is None:
@@ -334,6 +334,11 @@ def successor_running() -> bool:
 
     asked = handover.current()
     return asked is not None and bool(asked.job) and _has_process(_loaded_state(asked.job)[2])
+
+
+def cancel_successor(successor_job: str) -> int:
+    """Unload the job of a successor that will not take over; launchd would start it again and again."""
+    return _unload(only=successor_job)
 
 
 def stop_predecessor(successor_job: str) -> int:

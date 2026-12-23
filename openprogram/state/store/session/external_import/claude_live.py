@@ -6,8 +6,8 @@ line, checked by the bytes before it) and folded onto what was read
 (``claude_code._Fold``). The chain is followed by each record's parent: new
 records that hang off the last one read are fed on; a record that hangs off
 an earlier one (a rewind, a fork) or a file rewritten or cut short reads the
-file whole again. Of the turns read, all but the last two keep only what
-tells them apart, so a long session stays small in memory.
+file whole again. Of the turns read and given, all but the last two keep only
+what tells them apart, so a long session stays small in memory.
 
 What a session is doing comes first from Claude Code's own registry,
 ``<config folder>/sessions/<pid>.json`` (``status`` ``busy`` or ``idle``, its
@@ -25,7 +25,6 @@ import json
 import os
 import threading
 import time
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -34,13 +33,15 @@ from openprogram.state.store.appended_lines import FileMark, read_new
 
 from . import _fast_json
 from . import claude_code
-from .claude_code import INTERRUPTED, _Fold, _active_chain, _is_user_turn_record, _title_from, _user_message, tool_name
+from .claude_code import (
+    INTERRUPTED, Transcript, _Fold, _is_user_turn_record, _title_from, _user_message, is_conversation, parent_of, tool_name,
+)
+from .followed_files import FollowedFiles
 from .model import Activity, ExternalSession, Turn
 from .sanitize import identity_text
 
-#: How many sessions are followed at once; the one read longest ago is let go first.
-FOLLOWED = 12
-#: Turns kept whole at the end of a session; the earlier ones are kept as stubs.
+#: Turns kept whole at the end of a session, with those no reading gave yet; the earlier ones
+#: are kept as stubs.
 WHOLE_TURNS = 2
 #: With no registry entry, a turn the transcript leaves open counts as running this long
 #: after the file's last write (a ``claude`` that exited mid-turn leaves it open for good).
@@ -110,16 +111,8 @@ class _Followed:
     cwd: Optional[str]
     tail: _Tail
     mtime: float
-
-
-def _parent(record: dict[str, Any]) -> Optional[str]:
-    parent = record.get("parentUuid") or record.get("logicalParentUuid")
-    return parent if isinstance(parent, str) else None
-
-
-def _is_leaf(record: dict[str, Any]) -> bool:
-    return (record.get("type") in ("user", "assistant") and not record.get("isSidechain")
-            and isinstance(record.get("uuid"), str))
+    #: How many turns the last reading gave (``LiveTranscripts.read``).
+    given: int = 0
 
 
 def _lines(read) -> list[dict[str, Any]]:
@@ -149,32 +142,32 @@ def _stub(turn: Turn) -> Turn:
 class LiveTranscripts:
     """The Claude Code sessions being followed, each read only as it grows."""
 
-    def __init__(self, followed: int = FOLLOWED) -> None:
-        self._followed: OrderedDict[str, _Followed] = OrderedDict()
-        self._limit = followed
+    def __init__(self) -> None:
+        self._followed: FollowedFiles[_Followed] = FollowedFiles()
         self._lock = threading.Lock()
 
     def _whole(self, path: Path) -> Optional[_Followed]:
         read = read_new(str(path), None)
         if read is None:
             return None
-        records = _lines(read)
-        titles: dict[str, str] = {}
-        tail = _Tail()
-        parents: dict[str, Optional[str]] = {}
-        cwd = None
-        for record in records:
-            _title_from(record, titles)
-            cwd = claude_code.cwd_after(record, cwd)
-            tail.feed(record)
-            if isinstance(record.get("uuid"), str):
-                parents[record["uuid"]] = _parent(record)
+        transcript, tail = Transcript(), _Tail()
+        for count, raw in enumerate(read.lines, 1):
+            if (count & 255) == 0:
+                time.sleep(0)
+            record = transcript.feed(raw)
+            if record is not None:
+                tail.feed(record)
         fold = _Fold(path)
-        chain = _active_chain(records)
-        for record in chain:
-            fold.feed(record)
-        leaf = next((r["uuid"] for r in reversed(chain) if _is_leaf(r)), None)
-        return _Followed(read.mark, fold, parents, leaf, titles, cwd, tail, _mtime(path))
+        turns = fold.session.turns
+        try:
+            for record, _length in transcript.records(path, transcript.chain()):
+                fold.feed(record)
+                if len(turns) > WHOLE_TURNS and not turns[-1 - WHOLE_TURNS].stub:
+                    turns[-1 - WHOLE_TURNS] = _stub(turns[-1 - WHOLE_TURNS])
+        except OSError:
+            return None  # written over meanwhile: the next look reads it anew
+        return _Followed(read.mark, fold, transcript.parents, transcript.leaf, transcript.titles,
+                         transcript.cwd, tail, _mtime(path))
 
     def _grow(self, path: Path, followed: _Followed) -> Optional[_Followed]:
         """``followed`` with the records appended since; None when the file must be read whole."""
@@ -194,9 +187,9 @@ class LiveTranscripts:
             followed.tail.feed(record)
             uuid = record.get("uuid")
             if isinstance(uuid, str):
-                followed.parents[uuid] = _parent(record)
+                followed.parents[uuid] = parent_of(record)
                 batch[uuid] = record
-                if _is_leaf(record):
+                if is_conversation(record):
                     newest = uuid
         if newest is None or newest == followed.leaf:
             return followed
@@ -225,23 +218,19 @@ class LiveTranscripts:
 
     def _follow(self, path: Path) -> Optional[_Followed]:
         key = str(path)
-        followed = self._followed.pop(key, None)
+        followed = self._followed.take(key)
         if followed is not None:
             followed = self._grow(path, followed)
         if followed is None:
             followed = self._whole(path)
             if followed is None:
                 return None
-        turns = followed.fold.session.turns
-        for index in range(max(0, len(turns) - WHOLE_TURNS)):
-            turns[index] = _stub(turns[index])
-        self._followed[key] = followed
-        while len(self._followed) > self._limit:
-            self._followed.popitem(last=False)
+        self._followed.keep(key, followed)
         return followed
 
     def read(self, path: Path) -> Optional[ExternalSession]:
-        """The session as written so far; its earlier turns are stubs (``Turn.stub``).
+        """The session as written so far; its earlier turns are stubs (``Turn.stub``): those
+        the reading before gave, all but the last of them.
 
         The last turns are copies, so cleaning them of secrets leaves what is
         followed as read."""
@@ -249,6 +238,12 @@ class LiveTranscripts:
             followed = self._follow(path)
             if followed is None:
                 return None
+            # Several turns may have come since the last reading: stubs of them would have the
+            # whole transcript read for their text.
+            turns = followed.fold.session.turns
+            for index in range(max(0, min(len(turns) - WHOLE_TURNS, followed.given - 1))):
+                turns[index] = _stub(turns[index])
+            followed.given = len(turns)
             session = followed.fold.view(followed.titles, followed.cwd)
             session.turns = [t if t.stub else _copied(t) for t in session.turns]
             return session
@@ -272,7 +267,7 @@ class LiveTranscripts:
 
     def forget(self, path: Path) -> None:
         with self._lock:
-            self._followed.pop(str(path), None)
+            self._followed.take(str(path))
 
 
 def _copied(turn: Turn) -> Turn:
@@ -335,5 +330,5 @@ def _registered(folder: Path, found: dict[str, dict]) -> None:
                                          ("status", "statusUpdatedAt", "pid", "entrypoint")}
 
 
-#: The sessions followed by this Worker.
+#: The sessions this process follows.
 transcripts = LiveTranscripts()

@@ -106,6 +106,8 @@ interface OtherBranchRunsStore {
   /** Replace a conversation's runs with the ones a load lists, as of
    *  `runSeq` when the list carries one. */
   seed(sid: string, running: unknown, runSeq?: unknown): void;
+  /** The conversations `ids` are gone. */
+  forget(ids: readonly string[]): void;
 }
 
 export const useOtherBranchRuns = create<OtherBranchRunsStore>((set) => ({
@@ -122,6 +124,16 @@ export const useOtherBranchRuns = create<OtherBranchRunsStore>((set) => ({
       runs: applyBranchFrame(state.runs, type, data),
       applied: { ...state.applied, [sid]: { ...applied, frames: { ...applied.frames, [branchId]: seq } } },
     };
+  }),
+  forget: (ids) => set((state) => {
+    if (!ids.some((id) => id in state.runs || id in state.applied)) return state;
+    const runs = { ...state.runs };
+    const applied = { ...state.applied };
+    for (const id of ids) {
+      delete runs[id];
+      delete applied[id];
+    }
+    return { runs, applied };
   }),
   seed: (sid, running, runSeq) => set((state) => {
     const seq = seqOf(runSeq);

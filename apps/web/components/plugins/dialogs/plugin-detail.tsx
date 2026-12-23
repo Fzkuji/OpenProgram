@@ -58,7 +58,17 @@ export function PluginDetailDialog({
             <pre className={styles.errorBox} style={{ marginTop: 12 }}>{plugin.error}</pre>
           )}
         </div>
-        <DialogFooter>
+        <DialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:flex-row sm:flex-wrap sm:justify-end">
+          {onUninstall && (
+            <Button
+              variant="destructive"
+              className="sm:mr-auto"
+              disabled={busy}
+              onClick={() => { void onUninstall(); }}
+            >
+              {text("Uninstall", "卸载")}
+            </Button>
+          )}
           {onOptions && (
             <Button variant="elevated" onClick={onOptions}>{text("Options", "选项")}</Button>
           )}
@@ -70,12 +80,9 @@ export function PluginDetailDialog({
               {text("Reload", "重新加载")}
             </Button>
           )}
-          {onUninstall && (
-            <Button variant="destructive" disabled={busy} onClick={() => { void onUninstall(); }}>
-              {text("Uninstall", "卸载")}
-            </Button>
-          )}
-          <Button variant="elevated" onClick={onClose}>{text("Close", "关闭")}</Button>
+          <Button variant="default" className="col-span-2 sm:col-span-1" onClick={onClose}>
+            {text("Close", "关闭")}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -185,31 +185,7 @@
   color: var(--text-secondary);
 }
 
-/* Single-line inputs share the same 32px height / 8px radius / 0 12
-   padding. The multi-line textarea variant breaks out below. */
-.input {
-  background: var(--bg-primary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 0 12px;
-  height: var(--ui-button-h-lg);
-  line-height: 30px;
-  color: var(--text-bright);
-  font-size: var(--fs-base);
-  font-family: var(--font-sans);
-  outline: none;
-  transition: border-color 180ms ease;
-  width: 100%;
-  box-sizing: border-box;
-}
-.input:focus {
-  border-color: var(--accent-blue);
-}
-.input::placeholder {
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  font-size: var(--fs-base);
-}
+/* Textarea layout wrapper and right-edge clearance for the floating expand toggle. */
 .field:has(.textareaWrap) {
   flex: 1 0 auto;
   min-height: 0;
@@ -221,136 +197,20 @@
   display: flex;
   flex-direction: column;
 }
-.expandBtn {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: var(--ui-button-h-xs);
-  height: var(--ui-button-h-xs);
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  z-index: 1;
-}
-.expandBtn:hover,
-.expandBtn[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--text-secondary) 20%, transparent);
-  color: var(--text-bright);
-}
-.input.textarea {
+.textarea {
   flex: 1 1 auto;
-  height: auto;
   min-height: 48px;
   max-height: none;
+  background: var(--bg-primary);
+  font-size: var(--fs-base);
   line-height: 1.5;
-  padding: 8px 12px;
+  /* Reserve 36px on the right so multi-line text never sits beneath the 24px expand toggle. */
+  padding: 8px 36px 8px 12px;
   resize: none;
   overflow-y: auto;
 }
 .inputError {
   border-color: var(--accent-red) !important;
-}
-
-/* Bool toggle */
-.toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-/* Solid rounded-rect — no border, no pill (round buttons are out of
-   the design language). Idle state uses a low-opacity tint, hover
-   bumps it a notch, active flips to the accent-blue tint. */
-.toggleBtn {
-  padding: 0 12px;
-  height: var(--ui-button-h-sm);
-  line-height: 28px;
-  border-radius: var(--radius-sm);
-  border: none;
-  background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
-  color: var(--text-secondary);
-  font-family: var(--font-sans);
-  font-size: var(--fs-base);
-  cursor: pointer;
-  transition: background 180ms ease, color 180ms ease;
-  user-select: none;
-  box-sizing: border-box;
-}
-.toggleBtn:hover {
-  background: color-mix(in srgb, var(--text-secondary) 18%, transparent);
-  color: var(--text-primary);
-}
-.toggleBtn.toggleActive {
-  background: color-mix(in srgb, var(--accent-blue) 18%, transparent);
-  color: var(--accent-blue);
-}
-.toggleBtn.toggleActive:hover {
-  background: color-mix(in srgb, var(--accent-blue) 26%, transparent);
-}
-
-/* Option chips */
-.options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.chip {
-  padding: 0 12px;
-  height: var(--ui-button-h-sm);
-  line-height: 28px;
-  border-radius: var(--radius-sm);
-  border: none;
-  background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
-  color: var(--text-secondary);
-  font-family: var(--font-sans);
-  font-size: var(--fs-base);
-  cursor: pointer;
-  transition: background 180ms ease, color 180ms ease;
-  user-select: none;
-  box-sizing: border-box;
-}
-.chip:hover {
-  background: color-mix(in srgb, var(--text-secondary) 18%, transparent);
-  color: var(--text-primary);
-}
-.chip.chipActive {
-  background: color-mix(in srgb, var(--accent-blue) 18%, transparent);
-  color: var(--accent-blue);
-}
-.chip.chipActive:hover {
-  background: color-mix(in srgb, var(--accent-blue) 26%, transparent);
-}
-/* chipCustom is a text input alongside the option chips — same
-   pill geometry. Idle state matches `.chip`'s tinted-fill so it
-   visually reads as another chip in the row. When the user actually
-   focuses it (about to type), it flips to a solid input look — solid
-   `bg-primary` background + a 1px `text-secondary` border. */
-.chipCustom {
-  padding: 0 12px;
-  height: var(--ui-button-h-sm);
-  line-height: 28px;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: var(--fs-base);
-  width: 60px;
-  outline: none;
-  transition: background 180ms ease, border-color 180ms ease;
-  box-sizing: border-box;
-}
-.chipCustom:hover {
-  background: color-mix(in srgb, var(--text-secondary) 18%, transparent);
-}
-.chipCustom:focus {
-  background: var(--bg-primary);
-  border-color: var(--accent-blue);
 }
 
 .noParams {

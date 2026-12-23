@@ -319,3 +319,49 @@ def test_resume_handoff_before_dispatch_does_not_run_operation(boundary):
 
     asyncio.run(run())
     assert calls == {"provider": 0, "tool": int(boundary == "provider.before")}
+
+
+def test_a_hook_that_stops_the_run_at_a_remaining_call_ends_the_resumed_turn():
+    from openprogram.runtime.events import get_event_bus
+    from openprogram.runtime.events.hook_protocol import HookDirective, record_hook_directive
+
+    decision = _assistant([
+        ToolCall(id="tool-1", name="first", arguments={}), ToolCall(id="tool-2", name="second", arguments={}),
+    ])
+    first_result = ToolResultMessage(
+        tool_call_id="tool-1", tool_name="first", content=[TextContent(text="first-result")], timestamp=1,
+    )
+    continuation = _continuation(decision=decision, tool_results=(first_result,), next_tool_index=1)
+    ran = []
+
+    async def execute(call_id, *_args):
+        ran.append(call_id)
+        return AgentToolResult(content=[TextContent(text="ok")])
+
+    def stream_fn(*_args):
+        raise AssertionError("the model must not be asked after a hook stopped the run")
+
+    def gate(event):
+        if event.payload["tool_call_id"] == "tool-2":
+            record_hook_directive(event, HookDirective(
+                hook_name="h", continue_run=False, stop_reason="stop here"))
+
+    tools = [AgentTool(name=name, description=name, parameters={"type": "object"}, label=name, execute=execute)
+             for name in ("first", "second")]
+
+    async def run():
+        stream = agent_loop_resume(
+            continuation, AgentContext(messages=[], tools=tools),
+            AgentLoopConfig(model=_model(), convert_to_llm=lambda messages: messages), stream_fn=stream_fn,
+        )
+        return [event async for event in stream], await stream.result()
+
+    unsubscribe = get_event_bus().subscribe_gate("tool.before", gate, name="h")
+    try:
+        events, messages = asyncio.run(run())
+    finally:
+        unsubscribe()
+    assert ran == []
+    assert [event.type for event in events][-2:] == ["turn_end", "agent_end"]
+    assert [(m.tool_call_id, m.content[0].text) for m in messages] == [("tool-2", "stop here")]
+    assert [m.tool_call_id for m in events[-2].tool_results] == ["tool-2"]

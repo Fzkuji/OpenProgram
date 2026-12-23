@@ -608,3 +608,50 @@ def test_display_never_invents_a_window_compaction_keeps_its_default():
     assert known_context_window(SimpleNamespace(context_window=None, max_tokens=8_000)) is None
     assert real_context_window(None) == 128_000
     assert stats.model_ref_window("nowhere/unknown") is None
+
+
+def test_a_turns_later_requests_do_not_go_through_the_conversation_for_the_tool_record(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from openprogram.runtime.context.prompt_assembly import tool_snapshot_node
+    from openprogram.runtime.context.session_database import SessionDB
+    from openprogram.state.store import _current_turn_id
+
+    db = SessionDB(tmp_path / "sessions")
+    db.create_session("s", "main")
+    for turn in ("first", "second"):
+        db.append_after_head("s", {"id": turn, "role": "user", "content": turn})
+    tools = [SimpleNamespace(name="read", description="", parameters={})]
+    more = [*tools, SimpleNamespace(name="write", description="", parameters={})]
+    record = tool_snapshot_node.record_tool_snapshot
+    whole = []
+    get_nodes = SessionDB.get_nodes
+    monkeypatch.setattr(SessionDB, "get_nodes", lambda self, sid: whole.append(sid) or get_nodes(self, sid))
+
+    def rows():
+        found = tool_snapshot_node.latest_recorded_tool_snapshot(db, "s")
+        return [row["name"] for row in found["tools"]]
+
+    token = _current_turn_id.set("first")
+    try:
+        written = record(db, "s", tools)
+        assert written
+        whole.clear()
+        assert [record(db, "s", tools) for _ in range(3)] == [None] * 3
+        assert whole == []
+        # Another tool list, and then the first one again: each is recorded.
+        assert record(db, "s", more) and rows() == ["read", "write"]
+        assert record(db, "s", tools) and rows() == ["read"]
+
+        _current_turn_id.set("second")
+        assert record(db, "s", tools) is None  # The branch already stands at it.
+        whole.clear()
+        assert record(db, "s", tools) is None and whole == []
+
+        # A record that is gone does not count.
+        for node in get_nodes(db, "s"):
+            if node.name == tool_snapshot_node.NODE_NAME:
+                db.drop_message("s", node.id)
+        assert record(db, "s", tools) and rows() == ["read"]
+    finally:
+        _current_turn_id.reset(token)

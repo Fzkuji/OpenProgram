@@ -159,6 +159,27 @@ def claude_sampling_refused(model_id: str | None) -> bool:
     return False
 
 
+def claude_supports_threshold_compaction(model_id: str | None) -> bool:
+    """Return True for Claude models that accept a ``compact_20260112`` edit.
+
+    The Messages API list (platform.claude.com, "Compaction at a token
+    threshold"): Opus and Sonnet 4.6+, Opus, Sonnet, Fable and Mythos 5.x,
+    Haiku 5.5 and Mythos Preview. Every other model, Haiku 4.5 included,
+    answers a request with the edit with HTTP 400, so an unlisted id is False.
+    """
+    if "claude-mythos-preview" in (model_id or "").lower():
+        return True
+    m = _CLAUDE_VERSION_RE.search(model_id or "")
+    if not m:
+        return False
+    family, major, minor = m.group(1).lower(), int(m.group(2)), int(m.group(3) or 0)
+    if minor > 99:  # a release date (``claude-opus-4-20250514``)
+        minor = 0
+    if major == 4:
+        return family in ("opus", "sonnet") and minor >= 6
+    return major == 5 and (family != "haiku" or minor >= 5)
+
+
 async def apply_on_payload(callback: Any, payload: Any, model: Any) -> Any:
     """Invoke a caller's ``on_payload`` hook safely across 1-arg and 2-arg signatures.
 

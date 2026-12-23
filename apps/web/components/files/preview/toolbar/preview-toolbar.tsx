@@ -16,10 +16,11 @@
  */
 
 import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode, type Ref } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ListFilter, Minus, MoreHorizontal, Plus, Search, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Minus, MoreHorizontal, Plus, Search, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { MenuCheck } from "@/components/ui/menu/menu-check";
-import { CHECK_SLOT_PAD, MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
+import { SearchInput } from "@/components/ui/search-input";
 
 const ROW = cn(itemCls(false), MENU_ITEM_STATES);
 import { useTranslation } from "@/lib/i18n";
@@ -159,8 +160,10 @@ export function ZoomMenu({ percent, readout, onStep, choices, onPick, disabled, 
             <Fragment key={choice.value}>
               {index > 0 && choice.separated && <DropdownMenuSeparator className={MENU_SEPARATOR} />}
               <DropdownMenuItem role={choice.checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={choice.checked} className={ROW} onSelect={() => onPick(choice.value)}>
-                <span className="flex-1 text-left">{choice.label}</span>
-                {choices.some((row) => row.checked !== undefined) && (choice.checked ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />)}
+                <MenuRow
+                  label={choice.label}
+                  checked={choices.some((row) => row.checked !== undefined) ? Boolean(choice.checked) : undefined}
+                />
               </DropdownMenuItem>
             </Fragment>
           ))}
@@ -202,11 +205,13 @@ export function MoreMenu({ items }: { items: (MoreItem | false | null | undefine
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={cn(MENU_PANEL, "min-w-48")}>
         {rows.map((row) => {
-          const body = <>
-            {row.icon ? <row.icon size={16} aria-hidden="true" /> : null}
-            <span className="flex-1 text-left">{row.label}</span>
-            {toggles && (row.checked ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />)}
-          </>;
+          const body = (
+            <MenuRow
+              icon={row.icon ? <row.icon size={16} aria-hidden="true" /> : undefined}
+              label={row.label}
+              checked={toggles ? Boolean(row.checked) : undefined}
+            />
+          );
           return (
             <Fragment key={row.key}>
               {row.separated && <DropdownMenuSeparator className={MENU_SEPARATOR} />}
@@ -247,23 +252,33 @@ export function FindBar({ value, onChange, onNext, onPrevious, onClose, count, p
   const { text } = useTranslation();
   const has = Boolean(value.trim());
   return (
-    <div className={cn(styles.findBar, "flex shrink-0 items-center gap-1 px-2")} role="search">
-      <span className={cn(styles.field, "flex min-w-0 flex-1 items-center gap-1.5 px-2")}>
-        <Search size={14} aria-hidden="true" />
-        <input ref={inputRef} autoFocus data-slot="toolbar-input" value={value} placeholder={placeholder ?? text("Find", "查找")} aria-label={placeholder ?? text("Find", "查找")}
-          className="min-w-0 flex-1"
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") { event.preventDefault(); if (event.shiftKey) onPrevious(); else onNext(); }
-            if (event.key === "Escape") { event.preventDefault(); onClose(); }
-          }} />
-        {has && count && <span className={cn(styles.count, "shrink-0 whitespace-nowrap")} aria-live="polite">
-          {!count.total ? text("No matches", "无匹配") : count.current ? `${count.current} / ${count.total}` : text(`${count.total} matches`, `${count.total} 处`)}</span>}
-      </span>
-      <ToolbarButton icon={ChevronUp} label={text("Previous match", "上一个")} disabled={disabled || !has} onClick={onPrevious} keys="⇧↵" />
-      <ToolbarButton icon={ChevronDown} label={text("Next match", "下一个")} disabled={disabled || !has} onClick={onNext} keys="↵" />
-      {children}
-      <ToolbarButton icon={X} label={text("Close", "关闭")} onClick={onClose} keys="Esc" />
+    <div className={cn(styles.findBar, "@container shrink-0 px-2")} role="search">
+      <div className="flex items-center gap-1 @max-[480px]:flex-wrap">
+        <div className="flex min-w-0 flex-1 items-center gap-1 @max-[480px]:order-1 @max-[480px]:basis-[calc(100%-36px)]">
+          <span className={cn(styles.field, "flex min-w-0 flex-1 items-center gap-1.5 px-2")}>
+            <Search size={14} aria-hidden="true" />
+            <input ref={inputRef} autoFocus data-slot="toolbar-input" value={value} placeholder={placeholder ?? text("Find", "查找")} aria-label={placeholder ?? text("Find", "查找")}
+              className="min-w-0 flex-1"
+              onChange={(event) => onChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") { event.preventDefault(); if (event.shiftKey) onPrevious(); else onNext(); }
+                if (event.key === "Escape") { event.preventDefault(); onClose(); }
+              }} />
+            {has && count && <span className={cn(styles.count, "shrink-0 whitespace-nowrap")} aria-live="polite">
+              {!count.total ? text("No matches", "无匹配") : count.current ? `${count.current} / ${count.total}` : text(`${count.total} matches`, `${count.total} 处`)}</span>}
+          </span>
+          <ToolbarButton icon={ChevronUp} label={text("Previous match", "上一个")} disabled={disabled || !has} onClick={onPrevious} keys="⇧↵" />
+          <ToolbarButton icon={ChevronDown} label={text("Next match", "下一个")} disabled={disabled || !has} onClick={onNext} keys="↵" />
+        </div>
+        {children ? (
+          <div className="flex min-w-0 shrink-0 items-center gap-1 @max-[480px]:order-3 @max-[480px]:w-full">
+            {children}
+          </div>
+        ) : null}
+        <span className="shrink-0 @max-[480px]:order-2">
+          <ToolbarButton icon={X} label={text("Close", "关闭")} onClick={onClose} keys="Esc" />
+        </span>
+      </div>
     </div>
   );
 }
@@ -272,10 +287,12 @@ export function FindBar({ value, onChange, onNext, onPrevious, onClose, count, p
  *  it narrows what is shown, so it stays in view rather than in a find bar. */
 export function ToolbarFilter({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) {
   return (
-    <span className={cn(styles.field, "flex w-44 min-w-24 shrink items-center gap-1.5 px-2")}>
-      <ListFilter size={14} aria-hidden="true" />
-      <input data-slot="toolbar-input" type="search" value={value} placeholder={placeholder} aria-label={placeholder}
-        className="min-w-0 flex-1" onChange={(event) => onChange(event.target.value)} />
-    </span>
+    <SearchInput
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder}
+      aria-label={placeholder}
+      className="h-(--ui-button-h-sm) w-48 min-w-28 shrink"
+    />
   );
 }

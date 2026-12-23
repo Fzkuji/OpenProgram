@@ -233,6 +233,8 @@ def test_two_branches_run_at_once_and_keep_their_own_heads(two_branches):
     # The second turn reached the model while the first one is still there.
     _wait(lambda: h.provider.gate("on B") and h.provider.entered["on B"].is_set())
     assert ack_b["branch_id"] == h.branch_b and "branch_id" not in ack_a
+    assert ack_a["admitted_branch_id"] == h.branch_a
+    assert ack_b["admitted_branch_id"] == h.branch_b
     # The composer's settings went to the branch the message names.
     assert h.config_writes[-1].get("branch_id") == h.branch_b
     assert "branch_id" not in h.config_writes[0]
@@ -434,6 +436,28 @@ def _grow_branch_a(h) -> None:
     h.sessions.set_head(h.session_id, "r3")
 
 
+def test_implicit_delete_never_follows_another_clients_branch_selection(two_branches):
+    h = two_branches
+    sid = h.session_id
+    h.sessions.set_head(sid, "r2")
+    before = h.sessions.get_session(sid)
+    assert before["active_branch_id"] == h.branch_b
+
+    refused = _delete(h, expected_branch_id=h.branch_a, request_id="stale")
+    assert refused["request_id"] == "stale" and refused["ok"] is False
+    assert refused["deleted"] == 0 and refused["new_head"] is None
+    row = h.sessions.get_session(sid)
+    assert row["branch_refs"] == before["branch_refs"] and row["head_id"] == "r2"
+    assert all(h.sessions.message_exists(sid, mid) for mid in ("u1", "r1", "u2", "r2"))
+
+    confirmed = _delete(h, expected_branch_id=h.branch_b, request_id="current")
+    assert confirmed["ok"] is True and confirmed["head_msg_id"] == "r2"
+    assert confirmed["deleted"] == 2 and confirmed["new_head"] == "r1"
+    assert h.sessions.get_session(sid)["active_branch_id"] == h.branch_a
+    assert all(h.sessions.message_exists(sid, mid) for mid in ("u1", "r1"))
+    assert not any(h.sessions.message_exists(sid, mid) for mid in ("u2", "r2"))
+
+
 def test_deleting_the_selected_branch_removes_its_whole_tail_and_record(two_branches):
     """``/branch delete`` names no message: the selected branch goes, from
     its tip up to the fork point, with its record; the conversation moves
@@ -496,6 +520,54 @@ def _switch(harness, head_msg_id: str, **extra) -> dict:
     asyncio.run(branch_actions.handle_checkout_branch(
         ws, {"session_id": harness.session_id, "head_msg_id": head_msg_id, **extra}))
     return next(frame["data"] for frame in ws.frames if frame["type"] == "branch_checked_out")
+
+
+def test_replayed_chat_keeps_the_admitted_branch_after_another_view_switches(two_branches):
+    h = two_branches
+    command = {"client_request_id": "on-a", "expected_branch_id": h.branch_a}
+    h.provider.gate("on A").set()
+    ack = _ack(_send(h, "on A", **command))
+    _wait(lambda: not h.server._is_run_active(h.session_id))
+    assert _switch(h, "r2")["active_branch_id"] == h.branch_b
+
+    def refusal(text, **changes):
+        frames = _send(h, text, **{**command, **changes})
+        assert not any(frame["type"] == "chat_ack" for frame in frames)
+        return next(f["data"] for f in frames if f["data"].get("type") == "error")
+
+    replay = refusal("on A")
+    assert replay["code"] == "request_admitted"
+    assert replay["execution_id"] == ack["execution_id"]
+    assert replay["admitted_branch_id"] == ack["admitted_branch_id"] == h.branch_a
+    assert "branch_id" not in ack
+    for conflict in (refusal("different"), refusal("on A", expected_branch_id=h.branch_b)):
+        assert conflict["code"] == "request_conflict"
+        assert "admitted_branch_id" not in conflict
+    assert h.sessions.get_session(h.session_id)["active_branch_id"] == h.branch_b
+
+
+@pytest.mark.parametrize("guard", ({"expected_branch_id": None}, {}), ids=["draft", "unbound"])
+def test_a_draft_receives_its_first_branch_on_ack_and_replay(two_branches, monkeypatch, guard):
+    h = two_branches
+    sid = "local_new_branch"
+    monkeypatch.setattr(h.server, "_get_or_create_session", lambda *a, **kw: {"id": sid, "messages": []})
+    draft = SimpleNamespace(session_id=sid)
+    assert not h.sessions.is_created(sid)
+    command = {"client_request_id": "first-send", **guard}
+    h.provider.gate("on A").set()
+    ack = _ack(_send(draft, "on A", **command))
+    _wait(lambda: not h.server._is_run_active(sid))
+    branch_id = h.sessions.get_session(sid)["active_branch_id"]
+    assert branch_id and ack["admitted_branch_id"] == branch_id
+    assert "branch_id" not in ack
+    # The completed turn no longer owns a slot. Reopen its execution store.
+    reopened = ExecutionStore(h.store.path)
+    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: reopened)
+    repeat = _send(draft, "on A", **command)
+    assert _error_code(repeat) == "request_admitted"
+    data = next(f["data"] for f in repeat if f["data"].get("type") == "error")
+    assert data["admitted_branch_id"] == branch_id
+    assert data["execution_id"] == ack["execution_id"]
 
 
 def test_switching_away_from_a_running_turn_then_sending_on_the_other_branch(two_branches):

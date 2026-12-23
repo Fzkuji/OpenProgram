@@ -17,6 +17,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+from openprogram.host._platform import background_passes
 from openprogram.host.processes.store import ProcessStore
 from openprogram.runtime.permissions.identity import detached_from_window, inherited_automation
 
@@ -25,6 +26,8 @@ from openprogram.runtime.permissions.identity import detached_from_window, inher
 RECORDS_GAP_SECONDS = 2.0
 _SOURCE = "process_exit"
 _OUTPUT_TAIL = 2000
+#: Enough bytes for more characters than that, so a cut still shows as one.
+_READ_TAIL_BYTES = 4 * _OUTPUT_TAIL + 4
 _log = logging.getLogger(__name__)
 
 
@@ -91,7 +94,7 @@ def claim_for_turn(session_id: str, processes: ProcessStore | None = None) -> tu
                 pass
             continue
         try:
-            text = notice_text(record, processes.output(record["id"]))
+            text = notice_text(record, processes.output(record["id"], last=_READ_TAIL_BYTES))
             processes.update(record["id"], reported=True)
         except KeyError:
             continue  # pruned meanwhile
@@ -174,7 +177,7 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
     request = dict(payload["request"])
     request.update(automation=inherited_automation(SimpleNamespace(**request)),
                    detached=detached_from_window(SimpleNamespace(**request)),
-                   user_text=notice_text(record, processes.output(record["id"])),
+                   user_text=notice_text(record, processes.output(record["id"], last=_READ_TAIL_BYTES)),
                    source=_SOURCE, user_msg_id=message_id, user_already_persisted=False,
                    history_override=None, attachments=None, spawn_caller=None,
                    goal_context=None, goal_trigger=False, goal_verification=None,
@@ -347,7 +350,9 @@ async def run_exit_notices(stop: asyncio.Event) -> None:
             timeout = RESYNC_SECONDS if changes.file_events_available() else RECORDS_GAP_SECONDS
             if _retry.is_set():
                 timeout = min(timeout, RETRY_SECONDS)
-            await _first(stop, (records_changed, maybe_quiet, supervisor_gone), timeout)
+            woken = (records_changed, maybe_quiet, supervisor_gone)
+            await _first(stop, woken, timeout)
+            background_passes.because("signal" if any(event.is_set() for event in woken) else "interval")
             if (records_changed.is_set() and not maybe_quiet.is_set()
                     and not supervisor_gone.is_set() and not stop.is_set()):
                 # Output streaming into the records wakes this often; one

@@ -3,15 +3,22 @@
 Callers import the module that owns the operation: ``filesystem`` (paths,
 owner-only permissions, directory handles), ``locking`` (``flock``),
 ``processes`` (liveness, kill trees, port owners), ``process_exits``
-(learning the moment a process ends), ``process_ownership``
+(learning the moment a process ends), ``changes`` and ``file_events``
+(learning that something changed), ``process_launcher`` (starting a
+command without copying this process), ``process_ownership``
 (process groups and Windows jobs), ``command_shell`` (which shell a
 command runs in), ``terminal`` (shell invocations, PTYs, bundled tools),
 ``environment`` (browser, WSL, release and service backends),
+``own_browser`` (the switches that keep a browser OpenProgram starts from asking
+for a password),
 ``screen_capture_audio`` (audio-only ScreenCaptureKit streams on macOS),
 ``system_sound`` (the computer's sound cut into chunks for an application's recording),
 ``architecture`` (the CPU architecture the interpreter runs as, which
 picks packages), ``front`` (giving the front back to the application the user is in),
-``power`` (holding the system awake during an execution),
+``power`` (holding the system awake during an execution), ``suspension``
+(how long the computer has slept),
+``keychain`` (the one way to macOS' keychain, by an act of the person),
 ``timer_resolution`` (the fine system timer a Windows Worker asks for),
-``clipboard`` (copying text) and ``asyncio``.
+``clipboard`` (copying text), ``json_codec`` (large JSON, with exact rules)
+and ``asyncio``.
 """

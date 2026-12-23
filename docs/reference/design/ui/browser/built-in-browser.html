@@ -107,10 +107,11 @@
 <table class="stack">
 <thead><tr><th scope="col">Active content</th><th scope="col">Preview</th><th scope="col">Native WebTab</th></tr></thead>
 <tbody>
-<tr><th scope="row">The chat that created it</th><td>Visible, at its previous position and size</td><td>PiP bounds and layout zoom; same <code translate="no">WebContentsView</code>, URL, scroll and form state, no reload</td></tr>
-<tr><th scope="row">Another chat or non-chat page</th><td>Hidden, no restore entry</td><td>Out of the <code translate="no">syncVisible</code> set; user zoom restored</td></tr>
-<tr><th scope="row">Regular Browser tab, or the same page in split</th><td>Hidden</td><td>The pane alone owns its bounds; PiP zoom does not persist</td></tr>
-<tr><th scope="row">User closed it in its chat</th><td>Hidden; that chat alone shows a restore entry</td><td>Kept in the background, not exposed to other sessions</td></tr>
+<tr><th scope="row">The owning conversation is visible, even beside the focused pane</th><td>Shown at its saved position and size if selected</td><td>The same <code translate="no">WebContentsView</code> keeps its URL, scroll position and form state.</td></tr>
+<tr><th scope="row">The owning conversation leaves the visible panes</th><td>Hidden without a restore action in unrelated conversations</td><td>Removed from <code translate="no">syncVisible</code>. User zoom is restored.</td></tr>
+<tr><th scope="row">The page itself is the active tab</th><td>Hidden</td><td>The page takes the full native view. A split alone does not dismiss the preview.</td></tr>
+<tr><th scope="row">The focused conversation shows a desktop preview</th><td>The desktop preview takes priority</td><td>An eligible web preview can resume when the desktop preview closes.</td></tr>
+<tr><th scope="row">The user closes the preview</th><td>Hidden until restored on the owning branch</td><td>The page stays available in the background.</td></tr>
 </tbody>
 </table>
 
@@ -159,6 +160,7 @@
 <tr><th scope="row">Cookies</th><td>Decrypted in the temporary browser; the Cookie database is never copied in</td><td>Each item validated, then <code translate="no">cookies.set</code>. Values never reach IPC, logs, History or the renderer.</td></tr>
 </tbody>
 </table>
+<p class="note">On macOS the source browser reads its own key from the keychain for this, and macOS may ask the user to allow it. So Cookies are not ticked there, and the dialog says why; History and Bookmarks need no key (<a href="../../providers/auth/credential-file-hardening.html#macos-keychain">rule</a>). The App itself runs with Chromium's mock keychain.</p>
 <p class="note">Cookie import can reduce repeated logins; device binding, expiry, secondary verification or server revocation can still require one.</p>
 
 <h3 id="boundaries">Trust boundaries</h3>
@@ -167,7 +169,7 @@
 <tbody>
 <tr><th scope="row">Renderer to main</th><td>Opaque source and profile ids issued by main; allowlisted data types; no file or executable paths, no Cookie values</td><td>Request rejected</td></tr>
 <tr><th scope="row">Web content to main</th><td>Only resolved HTTP(S) URLs; actions bind to the exact WebTab owner. <code translate="no">file:</code>, <code translate="no">javascript:</code>, transferred or closed records and forged openers create nothing.</td><td>Deny, no-op</td></tr>
-<tr><th scope="row">Source profile</th><td>Read-only discovery; symlink escapes rejected</td><td><code translate="no">source_invalid</code></td></tr>
+<tr><th scope="row">Source profile</th><td>Read-only discovery; symlink escapes rejected</td><td><code translate="no">invalid_profile</code></td></tr>
 <tr><th scope="row">Temporary data</th><td>Deleted after success, failure or timeout. Logs hold only source labels, types, counts and error codes.</td><td>Cleanup, stable error</td></tr>
 <tr><th scope="row">Target profile</th><td>History and Bookmarks merge; the target database is never replaced</td><td>Pre-import data kept</td></tr>
 <tr><th scope="row">Concurrency</th><td>One import across the App. Only the initiating renderer can cancel, by its bounded request id. Cancellation is checked at parser phases, during browser startup and CDP waits, and around each Cookie write.</td><td><code translate="no">import_busy</code>, <code translate="no">import_cancelled</code></td></tr>
@@ -185,35 +187,28 @@
 </ul>
 </details>
 
+<h3 id="password-store">Which key a browser uses</h3>
+<p>Chromium encrypts cookies with a key from the keychain on macOS and from the desktop's password store on Linux, and either can ask for a password. A browser OpenProgram starts for itself uses a fixed key instead, so no prompt appears.</p>
+<table class="stack">
+<thead><tr><th scope="col">Browser</th><th scope="col">Key</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">The App</th><td>Fixed: <code translate="no">--use-mock-keychain</code>, <code translate="no">--password-store=basic</code></td><td>Electron's cookie encryption is off, so cookies of earlier versions stay readable</td></tr>
+<tr><th scope="row">The driver's own browser, the visual driver, trials and checks</th><td>Fixed</td><td>A new profile each time; none is kept, so no cookie depends on the real key</td></tr>
+<tr><th scope="row">Cookie import</th><td>The person's</td><td>The source browser's cookies are encrypted with it. It runs only when Cookies is ticked, which on macOS it is not at first; the dialog names the password first and the browser then has two minutes to answer</td></tr>
+<tr><th scope="row">The person's browser, Firefox and Claude Desktop</th><td>The person's</td><td>They run with the person's own profile or sign-in, which a fixed key could not read</td></tr>
+</tbody>
+</table>
+<p><code translate="no">tests/contracts/security/test_browser_password_store.py</code> finds a browser started without the fixed key and lists the exceptions. For people: <a href="../../../../capabilities/permissions.html#password-prompts">which password macOS asks for</a>.</p>
+
 <h2 id="task-execution-control">Agents on these pages</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row" id="session-pages">Session pages</th><td>Grouped by session and collapsed in the session resources panel (<a href="../resources/session-resources.html">Session resources</a>). Records keep session ownership and pin state; manual pages and explicit splits stay top-level.</td></tr>
 <tr><th scope="row">Pausing</th><td>Clicks, scrolling, keys, navigation and closing a page never pause an Agent, from a user or automation, including automation of OpenProgram. Only conversation controls pause or cancel. Browser resources keep no separate write prohibition; dispatch guards, ownership checks and current-frame validation stay.</td></tr>
-<tr><th scope="row">Lost target</th><td>The session is discarded and the tool returns recovery information with the last URL. Recovery observes a new page at that exact URL, never replays a mutation or picks another tab. Missing authentication or unsaved state is reported.</td></tr>
-<tr><th scope="row">Shutdown</th><td>Screenshots keep their ToolReturn images and structured errors. A live server never submits to a closed default executor; recovery respects cancellation and unresolved external effects.</td></tr>
+<tr><th scope="row">Lost target</th><td>The driver lists the tabs again and tries once more only when no input was sent. Otherwise the tool reports that the tab closed; it never repeats a sent action or picks another tab (<a href="../../integrations/browser/tab-driver.html">Tab driver</a>). Uploads: <a href="../../integrations/browser/tab-actions.html">Tab actions</a>.</td></tr>
 </tbody>
 </table>
-
-<details id="browser-step-execution">
-<summary>Browser step execution and caller context</summary>
-<ul>
-<li>The workflow owns the observe, action and verify loop. Each planner request sets <code translate="no">stop_after_tool_round</code>: the shared Agent loop runs one validated, permission-checked tool round, keeps its receipts and returns without another model response. Default Agent calls continue to final output.</li>
-<li>Independent of the safety limit <code translate="no">max_iterations</code>. Exhausting a limit is non-retryable, so completed actions cannot replay. A structured final-output contract cannot be combined with this early return.</li>
-<li>Every <code translate="no">BrowserPageController</code> submission to its Playwright owner thread, including cleanup and final verification, carries the current ContextVars, copied per submission. Page isolation, binding validation, permissions and operation leases stay authoritative.</li>
-<li>A legacy browser task uses an explicitly bound current Page without reloading for a URL hint. A stale explicit binding fails rather than opening a replacement. With no explicit Page, URL and open behaviour are unchanged.</li>
-</ul>
-</details>
-
-<details id="browser-file-inputs">
-<summary>File selection and planner failures</summary>
-<ul>
-<li>The planner uploads with an approved local path and a fresh file-input ref, under sandbox reads, approval, Page ownership, cancellation and step limits. MCP-backed planners use the same controller.</li>
-<li>File inputs expose type and selected names, never bytes or local paths. Selecting is separate from server acceptance: <code translate="no">file_selected</code> checks the exact current input and final evidence is rechecked.</li>
-<li>Verification uses <code translate="no">value</code>, not typing text. Invalid calls return an actionable error; three consecutive failures on an unchanged frame stop with the concrete error. A planner can stop with a blocker, which never grants success. Operation counts are Page mutations, not model requests.</li>
-</ul>
-</details>
 
 <h2 id="favicon-lifetime">Icon and menu lifetime</h2>
 <table class="stack fixed">
@@ -279,7 +274,6 @@
 <tr><th scope="row">Preview scope</th><td><code translate="no">web-tab-pip-store.ts</code>, <code translate="no">web-tab-pip.tsx</code>; <code translate="no">check-web-split.mjs</code> (owner chat, inventory, switching without pointer-up), <code translate="no">check-webtab-navigation.js</code> (first commit, zoom after transfer)</td></tr>
 <tr><th scope="row">Import</th><td><code translate="no">browser-profile-import.js</code>, <code translate="no">browsing-history-store.js</code> self-checks; <code translate="no">apps/web/lib/tabs/browser/bookmarks.ts</code>, <code translate="no">bookmarks-store.test.mjs</code>; <code translate="no">check-no-browser-extensions.js</code></td></tr>
 <tr><th scope="row">Icons</th><td><code translate="no">favicon-cache.test.mjs</code> (coalescing, expiry, timeout, eviction); <code translate="no">check-bookmark-menu-cache.cjs</code> (reuse, hidden senders, disposal); <code translate="no">test_tab_favicons.py</code>, <code translate="no">bookmark-favicons.test.mjs</code> (rendering, remounts, reopening with <code translate="no">Cache-Control: no-store</code> issues no second request)</td></tr>
-<tr><th scope="row">Agent tasks</th><td>Real Runtime with a fake provider: one action then verification, no replay, same conversation identity on close, stale bindings rejected. Owned headless Chromium file-input fixture: corrective retries, denial, stale refs, sandbox reads, cancellation with zero transmission.</td></tr>
 <tr><th scope="row">Installed App</th><td>Visible checks use <code translate="no">/Applications/OpenProgram.app</code>, port 18100 and <code translate="no">~/.openprogram</code>. Covered: popup stays active and route unchanged; 3 Chrome profiles found; import cancellation releases the lease; 1000 of 5000 history rows at 38 px; download, cancel, open and reveal; Find, Zoom, and the Save PDF fallback.</td></tr>
 </tbody>
 </table>

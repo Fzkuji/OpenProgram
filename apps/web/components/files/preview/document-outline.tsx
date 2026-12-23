@@ -3,6 +3,7 @@
 import { ListTree } from "lucide-react";
 import { PreviewToolbar, ToolbarButton, ToolbarSeparator, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useState, type ReactNode } from "react";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { sectionKey } from "@/lib/format-utils/obsidian-document";
 import { useTranslation } from "@/lib/i18n";
 import previewStyles from "./preview.module.css";
@@ -83,25 +84,27 @@ export function DocumentOutlineBar({
         ) : null}
         {extraRight}
       </PreviewToolbar>
-      {showOutline && outlineOpen ? (
-        <nav
-          className="max-h-52 overflow-auto border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-2"
-          aria-label={text("Document outline", "文档大纲")}
-        >
-          <ul className="space-y-0.5">
-            {headings.map((item) => (
-              <li key={item.key} style={{ paddingLeft: (item.level - 1) * 12 }}>
-                <button
-                  type="button"
-                  onClick={() => { onSelect(item.key); setOutlineOpen(false); }}
-                  className="w-full justify-start truncate text-left"
-                >
-                  {item.title}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
+      {showOutline ? (
+        <MotionDrawer open={outlineOpen}>
+          <nav
+            className="max-h-52 overflow-auto border-b border-(--border-light) bg-(--bg-secondary) px-3 py-2"
+            aria-label={text("Document outline", "文档大纲")}
+          >
+            <ul className="space-y-0.5">
+              {headings.map((item) => (
+                <li key={item.key} style={{ paddingLeft: (item.level - 1) * 12 }}>
+                  <button
+                    type="button"
+                    onClick={() => { onSelect(item.key); setOutlineOpen(false); }}
+                    className="flex w-full cursor-pointer items-center justify-start truncate rounded-sm border-0 bg-transparent px-2 py-1 text-left text-fs-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-bright"
+                  >
+                    {item.title}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        </MotionDrawer>
       ) : null}
     </div>
   );

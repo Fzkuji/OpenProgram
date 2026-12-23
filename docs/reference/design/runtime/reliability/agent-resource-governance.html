@@ -144,6 +144,22 @@
 <li>The UI labels <code translate="no">shared_remaining</code> as a shared live balance, never an allotment.</li>
 </ul>
 
+<h3>Cross-session ownership</h3>
+<p>A delegated Job can run in a different conversation. A single parent link then describes the work tree but misses the target session’s ceiling. Each reservation traverses the ancestor Jobs and adds the session of every Job on that path. A request visiting one session twice counts once against its limit.</p>
+<p>Before reserving, read each session’s current token and cost limits. Check open reservations and settled usage together under the run-table transaction. A scope covers each distinct Job below it, including work delegated to another conversation. The resource view uses the same ownership rules.</p>
+<p>Add known costs as decimals within each scope. Round the total upward once to the nearest micro-USD for budget comparisons and the resource view. The provider ledger keeps the original amounts. When an unpriced request is still open, a new cost ceiling blocks further requests pending settlement.</p>
+<p>Only a reserved request may start. A stop or release before dispatch blocks new work. A bill already belonging to a different request cannot clear another reservation. Started requests keep their exposure until matching usage is known. A repeated settlement can confirm the same record after a crash.</p>
+<p>Both inline and scheduled children inherit the remaining runtime of live ancestors. Tool calls and model turns have separate counters. Each accepted operation charges its entire in-process envelope chain once. Exhausting a tool count still permits a text reply if the model budget allows it.</p>
+<p>Explicit subagent constraints are part of the Job’s <code translate="no">budget_scopes</code> record. Keep the narrowed tool permissions, turn and tool limits and absolute wall deadline across dispatch, restart and resume. Queue time counts toward an explicit wall deadline. The Job runtime starts on claim. Refuse expired work before starting its driver.</p>
+<p>Each limited operation checks and increments the applicable counters along the entire Job chain in one transaction before it starts. Stale attempts cannot spend the next attempt’s budget. Work without step limits avoids per-operation writes. Keep active trackers while trimming finished diagnostic records.</p>
+<p>Acceptance checks exercise <code translate="no">ResourceGovernor.reserve_provider_request</code> with competing children, price changes, cancellations and interrupted writes. A new request must respect the smallest remaining allowance even after restart. Metering covers host-visible work. Internal calls of an external engine require its own evidence.</p>
+
+<p>Preflight and start both check the Job’s lease generation. A reservation without a generation cannot start work. Recovery retains its started exposure for settlement and expires an unstarted reservation on its original deadline.</p>
+<p>Import uses the same ownership path as reservation. An active Job or unsettled request retains its ancestors and every owning session even after a Job was released. New admissions join the existing session scope by its stored identity. A late receipt settles only the original request.</p>
+<p>The driver captures the Job’s generation when activated. A stale driver cannot spend a replacement attempt’s budget by requesting a fresh reservation.</p>
+<h3>External engines</h3>
+<p>External dispatch checks the lease, current session limits, ancestors and subagent restrictions. A Job requiring complete metering, guaranteed termination or host control of internal operations cannot use an external engine.</p>
+<p>Before dispatch, mark the Job scope once. Its token and cost totals and those of its owners remain unknown across retries. Hard limits require complete accounting. Native receipts and engine reports stay separate. No dispatch or provider activity means known zero.</p>
 <h2 id="enforcement">Budgets</h2>
 <table class="stack">
 <thead><tr><th scope="col">Budget</th><th scope="col">Measured as</th><th scope="col">Before the call</th><th scope="col">During and after</th><th scope="col">Cannot enforce</th></tr></thead>
@@ -200,7 +216,7 @@
 <li>A claim needs <code translate="no">owner_instance_id</code> and the worker lock, checked by probing the real advisory lock. Writes are fenced by <code translate="no">lease_generation</code>. The reconcile loop runs after another thread commits to the run tables and at durable-wait deadlines, passes at least 5 seconds apart, with a 60-second resync.</li>
 <li>A lease proves worker ownership, not rollback of external side effects.</li>
 <li>One resource-intent pass runs at a time in a Worker. A caller that writes an intent and reconciles (a release at a pause or a terminal, a step's claim) sees it consumed on return, even when the dispatcher's or reconciler's pass held it.</li>
-<li>A queued Job's first step writes its claim intent and claims the admission while the dispatcher is held off claiming, so the step is activated by its caller and returns paused.</li>
+<li>A manual first step and a scheduled Job use the same executor slot, maintenance gate, budget check and release path. A step with no capacity stays queued. A step with capacity can return its paused result to the caller.</li>
 <li>Run tables are in-memory tables in the process that owns the profile. Each transaction appends one line to the session's log, and tables are rebuilt from it. <code translate="no">budget_scopes</code> use one global log. Unique keys make admission and reservation idempotent.</li>
 <li><code translate="no">jobs.json</code> is one document per session, in its log, written under a per-session lock and <code translate="no">flock</code>.</li>
 <li>No cluster consensus or remote scheduler. Multiple workers would need leader election, clock assumptions and external-runtime fencing.</li>
@@ -260,12 +276,13 @@ budget_scopes(
   scope_kind: session | job,
   session_id, job_id UNIQUE, parent_scope_id,
   max_total_tokens, max_cost_microusd,
+  subagent_envelope_json, wall_deadline, turns_used, tool_calls_used,
   max_runtime_seconds, idle_timeout_seconds, created_at
 )
 
 usage_reservations(
   reservation_id PRIMARY KEY, job_id, session_id, budget_scope_id,
-  kind: token | cost,
+  lease_generation, kind: token | cost,
   state: reserved | started | settled | released,
   reserved_tokens, reserved_cost_microusd,
   request_started_at, settled_event_id, expires_at

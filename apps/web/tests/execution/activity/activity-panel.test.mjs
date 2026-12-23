@@ -26,7 +26,9 @@ registerHooks({
     if (specifier === "@/lib/agents/pending-inbox") return { url: "data:text/javascript,export const usePendingInbox = () => ({ items: [], loaded: true }); export const pendingInOrder = (items) => items; export const openPendingItem = () => {}", shortCircuit: true };
     if (specifier === "@/components/chat/messages/cards/sub-agent-transcript") return { url: "data:text/javascript,export const SubAgentTranscript = () => null", shortCircuit: true };
     if (specifier === "@/lib/chat/transcript/sub-agent-transcripts") return { url: "data:text/javascript,export const loadSubAgentTranscript = async () => globalThis.agentTip ?? null", shortCircuit: true };
-    if (specifier === "@/lib/runtime-bridge/session/session-load") return { url: "data:text/javascript,export const sendRuntimeCommand = (p) => { (globalThis.sentCommands ||= []).push(p); }", shortCircuit: true };
+    if (specifier === "@/lib/runtime-bridge/session/session-load") return { url: "data:text/javascript,export const sendRuntimeCommand = (p) => { (globalThis.sentCommands ||= []).push(p); }; export const followCheckout = () => {}; export const requestSessionLoad = () => {}", shortCircuit: true };
+    // Each switch is one checkout; its answer writes the read (tests/chat/session/branch-switch.test.mjs).
+    if (specifier === "@/lib/runtime-bridge/session/checkout") return { url: "data:text/javascript,const checkout = (session_id, head_msg_id, branch_id) => { (globalThis.sentCommands ||= []).push({ action: 'checkout_branch', session_id, head_msg_id, branch_id }); return true; }; export const switchBranch = async (...a) => checkout(...a); export const checkoutBranch = async (...a) => ({ ok: checkout(...a) })", shortCircuit: true };
     if (specifier === "@/lib/runtime-bridge/state") return { url: "data:text/javascript,export const getSocket = () => globalThis.approvalSocket; export const runtimeState = globalThis.runtimeStateStub ||= { _branchesByConv: {}, _branchLaneColorMap: {} }", shortCircuit: true };
     if (specifier.endsWith(".module.css")) {
       return { url: "data:text/javascript,export default {}", shortCircuit: true };
@@ -198,7 +200,7 @@ test("a glyph counts what waits on the reader and opens its agent, and a message
       // A sub-agent's glyph goes where its card's Switch goes.
       await act(async () => glyph(host, "Explorer").click());
       await settle();
-      assert.deepEqual(globalThis.sentCommands.map(command => [command.action, command.head_msg_id]), [["checkout_branch", "j_run_reply"], ["load_session", undefined]]);
+      assert.deepEqual(globalThis.sentCommands.map(command => [command.action, command.head_msg_id]), [["checkout_branch", "j_run_reply"]]);
       // A message to another conversation says so to a screen reader; the arrow is decoration.
       assert.match(host.textContent, /^Sent messages→ ButlerWaiting/);
       assert.equal(rosterButton(host, "Butler").getAttribute("aria-label"), "Message sent to Butler, Waiting");
@@ -296,7 +298,7 @@ test("a conversation whose turns left no execution record still lists its main a
   try {
     await mounted([], async (host, click) => {
       await settle();
-      assert.match(host.textContent, /^Main agent\d{1,2}:\d{2}/);
+      assert.match(host.textContent, /^Main agent(\d{1,2}:\d{2}|Yesterday)/);
       assert.doesNotMatch(host.textContent, /Programs and commands|Scheduled tasks/);
       await openMain(host, click);
       assert.match(host.textContent, /NeurIPS trip/);
@@ -618,7 +620,7 @@ test("sub-agents nest in their run with their conversation and details; one that
     assert.match(host.textContent, /Asked: look it up.*Replied: found it.*Open its conversation.*Technical details/s);
     await click("Open its conversation");
     await settle();
-    assert.deepEqual(globalThis.sentCommands.map(c => [c.action, c.head_msg_id]), [["checkout_branch", "agent_tip"], ["load_session", undefined]]);
+    assert.deepEqual(globalThis.sentCommands.map(c => [c.action, c.head_msg_id]), [["checkout_branch", "agent_tip"]]);
     await click("Broken");
     assert.match(host.textContent, /Failed · admission is missing/);
   });
@@ -635,7 +637,7 @@ test("a sub-agent still running can already be opened in its conversation", asyn
     await click("Live");
     await click("Open its conversation");
     await settle();
-    assert.deepEqual(globalThis.sentCommands.map(c => [c.action, c.head_msg_id]), [["checkout_branch", "live_tip"], ["load_session", undefined]]);
+    assert.deepEqual(globalThis.sentCommands.map(c => [c.action, c.head_msg_id]), [["checkout_branch", "live_tip"]]);
   });
 });
 

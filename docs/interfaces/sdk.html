@@ -79,7 +79,18 @@ with OpenProgram() as op:
 <pre translate="no" tabindex="0"><code>turn = session.send("Rewrite every test")
 ...
 turn.cancel()
-assert turn.result().status == "cancelled"   # result.text: what was written before the stop</code></pre>
+result = turn.result()
+print(result.status, result.text)</code></pre>
+<p>A stop applies to that send, even before the Worker acknowledges it. The turn may finish first. Read <code translate="no">result.status</code> to distinguish <code translate="no">cancelled</code> from <code translate="no">completed</code>.</p>
+<h2 id="request-id">Identify a send</h2>
+<pre translate="no" tabindex="0"><code>from uuid import uuid4
+
+request_id = uuid4().hex
+turn = session.send("Summarize the tests", client_request_id=request_id, timeout=90)
+result = turn.result()</code></pre>
+<p><code translate="no">send()</code> and <code translate="no">run()</code> generate an ID by default. You can supply a string of 1 to 128 characters as <code translate="no">client_request_id</code> or <code translate="no">idempotency_key</code>. Use one ID per distinct send in a session. Keep the original turn handle while it is active.</p>
+<p>Only an explicit pending receipt permits the SDK to repeat the same frame once on its original connection. If the Worker already accepted the send, the SDK follows the original execution. It waits up to 30 seconds for acknowledgement. The optional <code translate="no">timeout</code> in seconds also bounds the wait for events and the final result.</p>
+<p>If the connection breaks or the wait expires, the Worker may still be running. Check <code translate="no">session.messages()</code> before submitting more work. With a known execution ID, call <code translate="no">op.attach_turn(session.id, execution_id)</code> on a connected client to follow its remaining events.</p>
 <h2 id="conversations">Conversations, Agents, models</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Call</th><th scope="col">Returns</th></tr></thead>
@@ -120,10 +131,11 @@ assert turn.result().status == "cancelled"   # result.text: what was written bef
 <tbody>
 <tr><th scope="row"><code translate="no">WorkerNotFound</code></th><td>No Worker, and <code translate="no">start=False</code> or it did not start</td></tr>
 <tr><th scope="row"><code translate="no">AuthenticationError</code></th><td>The token was refused: a token from an earlier Worker, or a wrong one</td></tr>
-<tr><th scope="row"><code translate="no">TurnRefused</code></th><td>The message was not taken, for example the conversation is busy; <code translate="no">code</code> says why</td></tr>
+<tr><th scope="row"><code translate="no">TurnRefused</code></th><td>The Worker refused the send, for example because the session was busy or your access does not allow sending. This call ran nothing. An earlier call with the same <code translate="no">client_request_id</code> may have. A <code translate="no">request_conflict</code> code means the same ID names different input. Check the original request.</td></tr>
 <tr><th scope="row"><code translate="no">TurnFailed</code></th><td>The turn ran and failed, usually the model; <code translate="no">retryable</code> and <code translate="no">kind</code></td></tr>
 <tr><th scope="row"><code translate="no">ProgramNotFound</code>, <code translate="no">ProgramFailed</code></th><td>No such Program entry; the run ended in error</td></tr>
-<tr><th scope="row"><code translate="no">ConnectionLost</code></th><td>The Worker went away; the turn goes on there, read it with <code translate="no">messages()</code></td></tr>
+<tr><th scope="row"><code translate="no">ConnectionLost</code></th><td>The connection closed. When known, <code translate="no">execution_id</code> identifies the execution to follow.</td></tr>
+<tr><th scope="row"><code translate="no">RequestError</code></th><td><code translate="no">timeout</code> and <code translate="no">admission_unknown</code> leave the outcome unknown. Send the same input again with the same <code translate="no">client_request_id</code> to follow the original turn. <code translate="no">result_unavailable</code> means the execution completed but the SDK did not receive the answer. Read the conversation. <code translate="no">request_pending</code> means this client already follows that request.</td></tr>
 </tbody></table>
 <p class="note">All of them are <code translate="no">OpenProgramError</code> with a <code translate="no">code</code>.</p>
 <h2 id="another-computer">Another computer's Worker</h2>

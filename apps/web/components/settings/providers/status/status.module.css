@@ -45,7 +45,14 @@
   text-align: left; font: inherit; color: inherit; cursor: pointer; width: 100%;
 }
 .credRows .credRow:hover { background: var(--bg-input); box-shadow: var(--composer-shadow-focus); }
-.credRow:focus-visible { outline: 2px solid var(--focus-ring, var(--meter-fill)); outline-offset: -2px; }
+.credRows .credRowSplit { cursor: default; }
+.credRowMain {
+  grid-column: 1 / 3; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  min-height: 60px; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent;
+  text-align: left; font: inherit; color: inherit; cursor: pointer;
+}
+.credRows .credRowMain:hover { background: transparent; }
+.credRow:focus-visible, .credRowMain:focus-visible { outline: 2px solid var(--focus-ring, var(--meter-fill)); outline-offset: -2px; }
 .credRow[data-stale] .rings, .credRow[data-stale] .rowEnd, .credRow[data-off] { opacity: 0.5; }
 .rowWho, .rowEnd { display: flex; flex-direction: column; min-width: 0; }
 .rowEnd { align-items: flex-end; text-align: right; }
@@ -54,7 +61,8 @@
 /* A key's row lists every way it works on: the list wraps rather than hide a way. */
 .rowSub[data-ways] { white-space: normal; overflow: visible; }
 /* No rings: the name and its ways take that room. */
-.credRow:has(> .rings[data-rings="0"]) > .rowWho { grid-column: 1 / 3; }
+.credRow:has(> .rings[data-rings="0"]) > .rowWho,
+.credRowMain:has(> .rings[data-rings="0"]) > .rowWho { grid-column: 1 / 3; }
 .rings[data-rings="0"] { display: none; }
 .rowEnd[data-tone="warning"] .rowTop { color: var(--warning-soft); }
 .rowEnd[data-tone="danger"] .rowTop { color: var(--danger-soft); }
@@ -83,10 +91,10 @@
   font-size: var(--fs-2xs); line-height: 16px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em;
   color: var(--text-muted); text-align: left; padding: 0 8px 8px; white-space: nowrap;
 }
-.rows th:first-child { min-width: 160px; width: max(160px, 28%); }
+.rows th:first-child { min-width: 160px; width: max(160px, 24%); }
 .rows td { padding: 0 8px; height: 52px; border-top: 1px solid var(--border); vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); }
-.rows .colStatus { width: 164px; }
-.rows .colQuota { width: 25%; }
+.rows .colStatus { width: 148px; }
+.rows .colQuota { width: 30%; }
 .rows .colSpend { width: 92px; }
 .rows .colTrend { width: 72px; }
 .rows .colTokens { width: 64px; }

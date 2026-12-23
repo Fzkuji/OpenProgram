@@ -6,6 +6,7 @@ import { ChevronDown, X } from "lucide-react";
 import { desktopBridge, type QuickEntryAppContext } from "@/lib/desktop/bridge/bridge-api";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useTranslation } from "@/lib/i18n";
+import { readLocal, writeLocal } from "@/lib/storage/local-storage";
 import { SendIcon } from "@/components/chat/composer/icons";
 import { SolarIcon } from "@/components/solar-icons";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import {
   CHECK_SLOT_PAD,
   GROUP_LABEL,
   itemCls,
+  MENU_NOTE,
   MENU_SEPARATOR,
   MENU_TAG,
   MENU_TRAILING,
@@ -46,6 +48,10 @@ type Destination =
   | { kind: "new-chat"; projectId: string; projectName: string }
   | { kind: "session"; sessionId: string; title: string; projectName: string };
 
+type DestinationOption =
+  | { key: string; kind: "project"; project: QuickEntryProject }
+  | { key: string; kind: "session"; session: QuickEntrySession };
+
 const COLLAPSED_WINDOW_HEIGHT = 172;
 const EXPANDED_WINDOW_HEIGHT = 376;
 const LAST_PROJECT_STORAGE_KEY = "op:quick-entry:project";
@@ -73,14 +79,10 @@ function pickInitialProject(
     }
   }
 
-  try {
-    const savedId = window.localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
-    if (savedId) {
-      const saved = projects.find((proj) => proj.id === savedId);
-      if (saved) return { kind: "new-chat", projectId: saved.id, projectName: saved.name };
-    }
-  } catch {
-    /* ignore storage errors */
+  const savedId = readLocal(LAST_PROJECT_STORAGE_KEY);
+  if (savedId) {
+    const saved = projects.find((proj) => proj.id === savedId);
+    if (saved) return { kind: "new-chat", projectId: saved.id, projectName: saved.name };
   }
 
   const def = projects.find((proj) => proj.is_default) || projects[0];
@@ -89,6 +91,8 @@ function pickInitialProject(
     : { kind: "new-chat", projectId: "default", projectName: fallbackLabel };
 }
 
+const optionDomId = (index: number) => `quick-entry-dest-option-${index}`;
+
 export default function QuickEntryOverlayPage() {
   const { text } = useTranslation();
   const [prompt, setPrompt] = useState("");
@@ -96,12 +100,42 @@ export default function QuickEntryOverlayPage() {
   const [targets, setTargets] = useState<QuickEntryTargetsResponse>({ projects: [], recent_sessions: [] });
   const [destination, setDestination] = useState<Destination | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const listboxRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const appContextRef = useRef<QuickEntryAppContext | null>(null);
-  appContextRef.current = appContext;
+  useEffect(() => {
+    appContextRef.current = appContext;
+  }, [appContext]);
 
   const fallbackDefaultName = text("Default", "默认项目");
+
+  const activeDest = useMemo<Destination>(() => destination || {
+    kind: "new-chat" as const,
+    projectId: "default",
+    projectName: fallbackDefaultName,
+  }, [destination, fallbackDefaultName]);
+
+  const flatOptions = useMemo<DestinationOption[]>(() => [
+    ...targets.projects.map((project): DestinationOption => ({
+      key: `project:${project.id}`,
+      kind: "project",
+      project,
+    })),
+    ...targets.recent_sessions.map((session): DestinationOption => ({
+      key: `session:${session.id}`,
+      kind: "session",
+      session,
+    })),
+  ], [targets.projects, targets.recent_sessions]);
+
+  const selectedOptionIndex = useMemo(() => flatOptions.findIndex((opt) => (
+    opt.kind === "project"
+      ? activeDest.kind === "new-chat" && activeDest.projectId === opt.project.id
+      : activeDest.kind === "session" && activeDest.sessionId === opt.session.id
+  )), [activeDest, flatOptions]);
 
   const focusInput = useCallback(() => {
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -109,8 +143,18 @@ export default function QuickEntryOverlayPage() {
 
   const setExpanded = useCallback((open: boolean) => {
     setMenuOpen(open);
+    if (!open) setHighlightedIndex(-1);
     desktopBridge()?.quickEntry?.resize?.(open ? EXPANDED_WINDOW_HEIGHT : COLLAPSED_WINDOW_HEIGHT);
+    if (open) {
+      requestAnimationFrame(() => listboxRef.current?.focus());
+    }
   }, []);
+
+  const effectiveHighlightedIndex = !menuOpen || flatOptions.length === 0
+    ? -1
+    : highlightedIndex >= 0 && highlightedIndex < flatOptions.length
+      ? highlightedIndex
+      : (selectedOptionIndex >= 0 ? selectedOptionIndex : 0);
 
   const refreshTargets = useCallback(async (ctxForDefault: QuickEntryAppContext | null, preserveSelection: boolean) => {
     try {
@@ -161,8 +205,10 @@ export default function QuickEntryOverlayPage() {
   useEffect(() => {
     const qe = desktopBridge()?.quickEntry;
     if (!qe) {
-      void refreshTargets(null, false);
-      focusInput();
+      void Promise.resolve().then(() => {
+        void refreshTargets(null, false);
+        focusInput();
+      });
       return;
     }
     void qe.getContext().then((ctx) => {
@@ -183,18 +229,14 @@ export default function QuickEntryOverlayPage() {
     return off;
   }, [focusInput, refreshTargets, setExpanded]);
 
-  const selectProject = (proj: QuickEntryProject) => {
+  const selectProject = useCallback((proj: QuickEntryProject) => {
     setDestination({ kind: "new-chat", projectId: proj.id, projectName: proj.name });
-    try {
-      window.localStorage.setItem(LAST_PROJECT_STORAGE_KEY, proj.id);
-    } catch {
-      /* ignore */
-    }
+    writeLocal(LAST_PROJECT_STORAGE_KEY, proj.id);
     setExpanded(false);
     focusInput();
-  };
+  }, [focusInput, setExpanded]);
 
-  const selectSession = (sess: QuickEntrySession) => {
+  const selectSession = useCallback((sess: QuickEntrySession) => {
     setDestination({
       kind: "session",
       sessionId: sess.id,
@@ -203,7 +245,39 @@ export default function QuickEntryOverlayPage() {
     });
     setExpanded(false);
     focusInput();
-  };
+  }, [focusInput, setExpanded]);
+
+  const selectOption = useCallback((option: DestinationOption) => {
+    if (option.kind === "project") selectProject(option.project);
+    else selectSession(option.session);
+  }, [selectProject, selectSession]);
+
+  const handleListboxKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (flatOptions.length === 0) return;
+    const moveTo = (next: number) => {
+      setHighlightedIndex(next);
+      optionRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
+    };
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      moveTo(effectiveHighlightedIndex < 0 ? 0 : (effectiveHighlightedIndex + 1) % flatOptions.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      moveTo(effectiveHighlightedIndex <= 0 ? flatOptions.length - 1 : effectiveHighlightedIndex - 1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      moveTo(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      moveTo(flatOptions.length - 1);
+    } else if (e.key === "Enter" || e.key === " ") {
+      if (effectiveHighlightedIndex >= 0 && effectiveHighlightedIndex < flatOptions.length) {
+        e.preventDefault();
+        selectOption(flatOptions[effectiveHighlightedIndex]);
+      }
+    }
+  }, [effectiveHighlightedIndex, flatOptions, selectOption]);
 
   const submit = useCallback(async () => {
     const trimmed = prompt.trim();
@@ -251,12 +325,6 @@ export default function QuickEntryOverlayPage() {
     }
   };
 
-  const activeDest = destination || {
-    kind: "new-chat" as const,
-    projectId: "default",
-    projectName: fallbackDefaultName,
-  };
-
   const contextLabel = appContext?.appName
     ? (appContext.windowTitle ? `${appContext.appName} · ${appContext.windowTitle}` : appContext.appName)
     : "";
@@ -269,6 +337,9 @@ export default function QuickEntryOverlayPage() {
   }, [activeDest, text]);
 
   const sendDisabled = !prompt.trim() || submitting;
+  const activeOptionId = effectiveHighlightedIndex >= 0 && effectiveHighlightedIndex < flatOptions.length
+    ? optionDomId(effectiveHighlightedIndex)
+    : undefined;
 
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground ring-1 ring-inset ring-(color:--popover-ring)">
@@ -294,6 +365,7 @@ export default function QuickEntryOverlayPage() {
               >
                 <SolarIcon name="monitor" size={14} className="text-text-secondary shrink-0" />
                 <span className="truncate">{contextLabel}</span>
+                {/* Inline remove control: 20px (--ui-control-inline) with rounded-sm (6px) concentric inside 24px rounded-md (8px) chip. */}
                 <Button
                   type="button"
                   variant="ghost"
@@ -301,7 +373,7 @@ export default function QuickEntryOverlayPage() {
                   onClick={() => setAppContext(null)}
                   aria-label={text("Detach active app context", "移除当前应用上下文")}
                   title={text("Detach active app context", "移除当前应用上下文")}
-                  className="shrink-0 text-text-muted hover:text-text-primary"
+                  className="size-(--ui-control-inline) shrink-0 rounded-sm text-text-muted hover:text-text-primary"
                 >
                   <X size={12} aria-hidden="true" />
                 </Button>
@@ -319,7 +391,7 @@ export default function QuickEntryOverlayPage() {
             className="shrink-0 text-text-muted hover:text-text-primary"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
-            <X size={14} aria-hidden="true" />
+            <X size={12} aria-hidden="true" />
           </Button>
         </div>
 
@@ -346,10 +418,19 @@ export default function QuickEntryOverlayPage() {
             variant="elevated"
             size="sm"
             aria-expanded={menuOpen}
+            aria-haspopup="listbox"
             aria-label={text("Choose target project or conversation", "选择发送目标（项目或最近对话）")}
             title={destinationSummary}
             onClick={() => setExpanded(!menuOpen)}
-            className="max-w-[340px] justify-start font-medium"
+            onKeyDown={(e) => {
+              if (!menuOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+                e.preventDefault();
+                setExpanded(true);
+              } else if (menuOpen) {
+                handleListboxKeyDown(e);
+              }
+            }}
+            className="min-w-0 max-w-[320px] justify-start font-medium"
           >
             <SolarIcon
               name={activeDest.kind === "session" ? "chat-round-line" : "add-square"}
@@ -365,7 +446,10 @@ export default function QuickEntryOverlayPage() {
           </Button>
 
           <div className="flex shrink-0 items-center gap-[8px]">
-            <span className="hidden sm:inline-flex items-center gap-[4px] text-fs-xs text-text-muted">
+            <span
+              data-quick-entry-kbd-hint=""
+              className="inline-flex items-center gap-[4px] text-fs-xs text-text-muted"
+            >
               <Kbd>Enter</Kbd>
               <span>{text("Send", "发送")}</span>
               <span>·</span>
@@ -389,46 +473,73 @@ export default function QuickEntryOverlayPage() {
 
       <MotionDrawer open={menuOpen} className="min-h-0 flex-1" innerClassName="flex h-full flex-col">
         <div
-          className="flex max-h-[204px] flex-1 flex-col overflow-y-auto border-t border-[var(--border)] p-1"
+          ref={listboxRef}
+          tabIndex={0}
+          className="flex max-h-[204px] flex-1 flex-col overflow-y-auto border-t border-[var(--border)] p-1 outline-none"
           role="listbox"
           aria-label={text("Send destination", "选择发送目标")}
+          aria-activedescendant={activeOptionId}
+          onKeyDown={handleListboxKeyDown}
         >
-          <div className={GROUP_LABEL}>{text("New chat in project", "新建对话到项目")}</div>
-          {targets.projects.map((proj) => {
-            const selected = activeDest.kind === "new-chat" && activeDest.projectId === proj.id;
-            return (
-              <button
-                key={proj.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                onClick={() => selectProject(proj)}
-                className={itemCls(false)}
-              >
-                <SolarIcon name="folder" size={16} className="text-text-secondary shrink-0" />
-                <span className="min-w-0 flex-1 truncate text-left font-medium">{proj.name}</span>
-                {proj.is_default && <span className={MENU_TAG}>{text("Default", "默认")}</span>}
-                <span className={MENU_TRAILING}>
-                  {selected ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
-                </span>
-              </button>
-            );
-          })}
+          {flatOptions.length === 0 ? (
+            <div className={cn(MENU_NOTE, "w-full max-w-none py-4 text-center")}>
+              {text("No projects or recent conversations available.", "暂无可用项目或最近对话。")}
+            </div>
+          ) : null}
+
+          {targets.projects.length > 0 && (
+            <>
+              <div className={GROUP_LABEL}>{text("New chat in project", "新建对话到项目")}</div>
+              {targets.projects.map((proj, projIdx) => {
+                const selected = activeDest.kind === "new-chat" && activeDest.projectId === proj.id;
+                const highlighted = effectiveHighlightedIndex === projIdx;
+                return (
+                  <button
+                    key={proj.id}
+                    id={optionDomId(projIdx)}
+                    ref={(node) => { optionRefs.current[projIdx] = node; }}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={selected}
+                    data-highlighted={highlighted ? "" : undefined}
+                    onMouseEnter={() => setHighlightedIndex(projIdx)}
+                    onClick={() => selectProject(proj)}
+                    className={itemCls(highlighted)}
+                  >
+                    <SolarIcon name="folder" size={16} className="text-[var(--folder-color)] shrink-0" />
+                    <span className="min-w-0 flex-1 truncate text-left font-medium">{proj.name}</span>
+                    {proj.is_default && <span className={MENU_TAG}>{text("Default", "默认")}</span>}
+                    <span className={MENU_TRAILING}>
+                      {selected ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          )}
 
           {targets.recent_sessions.length > 0 && (
             <>
-              <div className={MENU_SEPARATOR} />
+              {targets.projects.length > 0 ? <div className={MENU_SEPARATOR} /> : null}
               <div className={GROUP_LABEL}>{text("Continue recent conversation", "继续最近对话")}</div>
-              {targets.recent_sessions.map((sess) => {
+              {targets.recent_sessions.map((sess, sessIdx) => {
+                const flatIdx = targets.projects.length + sessIdx;
                 const selected = activeDest.kind === "session" && activeDest.sessionId === sess.id;
+                const highlighted = effectiveHighlightedIndex === flatIdx;
                 return (
                   <button
                     key={sess.id}
+                    id={optionDomId(flatIdx)}
+                    ref={(node) => { optionRefs.current[flatIdx] = node; }}
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={selected}
+                    data-highlighted={highlighted ? "" : undefined}
+                    onMouseEnter={() => setHighlightedIndex(flatIdx)}
                     onClick={() => selectSession(sess)}
-                    className={itemCls(false)}
+                    className={itemCls(highlighted)}
                   >
                     <SolarIcon name="chat-round-dots" size={16} className="text-text-secondary shrink-0" />
                     <span className="min-w-0 flex-1 truncate text-left">{sess.title}</span>

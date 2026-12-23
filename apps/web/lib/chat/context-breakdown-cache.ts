@@ -58,9 +58,15 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-function touch(key: string, value: ContextBreakdown): void {
+function publish(key: string, value: ContextBreakdown, latestKey?: string): void {
   cache.delete(key);
   cache.set(key, value);
+  // A subscriber can already be reading this session before it knows the
+  // head. Publish both keys within the same capacity limit and notify once.
+  if (latestKey) {
+    cache.delete(latestKey);
+    cache.set(latestKey, value);
+  }
   while (cache.size > CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
@@ -74,6 +80,15 @@ export function subscribeContextBreakdownCache(listener: () => void): () => void
   return () => {
     listeners.delete(listener);
   };
+}
+
+/** A React snapshot read must not promote a key on unrelated notifications. */
+export function peekContextBreakdownCache(
+  sessionId: string,
+  headId?: string | null,
+): ContextBreakdown | null {
+  return cache.get(JSON.stringify([sessionId, headId ?? null]))
+    ?? cache.get(JSON.stringify([sessionId, null])) ?? null;
 }
 
 export function readContextBreakdownCache(
@@ -105,13 +120,10 @@ export function writeContextBreakdownCache(
   headId: string | null | undefined,
   value: ContextBreakdown,
 ): void {
-  touch(JSON.stringify([sessionId, headId ?? null]), value);
-  if (headId != null) {
-    // Session-latest copy so a panel that opens before head_id arrives
-    // still paints immediately.
-    const latestKey = JSON.stringify([sessionId, null]);
-    cache.set(latestKey, value);
-  }
+  publish(
+    JSON.stringify([sessionId, headId ?? null]), value,
+    headId != null ? JSON.stringify([sessionId, null]) : undefined,
+  );
 }
 
 type ContextBreakdownFetcher = (
@@ -126,7 +138,7 @@ export async function refreshContextBreakdown(
   fetcher: ContextBreakdownFetcher = (url, init) => fetch(url, init),
 ): Promise<ContextBreakdown | null> {
   const key = JSON.stringify([sessionId, headId ?? null]);
-  const cached = cache.get(key) ?? cache.get(JSON.stringify([sessionId, null])) ?? null;
+  const cached = peekContextBreakdownCache(sessionId, headId);
   const requestToken = Symbol();
   latestRequest.set(key, requestToken);
   const isCurrent = () => latestRequest.get(key) === requestToken;
@@ -228,7 +240,7 @@ export function warmDraftContextBreakdown(
     .then((data) => {
       if (latestRequest.get(key) === token && !data.error) {
         draftGenByKey.set(key, gen);
-        touch(key, data);
+        publish(key, data);
       }
     })
     .catch(() => undefined)

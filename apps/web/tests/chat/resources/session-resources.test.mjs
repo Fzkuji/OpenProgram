@@ -714,11 +714,11 @@ test("the preview follows a desktop app the Agent operates, then the next Page",
 
   const shown = ingestNativeWindow({
     session_id: "a", execution_id: "exec", window_id: 34327, pid: 9, app_name: "WeChat",
-    sequence: 1, has_frame: true,
+    sequence: 1, has_frame: true, frame_id: "shot-1",
   });
   assert.equal(nativeWindowPreview("a", "br-a"), 34327);
   assert.equal(followPreviewBinding("a", "br-a", sessionTabs), null, "the Page preview steps aside");
-  assert.equal(nativeWindowFrameUrl(shown), "/api/session/a/native-window/frame?window_id=34327&v=1");
+  assert.equal(nativeWindowFrameUrl(shown), "/api/session/a/native-window/frame?window_id=34327&v=shot-1");
   assert.equal(ingestNativeWindow({ ...shown, session_id: "a", window_id: 1, app_name: "Old", sequence: 1 }).windowId,
     34327, "a repeated or older event changes nothing");
 
@@ -874,6 +874,7 @@ test("WS reconnect re-hydrates pre-cached native windows across connection epoch
     assert.deepEqual(fetched, ["/api/session/s-reconn/native-window"]);
     assert.equal(nwStore.useNativeWindows.getState().windows["s-reconn"]?.windowId, 20);
     assert.equal(nwStore.useNativeWindows.getState().windows["s-reconn"]?.sequence, 2);
+    assert.equal(latestFollowTarget("s-reconn", null), "native:20");
 
     // Switching to s-second after reconnect also re-hydrates it once in the new epoch:
     nwStore.watchNativeWindowSession("s-second", fetcher);
@@ -985,7 +986,7 @@ test("Worker restart sequence reset, stale-epoch in-flight hydration guard, and 
       "stale-epoch HTTP response must not be ingested after connectionEpoch moved on",
     );
 
-    // 3. Synchronous duplicate watchNativeWindowSession calls in the same epoch (AppShell + AppPreviewPip) share 1 GET:
+    // 3. Synchronous duplicate watchNativeWindowSession calls in the same epoch share one GET:
     let dedupFetches = 0;
     let releaseDedup;
     const dedupGate = new Promise((r) => { releaseDedup = r; });
@@ -1012,6 +1013,20 @@ test("Worker restart sequence reset, stale-epoch in-flight hydration guard, and 
     assert.equal(dedupFetches, 1, "two synchronous watchNativeWindowSession calls in the same epoch must share one HTTP GET");
     assert.equal(nwStore.useNativeWindows.getState().windows["s-dedup"]?.windowId, 333);
     assert.equal(nwStore.useNativeWindows.getState().windows["s-dedup"]?.sequence, 1);
+
+    // 4. The preview mounts after the page was told that there is no window: that answer is not asked for again.
+    let emptyFetches = 0;
+    const emptyFetcher = async () => { emptyFetches += 1; return { window: null }; };
+    nwStore.watchNativeWindowSession("s-none", emptyFetcher);
+    await new Promise((r) => setTimeout(r, 15));
+    nwStore.watchNativeWindowSession("s-none", emptyFetcher);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(emptyFetches, 1);
+    // Another conversation was watched meanwhile: the answer may be old, so it is read again.
+    nwStore.watchNativeWindowSession("s-dedup", dedupFetcher);
+    nwStore.watchNativeWindowSession("s-none", emptyFetcher);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(emptyFetches, 2);
   } finally {
     globalThis.window = prevWindow;
   }
@@ -1088,4 +1103,248 @@ test("an @ names the pages this conversation's Resources list, all of them and n
   const live = listed.find(page => page.id === "w:3");
   assert.deepEqual(live, { id: "w:3", title: "Live title", url: "https://3.test/live", faviconUrl: "data:,x" });
   assert.deepEqual(resourcePages("b", []).map(page => page.title), ["Other"]);
+});
+
+test("a dismissal before branch recovery applies once and can be cancelled by an explicit reopen", async () => {
+  const { nativeWindowPreview, setViewedBranch } = await import("../../../lib/chat/resources/session-resources.ts");
+  for (const reopen of [false, true]) {
+    resetBrowserResources();
+    followNativeWindow("a", 7);
+    const recovery = recoverSessionResources("a", async () => ({ items: [], current_branch_id: "br-a" }));
+    hideResourcePreview("a", null);
+    if (reopen) showResourcePreview("a", null);
+    await recovery;
+    followNativeWindow("a", 7);
+    assert.equal(nativeWindowPreview("a", "br-a"), reopen ? 7 : null);
+    setViewedBranch("a", "br-b");
+    followNativeWindow("a", 8);
+    assert.equal(nativeWindowPreview("a", "br-b"), 8);
+    setViewedBranch("a", "br-a");
+    assert.equal(nativeWindowPreview("a", "br-a"), reopen ? 7 : null);
+  }
+});
+
+test("a late resource snapshot cannot move the active branch back", async () => {
+  const { setViewedBranch, viewedBranchFor } = await import("../../../lib/chat/resources/session-resources.ts");
+  resetBrowserResources();
+  setViewedBranch("a", "br-a");
+  const recovery = recoverSessionResources("a", async () => ({ items: [], current_branch_id: "br-a" }));
+  setViewedBranch("a", "br-b");
+  await recovery;
+  assert.equal(viewedBranchFor("a"), "br-b");
+});
+
+const nativeFrame = (sequence, session_id = "a") => ({
+  session_id, window_id: 7, pid: 1, app_name: "Notes", sequence, has_frame: true,
+});
+
+test("what was operated before a conversation's branch is known is previewed on the branch the first read names", async () => {
+  const { appPreviewTarget, followAppTarget, setViewedBranch } = await import("../../../lib/chat/resources/session-resources.ts");
+  resetBrowserResources();
+  // A page read before the branch: the operation arrives for a conversation nobody has opened yet.
+  followNativeWindow("a", 7);
+  setViewedBranch("a", "br-a");
+  assert.equal(appPreviewTarget("a", "br-a"), "native:7");
+  // It belongs to that branch from now on, not to the next one too.
+  setViewedBranch("a", "br-b");
+  assert.equal(appPreviewTarget("a", "br-b"), null);
+  setViewedBranch("a", null);
+  setViewedBranch("a", "br-c");
+  assert.equal(appPreviewTarget("a", "br-c"), null);
+
+  // The branch's own pin, its own later operation and its dismissal keep their precedence.
+  followAppTarget("pinned", "terminal:1");
+  selectResourcePreview("pinned", "br", "page");
+  setViewedBranch("pinned", "br");
+  assert.equal(appPreviewTarget("pinned", "br"), null);
+  assert.equal(getPreviewPreference("pinned", "br").targetId, "page");
+  followAppTarget("hidden", "application:1");
+  hideResourcePreview("hidden", "br");
+  setViewedBranch("hidden", "br");
+  assert.equal(appPreviewTarget("hidden", "br"), null);
+  assert.equal(showResourcePreview("hidden", "br").targetId, "application:1");
+});
+
+test("of what was operated before the branch is known, the latest is previewed", async () => {
+  const { appPreviewTarget, followAppTarget, setViewedBranch } = await import("../../../lib/chat/resources/session-resources.ts");
+  const page = (id, sequence) => ingestBrowserResource({
+    ...browserItem(), id, sequence, last_operation: { id: `op-${id}`, action: "click", phase: "dispatched" },
+  }, "a");
+  resetBrowserResources();
+  // The page names its branch, the window does not.
+  page("assoc-a", 1);
+  followNativeWindow("a", 7);
+  setViewedBranch("a", "br-a");
+  assert.equal(appPreviewTarget("a", "br-a"), "native:7");
+
+  resetBrowserResources();
+  followAppTarget("a", "terminal:1");
+  page("assoc-b", 2);
+  setViewedBranch("a", "br-a");
+  assert.equal(latestFollowTarget("a", "br-a"), "assoc-b");
+  assert.equal(appPreviewTarget("a", "br-a"), null);
+});
+
+test("a window read begun before the branch is known is previewed on the first one named, whichever answer is first", async () => {
+  const { hydrateNativeWindow, resetNativeWindowStore } = await import("../../../lib/browser/control/native-window-store.ts");
+  const { appPreviewTarget, setViewedBranch } = await import("../../../lib/chat/resources/session-resources.ts");
+  for (const named of [[], ["br-a"], ["br-a", "br-b"]]) {
+    resetBrowserResources();
+    resetNativeWindowStore();
+    const read = hydrateNativeWindow("a", async () => ({ window: nativeFrame(1) }));
+    for (const branch of named) setViewedBranch("a", branch);
+    await read;
+    if (!named.length) setViewedBranch("a", "br-a");
+    // Switched on before the answer: the window is not this branch's.
+    const viewed = named.at(-1) ?? "br-a";
+    assert.equal(appPreviewTarget("a", viewed), viewed === "br-a" ? "native:7" : null, named.join());
+  }
+  // The read reports the past: it does not take over from a page operated meanwhile.
+  resetBrowserResources();
+  resetNativeWindowStore();
+  const read = hydrateNativeWindow("a", async () => ({ window: nativeFrame(1) }));
+  ingestBrowserResource(browserItem({ last_operation: { id: "op-page", action: "click", phase: "dispatched" } }), "a");
+  await read;
+  setViewedBranch("a", "br-a");
+  assert.equal(latestFollowTarget("a", "br-a"), "assoc-a");
+  resetNativeWindowStore();
+});
+
+test("restored native frames do not displace a newly chosen page or follow into another branch", async () => {
+  const { hydrateNativeWindow, resetNativeWindowStore, useNativeWindows } = await import("../../../lib/browser/control/native-window-store.ts");
+  const { setViewedBranch } = await import("../../../lib/chat/resources/session-resources.ts");
+  for (const branch of ["br-a", "br-b"]) {
+    resetBrowserResources();
+    resetNativeWindowStore();
+    setViewedBranch("a", "br-a");
+    const hydration = hydrateNativeWindow("a", async () => ({ window: nativeFrame(1) }));
+    if (branch === "br-a") previewResource("a", "br-a", "assoc-a");
+    else setViewedBranch("a", branch);
+    await hydration;
+    assert.equal(useNativeWindows.getState().windows.a.windowId, 7);
+    assert.equal(latestFollowTarget("a", branch), branch === "br-a" ? "assoc-a" : null);
+    assert.equal(getPreviewPreference("a", branch).targetId, branch === "br-a" ? "assoc-a" : null);
+  }
+});
+
+test("native recovery accepts only the requested session in the current connection", async () => {
+  const { hydrateNativeWindow, resetNativeWindowStore, useNativeWindows } = await import("../../../lib/browser/control/native-window-store.ts");
+  resetBrowserResources();
+  resetNativeWindowStore();
+  const old = hydrateNativeWindow("a", async () => ({ window: nativeFrame(100) }));
+  resetNativeWindowStore();
+  await old;
+  assert.deepEqual(useNativeWindows.getState().windows, {});
+  await hydrateNativeWindow("a", async () => ({ window: nativeFrame(5, "b") }));
+  assert.deepEqual(useNativeWindows.getState().windows, {});
+  const restored = await hydrateNativeWindow("a", async () => ({ window: nativeFrame(1) }));
+  assert.equal(restored.windowId, 7);
+  assert.equal(latestFollowTarget("a", null), "native:7");
+});
+
+test("100 successive native frames update the image with just one preference write", async () => {
+  const { ingestNativeWindow, resetNativeWindowStore, useNativeWindows } = await import("../../../lib/browser/control/native-window-store.ts");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  let writes = 0;
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    setItem(key) { if (key === "openprogram.resource-preview") writes++; },
+  } });
+  try {
+    resetBrowserResources();
+    resetNativeWindowStore();
+    for (let i = 1; i <= 100; i++) ingestNativeWindow(nativeFrame(i));
+    assert.equal(useNativeWindows.getState().windows.a.sequence, 100);
+    assert.equal(writes, 1);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+    resetNativeWindowStore();
+    resetBrowserResources();
+  }
+});
+
+test("a reset retires an outstanding resource read without swallowing its successor", async () => {
+  const { viewedBranchFor } = await import("../../../lib/chat/resources/session-resources.ts");
+  resetBrowserResources();
+  const old = recoverSessionResources("a", async () => ({ items: [browserItem()], current_branch_id: "br-a" }));
+  resetBrowserResources();
+  const current = recoverSessionResources("a", async () => ({ items: [], current_branch_id: "br-b" }));
+  await Promise.all([old, current]);
+  assert.equal(viewedBranchFor("a"), "br-b");
+  assert.deepEqual(useBrowserResourceStore.getState().rows, {});
+});
+
+test("disconnected reads cannot overwrite the reconnected resource snapshot", async () => {
+  const { viewedBranchFor } = await import("../../../lib/chat/resources/session-resources.ts");
+  resetBrowserResources();
+  const old = recoverSessionResources("a", async () => ({ items: [browserItem()], current_branch_id: "br-a" }));
+  setBrowserConnection(false);
+  setBrowserConnection(true);
+  const current = recoverSessionResources("a", async () => ({ items: [], current_branch_id: "br-b" }));
+  await Promise.all([old, current]);
+  assert.equal(viewedBranchFor("a"), "br-b");
+  assert.deepEqual(useBrowserResourceStore.getState().rows, {});
+});
+
+test("retiring preview reads aborts the underlying requests even if the transport later resolves", async () => {
+  const { hydrateNativeWindow, resetNativeWindowStore, useNativeWindows } = await import("../../../lib/browser/control/native-window-store.ts");
+  resetBrowserResources();
+  resetNativeWindowStore();
+  const signals = [];
+  const native = hydrateNativeWindow("a", async (_url, init) => {
+    signals.push(init.signal);
+    return { window: nativeFrame(1) };
+  });
+  const resources = recoverSessionResources("a", async (_url, init) => {
+    signals.push(init.signal);
+    return { items: [browserItem()] };
+  });
+  resetNativeWindowStore();
+  setBrowserConnection(false);
+  await Promise.all([native, resources]);
+  assert.deepEqual(signals.map(signal => signal?.aborted), [true, true]);
+  assert.deepEqual(useNativeWindows.getState().windows, {});
+  assert.deepEqual(useBrowserResourceStore.getState().rows, {});
+  resetBrowserResources();
+});
+
+test("a live native action during a read keeps its own image and selection", async () => {
+  const { hydrateNativeWindow, ingestNativeWindow, resetNativeWindowStore, useNativeWindows } = await import("../../../lib/browser/control/native-window-store.ts");
+  resetBrowserResources();
+  resetNativeWindowStore();
+  const old = hydrateNativeWindow("a", async () => ({ window: nativeFrame(8) }));
+  ingestNativeWindow({ ...nativeFrame(7), window_id: 99, app_name: "Calendar" });
+  await old;
+  assert.equal(useNativeWindows.getState().windows.a.windowId, 99);
+  assert.equal(latestFollowTarget("a", null), "native:99");
+  resetNativeWindowStore();
+  resetBrowserResources();
+});
+
+test("ending a native window watch retires its pending read without retiring a later owner", async (t) => {
+  const { watchNativeWindowSession, resetNativeWindowStore, useNativeWindows } = await import("../../../lib/browser/control/native-window-store.ts");
+  resetBrowserResources();
+  resetNativeWindowStore();
+  t.after(() => { resetNativeWindowStore(); resetBrowserResources(); });
+  const reads = [];
+  const fetcher = async (_url, init) => new Promise(resolve => reads.push({ signal: init.signal, resolve }));
+  const old = watchNativeWindowSession("a", fetcher);
+  const stop = watchNativeWindowSession("b", fetcher);
+  assert.equal(reads[0].signal.aborted, true);
+  old();
+  assert.equal(reads[1].signal.aborted, false);
+  stop();
+  assert.equal(reads[1].signal.aborted, true);
+  const next = watchNativeWindowSession("a", fetcher);
+  const release = watchNativeWindowSession("a", fetcher);
+  next();
+  assert.equal(reads.length, 3);
+  assert.equal(reads[2].signal.aborted, false, "cleanup cannot abort a new owner of the same watch");
+  reads[2].resolve({ window: { ...nativeFrame(1), execution_id: "new" } });
+  reads[0].resolve({ window: { ...nativeFrame(90), execution_id: "old" } });
+  reads[1].resolve({ window: nativeFrame(2, "b") });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(useNativeWindows.getState().windows.a.executionId, "new");
+  assert.equal(useNativeWindows.getState().windows.b, undefined);
+  release();
 });

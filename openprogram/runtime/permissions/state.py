@@ -5,9 +5,11 @@ only approval authority. Admission identity and runtime contracts are immutable.
 """
 from __future__ import annotations
 
-from typing import Any
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Iterator
 
-from openprogram.runtime.permissions.modes import VALID_PERMISSION, resolve_mode
+from openprogram.runtime.permissions.modes import VALID_PERMISSION, normalize_permission, resolve_mode
 
 
 class PermissionUpdateError(ValueError):
@@ -16,11 +18,38 @@ class PermissionUpdateError(ValueError):
         super().__init__(code)
 
 
+#: Each session's settings as read inside ``one_reading``; None outside of it.
+_rows: ContextVar[dict[str, dict] | None] = ContextVar("openprogram_permission_rows", default=None)
+
+
+@contextmanager
+def one_reading() -> Iterator[None]:
+    """Inside, a session's settings are read once, so its mode and its rules are of one moment.
+
+    Only around code that decides at once: a change made meanwhile counts
+    from the next reading, so nothing in the block may wait or keep it.
+    """
+    token = _rows.set({})
+    try:
+        yield
+    finally:
+        _rows.reset(token)
+
+
+def session_row(session_id: str) -> dict[str, Any]:
+    """The session's settings as they are now, empty for no session."""
+    rows = _rows.get()
+    if rows is not None and session_id in rows:
+        return rows[session_id]
+    from openprogram.runtime.context.session_database import default_db
+    row = default_db().get_session(session_id) or {}
+    if rows is not None:
+        rows[session_id] = row
+    return row
+
+
 def permission_state(session_id: str, *, db=None, branch_id: str | None = None) -> dict[str, Any]:
-    if db is None:
-        from openprogram.runtime.context.session_database import default_db
-        db = default_db()
-    row = db.get_session(session_id) or {}
+    row = session_row(session_id) if db is None else (db.get_session(session_id) or {})
     if branch_id:
         from openprogram.state.store.session.branch_config import config_for_branch
         row = config_for_branch(row, branch_id)
@@ -35,7 +64,8 @@ def permission_state_from_row(session_id: str, row: dict[str, Any]) -> dict[str,
             raise PermissionUpdateError("invalid_permission_state")
         return dict(state)
     from openprogram.runtime.permissions.session_facts import facts
-    return {"mode": resolve_mode(row.get("permission_mode"), facts().project_defaults(session_id).get("permission_mode")),
+    own = normalize_permission(row.get("permission_mode"))
+    return {"mode": own or resolve_mode(None, facts().project_defaults(session_id).get("permission_mode")),
             "version": 0}
 
 
@@ -88,3 +118,25 @@ def update_permission(session_id: str, mode: str, expected_version: int, actor: 
     if result is None:
         raise PermissionUpdateError("permission_update_failed")
     return result
+
+
+def leave_plan(session_id: str, actor: dict, *, branch_id: str | None = None) -> str | None:
+    """Put a branch's mode back to what it was before Plan, once its plan is approved.
+
+    ``branch_id`` is the branch the turn runs on, which need not be the
+    selected one. The mode now set, or ``None`` where the branch is not in Plan.
+    """
+    from openprogram.runtime.events import emit_ws_frame
+    from openprogram.runtime.permissions.modes import global_default_permission
+
+    state = permission_state(session_id, branch_id=branch_id)
+    if state["mode"] != "plan":
+        return None
+    updated = update_permission(session_id, state.get("before_plan") or global_default_permission(), state["version"],
+                                actor, branch_id=branch_id)
+    # Every open window that shows the branch follows, as when the owner picks a mode.
+    active = session_row(session_id).get("active_branch_id")
+    emit_ws_frame({"type": "permission_changed", "data": {
+        "session_id": session_id, "action": "set_permission", "mode": updated["mode"],
+        "version": updated["version"], "branch_id": branch_id or active, "active_branch_id": active}})
+    return str(updated["mode"])

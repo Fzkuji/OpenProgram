@@ -423,6 +423,7 @@ def _build_execution_spec(
     *, kind: str, body: str, cwd: str, entry_id: str,
     authority: dict[str, Any], memory_refs: list[dict[str, str]] | None = None,
     wake: bool = False, origin: tuple[str, str] | None = None,
+    origin_execution_id: str | None = None,
     watch: str | None = None,
     input_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -468,6 +469,8 @@ def _build_execution_spec(
         if wake and not session_id:
             raise ValueError("a reminder that wakes the agent must be set from a conversation")
         spec.update({"session_id": session_id, "agent_id": agent_id, "wake": bool(wake)})
+        if wake and origin_execution_id:
+            spec["origin_execution_id"] = origin_execution_id
     elif kind == "workflow":
         spec["session_id"] = session_id or f"workflow-{entry_id}"
     spec["spec_hash"] = _json_hash(spec)
@@ -529,6 +532,11 @@ def _verify_execution_spec(
         and (value["session_id"] or not value["wake"])
     ):
         return None, "reminder execution spec needs a session to wake"
+    if "origin_execution_id" in value and not (
+        kind == "reminder" and value.get("wake")
+        and isinstance(value["origin_execution_id"], str) and value["origin_execution_id"].strip()
+    ):
+        return None, "invalid reminder origin"
     try:
         from openprogram.state.memory.references import normalize as normalize_memory_refs
 

@@ -16,6 +16,7 @@ import { ControlTips } from "./control-tips";
 import { CenterTabStrip } from "./center-tabs/strip/center-tab-strip";
 import { CanvasControls } from "./center-tabs/canvas/canvas-controls";
 import { playCanvasTransition } from "@/lib/tabs/canvas/canvas-transition";
+import { resolveFullscreenTarget } from "@/lib/tabs/canvas/canvas-fullscreen";
 import { sessionForShellReturn } from "@/lib/tabs/navigation/shell-session";
 import { canvasCssGeometry, leaves, rowLayout } from "@/lib/tabs/canvas/canvas-layout";
 import { smallCanvasPanes, useCenterBodySize, watchCenterBodySize } from "@/lib/tabs/canvas/center-body-size";
@@ -63,7 +64,9 @@ import { enterExclusiveCoverageMode, renderHistoryGraph } from "@/lib/runtime-br
 import { initOverlayScrollbars } from "@/lib/runtime-bridge/dom/scrollbar";
 import { hostPaintsRows } from "@/lib/chat/history/message-window";
 import { profiled } from "@/lib/perf/profiled";
+import { readAhead } from "@/lib/net/read-ahead";
 import { onStartupReady } from "@/lib/net/startup-ready";
+import { useStartupReady } from "@/lib/net/use-startup-ready";
 
 /** A tab pane whose code is still on its way: the empty pane, no text. Read
  *  once the shell has settled, so normally seen only for a tab restored at start. */
@@ -255,18 +258,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const routeBatchSize = isProd ? 2 : 1;
     const routeSpacing = isProd ? 200 : 800;
 
-    function warmPartBatch(index: number) {
-      const parts = shellParts();
-      if (cancelled || index >= parts.length) return;
-      const end = Math.min(index + 2, parts.length);
-      for (const load of parts.slice(index, end)) {
-        load().catch((error: unknown) => console.warn("[app-shell] reading a part ahead failed", error));
-      }
-      if (end < parts.length) {
-        scheduleTimer(() => scheduleIdle(() => warmPartBatch(end)), partSpacing);
-      }
-    }
-
     function warmRouteBatch(i: number) {
       if (cancelled) return;
       let sent = 0;
@@ -290,8 +281,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
     const cancelWait = onStartupReady(() => {
       if (cancelled) return;
-      scheduleTimer(() => scheduleIdle(() => warmPartBatch(0)), 600);
-      scheduleTimer(() => scheduleIdle(() => warmRouteBatch(0)), 1200);
+      const later = (next: () => void, ms: number) => scheduleTimer(() => scheduleIdle(next), ms);
+      later(() => {
+        void readAhead(shellParts(), { later, spacing: partSpacing }).then((quick) => {
+          if (quick) warmRouteBatch(0);
+        });
+      }, 600);
     });
     return () => {
       cancelled = true;
@@ -330,8 +325,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Mount targets for chat-page React portals rendered directly by PageShell.
   const touchPhone = useTouchPhone();
   const phoneViewport = usePhoneViewport();
-  const [startupSettled, setStartupSettled] = useState(false);
-  useEffect(() => onStartupReady(() => setStartupSettled(true), 2500), []);
+  const startupSettled = useStartupReady();
   const hasRewindFlow = useRewindStore((s) => Boolean(s.flow));
   const hasRewindPicker = useRewindStore((s) => Boolean(s.picker));
   const hasWebTabPip = useWebTabPip((s) => Boolean(s.tabId || s.backgroundTabId));
@@ -493,7 +487,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const activeId = useCenterTabs((s) => s.activeId);
   const activeTab = tabs.find((tab) => tab.id === activeId);
   const watchedNativeSessionId = resolveWatchedNativeWindowSession(tabs, activeId, currentSessionId);
-  useEffect(() => { watchNativeWindowSession(watchedNativeSessionId); }, [watchedNativeSessionId]);
+  // The window an Agent operates floats over the page: read after what the page shows.
+  useEffect(() => watchNativeWindowSession(startupSettled ? watchedNativeSessionId : null),
+    [startupSettled, watchedNativeSessionId]);
   // An application window that is a conversation (Auto Research) has no right sidebar.
   const applicationHoldsChat = useHoldsOwnConversation(
     activeTab?.kind === "application" ? activeTab.applicationInstanceId : null);
@@ -542,13 +538,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     sessionPaneIndex < 0 && activeTabDagView && activeId
       ? panes.findIndex((pane) => pane.kind === "peer" && pane.tabId === activeId)
       : -1;
+  const fullscreenTarget = resolveFullscreenTarget(panes, activeId, activeTabDagView);
   const showChat = isChatRoute(pathname);
   const paintRows = hostPaintsRows(showChat, sessionPaneIndex, activeTabDagView);
   const hasFileTab = tabs.some((tab) => tab.kind === "file");
   const [mountFilePanes, setMountFilePanes] = useState(hasFileTab);
-  useEffect(() => {
-    if (hasFileTab && !mountFilePanes) setMountFilePanes(true);
-  }, [hasFileTab, mountFilePanes]);
+  if (hasFileTab && !mountFilePanes) setMountFilePanes(true);
   // Paint-gate treats ancestor `display:none` (split / non-chat route) as
   // hidden. DagView only flushes on `visible`, which stays true across
   // those. Flush here when the host is actually on screen.
@@ -722,6 +717,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 ? panes[sessionPaneIndex].activeTabId
                 : activePeerIndex >= 0 ? (activeId ?? undefined) : undefined
             }
+            data-fullscreen-target={fullscreenTarget?.host === "chat" ? "true" : undefined}
             data-center-view={activeTabDagView ? "dag" : "session"}
             style={
               sessionPaneIndex >= 0
@@ -747,6 +743,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <div
                     key={pane.key}
                     data-center-tab-id={pane.tabId}
+                    data-fullscreen-target={
+                      fullscreenTarget?.host === "peer" && fullscreenTarget.tabId === pane.tabId
+                        ? "true"
+                        : undefined
+                    }
                     data-page-surface={pane.kind === "peer" ? undefined : ""}
                     onPointerDownCapture={() => useCenterTabs.getState().setActive(pane.tabId)}
                     className={centerPaneClassName(index)}

@@ -86,6 +86,8 @@ export type PreviewPreference = {
   targetId: string | null;
   mode: "follow" | "manual";
   hidden: boolean;
+  /** The conversation was dismissed before its first branch was identified. */
+  pendingDismissal?: true;
   expanded: boolean;
 };
 
@@ -109,7 +111,7 @@ export const NATIVE_WINDOW_TARGET = "native:";
 export const TERMINAL_TARGET = "terminal:";
 /** A built-in application instance the Agent used, by instance id. */
 export const APPLICATION_TARGET = "application:";
-const isAppTarget = (target: string | null | undefined) =>
+const isAppTarget = (target: string | null | undefined): target is string =>
   !!target && (target.startsWith(NATIVE_WINDOW_TARGET) || target.startsWith(TERMINAL_TARGET)
     || target.startsWith(APPLICATION_TARGET));
 
@@ -124,6 +126,8 @@ type BrowserResourceState = {
   ingestClock: number;
   rowClock: Record<string, number>;
   viewedBranch: Record<string, string | null>;
+  /** The branch that ended the last time without a known one. */
+  firstBranch: Record<string, string>;
   latestFollow: Record<string, string>;
   seenOperations: Record<string, string>;
   preferences: Record<string, PreviewPreference>;
@@ -153,6 +157,7 @@ export const useBrowserResourceStore = create<BrowserResourceState>(() => ({
   ingestClock: 0,
   rowClock: {},
   viewedBranch: {},
+  firstBranch: {},
   latestFollow: {},
   seenOperations: {},
   preferences: readStoredPreferences(),
@@ -190,6 +195,10 @@ function writePref(sessionId: string, branchId: string | null, patch: Partial<Pr
   const key = prefKey(sessionId, branchId);
   const current = useBrowserResourceStore.getState();
   const next = { ...defaultPref(), ...current.preferences[key], ...patch };
+  if (patch.hidden === true && branchId === null && current.viewedBranch[sessionId] === undefined) {
+    next.pendingDismissal = true;
+  }
+  if (!next.hidden) delete next.pendingDismissal;
   const preferences = { ...current.preferences, [key]: next };
   useBrowserResourceStore.setState({ ...transition, preferences });
   persistPreferences(preferences);
@@ -468,12 +477,21 @@ function advanceFollow(sessionId: string, branchId: string | null, target: strin
   const key = prefKey(sessionId, branchId);
   const state = useBrowserResourceStore.getState();
   if (operation && state.seenOperations[target] === operation) return;
+  // A new native frame is published by its own store. Saving the entire
+  // preference catalog on every frame would block the browser's main thread.
+  const pref = state.preferences[key];
+  const unchanged = pref?.mode === "manual" || pref?.targetId === target;
+  // A target still waiting for its branch is older than this one. Dropped
+  // here, it can never replace a later target when a branch is named.
+  const { [prefKey(sessionId, null)]: waiting, ...assigned } = state.latestFollow;
+  const recorded = branchId && isAppTarget(waiting) ? assigned : state.latestFollow;
+  if (!operation && unchanged && recorded === state.latestFollow && recorded[key] === target) return;
   const transition = {
     ...(operation ? { seenOperations: { ...state.seenOperations, [target]: operation } } : {}),
-    latestFollow: { ...state.latestFollow, [key]: target },
+    latestFollow: { ...recorded, [key]: target },
     followEpoch: state.followEpoch + 1,
   };
-  if (state.preferences[key]?.mode === "manual") useBrowserResourceStore.setState(transition);
+  if (unchanged) useBrowserResourceStore.setState(transition);
   else writePref(sessionId, branchId, { targetId: target }, transition);
 }
 
@@ -579,12 +597,14 @@ export function ingestBrowserResource(
 
 export function resetBrowserResources(sessionId?: string): void {
   if (sessionId === undefined) {
+    invalidateResourceReads();
     for (const resourceId of optimisticCloseTimers.keys()) clearOptimisticClose(resourceId);
     useBrowserResourceStore.setState({
       rows: {},
       ingestClock: 0,
       rowClock: {},
       viewedBranch: {},
+      firstBranch: {},
       latestFollow: {},
       seenOperations: {},
       preferences: {},
@@ -728,7 +748,13 @@ export function sessionResourceView(sessionId: string | null, state: ResourceVie
   };
 }
 
-const recovering = new Map<string, Promise<void>>();
+const recovering = new Map<string, { controller: AbortController; promise: Promise<void> }>();
+
+function invalidateResourceReads(): void {
+  const pending = [...recovering.values()];
+  recovering.clear();
+  for (const { controller } of pending) controller.abort();
+}
 
 /** Read a conversation's resources. The read is costly on the server, and
  *  restoration, the poll and branch changes can each ask at once: callers
@@ -738,10 +764,13 @@ export function recoverSessionResources(
   get?: (url: string, init?: RequestInit) => Promise<unknown>,
 ): Promise<void> {
   const pending = recovering.get(sessionId);
-  if (pending) return pending;
-  const request = readSessionResources(sessionId, get).finally(() => recovering.delete(sessionId));
-  recovering.set(sessionId, request);
-  return request;
+  if (pending) return pending.promise;
+  const controller = new AbortController();
+  const promise = readSessionResources(sessionId, controller.signal, get).finally(() => {
+    if (recovering.get(sessionId)?.controller === controller) recovering.delete(sessionId);
+  });
+  recovering.set(sessionId, { controller, promise });
+  return promise;
 }
 
 /** The conversations on screen: the ones whose resources are kept fresh.
@@ -759,23 +788,29 @@ export function resourcesShownFor(sessionId: string): boolean {
 
 async function readSessionResources(
   sessionId: string,
+  signal: AbortSignal,
   get?: (url: string, init?: RequestInit) => Promise<unknown>,
 ): Promise<void> {
   const begunClock = beginResourceSnapshotClock();
+  const branch = useBrowserResourceStore.getState().viewedBranch[sessionId];
   try {
     const send = get ?? (await import("../../net/fetch-client.ts")).jsonFetch;
     const data = await send(
       `/api/session/${encodeURIComponent(sessionId)}/resources`,
-      { cache: "no-store" },
+      { cache: "no-store", signal },
     ) as {
       items?: BackendResource[];
       item?: BackendResource;
       current_branch_id?: string | null;
     };
+    if (signal.aborted) return;
     const items = Array.isArray(data.items) ? data.items : data.item ? [data.item] : [];
     applyResourceSnapshot(items, sessionId, { begunClock });
-    if (data.current_branch_id !== undefined) setViewedBranch(sessionId, data.current_branch_id || null);
+    if (data.current_branch_id !== undefined && useBrowserResourceStore.getState().viewedBranch[sessionId] === branch) {
+      setViewedBranch(sessionId, data.current_branch_id || null);
+    }
   } catch (error) {
+    if (signal.aborted) return;
     completeResourceSnapshot(sessionId, { ok: false });
     throw error;
   }
@@ -818,10 +853,40 @@ export function listedBrowserResources(): SessionResource[] {
   return Object.values(useBrowserResourceStore.getState().rows);
 }
 
+/** An operation can arrive before the conversation's branch is known, as it
+ *  does while another conversation is on screen. The first branch named
+ *  takes it over: it is later than anything recorded for that branch. */
+function adoptUnassignedFollow(sessionId: string, branchId: string): void {
+  const target = latestFollowTarget(sessionId, null);
+  if (isAppTarget(target)) advanceFollow(sessionId, branchId, target);
+}
+
 export function setViewedBranch(sessionId: string, branchId: string | null): void {
-  useBrowserResourceStore.setState(state => ({
-    viewedBranch: { ...state.viewedBranch, [sessionId]: branchId },
-  }));
+  const { viewedBranch: viewed, firstBranch } = useBrowserResourceStore.getState();
+  if (viewed[sessionId] === branchId) return;
+  if (branchId && !viewed[sessionId]) {
+    useBrowserResourceStore.setState({ firstBranch: { ...firstBranch, [sessionId]: branchId } });
+    adoptUnassignedFollow(sessionId, branchId);
+  }
+  const state = useBrowserResourceStore.getState();
+  const viewedBranch = { ...state.viewedBranch, [sessionId]: branchId };
+  const source = prefKey(sessionId, null);
+  const pending = state.preferences[source];
+  if (!branchId || !pending?.pendingDismissal) {
+    useBrowserResourceStore.setState({ viewedBranch });
+    return;
+  }
+  // Publish branch and visibility together. Never transfer a temporary pin,
+  // target or expansion, or let a later branch consume this dismissal again.
+  const key = prefKey(sessionId, branchId);
+  const preferences = {
+    ...state.preferences,
+    [source]: { ...pending },
+    [key]: { ...defaultPref(), ...state.preferences[key], hidden: true },
+  };
+  delete preferences[source].pendingDismissal;
+  useBrowserResourceStore.setState({ viewedBranch, preferences });
+  persistPreferences(preferences);
 }
 
 export function viewedBranchFor(sessionId: string): string | null {
@@ -834,6 +899,7 @@ export function setBrowserConnection(connected: boolean): void {
     useBrowserResourceStore.setState({ connected: true });
     return;
   }
+  invalidateResourceReads();
   const rows = Object.fromEntries(Object.entries(state.rows).map(([id, row]) => [
     id,
     row.controlState === "closed" || row.status === "closed"
@@ -918,6 +984,24 @@ export function followAppTarget(sessionId: string, target: string): void {
 
 export function followNativeWindow(sessionId: string, windowId: number): void {
   followAppTarget(sessionId, `${NATIVE_WINDOW_TARGET}${windowId}`);
+}
+
+/** A recovery read can continue automatic following of the previous
+ * window, but must never claim a page, a pin or a different branch. A read
+ * begun before the branch was known answers for the first one named. */
+export function restoreNativeWindowFollow(
+  sessionId: string, branchId: string | null, windowId: number, previousWindowId?: number,
+): void {
+  const { firstBranch, latestFollow } = useBrowserResourceStore.getState();
+  const viewed = viewedBranchFor(sessionId);
+  if (viewed !== branchId && (branchId || viewed !== firstBranch[sessionId])) return;
+  const pref = getPreviewPreference(sessionId, viewed);
+  if (pref.mode !== "follow") return;
+  // With no branch known, an operation on any of them is later than the read.
+  const target = latestFollowTarget(sessionId, viewed) ?? pref.targetId
+    ?? (viewed ? null : Object.entries(latestFollow).find(([key]) => key.startsWith(`${sessionId}\0`))?.[1]);
+  if (target && (previousWindowId === undefined || target !== NATIVE_WINDOW_TARGET + previousWindowId)) return;
+  followNativeWindow(sessionId, windowId);
 }
 
 /** The app window, terminal or application the preview shows for this branch, if any. */

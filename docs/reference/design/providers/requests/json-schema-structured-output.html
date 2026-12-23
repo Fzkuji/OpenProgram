@@ -43,8 +43,8 @@
 <tr><th scope="row">JSON syntax, schema violation, missing or mixed submission</th><td class="run">Sent</td><td class="review">Yes, up to <code translate="no">max_validation_retries</code></td></tr>
 <tr><th scope="row">Refusal, content filter</th><td class="run">Sent</td><td class="deny">No: <code translate="no">refusal</code></td></tr>
 <tr><th scope="row"><code translate="no">max_tokens</code>, incomplete, context length</th><td class="run">Sent</td><td class="deny">No: reason kept, limits unchanged</td></tr>
-<tr><th scope="row">Transport, rate limit, provider internal</th><td class="run">Sent</td><td class="review">Existing retry, shared budget</td></tr>
-<tr><th scope="row">Cancellation, deadline</th><td class="run">Sent</td><td class="deny">No: propagates</td></tr>
+<tr><th scope="row">Transport, rate limit, provider internal</th><td class="run">Sent</td><td class="review">No validation repair. Transient errors can use the transport allowance until the stream reports a hosted tool action or publishes a structured result</td></tr>
+<tr><th scope="row">Cancellation, deadline</th><td>Before dispatch or in flight</td><td class="deny">No. Propagate the stop or timeout</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">max_validation_retries</code> (0, 1 or 2; default 2) caps repairs; <code translate="no">max_retries</code> caps every provider call at the Runtime boundary, so repair needs both. Retry events fire only when a repair will really run. Repair prompts hold only the failure type and bounded issues, and last for this exec.</p>
@@ -67,7 +67,7 @@
 <tbody>
 <tr><th scope="row">Python</th><td>Returns <code translate="no">JsonValue</code>; raises <code translate="no">StructuredOutputError</code> with <code translate="no">code</code>, <code translate="no">provider</code>, <code translate="no">model</code>, <code translate="no">attempts</code>, <code translate="no">issues</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram --print --json-schema PATH</code> (<code translate="no">-</code> for stdin)</th><td>Stdout is one compact UTF-8 JSON document. Exit 2 invalid, 3 unsupported, 4 generation or validation failure; stderr has only the code.</td></tr>
-<tr><th scope="row">WebSocket chat, <code translate="no">POST /api/function/{name}</code></th><td><code translate="no">response_format?</code>; result in <code translate="no">chat_response</code> with <code translate="no">structured_output</code> and <code translate="no">structured_output_mode</code>; the HTTP route still only acknowledges with <code translate="no">{session_id,msg_id}</code></td></tr>
+<tr><th scope="row">WebSocket chat, <code translate="no">POST /api/function/{name}</code></th><td><code translate="no">response_format?</code>; result in <code translate="no">chat_response</code> with <code translate="no">structured_output</code> and <code translate="no">structured_output_mode</code>; the HTTP route still only acknowledges with <code translate="no">{session_id,msg_id,execution_id,node_id}</code></td></tr>
 <tr><th scope="row">Web chat</th><td>No schema by default, no schema editor; retry clears candidate text</td></tr>
 <tr><th scope="row">Session history</th><td>Canonical JSON content; mode, attempt, schema hash in metadata; invalid candidates never enter</td></tr>
 </tbody>

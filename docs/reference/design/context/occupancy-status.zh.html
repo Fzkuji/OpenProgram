@@ -23,11 +23,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">由谁写</th><td>轮次结束（<code translate="no">_update_context_stats</code>）和每次图变化（<code translate="no">refresh_context_stats</code>），包括不移动 HEAD 的压缩。每次都整个替换日志旁的 <code translate="no">context-count.json</code>，写入分项和计数时的 HEAD。面板自己的读取不写</td></tr>
+<tr><th scope="row">由谁写</th><td>轮次结束（<code translate="no">_broadcast_context_stats</code>）和每次图变化（<code translate="no">refresh_context_stats</code>），包括不移动 HEAD 的压缩。每次都整个替换日志旁的 <code translate="no">context-count.json</code>，写入分项和计数时的 HEAD。面板自己的读取不写</td></tr>
 <tr><th scope="row">字段</th><td><code translate="no">context_head_id</code>、<code translate="no">context_tokens</code>、<code translate="no">context_window</code>、<code translate="no">breakdown</code>：就是对话在索引里那一行的字段，索引建成后搬过去</td></tr>
-<tr><th scope="row">在同一个 HEAD 打开</th><td><code translate="no">load_session</code> 读这份记录，不计数</td></tr>
+<tr><th scope="row">在同一个 HEAD 打开</th><td><code translate="no">load_session</code> 读这份记录，不计数；面板在对话打开之前来问时也一样</td></tr>
 <tr><th scope="row">HEAD 沿同一条链前进了</th><td>只数存下的 HEAD 之后的消息，最多 64 条，从 HEAD 往回走找到（<code translate="no">SessionStore.get_branch_since</code>）；结果标 <code translate="no">counted_since</code></td></tr>
-<tr><th scope="row">没有可用记录</th><td>换了分支、差得更远，或从没数过的对话：加载后数一次并存下。工具进程的补数（<code translate="no">context_record.backfill</code>）会在第一次打开前做这件事</td></tr>
+<tr><th scope="row">没有可用记录</th><td>换了分支、差得更远、之后做过压缩（HEAD 不动，记录随压缩删除），或从没数过的对话：加载后数一次并存下。工具进程的补数（<code translate="no">context_record.backfill</code>）会在第一次打开前做这件事</td></tr>
 </tbody>
 </table>
 <p class="note">用 <code translate="no">scripts/testing/worker_responsiveness.py</code> 在后台优先级的 Mac 上测，3,000 个合成对话，同一份数据上 Worker 的第三次启动：最长对话的计数在请求后 5.4 秒才显示，比对话内容晚 2.8 秒；有了存下的计数，它和对话内容一起到，2.3 秒。</p>
@@ -71,7 +71,7 @@
 <tr><th scope="row">正常</th><td>中性轨道，弧线按比例着色。没有建议边框或建议状态。点击打开面板</td></tr>
 <tr><th scope="row">来源</th><td>圆环、提示和面板标题读同一份快照（<code translate="no">lib/chat/context-occupancy.ts</code>）：会话最近一次 <code translate="no">context_stats</code>；第一次到达前用面板缓存的快照（新对话的估算，标 est.）；还没有会话时用草稿估算。三处永远显示同一个数</td></tr>
 <tr><th scope="row">草稿变成会话</th><td>第一条消息的确认（ack）让草稿以自己的键成为会话。草稿估算复制进这个会话的快照，同时开始取它的 GET <code translate="no">/context</code>，所以数字和窗口一直保留，先被会话估算、再被 <code translate="no">context_stats</code> 替换，不会掉到 0</td></tr>
-<tr><th scope="row">分支还没有快照</th><td>缓存对没有记录的分支回答会话最近一份快照，那是按另一个分支的模型算的。圆环先显示它，同时立即读这个分支自己的 GET <code translate="no">/context</code>（<code translate="no">hasContextBreakdown</code>）</td></tr>
+<tr><th scope="row">分支还没有快照</th><td>所选分支加载期间，圆环可先显示本会话最近一份快照。会话记录可以带回本分支明细。读取结束或失败时，圆环再次核对当前分支头，缺少明细时请求 <code translate="no">/context</code>（<code translate="no">hasContextBreakdown</code>）。刷新失败时保留之前的计数。</td></tr>
 <tr><th scope="row">窗口未知</th><td>弧线为空；提示和面板标题只显示 token 数。分类行仍显示占总量的比例</td></tr>
 <tr><th scope="row">终端客户端</th><td>底栏按对话记下 <code translate="no">context_stats</code> 里的窗口。帧里的 <code translate="no">context_window</code> 为 null 时删掉它：底栏只显示 token 数，不显示上限和百分比，和圆环一致</td></tr>
 <tr><th scope="row">压缩中</th><td>分支正在运行的是 <code translate="no">compact</code> 操作，或处在压缩阶段的轮次时（<code translate="no">isCompacting</code>，从 <code translate="no">compaction_started</code> 到结束或失败）：圆环忙碌，面板按钮禁用</td></tr>

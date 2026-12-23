@@ -1,0 +1,97 @@
+<title>UI component methodology</title>
+<meta name="description" content="How apps/web reuses shared primitives, adopts external widgets under one visual system, and avoids per-feature UI rebuilds.">
+<h1>UI component methodology</h1>
+
+<p>New surfaces in <code translate="no">apps/web/</code> compose existing primitives and shared patterns rather than rebuilding controls per feature, keeping visual behavior and maintenance in one place.</p>
+
+<h2 id="decision-order">Reuse-first decision order</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 116" role="img" aria-label="Four-step UI component decision pipeline: 1. Reuse from components/ui, then 2. Extend an existing primitive in place, then 3. Adopt a radix-nova control or wrap one specialized library, then 4. Build custom in components/ui and promote on second use.">
+  <defs><marker id="cm-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="4" y="14" width="146" height="72" rx="8"/>
+  <rect class="tile" x="178" y="14" width="146" height="72" rx="8"/>
+  <rect class="tile" x="352" y="14" width="146" height="72" rx="8"/>
+  <rect class="tile" x="526" y="14" width="150" height="72" rx="8"/>
+  <text class="t-big mid" x="77" y="44">1. Reuse</text>
+  <text class="t-soft mid" x="77" y="66">Existing kit</text>
+  <text class="t-big mid" x="251" y="44">2. Extend</text>
+  <text class="t-soft mid" x="251" y="66">Shared variant</text>
+  <text class="t-big mid" x="425" y="44">3. Adopt</text>
+  <text class="t-soft mid" x="425" y="66">Nova or wrapper</text>
+  <text class="t-big mid" x="601" y="44">4. Build</text>
+  <text class="t-soft mid" x="601" y="66">Promote to kit</text>
+  <line class="ln" x1="150" y1="50" x2="174" y2="50" marker-end="url(#cm-a)"/>
+  <line class="ln" x1="324" y1="50" x2="348" y2="50" marker-end="url(#cm-a)"/>
+  <line class="ln" x1="498" y1="50" x2="522" y2="50" marker-end="url(#cm-a)"/>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>1. Reuse</strong><small>Pick from the shared kit</small></li>
+  <li><strong>2. Extend</strong><small>Add a missing variant or slot</small></li>
+  <li><strong>3. Adopt</strong><small>Install radix-nova or wrap one widget</small></li>
+  <li class="flow-end"><strong>4. Build</strong><small>Author with tokens and promote</small></li>
+</ol>
+</figure>
+<table class="stack fixed">
+<thead><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. Reuse</th><td>Check <code translate="no">apps/web/components/ui/</code>, <code translate="no">apps/web/components/settings/settings-ui.tsx</code>, <code translate="no">apps/web/components/layout/use-resizable-rail.ts</code>, and <code translate="no">apps/web/app/styles/base/list-row.css</code> before authoring JSX. Pass props, variants, and layout utilities at call sites.</td></tr>
+<tr><th scope="row">2. Extend</th><td>When a shared component lacks a variant, slot, or callback needed across surfaces, modify the shared component in place instead of cloning it or patching its appearance from a feature stylesheet.</td></tr>
+<tr><th scope="row">3. Adopt</th><td>Install missing standard controls from shadcn <code translate="no">radix-nova</code> into <code translate="no">apps/web/components/ui/</code> and normalize tokens once. For specialized domains, wrap one chosen library behind a token-bound product component.</td></tr>
+<tr><th scope="row">4. Build custom</th><td>Create a new primitive only when no upstream widget matches the interaction model, such as <code translate="no">SlidingThumb</code> or <code translate="no">SecondaryRail</code>. Compose it from existing tokens and register it below.</td></tr>
+<tr><th scope="row">Rule of two</th><td>Promote any feature-local UI pattern into <code translate="no">apps/web/components/ui/</code> once a second feature needs it or once it owns keyboard, focus, or motion behavior.</td></tr>
+</tbody>
+</table>
+
+<h2 id="inventory">Shared component catalog</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Group</th><th scope="col">Primitives and owners</th></tr></thead>
+<tbody>
+<tr><th scope="row">Adopted <code translate="no">radix-nova</code> controls</th><td>Under <code translate="no">apps/web/components/ui/</code>: <code translate="no">button.tsx</code>, <code translate="no">input.tsx</code>, <code translate="no">textarea.tsx</code>, <code translate="no">label.tsx</code>, <code translate="no">field.tsx</code>, <code translate="no">checkbox.tsx</code>, <code translate="no">radio-group.tsx</code>, <code translate="no">switch.tsx</code>, <code translate="no">slider.tsx</code>, <code translate="no">select.tsx</code> (<code translate="no">Select</code>, <code translate="no">SimpleSelect</code>), <code translate="no">toggle.tsx</code>, <code translate="no">toggle-group.tsx</code>, <code translate="no">tabs.tsx</code>, <code translate="no">badge.tsx</code>, <code translate="no">card.tsx</code>, <code translate="no">separator.tsx</code>, <code translate="no">progress.tsx</code>, <code translate="no">breadcrumb.tsx</code>, <code translate="no">kbd.tsx</code>, <code translate="no">dialog.tsx</code>, <code translate="no">alert-dialog.tsx</code>, <code translate="no">popover.tsx</code>, <code translate="no">dropdown-menu.tsx</code>, <code translate="no">context-menu.tsx</code>, <code translate="no">tooltip.tsx</code>, <code translate="no">command.tsx</code>, <code translate="no">sidebar.tsx</code>.</td></tr>
+<tr><th scope="row">Feedback and actions</th><td>Under <code translate="no">apps/web/components/ui/</code>: <code translate="no">confirm-dialog.tsx</code> (<code translate="no">ConfirmDialog</code>, <code translate="no">confirmAction</code>, <code translate="no">chooseAction</code>), <code translate="no">copy-button.tsx</code>, <code translate="no">toast-host.tsx</code>, <code translate="no">spinner.tsx</code>, <code translate="no">connection-banner.tsx</code>, <code translate="no">zoom-indicator.tsx</code>, <code translate="no">tooltip.tsx</code> (<code translate="no">HoverTip</code>, <code translate="no">TipBody</code>), <code translate="no">fill-icon.tsx</code>, <code translate="no">hover-pop.ts</code>.</td></tr>
+<tr><th scope="row">Inputs and pickers</th><td>Under <code translate="no">apps/web/components/ui/</code>: <code translate="no">search-input.tsx</code>, <code translate="no">secret-input.tsx</code>, <code translate="no">folder-picker.tsx</code>, <code translate="no">qr-code.tsx</code>.</td></tr>
+<tr><th scope="row">Choices, menus, page chrome</th><td><code translate="no">disclosure-motion.tsx</code> (<code translate="no">MotionDrawer</code>, <code translate="no">MorphLabel</code>), <code translate="no">sliding-thumb.tsx</code>, <code translate="no">capsule.ts</code>, <code translate="no">section-slide.tsx</code>, <code translate="no">manage-page.tsx</code>, <code translate="no">secondary-rail.tsx</code>, <code translate="no">menu/menu-parts.tsx</code> (<code translate="no">MenuRow</code>, <code translate="no">MenuIcon</code>, <code translate="no">MenuKey</code>, <code translate="no">MenuCheck</code>), <code translate="no">menu/menu-styles.ts</code> (<code translate="no">MENU_PANEL</code>, <code translate="no">itemCls</code>, <code translate="no">GROUP_LABEL</code>), <code translate="no">menu/phone-sheet.tsx</code>.</td></tr>
+<tr><th scope="row">Shell and settings blocks</th><td><code translate="no">apps/web/components/layout/use-resizable-rail.ts</code> (collapsible resizable rails), <code translate="no">apps/web/app/styles/base/list-row.css</code> (<code translate="no">.ui-list-item</code>), <code translate="no">apps/web/components/settings/settings-ui.tsx</code> (<code translate="no">SettingsPage</code>, <code translate="no">SettingsSection</code>, <code translate="no">SettingsRow</code>).</td></tr>
+<tr><th scope="row">Specialized libraries</th><td>One library per domain: <code translate="no">@codemirror/view</code> (editing), <code translate="no">@xterm/xterm</code> (terminal), <code translate="no">@pierre/trees</code> (trees), <code translate="no">cmdk</code> (command palette via <code translate="no">command.tsx</code>), <code translate="no">@schedule-x/react</code> (calendar), <code translate="no">framer-motion</code> (springs and icon hover-pop). Never add a competing general UI kit.</td></tr>
+</tbody>
+</table>
+
+<h2 id="adoption-contract">Uniform adoption and wrapping</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Rule</th><th scope="col">Requirement</th></tr></thead>
+<tbody>
+<tr><th scope="row">Single upstream style</th><td>Install shadcn primitives from <code translate="no">radix-nova</code> only; never mix <code translate="no">radix-luma</code> or <code translate="no">radix-rhea</code> templates.</td></tr>
+<tr><th scope="row">Import boundary</th><td>Feature components import controls from <code translate="no">apps/web/components/ui/</code> rather than importing <code translate="no">@radix-ui/*</code> directly. Specialized widgets expose a product wrapper that applies theme tokens and keyboard behavior.</td></tr>
+<tr><th scope="row">Token normalization</th><td>Convert upstream <code translate="no">rem</code> heights into px height tokens, map typography to <code translate="no">text-fs-*</code>, and route colors through semantic roles in <code translate="no">apps/web/app/styles/design/shadcn.css</code>, <code translate="no">apps/web/app/styles/design/color.css</code>, and <a href="surface-system.html">Surface system</a>.</td></tr>
+<tr><th scope="row">Call-site discipline</th><td>Select appearance via component <code translate="no">variant</code> and <code translate="no">size</code> props and arrange layout via Tailwind utilities. Never duplicate button, listbox, backdrop, or menu-row styling inside a feature CSS module.</td></tr>
+</tbody>
+</table>
+
+<h2 id="layout-and-motion">Layout and motion rules</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Principle</th><th scope="col">Practice</th></tr></thead>
+<tbody>
+<tr><th scope="row">Derived dimensions</th><td>Derive secondary dimensions via CSS <code translate="no">calc()</code> from primary tokens instead of repeating pixel literals. The collapsed rail width comes from row height plus padding; an outer corner radius is the inner radius plus the inset.</td></tr>
+<tr><th scope="row">Zero-shift alignment</th><td>Keep persistent anchors like leading icons locked on one axis across open and collapsed states without swapping DOM trees or flipping flex alignment; keep fading labels laid out at open width and clipped by the shell.</td></tr>
+<tr><th scope="row">First-frame motion</th><td>Use <code translate="no">ease-out</code> timing for direct controls, popovers, and drawers so motion is visible in the first frame. Use <code translate="no">ease-in-out</code> only when the transition reflows a large neighbouring pane.</td></tr>
+<tr><th scope="row">Split fade timing</th><td>Fade secondary labels slightly faster than container resize (for example 150ms opacity vs 200ms width) so text clears cleanly before the moving edge settles. For vertical disclosures and morphing toggle labels, default to <code translate="no">MotionDrawer</code> and <code translate="no">MorphLabel</code> in <code translate="no">apps/web/components/ui/disclosure-motion.tsx</code> (dual-track WAAPI height + inner glide/fade with early 230ms close fade and seamless mid-flight reversal) rather than raw conditional mounts or rAF-gated CSS transitions.</td></tr>
+<tr><th scope="row">Low-restyle moves</th><td>Animate non-inherited properties (<code translate="no">width</code>, <code translate="no">opacity</code>, <code translate="no">transform</code>, <code translate="no">padding</code>) instead of toggling inherited properties across deep lists mid-frame, and apply <code translate="no">content-visibility: hidden</code> only after close settles.</td></tr>
+<tr><th scope="row">Aligned sibling metrics</th><td>Every control sharing a toolbar or header sits on the same <a href="design-tokens.html#control-heights">control height tier</a> and matching icon tier with zero baseline drift.</td></tr>
+</tbody>
+</table>
+
+<h2 id="guards">Automated guards</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Check</th><th scope="col">Enforces</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-design-tokens.mjs</code></th><td>Blocks off-tier font sizes, weights, radii, ink names, icon sizes, color literals, and growth in layout-only CSS module rules.</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/tests/ui/ui-kit-is-nova.test.mjs</code></th><td>Verifies <code translate="no">radix-nova</code> provenance across kit files and px height tier usage across CSS and TSX.</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-menu-rows.mjs</code></th><td>Requires action menus to build rows with shared <code translate="no">MenuRow</code> anatomy.</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-secondary-rail.mjs</code></th><td>Verifies list pages use the shared <code translate="no">SecondaryRail</code> structure.</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-a11y-wiring.mjs</code></th><td>Validates accessibility wiring on interactive controls.</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-component-reuse.mjs</code></th><td>Blocks direct <code translate="no">@radix-ui/*</code> imports outside <code translate="no">apps/web/components/ui/</code>, non-phone native <code translate="no">&lt;select&gt;</code> elements, and imports of retired UI kits (<code translate="no">@base-ui-components/react</code>, <code translate="no">react-arborist</code>).</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">Implementation status</h2>
+<p>Active across <code translate="no">apps/web/</code>: the shared kit and six automated guards above run in <code translate="no">npm run check</code> and <code translate="no">npm test</code>. Remaining cleanup: remove the unused <code translate="no">@base-ui-components/react</code> and <code translate="no">react-arborist</code> entries from <code translate="no">apps/web/package.json</code> in the next feature release, which rebuilds the runtime layers (see <a href="unification-work.html">UI unification work</a>).</p>
+<p class="next"><a href="surface-system.html">Surface system</a></p>

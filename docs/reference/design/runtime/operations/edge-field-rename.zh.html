@@ -45,7 +45,7 @@
 <tr><th scope="row"><code translate="no">dag/types.ts</code> <code translate="no">semanticParent</code>、<code translate="no">layoutParent</code></th><td><code translate="no">predecessor</code>，否则 <code translate="no">caller</code>；布局优先 <code translate="no">_overview_parent</code>。caller 回退让内部 code、LLM 行和 spawn 根连上。</td></tr>
 <tr><th scope="row"><code translate="no">dag/pipeline.ts</code> <code translate="no">render</code></th><td><code translate="no">caller</code> 标记内部节点；<code translate="no">predecessor</code> 驱动对话链</td></tr>
 <tr><th scope="row"><code translate="no">dag/render/</code> 的 <code translate="no">edges</code>、<code translate="no">nodes</code>、<code translate="no">agents</code>、<code translate="no">labels/badges</code></th><td>读 <code translate="no">predecessor</code> 画边、判分支</td></tr>
-<tr><th scope="row"><code translate="no">session/conversations.ts</code> <code translate="no">LegacyMessage</code>、<code translate="no">BranchRow</code></th><td>透传两个键</td></tr>
+<tr><th scope="row"><code translate="no">session/conversations.ts</code> <code translate="no">BranchesListPayload</code>、<code translate="no">BranchRow</code></th><td>分支行描述分支头。响应中的独立图数据将两种边字段交给历史图渲染器。</td></tr>
 </tbody>
 </table>
 </details>

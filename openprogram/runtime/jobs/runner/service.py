@@ -52,7 +52,14 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         monotonic_clock: shared.Callable[[], float] | None = None,
         budget_poll_seconds: float | None = None,
         agent_driver_factory: shared.Callable[[shared.Any, shared.Any], shared.Any] | None = None,
+        stored_jobs_later: bool = False,
     ) -> None:
+        """``stored_jobs_later`` reconciles only what a claim, a turn or an
+        open card depends on before the dispatcher starts. Jobs that already
+        ended, and records whose execution is gone, are the first thing the
+        reconciler looks at.
+        """
+        self._stored_jobs_later = stored_jobs_later
         if max_workers is None:
             try:
                 max_workers = int(
@@ -73,6 +80,7 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             governor = ResourceGovernor(
                 UsageLedger(default_store().root_path.parent / "usage.db")
             )
+            governor.keep_ended_sessions = True
         self._governor = governor
         self._agent_driver_factory = agent_driver_factory
         self._monotonic = monotonic_clock or time.monotonic
@@ -163,24 +171,16 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         startup_recovery = recover_execution_startup(
             control_service=self._execution_control,
         )
-        # Reconcile orphans before opening the pool so any "running"
-        # job from a previous process is flipped to errored. The
-        # state-machine transition rules cover (running, errored).
-        try:
-            legacy_orphans: list[shared.Job] = []
-            shared._store_reconcile(
-                legacy_only=True,
-                on_reconciled=legacy_orphans.append,
-            )
-            for orphan in legacy_orphans:
-                self._broadcast_job_status(orphan)
-                self._update_attach_card(orphan, error_text=orphan.error)
-        except Exception:
-            # Startup continues; orphans stay as they were until the next start.
-            shared._log.warning("legacy orphan jobs not reconciled", exc_info=True)
-        self._reconcile_resources()
+        self._recovered_sessions = {
+            recovery.execution.session_id for recovery in startup_recovery.canonical
+        }
+        # Before the pool opens, a "running" Job of a previous process is
+        # flipped to errored, and every admission the dispatcher below could
+        # claim is settled.
+        self._reconcile_legacy_jobs()
+        self._reconcile_resources(open_only=stored_jobs_later)
         self._resource_saga.reconcile()
-        self._migrate_orphan_job_projections()
+        self._migrate_orphan_job_projections(self._open_jobs() if stored_jobs_later else self.list_jobs())
         self._recover_orphan_canonical_jobs()
         for recovery in startup_recovery.canonical:
             if getattr(recovery.execution.status, "value", None) in {
@@ -201,7 +201,7 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         # HEAD; without this they read the same HEAD and write siblings.
         # See ``_dispatch_followup``.
         self._followup_locks: dict[str, shared.threading.Lock] = {}
-        self._project_existing_canonical_terminals()
+        self._project_existing_canonical_terminals(open_only=stored_jobs_later)
         self._executor_slots = shared.threading.BoundedSemaphore(max_workers)
         self._dispatcher_thread = shared.threading.Thread(
             target=self._dispatch_loop,
@@ -288,8 +288,13 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             canonical_limits(job.id)
             if canonical_limits is not None else (job.effective_limits or {})
         )
+        # Capture once. Looking up the generation again when the model
+        # eventually issues a request could charge a replacement attempt.
+        with self._lock:
+            lease_generation = self._jobs[job.id]["lease_generation"]
         return shared.JobGovernanceContext(
             job_id=job.id,
+            lease_generation=lease_generation,
             budget_scope_id=job.budget_scope_id or "",
             governor=self._governor,
             ledger_identity=str(ledger._path().resolve()),
@@ -505,14 +510,8 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             )
             self._dispatch_wake.set()
         else:
-            # The sole queued-step exception consumes a single provider
-            # decision under the normal Agent safe-point hook.  It is not a
-            # synthetic checkpoint: the command remains accepted until the
-            # resource intent is claimed and the canonical owner is bound.
-            # The step is this caller's to activate: the dispatcher, woken by
-            # the same commits, must not claim the admission once the intent
-            # makes it dispatch-ready.  A caller that dies before claiming
-            # leaves it to the dispatcher.
+            # A queued step can return its result immediately if capacity
+            # permits. It uses the dispatcher's claim, budget and cleanup path.
             with self._initial_step_claim_lock:
                 command = self._execution_store.accept_initial_job_step(
                     command_id=command_id,
@@ -528,44 +527,16 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
                     paused=True,
                 )
                 self._resource_saga.reconcile()
-                claim = self._claim_initial_step(
-                    execution_id=execution_id, command_id=command_id,
-                )
-            if claim is not None:
-                self._activate_initial_step(claim, command_id=command_id)
+                claim = self._claim_job(set(), execution_id)
+            if claim is None:
+                self._dispatch_wake.set()
+            else:
+                done = self._dispatch_claim(claim, set())
+                if done is not None:
+                    done.wait(timeout=5.0)
         latest = self._execution_store.get_execution(execution_id)
         assert latest is not None
         return self._execution_store.get_command(command_id) or command, latest
-
-
-    def _claim_initial_step(self, *, execution_id: str, command_id: str):
-        """Claim the resource admission of a queued Job's first step."""
-        execution = self._execution_store.get_execution(execution_id)
-        if execution is None or execution.status.value != "queued":
-            return None
-        job = self._canonical_job(execution_id)
-        if job is None or not job.admission_id:
-            return None
-        return self._governor.claim_execution(
-            execution_id,
-            owner_instance_id=self._instance_id,
-            admission_id=job.admission_id,
-            command_id=command_id,
-        )
-
-
-    def _activate_initial_step(self, claim, *, command_id: str) -> None:
-        """Activate one resource-claimed queued Job step through Agent driver."""
-        try:
-            activated = self._activate_claimed_job_command(
-                claim, command_id, shared.threading.Event(),
-            )
-            if activated is None:
-                return
-            attempt, _running, binding = activated
-            binding.handle.done.result(timeout=5.0)
-        except Exception:
-            shared._log.exception("queued initial Job step activation failed for %s", claim.job_id)
 
 
     def _broadcast_job_status(self, job: shared.Job) -> None:

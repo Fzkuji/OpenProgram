@@ -121,7 +121,9 @@ class ContextComponent:
 <tr><th scope="row">Where updates render</th><td>Only in the conversation's own request, the one turn kind that keeps the branch's recorded prompt (<code translate="no">loop_runner.owns_conversation_contract</code>), the memory section's too after memory is turned off: history is never taken back. The user node records that (<code translate="no">memory_map_notes</code>), so a resumed turn renders exactly what it sent</td></tr>
 <tr><th scope="row">Where none render</th><td>A tool, <code translate="no">runtime.exec</code> or Agent method inside the turn, a Goal verification, a check-in, a workflow and a summary render none: their own prompt holds today's sections. The context panel counts updates when the branch's latest turn sent them</td></tr>
 <tr><th scope="row">MCP Apps view context</th><td>Before the memory prefetch: what the conversation's MCP Apps views last reported with <code translate="no">ui/update-model-context</code>, the latest per view, redacted and at most 16 KiB each. It waits on the session (<code translate="no">runtime/conversation/view_context.py</code>) and is taken onto the next message when that message is stored, like the rewind note: <a href="../integrations/extensions/mcp-apps.html">MCP Apps</a></td></tr>
+<tr><th scope="row">Tool guide</th><td>After the MCP Apps view context, on a turn a surface starts for one call: the guide that call requires (<code translate="no">tool_guide</code>), so the first call runs: <a href="../function/tool-guides.html">Tool guides</a></td></tr>
 <tr><th scope="row">Per-turn memory prefetch</th><td><code translate="no">_inject_memory_prefetch</code>: prefix inside the turn's user message, on a copy made for the request; it stays on that message when the loop adds notes after it, and later turns render it there from the stored node</td></tr>
+<tr><th scope="row">Indexed code references</th><td>Where the names an owner's message writes as code are defined, beside recalled memory: <a href="#code-references">below</a></td></tr>
 <tr><th scope="row">Run note</th><td>Joined after the memory prefetch, in the same prefix. The user node stores it (<code translate="no">run_note</code>), so later turns render it there; a turn resumed from a checkpoint renders it from the node and does not add it again</td></tr>
 <tr><th scope="row">User input and attachments</th><td>The user message</td></tr>
 <tr><th scope="row">The App's open browser Pages</th><td><code translate="no">application:browser:pages</code>, through <code translate="no">build_turn_sections</code>, when the browser application is loaded and the turn has Pages or the browser is available; a section update beside the message when the list changes</td></tr>
@@ -150,6 +152,31 @@ Also writable: {dirs}
 &lt;/environment&gt;</code></pre>
 <p>The channel is the turn's <code translate="no">source</code>, passed to <code translate="no">build_system_prompt(channel=...)</code>. A <code translate="no">web</code> turn in a chat bound to a channel conversation gets none, because replies go to that channel as text. Sources with no rule (<code translate="no">tui</code>, <code translate="no">acp</code>, <code translate="no">agent_spawn</code>) add no line. The web rule is the whole of <code translate="no">guides/visuals.md</code>; every name it lists must exist in <code translate="no">openprogram/interfaces/server/routes/visual-frame.html</code> and <code translate="no">apps/web/lib/chat/markdown/visual-frames.ts</code>.</p>
 </details>
+
+<h2 id="code-references">Indexed code references</h2>
+<p>A message such as "why does <code translate="no">UserStore.load</code> return nothing" names a definition. When the project already has a code index, the turn carries its path and lines, so the model reads the place without searching for it first.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Topic</th><th scope="col">Rule (<code translate="no">preparation._prefetch_code_context</code>, <code translate="no">RepoCodeIndex.definitions_named_in</code>)</th></tr></thead>
+<tbody>
+<tr><th scope="row">Which names</th><td>Those written as code: joined words (<code translate="no">load_user</code>, <code translate="no">UserStore</code>), a call (<code translate="no">load()</code>), or a name behind its class or module (<code translate="no">UserStore.load</code>). At most eight. A file named in the message tells equal names apart; a name still defined in more than three places is left out.</td></tr>
+<tr><th scope="row">What is shown</th><td>At most four definitions and 1,800 characters: name, path, lines, signature. Lines of a file edited since it was indexed are taken from the file as it is; a definition that is gone is left out.</td></tr>
+<tr><th scope="row">Where it looks</th><td>An existing index of the conversation's project or its active worktree; none is made for a turn. The owner's read restrictions, the sandbox and the check for secrets apply. Nothing is shown for a blocked read or an empty recall query.</td></tr>
+<tr><th scope="row">A failure</th><td>The turn goes on without it, and the log says so as it does for <a href="../memory/overview.html#search-index">recall</a></td></tr>
+<tr><th scope="row">Setting</th><td>On by default. <code translate="no">OPENPROGRAM_PROACTIVE_CODE_PREFETCH=0</code> turns it off.</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">1,282 commit messages of this repository, 100,000 symbols</th><th scope="col">Every word ranked, as before</th><th scope="col">Names written as code</th></tr></thead>
+<tbody>
+<tr><th scope="row">CPU before the first request</th><td>12 s per message</td><td>0.1 ms, at most 2 ms; up to 10 ms more where a definition is shown</td></tr>
+<tr><th scope="row">Messages with a block</th><td>All that hold something like a name</td><td>28%</td></tr>
+<tr><th scope="row">Shown symbols in a file the commit changed</th><td>25%</td><td>42%</td></tr>
+<tr><th scope="row">Length of a block</th><td>520 characters</td><td>150 characters</td></tr>
+</tbody>
+</table>
+<p class="note">The old column was measured on 200 of the messages. A commit message is a stand-in for a request: which files it is about is known. Whether a model needs fewer calls with the block was not measured.</p>
+<p class="note"><code translate="no">hybrid_search</code> ranks every word and stays for the <code translate="no">repo_graph</code> tool. It reads the entries of the query's words and keeps the file ranks until the index changes: 12 ms of CPU for 6,700 symbols instead of 370 ms, 130 ms for 100,000 instead of 12 s, with the same results.</p>
+<p class="note">The first search after a change computes the ranks again: 0.3 s and 10 s.</p>
 
 <h2 id="expose-render-range">Parent and child: two settings</h2>
 <table class="stack">

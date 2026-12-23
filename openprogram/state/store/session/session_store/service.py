@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from typing import TYPE_CHECKING
+from weakref import WeakKeyDictionary
 
 from . import shared
 from .index import IndexOperations
@@ -10,6 +11,7 @@ from .storage import StorageOperations
 from .sessions import SessionsOperations
 from .messages import MessagesOperations
 from .branches import BranchesOperations
+from .facts import FactsOperations, commit_names
 from .node_deletion import NodeDeletionOperations
 
 if TYPE_CHECKING:
@@ -17,13 +19,20 @@ if TYPE_CHECKING:
     from openprogram.state.store.session.memory_index import SessionMemoryIndex
 
 
-class SessionStore(IndexOperations, StorageOperations, SessionsOperations, MessagesOperations, BranchesOperations, NodeDeletionOperations):
+class SessionStore(IndexOperations, StorageOperations, SessionsOperations, MessagesOperations, BranchesOperations, NodeDeletionOperations,
+                   FactsOperations):
     """Conversations kept in one append-only log per session.
 
     One instance per process (use ``default_store()``). Methods are
     thread-safe — per-session locks live on the index.
 
-    ``root_path`` is the directory holding the sessions.
+    ``root_path`` is the directory holding the sessions. With ``read_only``
+    the store changes nothing there, except that a long read may leave the
+    checkpoints and the search index anyone may delete: another process owns
+    the conversations. Opening one takes no lock file, a call that would
+    change something raises ``ReadOnlyStoreError``, and a conversation whose
+    last rewind did not finish cannot be read (``UnfinishedRewindError``)
+    until the owner has replayed it.
     """
 
     _INDEX_FIELDS = frozenset({
@@ -42,17 +51,36 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
 
     _EMPTY_SHELL_AGE = 3600       # 1 hour
 
+    #: What a read-only store refuses: every method that changes a conversation.
+    _WRITES = frozenset({
+        "append_after_head", "append_message", "append_messages", "append_run_rows", "append_turn_record",
+        "assign_project", "bump_branch_turns", "carry_branch_entry", "clear_session_field", "compare_and_set_head",
+        "compare_and_set_session_dict", "create_session", "delete_branch_name", "delete_branch_tail", "delete_nodes",
+        "delete_session", "drop_message", "ensure_branch_config", "mark_merged", "merge_node", "merge_node_metadata",
+        "merge_node_metadata_batch", "move_session", "name_spawned_branch", "point_branch",
+        "relocate_project_sessions", "reserve_task_branch", "restore_deleted_nodes", "set_archived", "set_branch_meta",
+        "set_branch_name", "set_head", "spawn_branch", "spill_large_node", "update_branch_config",
+        "update_branch_fields", "update_node", "update_session", "update_session_dict", "update_stream_progress",
+        "write_state_line",
+    })
+
 
     def __init__(
         self,
         root_path: shared.Optional[shared.Path] = None,
         *,
         cache_cap: shared.Optional[int] = None,
+        read_only: bool = False,
     ) -> None:
+        self.read_only = read_only
         self.root_path = shared.Path(root_path).expanduser() if root_path else shared._default_root()
         self._explicit_root = root_path is not None
         self._project_ids: dict[str, str] = {}
-        self.root_path.mkdir(parents=True, exist_ok=True)
+        if read_only:
+            for name in self._WRITES:
+                setattr(self, name, self._refusal(name))
+        else:
+            self.root_path.mkdir(parents=True, exist_ok=True)
         # Cache: session_id → (SessionLog, SessionMemoryIndex). Lazy,
         # LRU-ordered (OrderedDict: insertion/access order = recency), and
         # size-capped at ``_cache_cap`` — see the _DEFAULT_CACHE_CAP note.
@@ -61,6 +89,14 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         #: Which call first read each cached session in, for the Worker's
         #: memory sample (``opening_call``).
         self._opened_by: dict[str, str] = {}
+        #: How far the logs were read for each index nothing changed since
+        #: (``_note_read``).
+        self._as_read: "WeakKeyDictionary[SessionLog, tuple]" = WeakKeyDictionary()
+        #: session_id → its recorded location when it was looked for, and the
+        #: folder its facts were last read from.
+        self._facts_folders: dict[str, tuple] = {}
+        #: One pass at a time works out facts in this process (``facts_for``).
+        self._facts_refresh_lock = shared.threading.Lock()
         #: session_id → (HEAD, whether it is a call without a predecessor),
         #: for the sessions answered from their fields (``get_session``).
         self._head_on_call: "OrderedDict[str, tuple[str, bool]]" = shared.OrderedDict()
@@ -76,30 +112,58 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         # from this index resolve to the home root, exactly as before —
         # so existing installs see zero behaviour change.
         self._locations: dict[str, str] = self._load_locations()
-        # Registry: session_id → summary dict. Loaded from index.json at
-        # startup, kept in sync by create/update/delete/append_message.
-        # list_sessions reads only this — no disk I/O.
+        # Registry: session_id → summary row, derived from the session's
+        # metadata by every write of it (``_project_row``). list_sessions
+        # reads only this. A row is replaced, never changed in place, so the
+        # object tells whether it changed.
         self._index: dict[str, dict[str, shared.Any]] = {}
+        #: The rows this process changed and the ids it removed since it last
+        #: wrote the file: only those are applied to it.
+        self._index_changed: set[str] = set()
         self._pruned_ids: set[str] = set()
-        self._index_dirty = False
+        #: The changed rows whose preview this process wrote.
+        self._index_previews: set[str] = set()
+        #: session_id → (folder, size of its log) its row was made from.
+        self._row_logs: dict[str, tuple[str, tuple]] = {}
+        self._row_logs_recalled = False
+        #: The sessions whose turn this process runs: only their rows show ``running``.
+        self._running_here: set[str] = set()
+        #: The created sessions the last sweep found without a row.
+        self._unlisted: set[str] = set()
+        #: The sessions whose row took in a change of another process that was
+        #: not signalled yet: the next look at the file or sweep does it.
+        self._unannounced: set[str] = set()
+        #: The registry file as this process last read or wrote it.
+        self._index_stamp: shared.Optional[tuple] = None
+        self._index_check_due = 0.0
+        self._index_reader: shared.Optional[shared.threading.Thread] = None
         self._index_timer: shared.Optional[shared.threading.Timer] = None
         self._index_flush_threads: set[shared.threading.Timer] = set()
         self._index_background_enabled = True
-        self._index_generation = 0
         self._index_lock = shared.threading.Lock()
         self._index_write_lock = shared.threading.Lock()
         self._search_index = None
         self._search_dirty: set[str] = set()
         self._search_deleted: set[str] = set()
         self._search_state_lock = shared.threading.Lock()
+        #: Set by every id added to the two sets: wakes what sends them to be indexed.
+        self._search_changed = shared.threading.Event()
         self._merged_commits_cache: "OrderedDict[str, tuple[tuple[int, int, int], frozenset[str]]]" = shared.OrderedDict()
         self._instance_id = f"ss_{shared.os.getpid()}_{id(self)}"
         self._pubsub_sub = None
         self._pg_registry_store = None
-        self._init_ha_coordination()
+        if not read_only:
+            self._init_ha_coordination()
         self._load_index()
-        shared.atexit.register(self._flush_index)
+        if not read_only:
+            shared.atexit.register(self._flush_index)
         shared.atexit.register(self._close_search_index)
+
+    @staticmethod
+    def _refusal(name: str):
+        def refuse(*_args, **_kwargs):
+            raise shared.ReadOnlyStoreError(f"{name} changes a conversation; this store only reads them")
+        return refuse
 
     def _init_ha_coordination(self) -> None:
         try:
@@ -196,11 +260,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
                         loc = r["location_path"]
                         if isinstance(loc, str) and loc:
                             rebuilt_locs[sid_k] = loc
-                    with self._index_lock:
-                        if not self._index_dirty:
-                            self._index.clear()
-                            self._index.update(rebuilt)
-                            self._index_generation += 1
+                    self._replace_rows(rebuilt)
                     with self._lock:
                         self._locations.clear()
                         self._locations.update(rebuilt_locs)
@@ -211,14 +271,22 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
                 disk = shared.json.loads(shared.read_text_with_retry(self._index_path()))
                 if isinstance(disk, dict):
                     rebuilt_disk = {str(k): dict(v) for k, v in disk.items() if isinstance(v, dict)}
-                    with self._index_lock:
-                        if not self._index_dirty:
-                            self._index.clear()
-                            self._index.update(rebuilt_disk)
-                            self._index_generation += 1
+                    self._replace_rows(rebuilt_disk)
             except Exception as exc:
                 shared._log.debug("session_store remote index reload skipped: %s", exc)
         return applied
+
+    def _replace_rows(self, rows: dict[str, dict[str, shared.Any]]) -> None:
+        """Take another node's registry, except for the rows this process has yet to write."""
+        with self._index_lock:
+            own = {sid: self._index[sid] for sid in self._index_changed if sid in self._index}
+            for sid in self._pruned_ids:
+                rows.pop(sid, None)
+            for sid in [sid for sid in self._row_logs if rows.get(sid) != self._index.get(sid)]:
+                self._row_logs.pop(sid)
+            self._index.clear()
+            self._index.update(rows)
+            self._index.update(own)
 
     def _mark_search_dirty(self, session_id: str) -> None:
         if not session_id:
@@ -226,6 +294,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         with self._search_state_lock:
             self._search_deleted.discard(session_id)
             self._search_dirty.add(session_id)
+        self._search_changed.set()
 
     def _mark_search_deleted(self, session_id: str) -> None:
         if not session_id:
@@ -233,19 +302,12 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         with self._search_state_lock:
             self._search_dirty.discard(session_id)
             self._search_deleted.add(session_id)
+        self._search_changed.set()
 
-    def _drain_search_queues(
-        self, target_session_id: shared.Optional[str] = None,
-    ) -> tuple[list[str], list[str]]:
+    def _drain_search_queues(self) -> tuple[list[str], list[str]]:
+        """The changed and the deleted conversations since the last call."""
         with self._search_state_lock:
-            if target_session_id:
-                dirty = [target_session_id] if target_session_id in self._search_dirty else []
-                deleted = [target_session_id] if target_session_id in self._search_deleted else []
-                self._search_dirty.discard(target_session_id)
-                self._search_deleted.discard(target_session_id)
-                return dirty, deleted
-            dirty = list(self._search_dirty)
-            deleted = list(self._search_deleted)
+            dirty, deleted = list(self._search_dirty), list(self._search_deleted)
             self._search_dirty.clear()
             self._search_deleted.clear()
             return dirty, deleted
@@ -268,19 +330,10 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
 
 
     def invalidate_cache(self, session_id: str) -> None:
-        """Drop the in-memory ``SessionMemoryIndex`` for ``session_id`` so
-        the next ``_open`` rebuilds it from disk.
+        """Drop the conversation from memory: the next ``_open`` reads its whole log.
 
-        Needed because Agent method tools run in a spawn()'d
-        subprocess (see ``openprogram/runtime/conversation/process_runner.py``) that
-        writes Call nodes to the session's log with
-        its OWN ``SessionStore`` instance. The parent worker's cached
-        index never observes those writes, so ``get_messages`` /
-        ``build_branches_payload`` keep returning the pre-subprocess
-        snapshot — which is missing every nested code/tool node (an
-        Agent method's square + its sub-call and exec children).
-
-        Cheap: the next access reads what was appended.
+        What another process appended needs no call of this: every ``_open``
+        adds it to the index (``_absorb_foreign_writes``).
         """
         with self._session_lock(session_id):
             with self._lock:
@@ -375,36 +428,48 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         fields = self._session_fields(session_id)
         if fields is None:
             return set()
-        merged = set(fields.get("merged_heads") or [])
-        # Fallback: auto-detect merged peers by scanning recent
-        # ContextCommits for multi-parent commits (= merge commits).
-        # Their non-primary parents resolve to head_node_ids that
-        # got consumed by the merge. This catches the case where
-        # ``mark_merged`` was bypassed by an early-return in
-        # ``process_merge_turn`` so the panel still cleans up.
-        commits_dir = self._session_dir(session_id) / "context" / "commits"
+        return set(fields.get("merged_heads") or []) | self._merged_in_commits(session_id)
+
+
+    def _merged_in_commits(self, session_id: str) -> frozenset[str]:
+        """The heads a merge absorbed according to the context commits.
+
+        Auto-detects merged peers by scanning recent ContextCommits for
+        multi-parent commits (= merge commits). Their non-primary parents
+        resolve to head_node_ids that got consumed by the merge. This
+        catches the case where ``mark_merged`` was bypassed by an
+        early-return in ``process_merge_turn`` so the panel still cleans up.
+        """
+        return self._read_merged_in_commits(session_id)[0]
+
+
+    def _read_merged_in_commits(self, session_id: str) -> tuple[frozenset[str], bool]:
+        """``_merged_in_commits``, and whether every commit could be read: a file
+        that could not be opened this time may tell of a merge the next time."""
+        # Their names and not the folder's time, which two commits can share.
         try:
-            st = shared.os.stat(commits_dir)
+            names = commit_names(self._session_dir(session_id))
         except OSError:
-            return merged
-        dir_sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+            return frozenset(), False
+        if not names:
+            return frozenset(), True
         with self._lock:
             cached = self._merged_commits_cache.get(session_id)
-            if cached is not None and cached[0] == dir_sig:
+            if cached is not None and cached[0] == names:
                 self._merged_commits_cache.move_to_end(session_id)
-                merged |= cached[1]
-                return merged
+                return cached[1], True
         commit_merged: set[str] = set()
+        unread: list[shared.Path] = []
         try:
             from openprogram.state.store.session.context_commit.store import (
                 list_commits, load_commit,
             )
-            for _c in list_commits(self, session_id, limit=50) or []:
+            for _c in list_commits(self, session_id, limit=50, unread=unread) or []:
                 pids = list(_c.commit_parents or [])
                 if len(pids) > 1:
                     for _pid in pids[1:]:
                         try:
-                            _peer = load_commit(self, _pid, session_id=session_id)
+                            _peer = load_commit(self, _pid, session_id=session_id, unread=unread)
                         except Exception as e:  # noqa: BLE001 — one bad peer must not
                             # drop the rest of the merge scan.
                             shared._log.debug("merge peer %s unreadable: %s", _pid, e)
@@ -413,13 +478,16 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
                             commit_merged.add(_peer.head_node_id)
         except Exception as e:  # noqa: BLE001 — commit subsystem is optional here
             shared._log.debug("merge-head scan skipped for %s: %s", session_id, e)
+            if isinstance(e, OSError):
+                return frozenset(commit_merged), False
+        if unread:
+            return frozenset(commit_merged), False
         with self._lock:
-            self._merged_commits_cache[session_id] = (dir_sig, frozenset(commit_merged))
+            self._merged_commits_cache[session_id] = (names, frozenset(commit_merged))
             self._merged_commits_cache.move_to_end(session_id)
             while len(self._merged_commits_cache) > 256:
                 self._merged_commits_cache.popitem(last=False)
-        merged |= commit_merged
-        return merged
+        return frozenset(commit_merged), True
 
 
     def list_archived_branches(self, session_id: str) -> list[dict[str, shared.Any]]:
@@ -483,7 +551,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
                         shared._node_caller,
                         skipped_lines=session_log.skipped_lines,
                     )
-                    session_log.mark_synced(fingerprint)
+                    session_log.mark_synced(fingerprint, from_fold=True)
                     session_log.release_fold_cache()
                 self._absorb_foreign_writes(session_log, idx)
                 with idx._persist_lock:
@@ -604,13 +672,51 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         *,
         session_id: shared.Optional[str] = None,
         agent_id: shared.Optional[str] = None,
+        session_ids: shared.Any = None,
+        include_archived: bool = True,
         limit: int = 50,
         offset: int = 0,
+        cancelled: shared.Optional[shared.Callable[[], bool]] = None,
+        refresh: bool = True,
     ) -> list[dict[str, shared.Any]]:
+        """Messages that contain ``query``, newest first (``reading/search.py``). ``refresh``
+        false searches the index as another process keeps it."""
         from ..reading.search import search_messages as _do_search
         return _do_search(
             self, query,
-            session_id=session_id, agent_id=agent_id, limit=limit, offset=offset,
+            session_id=session_id, agent_id=agent_id, session_ids=session_ids,
+            include_archived=include_archived, limit=limit, offset=offset,
+            cancelled=cancelled, refresh=refresh,
+        )
+
+
+    def unindexed_count(
+        self,
+        *,
+        agent_id: shared.Optional[str] = None,
+        session_ids: shared.Any = None,
+        include_archived: bool = True,
+    ) -> int:
+        """How many of these conversations a search cannot find messages of yet."""
+        from ..reading.search import unindexed_count as _count
+        return _count(self, agent_id=agent_id, session_ids=session_ids, include_archived=include_archived)
+
+
+    def search_sessions(
+        self,
+        query: str,
+        *,
+        agent_id: shared.Optional[str] = None,
+        session_ids: shared.Any = None,
+        include_archived: bool = True,
+        cancelled: shared.Optional[shared.Callable[[], bool]] = None,
+    ) -> list[dict[str, shared.Any]]:
+        """The best matching message of every matching session (``reading/search.py``)."""
+        from ..reading.search import search_sessions as _do_search
+        return _do_search(
+            self, query,
+            agent_id=agent_id, session_ids=session_ids, include_archived=include_archived,
+            cancelled=cancelled,
         )
 
 
@@ -675,6 +781,9 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         """Drain registry writes and stop this store's background timers."""
         with self._index_lock:
             self._index_background_enabled = False
+            reader = self._index_reader
+        if reader is not None:
+            reader.join()
         self._flush_index()
         sub = getattr(self, "_pubsub_sub", None)
         if sub is not None:
@@ -691,7 +800,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
             except Exception as exc:
                 shared._log.debug("session_registry close skipped: %s", exc)
         with self._index_lock:
-            # A failed atomic write leaves the cache dirty. Retain the exit
+            # A failed atomic write leaves changed rows behind. Retain the exit
             # retry in that case instead of forgetting unsaved registry data.
             if not self._index_dirty:
                 shared.atexit.unregister(self._flush_index)

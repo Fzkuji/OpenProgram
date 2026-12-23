@@ -135,18 +135,23 @@ do_rm() {
 }
 
 do_rmdir() {
-  _parents=0 _count=0
+  _parents=0 _count=0 _opts=1
   for _a in "$@"; do
-    case $_a in
-      -p|--parents) _parents=1 ;;
-      -*) printf 'rmdir: unsupported option %s\n' "$_a" >&2; return 1 ;;
-      *) _count=$((_count + 1)) ;;
-    esac
+    if [ "$_opts" = 1 ]; then
+      case $_a in
+        --) _opts=0; continue ;;
+        -p|--parents) _parents=1; continue ;;
+        -*) printf 'rmdir: unsupported option %s\n' "$_a" >&2; return 1 ;;
+      esac
+    fi
+    _count=$((_count + 1))
   done
   if [ "$_count" = 0 ]; then printf 'rmdir: missing operand\n' >&2; return 1; fi
-  _status=0
+  _status=0 _opts=1
   for _a in "$@"; do
-    case $_a in -*) continue ;; esac
+    if [ "$_opts" = 1 ]; then
+      case $_a in --) _opts=0; continue ;; -*) continue ;; esac
+    fi
     _cur=$_a
     while [ "${_cur%/}" != "$_cur" ] && [ "$_cur" != / ]; do _cur=${_cur%/}; done
     while :; do
@@ -166,8 +171,19 @@ do_unlink() {
 }
 
 # find: each -delete becomes "-exec <shim rm> -d -- {} +" after an added -depth.
+# -delete passes over the starting point ".", which rm refuses.
 do_find() {
   _real=$(real find) || { printf 'find: command not found\n' >&2; return 127; }
+  # GNU find refuses this pair: -prune keeps nothing out where -delete works
+  # depth first. Rewritten, it would delete what the user left out.
+  _prune= _depth=
+  for _a in "$@"; do
+    case $_a in -prune) _prune=1 ;; -depth|-d) _depth=1 ;; esac
+  done
+  if [ -n "$_prune" ] && [ -z "$_depth" ] && [ "$(uname -s)" != Darwin ]; then
+    printf 'find: The -delete action automatically turns on -depth, but -prune does nothing when -depth is in effect.  If you want to carry on anyway, just explicitly use the -depth option.\n' >&2
+    return 1
+  fi
   _n=$# _i=0 _stage=lead
   while [ "$_i" -lt "$_n" ]; do
     _a=$1; shift; _i=$((_i + 1))
@@ -185,7 +201,7 @@ do_find() {
       esac
     fi
     if [ "$_a" = -delete ]; then
-      set -- "$@" -exec "${OPENPROGRAM_DELETE_SHIMS}/rm" -d -- '{}' +
+      set -- "$@" '(' -path . -o -exec "${OPENPROGRAM_DELETE_SHIMS}/rm" -d -- '{}' + ')'
     else
       set -- "$@" "$_a"
     fi
@@ -295,7 +311,7 @@ case $me in
   rmdir) do_rmdir "$@" ;;
   unlink) do_unlink "$@" ;;
   find)
-    for _a in "$@"; do [ "$_a" = -delete ] && do_find "$@"; done
+    for _a in "$@"; do [ "$_a" = -delete ] && { do_find "$@"; exit; }; done
     passthrough "$@" ;;
   git)
     if git_deletes "$@"; then do_git "$@"; else passthrough "$@"; fi ;;

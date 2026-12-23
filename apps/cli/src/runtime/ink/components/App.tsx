@@ -12,7 +12,8 @@ import {
   type ParsedInput,
   type ParsedKey,
   type ParsedMouse,
-  parseMultipleKeypresses
+  parseMultipleKeypresses,
+  typedKeys
 } from '../parse-keypress.js'
 import reconciler from '../reconciler.js'
 import { finishSelection, hasSelection, type SelectionState, startSelection } from '../selection.js'
@@ -52,6 +53,8 @@ type Props = {
   readonly stdout: NodeJS.WriteStream
   readonly stderr: NodeJS.WriteStream
   readonly exitOnCtrlC: boolean
+  // Renders every pending update now, for the next key to be handled by it.
+  readonly renderPending: () => void
   readonly onExit: (error?: Error) => void
   readonly terminalColumns: number
   readonly terminalRows: number
@@ -353,13 +356,8 @@ export default class App extends PureComponent<Props, State> {
     const [keys, newState] = parseMultipleKeypresses(this.keyParseState, input)
     this.keyParseState = newState
 
-    // Process ALL keys in a SINGLE discreteUpdates call to prevent
-    // "Maximum update depth exceeded" error when many keys arrive at once
-    // (e.g., from paste operations or holding keys rapidly).
-    // This batches all state updates from handleInput and all useInput
-    // listeners together within one high-priority update context.
     if (keys.length > 0) {
-      reconciler.discreteUpdates(processKeysInBatch, this, keys, undefined, undefined)
+      processItems(this, keys)
     }
 
     // If we have incomplete escape sequences, set a timer to flush them
@@ -421,7 +419,7 @@ export default class App extends PureComponent<Props, State> {
       this.handleExit()
     }
 
-    // Note: Ctrl+Z (suspend) is now handled in processKeysInBatch using the
+    // Note: Ctrl+Z (suspend) is now handled in processInOneUpdate using the
     // parsed key to support both raw (\x1a) and CSI u format from Kitty
     // keyboard protocol terminals (Ghostty, iTerm2, kitty, WezTerm)
   }
@@ -483,9 +481,29 @@ export default class App extends PureComponent<Props, State> {
   }
 }
 
-// Helper to process all keys within a single discrete update context.
-// discreteUpdates expects (fn, a, b, c, d) -> fn(a, b, c, d)
-function processKeysInBatch(app: App, items: ParsedInput[], _unused1: undefined, _unused2: undefined): void {
+const isWheel = (item: ParsedInput | undefined): boolean =>
+  item?.kind === 'key' && (item.name === 'wheelup' || item.name === 'wheeldown')
+
+/**
+ * One read of stdin can hold several keys: fast typing over a slow
+ * connection, or keys that waited while the process was busy. A handler sees
+ * the state of the last render, and one that was just mounted listens only
+ * after its effects, so all that is pending is rendered before each key. Wheel
+ * steps move one position by a sum and share one update.
+ */
+function processItems(app: App, items: ParsedInput[]): void {
+  const keys = items.flatMap((item): ParsedInput[] => (item.kind === 'key' ? typedKeys(item) : [item]))
+  for (let start = 0; start < keys.length;) {
+    let end = start + 1
+    while (isWheel(keys[start]) && isWheel(keys[end])) end++
+    if (keys[start]!.kind === 'key') app.props.renderPending()
+    // discreteUpdates expects (fn, a, b, c, d) -> fn(a, b, c, d)
+    reconciler.discreteUpdates(processInOneUpdate, app, keys.slice(start, end), undefined, undefined)
+    start = end
+  }
+}
+
+function processInOneUpdate(app: App, items: ParsedInput[], _unused1: undefined, _unused2: undefined): void {
   for (const item of items) {
     // Terminal responses (DECRPM, DA1, OSC replies, etc.) are not user
     // input — route them to the querier to resolve pending promises.

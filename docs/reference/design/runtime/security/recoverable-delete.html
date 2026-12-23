@@ -45,6 +45,9 @@
 </table>
 <p class="note">The prelude needs <code translate="no">sh</code>, <code translate="no">cat</code>, <code translate="no">mv</code>, <code translate="no">od</code> and <code translate="no">awk</code>. Python and Node on the remote side call the shim's <code translate="no">rm</code> and <code translate="no">rmdir</code>.</p>
 
+<p class="note"><code translate="no">rm</code> and <code translate="no">rmdir</code> refuse <code translate="no">/</code>, <code translate="no">.</code> and <code translate="no">..</code> as the real ones do, read as typed before a path is made absolute. Calls from Python and Node refuse the same paths, and on Windows also the root of a drive or share. An empty operand is a missing file.</p>
+<p class="note"><code translate="no">find -delete</code> passes over its starting point <code translate="no">.</code>; together with <code translate="no">-prune</code> and without <code translate="no">-depth</code> it is refused, as GNU find does. On macOS that pair runs, as with the system's find.</p>
+
 <h2 id="measured">Measured shells and images</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">Result</th></tr></thead>

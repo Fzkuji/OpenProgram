@@ -1,14 +1,19 @@
 """Session-scoped LRU cache for pure read-only tool calls with stat fingerprinting & write invalidation."""
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 import contextlib
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import threading
 from typing import Any
+
+from openprogram.models.providers.types import AgentToolResult
+from openprogram.runtime.tool_calls.resources import local_path, remote_path, write_epoch
+from openprogram.runtime.tool_calls.threads import run_in_thread
+from openprogram.state.worktree.context import current_worktree_path
 
 _PATH_ARG_KEYS = ("path", "file_path", "target", "directory", "root", "file", "cwd")
 _MUTATING_TOOLS = frozenset({
@@ -41,49 +46,53 @@ def is_mutating_tool(name: str) -> bool:
 
 
 def _canonical_args(args: Any) -> str:
+    scoped = (current_worktree_path(), args or {})
     try:
-        return json.dumps(args or {}, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
+        return json.dumps(scoped, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
     except (TypeError, ValueError):
-        return repr(args)
+        return repr(scoped)
+
+
+def _path_arguments(args: Any) -> tuple[str, ...]:
+    if not isinstance(args, dict):
+        return ()
+    values = [args.get(key) for key in _PATH_ARG_KEYS]
+    if isinstance(args.get("paths"), (tuple, list)):
+        values.extend(args["paths"])
+    return tuple(value for value in values if isinstance(value, str) and value.strip())
+
+
+def local_files(args: Any) -> bool:
+    from openprogram.host.machines.remote import remote_fs
+
+    return remote_fs() is None and not any(remote_path(value) for value in _path_arguments(args))
+
+
+def _local_input(tool_name: str, args: Any) -> bool:
+    return tool_name.strip().lower() not in {"glob", "grep", "list"} and local_files(args)
 
 
 def _extract_paths(args: Any) -> tuple[Path, ...]:
-    if not isinstance(args, dict):
-        return ()
-    paths: list[Path] = []
-    for k in _PATH_ARG_KEYS:
-        val = args.get(k)
-        if isinstance(val, str) and val.strip():
-            try:
-                paths.append(Path(val).expanduser().resolve())
-            except OSError:
-                continue
-    raw_list = args.get("paths")
-    if isinstance(raw_list, (list, tuple)):
-        for item in raw_list[:20]:
-            if isinstance(item, str) and item.strip():
-                try:
-                    paths.append(Path(item).expanduser().resolve())
-                except OSError:
-                    continue
-    seen: set[Path] = set()
-    uniq: list[Path] = []
-    for p in paths:
-        if p not in seen:
-            seen.add(p)
-            uniq.append(p)
-    return tuple(uniq)
+    return tuple(dict.fromkeys(local_path(value) for value in _path_arguments(args)))
 
 
-def _stat_fingerprint(paths: tuple[Path, ...]) -> tuple[tuple[str, int, int] | None, ...]:
-    out: list[tuple[str, int, int] | None] = []
-    for p in paths:
+_Fingerprint = tuple[tuple[str, int, int, int, int, int], ...]
+
+
+def _stat_fingerprint(paths: tuple[Path, ...]) -> _Fingerprint:
+    out = []
+    for path in paths:
         try:
-            st = os.stat(p)
-            out.append((str(p), int(st.st_mtime_ns), int(st.st_size)))
+            st = path.stat()
+            out.append((str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
         except OSError:
-            out.append((str(p), -1, -1))
+            out.append((str(path), -1, -1, -1, -1, -1))
     return tuple(out)
+
+
+def read_stamp(args: Any) -> tuple[int, _Fingerprint]:
+    """For a read started ahead of its turn, include local writers and external replacements."""
+    return write_epoch(), _stat_fingerprint(_extract_paths(args))
 
 
 @dataclass
@@ -92,8 +101,9 @@ class _CacheEntry:
     tool_name: str
     args_key: str
     paths: tuple[Path, ...]
-    fingerprint: tuple[tuple[str, int, int] | None, ...]
+    fingerprint: _Fingerprint
     result: Any
+    write_epoch: int
 
 
 class SessionToolResultCache:
@@ -197,6 +207,8 @@ class SessionToolResultCache:
                 and int(doc.get("epoch", -1)) == epoch
                 and doc.get("fp") == [list(x) if isinstance(x, tuple) else x for x in fp]
             ):
+                if doc.get("kind") == "tool_result":
+                    return AgentToolResult.model_validate(doc["result"])
                 return doc.get("result")
         except Exception:
             return None
@@ -215,8 +227,14 @@ class SessionToolResultCache:
             if not distributed_coordination_enabled():
                 return
             epoch = self._epoch_for(sid)
+            typed = isinstance(result, AgentToolResult)
             encoded_res = json.dumps(
-                {"epoch": epoch, "fp": fp, "result": result},
+                {
+                    "epoch": epoch,
+                    "fp": fp,
+                    "kind": "tool_result" if typed else "value",
+                    "result": result.model_dump(mode="json") if typed else result,
+                },
                 ensure_ascii=False,
                 separators=(",", ":"),
                 default=str,
@@ -232,19 +250,21 @@ class SessionToolResultCache:
         except Exception:
             return None
 
-    def _get_l1(self, sid: str, tname: str, akey: str) -> tuple[bool, Any]:
+    def _get_l1(self, sid: str, tname: str, akey: str, paths: tuple[Path, ...]) -> tuple[bool, Any]:
         key = (sid, tname, akey)
         with self._lock:
             entry = self._entries.get(key)
         if entry is None:
             return False, None
-        current_fp = _stat_fingerprint(entry.paths)
+        current_fp = _stat_fingerprint(paths)
         with self._lock:
             entry2 = self._entries.get(key)
-            if entry2 is None:
+            if entry2 is not entry:
                 self._misses += 1
                 return True, None
-            if current_fp != entry2.fingerprint:
+            if current_fp != entry2.fingerprint or (
+                _is_cross_file_semantic_tool(tname) and entry2.write_epoch != write_epoch()
+            ):
                 self._entries.pop(key, None)
                 self._invalidations += 1
                 self._misses += 1
@@ -258,13 +278,13 @@ class SessionToolResultCache:
             return None
         sid = str(session_id)
         tname = str(tool_name or "")
-        if tname.strip().lower() in {"glob", "grep", "list"}:
+        if not _local_input(tname, args):
             return None
         akey = _canonical_args(args)
-        found, l1_val = self._get_l1(sid, tname, akey)
+        paths = _extract_paths(args)
+        found, l1_val = self._get_l1(sid, tname, akey, paths)
         if found:
             return l1_val
-        paths = _extract_paths(args)
         fp = _stat_fingerprint(paths)
         l2_val = self._l2_get(sid, tname, akey, paths, fp)
         if l2_val is not None:
@@ -277,6 +297,7 @@ class SessionToolResultCache:
                     paths=paths,
                     fingerprint=fp,
                     result=l2_val,
+                    write_epoch=write_epoch(),
                 )
                 self._hits += 1
             return l2_val
@@ -285,41 +306,7 @@ class SessionToolResultCache:
         return None
 
     async def aget(self, session_id: str | None, tool_name: str, args: Any) -> Any | None:
-        import asyncio
-
-        if not session_id:
-            return None
-        sid = str(session_id)
-        tname = str(tool_name or "")
-        if tname.strip().lower() in {"glob", "grep", "list"}:
-            return None
-        akey = _canonical_args(args)
-        found, l1_val = self._get_l1(sid, tname, akey)
-        if found:
-            return l1_val
-        paths = _extract_paths(args)
-        if not self._l2_eligible(tname, paths):
-            with self._lock:
-                self._misses += 1
-            return None
-        fp = await asyncio.to_thread(_stat_fingerprint, paths)
-        l2_val = await asyncio.to_thread(self._l2_get, sid, tname, akey, paths, fp)
-        if l2_val is not None:
-            key = (sid, tname, akey)
-            with self._lock:
-                self._entries[key] = _CacheEntry(
-                    session_id=sid,
-                    tool_name=tname,
-                    args_key=akey,
-                    paths=paths,
-                    fingerprint=fp,
-                    result=l2_val,
-                )
-                self._hits += 1
-            return l2_val
-        with self._lock:
-            self._misses += 1
-        return None
+        return await asyncio.to_thread(self.get, session_id, tool_name, args)
 
     def _put_l1(self, sid: str, tname: str, akey: str, args: Any, result: Any) -> tuple[tuple[Path, ...], tuple[Any, ...]]:
         paths = _extract_paths(args)
@@ -333,6 +320,7 @@ class SessionToolResultCache:
                 paths=paths,
                 fingerprint=fp,
                 result=result,
+                write_epoch=write_epoch(),
             )
             self._entries.move_to_end(key)
             while len(self._entries) > self.max_entries:
@@ -343,7 +331,7 @@ class SessionToolResultCache:
         if not session_id:
             return
         tname = str(tool_name or "")
-        if tname.strip().lower() in {"glob", "grep", "list"}:
+        if not _local_input(tname, args):
             return
         sid = str(session_id)
         akey = _canonical_args(args)
@@ -351,23 +339,13 @@ class SessionToolResultCache:
         self._l2_put(sid, tname, akey, paths, fp, result)
 
     async def aput(self, session_id: str | None, tool_name: str, args: Any, result: Any) -> None:
-        import asyncio
-
-        if not session_id:
-            return
-        tname = str(tool_name or "")
-        if tname.strip().lower() in {"glob", "grep", "list"}:
-            return
-        sid = str(session_id)
-        akey = _canonical_args(args)
-        paths, fp = self._put_l1(sid, tname, akey, args, result)
-        if self._l2_eligible(tname, paths):
-            await asyncio.to_thread(self._l2_put, sid, tname, akey, paths, fp, result)
+        # A cancelled publication can still be statting the file in its thread.
+        await run_in_thread(lambda: self.put(session_id, tool_name, args, result))
 
     def invalidate_path(self, session_id: str, path: Path | str) -> int:
         sid = str(session_id or "_default")
         try:
-            target = Path(path).expanduser().resolve()
+            target = local_path(str(path))
         except OSError:
             return self.invalidate_session(sid)
         removed = 0
@@ -411,8 +389,6 @@ class SessionToolResultCache:
         *,
         force: bool = False,
     ) -> int:
-        import asyncio
-
         return await asyncio.to_thread(
             self.invalidate_for_tool_call,
             session_id,

@@ -30,20 +30,6 @@
   color: var(--text-bright);
 }
 
-.meter {
-  height: 6px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-hover);
-  overflow: hidden;
-}
-
-.meter i {
-  display: block;
-  height: 100%;
-  border-radius: var(--radius-xs);
-  background: var(--text-bright);
-}
-
 .sessions {
   border: 1px solid var(--border);
   border-radius: var(--ui-list-radius);
@@ -185,7 +171,7 @@
   margin-top: 12px;
   padding: 8px 12px;
   border: 1px solid var(--border);
-  border-radius: var(--ui-list-radius);
+  border-radius: var(--radius-2xl);
   background: var(--popover);
   box-shadow: var(--shadow-popover);
 }

@@ -22,6 +22,17 @@ worker.
 - `tests/` owns pure Node tests; `scripts/check-*.mjs` owns structural and
   component contracts that are exposed through `npm run check`.
 
+## UI component methodology
+
+Before building or restyling UI controls, check `components/ui/` and follow
+`docs/reference/design/ui/visual-system/component-methodology.html` alongside
+`docs/reference/design/ui/visual-system/surface-system.html` and
+`docs/reference/design/ui/visual-system/design-tokens.html`:
+
+- Reuse existing primitives in `components/ui/` (or extend them in place) before writing new markup.
+- Install missing general controls only from shadcn `radix-nova` into `components/ui/` and normalize px height tiers, `text-fs-*` sizes, and semantic surface tokens; wrap specialized third-party libraries behind token-bound product adapters.
+- Never import `@radix-ui/*` directly in feature modules or hand-roll buttons, selects, modal overlays, or menu rows.
+
 ## Verification
 
 ```bash

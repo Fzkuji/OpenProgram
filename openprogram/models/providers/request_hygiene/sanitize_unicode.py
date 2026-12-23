@@ -20,4 +20,5 @@ def sanitize_surrogates(text: str) -> str:
     Valid emoji and other characters outside the Basic Multilingual Plane use
     properly paired surrogates and will NOT be affected by this function.
     """
-    return _SURROGATE_RE.sub("", text)
+    # Every text of a conversation passes here on every request.
+    return text if text.isascii() else _SURROGATE_RE.sub("", text)

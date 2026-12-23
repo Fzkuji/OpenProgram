@@ -37,17 +37,16 @@ from openprogram.models.providers.types import is_reasoning_enabled
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.http_transport.http_client import (
-    build_async_client,
-    build_async_client as _orig_build_async_client,
+    connection_options,
     get_shared_async_client,
 )
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
+from openprogram.models.providers.streams.cancelable_stream import iter_until_cancelled
 from openprogram.models.providers.streams.stream_idle import (
     event_idle_timeout_s,
-    idle_bounded,
     idle_bounded_open,
 )
-from openprogram.models.providers.streams.stream_retry import ProviderStreamError
+from openprogram.models.providers.streams.stream_retry import ProviderStreamError, StreamTruncated
 import logging
 
 _log = logging.getLogger(__name__)
@@ -77,20 +76,13 @@ _tool_call_counter = 0
 
 def extract_retry_delay(error_text: str) -> int | None:
     """Extract retry delay in milliseconds from a Gemini error response."""
-    patterns = [
-        (r"retry[- ]?after[:\s]+(\d+)", 1000),
-        (r"quota will reset after\s+(\d+)s", 1000),
-        (r"please retry in\s+(\d+)ms", 1),
-        (r"please retry in\s+(\d+)s", 1000),
-        (r'"retryDelay":\s*"([\d.]+)s"', 1000),
-    ]
-    for pattern, multiplier in patterns:
-        m = re.search(pattern, error_text, re.IGNORECASE)
-        if m:
-            delay_ms = int(float(m.group(1)) * multiplier)
-            if delay_ms > 0:
-                return delay_ms + 1000
-    return None
+    from openprogram.models.providers.failures.errors import parse_retry_after
+
+    seconds = parse_retry_after(None, error_text)
+    if seconds is None:
+        written = re.search(r"retry[- ]?after[:\s]+(\d+)", error_text, re.IGNORECASE)
+        seconds = float(written.group(1)) if written else 0.0
+    return int(seconds * 1000) + 1000 if seconds > 0 else None
 
 
 async def _data_lines(response: Any):
@@ -192,213 +184,213 @@ def stream_google_gemini_cli(
                 )
 
                 configured_origin = normalize_origin(base_url)
-                client_cm = (
-                    build_async_client(
+                client = get_shared_async_client(
+                    configured_origin,
+                    consumer="provider.configured_api",
+                    configured_origin=configured_origin,
+                    owner_exception=OwnerURLException(
                         consumer="provider.configured_api",
-                        configured_origin=configured_origin,
-                        owner_exception=OwnerURLException(
-                            consumer="provider.configured_api",
-                            origin=configured_origin,
-                        ),
-                    )
-                    if build_async_client is not _orig_build_async_client
-                    else contextlib.nullcontext(
-                        get_shared_async_client(
-                            configured_origin,
-                            consumer="provider.configured_api",
-                            configured_origin=configured_origin,
-                            owner_exception=OwnerURLException(
-                                consumer="provider.configured_api",
-                                origin=configured_origin,
-                            ),
-                        )
-                    )
+                        origin=configured_origin,
+                    ),
                 )
-                async with client_cm as client:
-                    attempts_used += 1
-                    # Read under its own idle bound, not the stream
-                    # chokepoint's: the waits between attempts below are
-                    # silent by design and must not count as a stall.
-                    async with contextlib.AsyncExitStack() as attempt_scope:
-                        response = await idle_bounded_open(
-                            attempt_scope.enter_async_context(client.stream(
-                                "POST",
-                                endpoint_url,
-                                headers=headers,
-                                content=json.dumps(request_body),
-                            )),
-                            idle_s,
-                            label="gemini-subscription",
-                        )
-                        if response.status_code not in (200, 201):
-                            error_text_bytes = await response.aread()
-                            error_text = error_text_bytes.decode("utf-8", errors="replace")
-                            # Immediate endpoint cascade for auth/not-found errors
-                            if (
-                                response.status_code in (403, 404)
-                                and endpoint_index < len(endpoints) - 1
-                                and attempts_used < max_attempts
-                            ):
-                                endpoint_index += 1
-                                continue
-                            # A limit, a refusal or a server error is the
-                            # credential layer's to wait out, retry or switch
-                            # (models/providers/streaming/credential_failover.py), not this loop's.
-                            hinted = extract_retry_delay(error_text)
-                            raise ProviderStreamError(
-                                f"HTTP {response.status_code}: {error_text}",
-                                http_status=response.status_code,
-                                retry_after_s=hinted / 1000 if hinted else None,
-                                error_text=error_text,
-                                retryable=False,
-                                provider=model.provider,
-                            )
-
-                        current_block: dict[str, Any] | None = None
-                        blocks = output["content"]
-                        grounding: Any = None
-                        last_error_reason = ""
-
-                        def block_idx(blocks: list = blocks) -> int:
-                            return len(blocks) - 1
-
-                        _sig = opts.get("signal")
-                        async for line in idle_bounded(
-                            _data_lines(response), idle_s, label="gemini-subscription event",
+                attempts_used += 1
+                # Read under its own idle bound, not the stream
+                # chokepoint's: the waits between attempts below are
+                # silent by design and must not count as a stall.
+                async with contextlib.AsyncExitStack() as attempt_scope:
+                    response = await idle_bounded_open(
+                        attempt_scope.enter_async_context(client.stream(
+                            "POST",
+                            endpoint_url,
+                            headers=headers,
+                            content=json.dumps(request_body),
+                        )),
+                        idle_s,
+                        label="gemini-subscription",
+                    )
+                    if response.status_code not in (200, 201):
+                        error_text_bytes = await response.aread()
+                        error_text = error_text_bytes.decode("utf-8", errors="replace")
+                        # Immediate endpoint cascade for auth/not-found errors
+                        if (
+                            response.status_code in (403, 404)
+                            and endpoint_index < len(endpoints) - 1
+                            and attempts_used < max_attempts
                         ):
-                            # Caller cancel (Stop button): raising unwinds
-                            # through ``async with client.stream(...)``, which
-                            # closes the connection.
-                            if _sig is not None and callable(getattr(_sig, "is_set", None)) and _sig.is_set():
-                                from openprogram.models.providers.failures.errors import StreamAborted
-                                raise StreamAborted("stream cancelled by caller signal")
-                            data_str = line[6:].strip()
-                            if not data_str or data_str == "[DONE]":
-                                continue
-                            try:
-                                chunk = json.loads(data_str)
-                            except json.JSONDecodeError:
-                                continue
+                            endpoint_index += 1
+                            continue
+                        # A limit, a refusal or a server error is the
+                        # credential layer's to wait out, retry or switch
+                        # (models/providers/streaming/credential_failover.py), not this loop's.
+                        hinted = extract_retry_delay(error_text)
+                        raise ProviderStreamError(
+                            f"HTTP {response.status_code}: {error_text}",
+                            http_status=response.status_code,
+                            retry_after_s=hinted / 1000 if hinted else None,
+                            error_text=error_text,
+                            retryable=False,
+                            provider=model.provider,
+                        )
 
-                            prompt_feedback = chunk.get("promptFeedback") or {}
-                            block_reason = prompt_feedback.get("blockReason")
-                            if block_reason and block_reason != "BLOCKED_REASON_UNSPECIFIED":
-                                output["stop_reason"] = "error"
-                                last_error_reason = str(block_reason)
+                    current_block: dict[str, Any] | None = None
+                    blocks = output["content"]
+                    grounding: Any = None
+                    last_error_reason = ""
+                    ended = False
 
-                            candidates = chunk.get("candidates", [])
-                            for candidate in candidates:
-                                if candidate.get("groundingMetadata"):
-                                    grounding = candidate["groundingMetadata"]
-                                content_obj = candidate.get("content", {})
-                                parts = content_obj.get("parts", [])
-                                for part in parts:
-                                    text = part.get("text")
-                                    thought = part.get("thought", False)
-                                    thought_sig = part.get("thoughtSignature")
-                                    func_call = part.get("functionCall")
+                    def block_idx(blocks: list = blocks) -> int:
+                        return len(blocks) - 1
 
-                                    if text is not None:
-                                        is_thinking = is_thinking_part({"thought": thought})
-                                        if (
-                                            not current_block
-                                            or (is_thinking and current_block.get("type") != "thinking")
-                                            or (not is_thinking and current_block.get("type") != "text")
-                                        ):
-                                            if current_block:
-                                                if current_block.get("type") == "text":
-                                                    ev_stream.push({"type": "text_end", "content_index": block_idx(), "content": current_block.get("text", ""), "partial": output})
-                                                else:
-                                                    ev_stream.push({"type": "thinking_end", "content_index": block_idx(), "content": current_block.get("thinking", ""), "partial": output})
-                                            if is_thinking:
-                                                current_block = {"type": "thinking", "thinking": "", "thinking_signature": None}
-                                                output["content"].append(current_block)
-                                                ev_stream.push({"type": "thinking_start", "content_index": block_idx(), "partial": output})
-                                            else:
-                                                current_block = {"type": "text", "text": ""}
-                                                output["content"].append(current_block)
-                                                ev_stream.push({"type": "text_start", "content_index": block_idx(), "partial": output})
+                    signal = opts.get("signal")
 
-                                        if current_block.get("type") == "thinking":
-                                            current_block["thinking"] = current_block.get("thinking", "") + text
-                                            current_block["thinking_signature"] = retain_thought_signature(
-                                                current_block.get("thinking_signature"), thought_sig
-                                            )
-                                            ev_stream.push({"type": "thinking_delta", "content_index": block_idx(), "delta": text, "partial": output})
-                                        else:
-                                            current_block["text"] = current_block.get("text", "") + text
-                                            current_block["text_signature"] = retain_thought_signature(
-                                                current_block.get("text_signature"), thought_sig
-                                            )
-                                            ev_stream.push({"type": "text_delta", "content_index": block_idx(), "delta": text, "partial": output})
+                    def stopped(signal: Any = signal) -> bool:
+                        # Raising unwinds through ``async with
+                        # client.stream(...)``, which closes the connection.
+                        if signal is not None and callable(getattr(signal, "is_set", None)) and signal.is_set():
+                            from openprogram.models.providers.failures.errors import StreamAborted
+                            raise StreamAborted("stream cancelled by caller signal")
+                        return False
 
-                                    if func_call:
+                    async for line in iter_until_cancelled(
+                        _data_lines(response), stopped, idle_s=idle_s, label="gemini-subscription event",
+                    ):
+                        data_str = line[6:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        # Code Assist puts the Gemini chunk under ``response``.
+                        if isinstance(chunk.get("response"), dict):
+                            chunk = chunk["response"]
+
+                        prompt_feedback = chunk.get("promptFeedback") or {}
+                        block_reason = prompt_feedback.get("blockReason")
+                        if block_reason and block_reason != "BLOCKED_REASON_UNSPECIFIED":
+                            ended = True
+                            output["stop_reason"] = "error"
+                            last_error_reason = str(block_reason)
+
+                        candidates = chunk.get("candidates", [])
+                        for candidate in candidates:
+                            if candidate.get("groundingMetadata"):
+                                grounding = candidate["groundingMetadata"]
+                            content_obj = candidate.get("content", {})
+                            parts = content_obj.get("parts", [])
+                            for part in parts:
+                                text = part.get("text")
+                                thought = part.get("thought", False)
+                                thought_sig = part.get("thoughtSignature")
+                                func_call = part.get("functionCall")
+
+                                if text is not None:
+                                    is_thinking = is_thinking_part({"thought": thought})
+                                    if (
+                                        not current_block
+                                        or (is_thinking and current_block.get("type") != "thinking")
+                                        or (not is_thinking and current_block.get("type") != "text")
+                                    ):
                                         if current_block:
                                             if current_block.get("type") == "text":
                                                 ev_stream.push({"type": "text_end", "content_index": block_idx(), "content": current_block.get("text", ""), "partial": output})
                                             else:
                                                 ev_stream.push({"type": "thinking_end", "content_index": block_idx(), "content": current_block.get("thinking", ""), "partial": output})
-                                            current_block = None
+                                        if is_thinking:
+                                            current_block = {"type": "thinking", "thinking": "", "thinking_signature": None}
+                                            output["content"].append(current_block)
+                                            ev_stream.push({"type": "thinking_start", "content_index": block_idx(), "partial": output})
+                                        else:
+                                            current_block = {"type": "text", "text": ""}
+                                            output["content"].append(current_block)
+                                            ev_stream.push({"type": "text_start", "content_index": block_idx(), "partial": output})
 
-                                        provided_id = func_call.get("id")
-                                        needs_new_id = (
-                                            not provided_id
-                                            or any(b.get("type") == "toolCall" and b.get("id") == provided_id for b in output["content"])
+                                    if current_block.get("type") == "thinking":
+                                        current_block["thinking"] = current_block.get("thinking", "") + text
+                                        current_block["thinking_signature"] = retain_thought_signature(
+                                            current_block.get("thinking_signature"), thought_sig
                                         )
-                                        _tool_call_counter += 1
-                                        tool_call_id = (
-                                            f"{func_call.get('name', 'tool')}_{int(time.time() * 1000)}_{_tool_call_counter}"
-                                            if needs_new_id
-                                            else provided_id
+                                        ev_stream.push({"type": "thinking_delta", "content_index": block_idx(), "delta": text, "partial": output})
+                                    else:
+                                        current_block["text"] = current_block.get("text", "") + text
+                                        current_block["text_signature"] = retain_thought_signature(
+                                            current_block.get("text_signature"), thought_sig
                                         )
-                                        raw_args = func_call.get("args")
-                                        tool_call: dict[str, Any] = {
-                                            "type": "toolCall",
-                                            "id": tool_call_id,
-                                            "name": func_call.get("name", ""),
-                                            "arguments": raw_args if isinstance(raw_args, dict) else {},
-                                        }
-                                        if thought_sig:
-                                            tool_call["thought_signature"] = thought_sig
-                                        output["content"].append(tool_call)
-                                        ev_stream.push({"type": "toolcall_start", "content_index": block_idx(), "partial": output})
-                                        ev_stream.push({"type": "toolcall_delta", "content_index": block_idx(), "delta": json.dumps(tool_call["arguments"]), "partial": output})
-                                        ev_stream.push({"type": "toolcall_end", "content_index": block_idx(), "tool_call": tool_call, "partial": output})
+                                        ev_stream.push({"type": "text_delta", "content_index": block_idx(), "delta": text, "partial": output})
 
-                                finish_reason = candidate.get("finishReason")
-                                if finish_reason:
-                                    mapped_reason = map_stop_reason_string(finish_reason)
-                                    if output["stop_reason"] != "error":
-                                        output["stop_reason"] = mapped_reason
-                                    if mapped_reason == "error":
-                                        last_error_reason = str(finish_reason)
-                                    if output["stop_reason"] == "stop" and any(
-                                        b.get("type") == "toolCall" for b in output["content"]
-                                    ):
-                                        output["stop_reason"] = "toolUse"
+                                if func_call:
+                                    if current_block:
+                                        if current_block.get("type") == "text":
+                                            ev_stream.push({"type": "text_end", "content_index": block_idx(), "content": current_block.get("text", ""), "partial": output})
+                                        else:
+                                            ev_stream.push({"type": "thinking_end", "content_index": block_idx(), "content": current_block.get("thinking", ""), "partial": output})
+                                        current_block = None
 
-                            usage_meta = chunk.get("usageMetadata", {})
-                            if usage_meta:
-                                output["usage"]["tokens_reported"] = all(usage_meta.get(key) is not None for key in ("promptTokenCount", "candidatesTokenCount"))
-                                output["usage"]["input"] = usage_meta.get("promptTokenCount", 0) or 0
-                                output["usage"]["output"] = (usage_meta.get("candidatesTokenCount", 0) or 0) + (usage_meta.get("thoughtsTokenCount", 0) or 0)
-                                output["usage"]["cache_read"] = usage_meta.get("cachedContentTokenCount", 0) or 0
-                                output["usage"]["input"] = max(0, output["usage"]["input"] - output["usage"]["cache_read"])
-                                output["usage"]["total_tokens"] = usage_meta.get("totalTokenCount", 0) or 0
-                                calculate_cost(model, output["usage"])
+                                    provided_id = func_call.get("id")
+                                    needs_new_id = (
+                                        not provided_id
+                                        or any(b.get("type") == "toolCall" and b.get("id") == provided_id for b in output["content"])
+                                    )
+                                    _tool_call_counter += 1
+                                    tool_call_id = (
+                                        f"{func_call.get('name', 'tool')}_{int(time.time() * 1000)}_{_tool_call_counter}"
+                                        if needs_new_id
+                                        else provided_id
+                                    )
+                                    raw_args = func_call.get("args")
+                                    tool_call: dict[str, Any] = {
+                                        "type": "toolCall",
+                                        "id": tool_call_id,
+                                        "name": func_call.get("name", ""),
+                                        "arguments": raw_args if isinstance(raw_args, dict) else {},
+                                    }
+                                    if thought_sig:
+                                        tool_call["thought_signature"] = thought_sig
+                                    output["content"].append(tool_call)
+                                    ev_stream.push({"type": "toolcall_start", "content_index": block_idx(), "partial": output})
+                                    ev_stream.push({"type": "toolcall_delta", "content_index": block_idx(), "delta": json.dumps(tool_call["arguments"]), "partial": output})
+                                    ev_stream.push({"type": "toolcall_end", "content_index": block_idx(), "tool_call": tool_call, "partial": output})
 
-                        # Citations land on the text before its text_end.
-                        _apply_grounding_citations(output, grounding)
+                            finish_reason = candidate.get("finishReason")
+                            if finish_reason:
+                                ended = True
+                                mapped_reason = map_stop_reason_string(finish_reason)
+                                if output["stop_reason"] != "error":
+                                    output["stop_reason"] = mapped_reason
+                                if mapped_reason == "error":
+                                    last_error_reason = str(finish_reason)
+                                if output["stop_reason"] == "stop" and any(
+                                    b.get("type") == "toolCall" for b in output["content"]
+                                ):
+                                    output["stop_reason"] = "toolUse"
 
-                        if current_block:
-                            if current_block.get("type") == "text":
-                                ev_stream.push({"type": "text_end", "content_index": block_idx(), "content": current_block.get("text", ""), "partial": output})
-                            else:
-                                ev_stream.push({"type": "thinking_end", "content_index": block_idx(), "content": current_block.get("thinking", ""), "partial": output})
+                        usage_meta = chunk.get("usageMetadata", {})
+                        if usage_meta:
+                            output["usage"]["tokens_reported"] = all(usage_meta.get(key) is not None for key in ("promptTokenCount", "candidatesTokenCount"))
+                            output["usage"]["input"] = usage_meta.get("promptTokenCount", 0) or 0
+                            output["usage"]["output"] = (usage_meta.get("candidatesTokenCount", 0) or 0) + (usage_meta.get("thoughtsTokenCount", 0) or 0)
+                            output["usage"]["cache_read"] = usage_meta.get("cachedContentTokenCount", 0) or 0
+                            output["usage"]["input"] = max(0, output["usage"]["input"] - output["usage"]["cache_read"])
+                            output["usage"]["total_tokens"] = usage_meta.get("totalTokenCount", 0) or 0
+                            calculate_cost(model, output["usage"])
 
-                        _push_grounding_searches(output, ev_stream, grounding)
+                    if not ended:
+                        raise StreamTruncated(
+                            "Gemini stream ended before a finish reason", provider=model.provider,
+                        )
 
-                        break  # Success, exit retry loop
+                    # Citations land on the text before its text_end.
+                    _apply_grounding_citations(output, grounding)
+
+                    if current_block:
+                        if current_block.get("type") == "text":
+                            ev_stream.push({"type": "text_end", "content_index": block_idx(), "content": current_block.get("text", ""), "partial": output})
+                        else:
+                            ev_stream.push({"type": "thinking_end", "content_index": block_idx(), "content": current_block.get("thinking", ""), "partial": output})
+
+                    _push_grounding_searches(output, ev_stream, grounding)
+
+                    break  # Success, exit retry loop
 
             if output["stop_reason"] in ("aborted", "error"):
                 detail = f": {last_error_reason}" if last_error_reason else ""
@@ -618,6 +610,7 @@ async def _discover_project_id(
             owner_exception=OwnerURLException(
                 consumer="provider.configured_api", origin=origin
             ),
+            **connection_options(),
         ) as client:
             resp = await client.post(url, headers=headers, content=json.dumps(body))
             if resp.status_code == 200:

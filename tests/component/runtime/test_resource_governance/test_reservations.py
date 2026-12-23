@@ -138,7 +138,8 @@ def test_provider_reservation_recovery_and_settlement_are_idempotent(
         "SELECT COUNT(*) FROM usage_events WHERE reservation_id = ?",
         (started.reservation_id + ":token",),
     ).fetchone()[0] == 1
-    governor.start_provider_request(started.reservation_id)
+    with pytest.raises(RuntimeError, match="no longer available"):
+        governor.start_provider_request(started.reservation_id)
 
 
 

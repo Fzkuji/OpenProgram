@@ -56,7 +56,7 @@
 <dt>Entry</dt><dd><code translate="no">ChatAgent().run_turn</code> (production), which reaches <code translate="no">_process_turn_once</code> in <code translate="no">runtime/conversation/turn_runtime/__init__.py</code>. <code translate="no">process_user_turn</code> is a compatibility entry. Synchronous so channel worker threads can call it; starts its own asyncio loop and returns <code translate="no">TurnResult</code></dd>
 <dt>User message</dt><dd>A DAG Call node with <code translate="no">caller=ROOT</code>, written before the run so a crash leaves a record. Emits <code translate="no">chat_ack</code> and <code translate="no">user_message</code> for the UI</dd>
 <dt>Turn binding</dt><dd><code translate="no">TurnBindings</code> sets <code translate="no">_current_turn_id</code>, read by every coroutine in the turn (tools, Agent methods, <code translate="no">send_message</code>) and routing file backups and sub-branch anchors; and <code translate="no">_store</code>, a <code translate="no">SessionNodeWriter</code> for the same DAG. Assistant id is <code translate="no">user_msg_id + "_reply"</code>. Reset on success, exception and early return</dd>
-<dt>Finish</dt><dd>Emits <code translate="no">chat_response</code>, returns <code translate="no">TurnResult</code></dd>
+<dt>Finish</dt><dd>Returns <code translate="no">TurnResult</code>. <code translate="no">chat_response</code> is sent by the turn's <a href="#finalize">close</a></dd>
 </dl>
 
 <h3 id="history">History and branches</h3>
@@ -85,7 +85,7 @@
 <li>Extract <code translate="no">ToolCall</code>s; <code translate="no">_execute_tool_calls</code> runs them; results are appended to the context.</li>
 <li>Push <code translate="no">AgentEventTurnEnd</code>. Stop when there are no tools, steering or follow-up.</li>
 </ol>
-<p class="note">Chat turns have no iteration cap. <code translate="no">runtime.exec</code> passes <code translate="no">max_iterations=20</code>.</p>
+<p class="note">By default, chat turns have no fixed iteration limit. <code translate="no">runtime.exec</code> passes <code translate="no">max_iterations=20</code>. The loop can still stop repeated tool calls that make no progress. New user input resets this check. Synthetic notes leave it in place.</p>
 
 <h3 id="tool-execution">Each tool call</h3>
 <table class="stack fixed">
@@ -95,7 +95,7 @@
 <tr><th scope="row">Gate</th><td>One <code translate="no">tool.before</code> event for observers and gates. Any deny blocks, reasons merged; a raising gate allows unless it is <code translate="no">fail_closed</code></td></tr>
 <tr><th scope="row">Refused</th><td>The model gets the reason as an error result</td></tr>
 <tr><th scope="row">Subagents</th><td>Covered: the gate sits outside the <code translate="no">permission_mode</code> wrapper, so <code translate="no">bypass</code> cannot turn it off</td></tr>
-<tr><th scope="row">Execute</th><td><code translate="no">tool.execute(...)</code>: approval, then the tool. File tools checkpoint what they change</td></tr>
+<tr><th scope="row">Execute</th><td><code translate="no">tool.execute(...)</code> runs after any required approval. Local file tools can read concurrently. Conflicting operations wait in order when one writes. File tools checkpoint their changes</td></tr>
 <tr><th scope="row">End</th><td>Push <code translate="no">AgentEventToolEnd</code>, emit <code translate="no">tool.after</code></td></tr>
 <tr><th scope="row">Feed back</th><td>A <code translate="no">ToolResultMessage</code>. Steering is read when the whole round of calls has finished</td></tr>
 </tbody>
@@ -105,7 +105,8 @@
 <h3 id="finalize">Finish</h3>
 <dl class="pairs">
 <dt>Failure</dt><dd>The error folds into the placeholder row or a standalone error node; <code translate="no">head_id</code> moves to the failed turn</dd>
-<dt>Success</dt><dd><code translate="no">persist_assistant_message</code>, then <code translate="no">finalize_turn</code>: head and token update; ContextCommit output backfill; <code translate="no">after_turn</code> feeds provider usage back; shadow Git turn commit and project auto-commit (<code translate="no">commit_turn_changes</code>); auto-title, usage, snapshot eviction; session status</dd>
+<dt>Success</dt><dd><code translate="no">persist_assistant_message</code>, then <code translate="no">finalize_turn</code>: head and token update; ContextCommit output backfill; <code translate="no">after_turn</code> feeds provider usage back; shadow Git turn commit and project auto-commit (<code translate="no">commit_turn_changes</code>); auto-title, usage, snapshot eviction</dd>
+<dt>Close</dt><dd>Runs once the driver has recorded the end of the execution, or at once for a turn without one: conversation status, slot marked finishing, one result or error <code translate="no">chat_response</code>, queued messages delivered (<a href="runtime/execution/dispatcher-split.html#completion">order</a>)</dd>
 <dt>DAG</dt><dd>User node, assistant placeholder, tool results and Agent method nodes all reach one <code translate="no">SessionNodeWriter</code>. Nodes and session fields are durable as they are written: append-only, no mutable mirror file, so concurrent agents never collide</dd>
 </dl>
 
@@ -125,7 +126,7 @@
 <tr><th scope="row"><code translate="no">context.compacted</code></th><td><code translate="no">context/engine.py</code></td><td>UI, observers</td><td>Compaction happened</td></tr>
 <tr><th scope="row"><code translate="no">file.changed</code></th><td>functions watcher and others</td><td>observers</td><td>File change</td></tr>
 <tr><th scope="row"><code translate="no">channel.message_inbound</code></th><td>channels</td><td>observers</td><td>Inbound message</td></tr>
-<tr><th scope="row"><code translate="no">reminder.fired</code></th><td>scheduler worker</td><td>scheduler/reminders.py</td><td>Shows it and wakes the agent</td></tr>
+<tr><th scope="row"><code translate="no">reminder.fired</code></th><td>scheduler worker</td><td>scheduler/reminders.py</td><td>Delivers the reminder. An optional wake yields to user input and is dropped if the originating execution was stopped</td></tr>
 <tr><th scope="row"><code translate="no">memory.ingest_started / .ended</code></th><td>memory</td><td>observers</td><td>Memory ingestion</td></tr>
 <tr><th scope="row"><code translate="no">skills.changed, plugins.update_available, sessions.listed, branches.listed</code></th><td>various</td><td>UI, observers</td><td>Lists and updates</td></tr>
 <tr><th scope="row"><code translate="no">ws.frame</code></th><td><code translate="no">emit_ws_frame</code></td><td>interfaces/server/server.py</td><td>Passthrough; sources never touch _broadcast</td></tr>

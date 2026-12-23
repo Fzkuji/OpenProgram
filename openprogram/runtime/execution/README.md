@@ -11,6 +11,10 @@ attempt must hold the current unexpired lease before it can publish a
 checkpoint or register and dispatch an effect. Unresolved dispatched effects
 block checkpoint publication until reconciliation records a terminal receipt.
 
+The journal and tool dispatcher use the same decision-local call ID check
+from `tool_identity.py`. A receipt must name its call both on the record and
+in the tool result.
+
 Execution engines do not belong here. Chat, Agent, Workflow, Job, and tool
 drivers retain their own activation code and implement the driver contract
 defined by the unified execution-control design. They report safe points and

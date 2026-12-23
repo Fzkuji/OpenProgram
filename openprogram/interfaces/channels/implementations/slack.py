@@ -66,6 +66,15 @@ class SlackChannel(Channel):
         self.bot_token = bot_token
         self.app_token = app_token
 
+    def _file_headers(self) -> tuple:
+        """``url_private`` is only served with the bot token."""
+        return (("Authorization", f"Bearer {self.bot_token}"),)
+
+    def restored(self, ch_msg):
+        from dataclasses import replace
+        return replace(ch_msg, attachments=tuple(
+            replace(attachment, headers=self._file_headers()) for attachment in ch_msg.attachments))
+
     def run(self, stop: threading.Event) -> None:
         from openprogram.host.security.safe_http import require_active_sdk_transport
 
@@ -95,9 +104,17 @@ class SlackChannel(Channel):
         print(f"[{tag}] connected as {me.get('user')} — ctrl+c to stop")  # noqa: T201 - terminal status
 
         def _handle(_: "SocketModeClient", req: "SocketModeRequest") -> None:
-            client.send_socket_mode_response(
-                SocketModeResponse(envelope_id=req.envelope_id)
-            )
+            # Slack sends an event again until it is acknowledged, so that
+            # waits until ``handle_inbound`` has saved the message. An event
+            # that cannot be read is acknowledged too: it would only repeat.
+            try:
+                _receive(req)
+            finally:
+                client.send_socket_mode_response(
+                    SocketModeResponse(envelope_id=req.envelope_id)
+                )
+
+        def _receive(req: "SocketModeRequest") -> None:
             if req.type != "events_api":
                 return
             event = (req.payload or {}).get("event", {})
@@ -131,7 +148,7 @@ class SlackChannel(Channel):
                     mime=str(f.get("mimetype") or ""),
                     url=str(f.get("url_private_download")
                             or f.get("url_private") or ""),
-                    headers=(("Authorization", f"Bearer {self.bot_token}"),),
+                    headers=self._file_headers(),
                     size=int(f.get("size") or 0),
                 )
                 for f in (event.get("files") or [])

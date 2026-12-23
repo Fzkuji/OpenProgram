@@ -21,8 +21,8 @@ from __future__ import annotations
 from collections import Counter
 from typing import Optional
 
-from openprogram.interfaces.server.transcript.legacy import parsed_extra, provider_call_id
 from openprogram.state.store.session.nodes import WITHIN_CALL
+from openprogram.state.store.session.reading.parts import blocks_of, call_of, caller_of, fact_of, input_text, parsed_once
 
 
 # ---------------------------------------------------------------------------
@@ -148,26 +148,21 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
     unreplaced: dict[str, dict] = {}
     for m in messages:
         if m.get("role") == "tool":
-            caller_id = m.get("caller")
-            if not caller_id:
-                extra = parsed_extra(m)
-                if isinstance(extra, dict):
-                    # _msg_adapter writes the blob key as "caller".
-                    caller_id = (extra.get("tool_use") or {}).get("caller")
-            parent = parents.get(caller_id) if caller_id else None
+            parent = parents.get(caller_of(m))
             if parent is not None and m.get(WITHIN_CALL):
                 # It ran inside one of the reply's calls and is drawn there
                 # (``transcript/children.py``), not as one more call.
                 continue
             if parent is not None:
+                call = call_of(m)
                 tool_call = {
                     "tool_call_id": m.get("id", ""),
                     "tool": m.get("function") or "",
-                    "input": _stringify_input(m),
+                    "input": input_text(call.seen_input),
                     "result": m.get("content", ""),
                     "is_error": bool(m.get("is_error")),
                 }
-                provider_id = provider_call_id(m)
+                provider_id = call.id
                 calls = folded.get(parent["id"])
                 if calls is None:
                     # A reply's stored list can be the node cache's own
@@ -184,19 +179,17 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
                 continue  # don't emit a top-level entry
         out.append(m)
 
-    # Extract blocks (thinking / text / tool) from the extra JSON field
-    # so the frontend mapper sees them directly on the message object.
-    # A reply written through the append fallback has no ``extra``: its
-    # blocks are already top-level.
+    # A reply's parts and the frame it reflects go where the readers of a
+    # row look for them, however the reply is stored.
     for m in out:
         if m.get("role") != "assistant":
             continue
-        extra = parsed_extra(m) or {}
-        if extra.get("stream_seq"):
+        with parsed_once():
+            blocks, stream_seq = blocks_of(m), fact_of(m, "stream_seq")
+        if stream_seq:
             # The last stream frame a still-running reply's content
             # reflects; the client applies only later frames on top.
-            m["stream_seq"] = extra["stream_seq"]
-        blocks = extra.get("blocks") or m.get("blocks")
+            m["stream_seq"] = stream_seq
         if blocks:
             # Blocks are frozen when the turn ends. A call attached later,
             # such as a delivered self-update result, exists only as a row.
@@ -215,6 +208,13 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
     return out
 
 
+def rows_beside_calls(messages: list[dict]) -> list[dict]:
+    """The rows ``aggregate_tool_messages`` leaves at the top level, as they
+    are: for a reader of the shape, who needs no reply's calls or blocks."""
+    parents = {m["id"] for m in messages if m.get("role") == "assistant" and m.get("id")}
+    return [m for m in messages if m.get("role") != "tool" or caller_of(m) not in parents]
+
+
 def _call_positions(calls: list) -> dict[str, list[int]]:
     """Where each stored call id sits, earliest position last.
 
@@ -228,31 +228,6 @@ def _call_positions(calls: list) -> dict[str, list[int]]:
         if isinstance(call_id, str):
             positions.setdefault(call_id, []).append(index)
     return positions
-
-
-def _stringify_input(tool_msg: dict) -> str:
-    """Pull the tool-call arguments out of the persisted shape.
-
-    ``extra`` may be a JSON string or already a dict; the legacy path
-    stored ``{"tool_use": {"arguments": {...}}}``. Returns a JSON
-    string so the frontend's ``compactArgs`` parser can read it the
-    same way as live ``tool_call_started`` events.
-    """
-    extra = parsed_extra(tool_msg)
-    if isinstance(extra, dict):
-        tu = extra.get("tool_use")
-        if isinstance(tu, dict):
-            args = tu.get("arguments")
-            if args is None:
-                return ""
-            if isinstance(args, str):
-                return args
-            try:
-                import json as _json
-                return _json.dumps(args, ensure_ascii=False, default=str)
-            except Exception:  # noqa: BLE001
-                return str(args)
-    return ""
 
 
 def delete_session(agent_id: str, session_id: str) -> None:

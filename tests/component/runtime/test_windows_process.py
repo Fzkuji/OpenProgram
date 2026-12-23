@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from asyncio import proactor_events
+import gc
 import os
 import socket
 import subprocess
@@ -213,6 +214,55 @@ def test_a_client_that_vanishes_while_accepted_does_not_close_the_server(kept) -
 
     try:
         loop.run_until_complete(serve())
+    finally:
+        loop.close()
+
+
+class IocpProactor:
+    """An accept as Python's proactor makes it: the future, and a task that watches it.
+    The first one fails."""
+
+    def __init__(self, loop, error: OSError) -> None:
+        self.loop, self.error = loop, error
+
+    def accept(self, _listener):
+        future = self.loop.create_future()
+
+        async def accept_coro():
+            await future
+
+        self.loop.create_task(accept_coro())
+        if self.error is not None:
+            self.loop.call_soon(future.set_exception, self.error)
+            self.error = None
+        return future
+
+
+@pytest.mark.parametrize("winerror, reported", [(64, 0), (10038, 1)])
+def test_a_vanished_client_leaves_no_error_in_the_log(winerror, reported) -> None:
+    error = OSError("accept failed")
+    error.winerror = winerror
+    loop = asyncio.SelectorEventLoop()
+    seen: list[dict] = []
+    loop.set_exception_handler(lambda _loop, context: seen.append(context))
+    loop._proactor = IocpProactor(loop, error)
+    platform_asyncio.install_asyncio_exception_handler(loop)
+
+    async def accept_once() -> None:
+        accepting = loop._proactor.accept(SimpleNamespace(fileno=lambda: 7))
+        if reported:
+            with pytest.raises(OSError):
+                await accepting
+            return
+        for _ in range(9):
+            await asyncio.sleep(0)
+        accepting.cancel()
+        await asyncio.sleep(0)
+
+    try:
+        loop.run_until_complete(accept_once())
+        gc.collect()
+        assert [context["message"] for context in seen] == ["Task exception was never retrieved"] * reported
     finally:
         loop.close()
 

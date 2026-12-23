@@ -17,8 +17,8 @@ with a random token in its record (the database is private to the user);
 a connection that does not open with the token is dropped. Loopback TCP is
 the one local channel Python has on macOS, Linux and Windows alike: a Unix
 socket has no ``AF_UNIX`` on Windows and a 104-byte path limit on macOS, a
-FIFO is POSIX only, and a file event arrives only after ``watchfiles``'
-debounce. A lost or refused ring only delays a waiter to its resync.
+FIFO is POSIX only, and a file event arrives only after the hub
+gathered it. A lost or refused ring only delays a waiter to its resync.
 """
 from __future__ import annotations
 
@@ -41,6 +41,11 @@ _HOST = "127.0.0.1"
 _MAX_LINE = 128
 #: The opening line's mode word for a writer that only pokes and leaves.
 _POKE_ONLY = b"poke"
+#: The mode word of a caller that asks for one byte back: does it still run?
+_ANSWER = b"answer"
+#: How long that byte may take. A supervisor of an earlier version sends none
+#: and keeps the connection; one closes at once on another's token.
+_ANSWER_SECONDS = 1.0
 
 
 class Doorbell:
@@ -112,7 +117,12 @@ class Doorbell:
             self._drop(fileobj)
             return False
         del self._opening[fileobj]
-        if mode == _POKE_ONLY:
+        if mode == _ANSWER:
+            try:
+                fileobj.send(b".")
+            except OSError:
+                pass  # it left; its end is read as EOF
+        if mode in (_POKE_ONLY, _ANSWER):
             # It closes after its line; its end is read as EOF.
             self._pokers.add(fileobj)
         else:
@@ -156,16 +166,45 @@ class Doorbell:
         self._server.close()
 
 
+def _open(port: int, token: str, mode: bytes) -> socket.socket:
+    """A doorbell connection that said who it is and what it wants."""
+    conn = socket.create_connection((_HOST, port), timeout=2)
+    try:
+        conn.sendall(token.encode("ascii") + b" " + mode + b"\n")
+    except OSError:
+        conn.close()
+        raise
+    return conn
+
+
 def poke(record: dict | None) -> None:
     """Wake the supervisor of ``record`` to read its commands, and leave."""
     port, token = _address(record)
     if port is None:
         return
     try:
-        with socket.create_connection((_HOST, port), timeout=2) as conn:
-            conn.sendall(token.encode("ascii") + b" " + _POKE_ONLY + b"\n")
+        _open(port, token, _POKE_ONLY).close()
     except OSError:
         pass  # the supervisor ended; its record says so, or the waiter's resync will
+
+
+def answers(record: dict | None) -> bool | None:
+    """Whether the supervisor of ``record`` answers its doorbell; ``None``
+    when the record has none or the connection could not be tried."""
+    port, token = _address(record)
+    if port is None:
+        return None
+    try:
+        with _open(port, token, _ANSWER) as conn:
+            conn.settimeout(_ANSWER_SECONDS)
+            try:
+                return bool(conn.recv(1))
+            except TimeoutError:
+                return True
+    except ConnectionError:
+        return False
+    except OSError:
+        return None
 
 
 def _address(record: dict | None) -> tuple[int | None, str | None]:
@@ -184,7 +223,8 @@ class Watch:
     Connecting also wakes the supervisor to read its commands, so a writer
     that waits for its acknowledgement connects after inserting its row.
     ``ended`` turns true once the supervisor is gone: its connection
-    closed, or a recorded port refused the connection.
+    closed, or a recorded port refused the connection. A connection that only
+    took too long says it ended when its process did.
     """
 
     def __init__(self, record: dict | None) -> None:
@@ -200,6 +240,10 @@ class Watch:
             conn = socket.create_connection((_HOST, port), timeout=2)
             conn.sendall(token.encode("ascii") + b"\n")
             conn.setblocking(False)
+        except TimeoutError:
+            from openprogram.host._platform.processes import process_alive
+            self.ended = not process_alive(record.get("supervisor_pid"))
+            return
         except OSError:
             self.ended = True
             return
@@ -260,4 +304,4 @@ def _drain(sock: socket.socket) -> bool:
         return False
 
 
-__all__ = ["Doorbell", "READY_LINE", "RESYNC_SECONDS", "Watch", "poke"]
+__all__ = ["Doorbell", "READY_LINE", "RESYNC_SECONDS", "Watch", "answers", "poke"]

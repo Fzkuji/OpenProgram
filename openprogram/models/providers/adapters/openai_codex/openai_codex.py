@@ -34,7 +34,9 @@ from openprogram.models.providers.shared.openai_responses import (
 )
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.shared.simple_options import apply_on_payload, build_base_options
+from openprogram.models.providers.failures.errors import ExecInterrupt
 from openprogram.models.providers.streams.event_stream import EventStream
+from openprogram.models.providers.streams.progress import StreamProgress
 from . import auth_adapter, websocket_transport
 from .read_budget import ReadBudget, StreamIdleTimeout, StreamTotalTimeout
 from .request_compression import encode_turn
@@ -45,6 +47,7 @@ from openprogram.models.providers.http_transport.http_client import (
 from openprogram.models.providers.streams.stream_retry import (
     PROVIDER_STREAM_MAX_ATTEMPTS,
     ProviderStreamError,
+    check_dispatch,
     read_retry_after,
     retry_stream,
 )
@@ -155,6 +158,7 @@ def stream_openai_codex_responses(
         from openprogram.models.providers.types import AssistantMessage
 
         output = AssistantMessage.empty(model, api="openai-codex")
+        progress = StreamProgress()
 
         def _has_substantive_content() -> bool:
             """Whether retrying would duplicate content visible to the caller.
@@ -167,6 +171,8 @@ def stream_openai_codex_responses(
             as a successful empty reply, and also disabled the retry that
             could recover it.
             """
+            if progress.irreversible:
+                return True
             for block in output.content:
                 if not isinstance(block, dict):
                     return True
@@ -266,12 +272,14 @@ def stream_openai_codex_responses(
             retry_route = 0
             attempt_number = 0
             token_refreshed = False
+            over_http = False
             emitted_in_attempt = False
 
             class _AttemptEventSink:
                 def push(self, event: Any) -> None:
                     nonlocal emitted_in_attempt
                     emitted_in_attempt = True
+                    progress.observe(event)
                     ev_stream.push(event)
 
             attempt_sink = _AttemptEventSink()
@@ -316,7 +324,9 @@ def stream_openai_codex_responses(
                     # Stop the retry loop here and let the outer partial-
                     # response recovery finalize the blocks already
                     # received with ``stop_reason=length``.
-                    if _has_substantive_content():
+                    # A limit the provider reports in the stream is the
+                    # credential layer's, as one it answers with is.
+                    if _has_substantive_content() or exc.http_status == 429:
                         exc.retryable = False
 
                     # The subscription backend can terminate a Luna stream
@@ -393,7 +403,8 @@ def stream_openai_codex_responses(
 
             async def _socket_turn() -> Any:
                 """The turn begun on the backend's WebSocket, or ``None`` for HTTP."""
-                if not _chatgpt_sign_in(base_url, headers):
+                nonlocal over_http
+                if over_http or not _chatgpt_sign_in(base_url, headers):
                     return None
                 budget = ReadBudget(_sig, label="Codex WebSocket")
                 try:
@@ -407,6 +418,9 @@ def stream_openai_codex_responses(
                 except websocket_transport.SocketUnavailable as exc:
                     _log.debug("%s: turn goes over HTTP (%s)", model.api, exc)
                     return None
+                except websocket_transport.NewSocketBroke:
+                    over_http = True
+                    raise
                 return turn.events(lambda connection: _receive_frame(connection, budget))
 
             async def _http_turn() -> None:
@@ -418,10 +432,9 @@ def stream_openai_codex_responses(
                 # before the idle budget whenever a proxy/VPN buffers the SSE
                 # stream — the main source of spurious mid-stream timeouts.
                 # The first attempt uses the hardened shared client (timeouts,
-                # keepalive, force-IPv4 and proxy policy). A retry uses a fresh
-                # private client: reusing the connection that just produced a
-                # content-free EOF kept every replay in the same broken
-                # transport window. Private clients close in ``finally``.
+                # keepalive, force-IPv4 and proxy policy). A retry opens a new
+                # connection: on the one that just produced a content-free EOF
+                # every replay stayed in the same broken transport window.
                 from openprogram.host.security.url_policy import (
                     OwnerURLException,
                     normalize_origin,
@@ -438,6 +451,7 @@ def stream_openai_codex_responses(
                         consumer="provider.configured_api",
                         configured_origin=configured_origin,
                         owner_exception=owner_exception,
+                        new_connections=True,
                     )
                     if private_client
                     else get_shared_async_client(
@@ -452,6 +466,9 @@ def stream_openai_codex_responses(
                 )
                 resend = False
                 try:
+                    # A refreshed login or WebSocket fallback enters here
+                    # without another pass through the transport retry loop.
+                    check_dispatch(_sig)
                     async with client.stream(
                         "POST",
                         f"{base_url.rstrip('/')}/codex/responses",
@@ -471,9 +488,11 @@ def stream_openai_codex_responses(
                                 # its login once and send the same request again
                                 # at once. This is not a transport retry, so it
                                 # neither waits nor spends the retry budget.
+                                check_dispatch(_sig)
                                 token_refreshed = True
                                 rejected = headers["Authorization"].removeprefix("Bearer ")
                                 fresh = await asyncio.to_thread(_refresh_rejected_token, rejected)
+                                check_dispatch(_sig)
                                 if fresh:
                                     headers["Authorization"] = f"Bearer {fresh}"
                                     fresh_acct = _account_of_token(fresh) or _chatgpt_account(fresh)
@@ -528,6 +547,7 @@ def stream_openai_codex_responses(
                 label=model.api,
                 provider=model.provider,
                 on_retry=_push_retry,
+                abort_check=getattr(_sig, "is_set", None),
             )
 
             # Success — finalize.
@@ -535,7 +555,7 @@ def stream_openai_codex_responses(
             ev_stream.end(output)
             return
 
-        except Exception as exc:
+        except (Exception, ExecInterrupt) as exc:
             for b in output.content:
                 if isinstance(b, dict):
                     b.pop("index", None)
@@ -548,6 +568,9 @@ def stream_openai_codex_responses(
                 output.error_message = str(exc)
                 ev_stream.push({"type": "error", "reason": "aborted", "error": output})
                 ev_stream.end(output)
+                return
+            if isinstance(exc, ExecInterrupt) or progress.irreversible:
+                ev_stream.fail(progress.failure(exc))
                 return
             # Partial-response recovery (hermes pattern). A transient
             # mid-stream break AFTER real content already streamed (common

@@ -21,10 +21,47 @@ repopulates it from the log's fold.
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass, field, fields
 from typing import Optional
 
-from openprogram.state.store.session.nodes import ROLE_CODE, Call, is_spawn_branch_root
+from openprogram.state.store.session.files.session_log import (
+    FoldedSession, apply_record, changed_nodes, node_sort_key, settle, with_stream_changes,
+)
+from openprogram.state.store.session.files.node_index import UNREAD, UnreadDict
+from openprogram.state.store.session.nodes import ROLE_CODE, STORED_FIELDS, Call, is_spawn_branch_root, stored_call
+
+#: How many changes of a streaming reply are kept apart before they are worked
+#: into its trace, so a long reply nobody reads holds no long list of them.
+STREAM_CHANGES_KEPT = 256
+
+
+_CALL_FIELDS = tuple(item.name for item in fields(Call))
+
+
+_CALL_FIELD_SET = frozenset(_CALL_FIELDS)
+_WHEN_NONE = (("name", str), ("caller", str), ("role", str), ("created_at", time.time), ("metadata", dict))
+_NO_VALUE = {"name": "", "input": None, "output": None, "caller": "", "predecessor": None, "role": "", "seq": -1}
+
+
+def _node_of(payload: dict) -> Call:
+    """The node a payload describes. Fields ``Call`` does not have are dropped;
+    a value the payload has not read stays unread."""
+    if not isinstance(payload, UnreadDict):
+        return Call(**{name: payload[name] for name in _CALL_FIELDS if payload.get(name) is not None})
+    values = payload.take_node_fields()
+    if values is not None:  # Nearly every node of a cold open.
+        return stored_call(values, payload.source)
+    values = {**_NO_VALUE, **{name: value for name, value in payload.raw_fields().items() if name in _CALL_FIELD_SET}}
+    for name in STORED_FIELDS:
+        if values.get(name) is UNREAD:
+            del values[name]
+        elif name == "reads" and values.get(name) is None:
+            values[name] = []
+    for name, value in _WHEN_NONE:
+        if values.get(name) is None:
+            values[name] = value()
+    return stored_call(values, payload.source)
 
 
 def _continues_chat(node: Call) -> bool:
@@ -58,6 +95,11 @@ class SessionMemoryIndex:
     # seq an abandoned node already owns (see ``append``); a set instead
     # of scanning nodes_by_seq keeps append O(1) on long sessions.
     _taken_seqs: set[int] = field(default_factory=set)
+    # What each streaming reply added since its ``metadata.extra`` was last
+    # worked out (``stream_changed``), and the ``token`` it was added under.
+    _streamed: dict[str, list[dict]] = field(default_factory=dict)
+    _streamed_under: object = None
+    _beside_calls: Optional[tuple[list[Call], tuple[int, int], list[Call]]] = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _persist_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -110,6 +152,84 @@ class SessionMemoryIndex:
         if isinstance(node.metadata, dict) and node.metadata.get("covers_ids") is not None:
             with self._lock:
                 self.shape_version += 1
+
+    def stream_changed(self, node_id: str, change: dict) -> None:
+        """Keep what a streaming reply added to its trace, in the form the log records.
+
+        Its ``metadata.extra`` is one JSON text of the whole reply. Written
+        again for every piece of text, a reply cost the square of its length;
+        it is written when somebody reads the conversation (``settle_streams``).
+        """
+        if self._streamed_under is not self.token:
+            # Rebuilt since: the log it was read from had those changes.
+            self._streamed, self._streamed_under = {}, self.token
+        changes = self._streamed.setdefault(node_id, [])
+        changes.append(change)
+        if len(changes) >= STREAM_CHANGES_KEPT:
+            self.settle_streams()
+
+    def settle_streams(self) -> None:
+        """Work what was kept apart into each reply's ``metadata.extra``.
+        Needs the conversation's lock, as every change of the index does."""
+        while self._streamed and self._streamed_under is self.token:
+            node_id, changes = self._streamed.popitem()
+            node = self.nodes_by_id.get(node_id)
+            if node is not None:
+                metadata = node.metadata if isinstance(node.metadata, dict) else {}
+                node.metadata = {**metadata, "extra": with_stream_changes(metadata.get("extra"), changes)}
+
+    def apply_records(self, records: list[dict], get_predecessor, get_caller) -> Optional[list[Call]]:
+        """Work lines another process wrote into the index, as folding the whole log would.
+
+        They come in time order and are newer than what their messages hold
+        (``SessionLog.read_added``). Returns the new messages. None, and
+        nothing is changed, when they change more than an index can take
+        after the fact: a message moves, or a new one belongs between two
+        others. ``rebuild`` then does it.
+        """
+        if self.has_gaps:
+            return None  # What follows a message whose line was lost is worked out from all of them.
+        self.settle_streams()
+        state = FoldedSession()
+        for record in records:
+            for node_id in changed_nodes(record.get("type"), record.get("data") or {}):
+                known = self.nodes_by_id.get(node_id)
+                if known is not None and node_id not in state.nodes:
+                    state.nodes[node_id] = known.to_dict()
+        before = dict(state.nodes)
+        for record in records:
+            if record.get("type") != "meta.patch":
+                apply_record(state, record)
+        settle(state)
+        added = sorted((payload for node_id, payload in state.nodes.items() if node_id not in before),
+                       key=node_sort_key)
+        if added and self.nodes_by_seq and (
+                node_sort_key(added[0]) <= node_sort_key(self.nodes_by_seq[-1].to_dict())):
+            return None
+        changed: dict[str, Call] = {}
+        for node_id, payload in state.nodes.items():
+            old = before.get(node_id)
+            if old is payload:
+                continue
+            if old is not None and any(read(old) != read(payload) for read in (
+                    get_predecessor, get_caller, node_sort_key)):
+                return None
+            try:
+                changed[node_id] = Call(**{name: payload[name] for name in _CALL_FIELDS
+                                           if payload.get(name) is not None})
+            except TypeError:
+                return None
+        for node_id in before.keys() & changed.keys():
+            node, new = self.nodes_by_id[node_id], changed[node_id]
+            described = node.metadata != new.metadata
+            for name in _CALL_FIELDS:
+                setattr(node, name, getattr(new, name))
+            if described:
+                self.metadata_patched(node)
+        fresh = [changed[payload["id"]] for payload in added]
+        for node, payload in zip(fresh, added):
+            self.append(node, predecessor=get_predecessor(payload), caller=get_caller(payload))
+        return fresh
 
     def reindex_edges(
         self,
@@ -175,6 +295,19 @@ class SessionMemoryIndex:
         """Every node, sorted by seq. O(N), N = nodes in session."""
         return list(self.nodes_by_seq)
 
+    def beside_calls(self) -> list[Call]:
+        """Every node but the calls a node made, sorted by seq: a tenth of a long
+        conversation. Kept until a node is added, removed, moved or read again."""
+        with self._lock:
+            # Removing nodes and rebuilding make a new list. Its length alone would
+            # not tell a node that was removed from the one added after it.
+            nodes, state, held = self.nodes_by_seq, (len(self.nodes_by_seq), self.shape_version), self._beside_calls
+            if held is None or held[0] is not nodes or held[1] != state:
+                held = self._beside_calls = (nodes, state, [
+                    node for node in nodes
+                    if node.role != ROLE_CODE or (node.caller or "ROOT") == "ROOT"])
+            return held[2]
+
     def descendants(self, root_id: str, *, follow_caller: bool = False) -> list[Call]:
         """BFS from ``root_id`` via ``children_by_predecessor`` (and
         optionally ``children_by_caller``). Used by
@@ -212,10 +345,9 @@ class SessionMemoryIndex:
     ) -> None:
         """Repopulate from node payloads in seq order.
 
-        ``get_predecessor(payload) -> Optional[str]`` and
-        ``get_caller(payload) -> Optional[str]`` translate the raw
-        JSON dict back to edge ids. They live outside this class
-        because the field layout (``predecessor`` vs
+        ``get_predecessor(node) -> Optional[str]`` and
+        ``get_caller(node) -> Optional[str]`` give a node's edge ids.
+        They live outside this class because the field layout (``predecessor`` vs
         ``caller``) belongs to the message-dict adapter, not the
         index.
 
@@ -228,19 +360,14 @@ class SessionMemoryIndex:
         present = {payload.get("id") for payload in payloads} if fresh.has_gaps else set()
         main_line: Optional[str] = None
         off_main_line: set[str] = set()  # sub-calls and agent branches
+        by_id, in_order, taken = fresh.nodes_by_id, fresh.nodes_by_seq, fresh._taken_seqs
+        by_predecessor, by_caller = fresh.children_by_predecessor, fresh.children_by_caller
         for payload in payloads:
-            # Drop fields not on the Call dataclass; tolerate extras.
-            kwargs = {k: payload.get(k) for k in (
-                "id", "created_at", "seq", "role", "name",
-                "input", "output", "caller", "predecessor", "reads",
-                "metadata",
-            )}
-            kwargs = {k: v for k, v in kwargs.items() if v is not None}
             try:
-                node = Call(**kwargs)
+                node = _node_of(payload)
             except TypeError:
                 continue
-            predecessor, caller = get_predecessor(payload), get_caller(payload)
+            predecessor, caller = get_predecessor(node), get_caller(node)
             if fresh.has_gaps:
                 if predecessor and predecessor != "ROOT" and predecessor not in present and main_line:
                     predecessor = node.predecessor = main_line
@@ -250,7 +377,21 @@ class SessionMemoryIndex:
                     off_main_line.add(node.id)
                 elif _continues_chat(node):
                     main_line = node.id
-            fresh.append(node, predecessor=predecessor, caller=caller)
+            # ``append`` without its lock and its search for a free seq: nobody
+            # else has this index yet, and each node of a long conversation
+            # comes through here.
+            if node.seq < 0:
+                fresh.append(node, predecessor=predecessor, caller=caller)
+                continue
+            by_id[node.id] = node
+            in_order.append(node)
+            if predecessor:
+                by_predecessor.setdefault(predecessor, []).append(node.id)
+            if caller:
+                by_caller.setdefault(caller, []).append(node.id)
+            taken.add(node.seq)
+            if node.seq >= fresh.next_seq:
+                fresh.next_seq = node.seq + 1
         fresh.take_meta(dict(meta or {}))
         # A lock-free reader sees the old index or the new one, never a
         # part-filled one.

@@ -242,7 +242,26 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_ms_revoke.add_argument("--reason", default="", help="Audit reason for revocation")
     p_ms_revoke.add_argument("--json", action="store_true", help="Emit JSON")
 
-    return (p_projects, p_harnesses, p_models, p_scheduler, p_mesh)
+    # ---- conversations -----------------------------------------------------
+    # Without ``help`` it is not in the list of commands: no conversation is
+    # kept in this form yet.
+    p_conversations = sub.add_parser("conversations", description="The record of one conversation, as text and as files")
+    conversations_sub = p_conversations.add_subparsers(dest="conversations_verb", metavar="verb")
+    p_con_show = conversations_sub.add_parser("show", help="Print the last messages, or one message or call")
+    p_con_show.add_argument("conversation", help="Its id, or the folder with its record.sqlite")
+    p_con_show.add_argument("node", nargs="?", default=None, help="A message or call, with its input and output")
+    p_con_show.add_argument("--branch", default="main", help="The branch to print (default: main)")
+    p_con_show.add_argument("--items", type=int, default=60, help="How many parts of messages to print (default: 60)")
+    p_con_show.add_argument("--json", action="store_true", help="Emit everything as JSON lines, as export writes it")
+    p_con_export = conversations_sub.add_parser("export", help="Write record.jsonl and files/ to a new folder")
+    p_con_export.add_argument("conversation", help="Its id, or the folder with its record.sqlite")
+    p_con_export.add_argument("folder", help="The folder to make")
+    p_con_export.add_argument("--withdrawn", action="store_true", help="With what was deleted or rewound and is still kept")
+    p_con_import = conversations_sub.add_parser("import", help="Make a conversation of an exported folder")
+    p_con_import.add_argument("folder", help="The folder with record.jsonl")
+    p_con_import.add_argument("--id", default=None, help="Another id than the one it had")
+
+    return (p_projects, p_harnesses, p_models, p_scheduler, p_mesh, p_conversations)
 
 
 def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
@@ -370,7 +389,7 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     # ---- goals -------------------------------------------------------------
     p_goals = sub.add_parser(
         "goals",
-        help="Manage autonomous session goals and execution budgets",
+        help="Manage session Goals and their budgets through the selected profile’s Worker",
     )
     goal_sub = p_goals.add_subparsers(dest="goals_verb", metavar="verb")
 
@@ -378,17 +397,14 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     p_g_show.add_argument("session_id", help="Session ID")
     p_g_show.add_argument("--json", action="store_true", help="Emit JSON")
 
-    p_g_start = goal_sub.add_parser("start", help="Attach a new autonomous goal to a session")
+    p_g_start = goal_sub.add_parser("start", allow_abbrev=False, help="Start a Goal and admit its first chat turn")
     p_g_start.add_argument("session_id", help="Session ID")
     p_g_start.add_argument("objective", help="Goal objective description")
-    p_g_start.add_argument("--max-tokens", type=int, default=None, help="Maximum total token budget")
-    p_g_start.add_argument("--max-elapsed", type=float, default=None, help="Maximum elapsed seconds budget")
-    p_g_start.add_argument("--max-cost", type=float, default=None, help="Maximum USD cost budget")
-    p_g_start.add_argument("--json", action="store_true", help="Emit JSON")
+    p_g_start.add_argument("--client-request-id", help="Reuse the same ID and inputs to check a prior start")
 
     for verb, help_text in (
         ("pause", "Pause a running session goal"),
-        ("resume", "Resume a paused or stopped session goal"),
+        ("resume", "Resume an eligible Goal and admit a new chat turn"),
         ("stop", "Retry an outstanding stop request on a goal"),
         ("cancel", "Cancel a session goal"),
         ("clear", "Clear the active goal from a session"),
@@ -402,12 +418,13 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     p_g_edit.add_argument("prompt", help="Updated goal objective text")
     p_g_edit.add_argument("--json", action="store_true", help="Emit JSON")
 
-    p_g_budget = goal_sub.add_parser("budget", help="Update a session goal's token/time/cost budget")
+    p_g_budget = goal_sub.add_parser("budget", allow_abbrev=False, help="Update the specified Goal limits")
     p_g_budget.add_argument("session_id", help="Session ID")
-    p_g_budget.add_argument("--max-tokens", type=int, default=None, help="Maximum total token budget")
-    p_g_budget.add_argument("--max-elapsed", type=float, default=None, help="Maximum elapsed seconds budget")
-    p_g_budget.add_argument("--max-cost", type=float, default=None, help="Maximum USD cost budget")
-    p_g_budget.add_argument("--json", action="store_true", help="Emit JSON")
+    for command in (p_g_start, p_g_budget):
+        command.add_argument("--max-tokens", type=int, help="Total tokens allowed for the Goal (0 removes this limit)")
+        command.add_argument("--max-elapsed", type=float, help="Active seconds allowed (0 removes this limit)")
+        command.add_argument("--max-cost", type=float, help="Cost limit in USD (0 removes this limit)")
+        command.add_argument("--json", action="store_true", help="Emit JSON")
 
     # ---- remote-access -----------------------------------------------------
     p_remote = sub.add_parser(

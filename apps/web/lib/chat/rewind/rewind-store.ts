@@ -17,6 +17,10 @@ export type RewindFlow = {
   visible: boolean;
   phase: "ready" | "running" | "slow";
   error: string | null;
+  /** Files changed while a command ran that the user chose to put back. */
+  observed: string[];
+  /** The plan for the current choice is being read. */
+  replanning?: boolean;
   /** The branch whose turn kept a rewind that restores files from running,
    *  with the ids a Stop of it needs; the dialog offers to stop it. */
   blocking?: RewindBlocking | null;

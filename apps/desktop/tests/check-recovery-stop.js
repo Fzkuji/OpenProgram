@@ -8,9 +8,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { spawn } = require("node:child_process");
 const recovery = require("../shell/recovery");
 
 const PID = 4242;
+const WORKER_COMMAND = "/runtime/bin/python -I -B -u -m openprogram worker run";
+const stopWorker = (root, platform, options) =>
+  recovery.stopWorker(root, platform, { commandLine: async () => WORKER_COMMAND, ...options });
 
 // Each check gets its own directory under one scratch directory, removed on exit.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "recovery-stop-"));
@@ -40,7 +44,7 @@ async function checkAnOrderlyWindowsStopKillsNothing() {
     }
     return seen.trim() !== String(PID);
   };
-  await recovery.stopWorker(root, "win32", {
+  await stopWorker(root, "win32", {
     isAlive, endTree: (pid) => ended.push(pid), orderlyMs: 2_000, waitMs: 4_000, pollMs: 5,
   });
   assert.equal(seen, `${PID}\n`, "the request names the worker's PID the way lifecycle.request_stop writes it");
@@ -55,7 +59,7 @@ async function checkAWindowsWorkerThatIgnoresTheRequestIsEnded() {
   let alive = true;
   let askedBeforeEnd = false;
   const started = Date.now();
-  await recovery.stopWorker(root, "win32", {
+  await stopWorker(root, "win32", {
     isAlive: () => alive,
     endTree: (pid) => {
       askedBeforeEnd = fs.existsSync(stopFile(root));
@@ -76,7 +80,7 @@ async function checkAWindowsWorkerThatSurvivesChangesNothing() {
   const root = temporaryRoot();
   const ended = [];
   await assert.rejects(
-    recovery.stopWorker(root, "win32", {
+    stopWorker(root, "win32", {
       isAlive: () => true, endTree: (pid) => ended.push(pid), orderlyMs: 30, waitMs: 120, pollMs: 5,
     }),
     /did not stop, so nothing was changed/,
@@ -88,7 +92,7 @@ async function checkAWindowsWorkerThatSurvivesChangesNothing() {
 async function checkNoWorkerMeansNothingToDo() {
   const root = temporaryRoot();
   const ended = [];
-  await recovery.stopWorker(root, "win32", { isAlive: () => false, endTree: (pid) => ended.push(pid) });
+  await stopWorker(root, "win32", { isAlive: () => false, endTree: (pid) => ended.push(pid) });
   assert.deepEqual(ended, []);
   assert.equal(fs.existsSync(stopFile(root)), false);
 }
@@ -104,7 +108,7 @@ async function checkPosixStillSignals() {
     return true;
   };
   try {
-    await recovery.stopWorker(root, "linux", { isAlive: () => alive, endTree: () => assert.fail("no taskkill"), pollMs: 5 });
+    await stopWorker(root, "linux", { isAlive: () => alive, endTree: () => assert.fail("no taskkill"), pollMs: 5 });
   } finally {
     process.kill = realKill;
   }
@@ -126,11 +130,50 @@ async function checkAStartingWorkerIsStoppedNotTheOldPid() {
     return true;
   };
   try {
-    await recovery.stopWorker(root, "darwin", { isAlive: (pid) => alive.has(pid), pollMs: 5 });
+    await stopWorker(root, "darwin", { isAlive: (pid) => alive.has(pid), pollMs: 5 });
   } finally {
     process.kill = realKill;
   }
   assert.deepEqual(signals, [[4343, "SIGTERM"]]);
+}
+
+async function checkAReusedPidIsNotStopped() {
+  // Both files name a PID that another program took after the worker crashed.
+  const root = temporaryRoot();
+  const other = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+  const ended = new Promise((resolve) => other.once("exit", (_code, signal) => resolve(signal)));
+  try {
+    for (const file of ["worker.lock", "worker.pid"]) {
+      fs.writeFileSync(path.join(path.dirname(root), file), `${other.pid}\n`);
+    }
+    await recovery.stopWorker(root, process.platform, { orderlyMs: 500, waitMs: 1_000, pollMs: 5 });
+    const signal = await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 200, "still running"))]);
+    assert.equal(signal, "still running", "another program under a reused PID is left alone");
+  } finally {
+    other.kill("SIGKILL");
+    await ended;
+  }
+
+  // The lock's PID was reused, and worker.pid still names the worker.
+  const split = temporaryRoot();
+  fs.writeFileSync(path.join(path.dirname(split), "worker.lock"), "4343\n");
+  const ends = [];
+  const alive = new Set([PID, 4343]);
+  await stopWorker(split, "win32", {
+    isAlive: (pid) => alive.has(pid), endTree: (pid) => { ends.push(pid); alive.delete(pid); },
+    commandLine: async (pid) => (pid === PID ? WORKER_COMMAND : "C:\\Windows\\System32\\notepad.exe"),
+    orderlyMs: 20, waitMs: 500, pollMs: 5,
+  });
+  assert.deepEqual(ends, [PID]);
+
+  // A command line that cannot be read says nothing: the worker is stopped.
+  const unread = temporaryRoot();
+  alive.add(PID);
+  await stopWorker(unread, "win32", {
+    isAlive: (pid) => alive.has(pid), endTree: (pid) => { ends.push(pid); alive.delete(pid); },
+    commandLine: async () => "", orderlyMs: 20, waitMs: 500, pollMs: 5,
+  });
+  assert.deepEqual(ends, [PID, PID]);
 }
 
 async function checkPosixWorkerThatIgnoresSigtermIsKilled() {
@@ -145,7 +188,7 @@ async function checkPosixWorkerThatIgnoresSigtermIsKilled() {
     return true;
   };
   try {
-    await recovery.stopWorker(root, "darwin", {
+    await stopWorker(root, "darwin", {
       isAlive: () => alive, endTree: () => assert.fail("no taskkill"),
       orderlyMs: 120, waitMs: 2_000, pollMs: 5,
     });
@@ -168,7 +211,7 @@ async function checkPosixEsrchMeansAlreadyGone() {
     throw error;
   };
   try {
-    await recovery.stopWorker(root, "darwin", { isAlive: () => true, pollMs: 5 });
+    await stopWorker(root, "darwin", { isAlive: () => true, pollMs: 5 });
   } finally {
     process.kill = realKill;
   }
@@ -181,6 +224,7 @@ async function checkPosixEsrchMeansAlreadyGone() {
   await checkNoWorkerMeansNothingToDo();
   await checkPosixStillSignals();
   await checkAStartingWorkerIsStoppedNotTheOldPid();
+  if (process.platform !== "win32") await checkAReusedPidIsNotStopped();
   await checkPosixWorkerThatIgnoresSigtermIsKilled();
   await checkPosixEsrchMeansAlreadyGone();
   console.log("recovery stop ok");

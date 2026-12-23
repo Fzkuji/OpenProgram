@@ -4,41 +4,12 @@
  * Sub-agents card and never touch the conversation's rows or bookkeeping.
  */
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { registerHooks } from "node:module";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { installLoader } from "../../../_support/load.mjs";
+import { installDom, render } from "../../../_support/dom.mjs";
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith("@/")) {
-      const base = new URL(`../../../../${specifier.slice(2)}`, import.meta.url).href;
-      const file = `${base}.ts`;
-      const url = existsSync(fileURLToPath(file)) ? file : `${base}/index.ts`;
-      return { url, shortCircuit: true };
-    }
-    if (specifier.startsWith(".") && !/\.[a-z]+$/.test(specifier)) {
-      const base = new URL(specifier, context.parentURL).href;
-      const file = `${base}.ts`;
-      const url = existsSync(fileURLToPath(file)) ? file : `${base}/index.ts`;
-      return { url, shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-});
-
-const values = new Map();
-globalThis.window = {
-  addEventListener: () => {},
-  dispatchEvent: () => {},
-  location: { pathname: "/chat" },
-};
-globalThis.localStorage = {
-  getItem: (key) => values.get(key) ?? null,
-  setItem: (key, value) => values.set(key, String(value)),
-  removeItem: (key) => values.delete(key),
-};
-globalThis.requestAnimationFrame = undefined;
+installLoader();
+installDom({ pathname: "/chat" });
 
 const { useSessionStore, selectRow } = await import("../../../../lib/session-store/index.ts");
 const { transcriptRows } = await import("../../../_support/transcript-rows.mjs");
@@ -77,4 +48,72 @@ test("removing a conversation drops its sub-agent transcripts, not another's", (
   assert.equal(s.messageOrder[subAgentChatKey("rm_s", "j1")], undefined);
   assert.equal(rows.readRow(subAgentChatKey("rm_s", "j1"), "rm_j1"), undefined);
   assert.deepEqual(s.messageOrder[subAgentChatKey("rm_s0", "j1")], ["rm_other"]);
+});
+
+const { createElement, Profiler } = await import("react");
+const { AgentBranchBanner } = await import("../../../../components/chat/messages/cards/agent-branch-banner.tsx");
+const { SpawnedFromCard } = await import("../../../../components/chat/messages/cards/spawned-from-card.tsx");
+const { TranscriptScopeContext } = await import("../../../../components/chat/messages/list/transcript-view-scope.tsx");
+const { loadSessionData } = await import("../../../../lib/runtime-bridge/session/conversations.ts");
+const { runtimeState, setSocket } = await import("../../../../lib/runtime-bridge/state.ts");
+
+const spawned = {
+  root_id: "root", caller_id: "caller", first_reply: "reply", back_target: "latest", label: "Research",
+};
+const load = (id, branch) => loadSessionData({
+  id, turns: [], graph: [], spawned_branch: branch, branches: { session_id: id, branches: [] },
+});
+const branch = sessionId => createElement(TranscriptScopeContext.Provider, { value: { sessionId, viewKey: sessionId } },
+  createElement(AgentBranchBanner, { sessionId }),
+  createElement(SpawnedFromCard, { msg: { id: "root", spawnedFrom: { callerId: "caller" } } }),
+);
+
+test("on a sub-agent branch the way back comes from the load, not the graph", async t => {
+  const requests = [];
+  const socket = new window.EventTarget();
+  socket.readyState = WebSocket.OPEN;
+  socket.send = raw => {
+    const frame = JSON.parse(raw);
+    requests.push(frame);
+    const reply = Object.assign(new Event("message"), {
+      data: JSON.stringify({ type: "branch_checked_out", data: { ...frame, ok: false } }),
+    });
+    queueMicrotask(() => socket.dispatchEvent(reply));
+  };
+  setSocket(socket);
+  t.after(() => setSocket(null));
+  load("branch", spawned);
+  const view = await render(branch("branch"));
+  t.after(view.unmount);
+  assert.equal(view.container.querySelector("[data-spawned-root]"), null);
+  assert.match(view.container.textContent, /Research/);
+  await view.act(() => view.container.querySelector("button").click());
+  assert.deepEqual(requests.map(r => [r.action, r.session_id, r.head_msg_id]), [["checkout_branch", "branch", "latest"]]);
+  assert.deepEqual(runtimeState._pendingExpandAttach, { head: "reply", anchor: "caller" });
+});
+
+test("a split view follows each committed read even if branch listings were unchanged", async t => {
+  load("split", spawned);
+  const view = await render(branch("split"));
+  t.after(view.unmount);
+  await view.act(() => load("split", { ...spawned, label: "Reviewer", caller_session_id: "peer" }));
+  assert.match(view.container.textContent, /Reviewer/);
+  assert.match(view.container.textContent, /Back to source conversation/);
+  await view.act(() => load("split", null));
+  assert.equal(view.container.querySelector(".agent-branch-banner"), null);
+  assert.equal(view.container.querySelector("[data-spawned-root]")?.dataset.spawnedRoot, "root");
+});
+
+test("the first commit after a switch never shows another conversation's branch", async t => {
+  load("left", spawned);
+  load("right", { ...spawned, label: "Review" });
+  const commits = [];
+  const container = document.querySelector("#root");
+  const frame = id => createElement(Profiler, { id, onRender: () => commits.push(container.textContent) }, branch(id));
+  const view = await render(frame("left"), { container });
+  t.after(view.unmount);
+  commits.length = 0;
+  await view.rerender(frame("right"));
+  assert.match(commits[0], /Review/);
+  assert.doesNotMatch(commits.join(" "), /Research/);
 });

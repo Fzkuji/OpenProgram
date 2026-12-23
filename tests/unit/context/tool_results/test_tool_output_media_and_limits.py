@@ -12,6 +12,7 @@ import base64
 import io
 import json
 import os
+import struct
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -163,6 +164,45 @@ def test_a_run_of_screenshots_is_cut_once_past_the_trigger_back_to_the_target():
             == kept[:cut + 1]
     under = [_image_message(mib) for _ in range(20)]
     assert media_budget.bound_images(under) is under
+
+
+def _picture(kind: str, width: int, height: int) -> str:
+    """The head of an image file, as far as its size, after 100 KB of metadata in a JPEG."""
+    png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", width, height)
+    vp8x = b"RIFF\0\0\0\0WEBPVP8X" + struct.pack("<II", 10, 0) + b"".join(
+        (side - 1).to_bytes(3, "little") for side in (width, height))
+    metadata = (b"\xff\xe1" + struct.pack(">H", 50_002) + b"e" * 50_000) * 2
+    jpeg = b"\xff\xd8" + metadata + b"\xff\xc2" + struct.pack(">HBHHB", 17, 8, height, width, 3) + b"\0" * 9
+    gif = b"GIF89a" + struct.pack("<HH", width, height)
+    return base64.b64encode({"png": png, "webp": vp8x, "jpeg": jpeg, "gif": gif}[kind] + b"\0" * 32).decode()
+
+
+@pytest.mark.parametrize("kind", ["png", "jpeg", "webp", "gif"])
+def test_a_large_picture_never_stands_among_more_than_twenty(kind):
+    """The provider refuses such a request, and with it each later one of the conversation."""
+    small, large = _picture(kind, 2576, 3000), _picture(kind, 1200, 3001)
+    messages, cuts = [], []
+    for at in range(60):
+        data = large if at in (0, 40) else small
+        messages.append(ToolResultMessage(tool_call_id="c", tool_name="shot", timestamp=0,
+                                          content=[ImageContent(data=data, mime_type=f"image/{kind}")]))
+        kept = [m.content[0].data for m in media_budget.bound_images(messages) if isinstance(m.content[0], ImageContent)]
+        assert kept[-1] == data, "the newest picture is always sent"
+        assert large not in kept or len(kept) <= 20
+        cuts.append(at + 1 - len(kept))
+    # Cut when the first request would be refused, and when the second large picture comes.
+    assert sorted(set(cuts)) == [0, 11, 31, 42]
+
+
+def test_a_request_never_holds_more_images_than_a_provider_takes():
+    messages, cuts = [], set()
+    for _ in range(260):
+        messages.append(_image_message(10))
+        kept = _kept(media_budget.bound_images(messages))
+        assert sum(kept) <= 100 and kept[-1]
+        cuts.add(kept.index(True))
+    # The cut, and with it the cached prefix, moved four times in 260 images.
+    assert sorted(cuts) == [0, 51, 102, 153, 204]
 
 
 def test_a_persons_images_become_a_note_for_a_model_without_image_input():

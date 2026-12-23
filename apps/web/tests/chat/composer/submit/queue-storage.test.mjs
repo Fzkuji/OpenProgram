@@ -81,3 +81,79 @@ test("invalid rows and blocked storage are ignored", async () => {
     assert.deepEqual(await adoptOrphanedQueues(), {});
   } finally { globalThis.localStorage = previous; }
 });
+
+test("a pending attachment receipt survives a reload without writing the file into local storage", () => {
+  const steerCommand = { ...command, payload: {
+    message: "[attachment: notes.txt (txt, 1 KB)]\n\nsee notes",
+    attachments: [{ type: "document", filename: "notes.txt", data: "private-bytes" }],
+  } };
+  saveQueues({ A: [row("file-steer", "see notes", {
+    docs: [{ filename: "notes.txt", dataB64: "private-bytes" }], steerCommand,
+  })] });
+  const serialized = store.get(KEY);
+  const own = Object.values(JSON.parse(serialized)).find(queues => queues.A?.[0]?.id === "file-steer");
+  const restored = parseQueues(own).A?.[0];
+  assert.equal(restored?.steerCommand?.command_id, "c");
+  assert.equal(restored?.steerCommand?.execution_id, "e");
+  assert.equal(restored?.attachmentsPending, true);
+  assert.equal(restored?.text, "see notes");
+  assert.equal("payload" in restored.steerCommand, false);
+  assert.equal(serialized.includes("private-bytes"), false);
+  saveQueues({});
+});
+
+test("reload retains the delivery outcome without changing the original request", () => {
+  for (const reason of ["request_conflict", "unconfirmed"]) {
+    saveQueues({ A: [row("failed", "text", {
+      branchId: "A", deliveryError: true, deliveryReason: reason, request: {
+        requestId: "original", branchId: "A", outcome: reason === "unconfirmed" ? "unanswered" : "refused",
+      },
+    })] });
+    const own = Object.values(JSON.parse(store.get(KEY))).find(q => q.A?.[0]?.id === "failed");
+    const [restored] = parseQueues(own).A;
+    assert.equal(restored.deliveryError, true);
+    assert.equal(restored.deliveryReason, reason);
+    assert.equal(restored.request.requestId, "original");
+    assert.equal(restored.request.branchId, "A");
+    assert.equal(restored.branchId, "A");
+    assert.equal(restored.request.outcome, reason === "unconfirmed" ? "unanswered" : "refused");
+    saveQueues({});
+  }
+});
+
+test("an unanswered request cannot be restored to a different branch", () => {
+  const request = { requestId: "r2", branchId: "original", outcome: "unanswered" };
+  const parsed = parseQueues({ A: [
+    row("q1", "changed", { request, branchId: "wrong" }),
+    row("q2", "missing", { request }),
+    row("q3", "same", { request, branchId: "original" }),
+    row("q4", "malformed", { request: { requestId: null }, branchId: "wrong" }),
+  ] });
+  assert.deepEqual(parsed.A.map(r => r.branchId), [undefined, undefined, "original", undefined]);
+  assert.deepEqual(parsed.A.slice(0, 3).map(r => r.request), [request, request, request]);
+});
+
+test("a queued message keeps its request id across a reload; a malformed one is dropped", () => {
+  const request = { requestId: "r1", branchId: null, outcome: "unanswered" };
+  const parsed = parseQueues({ A: [row("q1", "came back", { request }), row("q2", "bad", { request: { requestId: 3 } }),
+    row("q3", "bad too", { request: { ...request, outcome: "lost" } })] });
+  assert.deepEqual(parsed.A.map((r) => r.request), [request, undefined, undefined]);
+
+});
+
+test("taking over a failed file read preserves its attachment IDs through a second reload", async () => {
+  const blocked = row("files", "see files", {
+    branchId: "original", deliveryError: true, attachmentsStored: true, storedAttachmentIds: ["img", "doc"],
+  });
+  store.set(KEY, JSON.stringify({ gone: { A: [blocked] }, live: { B: [row("busy", "another window")] } }));
+  const adopted = await adoptOrphanedQueues();
+  assert.equal(adopted.A[0].attachmentsPending, true);
+  assert.equal(adopted.A[0].deliveryError, true);
+  const [own] = Object.values(JSON.parse(store.get(KEY))).filter(queues => queues.A);
+  const reloaded = parseQueues(own);
+  assert.deepEqual(reloaded.A[0].storedAttachmentIds, ["img", "doc"]);
+  assert.equal(reloaded.A[0].branchId, "original");
+  assert.deepEqual(await adoptOrphanedQueues(), {});
+  assert.equal(JSON.parse(store.get(KEY)).live.B[0].id, "busy");
+  saveQueues({});
+});

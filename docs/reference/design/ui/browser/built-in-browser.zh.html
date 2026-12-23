@@ -107,10 +107,11 @@
 <table class="stack">
 <thead><tr><th scope="col">当前内容</th><th scope="col">预览</th><th scope="col">原生 WebTab</th></tr></thead>
 <tbody>
-<tr><th scope="row">创建它的对话</th><td>可见，回到之前的位置和大小</td><td>画中画边界和布局缩放；同一个 <code translate="no">WebContentsView</code>、URL、滚动和表单状态，不重新加载</td></tr>
-<tr><th scope="row">其他对话或非对话页面</th><td>隐藏，无恢复入口</td><td>移出 <code translate="no">syncVisible</code> 集合，恢复用户缩放</td></tr>
-<tr><th scope="row">普通浏览器标签，或分屏中的同一网页</th><td>隐藏</td><td>窗格独占其边界；画中画缩放不保留</td></tr>
-<tr><th scope="row">用户在所属对话里关闭</th><td>隐藏；只有该对话显示恢复入口</td><td>留在后台，不暴露给其他会话</td></tr>
+<tr><th scope="row">所属对话可见，包括焦点在相邻窗格时</th><td>选中此预览时，按保存的位置和大小显示</td><td>同一个 <code translate="no">WebContentsView</code> 保留网址、滚动位置和表单状态。</td></tr>
+<tr><th scope="row">所属对话离开可见窗格</th><td>隐藏，其他对话没有恢复入口</td><td>从 <code translate="no">syncVisible</code> 中移除，恢复用户设置的缩放。</td></tr>
+<tr><th scope="row">该网页本身是活动标签</th><td>隐藏</td><td>网页占用完整的原生视图。仅切换到分屏不会关闭预览。</td></tr>
+<tr><th scope="row">当前聚焦的对话显示桌面预览</th><td>桌面预览优先</td><td>关闭桌面预览后，仍符合条件的网页预览可以恢复。</td></tr>
+<tr><th scope="row">用户关闭预览</th><td>隐藏，直到在所属分支恢复</td><td>网页保留在后台。</td></tr>
 </tbody>
 </table>
 
@@ -159,6 +160,7 @@
 <tr><th scope="row">Cookie</th><td>在临时浏览器里解密；绝不直接复制 Cookie 数据库</td><td>逐条校验后 <code translate="no">cookies.set</code>。值不进入 IPC、日志、历史或渲染进程。</td></tr>
 </tbody>
 </table>
+<p class="note">在 macOS 上，来源浏览器会为此从钥匙串读取自己的密钥，macOS 可能会请用户允许。因此那里默认不勾选 Cookie，对话框会说明原因；历史和书签不需要密钥（<a href="../../providers/auth/credential-file-hardening.zh.html#macos-keychain">规则</a>）。App 自己带着 Chromium 的模拟钥匙串运行。</p>
 <p class="note">导入 Cookie 能减少重复登录；设备绑定、过期、二次验证或服务端撤销仍可能要求登录。</p>
 
 <h3 id="boundaries">信任边界</h3>
@@ -167,7 +169,7 @@
 <tbody>
 <tr><th scope="row">渲染进程到主进程</th><td>来源和配置用主进程发放的不透明 id；数据类型走白名单；不传文件或可执行路径，不传 Cookie 值</td><td>拒绝请求</td></tr>
 <tr><th scope="row">网页内容到主进程</th><td>只收解析后的 HTTP(S) URL；操作绑定到确切的 WebTab 所属者。<code translate="no">file:</code>、<code translate="no">javascript:</code>、已转移或关闭的记录、伪造的 opener 都不会创建任何东西。</td><td>拒绝，无操作</td></tr>
-<tr><th scope="row">来源配置</th><td>只读发现；拒绝符号链接逃逸</td><td><code translate="no">source_invalid</code></td></tr>
+<tr><th scope="row">来源配置</th><td>只读发现；拒绝符号链接逃逸</td><td><code translate="no">invalid_profile</code></td></tr>
 <tr><th scope="row">临时数据</th><td>成功、失败或超时后删除。日志只含来源标签、类型、数量和错误码。</td><td>清理，稳定错误</td></tr>
 <tr><th scope="row">目标配置</th><td>合并历史和书签；绝不替换目标数据库</td><td>保留导入前数据</td></tr>
 <tr><th scope="row">并发</th><td>全 App 同时一个导入。只有发起的渲染进程能用其有界 request id 取消。在解析阶段边界、浏览器启动和 CDP 等待中、每次写 Cookie 前后检查取消。</td><td><code translate="no">import_busy</code>、<code translate="no">import_cancelled</code></td></tr>
@@ -185,35 +187,28 @@
 </ul>
 </details>
 
+<h3 id="password-store">浏览器用哪个密钥</h3>
+<p>Chromium 加密 Cookie 的密钥在 macOS 上取自钥匙串，在 Linux 上取自桌面的密码存储，两者都可能要求输入密码。OpenProgram 为自己启动的浏览器改用固定密钥，所以不会出现弹窗。</p>
+<table class="stack">
+<thead><tr><th scope="col">浏览器</th><th scope="col">密钥</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">App</th><td>固定：<code translate="no">--use-mock-keychain</code>、<code translate="no">--password-store=basic</code></td><td>Electron 的 Cookie 加密是关闭的，所以以前版本的 Cookie 仍然可读</td></tr>
+<tr><th scope="row">驱动自己的浏览器、可视驱动、试运行和检查</th><td>固定</td><td>每次用新的配置，用完不保留，所以没有 Cookie 依赖真实密钥</td></tr>
+<tr><th scope="row">导入 Cookie</th><td>用户的</td><td>来源浏览器的 Cookie 用它加密。只有勾选 Cookies 才运行，macOS 上默认不勾选；对话框先说明要哪个密码，之后浏览器有两分钟时间回应</td></tr>
+<tr><th scope="row">用户的浏览器、Firefox 和 Claude Desktop</th><td>用户的</td><td>它们使用用户自己的配置或登录，固定密钥读不了</td></tr>
+</tbody>
+</table>
+<p><code translate="no">tests/contracts/security/test_browser_password_store.py</code> 会找出没有用固定密钥启动的浏览器，并列出例外。给使用者：<a href="../../../../capabilities/permissions.zh.html#password-prompts">macOS 要的是哪个密码</a>。</p>
+
 <h2 id="task-execution-control">Agent 在这些网页上</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row" id="session-pages">会话网页</th><td>按会话分组，在会话资源面板中默认折叠（<a href="../resources/session-resources.zh.html">会话资源</a>）。记录保留会话归属和置顶状态；手动打开的网页和明确分屏留在顶层。</td></tr>
 <tr><th scope="row">暂停</th><td>点击、滚动、按键、导航和关闭网页都不会暂停 Agent，无论来自用户还是自动化，包括对 OpenProgram 自身的自动化。只有对话的执行控制能暂停或取消。浏览器资源没有单独的写入禁令；分发守卫、所属检查和当前帧校验保留。</td></tr>
-<tr><th scope="row">目标丢失</th><td>丢弃会话，工具返回带最后 URL 的恢复信息。恢复时观察在该 URL 新打开的网页，绝不重放变更操作或挑选无关标签。缺少认证或未保存的状态如实报告。</td></tr>
-<tr><th scope="row">关闭</th><td>截图保留 ToolReturn 图片和结构化错误。运行中的服务不会向已关闭的默认执行器提交任务；恢复尊重取消和未决的外部效果。</td></tr>
+<tr><th scope="row">目标丢失</th><td>只有没发出任何输入时，驱动才重新列出标签页并再试一次。否则工具报告标签页已关闭；绝不重复已发出的操作，也不挑选别的标签（<a href="../../integrations/browser/tab-driver.zh.html">标签页驱动</a>）。上传见<a href="../../integrations/browser/tab-actions.zh.html">标签页动作</a>。</td></tr>
 </tbody>
 </table>
-
-<details id="browser-step-execution">
-<summary>浏览器步骤执行和调用方上下文</summary>
-<ul>
-<li>工作流负责观察、操作、验证循环。每个规划请求设置 <code translate="no">stop_after_tool_round</code>：共享 Agent 循环执行一轮经校验和授权的工具调用，保留回执后返回，不再请求模型。默认 Agent 调用仍持续到最终输出。</li>
-<li>与安全上限 <code translate="no">max_iterations</code> 无关。耗尽上限不可重试，已完成的操作不会重放。结构化最终输出契约不能与这种提前返回同用。</li>
-<li>每次向 Playwright 所属线程提交 <code translate="no">BrowserPageController</code> 任务（含清理和最终验证）都携带当前 ContextVars，按次复制。Page 隔离、绑定校验、权限和操作租约仍是最终依据。</li>
-<li>旧式浏览器任务使用明确绑定的当前 Page，不因 URL 提示而重新加载。明确绑定已过期时失败，不打开替代 Page。没有明确 Page 时，URL 和打开行为不变。</li>
-</ul>
-</details>
-
-<details id="browser-file-inputs">
-<summary>文件选择和规划失败</summary>
-<ul>
-<li>规划器用已批准的本地路径和新鲜的 file-input ref 上传，受沙箱读取、审批、Page 所属、取消和步数限制。MCP 规划器用同一个控制器。</li>
-<li>文件输入暴露类型和所选文件名，绝不暴露字节或本地路径。选择文件不等于服务器接受：<code translate="no">file_selected</code> 检查确切的当前输入，最终证据重新核对。</li>
-<li>验证用 <code translate="no">value</code>，不用输入文字。无效调用返回可操作的错误；同一帧连续失败三次后停止并保留具体错误。规划器可以带阻塞原因停止，这不算成功。操作计数算 Page 变更，不算模型请求。</li>
-</ul>
-</details>
 
 <h2 id="favicon-lifetime">图标和菜单的生命周期</h2>
 <table class="stack fixed">
@@ -279,7 +274,6 @@
 <tr><th scope="row">预览归属</th><td><code translate="no">web-tab-pip-store.ts</code>、<code translate="no">web-tab-pip.tsx</code>；<code translate="no">check-web-split.mjs</code>（所属对话、清单、无 pointer-up 的切换）、<code translate="no">check-webtab-navigation.js</code>（首次提交、转移后的缩放）</td></tr>
 <tr><th scope="row">导入</th><td><code translate="no">browser-profile-import.js</code>、<code translate="no">browsing-history-store.js</code> 自检；<code translate="no">apps/web/lib/tabs/browser/bookmarks.ts</code>、<code translate="no">bookmarks-store.test.mjs</code>；<code translate="no">check-no-browser-extensions.js</code></td></tr>
 <tr><th scope="row">图标</th><td><code translate="no">favicon-cache.test.mjs</code>（合并、过期、超时、淘汰）；<code translate="no">check-bookmark-menu-cache.cjs</code>（复用、隐藏发送方、销毁）；<code translate="no">test_tab_favicons.py</code>、<code translate="no">bookmark-favicons.test.mjs</code>（渲染、重新挂载，<code translate="no">Cache-Control: no-store</code> 下重新打开文件夹不发第二次请求）</td></tr>
-<tr><th scope="row">Agent 任务</th><td>真实 Runtime 配假 provider：一次操作后验证，不重放，关闭时对话身份不变，拒绝过期绑定。自有无头 Chromium 文件输入夹具：纠正重试、拒绝、过期 ref、沙箱读取、取消后零传输。</td></tr>
 <tr><th scope="row">安装版 App</th><td>可见检查用 <code translate="no">/Applications/OpenProgram.app</code>、端口 18100 和 <code translate="no">~/.openprogram</code>。覆盖：弹窗保持激活且路由不变；发现 3 个 Chrome 配置；取消导入后释放租约；5000 条历史中 1000 行，38 px；下载、取消、打开、显示；查找、缩放和存为 PDF 回退。</td></tr>
 </tbody>
 </table>

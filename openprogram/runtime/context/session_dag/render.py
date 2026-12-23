@@ -48,10 +48,12 @@ provider's cached prefix still matches when the next turn starts:
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from typing import Any
 
 from openprogram.state.store.session.reading.summaries import summary_covers_ids
-from openprogram.state.store.session.nodes import MODEL_CALL, Call, Graph, call_as_read
+from openprogram.state.store.session.nodes import MODEL_CALL, Call, Graph, call_as_read, read_texts
+from openprogram.state.store.session.reading.parts import Part, arguments_of, attach_of, responses_of
 
 
 def resolve_session_directory(store: Any, session_id: "str | None") -> "str | None":
@@ -187,7 +189,7 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
     def _tool_call(node: Call) -> ToolCall:
         name, arguments, _result = call_as_read(node)
         return ToolCall(id=(node.metadata or {})["tool_call_id"], name=name or "",
-                        arguments=_call_arguments(arguments))
+                        arguments=arguments_of(arguments))
 
     def _tool_result(node: Call, ts: int) -> ToolResultMessage:
         # The node keeps the result's durable details (its load record,
@@ -209,6 +211,8 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
             timestamp=ts,
         )
 
+    # The texts of all these nodes are read in one pass, not one node at a time.
+    read_texts(node for node in map(graph.nodes.get, read_ids) if node is not None)
     # The calls each reply made, by id, for sending them back inside the
     # response that made them; a node sent that way is not sent again.
     calls_by_reply = _model_calls_by_reply(graph, read_ids)
@@ -328,23 +332,23 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
             rounds = _reply_rounds(node)
             if rounds is not None:
                 calls = calls_by_reply.get(node.id, {})
-                for blocks in rounds:
+                for parts in rounds:
                     response = _assistant(None, ts_ms, identity=reply_identity)
                     called: list[Call] = []
-                    for block in blocks:
-                        if block["type"] == "text":
+                    for part in parts:
+                        if part.type == "text":
                             response.content.append(TextContent(
-                                type="text", text=block["text"], text_signature=block.get("signature")))
+                                type="text", text=part.text, text_signature=part.attrs.get("signature")))
                             continue
-                        if block["type"] == "thinking":
+                        if part.type == "thinking":
                             if not own_reasoning:
                                 continue
                             response.content.append(ThinkingContent(
-                                thinking=block.get("text") or "", thinking_signature=block.get("signature"),
-                                redacted=True if block.get("redacted") else None,
-                                reasoning_field=block.get("reasoning_field")))
+                                thinking=part.text or "", thinking_signature=part.attrs.get("signature"),
+                                redacted=True if part.attrs.get("redacted") else None,
+                                reasoning_field=part.attrs.get("reasoning_field")))
                             continue
-                        code = calls.get(str(block.get("tool_call_id") or ""))
+                        code = calls.get(str(part.call.id or ""))
                         if code is None or code.id in sent_in_round:
                             # No result to pair it with: leave it out.
                             continue
@@ -498,84 +502,35 @@ def _model_calls_by_reply(graph: Graph, read_ids: list[str]) -> "dict[str, dict[
     return calls
 
 
-# How a JSON object names the mark, whatever wrote it.
-_ROUND_MARK = '"round_start"'
+def _reply_rounds(node: Call) -> "list[list[Part]] | None":
+    """What each response of the model that made a reply sends back: its signed
+    reasoning, text and calls. None when the reply does not record where each began.
 
-
-def _reply_rounds(node: Call) -> "list[list[dict]] | None":
-    """A reply's signed reasoning, text and call blocks, split into the
-    provider responses that made them, or None when the reply does not record where each began.
-
-    The turn marks the first block of each response ``round_start``
-    (``turn_runtime.loop_runner``). A reply recorded before the marks, one
-    whose first block is unmarked, or one whose text was spilled (the text
-    to send is then the elided output) is rendered from its output instead.
+    The turn records where a response ends (``parts.responses_of``). A reply
+    recorded before that, or one whose text was spilled (the text to send is
+    then the elided output), is rendered from its output instead.
     """
-    md = node.metadata or {}
-    if md.get("spilled"):
+    if (node.metadata or {}).get("spilled"):
         return None
-    extra = md.get("extra")
-    if isinstance(extra, str):
-        # A reply's ``extra`` holds every tool result of its turn, megabytes
-        # in a long one, and this runs for every reply of every render. One
-        # written with the marks names the key; any other is not parsed.
-        if _ROUND_MARK not in extra:
-            return None
-        try:
-            import json as _json
-
-            extra = _json.loads(extra)
-        except (TypeError, ValueError):
-            return None
-    blocks = extra.get("blocks") if isinstance(extra, dict) else None
-    if not isinstance(blocks, list) or not blocks:
-        return None
-    if not isinstance(blocks[0], dict) or not blocks[0].get("round_start"):
-        return None
-    rounds: list[list[dict]] = []
-    for block in blocks:
-        if not isinstance(block, dict):
-            continue
-        if block.get("round_start"):
-            rounds.append([])
-        kind = block.get("type")
-        if kind == "text" and isinstance(block.get("text"), str) and block["text"]:
-            rounds[-1].append(block)
-        elif kind == "thinking" and (
-            (isinstance(block.get("signature"), str) and block["signature"])
-            or (isinstance(block.get("reasoning_field"), str) and block["reasoning_field"]
-                and isinstance(block.get("text"), str) and block["text"])
-        ):
-            # A signed block: a Responses reasoning item, an Anthropic
-            # thinking block, a signed Gemini thought part; or Chat
-            # Completions reasoning, which goes back in the field it came in
-            # (``reasoning_field``) on every later request. Any other
-            # unsigned one stays out; a Gemini thought part without a
-            # signature was sent inside its turn, so the next turn's request
-            # differs there.
-            rounds[-1].append(block)
-        elif kind == "tool" and not block.get("provider_executed"):
-            rounds[-1].append(block)
-    return rounds
+    responses = responses_of(node)
+    return None if responses is None else [[part for part in response if _sent_back(part)] for response in responses]
 
 
-def _call_arguments(value: Any) -> dict:
-    """A recorded call's arguments as the dict the model sent.
-
-    A tool node stores them as the JSON text the turn sent; parsing it gives
-    back the same keys in the same order, so they serialize to the same bytes.
-    """
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str) and value.strip():
-        try:
-            import json as _json
-
-            parsed = _json.loads(value)
-        except (TypeError, ValueError):
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
+def _sent_back(part: Part) -> bool:
+    if part.type == "call":
+        return not part.attrs.get("provider_executed")
+    has_text = isinstance(part.text, str) and bool(part.text)
+    if part.type != "thinking":
+        return part.type == "text" and has_text
+    # A signed block: a Responses reasoning item, an Anthropic thinking block,
+    # a signed Gemini thought part; or Chat Completions reasoning, which goes
+    # back in the field it came in (``reasoning_field``) on every later
+    # request. Any other unsigned one stays out; a Gemini thought part without
+    # a signature was sent inside its turn, so the next turn's request differs
+    # there.
+    signature, reasoning_field = part.attrs.get("signature"), part.attrs.get("reasoning_field")
+    return (isinstance(signature, str) and bool(signature)
+            or isinstance(reasoning_field, str) and bool(reasoning_field) and has_text)
 
 
 _SETTLED = ("completed", "errored", "failed", "cancelled", "canceled")
@@ -595,8 +550,7 @@ def _attach_report(node: Call) -> str:
     without the mark (written after its helper ended, or before the notice
     carried results) carries the reply, so older conversations keep theirs.
     """
-    md = node.metadata or {}
-    attach = md.get("attach") if isinstance(md.get("attach"), dict) else {}
+    attach = attach_of(node) or {}
     if attach.get("delivery") == "tool_result":
         return ""
     label = str(attach.get("label") or "").strip()

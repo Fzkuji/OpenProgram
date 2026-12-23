@@ -79,7 +79,7 @@
 <li>A check made before the request (webhook and A2A push URLs, remote A2A agents, forge APIs, OAuth client metadata) takes the managed client's route from <code translate="no">safe_http.proxy_resolves</code>, so it decides a fake-IP answer as the request will.</li>
 <li>IP literals, local names and real private answers stay refused when proxied; <code translate="no">NO_PROXY</code> hosts keep the direct check.</li>
 <li>A proxy-resolved decision never opens a direct socket.</li>
-<li><code translate="no">NO_PROXY</code> and override precedence hold; shared clients are replaced when routes change.</li>
+<li><code translate="no">NO_PROXY</code> and override precedence hold; a changed route is used from the next request on, and the unused connections of the earlier one close.</li>
 <li>Unauthorized target and proxy addresses are rejected before network activity; service and proxy credentials stay apart; policy-proxy behaviour and cleanup are retained.</li>
 </ul>
 </details>

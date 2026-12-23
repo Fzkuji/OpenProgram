@@ -13,6 +13,7 @@ import time
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from openprogram.host import runtime_facts
 from openprogram.interfaces.server.rbac import (
     authorize_session_request,
     require_owner_route,
@@ -141,6 +142,7 @@ def register(app):
         filtered out of every LLM toolset (agent_tools() honours
         ``tools.disabled``), so the model never sees it. Toggle via
         ``POST /api/settings {key:"tools.disabled.<name>", value:<on>}``."""
+        runtime_facts.load_programs()
         from openprogram.programs import agent_tools
         from openprogram.state.memory.tool_names import MEMORY_TOOL_NAMES
         from openprogram.programs.tools.disabled import read_disabled_tools
@@ -203,6 +205,7 @@ def register(app):
     def _all_tool_names() -> list[str]:
         """Every exposed tool name — leaf tools AND agentic programs.
         Profiles cover everything the model can use."""
+        runtime_facts.load_programs()
         from openprogram.programs._host.runtime import exposed_names
         return sorted(exposed_names())
 
@@ -224,6 +227,7 @@ def register(app):
         return data
 
     def _load_profiles() -> dict:
+        runtime_facts.load_programs()
         from openprogram.programs._host.meta_storage import load_functions_meta
 
         return load_functions_meta({"profiles": {}, "active": "FULL"})
@@ -475,12 +479,32 @@ def register(app):
             return auth_err
         return await _conversation_read(session_id, _session_context, session_id, head_id, counting=True)
 
+    def _stored_context(session_id: str, head_id: str | None) -> dict | None:
+        """The breakdown of a conversation this process has not opened yet, from
+        the count stored for its head. A page asks for it beside opening the
+        conversation, so either may come first."""
+        from openprogram.interfaces.server import server as _s
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.runtime.context.token_accounting import context_record, session_stats as _cs
+
+        row = default_db().get_session(session_id) or {}
+        if head_id not in (None, row.get("head_id")):
+            return None
+        breakdown = context_record.at_head(session_id, row.get("head_id"))
+        if breakdown is None:
+            return None
+        return _cs.finalize_breakdown(breakdown, _s.session_context_stats(
+            session_id, estimated_total=int(breakdown.get("input_used") or 0),
+            window=_cs.session_model_window(row)[1]))
+
     def _session_context(session_id: str, head_id: str | None) -> dict:
         from openprogram.runtime.context.token_accounting import session_stats as _cs
         from openprogram.interfaces.server import server as _s
 
         try:
             conv = _s._sessions.get(session_id) or {}
+            if not conv and (known := _stored_context(session_id, head_id)) is not None:
+                return known
             stored = conv.get("_last_context_breakdown") or (
                 (conv.get("_last_context_stats") or {}).get("breakdown")
             )
@@ -507,9 +531,15 @@ def register(app):
                     estimated_total=int(stored.get("input_used") or 0),
                 )
                 return _cs.finalize_breakdown(stored, occupancy)
+            head = conv.get("head_id")
+            rev = int(conv.get("_context_rev") or 0)
+            from openprogram.runtime.context.session_database import default_db
+            read_node = getattr(default_db(), "get_node", None)
+            node = read_node(session_id, head) if read_node and head and head_id in (None, head) else None
+            settled = node is not None and (node.metadata or {}).get("status") != "running"
             bd = _cs.compute_breakdown(
                 session_id,
-                head_id,
+                head_id or head,
                 context_window=_s._conv_context_window(conv, head_id),
             )
             from openprogram.interfaces.server.server_runtime.context_stats import _branch_at_head
@@ -517,6 +547,14 @@ def register(app):
                 # A branch that is not selected: the model named beside
                 # the window is that branch's too.
                 bd["model"] = _s._conv_model(conv, head_id)[1] or ""
+            # Kept for the next read when it still describes the selected
+            # branch: nothing moved while it was counted, and the head is not
+            # a reply still being written, which grows under the same id.
+            with _s._sessions_lock:
+                if (settled and _s._sessions.get(session_id) is conv
+                        and conv.get("head_id") == head
+                        and int(conv.get("_context_rev") or 0) == rev):
+                    conv["_last_context_breakdown"] = {**bd, "head_id": head, "_context_rev": rev}
         except Exception as e:
             return {"error": f"{type(e).__name__}: {e}", "tools": []}
         occupancy = _s.session_context_stats(
@@ -542,6 +580,7 @@ def register(app):
         _, _, auth_err = require_route_scope(request, "chat:read")
         if auth_err is not None:
             return auth_err
+        runtime_facts.load_programs()
         from openprogram.programs._host.meta_storage import load_programs_meta
 
         return JSONResponse(content=load_programs_meta({"favorites": [], "folders": {}}))

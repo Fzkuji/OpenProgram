@@ -193,7 +193,7 @@ Source: .openprogram/commands/review.md</pre>
 <tbody>
 <tr><th scope="row">Web composer (<code translate="no">use-slash-menu.ts</code>)</th><td><code translate="no">/api/commands</code>, with <code translate="no">/api/plugins/commands</code> as a fallback; rendered text lands in the textarea</td></tr>
 <tr><th scope="row">Rich REPL (<code translate="no">repl/handlers.py</code>)</th><td><code translate="no">_handle_slash</code> and <code translate="no">dispatch.invoke</code>. <code translate="no">register_repl_builtins</code> registers each local action with a marker string; <code translate="no">_LOCAL_ACTIONS</code> maps it back. Existence, aliases and <code translate="no">/help</code> read <code translate="no">list_all()</code></td></tr>
-<tr><th scope="row">Ink TUI (<code translate="no">apps/cli/src/commands/registry.ts</code>)</th><td>Hardcodes only TUI-local actions. <code translate="no">GET /api/commands</code> feeds completion, Ctrl+K and <code translate="no">/help</code>; <code translate="no">POST /api/commands/invoke</code> expands</td></tr>
+<tr><th scope="row">Ink TUI (<code translate="no">apps/cli/src/commands/registry.ts</code>)</th><td>The terminal handles local interactions and requires an explicit Goal start. It sends <code translate="no">/goal</code> to the Worker through <code translate="no">chat</code>. <code translate="no">GET /api/commands</code> feeds completion, Ctrl+K and <code translate="no">/help</code>. <code translate="no">POST /api/commands/invoke</code> expands command templates.</td></tr>
 </tbody>
 </table>
 

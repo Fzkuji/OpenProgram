@@ -51,6 +51,7 @@ export function isMainlyChinese(source: string): boolean {
 }
 
 export function useThinkingTranslation(source: string, running?: boolean) {
+  const { text: tr } = useTranslation();
   const sourceLang: "en" | "zh" = useMemo(
     () => (isMainlyChinese(source) ? "zh" : "en"),
     [source],
@@ -121,7 +122,7 @@ export function useThinkingTranslation(source: string, running?: boolean) {
           mode: prev.source === source ? prev.mode : "original",
           translated: prev.source === source ? prev.translated : "",
           loading: false,
-          error: "Empty translation",
+          error: tr("Empty translation", "翻译结果为空"),
         }));
         return;
       }
@@ -141,10 +142,10 @@ export function useThinkingTranslation(source: string, running?: boolean) {
         mode: prev.source === source ? prev.mode : "original",
         translated: prev.source === source ? prev.translated : "",
         loading: false,
-        error: err instanceof Error ? err.message : "Translation failed",
+        error: err instanceof Error && err.message ? err.message : tr("Translation failed", "翻译失败"),
       }));
     }
-  }, [source]);
+  }, [source, tr]);
 
   const displayText = active.mode !== "original" && active.translated ? active.translated : source;
 
@@ -173,7 +174,7 @@ export function ThinkingTranslateBar({
   if (disabled) return null;
 
   const originalLabel = sourceLang === "zh" ? text("Original", "原文") : text("Original", "原文 (EN)");
-  const oppositeLabel = oppositeLang === "zh" ? text("中文", "译为中文") : text("English", "English");
+  const oppositeLabel = oppositeLang === "zh" ? text("Chinese", "译为中文") : text("English", "译为英文");
 
   return (
     <div
@@ -182,7 +183,7 @@ export function ThinkingTranslateBar({
     >
       {mode !== "original" && (
         <span className="mr-auto text-text-muted">
-          {mode === "zh" ? text("Translated · 中文", "已译为中文") : text("Translated · English", "Translated · English")}
+          {mode === "zh" ? text("Translated · Chinese", "已译为中文") : text("Translated · English", "已译为英文")}
         </span>
       )}
 
@@ -195,8 +196,7 @@ export function ThinkingTranslateBar({
       <div className="inline-flex items-center opacity-60 transition-opacity hover:opacity-100 focus-within:opacity-100">
         <ToggleGroup
           type="single"
-          variant="default"
-          spacing={1}
+          variant="segmented"
           size="xs"
           value={mode}
           disabled={loading}

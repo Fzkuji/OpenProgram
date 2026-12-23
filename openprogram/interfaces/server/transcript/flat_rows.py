@@ -7,8 +7,9 @@ web draws, so every reader agrees on what the conversation says.
 """
 from __future__ import annotations
 
-import json
 from typing import Any
+
+from openprogram.host._platform import json_codec
 
 from .turn_index import TranscriptView
 from .turns import TurnReader
@@ -40,7 +41,7 @@ def flat_rows(db: Any, view: TranscriptView, *, byte_limit: int | None = None) -
             for row in reversed(reader.project(entry)["rows"]):
                 flat = _flat(row)
                 if byte_limit is not None:
-                    size += len(json.dumps(flat, ensure_ascii=False, default=str).encode("utf-8"))
+                    size += len(json_codec.dumps(flat))
                     if size > byte_limit:
                         return newest_first[::-1]
                 newest_first.append(flat)

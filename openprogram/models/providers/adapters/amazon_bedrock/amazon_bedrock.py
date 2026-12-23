@@ -13,6 +13,7 @@ import asyncio
 import base64
 import contextlib
 import contextvars
+import json
 import os
 import socket
 import threading
@@ -265,6 +266,7 @@ def stream_bedrock(
 
             _sig = opts.get("signal")
             tool_accums: dict[int, StreamingJsonAccumulator] = {}
+            ended = False
             async with contextlib.aclosing(_converse_events(client, request)) as items:
                 async for item in items:
                     # Caller cancel (Stop button) — polled per event; raising
@@ -281,6 +283,7 @@ def stream_bedrock(
                     elif "contentBlockStop" in item:
                         _handle_block_stop_bedrock(item["contentBlockStop"], blocks, output, ev_stream, tool_accums)
                     elif "messageStop" in item:
+                        ended = True
                         output["stop_reason"] = _map_stop_reason_bedrock(item["messageStop"].get("stopReason"))
                     elif "metadata" in item:
                         _handle_metadata_bedrock(item["metadata"], model, output)
@@ -294,6 +297,10 @@ def stream_bedrock(
                         raise RuntimeError(f"Throttling error: {item['throttlingException'].get('message', '')}")
                     elif "serviceUnavailableException" in item:
                         raise RuntimeError(f"Service unavailable: {item['serviceUnavailableException'].get('message', '')}")
+
+            if not ended:
+                from openprogram.models.providers.streams.stream_retry import StreamTruncated
+                raise StreamTruncated("Bedrock stream ended before messageStop", provider=model.provider)
 
             for open_idx in [b["index"] for b in blocks if isinstance(b, dict) and "index" in b]:
                 _handle_block_stop_bedrock(
@@ -345,6 +352,8 @@ async def _converse_events(client: Any, request: dict[str, Any]):
     stream and a read still in flight (:func:`_release`); whatever the
     thread ends with afterwards is dropped.
     """
+    from .managed_client import converse_stream
+
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
     closed = threading.Event()
@@ -358,7 +367,7 @@ async def _converse_events(client: Any, request: dict[str, Any]):
 
     def read() -> None:
         try:
-            stream = client.converse_stream(**request)["stream"]
+            stream = converse_stream(client, request)["stream"]
             opened["stream"] = stream
             if closed.is_set():
                 stream.close()
@@ -382,6 +391,9 @@ async def _converse_events(client: Any, request: dict[str, Any]):
             if kind == "item":
                 yield value
             elif kind == "end":
+                # Read to its end: the connection is back in the pool, and
+                # may already carry another request.
+                opened.clear()
                 return
             else:
                 raise _with_status(value)
@@ -535,11 +547,37 @@ def _convert_messages_bedrock(
     model: "Model",
     cache_retention: "CacheRetention",
 ) -> list[dict[str, Any]]:
-    from openprogram.models.providers.shared.transform_messages import transform_messages
+    from openprogram.models.providers.shared.transform_messages import transform_segment
+    from openprogram.models.providers.shared.wire_history import WireForm, model_key, wire_items
 
+    cache_point: dict[str, Any] | None = None
+    if cache_retention != "none" and _supports_prompt_caching(model):
+        cache_point = {"type": "default", **({"ttl": "ONE_HOUR"} if cache_retention == "long" else {})}
+
+    # The messages before the open step are the ones earlier requests were
+    # given; the breakpoint below moves with every step and goes on the last,
+    # which is written for this request.
+    result = wire_items(context.messages, WireForm(
+        key=("bedrock", model_key(model), json.dumps(cache_point)),
+        transform=lambda messages: transform_segment(messages, model, _normalize_tool_call_id),
+        convert=lambda messages, _before: _converse_messages(messages, model, cache_point),
+        opens=lambda message: message["role"] == "assistant",
+    ))
+
+    # Add cache point to last user message for supported models
+    if cache_point is not None and result and result[-1].get("role") == "user":
+        content = result[-1]["content"]
+        if "cachePoint" not in content[-1]:
+            content.append({"cachePoint": cache_point})
+
+    return result
+
+
+def _converse_messages(
+    transformed: list[Any], model: "Model", cache_point: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Transformed messages as Converse writes them."""
     result: list[dict[str, Any]] = []
-    transformed = transform_messages(context.messages, model, _normalize_tool_call_id)
-
     accepts_image = "image" in (getattr(model, "input", None) or ["text"])
     i = 0
     while i < len(transformed):
@@ -557,6 +595,8 @@ def _convert_messages_bedrock(
                     if c_type == "text":
                         if (c.text or "").strip():
                             bedrock_content.append({"text": sanitize_surrogates(c.text)})
+                            if cache_point is not None and getattr(c, "cache_boundary", False):
+                                bedrock_content.append({"cachePoint": dict(cache_point)})
                     elif c_type == "image":
                         if accepts_image:
                             bedrock_content.append({"image": _create_image_block_bedrock(c.mime_type, c.data)})
@@ -654,18 +694,7 @@ def _convert_messages_bedrock(
 
         i += 1
 
-    result = _merge_adjacent_user_messages_bedrock(result)
-
-    # Add cache point to last user message for supported models
-    if cache_retention != "none" and _supports_prompt_caching(model) and result:
-        last = result[-1]
-        if last.get("role") == "user":
-            cache_point: dict[str, Any] = {"type": "default"}
-            if cache_retention == "long":
-                cache_point["ttl"] = "ONE_HOUR"
-            last["content"].append({"cachePoint": cache_point})
-
-    return result
+    return _merge_adjacent_user_messages_bedrock(result)
 
 
 def _merge_adjacent_user_messages_bedrock(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

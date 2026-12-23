@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .message_history import history
+
 if TYPE_CHECKING:
     from openprogram.models.providers.types import Message
 
@@ -38,16 +40,16 @@ def infer_copilot_initiator(messages: "list[Message]") -> str:
 
 def has_copilot_vision_input(messages: "list[Message]") -> bool:
     """Return True if any message contains an image content block."""
-    for msg in messages:
-        role = msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", None)
-        content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
-        if role in ("user", "toolResult") and isinstance(content, list):
-            if any(
-                (c.get("type") if isinstance(c, dict) else getattr(c, "type", None)) == "image"
-                for c in content
-            ):
-                return True
-    return False
+    return bool(history(messages).where(_has_image)[0])
+
+
+def _has_image(msg: "Message") -> bool:
+    role = msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", None)
+    content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
+    return role in ("user", "toolResult") and isinstance(content, list) and any(
+        (c.get("type") if isinstance(c, dict) else getattr(c, "type", None)) == "image"
+        for c in content
+    )
 
 
 def build_copilot_dynamic_headers(messages: "list[Message]", has_images: bool) -> dict[str, str]:

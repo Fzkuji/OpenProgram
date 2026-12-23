@@ -12,6 +12,7 @@ from typing import Any
 import uuid
 
 from openprogram.runtime.events.webhooks import WebhookDispatcher, get_webhook_store
+from openprogram.state import work
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import SchemaMigration, open_relational_store
 
@@ -93,7 +94,16 @@ class AuditSIEMOutboxStore:
                 """,
                 (oid, str(event_id or oid), str(event_type or "audit.entry"), float(event_ts), serialized, now, now, now),
             )
+        work.added(work.AUDIT)
         return oid
+
+    def next_due(self) -> float | None:
+        """When the next entry may be sent, or the lease of one being sent runs out."""
+        with self._lock:
+            row = self._store.fetchone(
+                "SELECT MIN(CASE status WHEN 'pending' THEN next_attempt_at ELSE leased_until END) AS due "
+                "FROM audit_siem_outbox WHERE status IN ('pending', 'processing')")
+        return float(row["due"]) if row is not None and row["due"] is not None else None
 
     def claim_due(self, *, limit: int = 20, worker_id: str = "local", lease_s: float = 30.0) -> list[dict[str, Any]]:
         now = time.time()

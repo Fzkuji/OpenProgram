@@ -56,7 +56,9 @@ import { DagKeySheet, PANEL_MOTION, useKeySheetOpen } from "@/components/chat/da
 import { PipDockSlot } from "@/components/center-tabs/pip/pip-dock-slot";
 import { hasSessionMenu } from "@/components/chat/pane/view-controls";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import { keySheetOpen, setKeySheet } from "@/lib/runtime-bridge/dag/interaction/selection/key-sheet";
+import { keySheetOpen, setKeySheet, subscribeKeySheet } from "@/lib/runtime-bridge/dag/interaction/selection/key-sheet";
+import { closeNodeLayers } from "@/lib/runtime-bridge/dag/interaction/node/inspector";
+import { DAG_DETAIL_OPEN_EVENT } from "@/lib/runtime-bridge/dag/interaction/node/tooltip";
 import { capsOf, useKeybindings } from "@/lib/keybindings/use-keybindings";
 
 /** A tile swatch: the same `dag-tile t-<tone>` classes the canvas tiles
@@ -100,12 +102,32 @@ function DagLegend() {
   // web preview, above the controls sheet (dag/panels/tools.css
   // .dag-side-column), whatever the strips above the zoom column hold.
   const [host, setHost] = useState<HTMLElement | null>(null);
+  // Guide panels and node detail cards are mutually exclusive so the side
+  // column stays readable on compact viewports.
+  useEffect(() => {
+    const unsubSheet = subscribeKeySheet(() => {
+      if (keySheetOpen()) setOpen(false);
+    });
+    const onDetailOpen = () => setOpen(false);
+    window.addEventListener(DAG_DETAIL_OPEN_EVENT, onDetailOpen);
+    return () => {
+      unsubSheet();
+      window.removeEventListener(DAG_DETAIL_OPEN_EVENT, onDetailOpen);
+    };
+  }, []);
   return (
     <div className="dag-legend" ref={(el) => setHost(el?.closest<HTMLElement>(".dag-view")?.querySelector<HTMLElement>(":scope > .dag-side-column") ?? null)}>
       <button
         type="button"
         className="dag-tool-btn"
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          const next = !open;
+          if (next) {
+            setKeySheet(false);
+            closeNodeLayers();
+          }
+          setOpen(next);
+        }}
         aria-expanded={open}
         aria-pressed={open}
         aria-label={text("Legend", "图例")}
@@ -122,19 +144,19 @@ function DagLegend() {
         // 出现和收起的动效同 PANEL_MOTION（app 弹层的那一套）。
         <motion.div key="legend" {...PANEL_MOTION} className={`dag-side-panel dag-legend-body ${MENU_PANEL}`}>
           <LegendRow swatch={<LegendTile icon="user-rounded" tone="user" />} label={text("your message", "你的消息")} />
-          <LegendRow swatch={<LegendTile bot={agentShape} tone="llm" />} label={text("agent reply", "agent 回复")} />
+          <LegendRow swatch={<LegendTile bot={agentShape} tone="llm" />} label={text("Agent reply", "Agent 回复")} />
           <LegendRow swatch={<LegendTile icon="programming" tone="shell" />}
             label={text("tool call — same icon as in the chat", "工具调用，图标与对话里一致")} />
-          <LegendRow swatch={<LegendTile bot={subAgentShape("")} tone="agent" />} label={text("a sub-agent starts", "子 agent 起点")} />
+          <LegendRow swatch={<LegendTile bot={subAgentShape("")} tone="agent" />} label={text("a sub-agent starts", "子 Agent 起点")} />
           <LegendRow swatch={<LegendTile icon="archive" tone="memory" />} label={text("compaction summary", "压缩摘要")} />
           <LegendRow swatch={<LegendTile bot={agentShape} tone="llm" state="outline" />}
             label={text("faint: not in the next request", "浅色：不在下次请求里")} />
           <LegendRow swatch={<LegendTile icon="programming" tone="shell" state="error" />}
             label={text("failed", "失败")} />
           <LegendRow swatch={<span className="dag-legend-agent" aria-hidden="true"><LegendTile bot={agentShape} tone="llm" /></span>}
-            label={text("an agent, on the step it is working on", "agent 站在它正在做的那一步上")} />
+            label={text("active Agent on its current execution step", "Agent 当前正在执行的步骤")} />
           <LegendRow swatch={<span className="dag-legend-belt" aria-hidden="true" />}
-            label={text("goods on a belt: work is under way there", "传送带运货：那里正在工作")} />
+            label={text("running indicator: execution in progress", "运行指示点：当前分支正在执行")} />
         </motion.div>
       )}
       </AnimatePresence>,
@@ -185,8 +207,8 @@ function DagZoomColumn() {
         </button>
         <span className="dag-tool-sep" aria-hidden="true" />
         <button type="button" className="dag-tool-btn" onClick={() => focusAgent()}
-          aria-label={text("Find the working agent", "找到正在工作的 agent")} aria-keyshortcuts="F"
-          data-tip={text("Find the agent\nAgain for the next one", "找到 agent\n再按换下一个")}
+          aria-label={text("Find the working Agent", "定位运行中的 Agent")} aria-keyshortcuts="F"
+          data-tip={text("Find the Agent\nAgain for the next one", "定位 Agent\n再按切换下一个")}
           data-tip-keys={caps("graph.focusAgent")} data-tip-side="left">
           <SolarIcon name="gps" size={16} />
         </button>
@@ -205,7 +227,11 @@ function DagZoomColumn() {
             to — share a group, and only one of them is open at a time. */}
         <DagLegend />
         <button type="button" className="dag-tool-btn" data-key-sheet-toggle=""
-          onClick={() => setKeySheet(!keySheetOpen())}
+          onClick={() => {
+            const next = !keySheetOpen();
+            if (next) closeNodeLayers();
+            setKeySheet(next);
+          }}
           aria-pressed={sheetOpen} aria-label={text("Controls", "操作说明")} aria-keyshortcuts="?"
           data-tip={sheetOpen ? undefined : text("Controls", "操作说明")} data-tip-keys={caps("graph.keySheet")}
           data-tip-side="left">

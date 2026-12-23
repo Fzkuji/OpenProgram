@@ -36,7 +36,7 @@ const mocks = {
     state = init(set, get, store);
     return store;
   }`,
-    "@/lib/session-store": "export const useSessionStore = { getState: () => host.sessions }; export const selectViewRows = () => (state) => state.rowsById;",
+    "@/lib/session-store": "export const useSessionStore = { getState: () => host.sessions, subscribe: () => () => {} }; export const selectViewRows = () => (state) => state.rowsById; export const selectRow = (_sid, id) => (state) => state.rowsById[id];",
     "@/lib/runtime-bridge/state": "export const runtimeState = host.runtime; export const getSocket = () => host.socket;",
     "@/lib/execution/function-invocation": "export const parseFunctionInvocation = () => ({kind:'none'});",
     "@/lib/abilities/functions-store": "export const useFunctions = {getState: () => ({functions:[]})};",
@@ -67,6 +67,10 @@ const mocks = {
     export const getExecutionSnapshot = async (eid, signal, sid) => host.snapshot ? host.snapshot(eid, sid) : ({
       session_id:sid, execution_id:eid, status_version:7, status:'running', capabilities:{steer:true}
     });
+    export const getExecutionCommandReceipt = async (identity, signal, sid) => {
+      host.reads.push({ identity, sid });
+      return host.readReceipt ? host.readReceipt(identity) : {command_id:identity.command_id,status:'applied'};
+    };
     export const postExecutionCommand = async command => {
       host.commands.push(command); if (host.postCommand) return host.postCommand(command); return {command_id:command.command_id,status:'applied'};
     };
@@ -102,6 +106,7 @@ const { useChatSubmit } = await import("../../../../components/chat/composer/sub
 const { useSendQueue, queueFor, releaseStopHold } = await import("../../../../lib/chat/send/send-queue.ts");
 const { pasteStore } = await import("../../../../components/chat/composer/paste/paste-store.ts");
 const pending = await import("../../../../lib/chat/send/pending-user-text.ts");
+const { noteWorkerCapabilities } = await import("../../../../lib/net/ws/worker-capabilities.ts");
 function focus(sid) {
     host.sessions.activeChatKey = sid;
     host.sessions.currentSessionId = sid?.startsWith("local_") ? null : sid;
@@ -127,7 +132,14 @@ function composer(input, { runningMessageMode = "queue", ...overrides } = {}) {
     // Enter steers, ⌘/Ctrl+Enter queues: the mode rides on each submit.
     return { ...hook, submit: () => hook.submit(runningMessageMode) };
 }
+after(() => {
+  for (const sid of ["A", "B", "local_new"]) {
+    pending.clearPendingUserText(sid);
+    pending.clearPendingFirstAck(sid);
+  }
+});
 beforeEach(() => {
+    noteWorkerCapabilities({ capabilities: ["repeat_send"] });
     for (const sid of ["A", "B", "local_new"]) {
         pending.clearPendingUserText(sid);
         pending.clearPendingFirstAck(sid);
@@ -137,7 +149,7 @@ beforeEach(() => {
     useSendQueue.setState({ queues: {} });
     Object.assign(host.runtime, { currentSessionId: "A", isRunning: false, _optimisticCancels: {}, _optimisticStops: {} });
     Object.assign(host, {
-        snapshot: undefined, postCommand: undefined, frames: [], commands: [], notes: [], toasts: [], draftWrites: [], runWrites: [],
+        snapshot: undefined, postCommand: undefined, readReceipt: undefined, frames: [], commands: [], reads: [], notes: [], toasts: [], draftWrites: [], runWrites: [],
         globalRunWrites: [], welcomeWrites: [], collectPastesOnClear: false,
         expandMentions: async (text) => ({ text }),
     });
@@ -217,6 +229,26 @@ test("older preparation does not clear edited owner draft", async () => {
         await v.close();
     }
 });
+test("a second submit before the pending render keeps its own queued text", async () => {
+    const v = await mounted([{ owner: "A", text: "queued first" }]);
+    try {
+        await v.views[0].submit();
+        const request = pending.getPendingUserRequestId("A");
+        assert.ok(request);
+        await v.update([{ owner: "A", text: "queued second" }]);
+        await v.views[0].submit();
+        assert.equal(host.frames.length, 1);
+        assert.equal(pending.getPendingUserRequestId("A"), request);
+        assert.deepEqual(queueFor("A").map(row => row.text), ["queued second"]);
+        pending.acknowledgePendingUserText("A");
+        pending.clearPendingUserText("A");
+        host.sessions.setRunningTaskFor("A", null);
+        useSendQueue.getState().drain("A");
+        assert.deepEqual(host.frames.map(frame => frame.text), ["queued first", "queued second"]);
+    } finally {
+        await v.close();
+    }
+});
 test("mention rejection falls back to original text and later explicit send remains possible", async () => {
     const d = deferMentions();
     const v = await mounted([{ owner: "A", text: "first @file" }]);
@@ -226,6 +258,10 @@ test("mention rejection falls back to original text and later explicit send rema
         await a;
         assert.equal(host.frames.length, 1);
         assert.equal(host.frames[0].text, "first @file");
+        // The next independent send follows admission and release.
+        pending.acknowledgePendingUserText("A");
+        pending.clearPendingUserText("A");
+        host.sessions.setRunningTaskFor("A", null);
         await v.update([{ owner: "A", text: "second @file" }]);
         const b = v.views[0].submit();
         d[1].resolve();
@@ -288,6 +324,10 @@ test("actual mention body timeout sends fallback without clearing an edited draf
         assert.equal(host.frames.length, 1);
         assert.equal(host.frames[0].text, "inspect @frozen.txt");
         assert.equal(host.sessions.composerDrafts.A, "edited draft");
+        // The next independent send follows admission and release.
+        pending.acknowledgePendingUserText("A");
+        pending.clearPendingUserText("A");
+        host.sessions.setRunningTaskFor("A", null);
         host.expandMentions = async (text) => ({ text });
         await view.views[0].submit();
         assert.equal(host.frames.length, 2);
@@ -422,3 +462,119 @@ for (const peer of [false, true]) {
         }
     });
 }
+
+for (const isRunning of [false, true]) {
+    test("branch queue captures intent before mention resolution " + (isRunning ? "while running" : "while idle"), async () => {
+        host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask", sandbox: true };
+        const d = deferMentions();
+        const view = await mounted([{ owner: "A", text: "for the first branch", overrides: { isRunning } }]);
+        try {
+            const send = view.views[0].submit();
+            host.sessions.composerSettingsBySession.A = { active_branch_id: "second", permission_mode: "bypass", sandbox: false };
+            d[0].resolve();
+            await send;
+            assert.equal(host.frames.length, 0);
+            if (isRunning) {
+                assert.equal(queueFor("A")[0].text, "for the first branch");
+                host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask", sandbox: true };
+                useSendQueue.getState().drain("A");
+                assert.deepEqual(host.frames.map(f => [f.expected_branch_id, f.permission_mode, f.sandbox_enabled]), [["first", "ask", true]]);
+            } else {
+                assert.equal(host.sessions.composerDrafts.A, "for the first branch");
+            }
+        } finally {
+            await view.close();
+        }
+    });
+}
+
+/** Sent again: every field but the id of the transmission is the same. */
+function sameMessage(again, original) {
+    assert.notEqual(again.request_id, original.request_id);
+    assert.deepEqual({ ...again, request_id: 0 }, { ...original, request_id: 0 });
+}
+
+for (const reason of ["run_active", "stopped_before_admission", "unconfirmed"]) {
+    test("branch queue keeps files off the new branch after " + reason, async () => {
+        host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask" };
+        const files = { released: 0, restored: 0 };
+        const overrides = {
+            pendingDocs: [{ id: "data", ext: "txt", filename: "for-a.txt", dataB64: "QUFB", sizeBytes: 3 }],
+            detachAttachmentsForSubmit: () => ({
+                release() { files.released++; },
+                restore() { files.restored++; },
+            }),
+        };
+        const view = await mounted([{ owner: "A", text: "for the first branch", overrides }]);
+        try {
+            await view.views[0].submit();
+            const original = host.frames[0];
+            assert.equal(original.expected_branch_id, "first");
+            host.sessions.composerSettingsBySession.A = { active_branch_id: "second", permission_mode: "bypass" };
+            host.sessions.composerDrafts.A = "new draft";
+            pending.rejectPendingUserText("A", reason === "unconfirmed" ? { unanswered: true } : { code: reason });
+            assert.equal(host.sessions.composerDrafts.A, "new draft");
+            assert.deepEqual(files, { released: 1, restored: 0 });
+            const row = queueFor("A")[0];
+            assert.equal(row.docs[0].dataB64, "QUFB");
+            assert.equal(row.deliveryError, true);
+            useSendQueue.getState().retryDraft("A", row.id);
+            assert.equal(host.frames.length, 1);
+            host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask" };
+            delete host.sessions.runningTasks.A;
+            useSendQueue.getState().drain("A");
+            assert.equal(host.frames.length, 1, "a refused file needs explicit retry");
+            useSendQueue.getState().retryDraft("A", row.id);
+            const retry = host.frames[1];
+            assert.equal(retry.expected_branch_id, "first");
+            assert.equal(retry.text, original.text);
+            assert.deepEqual(retry.attachments, original.attachments);
+            if (reason === "unconfirmed") sameMessage(retry, original);
+            if (reason === "stopped_before_admission") assert.notEqual(retry.client_request_id, original.client_request_id);
+        } finally {
+            await view.close();
+        }
+    });
+}
+
+test("branch queue holds a refused demonstration for explicit retry with its exact original request", async () => {
+    const { useRecordingStore } = await import("../../../../lib/recording/recording-store.ts");
+    const { parseQueues, storableQueues } = await import("../../../../lib/chat/send/queue-storage.ts");
+    const { steerQueuedMessage } = await import("../../../../lib/chat/send/steer-message.ts");
+    const recording = { id: "demo-first", purpose: "workflow", steps: 2, duration_ms: 152, images: 1 };
+    useRecordingStore.getState().setPending("focused", recording);
+    host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask" };
+    const view = await mounted([{ owner: "A", text: "only the first branch" }]);
+    try {
+        await view.views[0].submit();
+        const original = host.frames[0];
+        assert.equal(original.recording, recording.id);
+        assert.equal(useRecordingStore.getState().pending.focused, undefined);
+        host.sessions.composerSettingsBySession.A = { active_branch_id: "second" };
+        const newer = { ...recording, id: "new-recording" };
+        useRecordingStore.getState().setPending("focused", newer);
+        pending.rejectPendingUserText("A", { unanswered: true });
+        assert.deepEqual(useRecordingStore.getState().pending.focused, newer);
+        useSendQueue.setState({ queues: parseQueues(JSON.parse(JSON.stringify(storableQueues(useSendQueue.getState().queues)))) });
+        const [held] = queueFor("A");
+        assert.equal(held.deliveryError, true);
+        assert.deepEqual(held.request, { requestId: original.client_request_id, branchId: "first", outcome: "unanswered" });
+        delete host.sessions.runningTasks.A;
+        useSendQueue.getState().retryDraft("A", held.id);
+        assert.equal(host.frames.length, 1);
+        host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask" };
+        useSendQueue.getState().drain("A");
+        assert.equal(host.frames.length, 1);
+        host.sessions.runningTasks.A = { session_id: "A", msg_id: "holder", execution_id: "e1" };
+        useSendQueue.getState().retryDraft("A", held.id);
+        await steerQueuedMessage("A", held.id);
+        assert.equal(host.commands.length, 0);
+        delete host.sessions.runningTasks.A;
+        useSendQueue.getState().drain("A");
+        sameMessage(host.frames[1], original);
+        assert.deepEqual(useRecordingStore.getState().pending.focused, newer);
+    } finally {
+        useRecordingStore.getState().setPending("focused", null);
+        await view.close();
+    }
+});

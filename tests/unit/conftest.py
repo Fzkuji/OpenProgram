@@ -10,6 +10,11 @@ from tests.support.unit_runtime import reject_unit_background_threads
 def _unit_runtime_boundary(monkeypatch):
     with reject_unit_background_threads(monkeypatch, direct_calls_only=True):
         yield
+        # The process's connection thread lives as long as the process. A test
+        # that sent a model request ends it, as the end of the process would.
+        provider_loop = sys.modules.get("openprogram.models.providers.http_transport.provider_loop")
+        if provider_loop is not None:
+            provider_loop.shutdown()
 
 
 @pytest.fixture(autouse=True)

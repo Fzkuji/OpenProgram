@@ -130,7 +130,7 @@ describe('the REPL sends its first turn with a session id and a request id', () 
     const source = readFileSync('src/screens/REPL.tsx', 'utf8');
     expect(source).toMatch(/const sessionId = conversationId \?\? `local_\$\{randomLocalId\(\)\}`/);
     expect(source).toMatch(/session_id: sessionId,\s*client_request_id: requestId,/);
-    expect(source).toMatch(/pendingSend: pendingSendRef\.current,/);
+    expect(source).toMatch(/pendingSend: turn\.pending,/);
   });
 });
 
@@ -140,12 +140,13 @@ describe('useWsEvents keeps the version a refusal names', () => {
     const { renderWithUpdates } = await import('../renderToFrame.js');
     const { useWsEvents } = await import('../../src/screens/repl/useWsEvents.js');
     let listener: WsListener = () => {};
-    const versionRef = { current: 3 as number | undefined };
+    const { TurnLifecycle } = await import('../../src/screens/repl/turnLifecycle.js');
+    const turn = new TurnLifecycle();
+    turn.running({ session_id: 's-1', execution_id: 'exec-1', status_version: 3 });
     const ctx = {
-      conversationId: 's-1', setConnState: () => {},
+      conversationId: 's-1', setConnState: () => {}, holdRef: { current: null }, setHold: () => {},
       setJobsList: () => {}, setSelectedJob: () => {},
-      executionIdRef: { current: 'exec-1' },
-      executionVersionRef: versionRef,
+      turn,
       client: {
         getState: () => 'connected', send: () => {},
         on: (fn: WsListener) => { listener = fn; return () => {}; },
@@ -156,7 +157,7 @@ describe('useWsEvents keeps the version a refusal names', () => {
     const view = renderWithUpdates(React.createElement(Probe));
     try {
       listener(rejected('cmd-1', 'stale_version', 'running', 9) as unknown as WsEnvelope);
-      expect(versionRef.current).toBe(9);
+      expect(turn.version).toBe(9);
     } finally { view.unmount(); }
   });
 });

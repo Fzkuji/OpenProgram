@@ -35,6 +35,7 @@
 <li><strong>通配符与域名规则：</strong>工具名支持通配符（如 <code translate="no">mcp__server__*</code>），<code translate="no">web_fetch</code> 支持 <code translate="no">domain:&lt;host&gt;</code> 与 URL 模式。</li>
 <li><strong>预设与审计：</strong><code translate="no">permissions/presets.py</code> 提供内置安全预设（<code translate="no">standard</code>、<code translate="no">strict</code>、<code translate="no">readonly</code>），设置 &gt; 通用提供全局规则与规则沙盘测试；每次拒绝通过 <code translate="no">permissions/audit.py</code> 记录仅含元数据的 <code translate="no">security.permission_denied</code> 事件。</li>
 </ul>
+<p>模式和规则在每次操作时重新读取（提供调用、审查、开始执行、给模型的说明），所以任何进程做的改动都决定下一次操作。一次读取只取一次对话的字段：模式和规则属于同一时刻（<code translate="no">state.one_reading</code>）。</p>
 <p>所有 ask 都经过 <code translate="no">_ask_or_nobody</code>：<code translate="no">can_approve(req)</code> 为假时结果是 <code translate="no">deny</code>，代码 <code translate="no">NO_ONE_TO_APPROVE</code>；由其他 Agent 启动的助手则是 <code translate="no">HELPER_CANNOT_ASK</code>。不会为执行时必被拒绝的轮次发布卡片；<code translate="no">APPROVAL_LOCAL_OWNER_REQUIRED</code> 仍是恢复时的防御性断言。</p>
 <p>程序在自己的进程里运行。模型调用程序时，判定包在这个进程外面：被拒绝或被用户否决的调用不会启动进程。</p>
 <p id="two-names">对 <code translate="no">program</code> 工具的调用，要就 <code translate="no">program</code> 和它点名的程序各判定一次（<a href="../core-boundary.zh.html#two-names">原因</a>）。对其中任一个的拒绝或询问都有效；对其中任一个的允许规则就放行这次调用。规则之外只看程序：它的 <code translate="no">unsafe_in</code>，以及当前模式对它的处理。卡片写明程序的名字，并给出完整调用。</p>
@@ -88,7 +89,7 @@
 <tr><th scope="row">规则</th><td>deny、ask、allow 规则，外发暂扣，hook</td><td><code translate="no">permissions/rule.py</code>、<code translate="no">runtime/events/tool_gate.py</code></td></tr>
 <tr><th scope="row">模式</th><td>上表</td><td><code translate="no">_mode_decision</code></td></tr>
 <tr><th scope="row">沙箱</th><td>沙箱外的路径和网络，仅在 Sandbox 打开时</td><td><code translate="no">host/sandbox/</code>、<code translate="no">runtime/agent/tool_execution.py</code></td></tr>
-<tr><th scope="row">正确性</th><td>参数检查、先读后写、审批期间文件被改、审查过期</td><td>工具代码，以错误或重试返回模型</td></tr>
+<tr><th scope="row">正确性</th><td>参数检查、先读后写、审批期间文件被改、审查过期</td><td>工具返回错误或要求重试。调用获准后，<code translate="no">permissions/file_reservations.py</code> 在同一 Worker 内协调对已声明本地文件的访问。取得预留后，<code translate="no">permissions/approvals/approval.py</code> 复查审批涉及的文件。文件有变化时，工具不会执行，模型会收到带 <code translate="no">APPROVAL_FILE_CHANGED</code> 的重试指令。派发前再次检查取消状态。</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">auto</code> 机制、<code translate="no">attended.py</code>（从无人值守的轮次移除 <code translate="no">ask_user_question</code>）和 <code translate="no">state.py</code> 不在判定路径上。</p>

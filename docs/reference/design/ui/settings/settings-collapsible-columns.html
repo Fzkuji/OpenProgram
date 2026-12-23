@@ -8,19 +8,19 @@
 <table class="stack">
 <thead><tr><th scope="col">Column</th><th scope="col">Expanded</th><th scope="col">Collapsed</th><th scope="col">Saved in</th><th scope="col">Header</th></tr></thead>
 <tbody>
-<tr><th scope="row">Categories</th><td><code translate="no">--sidebar-width</code> − 1px</td><td>49px</td><td><code translate="no">settingsNavOpen</code></td><td><code translate="no">ManagePageHeader</code>: rail toggle, then Settings</td></tr>
+<tr><th scope="row">Categories</th><td><code translate="no">--sidebar-width</code> − 1px</td><td>47px</td><td><code translate="no">settingsNavOpen</code></td><td><code translate="no">ManagePageHeader</code>: rail toggle, then Settings</td></tr>
 <tr><th scope="row">Content</th><td>Remaining width; controls wrap</td><td>Same</td><td>Nothing</td><td>One page title; Memory adds no duplicate</td></tr>
 </tbody>
 </table>
 
 <h2>Categories</h2>
-<p>Twelve categories in four groups, named by what the reader is looking for. Links, icons, active state and keyboard order follow this one array. Each group has a <code translate="no">RailGroupLabel</code>; a collapsed rail hides the labels and keeps the icons in one column.</p>
+<p>Sixteen categories in four groups, named by what the reader is looking for. A search field above them filters the list. Links, icons, active state and keyboard order follow this one array. Each group has a <code translate="no">RailGroupLabel</code>; a collapsed rail hides the labels and keeps the icons in one column.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Group</th><th scope="col">Categories</th></tr></thead>
 <tbody>
-<tr><th scope="row">Personal</th><td>General, Features, Appearance</td></tr>
+<tr><th scope="row">Personal</th><td>General, Permissions, Features, Appearance, Keyboard shortcuts</td></tr>
 <tr><th scope="row">Models and abilities</th><td>Model Services, Token Usage, Third-Party Clients, Memory, Web Search, Voice</td></tr>
-<tr><th scope="row">Computers and connections</th><td>Machines, Browser, Channels</td></tr>
+<tr><th scope="row">Computers and connections</th><td>Devices, Browser, Channels</td></tr>
 <tr><th scope="row">Data</th><td>Import, Versions and Updates</td></tr>
 </tbody>
 </table>
@@ -30,7 +30,7 @@
 <tbody>
 <tr><th scope="row">Schema group <code translate="no">Models</code>: fallback models, summarize threshold, Anthropic cache, secret redaction</th><td>Model Services → Behavior</td></tr>
 <tr><th scope="row">Schema group <code translate="no">Ports</code></th><td>General → Web server</td></tr>
-<tr><th scope="row">This computer's system access</th><td>Machines</td></tr>
+<tr><th scope="row">This computer's system access</th><td>Permissions</td></tr>
 <tr><th scope="row">App version and updates</th><td>Top of Versions and Updates, above the versions OpenProgram keeps of itself</td></tr>
 <tr><th scope="row">Bookmarks bar</th><td>Browser</td></tr>
 </tbody>
@@ -40,7 +40,7 @@
 <tbody>
 <tr><th scope="row">Toggle</th><td>Native button with <code translate="no">aria-expanded</code>, <code translate="no">aria-controls</code> and an explicit name, its icon on the axis of the category icons</td></tr>
 <tr><th scope="row">Narrow window</th><td>At 760px and below Settings is one column: the section list first, a section's page after choosing it, and a back chevron to the list (<a href="../phone-layout.html">phone layout</a>). Shrinking shows the content without saving. Widening never expands it: the stored choice stands.</td></tr>
-<tr><th scope="row">Rows</th><td>Same y positions, 32px height and 1px gap as the main sidebar's rows</td></tr>
+<tr><th scope="row">Rows</th><td>The main sidebar's height (<code translate="no">--ui-list-h</code>, 30px) and 1px gap</td></tr>
 <tr><th scope="row">Titles</th><td>Settings and the content title use <code translate="no">--fs-title</code> (18px), line height 1.2 so descenders are not clipped</td></tr>
 </tbody>
 </table>

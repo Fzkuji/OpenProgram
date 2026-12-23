@@ -204,11 +204,11 @@ class WindowReading:
                 raise ComputerUseError("The window could not be captured; call get_state again.")
             text = (f"Zoomed region ({int(px)}, {int(py)}) {int(pw)}x{int(ph)} of the last screenshot, at full "
                     "pixel density. Coordinates for actions still refer to the last screenshot, not to this image.")
-            return Observation(text=text, image=image, app=app.name)
+            return Observation.from_window(text, image, app.name, state)
 
     def find(self, session: str, query: str, text: str = "", role: str = "") -> str:
         with self._lock:
-            _, state = self._state_for(session, query)
+            app, state = self._state_for(session, query)
             needle = " ".join(str(text or "").split()).lower()
             wanted_role = str(role or "").strip().lower()
             if not needle and not wanted_role:
@@ -224,12 +224,14 @@ class WindowReading:
             if not hits and needle and not wanted_role and state.text_boxes:
                 seen = ocr.matching(state.text_boxes, needle)
                 if seen:
-                    return (f"no element matches, but the screenshot shows {len(seen)} line(s) with that text "
-                            "(OCR; act with x,y at the centre):\n" + ocr.render(seen[:60]))
+                    found = (f"no element matches, but the screenshot shows {len(seen)} line(s) with that text "
+                             "(OCR; act with x,y at the centre):\n" + ocr.render(seen[:60]))
+                    return Report.for_window(found, app.name, state)
             if not hits:
-                return "no element of the last tree matches; call get_state for a fresh tree, or scroll"
+                return Report.for_window("no element of the last tree matches; call get_state for a fresh tree, or scroll",
+                                         app.name, state)
             more = f"\n…and {len(hits) - 60} more; narrow the search." if len(hits) > 60 else ""
-            return f"{len(hits)} match(es):\n" + "\n".join(hits[:60]) + more
+            return Report.for_window(f"{len(hits)} match(es):\n" + "\n".join(hits[:60]) + more, app.name, state)
 
     def start_audio(self, session: str, query: str, max_duration=None) -> Report:
         try:

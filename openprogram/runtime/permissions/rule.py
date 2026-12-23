@@ -71,12 +71,7 @@ _PATH_TOOLS = frozenset({
     "apply_patch",
 })
 _URL_TOOLS = frozenset({"web_fetch"})
-_PATCH_FILE_PREFIXES = (
-    "*** Add File: ",
-    "*** Update File: ",
-    "*** Delete File: ",
-    "*** Move to: ",
-)
+_PATCH_HEADERS = ("*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:")
 _PATH_SEP = "\x1e"
 
 
@@ -381,18 +376,19 @@ def _canon_path(path: object) -> str:
     return os.path.normpath(normalized)
 
 
-def _patch_paths(patch: object) -> list[str]:
-    if not isinstance(patch, str):
-        return []
-    paths: list[str] = []
-    for line in patch.splitlines():
-        for prefix in _PATCH_FILE_PREFIXES:
-            if line.startswith(prefix):
-                raw = line[len(prefix):].strip()
-                if raw:
-                    paths.append(_canon_path(raw))
-                break
-    return paths
+def _patch_paths(args: dict) -> list[str]:
+    """Every file a patch names, in order, as the tool that applies it reads them."""
+    changes = tool_profiles.file_changes("apply_patch", args)
+    if changes is not None:
+        named = [path for change in changes for path in (change.path, change.moved_to)]
+    else:
+        # The tool will refuse this patch. A deny rule still sees what it names.
+        named = [
+            line[len(header):].strip()
+            for line in str(args.get("patch") or "").splitlines()
+            for header in _PATCH_HEADERS if line.startswith(header)
+        ]
+    return [_canon_path(path) for path in named if path]
 
 
 def _realpath_glob_pattern(pattern: str) -> str:
@@ -465,7 +461,7 @@ def parse_command(tool_name: str, args: dict) -> Optional[str]:
         cmd = args.get("command")
         return _canonical_shell(cmd) if cmd is not None else None
     if low == "apply_patch":
-        paths = _patch_paths(args.get("patch"))
+        paths = _patch_paths(args)
         if paths:
             return _PATH_SEP.join(paths)
     if low in _PATH_TOOLS:
@@ -575,11 +571,10 @@ def load_merged_rules(session_id: str, *, branch_id: str | None = None):
     # 会话层（最高优先，一次性覆盖）
     try:
         if branch_id:
-            from openprogram.runtime.context.session_database import default_db
             from openprogram.state.store.session.branch_config import config_for_branch
             from openprogram.runtime.permissions.modes import as_permission_rules
-            row = default_db().get_session(session_id) or {}
-            sess = as_permission_rules(config_for_branch(row, branch_id).get("permission_rules"))
+            from openprogram.runtime.permissions.state import session_row
+            sess = as_permission_rules(config_for_branch(session_row(session_id), branch_id).get("permission_rules"))
         else:
             sess = facts().session_rules(session_id)
     except Exception as exc:

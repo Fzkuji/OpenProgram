@@ -19,12 +19,14 @@ import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { MachineChoiceRows, useOpenFolderOn } from "@/components/machines/open-folder-on";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
-import { LOCAL_ID, ensureMachines, environmentMachines, findMachine, useMachines, type MachineInfo } from "@/lib/machines/store";
+import { LOCAL_ID, ensureMachines, environmentMachines, findMachine, projectMachineId, useMachines, type MachineInfo } from "@/lib/machines/store";
 import styles from "./projects-page.module.css";
 import { ManageEmptyState, managePageStyles as shared } from "@/components/ui/manage-page";
 import { isAbort, keep, lastKept, readUntilAnswered } from "@/lib/abilities/kept-read";
 import { HISTORY_PROJECTS_KEY, readHistoryProjects } from "@/lib/projects/history-projects";
 import { forgetProjectLists } from "@/lib/projects/list-projects";
+import { machineNamePrefixes, projectMachineName, projectTitles } from "@/lib/projects/duplicate-names";
+import { projectKeeper } from "@/lib/projects/machine-sections";
 import { orderProjects } from "@/lib/projects/project-groups";
 import { pinnedProjectIds, useRecentsView } from "@/lib/prefs/recents-view";
 import {
@@ -155,9 +157,13 @@ export function ProjectsPage({
   const [choosingMachine, setChoosingMachine] = useState(false);
   const autoCollapsedForMemoryRef = useRef(false);
   const railOpenRef = useRef(railOpen);
-  railOpenRef.current = railOpen;
   const toggleRailRef = useRef(toggleRail);
-  toggleRailRef.current = toggleRail;
+  const sectionBarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    railOpenRef.current = railOpen;
+    toggleRailRef.current = toggleRail;
+  }, [railOpen, toggleRail]);
 
   useEffect(() => { void ensureMachines(); }, []);
   const query = queryProp !== undefined ? queryProp : localQuery;
@@ -225,27 +231,85 @@ export function ProjectsPage({
   }, [loaded, selectedId, tab]);
 
   // Auto-collapse `#projects-rail` below 1280px when Memory is open so
-  // Memory's tree + document never get squeezed into a sliver (HIST-01).
+  // Memory's tree + document never get squeezed into a sliver (HIST-01),
+  // including when the user resizes across the 1280px breakpoint live.
   useEffect(() => {
-    if (typeof window === "undefined" || isPhoneViewport()) return;
-    const tightDesktop = window.matchMedia?.("(max-width: 1279px) and (min-width: 761px)").matches;
-    if (tab === "memory" && tightDesktop && railOpenRef.current) {
-      autoCollapsedForMemoryRef.current = true;
-      toggleRailRef.current();
-    } else if (tab !== "memory" && autoCollapsedForMemoryRef.current) {
-      autoCollapsedForMemoryRef.current = false;
-      if (!railOpenRef.current) toggleRailRef.current();
-    }
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia?.("(max-width: 1279px) and (min-width: 761px)");
+    const sync = () => {
+      if (isPhoneViewport()) return;
+      const tightDesktop = Boolean(mq?.matches);
+      if (tab === "memory" && tightDesktop) {
+        if (railOpenRef.current) {
+          autoCollapsedForMemoryRef.current = true;
+          toggleRailRef.current();
+        }
+      } else if (autoCollapsedForMemoryRef.current) {
+        autoCollapsedForMemoryRef.current = false;
+        if (!railOpenRef.current) toggleRailRef.current();
+      }
+    };
+    sync();
+    mq?.addEventListener?.("change", sync);
+    return () => {
+      mq?.removeEventListener?.("change", sync);
+    };
   }, [tab]);
+
+  // Keep section tab bar overflow fade in sync and center the active tab on
+  // narrow viewports without scrolling the page vertically.
+  useEffect(() => {
+    const el = sectionBarRef.current;
+    if (!el) return;
+    const syncFade = () => {
+      const overflow = el.scrollWidth - el.clientWidth;
+      if (overflow <= 1) {
+        delete el.dataset.fade;
+        return;
+      }
+      const left = el.scrollLeft > 1;
+      const right = el.scrollLeft < overflow - 1;
+      if (left && right) el.dataset.fade = "both";
+      else if (left) el.dataset.fade = "left";
+      else if (right) el.dataset.fade = "right";
+      else delete el.dataset.fade;
+    };
+    const centerActive = () => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const activeBtn = el.querySelector<HTMLElement>('button[role="tab"][aria-selected="true"]');
+      if (!activeBtn) return;
+      const b = activeBtn.getBoundingClientRect();
+      const s = el.getBoundingClientRect();
+      const maxScroll = el.scrollWidth - el.clientWidth;
+      const target = el.scrollLeft + (b.left - s.left) - (s.width - b.width) / 2;
+      el.scrollLeft = Math.max(0, Math.min(maxScroll, target));
+    };
+    centerActive();
+    syncFade();
+    el.addEventListener("scroll", syncFade, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      centerActive();
+      syncFade();
+    });
+    observer?.observe(el);
+    if (el.firstElementChild) observer?.observe(el.firstElementChild);
+    return () => {
+      el.removeEventListener("scroll", syncFade);
+      observer?.disconnect();
+    };
+  }, [tab, selectedId]);
 
   const selected = useMemo(
     () => projects.find((p) => p.id === selectedId) || null,
     [projects, selectedId],
   );
   // If a hidden project is selected (e.g. via URL), reveal the hidden drawer.
-  useEffect(() => {
-    if (selected?.hidden) setHiddenOpen(true);
-  }, [selected?.hidden]);
+  const selectedHidden = Boolean(selected?.hidden);
+  const [prevSelectedHidden, setPrevSelectedHidden] = useState(selectedHidden);
+  if (selectedHidden !== prevSelectedHidden) {
+    setPrevSelectedHidden(selectedHidden);
+    if (selectedHidden) setHiddenOpen(true);
+  }
 
   const selectedProblem = locationProblem(selected);
   const selectedIsRemote = Boolean(selected?.machine_id && selected.machine_id !== LOCAL_ID);
@@ -375,6 +439,36 @@ export function ProjectsPage({
 
   const label = useCallback((project: Project) => project.name, []);
 
+  // Where the selected project's chats can go: the projects the same OpenProgram keeps.
+  const moveTargets = useMemo(() => {
+    const titles = projectTitles(projects, machines);
+    return projects.filter((p) => !p.hidden && projectKeeper(p.id) === projectKeeper(selectedId ?? ""))
+      .map((p) => ({ id: p.id, name: titles.get(p.id) ?? p.name }));
+  }, [projects, machines, selectedId]);
+
+  // Projects of one name are told apart by the computer they are on, and on
+  // the same computer by their parent folder.
+  const duplicateDisambiguators = useMemo(() => {
+    const folderPrefixes = machineNamePrefixes(projects);
+    const groups = new Map<string, Project[]>();
+    for (const p of projects) {
+      const key = p.name.trim().toLocaleLowerCase();
+      groups.set(key, [...(groups.get(key) ?? []), p]);
+    }
+    const result = new Map<string, string>();
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const distinctMachines = new Set(group.map(projectMachineId)).size > 1;
+      for (const p of group) {
+        const prefix = folderPrefixes.get(p.id);
+        const machineName = distinctMachines
+          ? projectMachineName(p, machines) ?? text("This computer", "这台电脑") : undefined;
+        result.set(p.id, [machineName, prefix].filter(Boolean).join(" · ") || p.id.slice(0, 6));
+      }
+    }
+    return result;
+  }, [projects, machines, text]);
+
   // 定位缺失项目的新目录：改项目 path、保留 id（relocate_project）。
   const repairProject = useCallback(async (run: () => Promise<RelocateReply>) => {
     setError(null);
@@ -445,6 +539,13 @@ export function ProjectsPage({
   function renderProjectRow(p: Project) {
     const unavailable = locationProblem(p) !== null;
     const count = projectChatCount(p);
+    const disambiguator = duplicateDisambiguators.get(p.id);
+    const badge = p.hidden || disambiguator ? (
+      <>
+        {disambiguator && <RailBadge>{disambiguator}</RailBadge>}
+        {p.hidden && <RailBadge>{text("Hidden", "已隐藏")}</RailBadge>}
+      </>
+    ) : undefined;
     return (
       <RailItem
         key={p.id}
@@ -458,7 +559,7 @@ export function ProjectsPage({
           />
         }
         label={label(p)}
-        badge={p.hidden ? <RailBadge>{text("Hidden", "已隐藏")}</RailBadge> : undefined}
+        badge={badge}
         trailing={unavailable || count > 0 ? (
           <>
             {unavailable && (
@@ -484,7 +585,7 @@ export function ProjectsPage({
   const railHasMatches = pinnedProjects.length > 0 || activeProjects.length > 0 || hiddenProjects.length > 0;
   const storedLocation = selected
     ? selectedIsRemote
-      ? `${findMachine(machines, selected.machine_id)?.name ?? selected.machine_id}: ${selected.path}`
+      ? `${projectMachineName(selected, machines)}: ${selected.path}`
       : `OpenProgram data dir / projects / ${selected.id}`
     : "";
 
@@ -707,7 +808,7 @@ export function ProjectsPage({
                   </div>
                 )}
 
-                <div data-section-bar="" className={cls(SECTION_BAR, "-mx-6 mt-2 max-[760px]:-mx-4 max-[760px]:px-4")}>
+                <div ref={sectionBarRef} data-section-bar="" className={cls(SECTION_BAR, "-mx-6 mt-2 max-[760px]:-mx-4 max-[760px]:px-4")}>
                 <div className={SECTION_GROOVE} role="tablist" aria-label={text("Project sections", "项目分区")}>
                   {PROJECT_TABS.map((tk, index) => (
                     <button
@@ -753,7 +854,7 @@ export function ProjectsPage({
                     query={query}
                     include={includeSelected}
                     projectId={selected.id}
-                    projects={projects.filter((p) => !p.hidden).map((p) => ({ id: p.id, name: label(p) }))}
+                    projects={moveTargets}
                   />
                 )}
 

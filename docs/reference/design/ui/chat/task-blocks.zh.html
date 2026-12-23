@@ -78,7 +78,7 @@
 <tr><th scope="row"><code translate="no">task_start</code><span class="arg"><code translate="no">title, purpose?, steps?</code></span></th><td>标题是不超过 40 个字符的名词短语；目的是一句话；步骤是 1 到 7 个短语，一次写全。第一步立即开始。已经开着的块先被关掉。</td></tr>
 <tr><th scope="row"><code translate="no">task_step</code><span class="arg"><code translate="no">next?, step?, add?, drop?, result?, outcome?</code></span></th><td><code translate="no">next</code> 完成当前步骤并开始下一步，不需要 id。<code translate="no">step</code> 跳着做。<code translate="no">add</code> 追加，<code translate="no">drop</code> 标为放弃。<code translate="no">result</code> 给刚完成的步骤留半句话。<code translate="no">outcome</code> 带着结果结束任务；还没做的步骤被放弃。没有开着的任务时返回一句提示，不是错误。没有自己任务的子 agent 用 <code translate="no">step=N</code> 勾掉派它来的那个任务的第 N 步。</td></tr>
 <tr><th scope="row"><code translate="no">task_list</code></th><td>只读：任务和它们的步骤。按需加载，不常驻。</td></tr>
-<tr><th scope="row">各自发给谁</th><td><code translate="no">task_start</code> 常驻：规则写在它的说明里。<code translate="no">task_step</code> 按需加载，用于目的、追加或放弃步骤、结果。加载器、任务工具和结构化输出的提交工具不带 <code translate="no">task_progress</code>；自己的参数里已有同名属性的工具保留自己的。</td></tr>
+<tr><th scope="row">各自发给谁</th><td><code translate="no">task_start</code> 常驻：规则只在它的说明里写一次，每个工具上的参数只指向它（每个工具约 300 个字符，因为每次请求都要为每个工具带上）。<code translate="no">task_step</code> 按需加载，用于目的、追加或放弃步骤、结果。加载器、任务工具和结构化输出的提交工具不带 <code translate="no">task_progress</code>；自己的参数里已有同名属性的工具保留自己的。</td></tr>
 <tr><th scope="row">写在说明里的规则</th><td>进度挂在真实调用上，从不单独占一个响应；不为收尾发最后一次调用。计划不在文字里重复。三个步骤或十几次调用才值得开任务；一条回复里没有、一个或两个。被改方向时，放弃步骤或另开任务。</td></tr>
 <tr><th scope="row">结果</th><td>任务工具的结果是一行说明任务到哪了。真实调用的结果是它自己的；只有它的 <code translate="no">task_progress</code> 没能生效时才补一句。</td></tr>
 </tbody>

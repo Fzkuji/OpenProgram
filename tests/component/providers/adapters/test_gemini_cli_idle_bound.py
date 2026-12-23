@@ -91,7 +91,7 @@ def _install(monkeypatch, responses):
             sent.append(response)
             return _Opening(response)
 
-    monkeypatch.setattr(gmod, "build_async_client", lambda **_kwargs: Client())
+    monkeypatch.setattr(gmod, "get_shared_async_client", lambda *_args, **_kwargs: Client())
     return sent
 
 

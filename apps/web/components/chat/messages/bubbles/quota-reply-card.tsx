@@ -25,6 +25,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { GROUP_LABEL, MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { useSessionStore, type ChatMsg } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
@@ -194,9 +195,11 @@ export function QuotaActions({ msg, cause, sessionId }: { msg: ChatMsg; cause: F
 function Alternative({ alt, onPick }: { alt: FallbackModel; onPick: () => void }) {
   return (
     <DropdownMenuItem onSelect={onPick} className={cn(itemCls(false), MENU_ITEM_STATES)}>
-      <ModelMark provider={alt.provider} />
-      <span className="min-w-0 flex-1 truncate">{alt.name}</span>
-      <span className="shrink-0 pl-4 text-fs-xs text-text-muted">{alt.provider_label}</span>
+      <MenuRow
+        icon={<ModelMark provider={alt.provider} />}
+        label={alt.name}
+        trail={alt.provider_label}
+      />
     </DropdownMenuItem>
   );
 }

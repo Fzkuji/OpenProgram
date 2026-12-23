@@ -7,31 +7,7 @@ this function's signature + docstring.
 from __future__ import annotations
 
 import json
-import logging
 import sys
-import threading
-
-_log = logging.getLogger(__name__)
-_PENDING_BASH_LOCK = threading.Lock()
-_PENDING_BASH_CHECKPOINTS: dict[str, tuple[str, dict]] = {}
-_MAX_PENDING_BASH_CHECKPOINTS = 64
-
-
-def finalize_bash_checkpoint(session_id: str, *, still_running: bool) -> None:
-    """Finalize deferred bash checkpoint capture once a yielded session exits."""
-    if still_running or not session_id:
-        return
-    with _PENDING_BASH_LOCK:
-        entry = _PENDING_BASH_CHECKPOINTS.pop(str(session_id), None)
-    if entry is None:
-        return
-    chk_dir, pre_state = entry
-    try:
-        from openprogram.state.store.snapshot.checkpoint.helpers import record_bash_mutations
-
-        record_bash_mutations(chk_dir, pre_state)
-    except Exception:
-        _log.debug("deferred bash checkpoint finalization skipped", exc_info=True)
 
 from openprogram.host.machines import get_active_backend
 from openprogram.programs._host.runtime import function
@@ -132,20 +108,10 @@ def bash(command: str,
             # tool directly): run to completion as a plain subprocess.
             return _run_once(command, workdir, on_update=on_update, prepared=prepared)
         res = _run_session(command, workdir, yield_time_ms, tty, description, on_update=on_update, prepared=prepared)
-        details = getattr(res, "details", None)
-        if pre_state is not None and chk_dir is not None and isinstance(details, dict) and details.get("running"):
-            sess_id = str(details.get("session_id") or "").strip()
-            if sess_id:
-                still_running = True
-                with _PENDING_BASH_LOCK:
-                    if len(_PENDING_BASH_CHECKPOINTS) >= _MAX_PENDING_BASH_CHECKPOINTS:
-                        oldest_key = next(iter(_PENDING_BASH_CHECKPOINTS))
-                        _PENDING_BASH_CHECKPOINTS.pop(oldest_key, None)
-                    _PENDING_BASH_CHECKPOINTS[sess_id] = (chk_dir, pre_state)
+        still_running = bool((getattr(res, "details", None) or {}).get("running"))
         return res
     finally:
-        if not still_running and pre_state is not None and chk_dir is not None:
-            record_bash_mutations(chk_dir, pre_state)
+        record_bash_mutations(chk_dir, pre_state, still_running=still_running)
 
 
 def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_update=None, prepared=None):
@@ -207,8 +173,8 @@ def session_result(reply):
 
 
 def _run_once(command, workdir, *, on_update=None, prepared=None):
-    # Bash output is not attributed to the current turn's exact mutation
-    # journal. Only trusted file-mutating tools create recoverable receipts.
+    # A difference around the command is recorded as observed, never as an
+    # exact mutation: only trusted file-mutating tools create those.
     timeout_sec = DEFAULT_MAX_TIMEOUT_MS / 1000.0
 
     from openprogram.models.providers.types import AgentToolResult

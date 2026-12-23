@@ -15,8 +15,9 @@ def main():
         from openprogram.interfaces.cli.application import main as cli_main
         return cli_main()
 
-    from openprogram.host._platform import lean_imports
+    from openprogram.host._platform import lean_imports, process_launcher
     lean_imports.install()
+    process_launcher.install()
     from openprogram.host._platform.environment import ensure_utf8_stdio
     from openprogram.host._platform.runtime_layout import apply_base_environment
     from openprogram.operations import worker

@@ -6,28 +6,38 @@ import {
   type DomainSlashContext,
 } from '../../src/commands/domainCommands.js';
 import { SLASH_COMMANDS } from '../../src/commands/registry.js';
-import type { BackendClient, WsEnvelope, WsListener, WsRequest } from '../../src/ws/client.js';
+import type { BackendClient, ConnectionState, WsEnvelope, WsListener, WsRequest } from '../../src/ws/client.js';
 
 function makeMockClient(): {
   client: BackendClient;
-  sent: WsRequest[];
-  emit: (ev: WsEnvelope) => void;
+  sent: (WsRequest & { request_id?: string })[];
+  emit: (ev: object) => void;
+  connect: (state: ConnectionState) => void;
+  subscriptions: () => number;
 } {
   const sent: WsRequest[] = [];
   const listeners = new Set<WsListener>();
+  let state: ConnectionState = 'connected';
+  const states = new Set<(state: ConnectionState) => void>();
   const client = {
     send: (msg: WsRequest) => { sent.push(msg); },
+    sendNow: (msg: WsRequest) => { if (state !== 'connected') return false; sent.push(msg); return true; },
     on: (cb: WsListener) => {
       listeners.add(cb);
       return () => listeners.delete(cb);
     },
-    onState: () => () => {},
-    getState: () => 'connected' as const,
+    onState: (cb: (state: ConnectionState) => void) => {
+      states.add(cb); cb(state);
+      return () => states.delete(cb);
+    },
+    getState: () => state,
   } as unknown as BackendClient;
   return {
     client,
     sent,
-    emit: (ev) => { for (const fn of listeners) fn(ev); },
+    connect: (next) => { state = next; for (const cb of states) cb(next); },
+    subscriptions: () => listeners.size + states.size,
+    emit: (ev) => { for (const fn of listeners) fn(ev as WsEnvelope); },
   };
 }
 
@@ -38,6 +48,7 @@ function makeCtx(client: BackendClient, overrides: Partial<DomainSlashContext> =
   let resetCount = 0;
   const ctx: DomainSlashContext = {
     client,
+    submitGoal: vi.fn(),
     pushSystem: (t) => system.push(t),
     openPicker: (kind) => pickers.push(kind),
     currentConversation: 'local_s1',
@@ -104,7 +115,8 @@ describe('handleDomainSlash', () => {
       }
       expect(target).toContain('/api/sessions/local_s1/harness');
       expect(init?.method).toBe('POST');
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      expect(JSON.parse(String(init?.body))).toEqual({ harness: 'codex' });
+      return new Response(JSON.stringify({ session_id: 'local_s1', switched: true, chat: { harness: 'codex' } }), { status: 200 });
     }) as typeof fetch;
 
     const { client } = makeMockClient();
@@ -128,13 +140,15 @@ describe('handleDomainSlash', () => {
     const { ctx, system, pickers } = makeCtx(client);
 
     expect(handleDomainSlash('/project', ctx)).toBe(true);
-    expect(sent[0]).toEqual({ action: 'list_projects', session_id: 'local_s1' });
-    emit({ type: 'projects_list', data: { projects: [{ id: 'p1', name: 'Alpha' }], current_project_id: 'default' } });
+    expect(sent[0]).toEqual({ action: 'list_projects', session_id: 'local_s1', request_id: expect.any(String) });
+    emit({ type: 'projects_list', data: { action: 'list_projects', session_id: 'local_s1', request_id: sent[0]!.request_id, status: 'ready', projects: [{ id: 'p1', name: 'Alpha' }], current_project_id: 'default' } });
     expect(pickers).toEqual(['project']);
 
     expect(handleDomainSlash('/project move p1', ctx)).toBe(true);
-    expect(sent[1]).toEqual({ action: 'move_session_to_project', session_id: 'local_s1', project_id: 'p1' });
-    expect(system.join('\n')).toContain('Moving session local_s1 -> project p1');
+    expect(sent[1]).toEqual({ action: 'move_session_to_project', session_id: 'local_s1', project_id: 'p1', request_id: expect.any(String) });
+    expect(system.join('\n')).not.toContain('Moved session');
+    emit({ type: 'session_moved', data: { action: 'move_session_to_project', session_id: 'local_s1', request_id: sent[1]!.request_id, project_id: 'p1', ok: true } });
+    expect(system.join('\n')).toContain('Moved session local_s1 -> project p1');
   });
 
   it('/branches and /worktree dispatch canonical WS actions', () => {
@@ -142,28 +156,40 @@ describe('handleDomainSlash', () => {
     const { ctx, system, pickers } = makeCtx(client);
 
     expect(handleDomainSlash('/branches', ctx)).toBe(true);
+    expect(pickers).toEqual([]);
+    emit({ type: 'branches_list', data: { action: 'list_branches', session_id: 'local_s1', request_id: sent[0]!.request_id, branches: [{ head_msg_id: 'msg_9', name: 'second' }] } });
     expect(pickers).toEqual(['branch']);
     expect(handleDomainSlash('/branches checkout msg_9', ctx)).toBe(true);
-    expect(sent).toContainEqual({ action: 'checkout_branch', session_id: 'local_s1', head_msg_id: 'msg_9' });
+    expect(sent).toContainEqual({ action: 'checkout_branch', session_id: 'local_s1', head_msg_id: 'msg_9', request_id: expect.any(String) });
 
     expect(handleDomainSlash('/worktree list', ctx)).toBe(true);
     emit({
       type: 'worktrees_list',
-      data: { session_id: 'local_s1', worktrees: [{ id: 'wt_1', status: 'active', branch_name: 'feat', worktree_path: '/tmp/wt' }] },
+      data: { action: 'list_worktrees', session_id: 'local_s1', request_id: sent[2]!.request_id, worktrees: [{ id: 'wt_1', status: 'active', branch_name: 'feat', worktree_path: '/tmp/wt' }] },
     });
     expect(system.join('\n')).toContain('wt_1');
 
     expect(handleDomainSlash('/worktree keep wt_1', ctx)).toBe(true);
-    emit({ type: 'keep_worktree_result', data: { worktree_id: 'wt_1', status: 'kept' } });
+    emit({ type: 'keep_worktree_result', data: { action: 'keep_worktree', request_id: sent[3]!.request_id, worktree_id: 'wt_1', status: 'kept' } });
     expect(system.join('\n')).toContain('Worktree wt_1: kept.');
   });
 
-  it('/goal, /usage, /cost, /models, /scheduler, /gateway, /remote-access, /voice call backend REST APIs', async () => {
+  it('distinguishes goal controls from new turns and preserves command argument whitespace', () => {
+    const { ctx } = makeCtx(makeMockClient().client);
+    for (const text of ['/goal', '/GOAL pause', '/goal set set  up X', '/goal persistent 2h task', '/goal resume',
+      '/goal edit cancel subscriptions', '/goal budget tokens=0', '/goal clear', '/goal stop', '/goal wake']) {
+      expect(handleDomainSlash(text, ctx)).toBe(true);
+    }
+    expect(vi.mocked(ctx.submitGoal).mock.calls).toEqual([
+      ['/goal status', false], ['/goal pause', false], ['/goal --set set  up X', true],
+      ['/goal persistent 2h task', true], ['/goal resume', true], ['/goal edit cancel subscriptions', false],
+      ['/goal budget tokens=0', false], ['/goal clear', false], ['/goal stop', false], ['/goal wake', false],
+    ]);
+  });
+
+  it('/usage, /cost, /models, /scheduler, /gateway, /remote-access, /voice call backend REST APIs', async () => {
     globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
       const target = String(url);
-      if (target.endsWith('/goal')) {
-        return new Response(JSON.stringify({ text: 'Ship CLI', status: 'running', phase: 'executing', budget: { max_tokens: 1000 } }), { status: 200 });
-      }
       if (target.includes('/api/usage/summary')) {
         return new Response(JSON.stringify({ totals: { total_tokens: 4200, events: 4, billed_cost: 0.12, included_cost: 0 }, by_model: [] }), { status: 200 });
       }
@@ -171,13 +197,15 @@ describe('handleDomainSlash', () => {
         return new Response(JSON.stringify({ models: [{ provider: 'openai', id: 'gpt-5', name: 'GPT-5', default: true }] }), { status: 200 });
       }
       if (target.includes('/api/scheduler/tasks')) {
-        return new Response(JSON.stringify({ tasks: [{ id: 't1', enabled: true, type: 'recurring', cron: '0 * * * *', title: 'Hourly' }] }), { status: 200 });
+        return new Response(JSON.stringify([{ id: 't1', enabled: true, type: 'recurring', cron: '0 * * * *', title: 'Hourly' }]), { status: 200 });
       }
-      if (target.includes('/gateway/openai/v1/openprogram/')) {
-        return new Response(JSON.stringify({ connected: 2 }), { status: 200 });
+      if (target.endsWith('/gateway/openai/v1/openprogram/statusline?format=json')) {
+        return new Response(JSON.stringify({
+          text: 'codex 5h 62%', model: '', accounts: [{ provider: 'codex', windows: [{ name: '5h', used_fraction: 0.62 }] }],
+        }), { status: 200 });
       }
       if (target.endsWith('/api/auth/remote-access')) {
-        return new Response(JSON.stringify({ lan: { on: true, address: 'http://192.168.1.5:18200' }, anywhere: { state: 'stopped' } }), { status: 200 });
+        return new Response(JSON.stringify({ lan: { on: true, address: 'http://192.168.1.5:18200' }, anywhere: { on: false, state: 'off', address: null } }), { status: 200 });
       }
       if (target.endsWith('/api/voice/status')) {
         return new Response(JSON.stringify({ engine: 'local', resolved_engine: 'local', language: 'zh', model: 'tiny' }), { status: 200 });
@@ -189,8 +217,6 @@ describe('handleDomainSlash', () => {
     const { ctx, system } = makeCtx(client);
 
     for (const cmd of [
-      '/goal status',
-      '/goal pause',
       '/usage 7',
       '/cost',
       '/models openai',
@@ -203,11 +229,11 @@ describe('handleDomainSlash', () => {
     }
     await flush();
     const text = system.join('\n');
-    expect(text).toContain('Ship CLI');
     expect(text).toContain('4,200 tokens');
     expect(text).toContain('openai/gpt-5');
     expect(text).toContain('Hourly');
-    expect(text).toContain('connected: 2');
+    expect(text).toContain('codex');
+    expect(text).toContain('5h 62%');
     expect(text).toContain('LAN (Same Wi-Fi): on');
     expect(text).toContain('Voice engine: local');
   });
@@ -217,18 +243,280 @@ describe('handleDomainSlash', () => {
     const { ctx, system, titles, getResetCount } = makeCtx(client);
 
     expect(handleDomainSlash('/rename Sprint Review', ctx)).toBe(true);
-    expect(sent).toContainEqual({ action: 'rename_session', session_id: 'local_s1', title: 'Sprint Review' });
+    expect(sent).toContainEqual({ action: 'rename_session', session_id: 'local_s1', title: 'Sprint Review', request_id: expect.any(String) });
+    expect(titles).toEqual([]);
+    emit({ type: 'session_rename_result', data: { action: 'rename_session', session_id: 'local_s1', title: 'Sprint Review', status: 'ok', request_id: sent[0]!.request_id } });
     expect(titles).toEqual(['Sprint Review']);
 
     expect(handleDomainSlash('/sandbox on', ctx)).toBe(true);
-    expect(sent).toContainEqual({ action: 'set_sandbox', session_id: 'local_s1', sandbox_enabled: true });
+    expect(sent).toContainEqual({ action: 'set_sandbox', session_id: 'local_s1', sandbox_enabled: true, request_id: expect.any(String) });
+    emit({ type: 'sandbox_changed', data: { action: 'set_sandbox', session_id: 'local_s1', sandbox_enabled: true, sandbox: true, request_id: sent[1]!.request_id } });
+    expect(system.join('\n')).toContain('Sandbox: on');
 
     expect(handleDomainSlash('/machines', ctx)).toBe(true);
-    emit({ type: 'machines', data: { items: [{ id: 'gpu-1', name: 'GPU Box', enabled: true, kind: 'ssh' }] } });
+    emit({ type: 'machines', data: { action: 'list_machines', request_id: sent[2]!.request_id, items: [{ id: 'gpu-1', name: 'GPU Box', enabled: true, kind: 'ssh' }] } });
     expect(system.join('\n')).toContain('gpu-1');
 
     expect(handleDomainSlash('/delete', ctx)).toBe(true);
-    expect(sent).toContainEqual({ action: 'delete_session', session_id: 'local_s1' });
+    expect(sent).toContainEqual({ action: 'delete_session', session_id: 'local_s1', request_id: expect.any(String) });
+    expect(getResetCount()).toBe(0);
+    emit({ type: 'session_delete_result', data: { action: 'delete_session', session_id: 'local_s1', request_id: sent[3]!.request_id, status: 'deleted' } });
     expect(getResetCount()).toBe(1);
+  });
+});
+
+describe('Worker session controls', () => {
+  const sid = 'local_s1';
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['openprogram', 'default', 'native'])('binds /harness %s to the selected branch', async alias => {
+    const { client } = makeMockClient();
+    const { ctx, system } = makeCtx(client, { branchId: 'original' });
+    const post = vi.fn(async (_url: unknown, _opts?: RequestInit) => Response.json({ session_id: sid, unchanged: true }));
+    vi.stubGlobal('fetch', post);
+    handleDomainSlash('/harness ' + alias, ctx);
+    await flush();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(post.mock.calls[0]![1]?.body))).toEqual({ harness: 'openprogram', branch_id: 'original' });
+    expect(system).toEqual(['Harness set to openprogram.']);
+  });
+
+  it('rejects an unconfirmed harness or a success for another branch', async () => {
+    const { client } = makeMockClient();
+    const { ctx, system } = makeCtx(client, { branchId: 'original' });
+    for (const body of [{ session_id: sid }, { session_id: sid, switched: true, branch_id: 'other' }]) {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json(body)));
+      handleDomainSlash('/harness native', ctx);
+      await flush();
+    }
+    expect(system.join(' ')).not.toContain('Harness set');
+    expect(system.join(' ')).toContain('unconfirmed');
+  });
+
+  it('does not present stale REST responses as success on another selection', async () => {
+    let current = true;
+    const { client } = makeMockClient();
+    const { ctx, system, pickers } = makeCtx(client, { isCurrent: () => current });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ session_id: sid, harnesses: [{ id: 'external' }] })));
+    handleDomainSlash('/harness', ctx);
+    handleDomainSlash('/harness native', ctx);
+    current = false;
+    await flush();
+    expect(system).toEqual([]);
+    expect(pickers).toEqual([]);
+  });
+
+  it('does not attribute a list or a move to another session or an unrelated broadcast', () => {
+    const { client, sent, emit, subscriptions } = makeMockClient();
+    const { ctx, system, pickers } = makeCtx(client);
+    handleDomainSlash('/project', ctx);
+    const request_id = sent[0]!.request_id;
+    emit({ type: 'projects_list', data: { action: 'list_projects', session_id: sid, status: 'ready', projects: [] } });
+    emit({ type: 'projects_list', data: { action: 'list_projects', session_id: 'other', request_id, status: 'ready', projects: [] } });
+    emit({ type: 'projects_list', data: { session_id: sid, request_id, status: 'ready', projects: [] } });
+    expect(pickers).toEqual([]);
+    expect(system).toEqual([]);
+    emit({ type: 'projects_list', data: { action: 'list_projects', session_id: sid, request_id, status: 'error', projects: null, error: 'registry_failed' } });
+    expect(system.join('\n')).toContain('registry_failed');
+    expect(pickers).toEqual([]);
+    handleDomainSlash('/project move destination', ctx);
+    const target = { action: 'move_session_to_project', session_id: sid, request_id: sent[1]!.request_id, project_id: 'destination' };
+    emit({ type: 'session_moved', data: { ...target, project_id: 'other', ok: true } });
+    emit({ type: 'session_moved', data: { ...target, ok: false, error: 'session_busy' } });
+    expect(system.join('\n')).toContain('session_busy');
+    expect(system.join('\n')).not.toContain('Moved session');
+    expect(subscriptions()).toBe(0);
+  });
+
+  it('matches interleaved worktrees by operation and id, including refusal', () => {
+    const { client, sent, emit } = makeMockClient();
+    const { ctx, system } = makeCtx(client);
+    handleDomainSlash('/worktree keep one', ctx);
+    handleDomainSlash('/worktree keep two', ctx);
+    const type = 'keep_worktree_result';
+    emit({ type, data: { action: 'keep_worktree', worktree_id: 'two', request_id: sent[0]!.request_id, status: 'kept' } });
+    expect(system).toEqual([]);
+    emit({ type, data: { action: 'keep_worktree', worktree_id: 'two', request_id: sent[1]!.request_id, status: 'kept' } });
+    emit({ type, data: { action: 'keep_worktree', worktree_id: 'one', request_id: sent[0]!.request_id, status: 'active', error: 'in use' } });
+    expect(system).toEqual(['Worktree two: kept.', '/worktree keep failed: in use']);
+  });
+
+  it('shows effective sandbox state, rejects invalid syntax, and reports a branch conflict', () => {
+    const { client, sent, emit } = makeMockClient();
+    const { ctx, system } = makeCtx(client, { branchId: 'chosen' });
+    handleDomainSlash('/sandbox typo', ctx);
+    expect(sent).toEqual([]);
+    handleDomainSlash('/sandbox reset', ctx);
+    expect(sent[0]).toMatchObject({ branch_id: 'chosen', sandbox_enabled: null });
+    const base = { session_id: sid, action: 'set_sandbox', request_id: sent[0]!.request_id };
+    emit({ type: 'sandbox_changed', data: { ...base, branch_id: 'other', sandbox: true } });
+    emit({ type: 'sandbox_changed', data: { ...base, error: 'branch_config_conflict' } });
+    expect(system.join('\n')).toContain('branch_config_conflict');
+    handleDomainSlash('/sandbox', ctx);
+    expect(sent[1]).not.toHaveProperty('sandbox_enabled');
+    emit({ type: 'sandbox_changed', data: {
+      ...base, request_id: sent[1]!.request_id, branch_id: 'chosen', sandbox: false,
+      sandbox_source: 'inherited', sandbox_available: false, sandbox_unavailable_reason: 'missing runtime',
+    } });
+    expect(system.join('\n')).toContain('Sandbox: off');
+    expect(system.join('\n')).toContain('missing runtime');
+  });
+
+  it.each(['session_delete_result', 'operation_error', 'action_error', 'error'])('keeps the conversation on %s rejection', type => {
+    const { client, sent, emit, subscriptions } = makeMockClient();
+    const { ctx, system, getResetCount } = makeCtx(client);
+    handleDomainSlash('/delete', ctx);
+    const target = { session_id: sid, action: 'delete_session', request_id: sent[0]!.request_id };
+    emit({ type: 'session_deleted', session_id: sid });
+    emit({ type: 'session_delete_result', data: { ...target, session_id: 'other', status: 'deleted' } });
+    emit({ type: 'error', session_id: sid, action: 'delete_session', error: 'forbidden' });
+    expect(system).toEqual([]);
+    emit(type === 'error' ? { type, ...target, error: 'forbidden' } : { type, data: { ...target, status: 'failed', code: 'forbidden' } });
+    emit({ type: 'session_delete_result', data: { ...target, status: 'deleted' } });
+    expect(system.join('\n')).toMatch(/failed|forbidden/i);
+    expect(getResetCount()).toBe(0);
+    expect(subscriptions()).toBe(0);
+  });
+
+  it('ignores a late delete after selecting a different session and resets only once on confirmation', () => {
+    const { client, sent, emit } = makeMockClient();
+    let current = true;
+    const { ctx, getResetCount } = makeCtx(client, { isCurrent: () => current });
+    const receipt = () => emit({ type: 'session_delete_result', data: {
+      session_id: sid, action: 'delete_session', request_id: sent.at(-1)!.request_id, status: 'deleted',
+    } });
+    handleDomainSlash('/delete', ctx);
+    current = false;
+    receipt();
+    expect(getResetCount()).toBe(0);
+    current = true;
+    handleDomainSlash('/delete', ctx);
+    receipt();
+    emit({ type: 'session_deleted', session_id: sid });
+    receipt();
+    expect(getResetCount()).toBe(1);
+  });
+
+  it('never enqueues writes on a closed socket, retries on reconnect, or leaves a receipt listener', () => {
+    vi.useFakeTimers();
+    const { client, sent, emit, connect, subscriptions } = makeMockClient();
+    const { ctx, titles, getResetCount, system } = makeCtx(client);
+    connect('disconnected');
+    handleDomainSlash('/delete', ctx);
+    expect(sent).toEqual([]);
+    expect(subscriptions()).toBe(0);
+    connect('connected');
+    handleDomainSlash('/delete', ctx);
+    connect('disconnected');
+    connect('connected');
+    expect(subscriptions()).toBe(0);
+    expect(sent).toHaveLength(1);
+    emit({ type: 'session_delete_result', data: { ...sent[0], status: 'deleted' } });
+    expect(getResetCount()).toBe(0);
+    handleDomainSlash('/rename New title', ctx);
+    vi.advanceTimersByTime(90_000);
+    emit({ type: 'session_rename_result', data: { ...sent[1], status: 'ok' } });
+    expect(subscriptions()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(titles).toEqual([]);
+    expect(system.join('\n')).toMatch(/unconfirmed/i);
+  });
+
+  it('preserves the current branch until its exact checkout succeeds or fails', () => {
+    const { client, sent, emit } = makeMockClient();
+    const finishCheckout = vi.fn();
+    const { ctx, system } = makeCtx(client, { finishCheckout, branchId: 'a' });
+    handleDomainSlash('/branch checkout m1', ctx);
+    handleDomainSlash('/branches delete', ctx);
+    expect(sent).toHaveLength(1);
+    const type = 'branch_checked_out';
+    emit({ type, data: { ...sent[0], head_msg_id: 'wrong', ok: true } });
+    expect(finishCheckout).not.toHaveBeenCalled();
+    emit({ type, data: { ...sent[0], ok: false, error: 'wrong_head' } });
+    expect(finishCheckout).toHaveBeenCalledWith('refused');
+    expect(system.join(' ')).toContain('wrong_head');
+    handleDomainSlash('/branch rename', ctx);
+    expect(sent[1]).toMatchObject({ action: 'auto_name_branch', session_id: sid, expected_branch_id: 'a' });
+    emit({ type: 'branch_renamed', data: { ...sent[1], ok: false, error: 'not_available' } });
+    expect(system.join(' ')).toContain('not_available');
+    handleDomainSlash('/branches rename New branch', ctx);
+    expect(system.join(' ')).not.toContain('New branch');
+    emit({ type: 'branch_renamed', data: { ...sent[2], ok: true } });
+    expect(system.join(' ')).toContain('New branch');
+    handleDomainSlash('/branch delete', ctx);
+    expect(sent[3]).toMatchObject({ action: 'delete_branch', expected_branch_id: 'a' });
+    emit({ type: 'branch_deleted', data: { ...sent[3], ok: true, new_head: 'previous', deleted: 1 } });
+    expect(finishCheckout).toHaveBeenLastCalledWith('switched');
+  });
+
+  it('cannot mutate an unknown branch implicitly, but keeps an explicit target', () => {
+    const { client, sent, emit } = makeMockClient();
+    const { ctx, system } = makeCtx(client);
+    for (const command of ['/branch rename', '/branch rename named', '/branches delete']) {
+      handleDomainSlash(command, ctx);
+    }
+    expect(sent).toEqual([]);
+    expect(system).toHaveLength(3);
+    for (const message of system) expect(message).toMatch(/branch.*unknown/i);
+    handleDomainSlash('/branch delete explicit', ctx);
+    expect(sent).toMatchObject([{ action: 'delete_branch', head_msg_id: 'explicit' }]);
+    expect(sent[0]).not.toHaveProperty('expected_branch_id');
+    emit({ type: 'branch_deleted', data: { ...sent[0], ok: false, error: 'protected' } });
+    expect(system.at(-1)).toContain('protected');
+  });
+
+  it('retires only branch-bound requests while the same session stays open', () => {
+    const { client, sent, emit, subscriptions } = makeMockClient();
+    const scope = new AbortController();
+    const { ctx, titles, getResetCount, pickers } = makeCtx(client, { viewSignal: scope.signal });
+    handleDomainSlash('/rename renamed', ctx);
+    handleDomainSlash('/delete', ctx);
+    handleDomainSlash('/branch', ctx);
+    scope.abort();
+    emit({ type: 'branches_list', data: { ...sent[2], branches: [{ name: 'Old', head_msg_id: 'old' }] } });
+    emit({ type: 'session_rename_result', data: { ...sent[0], status: 'ok' } });
+    emit({ type: 'session_delete_result', data: { ...sent[1], status: 'deleted' } });
+    expect(pickers).toEqual([]);
+    expect(titles).toEqual(['renamed']);
+    expect(getResetCount()).toBe(1);
+    expect(subscriptions()).toBe(0);
+  });
+
+  it('removes all pending operations when leaving the session', () => {
+    const { client, sent, emit, subscriptions } = makeMockClient();
+    const scope = new AbortController();
+    const { ctx, titles, getResetCount } = makeCtx(client, { signal: scope.signal });
+    handleDomainSlash('/rename renamed', ctx);
+    handleDomainSlash('/delete', ctx);
+    scope.abort();
+    expect(subscriptions()).toBe(0);
+    emit({ type: 'session_rename_result', data: { ...sent[0], status: 'ok' } });
+    emit({ type: 'session_delete_result', data: { ...sent[1], status: 'deleted' } });
+    expect(titles).toEqual([]);
+    expect(getResetCount()).toBe(0);
+  });
+
+  it('reports partial prices without changing a known zero', async () => {
+    const { client } = makeMockClient();
+    const { ctx, system } = makeCtx(client);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      totals: { billed_cost: 0.4, cost_known: false, unpriced_events: 2, included_cost: 0, unknown_cost_events: 2 },
+      by_model: [
+        { provider: 'p', model: 'partial', cost: 0.4, unpriced_events: 1 },
+        { provider: 'p', model: 'unpriced', cost: 0, unpriced_events: 1 },
+        { provider: 'p', model: 'priced', cost: 0, unpriced_events: 0 },
+        { provider: 'p', model: 'plan', included: true, unpriced_events: 0 },
+      ],
+    })));
+    handleDomainSlash('/usage', ctx);
+    await flush();
+    expect(system[0]).toMatch(/Billed: unknown.*\$0\.4000/i);
+    expect(system[0]).toMatch(/p\/partial.*unknown.*\$0\.4000/i);
+    expect(system[0]).toMatch(/p\/unpriced.*unknown/i);
+    expect(system[0]).toMatch(/p\/priced.*\$0\.0000/);
+    expect(system[0]).toMatch(/p\/plan.*Included/);
   });
 });

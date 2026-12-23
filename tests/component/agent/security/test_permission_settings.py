@@ -238,3 +238,65 @@ def test_config_cache_and_session_extra_fields(tmp_path, monkeypatch):
     assert row["harness"] == "antigravity"
     assert row["harness_agent"] == "default"
     assert row["extra_meta"]["harness"] == "antigravity"
+
+
+# ---- what one permission answer reads ---------------------------------
+
+def _owner_turn(actor, **fields):
+    return TurnRequest(session_id="one", user_text="test", agent_id="main", source="web",
+                       permission_mode="ask", **actor, **fields)
+
+
+@pytest.mark.parametrize("named_branch", [False, True])
+def test_one_answer_reads_the_session_once_and_no_unrelated_setting(permissions, monkeypatch, named_branch):
+    import openprogram.runtime.conversation.session_settings.session_config as config
+    from openprogram.runtime.permissions import current_permission_request
+
+    db, actor = permissions
+    db.append_message("one", {"id": "m", "role": "user", "content": "hi", "predecessor": "ROOT"})
+    db.update_session("one", permission_rules={"deny": ["bash(rm*)"]})
+    branch = db.get_session("one")["active_branch_id"]
+    assert branch
+    read = []
+    get_session = SessionStore.get_session
+    monkeypatch.setattr(SessionStore, "get_session", lambda self, sid: read.append(sid) or get_session(self, sid))
+    for name in ("_agent_settings", "_global_settings"):
+        monkeypatch.setattr(config, name, lambda *_: pytest.fail("a fallback was looked up"))
+    request = _owner_turn(actor, **({"branch_id": branch} if named_branch else {}))
+    assert current_permission_request(request).permission_rules.deny == ["bash(rm*)"]
+    assert read == ["one"]
+
+
+@pytest.mark.parametrize("named_branch", [False, True])
+def test_a_change_by_another_process_decides_the_next_answer(permissions, named_branch):
+    from openprogram.runtime.permissions import current_permission_request
+
+    db, actor = permissions
+    db.append_message("one", {"id": "m", "role": "user", "content": "hi", "predecessor": "ROOT"})
+    fields = {"branch_id": db.get_session("one")["active_branch_id"]} if named_branch else {}
+    request = _owner_turn(actor, **fields)
+    update_permission("one", "bypass", 0, actor, **fields)
+    before = current_permission_request(request)
+    assert (before.permission_mode, before._permission_version, before.permission_rules.deny) == ("bypass", 1, [])
+
+    other = SessionStore(db.root_path)  # A process of its own has a store of its own.
+    update_permission("one", "ask", 1, actor, db=other, **fields)
+    now = current_permission_request(request)
+    assert (now.permission_mode, now._permission_version) == ("ask", 2)
+
+    other.update_session("one", permission_rules={"deny": ["bash"]})
+    assert current_permission_request(request).permission_rules.deny == ["bash"]
+    other.close()
+
+
+def test_a_change_after_an_answer_is_seen_inside_a_later_reading_only(permissions):
+    from openprogram.runtime.permissions.state import one_reading
+
+    actor = permissions[1]
+    with one_reading():
+        assert permission_state("one")["version"] == 0
+        update_permission("one", "bypass", 0, actor)
+        assert permission_state("one")["version"] == 0
+    assert permission_state("one")["version"] == 1
+    with one_reading():
+        assert permission_state("one")["version"] == 1

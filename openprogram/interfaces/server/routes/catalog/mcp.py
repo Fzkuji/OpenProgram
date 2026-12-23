@@ -23,11 +23,15 @@ server set survives worker restarts.
 """
 from __future__ import annotations
 
-import logging
 import asyncio
+import importlib
+import logging
 import re
+import sys
 import tempfile
-from typing import Optional
+import threading
+from types import ModuleType
+from typing import Callable, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -43,9 +47,23 @@ from openprogram.extensions.mcp.config import (
 from openprogram.state.files.private import PrivateAtomicWriteError
 
 
+_REGISTRY = "openprogram.extensions.mcp.registry"
+
+
+async def _loaded_registry() -> ModuleType:
+    """The registry, imported in a thread the first time: with it comes the MCP SDK.
+
+    Once it is loaded this does not give up the loop, so a server is started or
+    stopped in the order in which the configuration file was changed.
+    """
+    registry = sys.modules.get(_REGISTRY)
+    if registry is None or getattr(registry.__spec__, "_initializing", False):
+        registry = await asyncio.to_thread(importlib.import_module, _REGISTRY)
+    return registry
+
+
 async def add_server(*args, **kwargs):
-    from openprogram.extensions.mcp import add_server as _impl
-    return await _impl(*args, **kwargs)
+    return await (await _loaded_registry()).add_server(*args, **kwargs)
 
 
 def get_server(*args, **kwargs):
@@ -54,20 +72,38 @@ def get_server(*args, **kwargs):
 
 
 async def remove_server(*args, **kwargs):
-    from openprogram.extensions.mcp import remove_server as _impl
-    return await _impl(*args, **kwargs)
+    return await (await _loaded_registry()).remove_server(*args, **kwargs)
 
 
 async def restart_server(*args, **kwargs):
-    from openprogram.extensions.mcp import restart_server as _impl
-    return await _impl(*args, **kwargs)
+    return await (await _loaded_registry()).restart_server(*args, **kwargs)
 
 
 def server_status(*args, **kwargs):
     from openprogram.extensions.mcp import server_status as _impl
     return _impl(*args, **kwargs)
 
+
 _log = logging.getLogger(__name__)
+
+
+#: One change of the configuration file at a time in this Worker, so that two
+#: requests at once are both saved. Another process that changed the file
+#: between the read and the write is found by the revision.
+_config_change = threading.Lock()
+
+
+def _save_in_turn(save: Callable[..., object], *arguments, **named) -> None:
+    """Call ``save`` when no other request is between its read and its write. Runs in a thread."""
+    with _config_change:
+        save(*arguments, **named)
+
+
+def _change_config(change: Callable[[list[MCPServerConfig]], list[MCPServerConfig]]) -> None:
+    """Replace the configured servers with what ``change`` makes of them. Runs in a thread."""
+    with _config_change:
+        configs, revision = load_configs_with_revision(include_disabled=True)
+        _save_expected(change(configs), revision)
 
 
 def _save_expected(configs: list[MCPServerConfig], revision: str) -> str:
@@ -84,7 +120,7 @@ def _save_expected(configs: list[MCPServerConfig], revision: str) -> str:
 
 async def _resync_server_from_disk(name: str) -> tuple[int, dict[str, str]] | None:
     """Match runtime to disk, returning a sanitized failure outcome."""
-    current, _revision_value = load_configs_with_revision(include_disabled=True)
+    current, _revision_value = await asyncio.to_thread(load_configs_with_revision, include_disabled=True)
     match = next((cfg for cfg in current if cfg.name == name), None)
     if match is None:
         cleanup_failed = False
@@ -171,7 +207,7 @@ async def _restart_then_publish(
     conflict = False
     uncommitted_error = None
     try:
-        save_configs_revision(configs, expected_revision=expected_revision)
+        await asyncio.to_thread(_save_in_turn, save_configs_revision, configs, expected_revision=expected_revision)
     except PrivateAtomicWriteError as exc:
         if exc.code == "conflict":
             conflict = True
@@ -241,6 +277,8 @@ OFFICIAL_REGISTRY_URL = (
 )
 
 
+# The reference servers git, fetch and time are Python packages (PyPI); the
+# others are npm packages.
 def _bundled_catalog() -> dict:
     """Local OpenProgram-shaped catalog — no network required."""
     return {
@@ -266,7 +304,7 @@ def _bundled_catalog() -> dict:
                     "Inspect commits, branches, diffs from any git repo."
                 ),
                 "type": "local",
-                "command": ["npx", "-y", "@modelcontextprotocol/server-git"],
+                "command": ["uvx", "mcp-server-git"],
             },
             {
                 "name": "fetch",
@@ -275,7 +313,7 @@ def _bundled_catalog() -> dict:
                     "would otherwise hallucinate."
                 ),
                 "type": "local",
-                "command": ["npx", "-y", "@modelcontextprotocol/server-fetch"],
+                "command": ["uvx", "mcp-server-fetch"],
             },
             {
                 "name": "sequential-thinking",
@@ -293,7 +331,7 @@ def _bundled_catalog() -> dict:
                 "name": "time",
                 "description": "Current time and timezone conversion.",
                 "type": "local",
-                "command": ["npx", "-y", "@modelcontextprotocol/server-time"],
+                "command": ["uvx", "mcp-server-time"],
             },
             {
                 "name": "memory",
@@ -442,6 +480,22 @@ def _normalize_catalog_servers(data):
             raw_servers.append(converted)
     return catalog_name, catalog_desc, raw_servers
 
+def _clear_tokens(name: str):
+    from openprogram.extensions.mcp.token_storage import FileTokenStorage
+
+    return FileTokenStorage(name).clear()
+
+
+async def _require_conversation(session_id: str) -> None:
+    def known() -> bool:
+        from openprogram.runtime.context.session_database import default_db
+
+        return default_db().get_session(session_id) is not None
+
+    if not await asyncio.to_thread(known):
+        raise HTTPException(status_code=404, detail="unknown conversation")
+
+
 def register(app: FastAPI) -> None:
     """Register every MCP management route on ``app``."""
     _register_server_routes(app)
@@ -482,20 +536,22 @@ def _register_server_routes(app: FastAPI) -> None:
              "timeout_seconds": 30}
         """
         cfg = _parse_body(body)
-        # Persist alongside existing entries (read-modify-write).
-        all_cfgs, revision = load_configs_with_revision(include_disabled=True)
-        if any(c.name == cfg.name for c in all_cfgs):
-            raise HTTPException(status_code=409,
-                                detail=f"server '{cfg.name}' already exists")
-        all_cfgs.append(cfg)
-        _save_expected(all_cfgs, revision)
+
+        def with_it(configs: list[MCPServerConfig]) -> list[MCPServerConfig]:
+            if any(c.name == cfg.name for c in configs):
+                raise HTTPException(status_code=409,
+                                    detail=f"server '{cfg.name}' already exists")
+            return [*configs, cfg]
+
+        await _loaded_registry()  # nothing may come between the file and the start
+        await asyncio.to_thread(_change_config, with_it)
         status = await add_server(cfg)
         return JSONResponse(content=status, status_code=201)
 
     @app.patch("/api/mcp/servers/{name}")
     async def patch_one(name: str, body: dict):
         """Body may include any of ``command`` / ``env`` / ``enabled``
-        / ``timeout_seconds`` / ``type``. The server is restarted with
+        / ``timeout_seconds`` / ``tool_timeout_seconds`` / ``type``. The server is restarted with
         the new config.
 
         Secret-bearing fields (``env`` and ``headers`` values, the
@@ -505,14 +561,14 @@ def _register_server_routes(app: FastAPI) -> None:
         explicit empty string deletes it. Display masks and redaction
         sentinels are invalid. See :func:`_merge_secret_map`.
         """
-        all_cfgs, revision = load_configs_with_revision(include_disabled=True)
+        all_cfgs, revision = await asyncio.to_thread(load_configs_with_revision, include_disabled=True)
         match = next((c for c in all_cfgs if c.name == name), None)
         if match is None:
             raise HTTPException(status_code=404,
                                 detail=f"server '{name}' not in config")
         merged = match.to_storage_dict()
         for k in ("type", "command", "url",
-                  "enabled", "timeout_seconds", "always_load"):
+                  "enabled", "timeout_seconds", "tool_timeout_seconds", "always_load"):
             if k in body:
                 merged[k] = body[k]
         for k in ("env", "headers"):
@@ -535,12 +591,15 @@ def _register_server_routes(app: FastAPI) -> None:
 
     @app.delete("/api/mcp/servers/{name}")
     async def delete_one(name: str):
-        all_cfgs, revision = load_configs_with_revision(include_disabled=True)
-        new_list = [c for c in all_cfgs if c.name != name]
-        if len(new_list) == len(all_cfgs):
-            raise HTTPException(status_code=404,
-                                detail=f"server '{name}' not in config")
-        _save_expected(new_list, revision)
+        def without_it(configs: list[MCPServerConfig]) -> list[MCPServerConfig]:
+            kept = [c for c in configs if c.name != name]
+            if len(kept) == len(configs):
+                raise HTTPException(status_code=404,
+                                    detail=f"server '{name}' not in config")
+            return kept
+
+        await _loaded_registry()  # nothing may come between the file and the stop
+        await asyncio.to_thread(_change_config, without_it)
         await remove_server(name)
         return JSONResponse(content={"removed": name})
 
@@ -583,8 +642,7 @@ def _register_server_routes(app: FastAPI) -> None:
         as POST /auth/clear (which is kept around for backwards
         compatibility with anyone scripting the older endpoint).
         """
-        from openprogram.extensions.mcp.token_storage import FileTokenStorage
-        FileTokenStorage(name).clear()
+        await asyncio.to_thread(_clear_tokens, name)
         try:
             status = await restart_server(name)
         except KeyError:
@@ -624,7 +682,7 @@ def _register_catalog_update_routes(app: FastAPI) -> None:
             config_to_catalog_dict,
         )
 
-        local_configs = load_configs(include_disabled=True)
+        local_configs = await asyncio.to_thread(load_configs, include_disabled=True)
         targets: list[str]
         if url:
             if not url.startswith(("http://", "https://")):
@@ -742,7 +800,7 @@ def _register_catalog_update_routes(app: FastAPI) -> None:
             config_to_catalog_dict,
         )
 
-        all_cfgs, revision = load_configs_with_revision(include_disabled=True)
+        all_cfgs, revision = await asyncio.to_thread(load_configs_with_revision, include_disabled=True)
         match = next((c for c in all_cfgs if c.name == name), None)
         if match is None:
             raise HTTPException(status_code=404,
@@ -842,13 +900,13 @@ def _register_catalog_browse_routes(app: FastAPI) -> None:
                     "name": "git",
                     "description": "Inspect commits, branches, diffs from any git repo.",
                     "type": "local",
-                    "command": ["npx", "-y", "@modelcontextprotocol/server-git"],
+                    "command": ["uvx", "mcp-server-git"],
                 },
                 {
                     "name": "fetch",
                     "description": "HTTP fetch with safe parsing — read URLs the model would otherwise hallucinate.",
                     "type": "local",
-                    "command": ["npx", "-y", "@modelcontextprotocol/server-fetch"],
+                    "command": ["uvx", "mcp-server-fetch"],
                 },
                 {
                     "name": "sequential-thinking",
@@ -963,8 +1021,7 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         caller can render ``completion.values`` (the list of
         suggestions) directly.
         """
-        from openprogram.extensions.mcp.registry import get_client
-        client = get_client(name)
+        client = (await _loaded_registry()).get_client(name)
         if client is None:
             raise HTTPException(status_code=404,
                                 detail=f"server '{name}' not loaded")
@@ -1009,13 +1066,11 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         result with the reason, and ``refused`` names it.
         """
         from openprogram.extensions.mcp.apps import AppCallRefused, call_from_app
-        from openprogram.runtime.context.session_database import default_db
 
         session_id, server, tool = (body.get(k) for k in ("session_id", "server", "tool"))
         if not all(isinstance(v, str) and v for v in (session_id, server, tool)):
             raise HTTPException(status_code=400, detail="session_id, server and tool required")
-        if default_db().get_session(session_id) is None:
-            raise HTTPException(status_code=404, detail="unknown conversation")
+        await _require_conversation(session_id)
         try:
             result = await call_from_app(session_id, server, tool, body.get("arguments"))
         except AppCallRefused as refused:
@@ -1034,13 +1089,11 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         <ReadResourceResult>}`` or ``{"error", "refused"}``.
         """
         from openprogram.extensions.mcp.apps import AppCallRefused, read_for_app
-        from openprogram.runtime.context.session_database import default_db
 
         session_id, server = body.get("session_id"), body.get("server")
         if not all(isinstance(v, str) and v for v in (session_id, server)):
             raise HTTPException(status_code=400, detail="session_id and server required")
-        if default_db().get_session(session_id) is None:
-            raise HTTPException(status_code=404, detail="unknown conversation")
+        await _require_conversation(session_id)
         try:
             result = await read_for_app(server, body.get("uri"))
         except AppCallRefused as refused:
@@ -1055,16 +1108,12 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         "structuredContent"}``. Kept for the conversation's next turn,
         replacing that view's earlier context.
         """
-        import asyncio
-
         from openprogram.extensions.mcp.apps import update_model_context
-        from openprogram.runtime.context.session_database import default_db
 
         session_id, server, tool = (body.get(k) for k in ("session_id", "server", "tool"))
         if not all(isinstance(v, str) and v for v in (session_id, server, tool)):
             raise HTTPException(status_code=400, detail="session_id, server and tool required")
-        if default_db().get_session(session_id) is None:
-            raise HTTPException(status_code=404, detail="unknown conversation")
+        await _require_conversation(session_id)
         await asyncio.to_thread(update_model_context, session_id, server, tool, body.get("view_id"),
                                 body.get("content"), body.get("structuredContent"))
         return JSONResponse(content={"ok": True})
@@ -1129,20 +1178,17 @@ def _register_roots_routes(app: FastAPI) -> None:
                 normalised.append({"uri": entry})
             elif isinstance(entry, dict):
                 normalised.append(entry)
-        save_roots(normalised)
+        await asyncio.to_thread(_save_in_turn, save_roots, normalised)
         # Tell every live MCP server the list changed so it can
         # re-call roots/list. Spec-defined notification.
         try:
-            from openprogram.extensions.mcp.registry import list_clients
-            from mcp.types import (
-                ClientNotification,
-                RootsListChangedNotification,
-            )
-            for client in list_clients():
+            registry = await _loaded_registry()
+            types = await asyncio.to_thread(importlib.import_module, "mcp.types")
+            for client in registry.list_clients():
                 if client.is_ready and client._session is not None:
                     try:
                         await client._session.send_notification(  # noqa: SLF001
-                            ClientNotification(RootsListChangedNotification()),
+                            types.ClientNotification(types.RootsListChangedNotification()),
                         )
                     except Exception:  # noqa: BLE001
                         # A client that cannot take the notification still sees
@@ -1154,7 +1200,7 @@ def _register_roots_routes(app: FastAPI) -> None:
             # regardless.
             _log.debug("MCP roots notification skipped", exc_info=True)
         from openprogram.extensions.mcp.config import load_roots
-        return JSONResponse(content={"roots": load_roots()})
+        return JSONResponse(content={"roots": await asyncio.to_thread(load_roots)})
 
 
 def _register_oauth_routes(app: FastAPI) -> None:
@@ -1184,8 +1230,7 @@ def _register_oauth_routes(app: FastAPI) -> None:
         remote MCP server, then restart it. Used when the upstream
         revokes our refresh token or when switching accounts.
         """
-        from openprogram.extensions.mcp.token_storage import FileTokenStorage
-        removed = FileTokenStorage(name).clear()
+        removed = await asyncio.to_thread(_clear_tokens, name)
         try:
             status = await restart_server(name)
         except KeyError:
@@ -1209,8 +1254,10 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
         """
         _require_local_request(request)
         cfg = _parse_body(body)
-        with tempfile.TemporaryDirectory(prefix="openprogram-mcp-test-") as cwd:
-            client = _one_shot_client(cfg, cwd)
+        await _loaded_registry()
+        folder = await asyncio.to_thread(tempfile.TemporaryDirectory, prefix="openprogram-mcp-test-")
+        try:
+            client = _one_shot_client(cfg, folder.name)
             try:
                 await client.start()
                 ok = client.is_ready and client.error is None
@@ -1229,6 +1276,9 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
                     # The one-shot test client is discarded; a failed stop must
                     # not replace the test result.
                     _log.debug("MCP test client stop failed", exc_info=True)
+        finally:
+            await asyncio.to_thread(folder.cleanup)
+
 
 def _merge_secret_map(stored: dict, submitted: object) -> dict:
     """Apply a submitted ``env`` / ``headers`` patch to the stored map.
@@ -1309,6 +1359,7 @@ def _parse_body(body: dict) -> MCPServerConfig:
         "type": body.get("type", "local"),
         "enabled": body.get("enabled", True),
         "timeout_seconds": body.get("timeout_seconds", 30.0),
+        "tool_timeout_seconds": body.get("tool_timeout_seconds"),
         "always_load": body.get("always_load", False),
     }
     # Catalog provenance — preserved so /api/mcp/catalog/diff can

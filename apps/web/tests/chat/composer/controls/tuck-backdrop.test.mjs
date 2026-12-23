@@ -110,6 +110,7 @@ test("the mask and the rows move on the compositor, on one spring; the transcrip
   assert.match(read("components/chat/pane/peer-session-pane.tsx"), /visibleComposerHeight\(target\)/);
   assert.match(read("components/chat/composer/index.tsx"), /useTuckBackdrop\(inputAreaRef, tuck\.store, tuck\.enabled\)/);
   const stick = read("components/chat/messages/list/use-chat-area-stick.ts");
+  // send-scroll-stage.test.mjs drives the real reserve-only ResizeObserver branches.
   assert.match(stick, /if \(column && reserveOnly && !sendWaiting && !jumpingRef\.current && !turnStageActiveRef\.current && area\.clientHeight > 0\) keepPlace\(\);/);
   assert.doesNotMatch(stick, /\.animate\(/);
   assert.match(read("app/styles/chat/pane/transcript.css"), /max\(calc\(var\(--main-composer-height, 0px\) \+ 24px\), var\(--composer-hold, 0px\)\)/);

@@ -185,3 +185,21 @@ test("a follow synchronization failure is visible on the desktop row", async () 
   assert.match(appRow.querySelector('[role="status"]').textContent, /Follow failed.*Cannot update client configuration/);
   await view.unmount();
 });
+
+
+test("a permission to use the macOS keychain says what for before it is given", async () => {
+  const permission = (key) => ({ key, label: "Permission", quiet: true, kept: true, follows: "", keychain: true, options: [{ value: "on", label: "On" }] });
+  const zed = { ...base, id: "zed", label: "Zed", harness: false, model: "", fields: [permission("keychain")] };
+  const agy = { ...base, id: "agy", label: "Antigravity CLI", harness: false, model: "", fields: [permission("switch_only"), { ...permission("effort"), keychain: undefined }] };
+  globalThis.request = async () => ({ harnesses: [zed, agy] });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const view = await render(h(QueryClientProvider, { client }, h(HarnessModels))); await settle(view);
+  for (const [name, said] of [["Zed", /saves its own gateway key there/], ["Antigravity CLI", /reads it as you turn this on and as you pick an account/]]) {
+    const row = [...view.container.querySelectorAll(".modelAgent")].find(node => node.querySelector(".agentName")?.textContent === name);
+    await view.act(async () => { [...row.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.includes("Advanced")).click(); await settle(view); });
+    const text = row.querySelector(".modelDetails").textContent;
+    assert.match(text, said);
+    assert.equal(text.match(/macOS keychain/g).length, 1);
+  }
+  await view.unmount();
+});

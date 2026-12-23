@@ -6,13 +6,19 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
 
 import type { FnParam } from "@/lib/session-store";
 import { useWindowGlobals } from "@/components/sidebar/use-window-globals";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { SimpleSelect } from "@/components/ui/select";
-import { FillIcon } from "@/components/ui/fill-icon";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { HoverTip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 import styles from "./fn-form.module.css";
 
@@ -55,7 +61,6 @@ export function FieldRow({
   })();
 
   const errorClass = error ? styles.inputError : "";
-  const inputClass = `${styles.input} ${errorClass}`.trim();
 
   // Tab autocomplete: when the field is empty and a default exists,
   // Tab inserts the default as the real value (rather than moving
@@ -73,13 +78,13 @@ export function FieldRow({
   const fieldId = noId ? undefined : `fn-field-${p.name}`;
   let node: ReactNode;
   if (isBool) {
-    node = <BoolToggle value={value} onChange={setValue} />;
+    node = <BoolToggle label={p.label ?? p.name} value={value} onChange={setValue} />;
   } else if (p.options_from === "functions") {
     node = (
       <FunctionSelect
         id={fieldId}
         name={p.name}
-        className={`w-full ${errorClass}`.trim()}
+        className={cn("w-full", errorClass)}
         value={value}
         onChange={setValue}
       />
@@ -98,7 +103,7 @@ export function FieldRow({
       <AutoTextarea
         id={fieldId}
         name={p.name}
-        className={`${inputClass} ${styles.textarea}`}
+        className={cn(styles.textarea, errorClass)}
         placeholder={placeholder}
         value={value}
         onChange={setValue}
@@ -107,11 +112,11 @@ export function FieldRow({
     );
   } else {
     node = (
-      <input
+      <Input
         id={fieldId}
         name={p.name}
         autoComplete="off"
-        className={inputClass}
+        className={cn("h-(--ui-button-h-lg) bg-bg-primary text-fs-base", errorClass)}
         placeholder={placeholder}
         value={value}
         onChange={(e) => setValue(e.target.value)}
@@ -129,17 +134,17 @@ export function FieldRow({
 }
 
 function FieldLabel({ p }: { p: FnParam }) {
+  const { text } = useTranslation();
   // Mirrors the PyTorch-docs convention:
   //   param_name (type, optional) – description.
   // The default value isn't repeated here — the input below already
   // shows it as placeholder ghost text, and Tab autocompletes it into
   // the real value.
-  const meta = [p.type || "any", p.required ? null : "optional"]
+  const meta = [p.type || text("any", "任意"), p.required ? null : text("optional", "可选")]
     .filter(Boolean)
     .join(", ");
-  // Full description goes into a native `title` tooltip — the visible
-  // line is mask-faded on overflow, hovering shows the full text via
-  // the browser's own tooltip overlay (no inline layout shift).
+  // Full description goes into a tooltip — the visible line is mask-faded
+  // on overflow, hovering reveals the full text with zero layout shift.
   const tooltip = p.description
     ? `${p.label ?? p.name} (${meta}) – ${p.description}`
     : `${p.label ?? p.name} (${meta})`;
@@ -158,30 +163,31 @@ function FieldLabel({ p }: { p: FnParam }) {
 }
 
 function BoolToggle({
+  label,
   value,
   onChange,
 }: {
+  label: string;
   value: string;
   onChange: (v: string) => void;
 }) {
-  const yes = value === "True";
+  const { text } = useTranslation();
+  const current = value === "True" ? "True" : "False";
   return (
-    <div className={styles.toggle}>
-      <button
-        type="button"
-        className={`${styles.toggleBtn} ${yes ? styles.toggleActive : ""}`}
-        onClick={() => onChange("True")}
-      >
-        Yes
-      </button>
-      <button
-        type="button"
-        className={`${styles.toggleBtn} ${!yes ? styles.toggleActive : ""}`}
-        onClick={() => onChange("False")}
-      >
-        No
-      </button>
-    </div>
+    <ToggleGroup
+      type="single"
+      variant="segmented"
+      size="sm"
+      value={current}
+      aria-label={label}
+      className="w-fit"
+      onValueChange={(next) => {
+        if (next === "True" || next === "False") onChange(next);
+      }}
+    >
+      <ToggleGroupItem value="True">{text("Yes", "是")}</ToggleGroupItem>
+      <ToggleGroupItem value="False">{text("No", "否")}</ToggleGroupItem>
+    </ToggleGroup>
   );
 }
 
@@ -198,19 +204,21 @@ function FunctionSelect({
   value: string;
   onChange: (v: string) => void;
 }) {
+  const { text } = useTranslation();
   const { availableFunctions } = useWindowGlobals();
   const fns = availableFunctions.filter((f) => {
     const cat = f.category || "user";
     return cat !== "meta" && cat !== "builtin";
   });
   return (
-    <SimpleSelect label={name}
+    <SimpleSelect
+      label={name}
       id={id}
       name={name}
       className={className}
       value={value}
       onValueChange={onChange}
-      placeholder="-- select --"
+      placeholder={text("Select…", "请选择…")}
       options={fns.map((f) => ({ value: f.name, label: f.name }))}
     />
   );
@@ -227,53 +235,33 @@ function OptionChips({
   value: string;
   onChange: (v: string) => void;
 }) {
+  const { text } = useTranslation();
   const knownMatch = options.includes(value);
   return (
-    <div className={styles.options}>
+    <div className="flex flex-wrap items-center gap-1.5">
       {options.map((opt) => (
-        <button
+        <Button
           key={opt}
           type="button"
-          className={`${styles.chip} ${value === opt ? styles.chipActive : ""}`}
+          variant={value === opt ? "default" : "elevated"}
+          size="sm"
+          aria-pressed={value === opt}
           onClick={() => onChange(opt)}
         >
           {opt}
-        </button>
+        </Button>
       ))}
-      <input
+      <Input
         type="text"
         name={name ? `${name}_custom` : undefined}
         autoComplete="off"
-        className={styles.chipCustom}
-        placeholder="..."
+        aria-label={text("Custom value", "自定义值")}
+        className="h-(--ui-button-h-sm) w-[96px] bg-bg-primary text-fs-sm"
+        placeholder={text("Custom…", "自定义…")}
         value={knownMatch ? "" : value}
         onChange={(e) => onChange(e.target.value.trim())}
       />
     </div>
-  );
-}
-
-function ExpandGlyph({ expanded }: { expanded: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-      {expanded ? (
-        <path
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          d="M9 3v6H3M15 3v6h6M9 21v-6H3M21 15h-6v6"
-        />
-      ) : (
-        <path
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          d="M8 3H3v5M16 3h5v5M8 21H3v-5M21 16v5h-5"
-        />
-      )}
-    </svg>
   );
 }
 
@@ -308,7 +296,7 @@ function AutoTextarea({
     : text("Expand input", "展开输入框");
   return (
     <div className={styles.textareaWrap} data-expanded={expanded ? "" : undefined}>
-      <textarea
+      <Textarea
         ref={ref}
         id={id}
         name={name}
@@ -320,16 +308,19 @@ function AutoTextarea({
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
       />
-      <button
-        type="button"
-        className={styles.expandBtn}
-        title={label}
-        aria-label={label}
-        aria-pressed={expanded}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <FillIcon><ExpandGlyph expanded={expanded} /></FillIcon>
-      </button>
+      <HoverTip label={label}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="absolute top-1.5 right-1.5 z-10 text-text-secondary hover:text-text-bright"
+          aria-label={label}
+          aria-pressed={expanded}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? <Minimize2 size={12} aria-hidden="true" /> : <Maximize2 size={12} aria-hidden="true" />}
+        </Button>
+      </HoverTip>
     </div>
   );
 }

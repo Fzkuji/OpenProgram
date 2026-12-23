@@ -1,6 +1,7 @@
 """The development-instance controller, driven against a real Git repository."""
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -195,10 +196,12 @@ class Machine:
         self.calls: list = []
         self.served = {"dev": None}
         self.dev_healthy = True
+        self.result = None
 
         monkeypatch.setattr(dev_instance, "dev_revision", lambda: self.served["dev"])
         monkeypatch.setattr(dev_instance, "healthy", lambda port: self.dev_healthy)
         monkeypatch.setattr(dev_instance, "deploy_dev", self.deploy)
+        monkeypatch.setattr(dev_instance, "last_deploy", lambda: self.result)
         monkeypatch.setattr(system_probe, "doctor_baseline", lambda record, target, **_: {})
         monkeypatch.setattr(system_probe, "probe_instance", self.probe)
         monkeypatch.setattr(system_probe, "probe_browser", lambda target, **_: "passed")
@@ -209,8 +212,9 @@ class Machine:
         self.served["dev"] = sha
         return sha
 
-    def probe(self, record, target, *, revision=None, **_):
+    def probe(self, record, target, *, revision=None, require_loaded=True, **_):
         self.calls.append(("probe", target.port))
+        self.require_loaded = require_loaded
         if not self.dev_healthy:
             raise system_probe.SystemProbeError("system probe failed: health")
         sha = self.served["dev"]
@@ -244,6 +248,22 @@ def test_a_candidate_lands_deploys_the_development_instance_and_stops_there(mach
     # Only the development instance is deployed and observed; nothing else is touched.
     assert machine.calls == [("deploy", tip), ("probe", dev_instance.DEV_PORT)]
     assert _git(machine.repo, "branch", "--format=%(refname:short)").split() == ["dev", "op/wt/one"]
+
+
+@pytest.mark.parametrize("restarted, built_before, require_loaded", [
+    ([], False, False), (["worker"], False, True), (["worker", "app"], False, True),
+    (["worker", "app"], True, False),  # Only the App's shell changed: the release was built from an earlier commit.
+])
+def test_the_worker_has_to_have_loaded_the_commit_only_when_the_deploy_built_and_started_it(
+        machine, monkeypatch, restarted, built_before, require_loaded):
+    def deploy(sha):
+        machine.result = {"revision": sha, "restarted": restarted, "built_from": "0" * 40 if built_before else sha}
+        return Machine.deploy(machine, sha)
+
+    monkeypatch.setattr(dev_instance, "deploy_dev", deploy)
+    machine.release()
+    assert machine.run().phase is UpdatePhase.SUCCEEDED
+    assert machine.require_loaded is require_loaded
 
 
 def test_nothing_happens_before_the_origin_turn_is_saved(machine, monkeypatch):
@@ -384,3 +404,29 @@ def test_the_runtime_is_cloned_into_the_update_and_probed(tmp_path, monkeypatch)
     (runtime / "bin" / "python").unlink()
     assert python.exists()
     assert controller_bundle.clone_private_runtime(update_dir, runtime) == python
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the development runtime is linked from bin/python")
+def test_of_a_development_runtime_only_the_release_in_use_is_cloned(tmp_path, monkeypatch):
+    from openprogram.host._platform.dev_releases import Releases
+    from openprogram.operations.self_update.delivery import controller_bundle
+
+    releases = Releases(tmp_path / "runtime")
+    for name in ("20260101T000000Z-aaaaaa", "20260102T000000Z-bbbbbb"):
+        python = releases.version(name) / "cpython" / "bin" / "python3.12"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\n")
+        python.chmod(0o755)
+        releases.write_record(name, {"prefix": "cpython", "interpreter": "bin/python3.12"})
+    releases.point(releases.interpreter(name))
+    (releases.root / "source-maps").mkdir()
+    (releases.root / "runtime-manifest.json").write_text('{"python": "bin/python"}')
+    monkeypatch.setattr(controller_bundle, "_probe_runtime", lambda *_: None)
+    (tmp_path / "update").mkdir()
+
+    found = controller_bundle.clone_private_runtime(tmp_path / "update", releases.root)
+
+    copy = (tmp_path / "update/controller/runtime").resolve()
+    assert found == copy / "releases" / name / "cpython/bin/python3.12"
+    assert sorted(path.name for path in copy.iterdir()) == ["bin", "releases", "runtime-manifest.json"]
+    assert [path.name for path in (copy / "releases").iterdir()] == [name]

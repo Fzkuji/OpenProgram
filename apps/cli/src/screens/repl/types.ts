@@ -1,4 +1,4 @@
-import type { BackendClient } from '../../ws/client.js';
+import type { BackendClient, PermissionMode } from '../../ws/client.js';
 
 export interface REPLProps {
   client: BackendClient;
@@ -44,15 +44,9 @@ export type ThinkingEffort =
   | 'high'
   | 'xhigh';
 
-/**
- * The permission tiers — must match the backend VALID_PERMISSION
- * (runtime/permissions/modes.py) and the web Mode menu (use-permission-mode.ts):
- * 1 bypass (Bypass, the default) · 2 auto · 3 ask · 4 plan.
- * acceptEdits is an unused option kept valid for stored conversations;
- * the picker lists it only while it is the current mode.
- */
-export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
+export type { PermissionMode };
 
+/** The tiers in the picker's order. */
 export const PERMISSION_MODES: PermissionMode[] =
   ['bypass', 'auto', 'ask', 'plan'];
 

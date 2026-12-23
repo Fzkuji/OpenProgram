@@ -48,6 +48,37 @@ test("a box gets its thumb on its first scroll, never on hover", async () => {
   assert.ok(thumbs[0].classList.contains("visible"), "scrolling shows it");
   assert.ok(box.classList.contains("scroll-overlay"));
 
+  // Reading horizontal overflow after moving the vertical thumb would
+  // force a second layout. Both axes use this frame's geometry.
+  const placementAtRead = new Set();
+  Object.defineProperty(box, "scrollWidth", { get() { placementAtRead.add(thumbs[0].style.transform); return 400; } });
+  box.scrollTop = 500;
+  box.scrollLeft = 150;
+  box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+  await wait(10);
+  assert.deepEqual([...placementAtRead], ["translate(-702px, 60px) scaleY(1.25)"]);
+  assert.equal(thumbs[0].style.transform, "translate(-702px, 100px) scaleY(1.25)");
+  const horizontal = document.querySelector(".overlay-thumb-x");
+  assert.equal(horizontal.style.transform, "translate(34px, 192px) scaleX(1)");
+
+  // The scroll range changes as more messages arrive. Reposition and
+  // scale the same box, leaving layout clean for later frame readers.
+  const { top, height } = thumbs[0].style;
+  box.scrollHeight = 500;
+  box.scrollTop = 150;
+  box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+  await wait(10);
+  assert.deepEqual([top, height], ["0px", "32px"]);
+  assert.equal(thumbs[0].style.top, top);
+  assert.equal(thumbs[0].style.height, height);
+  assert.equal(thumbs[0].style.transform, "translate(-702px, 60px) scaleY(2.5)");
+  assert.equal(thumbs[0].style.borderRadius, "var(--radius-sm) / calc(var(--radius-sm) / 2.5)");
+  const drag = (type, clientY) => Object.assign(new window.Event(type, { bubbles: true }), { button: 0, clientY });
+  thumbs[0].dispatchEvent(drag("mousedown", 80));
+  window.dispatchEvent(drag("mousemove", 100));
+  window.dispatchEvent(drag("mouseup", 100));
+  assert.equal(box.scrollTop, 200, "dragging uses the displayed track and thumb lengths");
+
   box.remove();
   document.body.appendChild(document.createElement("i"));
   await wait(10);

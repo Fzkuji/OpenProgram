@@ -49,10 +49,9 @@ test("no hand-rolled modal backdrops or dialog surface overrides remain", () => 
   assert.deepEqual(
     useModal.sort(),
     [
-      "components/chat/messages/attachments/attachment-preview.tsx",
       "components/phone/phone-computer-switcher.tsx",
       "lib/hooks/use-modal-a11y.ts",
     ].sort(),
-    "only the attachment lightbox and phone morphing computer-switcher keep the hand-rolled modal hook",
+    "only the phone morphing computer-switcher keeps the hand-rolled modal hook",
   );
 });

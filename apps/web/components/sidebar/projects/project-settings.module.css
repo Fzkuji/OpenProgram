@@ -39,7 +39,6 @@
 .dialog .field {
   transition: border-color var(--motion-medium) var(--ease-standard), box-shadow var(--motion-medium) var(--ease-standard), background-color var(--motion-medium) var(--ease-standard);
 }
-.dialog .field:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent-blue) 28%, var(--border)); }
 .dialog .field:focus {
   border-color: var(--accent-blue);
   outline: none;
@@ -55,9 +54,9 @@
   color: var(--text-secondary);
   background: var(--bg-secondary);
   font-size: var(--fs-lg);
-  transition: background-color var(--motion-medium) var(--ease-standard), box-shadow var(--motion-medium) var(--ease-standard), transform var(--motion-medium) var(--ease-standard);
+  transition: background-color var(--motion-medium) var(--ease-standard), box-shadow var(--motion-medium) var(--ease-standard);
 }
-.iconOption:hover:not(:disabled) { background: var(--bg-hover); transform: translateY(-1px); }
+.iconOption:hover:not(:disabled) { background: var(--bg-hover); }
 .iconOption[aria-pressed="true"] {
   color: var(--accent-blue);
   background: color-mix(in srgb, var(--accent-blue) 12%, var(--bg-secondary));
@@ -88,14 +87,9 @@
 .menuIcon { color: var(--text-muted); flex-shrink: 0; }
 @media (prefers-reduced-motion: reduce) {
   .dialog .field, .iconOption, .trigger { transition: none; }
-  .iconOption:hover:not(:disabled) { transform: none; }
 }
 @media (max-width: 480px) {
   .heading { align-items: flex-start; }
-}
-/* Keep project selection/focus visible despite the app-wide button shadow reset. */
-.iconOption:focus-visible {
-  box-shadow: 0 0 0 2px var(--bg-primary), 0 0 0 3px var(--accent-blue), 0 0 12px color-mix(in srgb, var(--accent-blue) 18%, transparent) !important;
 }
 
 .menu { z-index: var(--z-popover); }

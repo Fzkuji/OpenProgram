@@ -18,6 +18,9 @@
 │       │   └── workdir/attachments/    uploaded files
 │       └── .file-recovery/&lt;session_id&gt;/&lt;turn&gt;/   per-turn file undo
 ├── .chats-index.json                   registry (summary cache)
+├── .chats-reconciled.json              time of the first reconciliation
+├── .chats-read.json                    the log each registry row was made from (derived)
+├── .documents-read.json                names of each conversation's state files (derived)
 ├── .chats-locations.json               durable session-id → directory map
 ├── .migration/                         migration journal and staging
 ├── .deleted/                           durable delete intents
@@ -35,7 +38,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Line type</th><th scope="col">Records</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">node.put</code>, <code translate="no">node.patch</code>, <code translate="no">node.delete</code></th><td>A DAG node written, changed or removed</td></tr>
+<tr><th scope="row"><code translate="no">node.put</code>, <code translate="no">node.patch</code>, <code translate="no">node.delete</code></th><td>A DAG node written, changed or removed. A metadata batch uses a single <code translate="no">node.patch</code> line with a <code translate="no">batch</code> of patches. The checksum covers every patch, so an incomplete line applies none of them.</td></tr>
 <tr><th scope="row"><code translate="no">node.stream</code></th><td>What a streaming reply added since its last line: the open block's new text, or the blocks from the first one that changed, and the output's new tail</td></tr>
 <tr><th scope="row"><code translate="no">meta.patch</code></th><td>Title, settings and other session metadata</td></tr>
 <tr><th scope="row"><code translate="no">file.put</code></th><td>A whole small document: <code translate="no">jobs.json</code>, <code translate="no">notices.json</code>, <code translate="no">inbox.json</code>, <code translate="no">todos.json</code>, <code translate="no">open_work.json</code>, <code translate="no">always_on.json</code>, <code translate="no">always_on_reports.jsonl</code></td></tr>
@@ -46,18 +49,55 @@
 </table>
 <ul>
 <li>One writer per file: the Worker writes <code translate="no">main.jsonl</code>, any other process its own file under <code translate="no">agents/</code>.</li>
+<li>An import appends many nodes with one write and one fsync (<code translate="no">SessionLog.append_records</code>), in the same lines separate appends would make. A process that dies meanwhile leaves the whole lines before the cut. After a power failure any line of the batch can be missing or damaged, and the next import writes that message again.</li>
+<li><code translate="no">session_log.forbid_writes()</code> is for a process that only reads conversations: from then on any append in it raises. Checkpoints are derived and stay writable.</li>
 <li>Reading folds every file in timestamp order and skips a line whose <code translate="no">crc</code> fails. The lines after it are read as usual, and the Worker's log names the file and the byte. A stopped writer's cut-off last line is the usual case; a disk fault can damage any line.</li>
 <li>When a skipped line held a message, the message after it continues from the nearest earlier one, and the chat draws one line there: part of this conversation could not be read. A checkpoint that ends at a damaged line is not used.</li>
 <li>A process keeps its fold and reads what was appended since. It refolds from the start if a known file was replaced or shrank, or a new line sorts before what it has.</li>
+<li>For an open conversation the process keeps only the index and how far each file is in it. Lines another process appended (a Program's subprocess, a CLI) are read alone and added to the index; what this process wrote is there already. On a log of 54 MB one added line takes under 1 ms; reading the whole log again takes 67 ms.</li>
+<li>The whole log is read again when a file was replaced, a line is damaged or older than one the same message already has, a message was deleted or moved, or a new message belongs between two others.</li>
 <li>A reply's trace (<code translate="no">metadata.extra</code>) is worked out once, when the fold is handed out: from the last line that stored it whole (compressed when large) and the <code translate="no">node.stream</code> lines after it. A version a later line replaced is never decompressed or parsed.</li>
 <li>A read for a fold hands a replaced version back without its trace, so the copies of one growing trace are not held together. Log files are read a line at a time.</li>
 <li>Text that <code translate="no">node.stream</code> lines add to a block or to the output is kept as pieces and joined once, there. Folding a reply costs its length, however many lines it streamed in.</li>
-<li>A fold that read at least 4 MB, and at least as much as the last checkpoint weighs, writes <code translate="no">checkpoint/fold.json</code> (folded nodes, metadata, state files, run rows) and <code translate="no">checkpoint/records.json</code> (state files and run rows). Each records, per file, the offset it covers and the bytes that end there. Checkpoints never cost more than twice the log they cover.</li>
-<li>A cold open reads the checkpoint and only the lines after it. A file whose inode, length or covered end no longer matches is read from the start.</li>
-<li>State files and run rows are read together, in one pass over only their lines, from the records checkpoint on. A first read that went through at least 256 KB of log writes <code translate="no">checkpoint/records.json</code> itself: a conversation too small for a fold's checkpoint is otherwise read whole by every process that looks for its jobs.</li>
+<li>A fold that read at least 1 MB, and at least as much as the last checkpoint weighs, writes <a href="#node-index"><code translate="no">checkpoint/nodes.json</code></a> (the nodes without their texts, the metadata) and, when it read the whole log, <code translate="no">checkpoint/records.json</code> (state files and run rows). Each records, per file, the offset it covers and the bytes that end there.</li>
+<li>A cold open reads the checkpoint and only the lines after it. A log that is shorter than what the checkpoint covers, or no longer ends the covered part with the same bytes, is read from the start.</li>
+<li>State files and run rows are read together, in one pass over only their lines, from the records checkpoint on. A first read of a process that went through at least 32 KB of log, or a later one with 256 KB more, writes <code translate="no">checkpoint/records.json</code> itself: a conversation too small for a fold's checkpoint is otherwise read whole by every process that looks for its jobs.</li>
 <li>Only realtime push fragments are not kept.</li>
 </ul>
 <p>Streaming once rewrote the reply's whole trace on every delta: one log reached 731 MB, 675 MB of it rewrites, and a cold open took 8 s. Now a line holds what was added. pi-mono, Claude Code and Codex write one line per finished entry and opencode updates a part in place; none rewrites a message per delta.</p>
+
+<h3 id="node-index">The node index: opening without the texts</h3>
+<p>Opening a conversation needs its tree: which message follows which, who made it, how it ended. The texts (tool results, traces, messages) are over 95% of the log, and a page shows a few turns of them. <code translate="no">checkpoint/nodes.json</code> holds the tree and says where each text is (<code translate="no">files/node_index.py</code>).</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Content</th><td>Per node: its edges, order, role, name, small metadata, and for input, output, trace and every other value over 160 characters the byte ranges of the log lines it is made from. About 170 bytes per node, whatever the texts weigh</td></tr>
+<tr><th scope="row">A text</th><td>Is read from the log the first time something asks for it, and then kept with its node. A reader of many nodes (<code translate="no">get_branch</code>, <code translate="no">get_messages</code>) reads theirs in one pass over the files. Each line is checked by its <code translate="no">crc</code> and must name the node</td></tr>
+<tr><th scope="row">Readers of the shape</th><td><code translate="no">transcript_shape</code>, <code translate="no">transcript_outline</code> and <code translate="no">get_branch_outline</code> give the rows with every field; a text in them is read when it is asked for. The view of a branch, the branch list and the server's in-memory mirror are made from these. <code translate="no">get_branch_ids</code> gives the ids alone</td></tr>
+<tr><th scope="row">When it does not fit</th><td>A header line carries the CRC of itself and the rest. A damaged file, another version or a log that was written anew: the index is not used and is made again from the log. When the folder moved while the conversation is open, the lines are read at its present place. When the lines are no longer where it says (a disk fault damaged one, another process replaced the log), the log is read whole, and the conversation is opened from it again at the next read. A text that is gone raises <code translate="no">NodeUnreadable</code>; it never reads as empty</td></tr>
+<tr><th scope="row">Kept up to date</th><td>By the fold that reads the new lines, from the index itself. The <a href="../operations/worker-processes.html#index-refresh">pass over changed conversations</a> writes it for a conversation that has none or whose log grew far past it, so the next open does not pay for it</td></tr>
+<tr><th scope="row">Conversations of an earlier version</th><td>Have <code translate="no">checkpoint/fold.json</code>, the whole fold with every text. They open from it until the index is written, which removes it. An earlier version does not read the index: it reads the log and writes its own checkpoint</td></tr>
+</tbody>
+</table>
+<p>A conversation of 90 MB with 8,800 nodes, opened by a process that has not read it (Mac, load 20 to 60, old and new in turn):</p>
+<table>
+<thead><tr><th scope="col">Checkpoint</th><th scope="col">Size</th><th scope="col">Instructions to the first page</th><th scope="col">CPU</th></tr></thead>
+<tbody>
+<tr><th scope="row">Whole fold</th><td>63 MB</td><td>3,400 million</td><td>360 to 470 ms</td></tr>
+<tr><th scope="row">Node index</th><td>1.5 MB</td><td>725 million</td><td>80 to 105 ms</td></tr>
+</tbody>
+</table>
+<p>With the same number of nodes and seven times the text (23 MB and 169 MB of log) the first page takes 660 and 695 million instructions; with the whole fold it took 2,100 and 4,850. What is left grows with the number of nodes.</p>
+<p>Holding the opened conversation adds 24 MB to the process; with every text it was 176 MB.</p>
+<table>
+<thead><tr><th scope="col">Rejected</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">A database of nodes beside the log</th><td>A second store to keep in step; its rows hold the texts again</td></tr>
+<tr><th scope="row">A log per turn</th><td>Changes the format every process writes</td></tr>
+<tr><th scope="row">A faster parser for the whole fold</th><td>63 MB are still read and held</td></tr>
+</tbody>
+</table>
+<p class="note">The cost: reading every text once takes 210 to 340 ms from the log, against 180 ms from the whole fold, so readers that need no text ask for the outline.</p>
 
 <h3 id="turn-weight">What a turn adds besides its reply</h3>
 <p>A line holds what cannot be worked out again, once.</p>
@@ -155,7 +195,8 @@
 <tr><th scope="row"><code translate="no">cancelling</code>, <code translate="no">cancelled</code></th><td>A cancel in progress, or finished across a restart</td><td></td></tr>
 </tbody>
 </table>
-<p class="note">A killed Worker never clears <code translate="no">running</code>, which would pin the chat at <code translate="no">data-run-active="true"</code>. Registry load resets <code translate="no">running</code> to <code translate="no">idle</code>; <code translate="no">reconcile_interrupted_runs()</code> then turns a row still <code translate="no">running</code> into <code translate="no">interrupted</code> and <code translate="no">cancelling</code> into <code translate="no">cancelled</code>, separately from the node sweep, because a Worker killed between the status write and the placeholder leaves a running row with no running node.</p>
+<p class="note">A killed Worker never clears <code translate="no">running</code>, which would pin the chat at <code translate="no">data-run-active="true"</code>. The list shows <code translate="no">running</code> only for a run of its own process and <code translate="no">idle</code> otherwise.</p>
+<p class="note"><code translate="no">reconcile_interrupted_runs()</code> turns a row still <code translate="no">running</code> into <code translate="no">interrupted</code> and <code translate="no">cancelling</code> into <code translate="no">cancelled</code>, separately from the node sweep, because a Worker killed between the status write and the placeholder leaves a running row with no running node.</p>
 
 <h2 id="moving-head">Moving HEAD</h2>
 <p><code translate="no">_set_active_head</code> (<code translate="no">interfaces/server/server_runtime/session_persistence.py</code>) coordinates an explicit checkout. SessionStore owns HEAD; <code translate="no">_save_session</code> does not write the mirror’s head or messages back.</p>
@@ -171,18 +212,19 @@
 
 <h2 id="cache-and-attachments">Cache and attachments</h2>
 <ul>
-<li><code translate="no">SessionStore</code> holds lazy <code translate="no">(SessionLog, SessionMemoryIndex)</code> pairs in a bounded LRU cache. <code translate="no">SessionLog</code> owns the files; the index holds folded nodes, edges and active head.</li>
+<li><code translate="no">SessionStore</code> holds lazy <code translate="no">(SessionLog, SessionMemoryIndex)</code> pairs in a bounded LRU cache. <code translate="no">SessionLog</code> owns the files; the index holds folded nodes, edges and active head, and the texts that were read.</li>
 <li>Browser uploads are copied to <code translate="no">workdir/attachments/</code> before dispatch, and markers keep the saved absolute path.</li>
 <li>Channel files stay in <code translate="no">&lt;state&gt;/channels/*/accounts/*/attachments</code>, separately readable by the attachment path policy.</li>
 <li>Only the exact shape <code translate="no">&lt;project&gt;/.openprogram/sessions/&lt;session_id&gt;/workdir/attachments/&lt;relative&gt;</code> may be rebased to that session's current directory (attachment UI, file reader, <code translate="no">send_file</code>). The result must stay under an allowed root, with no <code translate="no">..</code> or symlink escape. Other old paths are never remapped.</li>
 </ul>
 
 <h2 id="reads-without-messages">Reads without the messages</h2>
-<p>Reading a conversation's messages costs its whole log and keeps tens of megabytes in memory. What needs only its fields or its folder does not open it.</p>
+<p>Reading a conversation's messages costs its texts and keeps tens of megabytes in memory. What needs only its fields or its folder does not open it; what needs only its tree opens it and <a href="#node-index">reads no text</a>.</p>
 <table class="stack">
 <thead><tr><th scope="col">Asked for</th><th scope="col">Read from</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">get_session</code>, <code translate="no">branch_entries</code>, <code translate="no">get_branch_meta</code>, <code translate="no">merged_heads</code></th><td>The conversation in memory when there is one; else <code translate="no">meta.patch</code> lines only, as <code translate="no">get_session_meta</code>. Nothing is kept in memory.</td></tr>
+<tr><th scope="row"><code translate="no">list_branches</code>, <code translate="no">conversation_facts</code>, <code translate="no">facts_for</code></th><td><a href="storage-consistency.html#conversation-facts"><code translate="no">checkpoint/facts.json</code></a> while it holds; else the messages.</td></tr>
 <tr><th scope="row"><code translate="no">session_workdir</code>, context commits</th><td>The folder.</td></tr>
 <tr><th scope="row"><code translate="no">has_nodes</code>, <code translate="no">is_created</code>, whether a project can still be chosen</th><td>The log is searched for the bytes <code translate="no">"node.</code>. None: no message. A match is confirmed by the fold.</td></tr>
 </tbody>
@@ -193,7 +235,8 @@
 <li>The stored HEAD is a call without a predecessor, which resolves to the reply that made it. <code translate="no">SessionLog.last_put</code> finds HEAD's line from the end of the log; the answer is kept until HEAD moves.</li>
 <li>The line of the stored HEAD is damaged or missing, a later line deleted that message, or it is more than 8 MB from the end of its file, as after hours of streaming. The answer in the last case is kept too.</li>
 </ul>
-<p><code translate="no">tests/contracts/core/test_conversation_read_boundary.py</code> holds the boundary. Every public <code translate="no">SessionStore</code> method is declared metadata, content or write; metadata methods and the sidebar, project, import and search lists run with <code translate="no">list_history</code> raising; no loop over conversations reaches a content method unless its function is listed there with a reason. A pass that does read many enters <code translate="no">passing_through</code>, so none stays in memory.</p>
+<p><code translate="no">tests/contracts/core/test_conversation_read_boundary.py</code> holds the boundary. Every public <code translate="no">SessionStore</code> method is declared metadata, content or write; metadata methods and the sidebar, project, import and search lists run with <code translate="no">list_history</code> raising, and so do memory status, the always-on inbox and <code translate="no">list_agents</code> once the values they show are stored; no loop over conversations reaches a content method unless its function is listed there with a reason.</p>
+<p>A pass that does read many enters <code translate="no">passing_through</code>, so none stays in memory.</p>
 
 <h2 id="interface">Interface</h2>
 <pre translate="no" tabindex="0"><code>class SessionStore:

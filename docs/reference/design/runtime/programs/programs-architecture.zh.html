@@ -62,7 +62,7 @@
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">单一机制</th><td><code translate="no">planning/goal/</code> 中的会话状态。每个成功的聊天轮次结束后，<code translate="no">chat.py</code> 决定是否为活动 Goal 再启动一轮。没有独立的 Goal 循环、裁判 Workflow 或嵌套工作 Agent。</td></tr>
-<tr><th scope="row">Programs 表单</th><td><code translate="no">goal(prompt)</code> 只接收目标，在当前对话保存聊天 Goal；路由通过与 <code translate="no">/goal</code> 相同的控制启动第一轮。</td></tr>
+<tr><th scope="row">Programs 表单</th><td>表单只接收 <code translate="no">goal(prompt)</code>。命令行的 <code translate="no">goals start</code> 可以在同一接口中随目标提交可选的 token、活跃时间和费用上限。Worker 一并核验，并按这些上限接纳首轮聊天。</td></tr>
 <tr><th scope="row">聊天与 Agent</th><td><code translate="no">/goal &lt;目标&gt;</code> 和 <code translate="no">create_goal</code> 工具创建同一种 Goal。<code translate="no">goal</code> Program 从不作为工具提供给 Agent。</td></tr>
 <tr><th scope="row">完成</th><td><code translate="no">update_goal(status="complete")</code> 或完成的 todo 计划只提交候选。<code translate="no">verification.py</code> 运行一次独立只读验证轮次后，Goal 才算达成。</td></tr>
 <tr><th scope="row">限制</th><td>没有轮数限制。连续两个自动轮次没有工具调用时以停滞状态停止。可选的 token、活动时间和费用限制是仅有的预算。</td></tr>

@@ -58,7 +58,7 @@ html[data-sidebar-closed] #sidebar .rail-open-only {
   content-visibility: hidden;
 }
 html[data-sidebar-closed] #sidebar .rail-header {
-  padding-right: calc((var(--rail-collapsed-w) - 4 * var(--spacing) - var(--ui-list-h)) / 2);
+  padding-right: calc((var(--rail-collapsed-card-w) - var(--ui-list-h)) / 2);
   transition: none;
 }
 html[data-sidebar-closed] #sidebar .rail-scroll {
@@ -81,10 +81,10 @@ html[data-sidebar-closed] #sidebar .rail-scroll {
   align-self: flex-start;
 }
 .user-menu-footer-info {
-  transition: opacity var(--motion-medium) cubic-bezier(0.165, 0.84, 0.44, 1);
+  transition: opacity var(--rail-fade-duration, var(--motion-medium)) var(--rail-move-easing, var(--ease-standard));
 }
 .sidebar .user-menu-footer-chevron {
-  transition: opacity var(--motion-medium) var(--ease-standard);
+  transition: opacity var(--rail-fade-duration, var(--motion-medium)) var(--rail-move-easing, var(--ease-standard));
 }
 /* Opacity only, like the rails' open-only parts (styles/base/layout.css):
    the card clips both, beyond the collapsed card's edge. */

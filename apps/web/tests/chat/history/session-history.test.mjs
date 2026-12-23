@@ -9,18 +9,24 @@ import { scratchDir } from "../../scratch-dir.mjs";
 const root = dirname(fileURLToPath(new URL('../../../package.json', import.meta.url)));
 const dir = scratchDir(root, "history-test");
 await build({absWorkingDir:root,stdin:{contents:`
-export {loadOlderSessionHistory,loadSessionData} from './lib/runtime-bridge/session/conversations';
+export {loadOlderSessionHistory,loadSessionData,disposeConversationListReads} from './lib/runtime-bridge/session/conversations';
+export {isWsRequestPending} from './lib/net/ws/ws-request';
+export {persistBranchSettings,pendingBranchSettings} from './lib/agents/branch-settings';
+export {forgetSessionAndRefocus} from './lib/tabs/navigation/open-session';
+export {handleViewClosed} from './lib/runtime-bridge/session/transcript-updates';
+export {acceptSessionLoad,requestSessionLoad,disposeSessionLoads} from './lib/runtime-bridge/session/session-load';
 export {seedTurnWindow,loadSessionHistoryWindow,registerHistoryViewport,retrySessionHistory} from './lib/runtime-bridge/session/session-history-loader';
 export {runtimeState,setSocket} from './lib/runtime-bridge/state';
 export {useSessionStore,selectRow} from './lib/session-store';
 export {createHistoryFragmentDecoder} from './lib/net/ws/history-fragments';
+export {acceptRunFrame} from "./lib/chat/decisions/run-seq";
 export {holdsHistoryWindow,registerSessionHistory,updateSessionHistory,useSessionHistory} from './lib/chat/history/session-history';
 export {peekTakeLatest,lastSettledTakeLatest} from './lib/chat/history/chat-scroll';
 export {setFollowLock} from './lib/chat/history/history-viewport';
 export {useCenterTabs} from './lib/tabs/center-tabs-store';
 `,resolveDir:root},bundle:true,format:'esm',platform:'node',packages:'external',tsconfig:join(root,'tsconfig.json'),outfile:join(dir,'test.mjs')});
 const fragment=(decoder,data)=>decoder.receive(JSON.stringify({type:'history_fragment',data}));
-const {seedTurnWindow,peekTakeLatest,lastSettledTakeLatest,setFollowLock,registerHistoryViewport,retrySessionHistory,loadSessionHistoryWindow,loadOlderSessionHistory,loadSessionData,runtimeState,setSocket,useSessionStore,selectRow,createHistoryFragmentDecoder,registerSessionHistory,updateSessionHistory,useSessionHistory,holdsHistoryWindow,useCenterTabs}=await import(pathToFileURL(join(dir,'test.mjs')));
+const {disposeConversationListReads,persistBranchSettings,pendingBranchSettings,forgetSessionAndRefocus,acceptSessionLoad,requestSessionLoad,handleViewClosed,isWsRequestPending,disposeSessionLoads,seedTurnWindow,peekTakeLatest,lastSettledTakeLatest,setFollowLock,registerHistoryViewport,retrySessionHistory,loadSessionHistoryWindow,loadOlderSessionHistory,loadSessionData,runtimeState,setSocket,useSessionStore,selectRow,createHistoryFragmentDecoder,registerSessionHistory,updateSessionHistory,useSessionHistory,holdsHistoryWindow,useCenterTabs}=await import(pathToFileURL(join(dir,'test.mjs')));
 test('large Unicode response is dispatched only when all ordered fragments arrive',()=>{
  const decoder=createHistoryFragmentDecoder();
  const original=JSON.stringify({type:'session_loaded',data:{id:'s',messages:['中文😀'.repeat(500000)]}});
@@ -185,8 +191,9 @@ test('a page that touches nothing held is dropped and the window stays',async()=
  assert.equal(useSessionHistory.getState().pages[id].loading,false);
  setSocket(null);
 });
-test('an unknown cursor does one first read instead of retrying the same cursor',async()=>{
+test('an unknown cursor does one first read instead of retrying the same cursor',async t=>{
  const {ws,reply}=turnSocket();const id='v3-cursor';
+ t.after(() => disposeSessionLoads(ws));
  openTurns(id,[turn('t10')],turnWindow(10,11,20,{before:'t10'}));
  const load=loadSessionHistoryWindow(id,'around','gone');
  const before=ws.sent.length;
@@ -196,16 +203,26 @@ test('an unknown cursor does one first read instead of retrying the same cursor'
  assert.equal(ws.sent.at(-1).action,'load_session');assert.equal(ws.sent.at(-1).history_around,undefined);
  setSocket(null);
 });
-test('a first read answered in turns seeds the window and holds no raw rows',()=>{
- const {ws}=turnSocket();const id='v3-open';runtimeState.currentSessionId='other';
- loadSessionData({id,turns:[turn('t1')],window:turnWindow(1,2,2),graph:[],head_id:'t1'});
- assert.deepEqual(useSessionStore.getState().messageOrder[id],['t1']);
- assert.equal(runtimeState.conversations[id].messages,undefined);assert.equal(runtimeState.conversations[id].turns,undefined);
- assert.equal(holdsHistoryWindow(useSessionHistory.getState().pages[id]),true);
- assert.equal(holdsHistoryWindow(undefined),false);
- assert.equal(ws.sent.length,0);
- setSocket(null);
-});
+for (const snapshot of ['present', 'missing', 'other-session']) {
+ test(`a first turn window keeps no raw rows and requests only missing branch metadata (${snapshot})`, t => {
+  const {ws}=turnSocket();
+  t.after(()=>{disposeConversationListReads(ws);setSocket(null);});
+  const id=`v3-open-${snapshot}`;
+  runtimeState.currentSessionId='other';
+  const branches=snapshot==='missing' ? undefined : {
+   session_id:snapshot==='present' ? id : 'different-conversation',branches:[],
+  };
+  loadSessionData({id,turns:[turn('t1')],window:turnWindow(1,2,2),graph:[],head_id:'t1',branches});
+  assert.deepEqual(useSessionStore.getState().messageOrder[id],['t1']);
+  assert.equal(runtimeState.conversations[id].messages,undefined);
+  assert.equal(runtimeState.conversations[id].turns,undefined);
+  assert.equal(holdsHistoryWindow(useSessionHistory.getState().pages[id]),true);
+  assert.equal(holdsHistoryWindow(undefined),false);
+  assert.deepEqual(ws.sent,snapshot==='present' ? [] : [
+   {action:'list_branches',session_id:id,include_graph:false},
+  ]);
+ });
+}
 test('a chat trimmed from the client closes its view on the server',t=>{
  const storageDescriptor=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null,setItem:()=>{},removeItem:()=>{}}});
@@ -251,4 +268,330 @@ test('conversations open in tabs keep their windows past the four others keep',t
  const pages=useSessionHistory.getState().pages;
  for(let i=0;i<6;i++)assert.ok(holdsHistoryWindow(pages[`tabbed-${i}`]),`tabbed-${i} is kept`);
  assert.ok(Object.keys(pages).filter(id=>id.startsWith('untabbed-')).length<4);
+});
+
+const runProbe = (sid, seq, task = null) => JSON.stringify({
+  type: 'run_state',
+  data: { session_id: sid, run_active: !!task, run_task: task, running_branches: [], run_seq: seq },
+});
+
+test('a heartbeat and a numbered probe can complete during a fragmented read without reviving the older run', async () => {
+  const { acceptRunFrame } = await import(pathToFileURL(join(dir, 'test.mjs')));
+  const decoder = createHistoryFragmentDecoder();
+  for (let i = 0; i < 100; i++) {
+    const id = 'slow-' + i;
+    const task = { msg_id: 'm', execution_id: 'e', status_version: 7 };
+    const read = JSON.stringify({ type: 'session_loaded', data: { id, run_seq: 41, run_active: true, run_task: task } });
+    const progress = JSON.stringify({ type: 'chat_response', data: { session_id: id, type: 'progress' } });
+    assert.deepEqual(fragment(decoder, { id, index: 0, text: read.slice(0, 21), final: false }), []);
+    assert.deepEqual(decoder.receive(progress), []);
+    for (const wire of ['{"type":"pong"}', runProbe(id, 42, task), runProbe(id, 43)]) {
+      const msg = JSON.parse(wire);
+      assert.deepEqual(decoder.receive(wire, msg), [wire]);
+      if (msg.type === 'run_state') assert.equal(acceptRunFrame(msg.data.session_id, msg.data.run_seq), true);
+    }
+    const drained = fragment(decoder, { id, index: 1, text: read.slice(21), final: true });
+    assert.deepEqual(drained, [read, progress]);
+    const stale = JSON.parse(drained[0]).data;
+    assert.equal(acceptRunFrame(stale.id, stale.run_seq), false);
+  }
+});
+
+test('numbered probes preserve the order of pending acknowledgements, user messages, execution and terminal updates', () => {
+  const task = { msg_id: 'm', execution_id: 'e', status_version: 7 };
+  for (const ordered of [
+    { type: 'chat_ack', data: { session_id: 's', msg_id: 'm' } },
+    { type: 'chat_response', data: { type: 'user_message', session_id: 's', msg_id: 'm' } },
+    { type: 'transcript_update', data: { session_id: 's', changes: [] } },
+    { type: 'execution.updated', execution: { ...task, session_id: 's', status: 'running' } },
+    { type: 'running_task', data: { ...task, session_id: 's', run_seq: 21 } },
+    { type: 'running_task_clear', data: { ...task, session_id: 's', run_seq: 22 } },
+    { type: 'chat_response', data: { session_id: 's', type: 'result' } },
+    { type: 'context_stats', data: { session_id: 's', request_id: 'request' } },
+  ]) {
+    const decoder = createHistoryFragmentDecoder();
+    const barrier = JSON.stringify(ordered);
+    const probe = runProbe('s', 23);
+    const later = runProbe('s', 24, { ...task, msg_id: 'next' });
+    assert.deepEqual(fragment(decoder, { id: 'r', index: 0, text: 'A', final: false }), []);
+    for (const wire of [barrier, probe, later]) assert.deepEqual(decoder.receive(wire), []);
+    assert.deepEqual(decoder.receive('{"type":"pong"}'), ['{"type":"pong"}']);
+    assert.deepEqual(fragment(decoder, { id: 'r', index: 1, text: 'B', final: true }), ['AB', barrier, probe, later]);
+    assert.deepEqual(decoder.receive(probe), [probe]);
+  }
+});
+
+test('malformed, unnumbered and request-correlated run states keep transfer order', () => {
+  for (const patch of [
+    { run_seq: undefined }, { run_seq: false }, { run_seq: 0 }, { run_seq: -1 }, { run_seq: 1.5 },
+    { run_seq: 2 ** 53 }, { session_id: '' }, { run_active: 'yes' }, { request_id: 'r' },
+    { run_active: true, run_task: null }, { run_task: { msg_id: 'stale' } },
+    { run_active: true, run_task: {} }, { run_active: true, run_task: { msg_id: '' } },
+  ]) {
+    const message = JSON.parse(runProbe('s', 21));
+    const wire = JSON.stringify({ ...message, data: { ...message.data, ...patch } });
+    const decoder = createHistoryFragmentDecoder();
+    fragment(decoder, { id: 'r', index: 0, text: 'A', final: false });
+    assert.deepEqual(decoder.receive(wire), []);
+    assert.deepEqual(fragment(decoder, { id: 'r', index: 1, text: 'B', final: true }), ['AB', wire]);
+  }
+});
+
+test('the last navigation while a page is loading replaces all earlier targets', async t => {
+  const {ws, reply} = turnSocket();
+  t.after(() => setSocket(null));
+  const id = 'rapid-navigation';
+  openTurns(id, [turn('t50')], turnWindow(50, 51, 1000));
+  const older = loadOlderSessionHistory(id);
+  const targets = Array.from({length: 12}, (_, n) => loadSessionHistoryWindow(id, 'around', 't' + n));
+  const latest = loadSessionHistoryWindow(id, 'latest');
+  reply({id, turns: [turn('t49')], window: turnWindow(49, 50, 1000)});
+  await older;
+  // Also drain redundant requests on a failing implementation.
+  for (let n = 1; n <= targets.length + 1; n++) {
+    await new Promise(setImmediate);
+    if (ws.sent.length <= n) break;
+    reply({id, turns: [turn('t999')], window: turnWindow(999, 1000, 1000)});
+  }
+  assert.equal(await latest, true);
+  assert.deepEqual(ws.sent.slice(1).map(r => r.history_around ?? r.history_latest), [true]);
+  assert.deepEqual(await Promise.all(targets), targets.map(() => false));
+  assert.deepEqual(useSessionStore.getState().messageOrder[id], ['t999']);
+});
+
+test('a waiting navigation cannot send on the replacement connection', async t => {
+  const first = turnSocket();
+  t.after(() => setSocket(null));
+  const id = 'reconnect-navigation';
+  openTurns(id, [turn('a')], turnWindow(20, 21, 80));
+  const older = loadOlderSessionHistory(id);
+  const waiting = loadSessionHistoryWindow(id, 'around', 'gone');
+  disposeSessionLoads(first.ws);
+  const second = turnSocket();
+  first.ws.dispatchEvent(new Event('close'));
+  await older;
+  await new Promise(setImmediate);
+  if (second.ws.sent.length) second.ws.dispatchEvent(new Event('close'));
+  assert.equal(await waiting, false);
+  assert.equal(second.ws.sent.length, 0);
+});
+
+test('retiring a socket releases the pending page without waiting for a close event', async t => {
+  const { ws, reply } = turnSocket();
+  t.after(() => setSocket(null));
+  const id = 'retired-page';
+  openTurns(id, [turn('a')], turnWindow(10, 11, 11));
+  const page = loadSessionHistoryWindow(id, 'older');
+  const { request_id } = ws.sent.at(-1);
+  assert.equal(isWsRequestPending(request_id, 'load_session'), true);
+  disposeSessionLoads(ws);
+  const waiting = isWsRequestPending(request_id, 'load_session');
+  reply({id, turns: [turn('retired')], window: turnWindow(9, 10, 11)});
+  assert.equal(waiting, false);
+  assert.equal(await page, false);
+  assert.equal(useSessionHistory.getState().pages[id].loading, false);
+  assert.deepEqual(useSessionStore.getState().messageOrder[id], ['a']);
+});
+
+test('a closed view releases its own reads and reopens immediately on the same socket', async t => {
+  const { ws, reply } = turnSocket();
+  t.after(() => { disposeSessionLoads(ws); setSocket(null); });
+  const id = 'reopened', other = 'still-visible';
+  openTurns(id, [turn('a')], turnWindow(10, 11, 11));
+  openTurns(other, [turn('t10')], turnWindow(10, 11, 11));
+  const previous = loadSessionHistoryWindow(id, 'older');
+  const waiting = loadSessionHistoryWindow(id, 'around', 'discarded');
+  const peer = loadSessionHistoryWindow(other, 'older');
+  const [old, neighbor] = ws.sent;
+  handleViewClosed(id);
+  const released = !isWsRequestPending(old.request_id, 'load_session');
+  openTurns(id, [turn('b')], turnWindow(10, 11, 11));
+  const current = loadSessionHistoryWindow(id, 'around', 't5');
+  await new Promise(setImmediate);
+  assert.equal(released, true);
+  assert.equal(isWsRequestPending(neighbor.request_id, 'load_session'), true);
+  assert.deepEqual(ws.sent.filter(m => m.session_id === id).map(m => m.history_around ?? m.history_before), ['t10', 't5']);
+  assert.deepEqual(await Promise.all([previous, waiting]), [false, false]);
+  reply({ id, request_id: old.request_id, turns: [turn('t9')], window: turnWindow(9, 10, 11) });
+  assert.equal(isWsRequestPending(ws.sent.at(-1).request_id, 'load_session'), true);
+  reply({ id, turns: [turn('t5')], window: turnWindow(5, 6, 11) });
+  reply({ id: other, request_id: neighbor.request_id, turns: [turn('t9')], window: turnWindow(9, 10, 11) });
+  assert.deepEqual(await Promise.all([current, peer]), [true, true]);
+  assert.deepEqual(useSessionStore.getState().messageOrder[id], ['t5']);
+  assert.deepEqual(useSessionStore.getState().messageOrder[other], ['t9', 't10']);
+});
+
+test('removing a conversation also retires its outstanding history page', async t => {
+  const { ws } = turnSocket();
+  t.after(() => { disposeSessionLoads(ws); setSocket(null); });
+  const id = 'removed-page';
+  openTurns(id, [turn('t10')], turnWindow(10, 11, 11));
+  const page = loadSessionHistoryWindow(id, 'older');
+  const { request_id } = ws.sent.at(-1);
+  useSessionStore.getState().removeConversation(id);
+  await new Promise(setImmediate);
+  assert.equal(isWsRequestPending(request_id, 'load_session'), false);
+  assert.equal(await page, false);
+  assert.equal(useSessionHistory.getState().pages[id], undefined);
+});
+
+test('closing also drops an unanswered whole read and its pending refresh before a new visit', t => {
+  const { ws } = turnSocket();
+  t.after(() => { disposeSessionLoads(ws); setSocket(null); });
+  const id = 'closed-refresh', other = 'other-refresh';
+  const start = (session_id, refresh = false) => requestSessionLoad({action: 'load_session', session_id}, refresh);
+  openTurns(id, [turn('a')], turnWindow(10, 11, 11));
+  start(id);
+  start(id, true);
+  start(other);
+  const [old, peer] = ws.sent;
+  useSessionStore.getState().setTranscriptLoading(id);
+  handleViewClosed(id);
+  assert.equal(useSessionStore.getState().transcriptReadStatus[id], undefined);
+  assert.equal(useSessionStore.getState().transcriptLoadingId, null);
+  assert.equal(useSessionStore.getState().transcriptReadStatus[other], 'loading');
+  start(id);
+  assert.equal(ws.sent.length, 3);
+  const applied = [];
+  const answer = wire => acceptSessionLoad(ws, {id: wire.session_id, request_id: wire.request_id}, data => applied.push(data.id));
+  assert.equal(answer(old), false);
+  assert.equal(answer(peer), true);
+  assert.equal(answer(ws.sent[2]), true);
+  assert.deepEqual(applied, [other, id]);
+  assert.equal(ws.sent.length, 3);
+});
+
+test('each server close of a visible view starts a new read without waiting for the old reply', t => {
+  const { ws } = turnSocket();
+  const id = 'visible-refresh';
+  const previous = useSessionStore.getState().currentSessionId;
+  t.after(() => {
+    useSessionStore.getState().setCurrentConv(previous);
+    disposeSessionLoads(ws);
+    setSocket(null);
+  });
+  useSessionStore.getState().setCurrentConv(id);
+  requestSessionLoad({action: 'load_session', session_id: id});
+  const answer = wire => acceptSessionLoad(ws, {id, request_id: wire.request_id}, () => {});
+  for (let n = 0; n < 100; n++) {
+    const obsolete = ws.sent.at(-1);
+    handleViewClosed(id);
+    assert.equal(ws.sent.length, n + 2);
+    assert.equal(answer(obsolete), false);
+    assert.equal(useSessionStore.getState().transcriptReadStatus[id], 'loading');
+  }
+  assert.equal(answer(ws.sent.at(-1)), true);
+  assert.equal(useSessionStore.getState().transcriptReadStatus[id], 'ready');
+});
+
+test('forgetting a session before the first window retires only that read and preserves its visible peer', t => {
+  const { ws } = turnSocket();
+  t.after(() => { disposeSessionLoads(ws); setSocket(null); });
+  const id = 'first-visit-removed', peer = 'visible-peer';
+  runtimeState.currentSessionId = 'other';
+  useSessionStore.getState().upsertConversation({id, title: 'First'});
+  useSessionStore.getState().upsertConversation({id: peer, title: 'Peer'});
+  const release = registerHistoryViewport(peer, {}, 'peer:' + peer);
+  t.after(release);
+  const start = session_id => requestSessionLoad({action: 'load_session', session_id});
+  const answer = (wire, row) => acceptSessionLoad(ws, {
+    id: wire.session_id, request_id: wire.request_id, graph: [], head_id: row,
+    turns: [turn(row)], window: turnWindow(0, 1, 1),
+  }, loadSessionData);
+  start(id);
+  start(peer);
+  const [old, neighbor] = ws.sent;
+  assert.equal(useSessionHistory.getState().pages[id], undefined);
+  forgetSessionAndRefocus(id);
+  const afterDelete = useSessionStore.getState().transcriptReadStatus[id];
+  assert.equal(useSessionStore.getState().transcriptReadStatus[peer], 'loading');
+  start(id);
+  const stale = answer(old, 'stale');
+  assert.deepEqual({afterDelete, stale, requests: ws.sent.length, rows: useSessionStore.getState().messageOrder[id]},
+    {afterDelete: undefined, stale: false, requests: 3, rows: undefined});
+  assert.equal(answer(neighbor, 'other-row'), true);
+  assert.equal(answer(ws.sent[2], 'fresh'), true);
+  assert.deepEqual(useSessionStore.getState().messageOrder[id], ['fresh']);
+  assert.deepEqual(useSessionStore.getState().messageOrder[peer], ['other-row']);
+});
+
+function readAfterSettings(t, id) {
+  const { ws } = turnSocket();
+  t.after(() => { disposeSessionLoads(ws); setSocket(null); });
+  runtimeState.currentSessionId = 'other';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  const before = globalThis.window;
+  globalThis.window = Object.assign(new EventTarget(), {
+    fetch: globalThis.fetch, location: new URL('http://localhost/chat'), history: {},
+  });
+  t.after(() => { globalThis.window = before; });
+  useSessionStore.getState().upsertConversation({id, title: 'Waiting'});
+  persistBranchSettings(id, {thinking: 'high'});
+  const write = pendingBranchSettings(id);
+  assert.ok(write);
+  assert.equal(requestSessionLoad({action: 'load_session', session_id: id}), true);
+  assert.equal(ws.sent.length, 0);
+  return { ws, write };
+}
+
+test('deleting a session cancels a first read still waiting for its branch settings', async t => {
+  const id = 'forgotten-settings';
+  const { ws, write } = readAfterSettings(t, id);
+  forgetSessionAndRefocus(id);
+  await write;
+  await new Promise(setImmediate);
+  const accepted = ws.sent.length > 0 && acceptSessionLoad(ws, {
+    id, request_id: ws.sent[0].request_id, graph: [], head_id: 'obsolete',
+    turns: [turn('obsolete')], window: turnWindow(0, 1, 1),
+  }, loadSessionData);
+  assert.deepEqual({requests: ws.sent.length, accepted, rows: useSessionStore.getState().messageOrder[id]},
+    {requests: 0, accepted: false, rows: undefined});
+});
+
+test('only the new visit can issue a read after the same branch settings settle', async t => {
+  const id = 'reopened-settings';
+  const { ws, write } = readAfterSettings(t, id);
+  forgetSessionAndRefocus(id);
+  useSessionStore.getState().upsertConversation({id, title: 'Reopened'});
+  requestSessionLoad({action: 'load_session', session_id: id, history_latest: true});
+  await write;
+  await new Promise(setImmediate);
+  assert.deepEqual(ws.sent.map(m => m.history_latest), [true]);
+  assert.equal(acceptSessionLoad(ws, {id, request_id: ws.sent[0].request_id}, () => {}), true);
+});
+
+test('a deferred settings read never moves to a replacement connection', async t => {
+  const { ws, write } = readAfterSettings(t, 'socket-settings');
+  const next = turnSocket();
+  t.after(() => disposeSessionLoads(next.ws));
+  await write;
+  await new Promise(setImmediate);
+  assert.deepEqual([ws.sent.length, next.ws.sent.length], [0, 0]);
+});
+
+test('the newest settings and invalidation apply once before dispatch', async t => {
+  const id = 'newer-settings';
+  const { ws, write } = readAfterSettings(t, id);
+  persistBranchSettings(id, {thinking: 'low'});
+  const latest = pendingBranchSettings(id);
+  assert.notEqual(latest, write);
+  requestSessionLoad({action: 'load_session', session_id: id, history_latest: true}, true);
+  await write;
+  assert.equal(ws.sent.length, 0);
+  await latest;
+  await new Promise(setImmediate);
+  assert.deepEqual(ws.sent.map(m => m.history_latest), [true]);
+  assert.equal(acceptSessionLoad(ws, {id, request_id: ws.sent[0].request_id}, () => {}), true);
+  assert.equal(ws.sent.length, 1);
+});
+
+test('an unsent settings read accepts no uncorrelated reply and retires with the socket', async t => {
+  const id = 'unissued-settings';
+  const { ws, write } = readAfterSettings(t, id);
+  const accepted = acceptSessionLoad(ws, {id}, () => {});
+  disposeSessionLoads(ws);
+  await write;
+  await new Promise(setImmediate);
+  assert.equal(accepted, false);
+  assert.equal(ws.sent.length, 0);
 });

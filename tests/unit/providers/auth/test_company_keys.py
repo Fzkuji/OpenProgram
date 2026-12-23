@@ -191,6 +191,48 @@ def test_an_unlisted_catalogue_entry_joins_its_company_by_name():
     assert "inference" not in of and "inference-coop" not in of
 
 
+def test_reading_fixed_key_owners_skips_catalogue_discovery_but_listing_ways_does_not(store, monkeypatch):
+    from openprogram.models.auth.login import login_method_registry as registry
+
+    mini = store.add_credential(_key("minimax"))
+    deep = store.add_credential(_key("deepseek", "deepseek-test-only"))
+    requests = []
+    monkeypatch.setattr(registry, "_own_placement", lambda: {})
+    monkeypatch.setattr(registry, "_catalogue_entries",
+                        lambda: requests.append(True) or [{"id": "minimax-extra"}])
+
+    assert store.get("minimax-cn").find(mini.id)
+    assert store.get("deepseek").find(deep.id)
+    assert not store.get("openai").find(mini.id)
+    assert requests == []
+    assert "minimax-extra" in key_ways("minimax")
+    assert store.get("minimax-extra").find(mini.id)
+    assert requests
+
+
+def test_key_owner_honors_custom_placement_and_the_current_snapshot(store, monkeypatch):
+    from openprogram.models.auth.login import login_method_registry as registry
+
+    mini = store.add_credential(_key("minimax"))
+    deep = store.add_credential(_key("deepseek", "deepseek-test-only"))
+    placement = {"deepseek": "minimax"}
+    monkeypatch.setattr(registry, "_own_placement", lambda: placement.copy())
+    monkeypatch.setattr(registry, "_catalogue_entries", lambda: [{"id": "deepseek"}])
+
+    with registry.placement_snapshot():
+        assert store.get("deepseek").find(mini.id)
+        placement.clear()
+        assert store.get("deepseek").find(mini.id)
+        assert not store.get("deepseek").find(deep.id)
+    assert store.get("deepseek").find(deep.id)
+    assert not store.get("deepseek").find(mini.id)
+    with registry.placement_snapshot():
+        assert store.get("deepseek").find(deep.id)
+        placement["deepseek"] = "minimax"
+        assert store.get("deepseek").find(deep.id)
+    assert store.get("deepseek").find(mini.id)
+
+
 def test_a_refused_key_points_at_the_ways_that_have_not_refused_it(store):
     from openprogram.models.auth.company_keys import ways_for_refused_keys
     row = store.add_credential(_key("minimax"))

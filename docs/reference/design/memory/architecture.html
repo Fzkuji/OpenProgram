@@ -6,22 +6,24 @@
 <table class="stack">
 <thead><tr><th scope="col">Entry</th><th scope="col">Trigger</th><th scope="col">Call</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row">End of each turn</th><td><code translate="no">runtime/conversation/turn_runtime</code></td><td><code translate="no">write(session_id=…)</code></td><td>One pass, only once <code translate="no">memory.writer.trigger_tokens</code> have accumulated (8,000, 16,000 or 32,000; default 16,000)</td></tr>
-<tr><th scope="row">Session idle</th><td><code translate="no">state/memory/session_watcher</code>: idle after 30 minutes; scans when the next known conversation goes idle or a retry is due, at most 5 minutes apart</td><td><code translate="no">write(…, force=True)</code></td><td>Passes until nothing remains. A finished session has no later batch.</td></tr>
+<tr><th scope="row">After a reply is stored</th><td><code translate="no">runtime/conversation/turn_runtime</code> submits a background job</td><td><code translate="no">write(session_id=…)</code></td><td>At most one batch per turn. By default, <code translate="no">memory.writer.trigger</code> is <code translate="no">compaction</code>. After context compaction the writer processes one batch per turn until caught up.</td></tr>
+<tr><th scope="row">Session idle</th><td><code translate="no">state/memory/session_watcher</code> uses <code translate="no">memory.writer.idle_minutes</code> (default 360). Scans follow idle and retry deadlines, at most five minutes apart.</td><td><code translate="no">write(…, force=True)</code></td><td>The first eligible branch includes the final short batch. Other live branches must reach the batch threshold. One whose stored counts show nothing to write is not read.</td></tr>
 <tr><th scope="row">After each idle scan</th><td><code translate="no">state/memory/session_watcher</code></td><td><code translate="no">organize_after_scan()</code></td><td>Organizes each memory whose writes reached a threshold, only the Topics changed since the last pass; adds no content</td></tr>
 <tr><th scope="row">Daily at 03:00</th><td><code translate="no">state/memory/scheduler</code>; by hand <code translate="no">openprogram memory sleep</code></td><td><code translate="no">reorganize(model=…)</code></td><td>Files notes, splits oversized Topics, organizes what changed; adds no content</td></tr>
 </tbody>
 </table>
-<p class="note">Writes reread the session store through <code translate="no">get_branch</code>. Nothing is buffered in the process, so a restart loses nothing and every message keeps a stable ID. Only user messages and assistant replies count: tool calls and results, runtime-scheduled turns (subagent reports, branch-merge notices) and empty messages never enter memory.</p>
+<p>The next message can start while a writer waits for a model. Jobs run in order for each session. If the queue fills or the Worker restarts, the idle watcher can recover pending messages from the session store.</p>
+<p>The default batch target is 32,000 tokens. In <code translate="no">tokens</code> mode, <code translate="no">memory.writer.trigger_tokens</code> sets the target at 8,000, 16,000 (default) or 32,000. In this mode a check can also process a shorter batch whose newest message is at least an hour old.</p>
+<p class="note">The writer reads eligible user messages and assistant replies through <code translate="no">get_branch</code>. It skips empty messages, tool calls and results, and automated turns, including reminders with owner permissions. Imported messages require <code translate="no">memory.writer.imported_sessions</code>, off by default.</p>
 
 <h2 id="steps">Five write steps</h2>
-<p>One pass, under a cross-process write lock. The threshold decides whether a model is called, not how much one call writes.</p>
+<p>The workspace stays available to other sessions and manual edits while the model runs. Each call to the memory agent has its own five-minute deadline. One batch can require several calls. See <a href="written-marker.html#marking">batch marking</a> for the source and permission checks.</p>
 <ol>
-<li><strong>Select</strong> every branch message without a written marker, minus tool calls and runtime-scheduled turns (<code translate="no">runtime.pending()</code>).</li>
-<li><strong>Batch</strong> from the oldest message up to the token threshold. The rest waits for the next pass.</li>
-<li><strong>Edit</strong>: the writer gets the batch text and the directory structure, and edits <code translate="no">topics/</code> in staging.</li>
-<li><strong>Commit</strong> the transaction, then mark the nodes. The batch stays in chat history; footnotes link its messages, so nothing is copied.</li>
-<li><strong>Count</strong> the write toward organizing: due after 5 batches or 40,000 tokens, or a day after the last pass with new writes. A write never organizes; the <a href="overview.html#why-the-nightly-reorganize-exists">organize pass</a> runs on its own.</li>
+<li><strong>Select</strong> the unmarked suffix and any earlier corrected sources in <code translate="no">runtime/batch_sources.py</code>.</li>
+<li><strong>Batch</strong> the oldest pending messages first. Recheck their IDs and versions in this session and skip any batch already processed.</li>
+<li><strong>Extract</strong> facts from the batch. If editing is needed, the writer edits <code translate="no">topics/</code> in a private staging directory and cites the original messages.</li>
+<li><strong>Install</strong> the edits under the workspace lock. Keep backups until the final source checks and batch marking succeed. If a check or mark fails, restore the edited files from backup.</li>
+<li><strong>Count</strong> each accepted batch toward the <a href="overview.html#why-the-nightly-reorganize-exists">organize pass</a>. It runs separately after 20 batches or 300,000 tokens. New writes also make it due if no global pass has run in the last day.</li>
 </ol>
 <details>
 <summary>Validation before install</summary>
@@ -51,7 +53,7 @@
   <text class="t-soft" x="172" y="86"><tspan translate="no">topics/</tspan> is writable</text>
   <line class="ln" x1="226" y1="33" x2="332" y2="33" marker-end="url(#tx-a)"/>
   <text class="t-big" x="344" y="40">Validate</text>
-  <text class="t-soft" x="344" y="66">four checks,</text>
+  <text class="t-soft" x="344" y="66">check the edits,</text>
   <text class="t-soft" x="344" y="86">see below</text>
   <line class="ln" x1="432" y1="33" x2="504" y2="33" marker-end="url(#tx-a)"/>
   <text class="t-big" x="516" y="40">Install</text>
@@ -64,7 +66,7 @@
 <ol class="flow fig-narrow">
   <li><strong>Copy</strong><small>baseline read first, then to system temp</small></li>
   <li><strong>Edit</strong><small>only staged <code translate="no">topics/</code> is writable</small></li>
-  <li><strong>Validate</strong><small>four checks, see below</small><p class="refused">First rejection: restore staging, one repair with rule-specific guidance. Second rejection: <code translate="no">COMMIT_REJECTED</code>, repository untouched</p></li>
+  <li><strong>Validate</strong><small>check the edits against the rules below</small><p class="refused">First rejection: restore staging, one repair with rule-specific guidance. Second rejection: <code translate="no">COMMIT_REJECTED</code>, repository untouched</p></li>
   <li class="flow-end"><strong>Install</strong><small>back up, install all, rebuild views, Git</small></li>
 </ol>
 </figure>
@@ -90,8 +92,8 @@
 </ul>
 </details>
 
-<h2 id="cursor">Written markers: identity, not position</h2>
-<p>A session is a graph. Re-asking, retrying or spawning a subagent makes a branch. Each branch's messages enter memory; shared prefixes do not enter twice.</p>
+<h2 id="cursor">Written markers and source versions</h2>
+<p>Branches share the same marks on their common messages. In this example the earlier messages are unchanged. If someone corrects m2, the writer includes m2 before b4 even though m3 is marked.</p>
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="Nine messages m1 to m9 are written and marked. A branch from m3 adds b4 to b9, unmarked, with head at b9. Walking back from head collects the six unmarked nodes and stops at marked m3.">
   <path class="ln" d="M30 40H478M142 40V130H478"/>
@@ -113,23 +115,24 @@
   <text x="510" y="46">written, marked</text>
   <text x="510" y="128">unmarked, pending</text>
   <text class="t-soft" x="510" y="150">head is b9</text>
-  <text class="t-soft" x="198" y="178">Walk back from head; stop at the first marker (m3)</text>
+  <text class="t-soft" x="198" y="178">Unchanged prefix through m3. Write b4 to b9.</text>
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>m1 to m9</strong><small>written, marked</small></li>
   <li><strong>Branch from m3: b4 to b9</strong><small>unmarked, pending; head is b9</small></li>
-  <li class="flow-end"><strong>Walk back from head</strong><small>stop at the first marker (m3)</small></li>
+  <li class="flow-end"><strong>Unchanged prefix through m3</strong><small>write b4 to b9</small></li>
 </ol>
 </figure>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Where</th><td>Node metadata, key <code translate="no">WRITTEN_NODE_MARKER</code> in <code translate="no">writing.py</code>. The value names the memory workspace, so exported sessions keep markers without passing for another workspace.</td></tr>
-<tr><th scope="row">When</th><td>After the transaction installs and the pass changed files. A crash between the two leaves no marker and the same batch pending. Marking first would lose turns silently.</td></tr>
-<tr><th scope="row">Prefix</th><td>Branches need no ordering: the first writer marks shared messages; the next walk stops there.</td></tr>
-<tr><th scope="row">Assumption</th><td>Traversal treats markers as a prefix, which relies on each batch taking the oldest turns.</td></tr>
-<tr><th scope="row">Session store</th><td>Markers must not change <code translate="no">updated_at</code>, which the idle watcher reads, and do not use the mark-synchronized path.</td></tr>
-<tr><th scope="row">Cost</th><td>Only the current batch is marked. Rescanning would make Git growth quadratic, since the session directory runs <code translate="no">git add -A</code> per turn and a changed node is a new blob. The session-index rebuild measured 14–50 ms for 289 nodes, 4.2 MB.</td></tr>
+<tr><th scope="row">Node metadata</th><td><code translate="no">memory_written_scriptorium</code> identifies the workspace. <code translate="no">memory_written_source_version</code> records a digest of source identity, text, attribution and policy.</td></tr>
+<tr><th scope="row">When to mark</th><td>Mark the batch after an installation, an empty extraction or an explicit decision that nothing is worth keeping. A failed installation leaves it pending.</td></tr>
+<tr><th scope="row">Final check</th><td>Recheck the session, source versions, destination and permission, including the live backend, writer and import settings. This applies even when no file changed.</td></tr>
+<tr><th scope="row">Corrections</th><td>An edit to a marked source in the same workspace makes that message pending again. An older mark without a version keeps its original meaning.</td></tr>
+<tr><th scope="row">Pending count</th><td>The writer and the conversation index both check the source version in <code translate="no">waiting_turns.py</code>. A shared node counts once. A correction can become pending even before a newer receipt on the branch.</td></tr>
+<tr><th scope="row">Session store</th><td>Append the batch marks in one durable log record before updating the in-memory index. Marking leaves <code translate="no">updated_at</code> unchanged. The idle watcher reads that timestamp.</td></tr>
+<tr><th scope="row">Concurrency</th><td>When the conversation lock is busy, the background writer defers the batch immediately. An appended message remains available for a later batch.</td></tr>
 </tbody>
 </table>
 <details>
@@ -147,11 +150,11 @@
 <table class="stack">
 <thead><tr><th scope="col">Aspect</th><th scope="col">Node marker</th><th scope="col">ID set in memory</th></tr></thead>
 <tbody>
-<tr><th scope="row">Pending</th><td>Walk back to the first marker</td><td>Traverse the branch, subtract the set</td></tr>
-<tr><th scope="row">Storage</th><td>One field on an existing node</td><td>One file per thread with every written ID</td></tr>
-<tr><th scope="row">Growth</th><td>None; each read walks a few nodes</td><td>One entry per message; reads load the list</td></tr>
-<tr><th scope="row">Missing entry</th><td>Walk stops early, older content stays pending</td><td>Exactly that turn becomes pending</td></tr>
-<tr><th scope="row">Coupling</th><td>Memory writes a field into session storage, as provenance, display kind, branch root and rewind state already do</td><td>Memory owns files, migration and permanent retention</td></tr>
+<tr><th scope="row">Pending</th><td>Changed source versions plus the unmarked suffix</td><td>Traverse the branch and subtract the set</td></tr>
+<tr><th scope="row">Storage</th><td>Workspace ID and source digest on each processed node</td><td>One file per thread with every written ID</td></tr>
+<tr><th scope="row">Growth</th><td>Fixed metadata per processed node. A check reads the branch.</td><td>One entry per message. Reads load the list.</td></tr>
+<tr><th scope="row">Missing entry</th><td>A missing mark before a later valid mark falls outside the suffix. Version checks identify corrections to marked sources.</td><td>Exactly that turn becomes pending</td></tr>
+<tr><th scope="row">Coupling</th><td>Memory writes metadata to existing session nodes</td><td>Memory owns separate files, migration and retention</td></tr>
 </tbody>
 </table>
 <p>Across nine frameworks, three store branching conversations (Claude Code, OpenClaw, pi-mono: append-only files with parent pointers), three are linear, one rewrites the session on retry and destroys the old branch, and two do not store conversations. None marks turns as consumed by memory.</p>
@@ -202,7 +205,7 @@
 <tr><th scope="row"><code translate="no">is_available()</code></th><td>Can this backend be activated</td><td>Readiness checks and the channel provider route</td></tr>
 <tr><th scope="row"><code translate="no">system_prompt(tier=…)</code></th><td>Session start: injects <code translate="no">MEMORY.md</code> in <code translate="no">memory-context</code>, apart from user input</td><td>Connected</td></tr>
 <tr><th scope="row"><code translate="no">search(query)</code></th><td>Before each turn; default BM25, top 5, tight time budget</td><td>Connected</td></tr>
-<tr><th scope="row"><code translate="no">write(…)</code></th><td>After each turn and on idle; only <code translate="no">force</code> differs</td><td>Connected</td></tr>
+<tr><th scope="row"><code translate="no">write(…)</code></th><td>Background job after a reply, or an idle scan with <code translate="no">force=True</code></td><td>Connected</td></tr>
 <tr><th scope="row"><code translate="no">reorganize()</code></th><td>Daily at 03:00 and <code translate="no">openprogram memory sleep</code></td><td>Connected</td></tr>
 <tr><th scope="row"><code translate="no">initialize(…)</code></th><td>Once at session start</td><td>Only forwarded by the policy wrapper; no runtime call</td></tr>
 <tr><th scope="row"><code translate="no">extract_before_discard()</code></th><td>Compaction asks what the summary should keep; stores nothing</td><td>Only forwarded by the policy wrapper; no runtime call</td></tr>
@@ -215,8 +218,8 @@
 <table class="stack">
 <thead><tr><th scope="col">write() returns</th><th scope="col">Cases</th><th scope="col">Idle watcher</th></tr></thead>
 <tbody>
-<tr><th scope="row">Nothing</th><td>Written, or below threshold</td><td>Marks handled, skips next poll</td></tr>
-<tr><th scope="row">Failure, retryable</th><td>Lock held or a file this write changed was changed elsewhere; vector backend, model or writer process unavailable; edits refused</td><td>Unmarked, and kept at the scope of its cause (below)</td></tr>
+<tr><th scope="row">Nothing</th><td>Accepted a batch, skipped an ineligible session or found no batch due</td><td>Marks handled, skips next poll</td></tr>
+<tr><th scope="row">Failure, retryable</th><td>Lock contention, changed sources or settings, a failed mark write, or a temporary model or storage failure</td><td>Pending work follows the retry rules below</td></tr>
 <tr><th scope="row">Failure, not retryable</th><td>Both edits rejected (<code translate="no">COMMIT_REJECTED</code>); unavailable source or invalid patch; no session ID</td><td>Marks handled and publishes <code translate="no">memory.ingest_ended</code> with <code translate="no">ok: false</code>. Same content, same rejection. A failure in the sign-in or the memory is kept at its scope instead.</td></tr>
 </tbody>
 </table>
@@ -241,9 +244,9 @@
 <tbody>
 <tr><th scope="row">Silence means success</th><td>Forgetting a return also returns nothing, and the opposite reading would retry forever</td></tr>
 <tr><th scope="row">Failures</th><td>The closed <code translate="no">MemoryWriteFailureCode</code> set; unclassified exceptions do not retry</td></tr>
-<tr><th scope="row">Per-turn path</th><td>Logs pending content at debug level and retries next turn</td></tr>
-<tr><th scope="row">Lock contention</th><td>A failure, not an unmet threshold</td></tr>
-<tr><th scope="row">Conversation</th><td>Memory failures never fail it: each hook catches and logs its own exceptions</td></tr>
+<tr><th scope="row">Background job</th><td>Records a failure reason. A later turn or idle scan can pick up pending messages.</td></tr>
+<tr><th scope="row">Lock contention</th><td>Returns a retryable failure</td></tr>
+<tr><th scope="row">Conversation</th><td>A failed or timed-out writer does not block sending the next message.</td></tr>
 </tbody>
 </table>
 
@@ -251,7 +254,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Case</th><th scope="col">Today</th><th scope="col">Gap</th></tr></thead>
 <tbody>
-<tr><th scope="row">Other branches</th><td>Forced boundary writes take head, then other unarchived tips; markers dedupe prefixes. Within a turn only head is written.</td><td>Triggered by the idle watcher, not by head changes</td></tr>
+<tr><th scope="row">Other branches</th><td>A turn checks only its head. The idle watcher visits the current head first, then other unarchived tips. It skips scheduled branches and forces the first eligible branch even below threshold.</td><td>Moving the head alone does not trigger a write.</td></tr>
 <tr><th scope="row">Exclusive branches</th><td>Flask on one branch, FastAPI on another: adjacent paragraphs in one Topic</td><td>The Topic format cannot say they conflict; retrieval returns both and organization may merge them</td></tr>
 <tr><th scope="row">Cross-session spawn</th><td>Each half keeps its own bookkeeping; nothing lost or duplicated. Spawn branches in one session share node marks.</td><td>No link says one continues the other</td></tr>
 <tr><th scope="row">Compaction summary as head</th><td>Normally a side branch off the first summarized turn's predecessor</td><td>If head moves onto it, the summary counts as an unwritten assistant turn and repeats facts in new words</td></tr>
@@ -326,7 +329,7 @@
 <tr><th scope="row">Scheduler</th><td>Local-owner prompt tasks may call <code translate="no">memory_search</code>, <code translate="no">memory_get</code>, <code translate="no">memory_update</code>; the service does not dual-write. A deleted <code translate="no">memory_id</code> returns <code translate="no">NOT_FOUND</code>, with no placeholder.</td></tr>
 <tr><th scope="row">Model scope</th><td>Interactive models, writers and organizers can rewrite, merge, split or delete. Deleting a block means fixing links to it in the same transaction. Committed citations are not re-checked.</td></tr>
 <tr><th scope="row">Reading</th><td>One reader, <code translate="no">read_topic_tree</code>, reads each <code translate="no">topics/**/*.md</code> file (any case) on its own; <code translate="no">read_checked_tree</code> holds only the files a write wrote to the strict structure. BOM and CRLF are dropped and front matter is not prose. A paragraph without an <code translate="no">^id</code>, or whose ID an earlier file holds, gets one derived from path and text. A bad footnote reads as text; a non-UTF-8 file yields nothing; no file stops the rest.</td></tr>
-<tr><th scope="row">Retrieval</th><td>BM25 and embedding both index every unit the reader returns: one event per cited claim, and one per paragraph that cites nothing, under its own ID with an <code translate="no">origin</code>. BM25 keeps no disk cache: reading the largest workspace takes tens of milliseconds, and in-process indexes are reused by Topic file signature; embedding reuses parsed events and vectors. Time, size or inode changes invalidate them.</td></tr>
+<tr><th scope="row">Retrieval</th><td>BM25 and embedding both index every unit the reader returns: one event per cited claim, and one per paragraph that cites nothing, under its own ID with an <code translate="no">origin</code>. Both take the events from <code translate="no">topics.sqlite</code> in the runtime directory, which follows the Topic files by time, size and inode: see <a href="overview.html#search-index">the search index</a>.</td></tr>
 </tbody>
 </table>
 </details>

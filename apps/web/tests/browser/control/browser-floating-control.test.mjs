@@ -39,14 +39,14 @@ await build({
         ? "export const useRouter = () => ({ push() {}, replace() {} }); export const usePathname = () => '/chat';"
         : a.path === "browser-controls"
         ? "export function BookmarkBar(){return null} export function BookmarksLibraryButton(){return null} export function BrowserMenu(){return null}"
-        : "export async function jsonFetch() { return {}; }" }));
+        : "export async function jsonFetch() { return {}; } export class HttpError extends Error {}" }));
   }}],
 });
 
 const { window } = parseHTML("<html><body></body></html>");
 globalThis.window = window;
 globalThis.document = window.document;
-Object.defineProperty(window, "location", { value: { pathname: "/chat", hash: "" } });
+Object.defineProperty(window, "location", { value: new URL("http://localhost/chat") });
 globalThis.Event = window.Event;
 globalThis.CustomEvent = window.CustomEvent;
 globalThis.PointerEvent = window.PointerEvent || window.MouseEvent;

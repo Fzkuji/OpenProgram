@@ -438,8 +438,8 @@ def write_host_path_file(location: Path, paths: list[str]) -> Path:
     """Tell an application environment where the host's packages are.
 
     The reader of a ``.pth`` file is the interpreter's ``site`` module, not
-    this product. Python 3.11 decodes it in the locale encoding only; later
-    versions try UTF-8 and then the locale. The locale encoding is the one
+    this product. The first releases of Python 3.12 decode it in the locale
+    encoding only; later ones try UTF-8 and then the locale. The locale encoding is the one
     every supported version reads, so a host path with a non-ASCII user name
     survives on a GBK or cp1252 Windows.
     """

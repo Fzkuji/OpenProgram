@@ -31,16 +31,15 @@ def staged() -> list[str]:
 
 
 def upward(files: list[str]) -> list[str]:
-    modules = {layers._module_name(p) for p in layers.PACKAGE.rglob("*.py") if "__pycache__" not in p.parts}
+    modules = set(map(layers.module_name, layers.package_modules(ROOT)))
     found = []
     for relative in files:
         if relative in layers.COMPOSITION_ROOTS:
             continue
-        path = ROOT / relative
-        own = layers._layer(layers._module_name(path))
+        own = layers._layer(layers.module_name(relative))
         if own is None:
             continue
-        for name, line in sorted(layers._imported_modules(path, _git("show", f":{relative}"))):
+        for name, line in sorted(layers.imported_in(relative, _git("show", f":{relative}"))):
             target = layers._layer(name) if name in modules else None
             if target is not None and target > own:
                 found.append(f"{relative}:{line}: {name}  [{layers.LAYERS[own]} -> {layers.LAYERS[target]}]")

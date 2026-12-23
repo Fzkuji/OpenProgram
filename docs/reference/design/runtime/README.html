@@ -103,9 +103,9 @@
 <p class="note">Two Runtime classes would need two implementations per function, breaking “functions describe the task, providers describe the channel”. One conditional is the cost.</p>
 
 <h2 id="retry">Retry lives in the runtime</h2>
-<p><code translate="no">exec()</code> / <code translate="no">async_exec()</code> have <code translate="no">max_retries</code>, default 3 (<code translate="no">OPENPROGRAM_MAX_RETRIES</code>), for every provider. Providers only send and receive; retry, throttling and caching are runtime concerns.</p>
+<p><code translate="no">exec()</code> / <code translate="no">async_exec()</code> have <code translate="no">max_retries</code>, default 3 (<code translate="no">OPENPROGRAM_MAX_RETRIES</code>), for every provider. Provider streams track transport retries separately. The runtime stops retrying when the transport allowance is exhausted.</p>
 <ul>
-<li>One policy for network timeouts, rate limits and 5xx.</li>
+<li>Retryable timeouts, rate limits and server errors share a policy. A stream restart discards the current draft. A reported provider tool action or a published structured result blocks both resending and model failover.</li>
 <li>One failure format: <code translate="no">Attempt N: ErrorType: msg</code>.</li>
 <li><code translate="no">TypeError</code>, <code translate="no">NotImplementedError</code> and <code translate="no">ImportError</code> are not retried: a provider bug or missing subsystem does not go away, and burning the backoff schedule only delays the failure.</li>
 </ul>
@@ -174,6 +174,7 @@
 <tr><th scope="row"><a href="operations/streaming-resume.html">Streaming resume</a></th><td>Reconnecting to a running stream</td></tr>
 <tr><th scope="row"><a href="operations/startup-latency.html">Startup latency</a></th><td>CLI parser, TUI first frame and first turn: measurements, causes, background warm-up</td></tr>
 <tr><th scope="row"><a href="operations/worker-processes.html">Worker processes</a></th><td>Which work runs in which process; the responsiveness budgets</td></tr>
+<tr><th scope="row"><a href="operations/process-launcher.html">Starting external commands</a></th><td>What a start costs, the launcher and the rules that keep it independent of memory</td></tr>
 <tr><th scope="row"><a href="operations/user-input-requests.html">User input requests</a></th><td><code translate="no">runtime.ask</code> / <code translate="no">confirm</code>, question registry, WS/REST protocol, subprocess bridge</td></tr>
 <tr><th scope="row"><a href="session/README.html">Session</a></th><td>Data model, storage, naming, listing, lifecycle, broadcast</td></tr>
 <tr><th scope="row"><a href="collaboration/agent-collaboration.html">Agent collaboration</a></th><td>Authoritative: one cross-branch primitive, four domains, tool surface, three budgets; <a href="collaboration/agent-collab-architecture.html">tool surface</a>, <a href="collaboration/agent-collab-comparison.html">eight references compared</a></td></tr>

@@ -38,6 +38,7 @@ installLoader({
       "export const DialogContent = ({ children }) => children;",
       "export const DialogHeader = DialogContent;",
       "export const DialogTitle = DialogContent;",
+      "export const DialogDescription = DialogContent;",
       "export const DialogFooter = DialogContent;",
     ].join("\n"),
     "/components/mcp/mcp-edit-dialog.tsx": "export const EditDialog = () => null;",

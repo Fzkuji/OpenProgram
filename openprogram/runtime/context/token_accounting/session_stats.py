@@ -205,45 +205,60 @@ def compute_breakdown(
         flight.done.set()
 
 
+def breakdown_key(session_id: str, head_id: str, context_window: Optional[int] = None):
+    """What :func:`compute_breakdown` reads for a branch, compared by value.
+
+    Equal keys mean an equal count: the nodes the branch renders (its active
+    summary among them) with their content, the prompt and tool records, and
+    the model whose replies carry reasoning. A write puts a new object on a
+    node, so unchanged content compares by identity. ``None`` when the prompt
+    or the tools are not recorded: the count then reads the current settings.
+    """
+    from openprogram.runtime.context.prompt_assembly import system_prompt_node, tool_snapshot_node
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.session.reading.visibility import render_context
+    from openprogram.state.store.session.session_node_writer import SessionNodeWriter
+
+    try:
+        db = default_db()
+        graph = SessionNodeWriter(db, session_id).load(frozen=False)
+        prompts = [n.id for n in graph.nodes.values() if n.name == system_prompt_node.NODE_NAME]
+        tools = [n.id for n in graph.nodes.values() if n.name == tool_snapshot_node.NODE_NAME]
+        if not head_id or not prompts or not tools:
+            return None
+        rendered = render_context(graph, head_id=head_id, frame_entry_seq=-1)
+        model = session_model(db.get_session(session_id) or {})
+        return (head_id, int(context_window or 0),
+                f"{getattr(model, 'provider', '')}/{getattr(model, 'id', '')}",
+                tuple(prompts), tuple(tools),
+                tuple((node.id, node.input, node.output, node.metadata)
+                      for node in (graph.nodes[nid] for nid in rendered)))
+    except (AttributeError, KeyError, TypeError):
+        _log.debug("context count of %s not reusable", session_id, exc_info=True)
+        return None
+
+
 def _append_extra_block_texts(
-    ex: dict,
+    message: dict,
     content: str,
     parts: list[str],
     session_id: Optional[str],
 ) -> None:
     """Append thinking, text, and tool call/result block strings for token estimation."""
-    has_tool_blocks = False
-    for blk in ex.get("blocks") or []:
-        if not isinstance(blk, dict):
+    from openprogram.state.store.session.reading.parts import Part, calls_of, parts_of
+
+    held = parts_of(message)
+    if message.get("role") != "tool" and not any(part.call for part in held):
+        held += [Part("call", call=call) for call in calls_of(message)]
+    for part in held:
+        # blocks.text 与顶层 content 常常重复，只在 content 为空时补，避免重复计数。
+        if part.type == "thinking" or (part.type == "text" and not content):
+            parts.append(part.text or "")
+        if (call := part.call) is None:
             continue
-        bt = blk.get("type")
-        if bt == "thinking":
-            parts.append(blk.get("text") or "")
-        elif bt == "text":
-            # blocks.text 与顶层 content 常常重复，只在 content 为空时补，避免重复计数。
-            if not content:
-                parts.append(blk.get("text") or "")
-        elif bt in {"tool", "tool_result"}:
-            has_tool_blocks = True
-            try:
-                parts.append(json.dumps(
-                    {
-                        "tool": blk.get("tool") or blk.get("name"),
-                        "input": blk.get("input"),
-                        "result": blk.get("result", blk.get("content")),
-                        "is_error": blk.get("is_error", False),
-                    },
-                    ensure_ascii=False,
-                    default=str,
-                ))
-            except (TypeError, ValueError):
-                _log.debug(
-                    "tool block not counted for session %s",
-                    session_id, exc_info=True,
-                )
-    for tc in ([] if has_tool_blocks else ex.get("tool_calls") or []):
         try:
-            parts.append(json.dumps(tc, ensure_ascii=False, default=str))
+            parts.append(json.dumps({"tool": call.name, "input": call.seen_input, "result": call.seen_output,
+                                     "is_error": call.error}, ensure_ascii=False, default=str))
         except (TypeError, ValueError):
             _log.debug("tool call not counted for session %s", session_id, exc_info=True)
 
@@ -267,33 +282,23 @@ def _extract_branch_message_texts(
     """
     from openprogram.runtime.context.prompt_assembly.turn_context import block as _turn_block
 
+    from openprogram.state.store.session.reading.parts import fact_of, parsed_once
+
     msgs: list[dict] = []
     latest_tools: list = []
     for m in branch:
-        extra = m.get("extra")
-        if not texts:
-            wanted = [key for key, missing in (('"tools_available"', not has_tool_snapshot),
-                                               ('"system_prompt"', not latest_system)) if missing]
-            if not extra or not wanted or (isinstance(extra, str) and not any(key in extra for key in wanted)):
+        with parsed_once():
+            if not has_tool_snapshot:
+                latest_tools = fact_of(m, "tools_available") or latest_tools
+            latest_system = latest_system or fact_of(m, "system_prompt") or ""
+            if not texts:
                 continue
-        content = m.get("content") or ""
-        if texts and m.get("role") == "user":
-            content = with_turn_block(content, _turn_block(m, audience))
-        if extra:
-            try:
-                ex = json.loads(extra) if isinstance(extra, str) else extra
-                if isinstance(ex, dict):
-                    if not has_tool_snapshot and ex.get("tools_available"):
-                        latest_tools = ex["tools_available"]
-                    if not latest_system and ex.get("system_prompt"):
-                        latest_system = ex["system_prompt"]
-                    if not texts:
-                        continue
-                    parts = [content]
-                    _append_extra_block_texts(ex, content, parts, session_id)
-                    content = "\n".join(p for p in parts if p)
-            except (TypeError, ValueError):
-                _log.debug("message extra not parsed for session %s", session_id, exc_info=True)
+            content = m.get("content") or ""
+            if m.get("role") == "user":
+                content = with_turn_block(content, _turn_block(m, audience))
+            parts = [content]
+            _append_extra_block_texts(m, content, parts, session_id)
+            content = "\n".join(p for p in parts if p)
         msgs.append({
             "role": m.get("role") or "",
             "content": content,
@@ -822,6 +827,7 @@ def build_stats(
     estimated_total: Optional[int] = None,
     request_input_estimate: Optional[int] = None,
     offset: Optional[int] = None,
+    breakdown: Optional[dict] = None,
 ) -> dict:
     """The one context-occupancy record both frontends read.
 
@@ -837,15 +843,19 @@ def build_stats(
     turn's Model, or the session's current model); without one the
     session row's model decides. It is never read back from an earlier
     record, and ``None`` means unknown: the reader shows no limit.
+
+    ``breakdown`` is a :func:`compute_breakdown` result that still holds
+    (:func:`breakdown_key`); the conversation is then not counted again.
     """
     from openprogram.runtime.context.token_accounting import measure
 
-    breakdown = None
     if estimated_total is None:
-        breakdown = compute_breakdown(session_id, head_id, context_window=window)
+        if breakdown is None:
+            breakdown = compute_breakdown(session_id, head_id, context_window=window)
         estimated = int(breakdown.get("input_used") or 0)
         est_window = int(breakdown.get("context_window") or 0)
     else:
+        breakdown = None
         estimated = int(estimated_total)
         est_window = int(window or 0)
     window = int(window or 0) or est_window or None
@@ -994,6 +1004,13 @@ def finalize_breakdown(breakdown: dict, occupancy: dict, *,
                        *(shown.get("groups") or [])],
             "top": list(shown.get("top") or []),
         }
+    for key in ("history_by_role", "history_by_turn"):
+        split = breakdown.get(key)
+        if isinstance(split, dict) and split:
+            costs = _scale_categories(split, values.get("messages", 0) - growth)
+            if growth:
+                costs["other"] = costs.get("other", 0) + growth
+            result[key] = costs
     result["classified_estimate"] = classified_estimate
     result["classified_used"] = sum(values.values())
     result["classification_scale"] = round(scale, 6)

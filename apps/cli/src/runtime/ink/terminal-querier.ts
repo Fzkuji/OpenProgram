@@ -122,7 +122,7 @@ export class TerminalQuerier {
 
   /**
    * Dispatch a response parsed from stdin. Called by App.tsx's
-   * processKeysInBatch for every `kind: 'response'` item.
+   * processInOneUpdate for every `kind: 'response'` item.
    *
    * Matching strategy:
    * - First, try to match a pending query (FIFO, first match wins).

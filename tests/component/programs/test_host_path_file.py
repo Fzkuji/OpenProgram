@@ -1,9 +1,9 @@
 """An application environment finds the host's packages under any code page.
 
-``openprogram-host.pth`` is read by the interpreter's ``site`` module. Python
-3.11 decodes it in the locale encoding and nothing else; later versions try
-UTF-8 first. The test writes a host path with a Chinese folder under a GBK
-locale in a child process and reads it back the way 3.11's ``site`` does, so
+``openprogram-host.pth`` is read by the interpreter's ``site`` module. The first
+releases of Python 3.12 decode it in the locale encoding and nothing else; later
+ones try UTF-8 first. The test writes a host path with a Chinese folder under a GBK
+locale in a child process and reads it back the way the first ones do, so
 it shows the difference on any interpreter. macOS's ``zh_CN.GBK`` locale
 stands in for a Chinese Windows code page; this was not run on Windows.
 """
@@ -28,7 +28,7 @@ assert locale.getencoding().upper() == "GBK", locale.getencoding()
 location = Path(sys.argv[1])
 host = "C:\\Users\\\u7528\u6237\\OpenProgram\\Lib\\site-packages"
 written = write_host_path_file(location, [host])
-# site.addpackage in Python 3.11.
+# site.addpackage in the first releases of Python 3.12.
 with io.TextIOWrapper(io.open_code(str(written)), encoding="locale") as handle:
     lines = [line.rstrip() for line in handle]
 assert lines == [host], ascii(lines)

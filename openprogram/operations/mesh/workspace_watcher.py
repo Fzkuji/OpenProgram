@@ -7,8 +7,9 @@ import logging
 import os
 from pathlib import Path
 import threading
-from typing import Any
+from typing import Any, Callable
 
+from openprogram.host._platform import changes
 from openprogram.operations.mesh.coordinator import MeshCoordinator
 from openprogram.operations.mesh.workspace_sync import (
     invalidate_merkle_stat_cache,
@@ -20,6 +21,9 @@ from openprogram.operations.mesh.workspace_sync import (
 _log = logging.getLogger(__name__)
 _DEFAULT_DEBOUNCE_S = 0.45
 _MAX_CONCURRENT_FLUSHES = 4
+#: Changes under a paired folder, keyed by path. Short, because each root has a delay of its own.
+_TOPIC = "mesh.workspaces"
+_GATHER_S = 0.1
 
 
 def _read_debounce_s(explicit: float | None = None) -> float:
@@ -36,28 +40,9 @@ def _read_debounce_s(explicit: float | None = None) -> float:
     return _DEFAULT_DEBOUNCE_S
 
 
-def _safe_resolve_str(path_val: str | Path) -> str:
-    try:
-        return str(Path(path_val).resolve())
-    except OSError:
-        return str(path_val)
-
-
-def _extract_rel_under_prefix(changed_path: str | Path, prefix: str) -> str:
-    res = _safe_resolve_str(changed_path)
-    if not res.startswith(prefix):
-        return ""
-    return res[len(prefix):]
-
-
-def _make_watch_filter(prefix: str):
-    def _watch_filter(_change: Any, path_str: str) -> bool:
-        rel = _extract_rel_under_prefix(path_str, prefix)
-        if not rel or should_ignore_watch_rel_path(rel):
-            return False
-        return True
-
-    return _watch_filter
+def _skipped_under(root_str: str) -> Callable[[str], bool]:
+    prefix = root_str.rstrip(os.sep) + os.sep
+    return lambda path: path.startswith(prefix) and should_ignore_watch_rel_path(path[len(prefix):])
 
 
 def _collect_active_sync_roots(st: Any) -> dict[str, list[str]]:
@@ -81,14 +66,15 @@ def _collect_active_sync_roots(st: Any) -> dict[str, list[str]]:
 
 
 class MeshWorkspaceWatcher:
-    """Watches paired workspace roots via ``watchfiles.awatch`` and triggers debounced P2P delta syncs."""
+    """Follows paired workspace roots (``changes.watch``) and triggers debounced P2P delta syncs."""
 
     def __init__(self, *, debounce_s: float | None = None) -> None:
         self.debounce_s = _read_debounce_s(debounce_s)
         self._lock = threading.Lock()
         self._coord: MeshCoordinator | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._watch_tasks: dict[str, tuple[str, asyncio.Task[None], asyncio.Event]] = {}
+        self._watched: dict[str, changes.Watched] = {}
+        self._unsubscribe: Callable[[], None] | None = None
         self._root_to_pairs: dict[str, list[str]] = {}
         self._debounce_timers: dict[str, asyncio.TimerHandle] = {}
         self._flush_tasks: set[asyncio.Task[Any]] = set()
@@ -101,7 +87,7 @@ class MeshWorkspaceWatcher:
     def stats(self) -> dict[str, Any]:
         with self._lock:
             return {
-                "watched_roots": list(self._watch_tasks.keys()),
+                "watched_roots": list(self._watched),
                 "debounce_s": self.debounce_s,
                 "events_seen": self._events_seen,
                 "events_suppressed": self._events_suppressed,
@@ -111,11 +97,10 @@ class MeshWorkspaceWatcher:
             }
 
     async def refresh_watches(self, coord: MeshCoordinator) -> list[str]:
-        """Synchronize running ``watchfiles`` tasks with active non-paused ``mesh_sync_pairs``."""
+        """Watch the folders of the active, non-paused ``mesh_sync_pairs`` and no others."""
         loop = asyncio.get_running_loop()
         st = coord.store()
         desired = await asyncio.to_thread(_collect_active_sync_roots, st)
-        to_stop: list[tuple[asyncio.Task[None], asyncio.Event]] = []
         with self._lock:
             self._coord = coord
             self._loop = loop
@@ -123,37 +108,27 @@ class MeshWorkspaceWatcher:
                 self._flush_sem = asyncio.Semaphore(_MAX_CONCURRENT_FLUSHES)
             self._root_to_pairs = desired
 
-            for root_str in list(self._watch_tasks.keys()):
-                if root_str not in desired:
-                    _p, task, stop_ev = self._watch_tasks.pop(root_str)
-                    stop_ev.set()
-                    to_stop.append((task, stop_ev))
-                    timer = self._debounce_timers.pop(root_str, None)
-                    if timer is not None:
-                        timer.cancel()
-
-            for root_str in desired:
-                existing = self._watch_tasks.get(root_str)
-                if existing is None or existing[1].done():
-                    stop_ev = asyncio.Event()
-                    task = loop.create_task(
-                        self._watch_root(root_str, stop_ev),
-                        name=f"mesh-ws-watch:{Path(root_str).name}",
-                    )
-                    self._watch_tasks[root_str] = (root_str, task, stop_ev)
-
-        for task, _ev in to_stop:
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+            if self._unsubscribe is None:
+                self._unsubscribe = changes.subscribe(_TOPIC, self._changed)
+            for root_str in self._watched.keys() - desired.keys():
+                self._watched.pop(root_str).close()
+                timer = self._debounce_timers.pop(root_str, None)
+                if timer is not None:
+                    timer.cancel()
+            for root_str in desired.keys() - self._watched.keys():
+                self._watched[root_str] = changes.watch(
+                    root_str, _TOPIC, recursive=True, key=str, skip=_skipped_under(root_str), gather=_GATHER_S)
 
         return sorted(desired.keys())
 
     async def stop(self) -> None:
         with self._lock:
-            watchers = list(self._watch_tasks.values())
-            self._watch_tasks.clear()
+            for watched in self._watched.values():
+                watched.close()
+            self._watched.clear()
+            if self._unsubscribe is not None:
+                self._unsubscribe()
+                self._unsubscribe = None
             timers = list(self._debounce_timers.values())
             self._debounce_timers.clear()
             flushes = list(self._flush_tasks)
@@ -164,13 +139,6 @@ class MeshWorkspaceWatcher:
             self._flush_sem = None
         for t in timers:
             t.cancel()
-        for _root, task, stop_ev in watchers:
-            stop_ev.set()
-            if not task.done():
-                task.cancel()
-        for _root, task, _ev in watchers:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
         for ft in flushes:
             if not ft.done():
                 ft.cancel()
@@ -272,41 +240,29 @@ class MeshWorkspaceWatcher:
                     self._sync_errors += 1
                 _log.debug("debounced workspace sync failed for %s (%s)", root_str, pair_id, exc_info=True)
 
-    async def _watch_root(self, root_str: str, stop_ev: asyncio.Event) -> None:
-        from watchfiles import awatch
-
-        root = Path(root_str)
-        prefix = root_str.rstrip("/") + "/"
-        watch_filter = _make_watch_filter(prefix)
-
-        try:
-            async for changes in awatch(
-                root,
-                watch_filter=watch_filter,
-                stop_event=stop_ev,
-                debounce=int(max(100, min(2000, self.debounce_s * 1000.0))),
-                step=100,
-                recursive=True,
-            ):
-                if stop_ev.is_set():
-                    break
-                dirty = False
-                for _chg_type, changed_path in changes:
-                    invalidate_merkle_stat_cache(changed_path)
-                    rel = _extract_rel_under_prefix(changed_path, prefix)
-                    if not rel or should_ignore_watch_rel_path(rel):
-                        continue
-                    if is_sync_path_suppressed(root, rel):
-                        with self._lock:
-                            self._events_suppressed += 1
-                        continue
-                    dirty = True
-                if dirty:
-                    self._schedule_debounce(root_str)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            _log.debug("workspace awatch exited for %s", root_str, exc_info=True)
+    def _changed(self, paths: tuple[str, ...]) -> None:
+        """Files changed under the watched roots; anything in them when none is named."""
+        with self._lock:
+            loop, roots = self._loop, list(self._watched)
+        dirty = set() if paths else set(roots)
+        if not paths:
+            invalidate_merkle_stat_cache()
+        for path in paths:
+            invalidate_merkle_stat_cache(path)
+            for root_str in roots:
+                prefix = root_str.rstrip(os.sep) + os.sep
+                if path != root_str and not path.startswith(prefix):
+                    continue
+                if is_sync_path_suppressed(Path(root_str), path[len(prefix):]):
+                    with self._lock:
+                        self._events_suppressed += 1
+                else:
+                    dirty.add(root_str)
+        if loop is None:
+            return
+        for root_str in dirty:
+            with contextlib.suppress(RuntimeError):  # the loop is closing
+                loop.call_soon_threadsafe(self._schedule_debounce, root_str)
 
 
 _WATCHER_LOCK = threading.Lock()

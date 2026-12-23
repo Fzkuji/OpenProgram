@@ -1265,14 +1265,14 @@ def controller_process(store: SelfUpdateStore, record: UpdateRecord) -> tuple[in
     """``(pid, start token)`` of the process controlling a live update, while
     it still runs; ``None`` when none says it controls the update or the one
     that said so has ended."""
-    from openprogram.host._platform.processes import process_start_token
+    from openprogram.host._platform.processes import process_started_as
 
     try:
         said = json.loads((store.root / record.request.update_id / CONTROLLER).read_text(encoding="utf-8"))
         pid, started = int(said["pid"]), str(said["started"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return (pid, started) if process_start_token(pid) == started else None
+    return (pid, started) if process_started_as(pid, started) is not False else None
 
 
 # Controller entry ----------------------------------------------------------------

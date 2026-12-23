@@ -7,6 +7,8 @@ import logging
 import threading
 from typing import Any, Callable
 
+from openprogram.host._platform import background_passes
+
 _log = logging.getLogger(__name__)
 
 
@@ -20,6 +22,7 @@ class ReapReport:
     approvals_escalated: int = 0
     mcp_tokens_refreshed: int = 0
     sandboxes_reaped: int = 0
+    compaction_requests_dropped: int = 0
     errors: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -219,6 +222,15 @@ class IdleResourceReaper:
             errors.append(f"sandboxes: {type(exc).__name__}: {exc}")
             _log.debug("expired sandbox reap failed", exc_info=True)
 
+        compaction_requests_dropped = 0
+        try:
+            from openprogram.runtime.context.compaction.fork import drop_expired
+
+            compaction_requests_dropped = drop_expired()
+        except Exception as exc:
+            errors.append(f"compaction_requests: {type(exc).__name__}: {exc}")
+            _log.debug("expired compaction requests not dropped", exc_info=True)
+
         return ReapReport(
             lsp_closed=lsp_closed,
             mcp_disconnected=mcp_disconnected,
@@ -228,11 +240,12 @@ class IdleResourceReaper:
             approvals_escalated=approvals_escalated,
             mcp_tokens_refreshed=mcp_tokens_refreshed,
             sandboxes_reaped=sandboxes_reaped,
+            compaction_requests_dropped=compaction_requests_dropped,
             errors=tuple(errors),
         )
 
     def _loop(self) -> None:
-        while not self._stop.wait(timeout=self.interval_s):
+        while not background_passes.wait(self._stop, self.interval_s):
             try:
                 self.run_once()
             except Exception:

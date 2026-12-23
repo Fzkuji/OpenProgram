@@ -73,6 +73,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">功能</th><th scope="col">规则</th></tr></thead>
 <tbody>
+<tr><th scope="row">草稿归属</th><td>React 提交会话切换前，编辑始终写入当前可见会话。已聚焦的输入框先在原草稿上结束输入法组合输入，切换完成后恢复焦点。撤销、重做记录和待应用的选区不会带入下一个草稿。</td></tr>
 <tr><th scope="row">历史回溯</th><td>保留确切草稿；在最新一条之后按 Down 恢复。编辑回溯文本开始新一轮。状态按输入框所有者隔离，其他分栏不会重置。选择、修饰键方向、IME、文件和斜杠菜单优先。</td></tr>
 <tr><th scope="row">文件提及结果</th><td>绑定 token 位置和查询。查询变化即失效；Escape、替换或卸载后迟到的响应不能恢复。Escape 关闭直到 token 变化。</td></tr>
 <tr><th scope="row">提及查询中</th><td>Enter 和 Tab 保留草稿，不选择也不发送。Escape 可用。IME 和 Shift+Enter 保持编辑。没有超时或重试。</td></tr>
@@ -91,7 +92,7 @@
 <tr><th scope="row">清除错误</th><td>恢复到达运行或完成后，清除之前的续接错误元数据。重放修复已完成消息，不重新执行。</td></tr>
 <tr><th scope="row">取消</th><td>取消和终态事件移除待处理决策，重连后也一样。已过期的保持过期。Job 恢复只处理 Job 准入。再次暂停的操作不会凭旧答案重试。</td></tr>
 <tr><th scope="row">文件审批</th><td>文件编辑、写入和补丁审批绑定路径和内容，派发前和变更前都检查。目标变化或缺失时不写入；Agent 得到未执行结果，必须重读。不透明的 shell 命令不能声称有此保证。</td></tr>
-<tr><th scope="row">拒绝或过期</th><td>终态的拒绝或过期等待通过持久 DAG outbox 把结果投影到它的 assistant 节点，不执行也不开新轮；重放不重复。</td></tr>
+<tr><th scope="row">拒绝或过期</th><td>终态的拒绝或过期等待在<a href="../../runtime/execution/control.zh.html#owed-endings">应用它的执行的结束</a>时，把结果写进它的 assistant 节点，不执行也不开新轮；重复应用不会重复写入。</td></tr>
 <tr><th scope="row">终态释放</th><td>执行到达终态时释放活动会话的输入框，除非有更新的执行；回复的终态行以转录更新到达，不重新加载。续接打开新审批时发布到共享 WebSocket 事件流。</td></tr>
 <tr><th scope="row">同类</th><td>Claude Agent SDK 的无限期 <code translate="no">canUseTool</code> 等待、OpenCode <code translate="no">permission/next.ts</code>、Codex <code translate="no">tools/approvals.rs</code>。</td></tr>
 </tbody>

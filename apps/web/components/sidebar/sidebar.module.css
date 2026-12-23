@@ -90,13 +90,15 @@
 .list[data-wide-list="true"] :global(.ui-list-item) { padding-inline: 7px; }
 .list[data-wide-list="true"] .more { padding-left: 36px; }
 
-/* Concentric radii for wide multi-column cards (outside-in from the 10px
-   outer sidebar card `rounded-lg`): 10 (outer card) -> 8 (lane frame) ->
-   6 (project card and lane heading) -> 4 (session row) -> 2 (row action). */
+/* Rooms and corners of a wide list. One room, 8px, stands between every
+   nested layer: sidebar edge, lane frame, cards, and session rows inside a
+   card. Corners expand concentrically outward from the standard list-row
+   radius (--radius-lg = 10px): 6 (row action, inset 4px), 10 (session row),
+   18 (card and lane heading: 10 + 8), 26 (lane frame: 18 + 8). */
 .list[data-wide-list="true"] {
   --lane-gap: 8px;
-  --card-pad: 6px;
-  --ui-card-radius: var(--radius-sm);
+  --card-pad: 8px;
+  --ui-card-radius: calc(var(--radius-lg) + var(--card-pad));
 }
 :global([data-wide-list="true"]) .lane {
   margin-top: var(--lane-gap);
@@ -109,8 +111,8 @@
   padding: var(--card-pad);
   break-inside: avoid;
   border-radius: var(--ui-card-radius);
-  --ui-list-radius: var(--radius-xs);
-  --ui-list-action-radius: var(--radius-2xs);
+  --ui-list-radius: var(--radius-lg);
+  --ui-list-action-radius: calc(var(--radius-lg) - var(--ui-list-action-inset));
 }
 :global([data-wide-list="true"]) :global([data-project-columns="grid"]) > .projectGroup {
   margin-bottom: 0;
@@ -160,22 +162,47 @@
 .list :global([data-conv-row][data-flip-lifted]) { border-radius: var(--ui-list-radius); background: var(--color-sidebar); }
 .list[data-wide-list="true"] :global([data-conv-row][data-flip-lifted]) { background: color-mix(in srgb, var(--text-primary) 3.5%, var(--color-sidebar)); }
 /* Shared stacking order inside #convList / .navGroup (both `isolate`):
-   -2 lane frame, -1 project card, 1 sliding <ActivePill>, 2 row icons & labels.
+   -2 lane frame, -1 project card, 0 sliding <HoverPill>, 1 sliding <ActivePill>,
+   2 row icons & labels.
    Because .ui-list-item is flex, `z-index: 2` applies directly to all flex items
    and absolute action slots without altering their positioning. */
 .card, .frameBox { position: absolute; z-index: -1; inset: 0; pointer-events: none; }
 .frameBox { z-index: -2; }
+.list :global([data-hover-pill]),
+.navGroup :global([data-hover-pill]),
+.navLine :global([data-hover-pill]) {
+  z-index: 0;
+  will-change: transform, opacity;
+  transition: transform 75ms cubic-bezier(0.2, 0.9, 0.2, 1), opacity 50ms ease-out;
+}
+.list :global([data-hover-pill][data-snap="true"]),
+.navGroup :global([data-hover-pill][data-snap="true"]),
+.navLine :global([data-hover-pill][data-snap="true"]) {
+  transition: opacity 50ms ease-out;
+}
+.list :global([data-hover-pill][data-click-fade="true"]),
+.navGroup :global([data-hover-pill][data-click-fade="true"]),
+.navLine :global([data-hover-pill][data-click-fade="true"]) {
+  transition: opacity 80ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .list :global([data-hover-pill]),
+  .navGroup :global([data-hover-pill]),
+  .navLine :global([data-hover-pill]) {
+    transition: none;
+  }
+}
 .list :global([data-active-pill]),
 .navGroup :global([data-active-pill]),
 .navLine :global([data-active-pill]) { z-index: 1; }
-.list :global(.ui-list-item) > :not(:global([data-active-pill])),
-.navGroup :global(.ui-list-item) > :not(:global([data-active-pill])),
-.navLine :global(.ui-list-item) > :not(:global([data-active-pill])) { z-index: 2; }
+.list :global(.ui-list-item) > :not(:global([data-active-pill])):not(:global([data-hover-pill])),
+.navGroup :global(.ui-list-item) > :not(:global([data-active-pill])):not(:global([data-hover-pill])),
+.navLine :global(.ui-list-item) > :not(:global([data-active-pill])):not(:global([data-hover-pill])) { z-index: 2; }
 .card { transform-origin: 0 0; border-radius: var(--ui-card-radius); background: color-mix(in srgb, var(--text-primary) 3.5%, var(--color-sidebar)); }
 /* The frame's size moves, and a change of size is laid out in each frame: of
    this box alone, not of the list around it. */
 .frameBox { inset: -1px; contain: layout size; }
-.frame { position: absolute; inset: 0; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.frame { position: absolute; inset: 0; border: 1px solid var(--border); border-radius: calc(var(--ui-card-radius) + var(--lane-gap)); }
 /* Others make room for a carried project or chat, and ease back with the list when it lands. */
 :global([data-carrying]) .projectGroup:not([data-dragging]) { transition: transform var(--motion-slow) cubic-bezier(0.2, 0.8, 0.2, 1); }
 /* A chat carried over this project: a frame round the whole project,
@@ -193,15 +220,15 @@
   pointer-events: none;
 }
 :global([data-wide-list="true"]) .projectGroup[data-drop-target]::after { border-radius: var(--ui-card-radius); }
-/* Conversation rows use one sliding <ActivePill> for selection; hovering an
-   unselected row brightens its label instead of painting a second gray box,
-   so switching sessions always moves one single pill without double-gray overlap. */
+/* Conversation rows use sliding <HoverPill> / <ActivePill> surfaces; keep the
+   row's own hover background transparent so ONLY the sliding pill paints the
+   hover fill (zero double-gray overlap) while the label brightens. */
 .list :global([data-conv-row]):not([data-selected="true"]):not([data-menu-open]):hover {
   background: transparent;
   color: var(--text-bright);
 }
-/* Primary nav rows also share one <ActivePill>; brighten unselected links on
-   hover instead of painting a second gray box beside the active pill. */
+/* Primary nav rows also share sliding <HoverPill> / <ActivePill> surfaces; keep
+   the link's own hover background transparent so only the sliding pill paints. */
 .navGroup :global(.ui-list-item):not(.hasPill):hover {
   background: transparent;
   color: var(--text-bright);
@@ -269,12 +296,15 @@
 }
 
 /* The conversation list before the server's list has come (list-skeleton.tsx):
-   rows of a real row's height, a faint pulsing bar where the title goes.
-   Six small bars, so the pulse costs nothing worth counting. */
+   rows of a real row's height, a faint bar where the title goes. It pulses
+   while the list is read and no longer: the page restyles a pulsing bar in
+   every frame it makes, whether or not the bar is in view. */
 .skeletonBar {
   height: 10px;
   border-radius: var(--radius-sm);
   background: var(--bg-tertiary);
+}
+.skeletonBar[data-pulse] {
   animation: skeletonPulse 1.4s ease-in-out infinite;
 }
 @keyframes skeletonPulse {
@@ -282,7 +312,7 @@
   50% { opacity: 0.45; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .skeletonBar { animation: none; }
+  .skeletonBar[data-pulse] { animation: none; }
 }
 
 /* A wide sidebar: New chat, Search (a bounded field beside New chat that
@@ -357,7 +387,7 @@
   font-weight: 700;
   line-height: 15px;
   text-align: center;
-  color: var(--theme-scene-gradient-light-ink);
+  color: var(--status-needs-input-ink);
   background: var(--status-needs-input);
 }
 /* Part of the icon, so it goes where that goes, and fades in as it sets out.

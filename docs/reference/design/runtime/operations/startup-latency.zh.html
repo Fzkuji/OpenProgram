@@ -28,7 +28,7 @@
 </table>
 
 <h2 id="handover">替换运行中的 Worker</h2>
-<p>启动的大部分时间在导入。替换运行中的 Worker（更新、<code translate="no">openprogram restart</code>）时，下一个 Worker 在旧的仍在服务时就把导入做完（<code translate="no">operations/worker/handover.py</code>）。</p>
+<p>启动的大部分时间在导入。替换运行中的 Worker（更新、<code translate="no">openprogram restart</code>、<a href="../../distribution/dev-instance.zh.html#what-a-deploy-restarts">开发版部署</a>）时，下一个 Worker 在旧的仍在服务时就把导入做完（<code translate="no">operations/worker/handover.py</code>）。</p>
 <ol class="flow fig-narrow">
   <li><strong>请求</strong><small><code translate="no">worker.handover</code> 写明运行中的 Worker</small></li>
   <li class="via">它继续服务</li>
@@ -44,7 +44,7 @@
 <tr><th scope="row">被中断的运行</th><td>取得锁之后收尾，范围是那一刻之前开始的全部运行（<code translate="no">lock.claimed_at</code>），而不是进程启动之前：接替者已经在运行时，旧 Worker 还在跑轮次</td></tr>
 <tr><th scope="row">一个请求</th><td>只写一个 Worker，有效十分钟。发现锁在别的 Worker 手里或没有请求的进程，像任何第二个 Worker 一样退出</td></tr>
 <tr><th scope="row">停止</th><td><code translate="no">worker stop</code> 先撤回请求，停止后的 Worker 不会有接替者跟上来</td></tr>
-<tr><th scope="row">接替者失败</th><td>这时什么都还没停。调用方停止 Worker，再启动下一个</td></tr>
+<tr><th scope="row">接替者失败</th><td>这时什么都还没停。调用方停止 Worker，再启动下一个。开发版部署则最多等接替者 480 秒，失败时让运行中的 Worker 继续</td></tr>
 <tr><th scope="row">服务管理器</th><td>launchd 用<a href="../self-update.zh.html#launcher">第二个任务</a>运行接替者。systemd 单元和 Windows 计划任务各只运行一个进程，由管理器重启</td></tr>
 </tbody>
 </table>
@@ -65,24 +65,81 @@
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">加载什么</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">provider_sdks</code></th><td>正在用的模型的 SDK：默认对话模型和每个 Agent 固定的模型，按 API 对应到 <code translate="no">openai</code>、<code translate="no">anthropic</code>、<code translate="no">google.genai</code> 及其 resources 模块。没人用的 Provider 的 SDK 不加载</td></tr>
-<tr><th scope="row"><code translate="no">turn_modules</code></th><td>轮次运行时和 computer use 的 Provider 注册表</td></tr>
+<tr><th scope="row"><code translate="no">turn_modules</code></th><td>轮次运行时、computer use 的 Provider 注册表，以及轮次在函数内部才导入的模块（<code translate="no">prewarm._TURN_MODULES</code>）：接收消息、构建上下文、循环及其请求。留给第一条消息时要加载 154 个模块，其中 75 个在事件循环上；现在是 36 个和 1 个。清单漏了模块时，<code translate="no">first_send</code> 的计数工作量会显示出来</td></tr>
 <tr><th scope="row"><code translate="no">computer_use_frameworks</code></th><td>macOS 辅助功能和截屏框架，只在 computer use 报告可用时</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">选择</th></tr></thead>
 <tbody>
-<tr><th scope="row">随第一个回答</th><td>打开的页面或另一台设备需要的：收尾被中断的运行、函数列表、mesh、局域网和 WSL 监听、到其他机器的连接</td></tr>
+<tr><th scope="row">随第一个回答</th><td>打开的页面或另一台设备需要的：收尾被中断的运行</td></tr>
+<tr><th scope="row">首个页面拿到列表或一个对话之后</th><td>mesh，只在<a href="idle-work.zh.html#mesh">用到它</a>的电脑上：约 130 个模块，在线程里加载。没有人打开页面时在三秒后。局域网和 WSL 监听、到其他机器的连接：页面之后两秒，没有页面时三秒。页面之后半秒，或者没有页面时 1.5 秒，启动 Job runner。页面自己的请求，包括文件夹的 Git 状态，两者都不需要（<code translate="no">first_page.BEFORE_SERVICES</code>）。函数列表也在这时发送，它要导入全部 Program</td></tr>
 <tr><th scope="row">首个页面之后两秒</th><td>Worker 自己的循环，一个接一个：通知、项目发现、跟踪其他 Agent 的对话、搜索索引、内置 Agent 更新。没有人打开时为三秒。和第一个回答同时启动时，它们让回答晚 0.2 到 0.7 秒</td></tr>
-<tr><th scope="row">首个页面之后四秒</th><td>上面的预热、更新检查和 harness 扫描。没有人打开时为二十秒。这些时间在 <code translate="no">interfaces/server/server_runtime/first_page.py</code></td></tr>
+<tr><th scope="row">首个页面之后四秒</th><td>上面的预热、更新检查、harness 扫描；源码检出的文档页改过时，还有文档站点的构建。后两项在辅助主机里运行。没有人打开时为二十秒。这些时间在 <code translate="no">interfaces/server/server_runtime/first_page.py</code></td></tr>
 <tr><th scope="row">线程切换间隔</th><td>Worker 里为 0.5 ms。唯一的事件循环线程每次醒来都要在每个忙线程后面等大约一个间隔：八个忙线程时 Python 默认的 5 ms 下中位数 68 ms，0.5 ms 下 8 ms</td></tr>
 <tr><th scope="row">新基础层的库：编译</th><td>产品运行时只带 Python 源码，并且用 <code translate="no">-B</code> 运行，所以每次启动都要把标准库和各个 SDK 重新编译一遍。现在每个基础层只编译一次。下载包里不带字节码；已封存的 <code translate="no">openprogram</code> 包保持构建时的样子</td></tr>
 <tr><th scope="row">新基础层的库：首次加载</th><td>操作系统在任何进程第一次加载某个原生库时检查它：在 macOS 上，一个新基础层的框架和 SDK 合计超过十秒，期间一直占着解释器。由另一个进程把它们全部加载一次</td></tr>
-<tr><th scope="row">谁来做这两件事</th><td><code translate="no">operations/worker/library_readiness.py</code>，在单独的低优先级进程里，记录放在基础层中：在本机<a href="../self-update.zh.html#build">构建</a>版本时；如果没有构建准备过这个基础层，例如首次安装，就由 Worker 在首个页面之后做</td></tr>
-<tr><th scope="row">Harness 扫描</th><td>对其他 Agent 会话文件的第一次扫描在自己的低优先级进程里运行（<code translate="no">python -m openprogram.models.usage.harnesses</code>）；之后只读有变化的部分，在 Worker 里运行</td></tr>
+<tr><th scope="row">谁来做这两件事</th><td><code translate="no">operations/worker/library_readiness.py</code>，在单独的低优先级进程里，记录放在基础层中：在本机<a href="../self-update.zh.html#build">构建</a>版本时；如果没有构建准备过这个基础层，例如首次安装，就由 Worker 在首个页面之后做。记录的是除 <code translate="no">openprogram</code> 以外已安装的发行包，所以没有改动库的部署不会重做这两件事。开发版部署在依赖变了时预先做</td></tr>
+<tr><th scope="row">Harness 扫描</th><td>其他 Agent 的会话文件在低优先级的<a href="worker-processes.html#utility-host">辅助主机</a>里读取：首个页面之后读一次，每步约 2 秒；之后用量页请求时只读有变化的部分</td></tr>
 </tbody>
 </table>
 <p>PDF 工具的可用性检查改用 <code translate="no">importlib.util.find_spec</code>，不再导入 pypdf，列出工具时完全不加载它。</p>
+
+<h2 id="first-seconds">端口应答后的最初几秒</h2>
+<p>所有请求由一个事件循环回答，所有线程共用一个解释器。启动在这时要做的工作，要么不在事件循环上，要么不再重复，要么排在页面之后。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">工作</th><th scope="col">以前</th><th scope="col">现在</th></tr></thead>
+<tbody>
+<tr><th scope="row">查找 Office 服务</th><td>每个请求都查，第一次查找会在事件循环上导入全部 Program</td><td>只有 Host 指向 Office 主机的请求才查，并且在线程里查（<code translate="no">OwnerAuthMiddleware</code>）</td></tr>
+<tr><th scope="row">启动之前就已结束的 Job</th><td>每个都重新收尾一次；调度器启动前，全部对话的 Job 要列出四遍</td><td>准入和占用都已释放的 Job 不再处理。调度器启动前，只遍历一次，结束旧版 Worker 留下的、没有准入记录却仍显示运行中的 Job，再处理准入仍未释放的 Job；其余的留给五秒后开始的对账线程（<code translate="no">JobRunner(stored_jobs_later=True)</code>）</td></tr>
+<tr><th scope="row">运行表的锁</th><td>读取有 Job 的对话时几乎一直被占用，对话列表在事件循环上等它</td><td>每读完一个对话就空出片刻；列表在线程里读取未回答的问题</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">测量，6 对的中位数</th><th scope="col">以前</th><th scope="col">现在</th></tr></thead>
+<tbody>
+<tr><th scope="row">进程启动到端口应答</th><td>2.4 秒</td><td>2.4 秒</td></tr>
+<tr><th scope="row">端口应答到对话列表</th><td>1.9 秒</td><td>1.4 秒</td></tr>
+<tr><th scope="row">端口应答到第一个对话</th><td>2.4 秒</td><td>2.0 秒</td></tr>
+<tr><th scope="row">第一次 <code translate="no">load_session</code> 本身</th><td>0.7 秒</td><td>1.6 秒</td></tr>
+<tr><th scope="row">端口应答到文件夹的 Git 状态</th><td>11.1 秒</td><td>1.9 秒</td></tr>
+<tr><th scope="row">端口应答到 harness 列表</th><td>10.5 秒</td><td>5.7 秒</td></tr>
+<tr><th scope="row">端口应答到全部服务运行</th><td>10.6 秒</td><td>3.3 秒</td></tr>
+<tr><th scope="row">事件循环最长的停顿</th><td>1.34 秒（1.0 到 1.6）</td><td>0.07 秒（0 到 0.1）</td></tr>
+</tbody>
+</table>
+<p class="note">Apple 芯片的 Mac 上交替运行的试验 Worker：500 个合成对话，每个 20 条消息，其中 125 个共有 375 个已结束的 Job，字节码已编译。负载为 35 到 51，所以这不是空闲电脑上的用时。</p>
+<p class="note">加入对没有准入记录的 Job 的遍历后，在 14 核电脑上又测了 6 对，其间负载在 13 到 56 之间变化。改动前后：从端口应答到对话列表 1.1 秒和 1.0 秒，到首个对话 1.3 秒和 1.4 秒，到文件夹的 Git 状态 4.3 秒和 1.3 秒，到所有服务运行 4.0 秒和 2.6 秒。</p>
+<p class="note">首个 <code translate="no">load_session</code> 本身从 0.4 秒变为 1.2 秒；最长停顿从 0.63 秒变为 0.06 秒，最多 0.14 秒。</p>
+<p>第一次对话请求本身变长，是因为以前在停顿里先导入的模块现在由它导入。对话到达的时间与以前大致相同，或最多提前半秒。</p>
+
+<h3 id="first-requests">首个页面请求什么</h3>
+<p>页面打开时发出约四十个请求。它们共用一个解释器，所以在对话列表之前回答的每个请求都会推迟它。由此有三条规则：屏幕上不显示的内容之后再请求；以前的 Worker 算出的结果连同来源的状态一起保存；同一内容不请求两次。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">请求</th><th scope="col">以前的代价</th><th scope="col">现在</th></tr></thead>
+<tbody>
+<tr><th scope="row">socket 的最初几帧</th><td>第一帧导入全部 Program；等待 Job runner 的帧拖住它们之后的帧，包括对话列表</td><td>不加载 Program 就能回答。需要服务的帧在连接旁等待（<a href="../../ui/turn-lifecycle/websocket-command-lifecycle.html">WebSocket 命令</a>）</td></tr>
+<tr><th scope="row"><code translate="no">/api/live-control/status</code></th><td>授权检查会加载捕获框架</td><td>页面请求 <code translate="no">/api/live-control/supported</code>，不加载任何框架</td></tr>
+<tr><th scope="row"><code translate="no">/api/commands</code>、<code translate="no">/api/skills</code>、<code translate="no">/resources</code>、<code translate="no">/native-window</code>、<code translate="no">/api/chat/rewind_marks</code></th><td>页面一打开就读取，有的多达三次</td><td>列表和打开的对话到达之后再读取（<a href="../../ui/performance-architecture.html#loading">网页端的顺序</a>）；回退标记和原生窗口只读一次</td></tr>
+<tr><th scope="row"><code translate="no">/api/programs/logic</code>、<code translate="no">/api/programs/explorer</code></th><td>重新分析源码，分别用 1.6 秒和 0.3 秒处理器时间</td><td>源码没有变化时使用保存的回答（<a href="../../ui/programs/programs-explorer-template.html">Programs 浏览器</a>）</td></tr>
+<tr><th scope="row"><code translate="no">/api/mcp/servers</code></th><td>没有服务器可列，也要导入 MCP SDK</td><td>用到服务器之前，不加载它就能回答</td></tr>
+<tr><th scope="row">所有主题再读一次</th><td>页面在 Worker 启动时打开，Worker 回答无法判断页面错过了什么</td><td><code translate="no">changes_since</code> 从 Worker 回答该页面的时刻算起</td></tr>
+<tr><th scope="row">脚本和样式</th><td>每个都在事件循环上和约 600 条 API 路由比较</td><td>在所有者检查之后、路由之前应答（<a href="../reliability/web-runtime-reliability.html#answering">应答一个请求</a>）</td></tr>
+<tr><th scope="row"><code translate="no">/healthz</code> 和第一个页面</th><td>第一次请求加载 HTTP 客户端库和网关 Agent，占用事件循环 0.3 秒</td><td>应答时不加载它们</td></tr>
+</tbody>
+</table>
+<p>除了这些请求，每次启动还要读取每个对话的记录，查找 Job、通知和变过的注册表行。现在，每个对话有哪些状态文件、每个注册表行由什么生成，都<a href="../session/storage.html">保存在注册表旁边</a>，并与日志比较。已结束 Job 的运行行只读一次，不再读两次。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">测量，8 对的中位数</th><th scope="col">以前</th><th scope="col">现在</th></tr></thead>
+<tbody>
+<tr><th scope="row">端口应答起 10 秒内 Worker 的处理器时间</th><td>6.9 秒</td><td>4.2 秒</td></tr>
+<tr><th scope="row">端口应答起 20 秒内 Worker 的处理器时间</th><td>8.0 秒</td><td>4.4 秒</td></tr>
+<tr><th scope="row">对话列表，从请求算起</th><td>6.7 秒</td><td>0.24 秒</td></tr>
+<tr><th scope="row">打开的对话，从请求算起</th><td>7.2 秒</td><td>1.4 秒</td></tr>
+</tbody>
+</table>
+<p class="note">在 14 核 Mac 上交替运行试验 Worker，用真实页面打开，负载 7 到 52：500 个合成对话，其中 125 个有 Job，另有导入的对话。以前的版本在十秒后往往还有工作没做完，所以第一行的旧值偏低。这不是空闲电脑上的用时。</p>
+<p class="note">新版本第一次启动时重新生成保存的回答和行，只有一次，约 2 秒处理器时间，大部分在首个页面之后。</p>
 
 <h2 id="copied">复制来的档案</h2>
 <p>对话的检查点记着它的日志读到了哪里。</p>
@@ -120,5 +177,5 @@
 </table>
 
 <h2 id="status">实现状态</h2>
-<p>第二个 launchd 任务只用 <code translate="no">launchctl</code> 的替身测试过，两个真实任务之间的接替还没有观察到。读取每个对话的 Job 的时间随对话数量增长。没有 Worker 在运行时的启动和以前一样久。</p>
+<p>第二个 launchd 任务只用 <code translate="no">launchctl</code> 的替身测试过，两个真实任务之间的接替还没有观察到。调度器启动前仍要读取所有运行过 Job 的对话的日志，用时随这些对话的数量增长。没有 Worker 在运行时的启动和以前一样久。</p>
 <p>未改动：开发检出里 Worker 启动时还会运行 <code translate="no">git rev-parse</code> 取版本，并扫描文档目录找最新文件；安装后的运行时两者都不做。TUI 内 Node 和 Ink 的启动没有做剖析。</p>

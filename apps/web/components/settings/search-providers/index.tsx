@@ -7,10 +7,13 @@
  */
 import { useCallback, useMemo, useState } from "react";
 import { LayoutGroup } from "framer-motion";
+import { ArrowLeft } from "lucide-react";
 
 import { SettingsPage } from "../settings-ui";
 import styles from "../providers/provider-pane.module.css";
+import { Button } from "@/components/ui/button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { ManageEmptyState } from "@/components/ui/manage-page";
 import { SearchInput } from "@/components/ui/search-input";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { invalidate, refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
@@ -31,6 +34,7 @@ export function SearchProvidersSection() {
   const providers = data?.providers ?? NO_PROVIDERS;
   const defaultId = data?.default ?? null;
   const [picked, setPicked] = useState<string | null>(null);
+  const [mobileView, setMobileView] = useState<"list" | "detail">("list");
   const [search, setSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,10 +101,10 @@ export function SearchProvidersSection() {
       bodyClassName="gap-0 overflow-hidden p-0"
       wide
     >
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert" className="border-b border-border px-5 py-3 text-fs-sm text-destructive">{error}</p>}
       {data ? (
         <div className={`${styles.providersLayoutWrap} h-full min-h-0`}>
-          <div className={styles.providersLayout}>
+          <div className={styles.providersLayout} data-mobile-view={mobileView}>
             <div className={styles.providersSidebar}>
               <div className="p-[0_0_8px]">
                 <div className="flex items-center w-full min-w-0">
@@ -123,7 +127,7 @@ export function SearchProvidersSection() {
                           key={p.id}
                           p={p}
                           active={selectedId === p.id}
-                          onSelect={() => setSelectedId(p.id)}
+                          onSelect={() => { setSelectedId(p.id); setMobileView("detail"); }}
                         />
                       ))}
                     </>
@@ -136,16 +140,30 @@ export function SearchProvidersSection() {
                           key={p.id}
                           p={p}
                           active={selectedId === p.id}
-                          onSelect={() => setSelectedId(p.id)}
+                          onSelect={() => { setSelectedId(p.id); setMobileView("detail"); }}
                         />
                       ))}
                     </>
+                  )}
+                  {active.length === 0 && inactive.length === 0 && (
+                    <ManageEmptyState
+                      compact
+                      dense
+                      title={text("No matching backends", "没有匹配的搜索后端")}
+                      description={text("Try another backend name.", "换一个搜索后端名称试试。")}
+                    />
                   )}
                 </div>
               </LayoutGroup>
             </div>
 
             <div className={styles.detail}>
+              <div className={styles.mobileBackBar}>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setMobileView("list")}>
+                  <ArrowLeft size={14} aria-hidden="true" />
+                  {text("Backends", "搜索后端")}
+                </Button>
+              </div>
               {selected ? (
                 <SearchProviderDetail
                   provider={selected}

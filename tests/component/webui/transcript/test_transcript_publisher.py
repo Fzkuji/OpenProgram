@@ -431,3 +431,26 @@ def test_open_imported_reply_publishes_row_upserts_while_running_and_settles(cha
     assert settled
     assert settled[-1]["row"]["status"] == "done"
     assert settled[-1]["row"]["content"] == "Partial answer\n\nAll done."
+
+
+def test_a_long_turn_that_ends_goes_out_as_an_update_not_a_gap(chat) -> None:
+    result = "line of output\n" * 1500
+    rows = Rows(chat)
+    rows.turn("a", extra={"blocks": [
+        {"type": "tool", "tool": "read", "tool_call_id": f"c{at}", "input": "{}", "result": result} for at in range(40)
+    ]})
+    for at in range(40):
+        rows.add(f"a_reply_t_c{at}", "tool", result, chain=False, function="read", caller="a_reply", predecessor="a_reply",
+                 extra={"tool_use": {"tool_call_id": f"c{at}"}})
+    rows.finish("a_reply")
+    chat.client_read("open")
+    chat.wait_published()
+    chat.timeline.clear()
+    assert 40 * len(result) > publisher.MAX_UPDATE_BYTES
+    chat.sessions.update_node(chat.session_id, "a_reply", output="the answer")
+    chat.wait_published()
+    frames = [step["frame"]["type"] for step in chat.timeline if "frame" in step]
+    assert "transcript_gap" not in frames
+    [change] = _changes(chat)
+    assert change["kind"] == "row_upsert" and change["row"]["content"] == "the answer"
+    assert len(change["row"]["blocks"]) == 40 and change["row"]["blocks"][-1]["result"] == result

@@ -8,6 +8,7 @@ import { approvalDisplayText, COMMAND_TOOLS, readSandboxEscalation, type Sandbox
  */
 
 import { useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { SolarIcon } from "@/components/solar-icons";
 import { ExecutionDetails, OperationCode } from "./approvals/operation-code";
 import { ComputerUseApproval } from "./approvals/computer-use-approval";
@@ -19,6 +20,7 @@ import { BotGlyph } from "@/components/avatar/bot/bot-glyph";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
@@ -27,11 +29,14 @@ import { SimpleSelect } from "@/components/ui/select";
 
 import type { PendingDecision, AskOne, FormFieldSchema } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { platformKeyCaps, useIsMacPlatform } from "@/lib/shortcut-keys";
+import { cn } from "@/lib/utils";
 
 import styles from "./question-mode.module.css";
 import { useWaitAnswer } from "./use-wait-answer";
 import { AnswerSummary } from "./answer-summary";
 import { useDecisionDrafts, type DecisionDraft, type DecisionAnswer } from "@/lib/chat/decisions/decision-drafts";
+import { submittedAnswer } from "@/lib/chat/decisions/decision-submissions";
 import approvalStyles from "../approval/approval-mode.module.css";
 import formStyles from "./form-mode.module.css";
 
@@ -135,6 +140,8 @@ function stepAnswered(step: Step, a: Answer): boolean {
 
 export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
   const { text } = useTranslation();
+  const isMac = useIsMacPlatform();
+  const submitShortcut = platformKeyCaps("⌘ ↵", isMac);
   const [discussionPending, setDiscussionPending] = useState(false);
   const { sendAnswer, submission, answerPending, answerLocked } = useWaitAnswer(q, onResolve);
 
@@ -249,6 +256,14 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
       if (e.ctrlKey || e.metaKey) { e.preventDefault(); void sendDiscussion(); }
       return;
     }
+    if (cur?.kind === "approval" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (!answerPending && !(answerLocked && submission?.command.action !== "execution.wait.answer")) {
+        patch(0, { pick: "once" });
+        void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "once" });
+      }
+      return;
+    }
     if (target.tagName === "TEXTAREA") return;
     if (target.closest("button") && !e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
@@ -256,6 +271,10 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
   }
 
   if (!cur) return null;
+
+  const extraScopes = cur.kind === "approval"
+    ? (["session", "always", "always_path"] as const).filter((scope) => cur.allowedScopes?.includes(scope))
+    : [];
 
   return (
     <div className={styles.panel} data-question-card onKeyDown={onKey}>
@@ -271,16 +290,16 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
           ? text("Deny with a note", "拒绝并说明") : text("Discuss this request", "讨论这个请求"))
           : cur.kind === "approval" ? text("Approval required", "需要批准") : cur.prompt}</div>
         <div className={styles.headerActions}>
-          <Button type="button" variant="ghost" size="icon-xs" aria-expanded={!collapsed}
-            aria-label={collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求")}
-            onClick={() => updateDraft({ collapsed: !collapsed })}>
-            {collapsed ? <SolarIcon name="alt-arrow-right" size={16} /> : <SolarIcon name="alt-arrow-down" size={16} />}
-          </Button>
-          {!collapsed && <Button type="button" variant="ghost" size="icon-xs"
-            aria-label={text("Hide request", "收起请求")} onClick={() => updateDraft({ collapsed: true })}><SolarIcon name="close-circle" size={16} /></Button>}
+          <HoverTip label={collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求")}>
+            <Button type="button" variant="ghost" size="icon-xs" aria-expanded={!collapsed}
+              aria-label={collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求")}
+              onClick={() => updateDraft({ collapsed: !collapsed })}>
+              <ChevronRight size={14} className={cn("op-disclosure-chev", !collapsed && "rotate-90")} aria-hidden="true" />
+            </Button>
+          </HoverTip>
         </div>
       </div>
-      {!collapsed && <>
+      <MotionDrawer open={!collapsed}>
       {submission && <div className={styles.submissionStatus} role="status" aria-live="polite" data-answer-status={submission.status}>
         {answerPending ? text("Submitting answer…", "正在提交回答…") : submission.error}
       </div>}
@@ -289,8 +308,8 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
           <StepBody step={cur} answer={curAns} onChange={(a) => patch(0, a)} />
         ) : discussionOpen ? (
           <AnswerSummary decision={q} answer={undefined} />
-        ) : answerLocked && submission?.command.payload.answer !== undefined ? (
-          <AnswerSummary decision={q} answer={submission.command.payload.answer} />
+        ) : answerLocked && submittedAnswer(submission) !== undefined ? (
+          <AnswerSummary decision={q} answer={submittedAnswer(submission)} />
         ) : (
           <div className={styles.questionList}>
             {q.kind === "ask_many" && q.prompt && <div className={styles.groupPrompt}>{q.prompt}</div>}
@@ -305,14 +324,14 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
             <Textarea className={styles.discussionInput} autoFocus rows={4} value={feedback} readOnly={feedbackLocked}
               onChange={(event) => setFeedback(event.target.value)}
               placeholder={cur.kind === "approval"
-                ? text("Tell the agent what to do instead, e.g. keep build/ and just run npm run build", "告诉 agent 应该怎么做，例如：别删 build，直接 npm run build")
+                ? text("Tell the Agent what to do instead, e.g. keep build/ and just run npm run build", "告诉 Agent 应该怎么做，例如：别删 build，直接 npm run build")
                 : text("Add your question, concern, or a different approach…", "写下你的问题、顾虑，或希望调整的地方…")} />
             <span className={formStyles.hint}>
               {feedbackLocked && !discussionPending
                 ? text("Not confirmed yet. Retry to confirm the same feedback.", "尚未确认，请重试发送同一条反馈。")
                 : cur.kind === "approval"
-                  ? text("This note goes to the agent with the denial; it continues as you say.", "这条说明会随拒绝一起交给 agent，它会按你的说明继续。")
-                  : text("This goes straight to the agent; it answers you before going on.", "这段话会直接交给 agent，它会先回应你再继续。")}
+                  ? text("This note goes to the Agent with the denial; it continues as you say.", "这条说明会随拒绝一起交给 Agent，它会按你的说明继续。")
+                  : text("This goes straight to the Agent; it answers you before going on.", "这段话会直接交给 Agent，它会先回应你再继续。")}
             </span>
           </label>
         )}
@@ -320,28 +339,39 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
         <div className={`${styles.actions} ${styles.footer}`} role="group" aria-label={text("Decision actions", "答复操作")}>
           {cur.kind === "approval" && !discussionOpen && (
             <div className={styles.actionButtons}>
-              <Button type="button" variant="elevated" size="icon" disabled={answerLocked}
-                onClick={() => setDiscussionOpen(true)} aria-label={text("Deny with a note", "拒绝并说明")}>
-                <SolarIcon name="chat-round-dots" size={15} aria-hidden="true" />
-              </Button>
-              <Button type="button" variant="elevated"
+              <HoverTip label={text("Deny with a note", "拒绝并说明")}>
+                <Button type="button" variant="elevated" size="icon" disabled={answerLocked}
+                  onClick={() => setDiscussionOpen(true)} aria-label={text("Deny with a note", "拒绝并说明")}>
+                  <SolarIcon name="chat-round-dots" size={16} aria-hidden="true" />
+                </Button>
+              </HoverTip>
+              <Button type="button" variant="elevated" data-choice-number="2"
+                aria-label={text("Deny", "拒绝")}
                 disabled={answerPending || (answerLocked && submission?.command.action !== "execution.wait.decline")}
                 onClick={() => { patch(0, { pick: "deny" }); void sendAnswer("execution.wait.decline"); }}>
                 {text("Deny", "拒绝")}
+                <Kbd aria-hidden="true">2</Kbd>
               </Button>
-              {(["session", "always", "always_path"] as const).filter(scope => cur.allowedScopes?.includes(scope)).map(scope => (
-                <Button key={scope} type="button" variant="elevated"
-                  disabled={answerLocked}
-                  onClick={() => { patch(0, { pick: scope }); void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope }); }}>
-                  {scope === "session" ? text("Allow this conversation", "允许此对话")
-                    : scope === "always" ? text("Always allow", "始终允许") : text("Always allow this path", "始终允许此路径")}
-                </Button>
-              ))}
-              <Button type="button"
+              {extraScopes.map((scope, idx) => {
+                const scopeLabel = scope === "session" ? text("Allow this conversation", "允许此对话")
+                  : scope === "always" ? text("Always allow", "始终允许") : text("Always allow this path", "始终允许此路径");
+                return (
+                  <Button key={scope} type="button" variant="elevated" data-choice-number={String(idx + 3)}
+                    aria-label={scopeLabel}
+                    disabled={answerLocked}
+                    onClick={() => { patch(0, { pick: scope }); void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope }); }}>
+                    {scopeLabel}
+                    <Kbd aria-hidden="true">{idx + 3}</Kbd>
+                  </Button>
+                );
+              })}
+              <Button type="button" data-choice-number="1"
+                aria-label={answerPending ? text("Sending…", "提交中…") : text("Allow once", "同意")}
                 disabled={answerPending || (answerLocked && submission?.command.action !== "execution.wait.answer")}
                 aria-busy={answerPending}
                 onClick={() => { patch(0, { pick: "once" }); void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "once" }); }}>
                 {answerPending ? text("Sending…", "提交中…") : text("Allow once", "同意")}
+                <Kbd aria-hidden="true">1</Kbd>
               </Button>
             </div>
           )}
@@ -349,21 +379,26 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
             <Button type="button" variant="elevated" disabled={feedbackLocked}
               onClick={() => setDiscussionOpen(false)}>{text("Cancel", "取消")}</Button>
             <Button type="button"
+              aria-label={discussionPending ? text("Sending…", "发送中…") : feedbackLocked
+                ? text("Retry", "重试") : cur.kind === "approval"
+                  ? text("Deny and send", "拒绝并发送") : text("Send discussion", "发送讨论")}
               disabled={discussionPending || !feedback.trim()} aria-busy={discussionPending}
               onClick={() => void sendDiscussion()}>
               {discussionPending ? text("Sending…", "发送中…") : feedbackLocked
                 ? text("Retry", "重试") : cur.kind === "approval"
                   ? text("Deny and send", "拒绝并发送") : text("Send discussion", "发送讨论")}
-              <Kbd aria-hidden="true">Ctrl ↵</Kbd>
+              <Kbd aria-hidden="true">{submitShortcut}</Kbd>
             </Button>
           </div>}
           {cur.kind !== "approval" && !discussionOpen && stepIndex > 0 && <Button type="button" variant="elevated" disabled={answerLocked || discussionPending}
             onClick={() => updateDraft({ stepIndex: stepIndex - 1 })}>{text("Back", "上一题")}</Button>}
           {cur.kind !== "approval" && !discussionOpen && <div className={styles.actionButtons}>
-            <Button type="button" variant="elevated" size="icon" disabled={answerLocked}
-              onClick={() => setDiscussionOpen(true)} aria-label={text("Discuss", "先讨论")}>
-              <SolarIcon name="chat-round-dots" size={15} aria-hidden="true" />
-            </Button>
+            <HoverTip label={text("Discuss", "先讨论")}>
+              <Button type="button" variant="elevated" size="icon" disabled={answerLocked}
+                onClick={() => setDiscussionOpen(true)} aria-label={text("Discuss", "先讨论")}>
+                <SolarIcon name="chat-round-dots" size={16} aria-hidden="true" />
+              </Button>
+            </HoverTip>
             <HoverTip label={text("Skip this request without submitting answers", "跳过整组请求，不提交回答")}>
               <Button type="button" variant="elevated" disabled={answerLocked || discussionPending}
                 onClick={() => void sendAnswer("execution.wait.decline")}>{text("Skip", "跳过")}</Button>
@@ -371,11 +406,11 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
             <Button type="button"
               onClick={advance} aria-label={submitLabel} aria-busy={answerPending}
               disabled={discussionPending || answerPending || (!answerLocked && (!currentAnswered || (lastStep && !allAnswered)))}>
-              {submitLabel}<Kbd aria-hidden="true">Ctrl ↵</Kbd>
+              {submitLabel}<Kbd aria-hidden="true">{submitShortcut}</Kbd>
             </Button>
           </div>}
         </div>
-      </>}
+      </MotionDrawer>
     </div>
   );
 }

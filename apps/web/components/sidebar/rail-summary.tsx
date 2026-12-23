@@ -22,7 +22,8 @@ import styles from "./sidebar.module.css";
  *  remain in tooltips. A press opens the sidebar on just that: the bell on the
  *  chats that need the user. It is laid over the faded list, so neither moves
  *  the other, and stays mounted like the rail's other parts
- *  (styles/base/layout.css). */
+ *  (styles/base/layout.css). While the sidebar is open it is transparent, so
+ *  no logo moves in it. */
 export const RailSummary = memo(function RailSummary({ open, onOpen }: { open: boolean; onOpen: () => void }) {
   const { text } = useTranslation();
   const machines = useMachines((s) => s.items);
@@ -81,7 +82,7 @@ export const RailSummary = memo(function RailSummary({ open, onOpen }: { open: b
                   ? text("connected", "已连接")
                   : "";
           return item(machine.id, `system:${machine.id}`, state ? `${name} · ${state}` : name, () => showMachine(machine.id),
-            <MachineIcon machine={local ? null : machine} size={20} running={!away && running > 0} quiet />, 0, "var(--status-working)");
+            <MachineIcon machine={local ? null : machine} size={20} running={!open && !away && running > 0} quiet />, 0, "var(--status-working)");
         })}
       </div>
     </div>

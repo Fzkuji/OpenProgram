@@ -62,7 +62,7 @@
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">One mechanism</th><td>Session state in <code translate="no">planning/goal/</code>. After each successful chat turn, <code translate="no">chat.py</code> decides whether to start another for the active Goal. No separate Goal loop, judge Workflow or nested working agent.</td></tr>
-<tr><th scope="row">Programs form</th><td><code translate="no">goal(prompt)</code> takes only the objective, saves a chat Goal in the current conversation; the route starts the first turn through the same controls as <code translate="no">/goal</code>.</td></tr>
+<tr><th scope="row">Programs form</th><td>The form takes only <code translate="no">goal(prompt)</code>. The <code translate="no">goals start</code> CLI can send optional token, active-time and cost limits alongside the prompt to the same route. The Worker checks them together and admits the first chat turn with those limits.</td></tr>
 <tr><th scope="row">Chat and Agent</th><td><code translate="no">/goal &lt;objective&gt;</code> and the <code translate="no">create_goal</code> tool create the same Goal. The <code translate="no">goal</code> Program is never offered to agents as a tool.</td></tr>
 <tr><th scope="row">Completion</th><td><code translate="no">update_goal(status="complete")</code> or a finished todo plan only submits a candidate. <code translate="no">verification.py</code> runs one independent read-only verification turn before the Goal is achieved.</td></tr>
 <tr><th scope="row">Limits</th><td>No round limit. Two automatic turns in a row without a tool call stop it as stalled. Optional token, active-time and cost limits are the only budgets.</td></tr>

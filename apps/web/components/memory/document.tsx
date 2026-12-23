@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorPanel } from "./parts";
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { memoryDraft, parseMemoryOrigins } from "./data/autosave";
 import { UnifiedDiff } from "@/components/chat/messages/turn-files/unified-diff";
 import { useTranslation } from "@/lib/i18n";
@@ -64,7 +65,7 @@ export function MemoryDocument({ path, url, title, badge, meta, leading, scrollT
     const leaving = () => { void draft.flush(); };
     const beforeUnload = (event: BeforeUnloadEvent) => {
       leaving();
-      if (draft.state.content !== draft.state.base) { event.preventDefault(); event.returnValue = ""; }
+      if (draft.unsaved) { event.preventDefault(); event.returnValue = ""; }
     };
     window.addEventListener("pagehide", leaving);
     window.addEventListener("beforeunload", beforeUnload);
@@ -126,7 +127,7 @@ export function MemoryDocument({ path, url, title, badge, meta, leading, scrollT
     } catch (error) { setError(String(error)); }
   }
   async function restore() {
-    if (draft.state.saving || draft.state.content !== draft.state.base) return;
+    if (draft.state.saving || draft.unsaved) return;
     setRestoring(true); draft.publish({ restoring: true }); setError("");
     try {
       const response = await fetch(api("/api/memory/restore"), {
@@ -152,11 +153,27 @@ export function MemoryDocument({ path, url, title, badge, meta, leading, scrollT
       setMode("preview");
     } catch (error) { setError(String(error)); } finally { setRestoring(false); draft.publish({ restoring: false }); }
   }
-  const tools = <Button type="button" variant="elevated" size="sm" aria-pressed={mode === "history"} onClick={() => { setLatest(null); setMode("history"); }}>{text("History", "历史")}</Button>;
+  const tools = (
+    <Button
+      type="button"
+      variant="elevated"
+      size="sm"
+      aria-pressed={mode === "history"}
+      onClick={() => {
+        setLatest(null);
+        setMode((current) => (current === "history" ? "preview" : "history"));
+      }}
+    >
+      {text("History", "历史")}
+    </Button>
+  );
   const notices = <>
     {state.error && <div role="alert" className={styles.editorNotice}>
       {state.error} <Button type="button" variant="link" size="xs" className="ml-[10px]" onClick={() => draft.retry()}>{text("Retry", "重试")}</Button>{" "}
       <Button type="button" variant="link" size="xs" className="ml-[10px]" onClick={reviewLatest}>{text("Review latest", "查看最新版本")}</Button>
+    </div>}
+    {state.failing && <div role="status" className={styles.editorNotice}>
+      {text("Not saved yet; trying again.", "还没保存，正在重试。")} <Button type="button" variant="link" size="xs" className="ml-[10px]" onClick={() => draft.retry()}>{text("Retry", "重试")}</Button>
     </div>}
     {state.warning && <div role="alert" className={styles.editorNotice}>{state.warning}</div>}
   </>;
@@ -169,7 +186,7 @@ export function MemoryDocument({ path, url, title, badge, meta, leading, scrollT
         if (event.key.toLowerCase() === "z") { event.preventDefault(); if (event.shiftKey) draft.redo(); else draft.undo(); }
         else if (event.key.toLowerCase() === "y") { event.preventDefault(); draft.redo(); }
       }}
-      onDelete={onDelete && state.loaded && !state.saving && state.content === state.base && !restoring ? () => onDelete({ removed: state.removed }) : undefined}
+      onDelete={onDelete && state.loaded && !state.saving && !draft.unsaved && !restoring ? () => onDelete({ removed: state.removed }) : undefined}
       onPreviewClick={onPreviewClick} tools={tools} notices={notices} loading={!state.loaded}
       detail={mode === "history" ? <div className={`${styles.historyPanel} flex flex-1 min-h-0 overflow-hidden`}>
         <div className={styles.revisionList}>
@@ -178,15 +195,43 @@ export function MemoryDocument({ path, url, title, badge, meta, leading, scrollT
             <span>{entry.message}</span><code>{entry.revision.slice(0, 8)}</code>
           </button>)}
           {more && <Button type="button" variant="elevated" size="sm" className="mt-2" disabled={busy} onClick={older}>{text("Load older versions", "加载更早版本")}</Button>}
-          {!busy && !entries.length && !error && <p>{text("No recorded changes for this file.", "该文件尚无修改记录。")}</p>}
+          {!busy && !entries.length && !error && <p className="text-fs-sm text-text-muted">{text("No recorded changes for this file.", "该文件尚无修改记录。")}</p>}
         </div>
-        <div className="flex-1 min-w-0 overflow-auto p-[16px]">
-          {latest !== null ? <Button type="button" disabled={restoring || state.saving} onClick={() => {
-            draft.publish({ base: latest, error: "" }); draft.persist(); setLatest(null); draft.schedule();
-          }}>{text("Replace latest with this draft", "用当前草稿替换最新版本")}</Button> :
-            revision && <Button type="button" disabled={busy || restoring || state.saving || state.content !== state.base || !!state.error} onClick={restore}>{text("Restore this version", "恢复此版本")}</Button>}
-          {error && <p role="alert">{error}</p>}
-          {busy ? null : diff ? <UnifiedDiff diff={diff} /> : <p>{text("No changes.", "没有修改。")}</p>}
+        <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-auto p-[16px]">
+          {latest !== null ? (
+            <Button
+              type="button"
+              className="self-start"
+              disabled={restoring || state.saving}
+              onClick={() => {
+                draft.publish({ base: latest, error: "" });
+                draft.persist();
+                setLatest(null);
+                draft.schedule();
+              }}
+            >
+              {text("Replace latest with this draft", "用当前草稿替换最新版本")}
+            </Button>
+          ) : revision ? (
+            <Button
+              type="button"
+              className="self-start"
+              disabled={busy || restoring || state.saving || draft.unsaved || !!state.error}
+              onClick={restore}
+            >
+              {text("Restore this version", "恢复此版本")}
+            </Button>
+          ) : null}
+          {error && <p role="alert" className="text-fs-sm text-destructive">{error}</p>}
+          {busy ? (
+            <DelayedLoading loading rows={4} />
+          ) : diff ? (
+            <div className="min-w-0 overflow-x-auto">
+              <UnifiedDiff diff={diff} />
+            </div>
+          ) : (
+            <p className="text-fs-sm text-text-muted">{text("No changes.", "没有修改。")}</p>
+          )}
         </div>
       </div> : undefined}
     />

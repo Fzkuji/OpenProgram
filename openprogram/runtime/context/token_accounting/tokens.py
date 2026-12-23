@@ -118,7 +118,7 @@ def _tiktoken_count(text: str, model_family: str | None = None) -> int | None:
 #: check, and encoding them is nearly all of that work (0.3 s of 0.5 s to
 #: open a long conversation). The texts themselves are not kept.
 _COUNTED_LOCK = threading.Lock()
-_counted: dict[tuple[int, int], int] = {}
+_counted: dict[tuple[Any, ...], int] = {}
 _COUNTED_LIMIT = 50_000
 #: Cache all non-empty strings so repeated short tool names/args skip enc.encode.
 _COUNTED_FROM_CHARS = 1
@@ -147,11 +147,43 @@ def _text_tokens(text: str) -> int:
     n = _tiktoken_count(text)
     if n is None:
         n = _char_estimate(text)
+    _keep_count(key, n)
+    return n
+
+
+def _keep_count(key: tuple[Any, ...], n: int) -> None:
     with _COUNTED_LOCK:
         if len(_counted) >= _COUNTED_LIMIT:
             _counted.clear()
         _counted[key] = n
-    return n
+
+
+def _content_key(value: Any) -> Any:
+    """``value`` as something to hash; ``TypeError`` for a type that is not plain data."""
+    if value is None or isinstance(value, (str, int, float)):
+        return type(value), value
+    if isinstance(value, dict):
+        return type(value), tuple((_content_key(k), _content_key(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return type(value), tuple(map(_content_key, value))
+    raise TypeError(type(value).__name__)
+
+
+def _arguments_tokens(arguments: Any) -> int:
+    """Tokens of a call's arguments written out. Writing them out makes a new
+    text to hash at every count; the strings inside keep their hash."""
+    if isinstance(arguments, str):
+        return _text_tokens(arguments)
+    try:
+        key = ("arguments", hash(_content_key(arguments)))
+    except (TypeError, RecursionError):
+        return _text_tokens(str(arguments))
+    with _COUNTED_LOCK:
+        known = _counted.get(key)
+    if known is None:
+        known = _text_tokens(str(arguments))
+        _keep_count(key, known)
+    return known
 
 
 def _reasoning_payload_tokens(signature: str) -> int:
@@ -162,11 +194,18 @@ def _reasoning_payload_tokens(signature: str) -> int:
     if not signature:
         return 0
     if signature.startswith("{"):
+        key = ("reasoning", len(signature), hash(signature))
+        with _COUNTED_LOCK:
+            known = _counted.get(key)
+        if known is not None:
+            return known
         try:
             import json
             item = json.loads(signature)
             if isinstance(item, dict):
-                return len(item.get("encrypted_content") or "") // 4
+                n = len(item.get("encrypted_content") or "") // 4
+                _keep_count(key, n)
+                return n
         except ValueError:
             pass
     return len(signature) // 4
@@ -181,7 +220,9 @@ def _block_attr(blk: Any, key: str, default: Any = None) -> Any:
 def _block_tokens(blk: Any) -> int:
     total = 0
     kind = _block_attr(blk, "type", None)
-    txt = _block_attr(blk, "text", None)
+    # A model's call and reasoning blocks have no text, and asking a pydantic
+    # object for a field it lacks costs more than the rest of the count.
+    txt = None if kind in ("toolCall", "thinking") and not isinstance(blk, dict) else _block_attr(blk, "text", None)
     if txt:
         total += _text_tokens(str(txt))
     # ThinkingContent: the reasoning goes back to the model that wrote it,
@@ -195,9 +236,11 @@ def _block_tokens(blk: Any) -> int:
         total += _PER_IMAGE_TOKENS
     elif kind in ("tool_use", "toolCall", "serverToolUse"):
         name = _block_attr(blk, "name", "") or ""
-        input_data = _block_attr(blk, "arguments", _block_attr(blk, "input", None))
+        input_data = _block_attr(blk, "arguments", None)
+        if input_data is None:
+            input_data = _block_attr(blk, "input", None)
         if input_data is not None:
-            total += _text_tokens(str(name)) + _text_tokens(str(input_data))
+            total += _text_tokens(str(name)) + _arguments_tokens(input_data)
     elif kind in ("tool_result", "serverToolResult"):
         sub_content = _block_attr(blk, "content", "") or ""
         if isinstance(sub_content, list):
@@ -226,39 +269,51 @@ def estimate_message_tokens(msg: dict[str, Any] | Any) -> int:
     else:
         total += _text_tokens(content or "")
 
-    # Tool calls / blocks embedded in ``extra`` JSON
-    extra_raw = msg.get("extra")
-    if extra_raw:
-        try:
-            import json
-            extra = (json.loads(extra_raw)
-                     if isinstance(extra_raw, str) else extra_raw)
-        except Exception:
-            extra = {}
-        # Attachments
-        for att in (extra.get("attachments") or []):
-            if (att.get("type") or "") == "image":
-                total += _PER_IMAGE_TOKENS
-        # Tool calls — name + json args
-        for call in (extra.get("tool_calls") or []):
-            name = call.get("name") or ""
-            input_data = call.get("input") or call.get("arguments") or {}
-            total += _text_tokens(name) + _text_tokens(str(input_data))
-        # Tool result blocks (separate persistence)
-        for block in (extra.get("blocks") or []):
-            if (block.get("type") or "") == "tool_result":
-                total += _text_tokens(str(block.get("content") or ""))
+    from openprogram.state.store.session.reading.parts import calls_of, fact_of
+
+    for att in fact_of(msg, "attachments") or []:
+        if isinstance(att, dict) and att.get("type") == "image":
+            total += _PER_IMAGE_TOKENS
+    if msg.get("role") != "tool":
+        # What a call sent; what it returned is the text of its own row.
+        total += sum(_arguments_tokens(call.seen_input or {}) for call in calls_of(msg))
 
     return total
 
 
-def estimate_history_tokens(messages: list[Any]) -> int:
-    """Sum of estimated tokens for the whole list."""
+class HistoryCosts:
+    """Two views of one rendered history, advanced in message order."""
+
+    def __init__(self) -> None:
+        self.by_role = {"user": 0, "assistant": 0, "tool_result": 0, "other": 0}
+        self.by_turn = {"previous": 0, **self.by_role}
+
+    def add(self, message: Any, cost: int) -> None:
+        role = message.get("role") if isinstance(message, dict) else getattr(message, "role", None)
+        if role in ("tool", "toolResult", "tool_result"):
+            role = "tool_result"
+        elif role not in ("user", "assistant"):
+            role = "other"
+        self.by_role[role] += cost
+        if role == "user":
+            self.by_turn = {"previous": sum(self.by_turn.values()), "user": cost,
+                            "assistant": 0, "tool_result": 0, "other": 0}
+        elif self.by_turn["user"]:
+            self.by_turn[role] += cost
+        else:
+            self.by_turn["previous"] += cost
+
+
+def estimate_history_tokens(messages: list[Any], *, costs: HistoryCosts | None = None) -> int:
+    """Sum the history and optionally advance the breakdown in the same pass."""
     total = 0
     for idx, m in enumerate(messages):
         if idx and (idx & 31) == 0:
             time.sleep(0)
-        total += estimate_message_tokens(m)
+        cost = estimate_message_tokens(m)
+        total += cost
+        if costs is not None:
+            costs.add(m, cost)
     return total
 
 

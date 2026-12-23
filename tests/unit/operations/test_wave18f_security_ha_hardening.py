@@ -70,7 +70,6 @@ _OWNER_RAW = bytes.fromhex("ef" * 32)
 
 def _reset_all(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "state"))
     reset_sandbox_manager()
     reset_sandbox_volume_store()
     reset_dlp_engine()

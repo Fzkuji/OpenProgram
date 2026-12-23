@@ -24,8 +24,8 @@ from typing import Any, Optional
 
 from openprogram.state.secrets.removal import remove_secret_values
 from openprogram.state.store.session.nodes import WITHIN_CALL, is_spawn_branch_root
+from openprogram.state.store.session.reading.parts import call_of, input_text
 from openprogram.state.store.session.reading.text_clip import clip_with_count
-from openprogram.state.store.session.reading.transcript import tool_use
 
 # Tool results are the one field that can run to megabytes. Cap them well
 # above transcript's prompt budget: an export is for reading, not for
@@ -76,7 +76,8 @@ def _too_deep(value: Any) -> bool:
 
 def _call_summary(msg: dict[str, Any]) -> dict[str, str]:
     """One tool call flattened to the fields both renderers print."""
-    args = tool_use(msg).get("arguments")
+    call = call_of(msg)
+    args = call.seen_input
     try:
         if isinstance(args, str):
             try:
@@ -93,17 +94,11 @@ def _call_summary(msg: dict[str, Any]) -> dict[str, str]:
         args = remove_secret_values(args)
     except RecursionError:
         args = "[arguments omitted: nesting too deep]"
-    if args not in (None, "", {}) and not isinstance(args, str):
-        try:
-            args = json.dumps(args, ensure_ascii=False, default=str)
-        except (TypeError, ValueError):
-            args = str(args)
     content = msg.get("content")
     return {
-        "name": _redact(str(msg.get("function") or tool_use(msg).get("name")
-                            or "(unnamed call)")),
+        "name": _redact(str(msg.get("function") or call.name or "(unnamed call)")),
         "status": "failed" if msg.get("is_error") else "ok",
-        "args": clip_with_count(_redact(str(args)), MAX_ARGS_CHARS) if args else "",
+        "args": clip_with_count(_redact(input_text(args)), MAX_ARGS_CHARS) if args else "",
         "result": clip_with_count(_redact("" if content is None else str(content)), MAX_RESULT_CHARS),
     }
 

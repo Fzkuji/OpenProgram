@@ -8,7 +8,12 @@ import threading
 import time
 from typing import Any, Callable
 
+from openprogram.host._platform import changes
+
 _log = logging.getLogger(__name__)
+
+#: A look at the file even when nothing announced a change of it.
+_RESYNC_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -41,8 +46,11 @@ class ConfigReloader:
     """Computes live configuration diffs and fans updates out to registered runtime hooks.
 
     ``reload`` reads the configuration and calls every hook. ``check`` is for
-    the watcher, which looks every few seconds: while the file is the one
-    every hook has taken, a look is one ``stat``.
+    the watcher: while the file is the one every hook has taken, a look is
+    one ``stat``. The watcher looks when this process wrote the configuration
+    or the file changed on the disk; after a hook failed, and with a reader
+    of its own, nothing announces when to try again, so it looks every
+    ``interval_s``.
     """
 
     def __init__(self, *, reader: Callable[[], dict[str, Any]] | None = None) -> None:
@@ -56,11 +64,14 @@ class ConfigReloader:
         self._taken: tuple[tuple, int] | None = None
         self._watcher_stop = threading.Event()
         self._watcher_thread: threading.Thread | None = None
+        self._changed: changes.Listener | None = None
 
     def register_hook(self, name: str, fn: ReloadHook) -> None:
         with self._lock:
             self._hooks[str(name)] = fn
             self._hooks_registered += 1
+            if self._changed is not None:
+                self._changed.wake()  # A new hook takes the configuration as it is.
 
     def unregister_hook(self, name: str) -> bool:
         with self._lock:
@@ -71,15 +82,25 @@ class ConfigReloader:
             return bool(self._watcher_thread is not None and self._watcher_thread.is_alive())
 
     def start_watcher(self, *, interval_s: float = 5.0) -> threading.Thread:
-        """Start idempotent daemon polling thread that triggers ``check()`` on interval."""
+        """Start the daemon thread that calls ``check()`` when the configuration changed; once."""
         poll_interval = max(0.02, float(interval_s))
         with self._lock:
             if self._watcher_thread is not None and self._watcher_thread.is_alive():
                 return self._watcher_thread
             self._watcher_stop.clear()
+            from openprogram.state.paths import get_config_path
+            from openprogram.state.user.config import CONFIG_TOPIC
+
+            changed = self._changed = changes.listen(CONFIG_TOPIC)
+            if self._reader is None:
+                changes.watch(get_config_path().parent, CONFIG_TOPIC, names={get_config_path().name})
 
             def _loop() -> None:
-                while not self._watcher_stop.wait(poll_interval):
+                while not self._watcher_stop.is_set():
+                    settled = self._taken is not None
+                    changes.wait_for(changed, resync=_RESYNC_SECONDS if settled else poll_interval, poll=poll_interval)
+                    if self._watcher_stop.is_set():
+                        return
                     try:
                         self.check()
                     except Exception:  # noqa: BLE001
@@ -98,6 +119,8 @@ class ConfigReloader:
         """Signal the watcher thread to stop and wait up to ``timeout_s``."""
         with self._lock:
             self._watcher_stop.set()
+            if self._changed is not None:
+                self._changed.close()
             thread = self._watcher_thread
             self._watcher_thread = None
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
@@ -255,7 +278,9 @@ def _apply_mesh_relays(_cfg: dict[str, Any], changed: tuple[str, ...]) -> None:
     if not _section_changed(changed, "mesh"):
         return
     from openprogram.operations.worker import control_plane_daemons as cpd
+    from openprogram.state.mesh_use import use_changed
 
+    use_changed()  # ``mesh.discoverable`` may start or end it.
     daemons = getattr(cpd, "_DEFAULT_DAEMONS", None)
     if daemons is not None:
         daemons.trigger_mesh_sync()

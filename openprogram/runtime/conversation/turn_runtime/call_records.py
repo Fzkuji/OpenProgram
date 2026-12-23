@@ -93,6 +93,5 @@ def _own_record(store: Any, session_id: str, reply_id: str, tool_call_id: str) -
             answered = child
         return answered
 
-    # The Program's process wrote it: what this process has read of the session lacks it.
-    store.invalidate_cache(session_id)
+    # The Program's process wrote it; opening the session takes in what it wrote.
     return store.read_index(session_id, find)

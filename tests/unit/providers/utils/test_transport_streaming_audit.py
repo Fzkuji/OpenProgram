@@ -202,10 +202,7 @@ def test_credential_failover_overloaded_without_status_and_closes_inner_on_aclos
         set_credential_provider_for_testing(None)
 
 
-def test_native_bandit_closes_draft_stream_on_event_limit(monkeypatch):
-    monkeypatch.setattr(native_bandit, "_MAX_DRAFT_BUFFER_EVENTS", 2)
-    closed = {"draft": False, "final": False}
-
+def _two_model_cascade(monkeypatch):
     arm_fast = CascadeTierArm(
         arm_id="fast:m1",
         model="m1",
@@ -262,6 +259,15 @@ def test_native_bandit_closes_draft_stream_on_event_limit(monkeypatch):
         base_url="https://api.openai.com/v1",
     )
     ctx = Context(messages=[UserMessage(content="hi", timestamp=0)])
+
+    return model, ctx
+
+
+def test_native_bandit_closes_draft_stream_on_event_limit(monkeypatch):
+    monkeypatch.setattr(native_bandit, "_MAX_DRAFT_BUFFER_EVENTS", 2)
+    closed = {"draft": False, "final": False}
+
+    model, ctx = _two_model_cascade(monkeypatch)
 
     async def _deliver(cand_model, _ctx, _opts):
         msg = AssistantMessage(
@@ -320,13 +326,13 @@ def test_responses_ws_skips_non_streaming_background_and_closed_pooled_sockets(m
             is None
         )
 
-        # Closed pooled socket is discarded in _take_kept without attempting send().
+        # A closed pooled socket is discarded without attempting send().
         closed_called = {"close": 0}
 
         class _ClosedConn:
             close_code = 1000
 
-            async def close(self):
+            def close_soon(self):
                 closed_called["close"] += 1
 
         kept = responses_ws._KeptSocket(
@@ -336,9 +342,99 @@ def test_responses_ws_skips_non_streaming_background_and_closed_pooled_sockets(m
             opened=1e12,
             used=1e12,
         )
-        responses_ws._loop_pool()["k1"] = kept
-        assert responses_ws._take_kept("k1") is None
-        await asyncio.sleep(0)
+        responses_ws._pool()._kept["k1"] = kept
+        assert responses_ws._pool().take("k1") is None
         assert closed_called["close"] == 1
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_replay_boundary_native_cascade_never_escalates_after_hosted_work(monkeypatch, lost):
+    from openprogram.models.providers.types import EventServerToolStart, ServerToolUse
+
+    model, ctx = _two_model_cascade(monkeypatch)
+    calls = []
+    seen = []
+    monkeypatch.setattr(native_bandit, "verify_draft_response", lambda *a, **k: SimpleNamespace(
+        confidence=0.0, passed=False, reason="low_confidence",
+    ))
+
+    async def deliver(candidate, context, options):
+        calls.append(candidate.id)
+        msg = AssistantMessage.empty(candidate)
+        yield EventStart(partial=msg)
+        msg.content.append(ServerToolUse(id="search", name="web_search"))
+        yield EventServerToolStart(content_index=0, partial=msg)
+        if lost:
+            raise ConnectionResetError("connection lost")
+        yield EventDone(reason="stop", message=msg)
+
+    async def read():
+        async for event in native_bandit.bandit_stream_simple(
+            model, ctx, SimpleStreamOptions(), deliver_fn=deliver,
+        ):
+            seen.append(event.type)
+
+    if lost:
+        with pytest.raises(stream_retry.ProviderStreamError) as failure:
+            asyncio.run(read())
+        assert failure.value.retryable is False
+    else:
+        asyncio.run(read())
+    assert calls == ["m1"]
+    assert seen == ["start", "servertool_start"] + ([] if lost else ["done"])
+
+
+def test_replay_boundary_first_terminal_controls_events_and_result():
+    async def read():
+        model, other = (Model(id=x, name=x, api="openai-responses", provider="openai",
+                              base_url="https://example.invalid") for x in ("one", "two"))
+        done = EventDone(reason="stop", message=AssistantMessage.empty(model))
+        stream = AssistantMessageEventStream()
+        stream.push(done)
+        stream.push(EventDone(reason="stop", message=AssistantMessage.empty(other)))
+        stream.end(AssistantMessage.empty(other))
+        stream.fail(ConnectionResetError("late disconnect"))
+        assert [event async for event in stream] == [done]
+        assert await stream.result() is done.message
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(stream), timeout=1)
+
+    asyncio.run(read())
+
+
+@pytest.mark.parametrize("during_selection", [False, True])
+def test_replay_boundary_stop_during_credential_selection_never_starts_request(monkeypatch, during_selection):
+    import threading
+
+    from openprogram.models.providers.failures.errors import ExecInterrupt
+
+    stop = threading.Event()
+    calls = []
+    options = SimpleNamespace(signal=stop, credential=None if during_selection else object())
+    if not during_selection:
+        stop.set()
+
+    def select(self):
+        stop.set()
+        return False
+
+    monkeypatch.setattr(credential_failover._Run, "_init_sync", select)
+
+    def attempt(opts):
+        calls.append(opts)
+
+        async def empty():
+            yield None
+
+        return empty()
+
+    async def read():
+        model = SimpleNamespace(provider="local", id="test")
+        async for _ in credential_failover.with_credential(model, options, attempt):
+            pass
+
+    with pytest.raises(ExecInterrupt):
+        asyncio.run(read())
+    assert not calls

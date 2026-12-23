@@ -89,11 +89,14 @@ export function useProjectDrag(
   }
 
   function headerProps(id: string): HTMLAttributes<HTMLDivElement> {
+    const carried = draggingProject?.id === id;
     return {
-      style: { touchAction: "none" },
+      style: carried ? { touchAction: "none" } : undefined,
       onDragStart: event => event.preventDefault(),
       onPointerDown: event => {
-        if (!latest.current.enabled || current.current || !event.isPrimary || event.button !== 0 || (event.target as Element).closest("button")) return;
+        // A finger scrolls the sidebar from here.
+        if (!latest.current.enabled || current.current || !event.isPrimary || event.button !== 0
+          || event.pointerType === "touch" || (event.target as Element).closest("button")) return;
         suppressClick.current = null;
         const element = event.currentTarget;
         const sidebar = element.closest<HTMLElement>("#sidebar");

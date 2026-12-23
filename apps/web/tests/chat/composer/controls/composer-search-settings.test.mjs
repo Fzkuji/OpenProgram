@@ -76,6 +76,23 @@ test('Sandbox disconnect retains the confirmed selection',()=>fixture(async({hoo
 test('provisional draft keeps its local Sandbox choice without an inherited read',()=>fixture(async({hooks,render,frames})=>{
  await render(['B'],false);assert.equal(frames.length,0);assert.equal(hooks.B.sandbox,false);
 }));
+test('during a switch of branch the Sandbox control sends nothing and drops the answers of the branch left',()=>fixture(async({hooks,stores,render,frames,reply})=>{
+ const {useSessionStore}=await import('../../../../lib/session-store/index.ts');
+ const store=settings=>act(async()=>useSessionStore.getState().setComposerSettings(settings,'B'));
+ await store({active_branch_id:'a',branchSettingsPending:false,sandbox:false});
+ await render(['B']);await act(async()=>reply(frames.at(-1),false));
+ await act(async()=>hooks.B.toggleSandbox());const write=frames.at(-1);
+ assert.deepEqual([write.branch_id,write.sandbox_enabled],['a',true]);
+ const sent=frames.length;
+ await store({active_branch_id:'b',branchSettingsPending:true,sandbox:undefined});
+ await act(async()=>reply(write,true));
+ assert.equal(stores.B.getState().settings.sandbox,undefined,'the answer for the branch left is not this one\'s');
+ await act(async()=>hooks.B.toggleSandbox());
+ assert.equal(frames.length,sent,'nothing is read or written until the branch is read');
+ await store({branchSettingsPending:false,sandbox:true});
+ await act(async()=>reply(frames.at(-1),true));await act(async()=>hooks.B.toggleSandbox());
+ assert.deepEqual([frames.at(-1).branch_id,frames.at(-1).sandbox_enabled],['b',false]);
+}));
 test('defers initial set_sandbox read while session load is in flight without re-rendering on status transitions',()=>fixture(async({render,frames})=>{
  const {useSessionStore}=await import('../../../../lib/session-store/index.ts');
  let renders=0;

@@ -64,15 +64,17 @@ def _is_helper_root_message(message: Any, *, session_id: str = "") -> bool:
 def thread_key(req: Any, history: list[dict] | None) -> str:
     """Where the turn's harness thread is kept: its branch, or ``agent:<root_msg_id>``
     for a helper started beside its caller's branch via the ``agent`` tool."""
-    sid = str(getattr(req, "session_id", None) or "")
-    spawned = [m for m in (history or []) if _is_helper_root_message(m, session_id=sid)]
-    if spawned:
-        return f"agent:{spawned[-1]['id']}"
+    # A new helper can inherit another helper's history. Its own root
+    # identifies its thread. A later delivery uses the root in history.
     if (getattr(req, "advance_head", True) is False
             and getattr(req, "source", None) == "agent_spawn"
             and getattr(req, "message_origin", None) != "agent_delivery"
             and getattr(req, "user_msg_id", None)):
         return f"agent:{req.user_msg_id}"
+    sid = str(getattr(req, "session_id", None) or "")
+    spawned = [m for m in (history or []) if _is_helper_root_message(m, session_id=sid)]
+    if spawned:
+        return f"agent:{spawned[-1]['id']}"
     return branch_key(req)
 
 
@@ -135,11 +137,17 @@ def plan_thread(records: dict, key: str, history: list[dict], text: Optional[str
             return ThreadPlan("resume", own["thread_id"])
         # The branch went back before what the thread saw (an edit or rewind).
         return ThreadPlan("start", missed=list(history))
+    # A helper without its own record may fork a caller's thread, never
+    # resume it. Equal prompts and imported history are not evidence that
+    # two different helpers own the same thread.
+    helper = key.startswith("agent:")
     # A retry of a failed message comes on a branch of its own: the thread that took the
     # message goes on, when it held exactly what comes before it here.
-    if text is not None:
+    if not helper and text is not None:
         digest = _digest(text)
         for held_key, record in (records or {}).items():
+            if str(held_key).startswith("agent:"):
+                continue
             if not (isinstance(record, dict) and record.get("thread_id") and record.get("held_text") == digest):
                 continue
             if any(k != held_key and isinstance(r, dict) and r.get("thread_id") == record["thread_id"]
@@ -154,7 +162,7 @@ def plan_thread(records: dict, key: str, history: list[dict], text: Optional[str
     for record in (records or {}).values():
         if isinstance(record, dict) and record.get("thread_id") in taken:
             continue
-        if isinstance(record, dict) and record.get("shared") and record.get("thread_id"):
+        if not helper and isinstance(record, dict) and record.get("shared") and record.get("thread_id"):
             seen = str(record.get("seen") or "")
             if seen and seen in ids:
                 return ThreadPlan("resume", record["thread_id"], _after(history, seen))

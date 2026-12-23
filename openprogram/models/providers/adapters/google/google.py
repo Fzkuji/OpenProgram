@@ -27,6 +27,7 @@ from ...shared.google import (
 )
 from ...shared.simple_options import apply_on_payload
 from ...shared.validate_modalities import validate_input_modalities
+from ...shared.wire_history import WireItems
 from ...types import (
     AssistantMessage,
     AssistantMessageEvent,
@@ -63,20 +64,62 @@ _log = logging.getLogger(__name__)
 # Message conversion
 # ---------------------------------------------------------------------------
 
-def _build_contents(context: Context, model: Model) -> list[Any]:
-    """Convert Context messages to google.genai Content objects.
+def _build_contents(context: Context, model: Model) -> list[dict[str, Any]]:
+    """The conversation as ``generateContent`` takes it.
 
     The messages go through the shared Gemini conversion
     (``shared.google.convert_messages``), the one the subscription
     adapter sends too: it runs ``transform_messages`` (kept media and its
     size bound, instructions after tool results, tool call ids) and puts
     a tool result's pictures in its function response, so a request built
-    from history carries what the turn carried. The SDK reads its
-    camelCase dicts and base64 data as they are.
+    from history carries what the turn carried.
+
+    The result is the body's own ``contents``, spelled as the SDK's models
+    write it, so it is sent without them (:func:`_open_stream`).
+    """
+    return convert_messages(model, context, _as_the_sdk_writes)
+
+
+def _as_the_sdk_writes(contents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Turns with their binary fields spelled as the SDK's models write them."""
+    for content in contents:
+        for part in content["parts"]:
+            if "inlineData" in part:
+                part["inlineData"] = {**part["inlineData"], "data": _url_safe(part["inlineData"]["data"])}
+            if "thoughtSignature" in part:
+                part["thoughtSignature"] = _url_safe(part["thoughtSignature"])
+            pictures = (part.get("functionResponse") or {}).get("parts")
+            if pictures:
+                part["functionResponse"] = {**part["functionResponse"], "parts": [
+                    {"inline_data": {"mime_type": picture["inlineData"]["mimeType"],
+                                     "data": _url_safe(picture["inlineData"]["data"])}}
+                    for picture in pictures]}
+    return contents
+
+
+def _url_safe(data: str) -> str:
+    """Base64 in the padded URL-safe alphabet, which the SDK writes bytes in."""
+    return data.replace("+", "-").replace("/", "_") + "=" * (-len(data) % 4)
+
+
+async def _open_stream(client: Any, model_id: str, contents: Any, config: Any) -> Any:
+    """Open the reply to ``contents``.
+
+    The SDK turns typed contents into its models and back, block by block,
+    and again on every chunk of the reply, so its cost grows with the
+    conversation. A finished body is merged into the request as it is
+    instead, over a placeholder the SDK requires (the rule of
+    ``shared.request_body``).
     """
     from google.genai import types as gtypes
 
-    return [gtypes.Content.model_validate(content) for content in convert_messages(model, context)]
+    if (isinstance(config, gtypes.GenerateContentConfig) and isinstance(contents, list) and contents
+            and (isinstance(contents, WireItems) or all(isinstance(item, dict) for item in contents))):
+        options = config.http_options or gtypes.HttpOptions()
+        extra = {"contents": [*contents], **(options.extra_body or {})}
+        config = config.model_copy(update={"http_options": options.model_copy(update={"extra_body": extra})})
+        contents = [gtypes.Content(role="user", parts=[gtypes.Part(text="")])]
+    return await client.aio.models.generate_content_stream(model=model_id, contents=contents, config=config)
 
 
 def _build_config(
@@ -515,7 +558,9 @@ async def stream_simple(
     content_blocks: list[Any] = []
     current_block: TextContent | ThinkingContent | None = None
     usage_final = Usage()
-    terminal_reason = "stop"
+    # ``None`` until the reply names a finish or block reason: a stream that
+    # ends without one was cut off.
+    terminal_reason: str | None = None
     grounding: Any = None
     url_ctx: Any = None
     last_code_exec_idx: int | None = None
@@ -540,9 +585,9 @@ async def stream_simple(
             return str(new_sig)
         return existing
 
-    def _merge_terminal_reason(current: str, new: str) -> str:
+    def _merge_terminal_reason(current: str | None, new: str) -> str:
         priority = {"stop": 0, "length": 1, "error": 2}
-        return new if priority.get(new, 0) > priority.get(current, 0) else current
+        return new if current is None or priority.get(new, 0) > priority.get(current, 0) else current
 
     payload: dict[str, Any] = {"model": model.id, "contents": contents, "config": config}
     if opts.get("on_payload"):
@@ -556,11 +601,7 @@ async def stream_simple(
     yield EventStart(type="start", partial=partial)
 
     try:
-        stream = await client.aio.models.generate_content_stream(
-            model=model.id,
-            contents=contents,
-            config=config,
-        )
+        stream = await _open_stream(client, model.id, contents, config)
 
         async for chunk in iter_until_cancelled(stream, _cancelled):
             # Caller cancel (Stop button): raising abandons the SDK stream;
@@ -769,6 +810,13 @@ async def stream_simple(
                             content_blocks[_block_index()] = current_block
                             partial = partial.model_copy(update={"content": list(content_blocks)})
                             yield EventTextDelta(type="text_delta", content_index=_block_index(), delta=part_text, partial=partial)
+
+        if terminal_reason is None:
+            if _cancelled():
+                from openprogram.models.providers.failures.errors import StreamAborted
+                raise StreamAborted("stream cancelled by caller signal")
+            from openprogram.models.providers.streams.stream_retry import StreamTruncated
+            raise StreamTruncated("Gemini stream ended before a finish reason", provider=model.provider)
 
         # Grounding citations land on the last text block before its text_end.
         if grounding is not None:

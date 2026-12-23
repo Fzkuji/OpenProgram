@@ -18,11 +18,10 @@ applied or rejected, answers, the run set aside) is kept in STORE.
 import json
 import re
 import shutil
-import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from . import registry, stages
+from . import registry, repository, stages
 
 STORE = Path("drafts") / "auto_research" / "results.json"
 LOG = Path("drafts") / "auto_research" / "changes.json"
@@ -62,7 +61,7 @@ def _write(path: Path, data) -> None:
 
 
 def _git(paper: Path, *args: str, check: bool = True) -> str:
-    done = subprocess.run(["git", "-C", str(paper), *args], capture_output=True)
+    done = repository.git(paper, *args)
     if check and done.returncode:
         raise ValueError(done.stderr.decode("utf-8", "replace").strip() or f"git {args[0]} failed")
     return done.stdout.decode("utf-8", "replace")

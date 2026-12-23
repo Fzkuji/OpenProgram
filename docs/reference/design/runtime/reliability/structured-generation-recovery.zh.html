@@ -6,7 +6,7 @@
 <thead><tr><th scope="col">故障</th><th scope="col">处理</th></tr></thead>
 <tbody>
 <tr><th scope="row">结构化输出因长度截断</th><td>从最后一个完整工具边界重新生成。绝不执行不完整的工具参数，绝不拼接不完整的 JSON。</td></tr>
-<tr><th scope="row">流结束但没有终止事件（空或部分内容）</th><td>与长度截断相同。部分内容绝不提交或执行。</td></tr>
+<tr><th scope="row">流结束但没有终止事件（空或部分内容）</th><td>仅在可安全重放时按长度截断处理。部分内容绝不提交或执行。</td></tr>
 <tr><th scope="row">无效 JSON 或 schema 值</th><td>在同一额度内修复</td></tr>
 <tr><th scope="row">重复输出（<code translate="no">repetitive_output</code>）</th><td>检测时不设 token 或时长配额。只停止这次响应，保留已完成的工具轮次，消耗同一额度并给出原因。</td></tr>
 <tr><th scope="row">瞬时传输错误</th><td>由 provider 分类和 <code translate="no">Retry-After</code> 决定；使用单独的传输额度</td></tr>
@@ -21,7 +21,7 @@
 <thead><tr><th scope="col">额度</th><th scope="col">默认</th><th scope="col">消耗来源</th><th scope="col">范围</th></tr></thead>
 <tbody>
 <tr><th scope="row">失败</th><td>额外 2 次；<code translate="no">max_retries</code> 为 0 或 1 时禁用</td><td>长度、EOF、schema、重复</td><td>整次调用累计</td></tr>
-<tr><th scope="row">传输</th><td><code translate="no">OPENPROGRAM_PROVIDER_STREAM_RETRIES</code>（5）减 1</td><td>流超过空闲上限没有事件，或在最终事件前断开；整个请求重新发送，已收到的部分作废。绝不占用修复次数</td><td>按请求：请求成功后归还其重试</td></tr>
+<tr><th scope="row">传输</th><td><code translate="no">OPENPROGRAM_PROVIDER_STREAM_RETRIES</code>（5）减 1</td><td>流空闲超时或断开且错误可重试时，可作废草稿并重发请求，不占用修复次数。流中一旦报告托管工具操作或发布结构化结果，就禁止重发</td><td>按请求：请求成功后归还其重试</td></tr>
 </tbody>
 </table>
 <ul>

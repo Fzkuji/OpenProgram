@@ -1,12 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import styles from "../plugins.module.css";
 import { usePluginsStore, type PluginRow } from "@/lib/abilities/plugins-store";
 import { useTranslation } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { SearchInput } from "@/components/ui/search-input";
-import { ManageEmptyState, ManageRow, managePageStyles as shared } from "@/components/ui/manage-page";
+import { ManageEmptyState, ManageRow } from "@/components/ui/manage-page";
 import { BlocksIcon, SearchIcon } from "@/components/animated-icons";
 import { PluginTrustWarning } from "../dialogs/plugin-trust-warning";
 import { PluginOptionsDialog } from "../dialogs/plugin-options-dialog";
@@ -85,7 +87,14 @@ export function InstalledList({ externalFilter }: { externalFilter?: string } = 
         />
       </div>
       )}
-      {notice && <div className={shared.empty} style={{ padding: "8px 0" }}>{notice}</div>}
+      {notice && (
+        <div role="alert" className={`${styles.errorBox} flex items-start justify-between gap-3`}>
+          <span className="min-w-0 flex-1 break-words">{notice}</span>
+          <Button type="button" variant="ghost" size="xs" onClick={() => setNotice("")}>
+            {text("Dismiss", "关闭")}
+          </Button>
+        </div>
+      )}
       <div className="space-y-1">
       {shown.map((p) => (
         <ManageRow

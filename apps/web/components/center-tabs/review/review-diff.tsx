@@ -67,6 +67,7 @@ export function ReviewDiff({
   const rows = useMemo(() => reviewRows(diff), [diff]);
   const hunks = useMemo(() => reviewHunks(diff, op, continued), [diff, op, continued]);
   const [hovered, setHovered] = useState(-1);
+  const [focusedLine, setFocusedLine] = useState(-1);
   const [commenting, setCommenting] = useState(-1);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
@@ -246,21 +247,39 @@ export function ReviewDiff({
           <Fragment key={index}>
             <div
               className={`${styles.line} ${styles[row.kind] ?? ""}`}
+              tabIndex={onComment ? 0 : undefined}
               onMouseEnter={onComment ? () => setHovered(index) : undefined}
+              onFocus={onComment ? () => setFocusedLine(index) : undefined}
+              onBlur={onComment ? (event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  setFocusedLine((current) => (current === index ? -1 : current));
+                }
+              } : undefined}
+              onClick={onComment ? (event) => {
+                if ((event.target as Element).closest("button")) return;
+                setFocusedLine(index);
+              } : undefined}
+              onKeyDown={onComment ? (event) => {
+                if (event.target !== event.currentTarget) return;
+                if ((event.key === "Enter" || event.key.toLowerCase() === "c") && commenting !== index) {
+                  event.preventDefault();
+                  setCommenting(index);
+                  setDraft("");
+                }
+              } : undefined}
             >
               {showOld ? <span className={styles.number}>{row.oldNo}</span> : null}
               {showNew ? <span className={styles.number}>{row.newNo}</span> : null}
               <span className={styles.sign} aria-hidden="true">{sign}</span>
               <span className={styles.text}>{row.text.slice(1) || " "}</span>
               {lineComments.length ? <span className={styles.dot} aria-hidden="true" /> : null}
-              {onComment && hovered === index && commenting !== index ? (
+              {onComment && (hovered === index || focusedLine === index) && commenting !== index ? (
                 <HoverTip label={text("Comment on this line", "评论这一行")}>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon-xs"
                     className={styles.commentButton}
-                    tabIndex={-1}
                     aria-label={text("Comment on this line", "评论这一行")}
                     onClick={() => {
                       setCommenting(index);
@@ -352,7 +371,7 @@ function CommentForm({ initial, value, onChange, submitLabel, onCancel, onSubmit
             submit();
           }
         }}
-        placeholder={text("Comment for the agent", "给 agent 的评论")}
+        placeholder={text("Comment for the agent", "给 Agent 的评论")}
         aria-label={text("Comment on this line", "评论这一行")}
       />
       <div className="flex justify-end gap-1.5">

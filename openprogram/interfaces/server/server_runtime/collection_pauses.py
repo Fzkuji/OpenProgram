@@ -10,14 +10,17 @@ are read: each frees a few hundred objects.
 
 :func:`schedule` therefore takes full collections away from the collector.
 What the process holds when it starts (its modules) is set aside for good
-(``gc.freeze``), so no collection walks it again. The young generations are
-collected as before; they cost the same however much the process holds.
-:class:`FullCollections` then runs one full collection every
-:data:`FULL_EVERY_SECONDS`, at a moment the process is quiet, and one at
-once when :data:`PENDING_LIMIT` young collections have passed without one,
-so garbage that only a full collection frees cannot pile up. A process
-forked from the Worker has no such thread and gets the collector's own
-rule back.
+(``gc.freeze``), so no collection walks it again, and once more when the
+gateway and the Programs are loaded (:meth:`FullCollections.set_aside`). The
+young generations are collected as before; they cost the same however much
+the process holds. :class:`FullCollections` then runs one full collection
+every :data:`FULL_EVERY_SECONDS`, at a moment the process is quiet, unless
+fewer than :data:`PENDING_FLOOR` collections of the middle generation passed
+since the last: then next to nothing reached the oldest one, and there is
+nothing to free. It runs one at once when :data:`PENDING_LIMIT` have passed,
+so garbage that only a full collection frees cannot pile up. Its thread
+sleeps until one of these is due. A process forked from the Worker has no
+such thread and gets the collector's own rule back.
 
 :class:`PauseLog` is the collector's callback. A collection that took
 :data:`PAUSE_SECONDS` or more becomes a ``gc`` line in the performance log
@@ -30,10 +33,12 @@ from __future__ import annotations
 import contextlib
 import gc
 import os
-import sys
+import queue
 import threading
 import time
 from typing import Any, Callable
+
+from openprogram.host._platform import background_passes
 
 PAUSE_SECONDS = 0.02
 #: Seconds between two full collections.
@@ -45,6 +50,9 @@ QUIET_CPU_SHARE = 0.1
 #: Collections of the middle generation since the last full one that call for one now.
 #: Each stands for about 7,000 containers made and still held, or garbage in a cycle.
 PENDING_LIMIT = 300
+#: Below this many, a full collection by time is left out.
+PENDING_FLOOR = 10
+#: Between two looks for a quiet moment.
 LOOK_SECONDS = 1.0
 #: A full-collection threshold the collector never reaches by itself.
 _NEVER = 1_000_000_000
@@ -100,7 +108,8 @@ class FullCollections:
                  clock: Callable[[], float] = time.monotonic,
                  cpu: Callable[[], float] = time.process_time,
                  every: float = FULL_EVERY_SECONDS, quiet_wait: float = QUIET_WAIT_SECONDS,
-                 quiet_share: float = QUIET_CPU_SHARE, limit: int = PENDING_LIMIT) -> None:
+                 quiet_share: float = QUIET_CPU_SHARE, limit: int = PENDING_LIMIT,
+                 floor: int = PENDING_FLOOR) -> None:
         self._collect = collect
         self._pending = pending
         self._clock = clock
@@ -109,34 +118,78 @@ class FullCollections:
         self._quiet_wait = quiet_wait
         self._quiet_share = quiet_share
         self._limit = limit
+        self._floor = floor
         self._collected_at = self._looked_at = clock()
         self._cpu_at = cpu()
-        self._stop = threading.Event()
+        self._stopped = False
+        #: Filled to look before the next one is due by time. The collector's callback fills it
+        #: from any thread at any line, also from the one that waits here: ``SimpleQueue`` allows
+        #: that, a ``threading.Event`` would wait for its own lock.
+        self._look_now: queue.SimpleQueue[None] = queue.SimpleQueue()
+        self._freeze = False
         self._thresholds: tuple[int, int, int] | None = None
 
     def look(self) -> bool:
         """Run a full collection if one is called for; whether one ran."""
+        if self._freeze:
+            self._freeze = False
+            self._full()
+            gc.freeze()
+            return True
         now, used = self._clock(), self._cpu()
         share = (used - self._cpu_at) / max(now - self._looked_at, 1e-9)
         self._looked_at, self._cpu_at = now, used
         waited = now - self._collected_at
         due = waited >= self._every and (share < self._quiet_share
                                          or waited >= self._every + self._quiet_wait)
-        if not due and self._pending() < self._limit:
+        pending = self._pending()
+        if waited >= self._every and pending < self._floor:
+            self._collected_at = now  # Nothing to free: asked again a whole interval later.
             return False
+        if not due and pending < self._limit:
+            return False
+        self._full()
+        return True
+
+    def _full(self) -> None:
         self._collect()
         self._collected_at = self._looked_at = self._clock()
         self._cpu_at = self._cpu()
-        return True
+
+    def until_next_look(self) -> float:
+        """How long nothing can be due, unless :meth:`collected` says otherwise."""
+        return max(LOOK_SECONDS, self._collected_at + self._every - self._clock())
+
+    def collected(self, phase: str, info: dict[str, Any]) -> None:
+        """The collector's callback: have a full collection run at once when enough have passed."""
+        if (phase == "stop" and info.get("generation") == 1 and self._look_now.empty()
+                and self._pending() >= self._limit):
+            self._look_now.put(None)
+
+    def set_aside(self) -> None:
+        """Collect once and leave what the process holds now out of every later collection."""
+        self._freeze = True
+        self._look_now.put(None)
 
     def _run(self) -> None:
-        while not self._stop.wait(LOOK_SECONDS):
+        while not self._stopped:
+            background_passes.rest()
+            asked = False
+            with contextlib.suppress(queue.Empty):
+                self._look_now.get(timeout=self.until_next_look())
+                asked = True
+            background_passes.woke("signal" if asked else "interval")
+            if self._stopped:
+                return
             with contextlib.suppress(Exception):  # a failed look loses the look only
                 self.look()
 
     def stop(self) -> None:
         """Stop looking and hand full collections back to the collector."""
-        self._stop.set()
+        self._stopped = True
+        self._look_now.put(None)
+        with contextlib.suppress(ValueError):
+            gc.callbacks.remove(self.collected)
         if self._thresholds is not None:
             gc.set_threshold(*self._thresholds)
             self._thresholds = None
@@ -153,18 +206,29 @@ def _restore_in_children(thresholds: tuple[int, int, int]) -> None:
         os.register_at_fork(after_in_child=lambda: gc.set_threshold(*_child_thresholds[0]))
 
 
-def schedule() -> FullCollections | None:
-    """Take full collections over for this process; None where the collector needs no help.
+def collects_by_generations(collect: Callable[[int], Any] = gc.collect,
+                            pending: Callable[[], int] = _pending) -> bool:
+    """Whether this interpreter's collector walks the whole oldest generation at once.
 
-    From Python 3.14 the collector works through the old objects a slice at
-    a time, so it has no long pause to move.
+    Python 3.14.0 went through the old objects a slice at a time, later
+    releases do not, and the free-threaded build has one generation: the
+    version does not tell. Where the oldest generation waits for a full
+    collection, one of the middle generation is counted for it.
     """
-    if sys.version_info >= (3, 14) or not gc.isenabled():
+    before = pending()
+    collect(1)
+    return pending() > before
+
+
+def schedule() -> FullCollections | None:
+    """Take full collections over for this process; None where the collector needs no help."""
+    if not gc.isenabled() or not collects_by_generations():
         return None
     gc.freeze()
     collections = FullCollections()
     collections._thresholds = gc.get_threshold()
     gc.set_threshold(collections._thresholds[0], collections._thresholds[1], _NEVER)
+    gc.callbacks.append(collections.collected)
     _restore_in_children(collections._thresholds)
     threading.Thread(target=collections._run, name="openprogram-full-collections", daemon=True).start()
     return collections

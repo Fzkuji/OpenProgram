@@ -312,3 +312,43 @@ test("defers initial set_permission read while session load is in flight", async
     delete globalThis.permissionHarness;
   }
 });
+
+test("until the branch switched to is read, the menu sends nothing and drops the answers of the branch left", async () => {
+  await mounted(async ({ h, requests, hook, root, Probe }) => {
+    const render = () => act(async () => root.render(createElement(Probe)));
+    h.settings = { active_branch_id: "a", permission_mode: "ask", effective_permission: "ask", permission_version: 9 };
+    await render();
+    await act(async () => requests.shift().resolve({ mode: "ask", version: 9 }));
+    await act(async () => hook().set("plan"));
+    const old = requests.shift();
+    const change = hook().set;
+    // The checkout's answer changes the store before this component draws it.
+    h.settings = { active_branch_id: "b", branchSettingsPending: true, permission_mode: "" };
+    await act(async () => old.resolve({ mode: "plan", version: 10 }));
+    assert.deepEqual(h.settings, { active_branch_id: "b", branchSettingsPending: true, permission_mode: "" });
+    await render();
+    assert.equal(hook().pending, true);
+    assert.equal(hook().mode, "auto", "the mode of the branch left is not shown for this one");
+    await act(async () => { change("bypass"); hook().set("bypass"); });
+    assert.equal(requests.length, 0);
+    seedSessionPermissionLoaded("session-one", "b");
+    h.settings = { active_branch_id: "b", permission_mode: "bypass", effective_permission: "bypass", permission_version: 1 };
+    await render();
+    assert.deepEqual([hook().pending, hook().mode], [false, "bypass"]);
+    await act(async () => hook().set("ask"));
+    assert.deepEqual(requests.map((r) => r.payload), [{ session_id: "session-one", branch_id: "b", mode: "ask", expected_version: 1 }]);
+    await act(async () => requests.shift().resolve({ mode: "ask", version: 2 }));
+    clearSeededPermissionLoaded();
+  });
+});
+
+test("a click before the switch is drawn is not sent for the branch left", async () => {
+  await mounted(async ({ h, requests, hook, root, Probe }) => {
+    h.settings = { active_branch_id: "a", permission_mode: "ask", permission_version: 9 };
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => requests.shift().resolve({ mode: "ask", version: 9 }));
+    h.settings = { active_branch_id: "b", branchSettingsPending: true };
+    await act(async () => hook().set("bypass"));
+    assert.equal(requests.length, 0);
+  });
+});

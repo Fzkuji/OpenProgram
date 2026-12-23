@@ -10,7 +10,7 @@
    The provider list on the left is `position: sticky` so it stays
    in view while the user scans the long model list on the right. */
 .providersLayoutWrap {
-  container-type: inline-size;
+  container: providers-pane / inline-size;
 }
 .providersLayout {
   display: grid;
@@ -45,29 +45,49 @@
   border-right: 1px solid var(--border);
   min-height: 0;
 }
+.providersLayout .mobileBackBar {
+  display: none;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  padding: 8px 12px;
+}
 /* Narrow windows or narrow content panes (e.g. 900px viewport with side rails
-   open): a 42% list beside the detail leaves both columns cramped. Stack the
-   list above the detail as its own scrolling band instead. */
+   open): single-pane drill-in replaces the two-column split so neither list nor
+   detail is squeezed into a competing nested scroll region. */
 @media (max-width: 760px) {
   .providersLayout {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
   .providersSidebar {
-    max-height: 38vh;
     border-right: 0;
-    border-bottom: 1px solid var(--border);
+  }
+  .providersLayout[data-mobile-view="detail"] .providersSidebar {
+    display: none;
+  }
+  .providersLayout[data-mobile-view="list"] .detail {
+    display: none;
+  }
+  .providersLayout .mobileBackBar {
+    display: flex;
   }
 }
-@container (max-width: 640px) {
+@container providers-pane (max-width: 640px) {
   .providersLayout {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
   .providersSidebar {
-    max-height: 38vh;
     border-right: 0;
-    border-bottom: 1px solid var(--border);
+  }
+  .providersLayout[data-mobile-view="detail"] .providersSidebar {
+    display: none;
+  }
+  .providersLayout[data-mobile-view="list"] .detail {
+    display: none;
+  }
+  .providersLayout .mobileBackBar {
+    display: flex;
   }
 }
 /* Add-custom lives in the same sidebar content box as search. The
@@ -84,6 +104,9 @@
 .addCustomForm {
   display: grid;
   gap: 6px;
+}
+.addCustomForm[data-embedded] {
+  margin-top: 0;
 }
 .addCustomForm input {
   width: 100%;

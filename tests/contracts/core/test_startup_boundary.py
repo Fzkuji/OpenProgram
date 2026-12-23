@@ -19,8 +19,8 @@ Package ``__init__`` files are held to the same rule: importing a package must
 not import a heavy dependency or the Programs, except for the packages that
 are such a feature themselves.
 
-The front process and the utility host of worker-processes.html get their own
-role here when they exist; today's Worker is the agent host.
+The front process of worker-processes.html gets its own role here when it
+exists; today's Worker is the agent host.
 """
 from __future__ import annotations
 
@@ -103,19 +103,26 @@ ROLES = {
             "runtime.channel_link", "runtime.context", "runtime.conversation", "runtime.evals",
             "runtime.evals_link", "runtime.events", "runtime.execution", "runtime.harnesses",
             "runtime.interface_link", "runtime.jobs", "runtime.lower_layers",
-            "runtime.permissions", "runtime.program_host", "runtime.speech_link",
+            "runtime.permissions", "runtime.speech_link",
             "runtime.tool_calls", "runtime.verification", "state", "state.abac_policy",
             "state.api_batches", "state.api_files", "state.attachments", "state.audit_chain",
             "state.authority", "state.backend_adapter", "state.event_sink", "state.facts",
             "state.files", "state.forge_connections", "state.identity_header",
-            "state.live_events", "state.memory", "state.mesh_state", "state.object_store",
+            "state.live_events", "state.memory", "state.mesh_state", "state.mesh_use", "state.object_store",
             "state.org_hierarchy", "state.paths", "state.playbook_store", "state.protocols",
             "state.provider_pools", "state.relational", "state.safeguards", "state.sandbox",
             "state.secrets", "state.session_collab", "state.speculative_runs",
-            "state.standalone", "state.store", "state.trace_context", "state.user",
+            "state.standalone", "state.store", "state.trace_context", "state.user", "state.work",
             "state.worktree",
         }),
         third_party=frozenset({"anyio", "fastapi", "orjson", "pydantic", "starlette"}),
+    ),
+    # The Utility host's child: each job's module loads when the job first runs.
+    "utility host": Role(
+        entries=("openprogram.operations.utility_host.__main__",),
+        entry_functions=(("openprogram.operations.utility_host.__main__", "main"),),
+        ours=frozenset({"host", "host._platform", "host.process_logging", "operations", "operations.utility_host"}),
+        third_party=frozenset(),
     ),
 }
 

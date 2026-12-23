@@ -1,3 +1,4 @@
+import { TurnLifecycle } from '../../src/screens/repl/turnLifecycle.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { compactionOperation, handleChatResponse, selectBranch } from '../../src/screens/repl/wsHandlers/handleChatResponse.js';
@@ -164,13 +165,13 @@ describe('handleChatResponse', () => {
 
 describe('handleRunningTaskEnvelope', () => {
   it('does not replace the focused execution with another session', () => {
-    const executionIdRef = { current: 'exec-a' };
-    const executionVersionRef = { current: 1 };
+    const turn = new TurnLifecycle();
+    turn.running({ session_id: 'session-a', execution_id: 'exec-a', status_version: 1 });
     const setStreaming = vi.fn();
     const ctx = {
       conversationId: 'session-a',
-      executionIdRef,
-      executionVersionRef,
+      turn,
+      setActivity: vi.fn(),
       setStreaming,
     } as unknown as WsEventsCtx;
 
@@ -179,7 +180,8 @@ describe('handleRunningTaskEnvelope', () => {
       data: { session_id: 'session-b', execution_id: 'exec-b' },
     }, ctx);
 
-    expect(executionIdRef.current).toBe('exec-a');
+    expect(turn.executionId).toBe('exec-a');
+    expect(turn.version).toBe(1);
     expect(setStreaming).not.toHaveBeenCalled();
 
     handleRunningTaskEnvelope({
@@ -187,18 +189,17 @@ describe('handleRunningTaskEnvelope', () => {
       data: { session_id: 'session-a', execution_id: 'exec-a-next' },
     }, ctx);
 
-    expect(executionIdRef.current).toBe('exec-a-next');
-    expect(executionVersionRef.current).toBe(1);
+    expect(turn.executionId).toBe('exec-a-next');
+    expect(turn.version).toBeUndefined(); // A different execution cannot inherit the previous version.
     expect(setStreaming).toHaveBeenCalledOnce();
   });
 
   it('retains the latest exact version from chat and running frames', () => {
-    const executionIdRef = { current: undefined as string | undefined };
-    const executionVersionRef = { current: undefined as number | undefined };
+    const turn = new TurnLifecycle();
     const ctx = {
       conversationId: 'session-a',
-      executionIdRef,
-      executionVersionRef,
+      turn,
+      setActivity: vi.fn(),
       setStreaming: vi.fn(),
     } as unknown as WsEventsCtx;
 
@@ -207,8 +208,8 @@ describe('handleRunningTaskEnvelope', () => {
       data: { session_id: 'session-a', execution_id: 'exec-a', status_version: 7 },
     }, ctx);
 
-    expect(executionIdRef.current).toBe('exec-a');
-    expect(executionVersionRef.current).toBe(7);
+    expect(turn.executionId).toBe('exec-a');
+    expect(turn.version).toBe(7);
   });
 });
 

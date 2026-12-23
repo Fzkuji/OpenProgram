@@ -28,6 +28,16 @@ def _reset_models_dev_cache(models_dev) -> None:
         })
 
 
+@pytest.fixture(autouse=True)
+def _no_release_downloads(monkeypatch):
+    """Curl reads a release where the API client got no answer. Without this the
+    tests below asked GitHub, and waited up to a minute for it."""
+    from openprogram.operations.self_update.github_release import github
+
+    monkeypatch.setattr(github, "_curl_with_retry", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(github, "_curl_once", lambda *_args, **_kwargs: None)
+
+
 @pytest.fixture
 def _isolated_models_dev_cache(monkeypatch, tmp_path):
     from openprogram.models.providers.catalog.sources import models_dev
@@ -63,7 +73,7 @@ class _Server(http.server.ThreadingHTTPServer):
         self.mode = "zip"
         self.requests = []
         super().__init__(("127.0.0.1", 0), _Handler)
-        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.serve_forever, args=(0.01,), daemon=True)
         self.thread.start()
 
     @property
@@ -189,7 +199,7 @@ class _MalformedServer(socketserver.ThreadingTCPServer):
     def __init__(self):
         self.requests = []
         super().__init__(("127.0.0.1", 0), _MalformedHandler)
-        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.serve_forever, args=(0.01,), daemon=True)
         self.thread.start()
 
     @property

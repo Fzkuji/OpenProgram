@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { machineSections } from '../../lib/projects/machine-sections.ts';
+import { chatKeeper, machineSections, projectKeeper } from '../../lib/projects/machine-sections.ts';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const ids = (sections) => sections.map(({ machine, members }) => [machine, members.map((p) => p.id)]);
@@ -30,6 +30,25 @@ test('a computer that is no longer configured comes last, where it first appears
   assert.deepEqual(ids(machineSections(projects, ['local', 'omen'])), [['omen', ['z']], ['gone-b', ['x']], ['gone-a', ['y']]]);
 });
 
+test('a computer Settings does not list has the name its projects carry', () => {
+  const [here, peer] = machineSections([{ id: 'a' }, { id: 'p', machine_id: 'node-9' }, { id: 'q', machine_id: 'node-9', machine_name: 'Linux Rig' }], ['local']);
+  assert.equal(here.name, undefined);
+  assert.equal(peer.name, 'Linux Rig');
+});
+
+test('a project is kept by the OpenProgram its id names; one on an SSH host is kept here', () => {
+  assert.equal(projectKeeper('@node-9/p1'), 'node-9');
+  assert.equal(projectKeeper('p1'), '');
+  assert.equal(projectKeeper(''), '');
+  const projects = [{ id: 'p1' }, { id: '@node-9/p1' }];
+  assert.equal(chatKeeper('@node-9/p1', 'node-9', projects), 'node-9');
+  assert.equal(chatKeeper(undefined, 'node-9', projects), 'node-9', 'a chat of its default project, which lists none');
+  assert.equal(chatKeeper(undefined, 'ssh-host', projects), '');
+  assert.equal(chatKeeper('p1', 'ssh-host', projects), '');
+  const row = read('components/sidebar/sessions/session-row.tsx');
+  assert.match(row, /id !== home && projectKeeper\(id\) === keeper/);
+});
+
 test('a project under its computer names none; a chat row names one only outside project mode', () => {
   const list = read('components/sidebar/sessions/sessions-list.tsx');
   assert.match(list, /machineSections\(members, machineOrder\.split/);
@@ -42,7 +61,7 @@ test('a project under its computer names none; a chat row names one only outside
   assert.match(row, /\(list\.rowMachines \|\| conv\.pinned\) && conv\.machine_id && conv\.machine_id !== LOCAL_ID/);
   const item = read('components/sidebar/sessions/conv-item.tsx');
   // The ⋯ takes the place of the agent's mark, or one kept free for it: the row's computer stands still.
-  assert.match(item, /<RowMachine id=\{machineId\} \/>/);
+  assert.match(item, /<RowMachine id=\{machineId\} name=\{machineName\} \/>/);
   assert.match(item, /machineId && !agent && !activity && !renaming \? <span aria-hidden="true" className="w-\[14px\] shrink-0"/);
   assert.match(item, /a\.machineId === b\.machineId/);
 });
@@ -51,7 +70,7 @@ test('the sidebar can be dragged wide, and a wide one lays projects out in colum
   const sidebar = read('components/sidebar/sidebar.tsx');
   assert.match(sidebar, /maxWidth: 1200,/);
   assert.match(sidebar, /maxWindowShare: 0\.6,/);
-  assert.match(sidebar, /id="convList" className=\{styles\.list \+ " @container [^"]*"\} data-wide-list=\{columns > 0\}/);
+  assert.match(sidebar, /id="convList" ref=\{convListRef\} className=\{styles\.list \+ " @container [^"]*"\} data-wide-list=\{columns > 0\}/);
   const group = read('components/sidebar/sessions/project-group.tsx');
   // A windowed run measures its undrawn stretch as one stack, so it stays one column.
   assert.match(group, /if \(columns && !windowed\) \{[\s\S]{0,400}projectColumns\(\)\.arrange/);
@@ -77,15 +96,16 @@ test('machine icons reserve green for running sessions and animate monochrome lo
   assert.match(logo, /macos:\s+\[3\.5, 5\.5, 20\.5, 22\.5\]/);
   assert.match(logo, /linux:\s+\[3\.7, 5\.7, 20\.7, 22\.7\]/);
   assert.match(logo, /rx="1\.8" ry="1\.8"/);
-  assert.match(logo, /op-tux-foot-l/);
-  // Platform running keyframes live in global plain CSS (motion.css), not CSS modules.
-  assert.match(motion, /@keyframes opAppleLeafSway[\s\S]*rotate\(-12deg\)[\s\S]*rotate\(12deg\)/);
-  assert.match(motion, /@keyframes opWinPaneBreathe/);
-  assert.match(motion, /@keyframes opTuxFootLeft/);
-  assert.match(motion, /@keyframes opTuxFootRight/);
+  // Each logo swings within the same limits on every platform: the leaf 12 degrees to either side, one pane
+  // between 1 and 0.22, a foot from -6 to 18 and from -18 to 6 (tests/ui/rails/rail-summary-motion.test.mjs plays them).
+  assert.match(logo, /rotate\(\$\{-12 \* swing\} 12\.05 5\.45\)/);
+  assert.match(logo, /first=\{0\.61 \+ 0\.39 \* swing\}/);
+  assert.match(logo, /<WalkingTux left=\{6 - 12 \* swing\} right=\{-6 - 12 \* swing\} \/>/);
+  // The strip moves by lib/motion/while-seen.ts; no stylesheet animates a logo.
+  assert.doesNotMatch(motion, /opAppleLeaf|opWinPane|opTuxFoot|op-machine-run/);
   // Collapsed rail replaces machine running bubbles with logo animations while keeping counts in tooltips.
-  assert.match(rail, /running=\{!away && running > 0\}/);
-  assert.match(rail, /<MachineIcon[^>]+running=\{!away && running > 0\}[^>]*\/>, 0,/);
+  assert.match(rail, /running=\{!open && !away && running > 0\}/);
+  assert.match(rail, /<MachineIcon[^>]+running=\{!open && !away && running > 0\}[^>]*\/>, 0,/);
   assert.match(rail, /text\("connected", "已连接"\)/);
 });
 

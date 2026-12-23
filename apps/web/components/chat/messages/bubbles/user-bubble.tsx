@@ -27,27 +27,38 @@ import { collapsePastedSpans, pasteSentinel } from "@/lib/chat/send/paste-elemen
 import { collapseSecrets, maskSecrets, secretParts, secretSentinel } from "@/lib/chat/transcript/secret-mask";
 import { channelName, isChannelSource, speakerName, splitRoomEvent, splitRoomHistory, stripLegacySpeakerLabel } from "@/lib/chat/transcript/channel-speaker";
 import { buttonVariants } from "@/components/ui/button";
+import { sendRefusalNotice } from "@/lib/chat/send/send-refusal-notice";
 import { SolarIcon } from "@/components/solar-icons";
 import { useRowSessionId } from "../list/transcript-view-scope";
 
 /** Send a message that never reached the backend again, through the send
  *  queue (it goes as soon as the session is idle), in place of its row. */
 async function resend(sessionId: string, msg: ChatMsg): Promise<void> {
-  const { requeueRejected, useSendQueue } = await import("@/lib/chat/send/send-queue");
-  requeueRejected(sessionId, msg.content);
-  useSessionStore.getState().applyLocalChange(sessionId, { kind: "local_remove", rowId: msg.id });
-  useSendQueue.getState().drain(sessionId);
+  const { resendReturned } = await import("@/lib/chat/send/send-queue");
+  // An ACK or another Retry can settle this row while the queue loads.
+  const store = useSessionStore.getState();
+  const row = store.rowsByView[sessionId]?.[msg.id];
+  if (row?.role !== "user" || row.status !== "error" || row.errorReason === "request_conflict"
+    || row.clientRequestId !== msg.clientRequestId || row.content !== msg.content) return;
+  store.applyLocalChange(sessionId, { kind: "local_remove", rowId: row.id });
+  resendReturned(sessionId, row.content, row.clientRequestId);
 }
 
 /** Under a send that got no ACK: it says so, and offers to send it again
  *  when the text alone is the message (files need the composer). */
 function NotSent({ msg, sessionId, withFiles }: { msg: ChatMsg; sessionId?: string | null; withFiles: boolean }) {
   const { text } = useTranslation();
+  const uncertain = msg.errorReason === "unconfirmed" || msg.errorReason === "disconnected";
+  const conflict = msg.errorReason === "request_conflict";
+  const label = conflict
+    ? text("Not sent. This request ID was used for a different message.", "未发送。此请求 ID 已用于另一条消息。")
+    : uncertain ? text("Delivery unconfirmed", "发送结果待确认")
+      : sendRefusalNotice(msg.errorReason, text) ?? text("Not sent", "未发送");
   return (
     <div className="user-not-sent" role="status">
       <CircleAlert size={14} aria-hidden="true" />
-      <span>{text("Not sent", "未发送")}{msg.errorDetail ? `: ${msg.errorDetail}` : ""}</span>
-      {sessionId && !withFiles ? (
+      <span>{label}{msg.errorDetail ? `: ${msg.errorDetail}` : ""}</span>
+      {sessionId && !withFiles && !conflict ? (
         <button
           type="button"
           className={buttonVariants({ variant: "ghost", size: "xs" })}

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from dataclasses import asdict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
 import itertools
 import logging
 import threading
@@ -50,6 +52,33 @@ class LiveControlError(RuntimeError):
         self.capability = capability
         self.code = code or capability or "live_control_error"
         self.status_code = status_code
+
+
+@dataclass(slots=True)
+class _ConfirmationDecision:
+    """The session lock protects the decision. Only its owner loop touches the event."""
+
+    owner: asyncio.Task[Any]
+    expires_at: float
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+    checking: bool = False
+    approved: bool = False
+
+    def active(self) -> bool:
+        loop = self.owner.get_loop()
+        return (
+            loop.is_running() and not self.owner.done() and not self.owner.cancelling()
+            and loop.time() < self.expires_at
+        )
+
+    def finish(self, approved: bool) -> bool:
+        self.approved = approved
+        try:
+            self.owner.get_loop().call_soon_threadsafe(self.ready.set)
+        except RuntimeError:
+            self.approved = False
+            return False
+        return True
 
 
 class LiveControlSession:
@@ -117,6 +146,7 @@ class LiveControlSession:
         self._annotation_timer: asyncio.TimerHandle | None = None
         self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = set()
         self._pending_confirms: dict[str, dict[str, Any]] = {}
+        self._confirmation_epoch = 0
         self._steps: deque[dict[str, Any]] = deque(maxlen=40)
         self._annotations: list[dict[str, Any]] = []
         self._spoken: str = ""
@@ -475,29 +505,16 @@ class LiveControlSession:
 
     # ------------------------------------------------------------------ callbacks
 
-    @staticmethod
-    def _resolve_future_safe(
-        loop: asyncio.AbstractEventLoop,
-        fut: asyncio.Future[bool],
-        value: bool,
-    ) -> None:
-        if fut.done() or loop.is_closed():
-            return
-
-        def _set(f: asyncio.Future[bool] = fut, v: bool = value) -> None:
-            if not f.done():
-                f.set_result(v)
-
-        try:
-            loop.call_soon_threadsafe(_set)
-        except RuntimeError:
-            _log.debug("confirmation loop closed before future resolution", exc_info=True)
+    def _can_confirm(self) -> bool:
+        return not (self._stop_in_progress or self.killswitch.tripped or self.state in ("paused", "stopped"))
 
     def _cancel_pending_confirmations(self) -> None:
         with self._lock:
-            pending = list(self._pending_confirms.values())
-        for item in pending:
-            self._resolve_future_safe(item["loop"], item["future"], False)
+            # Invalidate decisions already dispatched but not yet consumed by their owners.
+            self._confirmation_epoch += 1
+            for entry in self._pending_confirms.values():
+                entry["decision"].finish(False)
+            self._pending_confirms.clear()
 
     def needs_teardown(self) -> bool:
         """Return True if this session still has live resources or pending stop cleanup."""
@@ -519,7 +536,7 @@ class LiveControlSession:
         self.gate.reset(clear_held=True)
         emit_stopped = False
         with self._lock:
-            pending = list(self._pending_confirms.values())
+            self._cancel_pending_confirmations()
             self._annotations.clear()
             self._overlay_active = False
             self.state = "stopped"
@@ -544,8 +561,6 @@ class LiveControlSession:
                 loop.call_soon_threadsafe(self._cancel_annotation_timer)
             except RuntimeError:
                 _log.debug("failed to schedule planner stop on loop", exc_info=True)
-        for item in pending:
-            self._resolve_future_safe(item["loop"], item["future"], False)
         clear_active(self.id)
         if emit_stopped:
             self._signal("session.stopped", reason=reason)
@@ -709,7 +724,10 @@ class LiveControlSession:
     async def _request_confirmation(self, cmd: Command, verdict: Verdict) -> bool:
         confirm_id = "cfm_" + uuid.uuid4().hex[:10]
         loop = asyncio.get_running_loop()
-        fut: asyncio.Future[bool] = loop.create_future()
+        owner = asyncio.current_task()
+        if owner is None:
+            return False
+        decision = _ConfirmationDecision(owner, loop.time() + self.confirm_timeout_s)
         deadline = time.time() + self.confirm_timeout_s
         shown_at = self.input_monitor._clock()
         app_name = self._confirm_target_app()
@@ -722,37 +740,46 @@ class LiveControlSession:
             "shown_at": shown_at,
             "deadline_at": deadline,
             "timeout_s": self.confirm_timeout_s,
-            "future": fut,
-            "loop": loop,
+            "decision": decision,
         }
         with self._lock:
+            if not self._can_confirm() or not decision.active():
+                return False
+            epoch = self._confirmation_epoch
             self._pending_confirms[confirm_id] = entry
             prev_state = self.state
             self.state = "confirming"
-        self._signal(
-            "confirmation.requested",
-            id=confirm_id,
-            command=cmd.raw,
-            app=app_name,
-            reason=verdict.reason,
-            risk=verdict.risk,
-            timeout_s=self.confirm_timeout_s,
-            deadline_at=deadline,
-        )
-        self._broadcast_overlay()
         approved = False
         try:
-            approved = await asyncio.wait_for(fut, timeout=self.confirm_timeout_s)
-        except TimeoutError:
-            approved = False
+            self._signal(
+                "confirmation.requested",
+                id=confirm_id,
+                command=cmd.raw,
+                app=app_name,
+                reason=verdict.reason,
+                risk=verdict.risk,
+                timeout_s=self.confirm_timeout_s,
+                deadline_at=deadline,
+            )
+            self._broadcast_overlay()
+            try:
+                async with asyncio.timeout_at(decision.expires_at):
+                    await decision.ready.wait()
+            except TimeoutError:
+                # A cross-loop decision may have arrived before the deadline but
+                # its wakeup may still be queued. Read the committed result below.
+                pass
+            with self._lock:
+                approved = decision.approved and epoch == self._confirmation_epoch and self._can_confirm()
         finally:
             with self._lock:
-                self._pending_confirms.pop(confirm_id, None)
-                if self.state == "confirming":
+                if self._pending_confirms.get(confirm_id) is entry:
+                    del self._pending_confirms[confirm_id]
+                if self.state == "confirming" and not self._pending_confirms:
                     self.state = prev_state if prev_state not in ("stopped", "confirming") else "working"
-            self._signal("confirmation.resolved", id=confirm_id, approved=bool(approved))
+            self._signal("confirmation.resolved", id=confirm_id, approved=approved)
             self._broadcast_overlay()
-        return bool(approved)
+        return approved
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -906,15 +933,63 @@ class LiveControlSession:
         if self._realtime is not None and not self.killswitch.tripped and self.state != "stopped":
             self._realtime.feed_audio(pcm)
 
-    def resolve_confirmation(self, confirm_id: str, approved: bool) -> bool:
+    def _live_confirmation_locked(self, confirm_id: str) -> dict[str, Any] | None:
+        entry = self._pending_confirms.get(confirm_id)
+        if entry is not None and (not self._can_confirm() or not entry["decision"].active()):
+            del self._pending_confirms[confirm_id]
+            entry["decision"].finish(False)
+            return None
+        return entry
+
+    @contextmanager
+    def _checking_approval(self, confirm_id: str) -> Iterator[dict[str, Any] | None]:
+        """Reserve the physical check only. A denial may still consume the request."""
         with self._lock:
-            entry = self._pending_confirms.get(confirm_id)
-        if entry is None:
-            return False
-        if approved:
-            self.verify_physical_approval(shown_at=float(entry.get("shown_at") or 0.0))
-        self._resolve_future_safe(entry["loop"], entry["future"], bool(approved))
-        return True
+            entry = self._live_confirmation_locked(confirm_id)
+            if entry is not None:
+                decision: _ConfirmationDecision = entry["decision"]
+                if decision.checking:
+                    raise LiveControlError(
+                        "A physical approval check is already in progress.",
+                        code="confirmation_in_progress",
+                    )
+                decision.checking = True
+        try:
+            yield entry
+        finally:
+            if entry is not None:
+                with self._lock:
+                    decision.checking = False
+
+    def _commit_confirmation(self, confirm_id: str, *, verified: dict[str, Any] | None) -> bool:
+        """Only a verified, still-current entry can grant approval. None means decline."""
+        with self._lock:
+            entry = self._live_confirmation_locked(confirm_id)
+            if entry is None or (verified is not None and entry is not verified):
+                return False
+            del self._pending_confirms[confirm_id]
+            return entry["decision"].finish(verified is not None)
+
+    def resolve_confirmation(self, confirm_id: str, approved: bool) -> bool:
+        if not approved:
+            return self._commit_confirmation(confirm_id, verified=None)
+        with self._checking_approval(confirm_id) as entry:
+            if entry is None:
+                return False
+            self.verify_physical_approval(shown_at=entry["shown_at"])
+            return self._commit_confirmation(confirm_id, verified=entry)
+
+    async def resolve_confirmation_async(self, confirm_id: str, approved: bool) -> bool:
+        """Keep physical window checks off the request loop and the decision on it."""
+        if not approved:
+            return self._commit_confirmation(confirm_id, verified=None)
+        with self._checking_approval(confirm_id) as entry:
+            if entry is None:
+                return False
+            # A cancelled request can leave the native lookup running, but
+            # the lookup has no authority to approve the command on its own.
+            await asyncio.to_thread(self.verify_physical_approval, shown_at=entry["shown_at"])
+            return self._commit_confirmation(confirm_id, verified=entry)
 
     def _apply_mode_switch(self, mode: InputMode, *, drive_consent: bool | None = None) -> None:
         try:
@@ -966,9 +1041,9 @@ class LiveControlSession:
             return
         with self._lock:
             self.state = "paused"
+            self._cancel_pending_confirmations()
         self.executor.release_all()
         self.gate.held.clear()
-        self._cancel_pending_confirmations()
         self.planner.pause(reason=reason)
         if self._realtime is not None:
             self._realtime.pause()

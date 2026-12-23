@@ -1,11 +1,11 @@
 "use client";
 import { callMobile, mobileBridge } from "@/lib/mobile/bridge";
 import { cachedSessionList, restoreCachedSessionList } from "@/lib/mobile/session-list-cache";
+import { disposeWsRequests } from "@/lib/net/ws/ws-request";
 import { dispatchChanged } from "@/lib/net/ws/changes";
 import { missedSinceLoad, socketClosed, socketOpened } from "@/lib/net/ws/missed-since-load";
 import { isLoopbackHost } from "@/lib/net/loopback-host";
 import { sameSettingsBranch } from "@/lib/session-store/branch-settings";
-import { historyGraphShows } from "@/lib/runtime-bridge/dag";
 import { requestSessionLoad, acceptSessionLoad, failSessionLoad, disposeSessionLoads } from "@/lib/runtime-bridge/session/session-load";
 
 /**
@@ -33,6 +33,7 @@ import type {
 } from "@/lib/net/ws/ws-events";
 import { useSessionStore, type PendingDecision } from "@/lib/session-store";
 import {
+  disposeConversationListReads,
   loadSessionData,
   onBranchCheckedOut,
   onWorkspaceAlignmentResolved,
@@ -50,6 +51,7 @@ import {
   handleSessionsBatchDeleted,
   initChatPage,
   wsHandleChatAck,
+  finishAcknowledgedReceipt,
   wsHandleChatResponse,
   wsHandleStatus,
 } from "@/lib/runtime-bridge/session/chat-handlers";
@@ -58,9 +60,10 @@ import { runtimeState, setSocket } from "@/lib/runtime-bridge/state";
 import { applyChatWsMessage, clearSessionByMsgId } from "@/lib/net/ws/chat-stream";
 import { flushTextFrames } from "@/lib/net/ws/text-frames";
 import { noteJobStatus } from "@/lib/chat/transcript/sub-agent-transcripts";
-import { HISTORY_PROTOCOL, useSessionHistory } from "@/lib/chat/history/session-history";
+import { confirmSessionDeletion } from "@/lib/chat/session-deletion";
+import { beginHistoryConnection, HISTORY_PROTOCOL, staleHistoryRead, useSessionHistory } from "@/lib/chat/history/session-history";
 import { applyTranscriptUpdate, handleViewClosed, repairSessionViews } from "@/lib/runtime-bridge/session/transcript-updates";
-import { acceptRunFrame } from "@/lib/chat/decisions/run-seq";
+import { acceptRunFrame, runFrameStillCurrent } from "@/lib/chat/decisions/run-seq";
 import { applyRunState, listedRunStates, unlistedRunning, type RunStateData } from "@/lib/chat/run/running-sessions";
 import { ownerAuthJustBootstrapped, waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
@@ -100,59 +103,135 @@ import {
   rememberSystemAccessWait,
 } from "@/lib/access/system-access-wait-state";
 import {
-  clearPendingFirstAck,
-  rejectPendingUserText,
   getPendingUserMessageId,
-  hasPendingFirstAck,
+  getPendingUserRequestId,
   hasPendingUserText,
 } from "@/lib/chat/send/pending-user-text";
-import { frameNamesPendingSend, markSendNotSent, settleSendsOnDisconnect } from "@/lib/net/ws/unacked-sends";
+import { admissionPending, clearAdmissionObservations, currentTransmission, observeAdmission } from "@/lib/chat/send/chat-admission";
+import {
+  conflictsWithPendingAck, frameNamesPendingSend, markSendNotSent, pendingSendHasRow, rejectUnadmittedSend,
+  returnSendsOnPageHide, settleSendsOnDisconnect, unconfirmedSend,
+} from "@/lib/net/ws/unacked-sends";
+import { reconcileAfterSessionLoad } from "@/lib/chat/send/send-queue";
+import { sendAnswer } from "@/lib/net/ws/send-answer";
+import { sendRefusalNotice } from "@/lib/chat/send/send-refusal-notice";
+import { forgetWorkerCapabilities, noteWorkerCapabilities, noteWorkerReplied, REPEAT_SEND, workerSupports } from "@/lib/net/ws/worker-capabilities";
 import { handleAppActivity, useAppActivity } from "@/lib/chat/run/app-activity";
 
-/** Release only a chat turn rejected before chat_ack. The ACK cleanup never
- * runs; the reject callback does, giving the composer back the draft and
- * files it handed over when the socket took the frame. */
-export function releaseChatOperationError(
-  data?: Record<string, unknown>,
-): boolean {
-  if (data?.action !== "chat") return false;
-  const sid = typeof data.session_id === "string" ? data.session_id : "";
-  if (!sid) return false;
-  if (!hasPendingUserText(sid) && !hasPendingFirstAck(sid)) return false;
-  if (!frameNamesPendingSend(sid, data)) return false;
-  markSendNotSent(sid, getPendingUserMessageId(sid), typeof data.code === "string" ? data.code : undefined);
-  rejectPendingUserText(sid);
-  clearPendingFirstAck(sid);
-  // The refused send gets no ack, so a Stop pressed on it has nothing left to stop.
-  delete runtimeState._optimisticStops[sid];
-  const task = useSessionStore.getState().runningTasks[sid];
-  if (task && !task.execution_id && !task.msg_id) {
-    useSessionStore.getState().setRunningTaskFor(sid, null, "always");
+/** An answer of the dispatcher to the send that waits in its conversation.
+ *  True when it settled that send. */
+export function settleSendAnswer(frame: { type?: string; error?: unknown; data?: Record<string, unknown> }): boolean {
+  const named = frame.data?.session_id ?? (frame as { session_id?: unknown }).session_id;
+  const sid = typeof named === "string" ? named : "";
+  const id = sid && getPendingUserRequestId(sid);
+  if (!id) return false;
+  const answer = sendAnswer(frame, { sessionId: sid, clientRequestId: id, requestId: undefined, ...currentTransmission(sid) });
+  if (!answer) return false;
+  // A command has no row to say it in.
+  const hasRow = pendingSendHasRow(sid);
+  if (answer.refused) refuseSend(sid, id, answer.code);
+  else unconfirmedSend(sid, id);
+  if (!hasRow) {
+    showToast(sendRefusalNotice(answer.code, translateText)
+      ?? translateText("Delivery unconfirmed", "发送结果待确认"), { tone: "error", sessionId: sid });
   }
   return true;
 }
 
+/** The send ran nothing: its row says so, and its content goes back. */
+function refuseSend(sid: string, id: string, code: string): void {
+  markSendNotSent(sid, getPendingUserMessageId(sid), code);
+  rejectUnadmittedSend(sid, code);
+  const task = useSessionStore.getState().runningTasks[sid];
+  if (task?.client_request_id === id && !task.execution_id && !task.msg_id) {
+    useSessionStore.getState().setRunningTaskFor(sid, null, "always");
+  }
+}
+
+function acceptChatAck(data: Record<string, unknown>): void {
+  if (!data.receiptStatus && !data.job_id && !data.retry_request_id && typeof data.session_id === "string") {
+    if (conflictsWithPendingAck(data.session_id, data)) return;
+    observeAdmission(data.session_id, data, "ack");
+  }
+  try {
+    applyChatWsMessage({ type: "chat_ack", data });
+  } catch (err) {
+    console.error("[useWS] reducer error:", err);
+  }
+  wsHandleChatAck(data);
+}
+
+/** A repeated send is answered by its admission record. The envelope's
+ * own message id has no transcript row. Keep both reducers on the same
+ * acknowledgement path and consume stale receipts before either runs. */
+function receiveAdmission(data: Record<string, unknown> | undefined): boolean {
+  if (data?.type !== "error" || data.job_id || data.retry_request_id) return false;
+  const sid = typeof data.session_id === "string" ? data.session_id : "";
+  const id = typeof data.client_request_id === "string" ? data.client_request_id : "";
+  const code = data.code;
+  const receipt = code === "request_admitted" || code === "request_pending" || code === "request_conflict";
+  if (!sid || !id) return receipt;
+  const pending = frameNamesPendingSend(sid, data);
+  if (!receipt) return !pending && hasPendingUserText(sid);
+  if (!pending && code !== "request_admitted") return true;
+  if (code === "request_pending") {
+    // Only this socket's handshake can authorize an automatic repeat.
+    // Otherwise the ACK deadline returns an unanswered draft for review.
+    if (workerSupports(REPEAT_SEND) === true) admissionPending(sid, id, data.retry_after_ms);
+  } else if (code === "request_conflict") {
+    refuseSend(sid, id, code);
+  } else if (typeof data.original_msg_id === "string" && data.original_msg_id
+    && typeof data.execution_id === "string" && data.execution_id) {
+    const ack = {
+      session_id: sid, client_request_id: id, msg_id: data.original_msg_id,
+      execution_id: data.execution_id,
+      admitted_branch_id: typeof data.admitted_branch_id === "string" ? data.admitted_branch_id : undefined,
+      status_version: typeof data.status_version === "number" ? data.status_version : undefined,
+      receiptStatus: typeof data.status === "string" ? data.status : "unknown",
+    };
+    if (pending && conflictsWithPendingAck(sid, ack)) return true;
+    if (ack.status_version === undefined || !Number.isSafeInteger(ack.status_version) || ack.status_version < 1) {
+      if (pending) unconfirmedSend(sid, id);
+      return true;
+    }
+    if (!observeAdmission(sid, ack, "receipt")) return true;
+    if (pending) acceptChatAck(ack);
+    else finishAcknowledgedReceipt(ack);
+  } else if (pending) {
+    unconfirmedSend(sid, id);
+  }
+  return true;
+}
+
+// A window has one shared socket. A replacement shell can mount before
+// React cleans up its predecessor, including during authentication.
+let disposeOwner: (() => void) | undefined;
+
 export function useWS(): void {
   useEffect(() => {
+    disposeOwner?.();
+    disposeOwner = dispose;
     let socket: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let stopped = false;
     let authNoticeShown = false;
     let connectGeneration = 0;
-    // The last time the socket heard anything, and whether the next close
-    // reconnects at once (a socket found dead on wake) or after the pause.
+    // The last time this socket heard anything.
     let heardAt = 0;
-    let reconnectNow = false;
     let wakeCheck: ReturnType<typeof setTimeout> | undefined;
     let historyDeadline: ReturnType<typeof setTimeout> | undefined;
     let recovery: ReturnType<typeof createExecutionRecovery> | undefined;
     let externalRefresh: ReturnType<typeof setTimeout> | undefined;
     let externalRefreshId: string | undefined;
-    let authAbort: AbortController | null = null;
+    let connectionAbort: AbortController | null = null;
     let hasConnectedOnce = false;
     let agentSettingsRefreshQueued = false;
     let projectsChangedQueued = false;
-    let cancelActiveFrameDrain: (() => void) | null = null;
+    let releaseConnection: (() => boolean) | undefined;
+
+    function owns(connection: WebSocket | null): connection is WebSocket {
+      return !stopped && connection !== null && socket === connection && runtimeState.ws === connection;
+    }
 
     const isDesktopApp = (): boolean => {
       if (typeof window === "undefined") return false;
@@ -194,7 +273,7 @@ export function useWS(): void {
       externalRefreshId = id;
       function refresh() {
         externalRefresh = undefined;
-        if (stopped || socket !== connection || connection.readyState !== WebSocket.OPEN
+        if (!owns(connection) || connection.readyState !== WebSocket.OPEN
           || runtimeState.currentSessionId !== id) return;
         if (useSessionStore.getState().runningTasks[id]) {
           externalRefresh = setTimeout(refresh, 500);
@@ -212,6 +291,7 @@ export function useWS(): void {
       type?: string;
       data?: Record<string, unknown>;
     }, recovered = false): boolean {
+      const source = socket;
       if (msg.type !== "execution.replay") {
         const frame = msg as { execution?: { event_cursor?: unknown; status?: unknown; session_id?: unknown }; event_cursor?: unknown; data?: { event_cursor?: unknown; status?: unknown; session_id?: unknown } };
         const rawCursor = frame.event_cursor ?? frame.execution?.event_cursor ?? frame.data?.event_cursor;
@@ -226,17 +306,22 @@ export function useWS(): void {
           }
         }
       }
-      if (msg.type === "operation_error" || msg.type === "action_error") {
-        releaseChatOperationError(msg.data);
-        if (msg.data?.action === "load_session") {
-          if (socket) failSessionLoad(socket, msg.data);
+      if (msg.type === "operation_error" || msg.type === "action_error" || msg.type === "error") {
+        if (settleSendAnswer(msg)) return true;
+        // The refusal of access has its fields at the top.
+        const failed = msg.data ?? (msg as Record<string, unknown>);
+        // An answer to a read this page gave up (it shows another branch now)
+        // says nothing about what it shows.
+        if (failed.action === "load_session" && socket
+          && (failSessionLoad(socket, failed) || failed.request_id === undefined)) {
           clearTimeout(historyDeadline);
           recovery?.start();
           // An id the server does not know (a stale link, a chat deleted
           // elsewhere): no sidebar row, and its tabs move on as on delete.
-          const missing = msg.data.session_id;
-          if (msg.data.code === "session_not_found" && typeof missing === "string" && missing) {
+          const missing = failed.session_id;
+          if (failed.code === "session_not_found" && typeof missing === "string" && missing) {
             void import("@/lib/tabs/navigation/open-session").then(({ forgetMissingSession }) => {
+              if (!owns(source)) return;
               forgetMissingSession(missing);
             });
           }
@@ -248,20 +333,22 @@ export function useWS(): void {
         return true;
       }
       const d = msg.data;
+      // Sent only in answer to a command of this socket; a broadcast run
+      // state can arrive before the Worker's announcement.
+      if (msg.type === "session_loaded" || (msg.type === "run_state" && !(msg as { broadcast?: unknown }).broadcast)) {
+        noteWorkerReplied();
+      }
       switch (msg.type) {
         case "pong":
           return true;
+        case "worker_capabilities":
+          noteWorkerCapabilities((msg as { server?: unknown }).server);
+          return true;
         case "chat_ack":
-          // Mirror into the React message store, then the
-          // session/badge bookkeeping.
-          try {
-            applyChatWsMessage({ type: "chat_ack", data: d });
-          } catch (err) {
-            console.error("[useWS] reducer error:", err);
-          }
-          wsHandleChatAck((d ?? {}) as never);
+          acceptChatAck(d ?? {});
           return true;
         case "chat_response": {
+          if (receiveAdmission(d)) return true;
           const responseType = (d as { type?: unknown } | undefined)?.type;
           try {
             applyChatWsMessage({ type: "chat_response", data: d });
@@ -483,6 +570,9 @@ export function useWS(): void {
           {
             const store = useSessionStore.getState();
             const sid = String(execution.session_id || "");
+            if (typeof execution.status_version === "number") {
+              observeAdmission(sid, { execution_id: eid, status_version: execution.status_version });
+            }
             const terminal = new Set(
               ["cancelled", "completed", "failed", "interrupted", "error", "done"],
             );
@@ -491,32 +581,22 @@ export function useWS(): void {
                 if (decision.executionId === eid) store.dequeueDecision(decision.id);
               }
             }
-            let task = sid ? store.runningTasks[sid] : undefined;
-            // A task whose execution id is still the reply-id stand-in
-            // belongs to this execution when the frame names its turn;
-            // without the real id Stop cannot cancel and the end of the
-            // run never releases the task.
-            if (task && task.execution_id !== eid && task.msg_id
-              && messageIds.includes(task.msg_id)) {
-              task = { ...task, execution_id: eid };
-              store.setRunningTaskFor(sid, task, "never");
-            }
+            // restoreForegroundExecutionTask is the single owner of
+            // reservation binding. A display anchor can be shared across
+            // branches and is never evidence of foreground ownership.
+            const task = sid ? store.runningTasks[sid] : undefined;
             if (
               task
               && task.execution_id === eid
               && typeof execution.status_version === "number"
+              && (task.status_version === undefined || execution.status_version > task.status_version)
             ) {
               store.setRunningTaskFor(sid, {
                 ...task,
                 status_version: execution.status_version,
               }, "never");
             }
-            const matches = Boolean(
-              task && (
-                task.execution_id === eid ||
-                (!task.execution_id && (!task.msg_id || messageIds.includes(task.msg_id)))
-              ),
-            );
+            const matches = task?.execution_id === eid;
             // cancelling 中间态不写回 runningTask（不许留 cancelling:true，
             // 那会把停止/发送一起禁用并卡住队列）；只在终态收尾。
             if (matches && terminal.has(String(execution.status))) {
@@ -643,7 +723,7 @@ export function useWS(): void {
             agentSettingsRefreshQueued = true;
             queueMicrotask(() => {
               agentSettingsRefreshQueued = false;
-              if (stopped) return;
+              if (!owns(source)) return;
               void agentSettingsChanged();
               const qc = getQueryClient();
               qc?.invalidateQueries({ queryKey: ["models-enabled"] });
@@ -732,6 +812,7 @@ export function useWS(): void {
           return true;
         case "question.asked":
           import("@/lib/session-store").then(({ useSessionStore }) => {
+            if (!owns(source)) return;
             const dd = (d || {}) as Record<string, unknown>;
             if (!dd.id) return;
             const decisionSessionId = String(dd.asked_in_session || dd.session_id || "");
@@ -776,6 +857,7 @@ export function useWS(): void {
         case "question.replied":
         case "question.rejected":
           import("@/lib/session-store").then(({ useSessionStore }) => {
+            if (!owns(source)) return;
             const id = (d as Record<string, unknown>)?.id;
             if (id) useSessionStore.getState().dequeueDecision(String(id));
           });
@@ -803,6 +885,7 @@ export function useWS(): void {
         // source of truth, so it overwrites any optimistic UI update.
         case "working_dirs":
           import("@/lib/session-store").then(({ useSessionStore }) => {
+            if (!owns(source)) return;
             const dd = (d || {}) as { session_id?: string; dirs?: unknown };
             if (!dd.session_id) return;
             useSessionStore
@@ -825,6 +908,7 @@ export function useWS(): void {
         }
         case "sandbox_changed":
           import("@/lib/session-store").then(({ useSessionStore }) => {
+            if (!owns(source)) return;
             const dd = (d || {}) as { session_id?: string; sandbox?: unknown; request_id?: string; active_branch_id?: unknown };
             // Correlated replies belong to their request owner, which rejects stale reads.
             if (dd.request_id) return;
@@ -835,10 +919,14 @@ export function useWS(): void {
               .setComposerSettings({ sandbox: dd.sandbox }, dd.session_id);
           });
           return true;
-        case "session_loaded":
-          if (!socket || !d || !acceptSessionLoad(socket, d, loadSessionData)) return true;
+        case "session_loaded": {
+          if (!socket || !d) return true;
+          const stale = staleHistoryRead(d.id, d.window);
+          // Retire even obsolete reads through the owner so a queued refresh can run.
+          if (!acceptSessionLoad(socket, d, stale ? () => {} : loadSessionData)) return true;
           clearTimeout(historyDeadline);
           recovery?.start();
+          if (stale) return true;
           notifyDesktopSessionLoaded((d as { id?: unknown } | null)?.id);
           {
             const dd = d as {
@@ -850,16 +938,21 @@ export function useWS(): void {
               run_active?: unknown;
               run_task?: { msg_id?: string; execution_id?: string; status_version?: number; op_kind?: string; op_id?: string } | null;
               run_seq?: unknown;
+              restart_undecided?: unknown;
             } | undefined;
             if (typeof dd?.id === "string" && dd.id) {
-              const runFresh = acceptRunFrame(dd.id, dd.run_seq);
-              void import("@/lib/chat/send/send-queue").then((m) =>
-                m.reconcileAfterSessionLoad(dd.id as string, dd.run_active === true, dd.run_task, runFresh),
-              );
+              const sid = dd.id;
+              const runFresh = acceptRunFrame(sid, dd.run_seq);
+              if (runFresh && dd.run_active === true && dd.run_task) observeAdmission(sid, dd.run_task);
+              // In the same step as the rows: a later switch of branch must
+              // not find this answer still to be applied.
+              reconcileAfterSessionLoad(sid, dd.run_active === true, dd.run_task,
+                runFresh && runFrameStillCurrent(sid, dd.run_seq), dd.restart_undecided === true);
             }
           }
           // Restore the session's additional working directories from the
-          // persisted settings (refresh / device switch recovery).
+          // persisted settings (refresh / device switch recovery). Its
+          // permission and sandbox came with the rows (loadSessionData).
           {
             const dd = d as Record<string, unknown> | null;
             const sid = dd?.id;
@@ -867,38 +960,8 @@ export function useWS(): void {
               | Record<string, unknown>
               | undefined;
             const dirs = settings?.additional_working_dirs;
-            const permissionMode = settings?.permission_mode;
-            if (typeof sid === "string" && sid) {
-              import("@/lib/session-store").then(({ useSessionStore }) => {
-                const store = useSessionStore.getState();
-                if (Array.isArray(dirs)) {
-                  store.setAdditionalWorkingDirs(sid, dirs as string[]);
-                }
-                if (typeof permissionMode === "string" && permissionMode) {
-                  const patch = permissionSnapshotPatch(store.composerSettingsBySession[sid] ?? {}, {
-                    mode: permissionMode, version: settings?.permission_version ?? 0,
-                  });
-                  if (patch) store.setComposerSettings(patch, sid);
-                }
-                if (typeof settings?.sandbox === "boolean") {
-                  store.setComposerSettings(
-                    { sandbox: settings.sandbox as boolean },
-                    sid,
-                  );
-                }
-              });
-            }
-          }
-          // The branches came with the conversation (loadSessionData keeps
-          // them). Asked for only where they did not, or where the graph is
-          // open and draws from the answer: on a long conversation the list
-          // takes its computer seconds, and the next read waits for them.
-          {
-            const { id: sid, branches } = (d ?? {}) as { id?: unknown; branches?: { session_id?: unknown } | null };
-            if (typeof sid === "string" && sid && (branches?.session_id !== sid || (historyGraphShows() && sid === runtimeState.currentSessionId))) {
-              socket?.send(
-                JSON.stringify({ action: "list_branches", session_id: sid }),
-              );
+            if (typeof sid === "string" && sid && Array.isArray(dirs)) {
+              useSessionStore.getState().setAdditionalWorkingDirs(sid, dirs as string[]);
             }
           }
           // 刷新恢复：函数可能正阻塞在 runtime.ask 等用户答题。live 的
@@ -909,10 +972,10 @@ export function useWS(): void {
             const sid = (d as Record<string, unknown>)?.id;
             if (typeof sid === "string" && sid) {
               const previousDecisions = useSessionStore.getState().pendingDecisions.filter((q) => q.sessionId === sid);
-              void fetch(`/api/questions?session_id=${encodeURIComponent(sid)}`)
+              void fetch(`/api/questions?session_id=${encodeURIComponent(sid)}`, { signal: connectionAbort?.signal })
                 .then((r) => (r.ok ? r.json() as Promise<{ questions?: unknown }> : null))
                 .then((j) => {
-                  if (!j || !Array.isArray(j.questions)) return;
+                  if (!owns(source) || !j || !Array.isArray(j.questions)) return;
                   const qs = j.questions.filter(
                     (q): q is Record<string, unknown> => !!q && typeof q === "object",
                   );
@@ -920,6 +983,7 @@ export function useWS(): void {
                     recovery?.request(request.execution_id, request.after_sequence);
                   }
                   import("@/lib/session-store").then(({ useSessionStore }) => {
+                    if (!owns(source)) return;
                     const store = useSessionStore.getState();
                     const openIds = new Set(qs.map((q: Record<string, unknown>) => String(q.id)));
                     for (const prior of previousDecisions) {
@@ -961,6 +1025,7 @@ export function useWS(): void {
             }
           }
           return true;
+        }
         case "run_state": {
           applyRunState(d as RunStateData | undefined);
           return true;
@@ -971,6 +1036,7 @@ export function useWS(): void {
           const listed = listedRunStates(d);
           for (const state of listed) applyRunState(state);
           void import("@/lib/chat/run/other-branch-runs").then(({ useOtherBranchRuns, sessionsWithBranchRun }) => {
+            if (!owns(source)) return;
             const shown = [
               ...Object.keys(useSessionStore.getState().runningTasks),
               ...Object.keys(sessionsWithBranchRun(useOtherBranchRuns.getState().runs)),
@@ -1027,6 +1093,7 @@ export function useWS(): void {
           if (typeof sid === "string" && sid && typeof report?.id === "string") {
             const reportId = report.id;
             void import("@/lib/desktop/attention").then(({ reportAttention, reportNotifiesDesktop }) => {
+              if (!owns(source)) return;
               if (!reportNotifiesDesktop(d)) return;
               const shown = reportAttention({
                 kind: "report", sessionId: sid, key: `always-on-report:${reportId}`,
@@ -1052,6 +1119,7 @@ export function useWS(): void {
             // The desktop App posts the system notification and says so;
             // without that answer the worker posts it itself.
             void import("@/lib/desktop/attention").then(({ reportAttention }) => {
+              if (!owns(source)) return;
               const shown = reportAttention({
                 kind: "reminder", sessionId: sid, key: `reminder:${reminderId}`,
                 title: translateText("Reminder", "提醒"), detail: message,
@@ -1090,6 +1158,7 @@ export function useWS(): void {
           const type = msg.type;
           if (d && typeof d === "object") {
             void loadOtherBranchRunsMod().then(({ useOtherBranchRuns }) => {
+              if (!owns(source)) return;
               useOtherBranchRuns.getState().applyFrame(type, d as Record<string, unknown>);
             });
           }
@@ -1102,6 +1171,7 @@ export function useWS(): void {
           if (typeof sid === "string" && sid) {
             const changed = d?.changed;
             void loadTaskBlocksMod().then(({ useTaskStore }) => {
+              if (!owns(source)) return;
               useTaskStore.getState().upsert(sid, changed);
             });
           }
@@ -1112,7 +1182,7 @@ export function useWS(): void {
             projectsChangedQueued = true;
             queueMicrotask(() => {
               projectsChangedQueued = false;
-              if (!stopped) window.dispatchEvent(new Event("project-changed"));
+              if (owns(source)) window.dispatchEvent(new Event("project-changed"));
             });
           }
           return true;
@@ -1140,19 +1210,13 @@ export function useWS(): void {
           return true;
         }
         case "session_deleted": {
-          // Broadcast by websocket_actions/session/lifecycle.py::handle_delete_session so
-          // every OTHER tab drops the row too (the deleting tab already
-          // removed it optimistically in sessions-list.tsx). session_id
-          // sits at the frame top level, not inside `data`.
-          // Its tabs close and focus moves on exactly as in the deleting
-          // window (a repeat for the deleting window itself is a no-op).
+          // The broadcast can beat the direct reply, including on the
+          // requesting socket. In other windows it is the only confirmation.
           const sid = (msg as { session_id?: string }).session_id;
-          if (sid) {
-            clearChannelRollback(sid);
-            dropDraftChannelChoice(draftChannelChoiceHost, sid, false);
-            delete runtimeState.conversations[sid];
-            void import("@/lib/tabs/navigation/open-session").then(({ forgetSessionAndRefocus }) => {
-              forgetSessionAndRefocus(sid);
+          if (typeof sid === "string" && sid && owns(source) && !confirmSessionDeletion(sid, source)) {
+            void import("@/lib/tabs/navigation/open-session").then(({ forgetDeletedSession }) => {
+              if (!owns(source)) return;
+              forgetDeletedSession(sid);
             });
           }
           return true;
@@ -1208,14 +1272,15 @@ export function useWS(): void {
     }
 
     function connect(): void {
+      if (stopped || socket) return;
       void connectAuthenticated();
     }
 
     async function connectAuthenticated(): Promise<void> {
       const generation = ++connectGeneration;
-      authAbort?.abort();
+      connectionAbort?.abort();
       const attemptAbort = new AbortController();
-      authAbort = attemptAbort;
+      connectionAbort = attemptAbort;
       if (stopped) return;
       if (hasConnectedOnce || isDesktopApp()) {
         markReconnecting();
@@ -1227,10 +1292,12 @@ export function useWS(): void {
         // just exchanged for a cookie moments ago on initial socket connect.
         if (!(generation === 1 && ownerAuthJustBootstrapped())) {
           const probe = await fetch("/api/auth/session", {
+            signal: attemptAbort.signal,
             credentials: "same-origin",
             cache: "no-store",
             redirect: "error",
           });
+          if (stopped || generation !== connectGeneration) return;
           if (probe.status === 401) {
             const inApp = isDesktopApp();
             if (inApp) markReconnecting();
@@ -1291,8 +1358,6 @@ export function useWS(): void {
         }
         pendingFrames.length = 0;
       };
-      cancelActiveFrameDrain?.();
-      cancelActiveFrameDrain = cancelPendingFrameDrain;
 
       const processFrame = (frame: WsFrame) => {
         try {
@@ -1330,7 +1395,7 @@ export function useWS(): void {
           clearTimeout(drainTimerId);
           drainTimerId = null;
         }
-        if (socket !== connection || stopped) {
+        if (!owns(connection)) {
           cancelPendingFrameDrain();
           return;
         }
@@ -1338,7 +1403,7 @@ export function useWS(): void {
         sliceSpentMs = 0;
         sliceFrameCount = 0;
         while (pendingFrames.length > 0) {
-          if (socket !== connection || stopped) {
+          if (!owns(connection)) {
             cancelPendingFrameDrain();
             return;
           }
@@ -1367,6 +1432,7 @@ export function useWS(): void {
       // Parsing the frame counts toward the slice's budget.
       let receivedAt = 0;
       const reader = createSocketFrameReader(connection, frames => {
+        if (!owns(connection)) return;
         // Preserve strict FIFO frame ordering whenever an earlier burst slice
         // is already queued for the next animation frame.
         if (pendingFrames.length > 0) {
@@ -1389,7 +1455,7 @@ export function useWS(): void {
         processFrame(frames[0]);
         // Frames held back by a rebuilt reply run in a later task: a request
         // awaiting that reply first applies it, and they apply on top of it.
-        if (frames.length > 1) {
+        if (frames.length > 1 && owns(connection)) {
           pendingFrames.push(...frames.slice(1));
           schedulePendingFrameDrain();
         }
@@ -1399,7 +1465,7 @@ export function useWS(): void {
       recovery?.dispose();
       const connectionRecovery = createExecutionRecovery({
         send: request => {
-          if (connection.readyState !== WebSocket.OPEN) throw new Error("Connection closed");
+          if (!owns(connection) || connection.readyState !== WebSocket.OPEN) throw new Error("Connection closed");
           connection.send(JSON.stringify(request));
         },
         schedule: (callback, delay) => setTimeout(callback, delay),
@@ -1407,10 +1473,12 @@ export function useWS(): void {
       });
       recovery = connectionRecovery;
       setSocket(socket);
+      forgetWorkerCapabilities();
       pushStatusBadge();
 
       socket.onopen = () => {
-        if (socket !== connection || stopped) return;
+        if (!owns(connection)) return;
+        beginHistoryConnection();
         hasConnectedOnce = true;
         authNoticeShown = false;
         socket?.send(JSON.stringify({ action: "framework_interface_register", window_id: interfaceWindowId() }));
@@ -1496,6 +1564,7 @@ export function useWS(): void {
         // memory. Query background sessions without load_session: loading a
         // transcript also changes this socket's focused-session marker.
         void import("@/lib/chat/send/send-queue").then((m) => {
+          if (!owns(connection)) return;
           const queued = Object.keys(m.useSendQueue.getState().queues);
           const focused = runtimeState.currentSessionId;
           for (const sid of new Set(queued.filter((id) => id !== focused))) {
@@ -1505,7 +1574,7 @@ export function useWS(): void {
       };
 
       socket.onmessage = (e) => {
-        if (socket !== connection || stopped) return;
+        if (!owns(connection)) return;
         heardAt = Date.now();
         receivedAt = nowFn();
         try {
@@ -1515,33 +1584,46 @@ export function useWS(): void {
         }
       };
 
-      socket.onclose = () => {
+      // Release before retrying, even when the native close event is late
+      // or the page unmounts. Only the owner can settle shared sends.
+      const release = () => {
+        if (socket !== connection) return false;
+        socket = null;
+        releaseConnection = undefined;
+        recovery = undefined;
+        attemptAbort.abort();
+        clearTimeout(wakeCheck);
+        clearTimeout(historyDeadline);
+        clearTimeout(externalRefresh);
+        externalRefresh = undefined;
         cancelPendingFrameDrain();
         connectionRecovery.dispose();
         disposeSessionLoads(connection);
+        disposeConversationListReads(connection);
+        disposeWsRequests(connection);
         reader.clear();
-        if (socket !== connection || stopped) return;
-        clearTimeout(externalRefresh);
-        externalRefresh = undefined;
+        if (runtimeState.ws !== connection) return false;
+        setSocket(null);
         socketClosed();
         flushTextFrames();
         clearSessionByMsgId();
+        clearAdmissionObservations();
+        forgetWorkerCapabilities();
         settleSendsOnDisconnect();
         invalidateChannelAccountsCache();
         for (const [sid, snap] of drainAllChannelRollbacks() ?? []) {
           applyConversationChannelState(sid, snap, { refresh: true });
         }
-        clearTimeout(historyDeadline);
-        if (!stopped && isDesktopApp()) {
-          markReconnecting();
-        } else {
-          updateStatus("disconnected");
-        }
+        if (stopped) pushStatusBadge();
+        else if (isDesktopApp()) markReconnecting();
+        else updateStatus("disconnected");
         window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: false } }));
-        if (!stopped) reconnectTimer = setTimeout(connect, reconnectNow ? 0 : 2000);
-        reconnectNow = false;
+        return true;
       };
-
+      releaseConnection = release;
+      socket.onclose = () => {
+        if (release() && !stopped) reconnectTimer = setTimeout(connect, 2000);
+      };
       socket.onerror = () => connection.close();
     }
 
@@ -1574,7 +1656,7 @@ export function useWS(): void {
     start();
 
     const keepalive = setInterval(() => {
-      if (socket && socket.readyState === WebSocket.OPEN) socket.send("ping");
+      if (owns(socket) && socket.readyState === WebSocket.OPEN) socket.send("ping");
     }, 30000);
 
     // A phone suspends the page in the background and the socket dies
@@ -1585,14 +1667,14 @@ export function useWS(): void {
     // A dead connection's close can take a minute to report: its close
     // handling runs now, and the next socket opens at once.
     const drop = (dead: WebSocket) => {
-      const closed = dead.onclose;
-      dead.onclose = null;
-      reconnectNow = true;
+      if (!owns(dead) || !releaseConnection?.()) return;
+      // A native close may be delayed. Notify other listeners now, unless
+      // the transport already did so synchronously.
+      let notified = false;
+      dead.addEventListener("close", () => { notified = true; }, { once: true });
       try { dead.close(); } catch { /* already closed */ }
-      const event = new CloseEvent("close");
-      closed?.call(dead, event);
-      // Requests waiting on this socket end now too, not when its close reports.
-      dead.dispatchEvent(event);
+      if (!notified) dead.dispatchEvent(new CloseEvent("close"));
+      connect();
     };
     // The operating system reports a dead peer on this computer as a close,
     // so silence there means a busy worker, not a dead link.
@@ -1603,6 +1685,7 @@ export function useWS(): void {
       const mobile = mobileBridge();
       const moved = !!(mobile && socket && socket.url !== mobile.socket.url);
       if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
+        if (socket && !releaseConnection?.()) return;
         if (reconnectTimer) clearTimeout(reconnectTimer);
         reconnectTimer = null;
         connect();
@@ -1630,34 +1713,26 @@ export function useWS(): void {
     window.addEventListener?.("online", wake);
     window.addEventListener?.("openprogram-mobile-address", wake);
     window.addEventListener?.("op:ws-reconnect-now", wake);
+    window.addEventListener?.("pagehide", returnSendsOnPageHide);
 
-    return () => {
+    return dispose;
+
+    function dispose() {
+      if (stopped) return;
       stopped = true;
-      cancelActiveFrameDrain?.();
-      cancelActiveFrameDrain = null;
-      authAbort?.abort();
+      if (disposeOwner === dispose) disposeOwner = undefined;
+      connectionAbort?.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       clearInterval(keepalive);
-      clearTimeout(wakeCheck);
-      clearTimeout(externalRefresh);
       document.removeEventListener?.("visibilitychange", wake);
       window.removeEventListener?.("online", wake);
       window.removeEventListener?.("openprogram-mobile-address", wake);
       window.removeEventListener?.("op:ws-reconnect-now", wake);
-      recovery?.dispose();
-      clearTimeout(historyDeadline);
-      if (socket) {
-        disposeSessionLoads(socket);
-        socket.onclose = null;
-        socket.close();
-      }
-      if (runtimeState.ws === socket) {
-        flushTextFrames();
-        clearSessionByMsgId();
-        window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: false } }));
-        setSocket(null);
-        pushStatusBadge();
-      }
-    };
+      window.removeEventListener?.("pagehide", returnSendsOnPageHide);
+      const connection = socket;
+      releaseConnection?.();
+      connection?.close();
+    }
+
   }, []);
 }

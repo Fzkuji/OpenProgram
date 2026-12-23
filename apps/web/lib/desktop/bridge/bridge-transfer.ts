@@ -22,6 +22,7 @@ import { deleteTransferJournal, finalizeTransferJournal, readTransferJournal, re
 import "@/lib/net/ws/ws-events";
 import {
   cancelSessionDraftWrite,
+  serializeSessionDraftState,
   sessionDraftStorageKey,
 } from "@/lib/chat/send/session-draft-persistence";
 import type { ChatTransferState, DesktopTransferPayload, SerializedWebViewBookkeeping, SessionTransferSnapshot, TabDropPlacement, TransferJournalEntry, TransferMainStatus, TransferRecoveryHandlers } from "@/lib/tabs/transfer/tab-transfer-journal";
@@ -723,16 +724,7 @@ export function finalizeOrphanTransferJournal(
   const session = target === "after" ? entry.afterSession : entry.beforeSession;
   try {
     localStorage.setItem(`centerTabs:${ownerWindowId}`, JSON.stringify(center));
-    localStorage.setItem(
-      sessionDraftStorageKey(ownerWindowId),
-      JSON.stringify({
-        version: 1,
-        composerDrafts: session.composerDrafts,
-        composerSettingsBySession: session.composerSettingsBySession,
-        pendingProjectsByChat: session.pendingProjectsByChat,
-        draftChannelChoices: session.draftChannelChoices,
-      }),
-    );
+    localStorage.setItem(sessionDraftStorageKey(ownerWindowId), serializeSessionDraftState(session));
   } catch {
     return false;
   }

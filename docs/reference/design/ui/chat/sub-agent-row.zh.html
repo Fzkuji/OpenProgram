@@ -56,12 +56,13 @@
 </table>
 
 <h2>加载记录</h2>
-<p><code translate="no">load_sub_agent_transcript {session_id, job_id | head_id}</code> 返回 <code translate="no">sub_agent_transcript {view, head_id, turns, window}</code>，不移动 session 头。</p>
+<p><code translate="no">load_sub_agent_transcript {session_id, job_id | head_id}</code> 返回 <code translate="no">sub_agent_transcript {session_id, view, head_id, turns, window}</code>，不移动 session 头。</p>
 <ol>
 <li>只给 <code translate="no">job_id</code> 时：从 Job 的 execution input 解析分支头。</li>
 <li>沿最新的 user 或 assistant 子节点走到分支末端，能读到后来发给子代理的消息。</li>
 <li>按分支顺序（不是存储顺序）返回 user 和 assistant 行：回复占位行可能先于提示行写入。</li>
 </ol>
+<p>同一连接上展开同一分支的多个面板共用一次读取。最后一个面板关闭时，客户端取消尚未完成的读取并释放该视图。只有当前连接返回且会话和视图均匹配的结果才能更新记录。</p>
 <p>客户端替换这个子代理的行，保留加载结果里没有的实时行，并在它的任一 Job 进入终态时重新加载。</p>
 <details>
 <summary>回复 id 的来源</summary>

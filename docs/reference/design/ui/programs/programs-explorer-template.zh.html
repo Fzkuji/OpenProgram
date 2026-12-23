@@ -33,7 +33,7 @@ applications/
 <thead class="sr"><tr><th scope="col">客户端</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">导航间保留</th><td>已加载目录、选中项、展开的文件夹、调用图</td></tr>
-<tr><th scope="row">重新校验</th><td>可见文件夹和选中的图，后台每五秒一次，聚焦或手动刷新时也校验</td></tr>
+<tr><th scope="row">重新校验</th><td>可见文件夹和选中的图，Worker 通知程序或应用有变化时在后台进行，聚焦或手动刷新时也校验</td></tr>
 <tr><th scope="row">未变化的响应</th><td>只有版本确认</td></tr>
 <tr><th scope="row">失败</th><td>保留可用内容，安静地按退避重试。还没读到时位置留空</td></tr>
 </tbody>
@@ -45,7 +45,7 @@ applications/
 <tr><th scope="row">已解析模块</th><td>按文件身份、大小、纳秒级修改和变更时间失效</td></tr>
 <tr><th scope="row">新增或删除的条目</th><td>使父目录失效</td></tr>
 <tr><th scope="row">限制</th><td>现有的包含检查和源码限制仍然生效</td></tr>
-<tr><th scope="row">存储</th><td>有界进程内存；不加文件系统监听，不加持久用户数据缓存</td></tr>
+<tr><th scope="row">存储</th><td>有界进程内存；不加文件系统监听。所有 Program 的调用逻辑，以及工具以外的列表，还写进状态目录的 <code translate="no">cache/programs-catalog/</code>，最多 32 个回答。每个回答都记有全部依赖元数据的摘要，以及其他决定它的内容的摘要：注册表、应用设置和分析代码。重启后的 Worker 只在这些都没有变化时使用它。工具列表不写入：工具在每个进程里可能给出不同的描述</td></tr>
 </tbody>
 </table>
 

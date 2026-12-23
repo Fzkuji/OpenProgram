@@ -445,6 +445,7 @@ async def handle_revert_turn(ws, cmd: dict) -> None:
             "transaction_id": result.get("transaction_id"),
             "conflicts": result.get("conflicts") or [],
             "unavailable": result.get("unavailable") or [],
+            "observed": result.get("observed") or [],
             "errors": (["IDEMPOTENCY_KEY_CONFLICT"]
                        if result.get("status") == "idempotency_conflict"
                        else [result["error"]] if result.get("error") else []),
@@ -486,6 +487,7 @@ async def handle_reapply_turn(ws, cmd: dict) -> None:
             "transaction_id": result.get("transaction_id"),
             "conflicts": result.get("conflicts") or [],
             "unavailable": result.get("unavailable") or [],
+            "observed": result.get("observed") or [],
             "errors": (["IDEMPOTENCY_KEY_CONFLICT"]
                        if result.get("status") == "idempotency_conflict"
                        else [result["error"]] if result.get("error") else []),

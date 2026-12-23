@@ -34,7 +34,9 @@ Programs that needs one reaches it through a port, and the port asks
 ``host.runtime_facts.load_programs`` to load the Programs layer, which is
 installed here and nowhere else. The host and models layers fill the ports
 of the layers below them here too (``host.lower_layers``,
-``models.lower_layers``).
+``models.lower_layers``), and memory gives the session store, which it reads
+and which therefore never imports it, its rule for waiting turns
+(``state.facts.memory``).
 """
 
 __all__ = [
@@ -118,22 +120,54 @@ _MOVED = {
 }
 
 
+#: How long a load that meets another thread's import is tried again.
+_PROGRAMS_RETRY_SECONDS = 30.0
+
+
 def _load_programs() -> None:
-    """Load the Programs layer once; a caller without it degrades."""
+    """Load the Programs layer once; a caller without it degrades.
+
+    A thread that imports a module inside ``openprogram.programs`` before the
+    package itself is loaded holds that module and waits for the package,
+    which the load holds. Python ends the cycle by raising in one of the two.
+    The load then tries again after the other import. No lock is held around
+    it: Python sees only its own module locks, so a cycle through another
+    lock would never end.
+    """
     import importlib
     import logging
+    import time
+    from importlib._bootstrap import _DeadlockError
 
-    try:
-        importlib.import_module("openprogram.programs")
-    except Exception as exc:  # noqa: BLE001 — a caller without Programs degrades
-        logging.getLogger(__name__).warning("Programs did not load: %s", exc)
+    give_up_at = time.monotonic() + _PROGRAMS_RETRY_SECONDS
+    while True:
+        try:
+            importlib.import_module("openprogram.programs")
+            importlib.import_module("openprogram.programs._host.registry").load_interrupted_programs()
+            return
+        except _DeadlockError:
+            if time.monotonic() >= give_up_at:
+                logging.getLogger(__name__).error("Programs did not load", exc_info=True)
+                return
+            time.sleep(0.02)  # the other import takes the package this one let go
+        except Exception:  # noqa: BLE001 — a caller without Programs degrades
+            logging.getLogger(__name__).error("Programs did not load", exc_info=True)
+            return
+
+
+def _waiting_groups(branches):
+    from openprogram.state.memory.waiting_turns import waiting_groups
+
+    return waiting_groups(branches)
 
 
 def _install_layers() -> None:
     from openprogram.host import lower_layers as host_lower_layers
     from openprogram.host import runtime_facts
     from openprogram.models import lower_layers as models_lower_layers
+    from openprogram.state.facts import memory as memory_facts
 
+    memory_facts.register(waiting_groups=_waiting_groups)
     runtime_facts.register(load_programs=_load_programs)
     # The host and models layers fill the ports of the layers below them
     # here, before any module of those layers runs, so a process that only

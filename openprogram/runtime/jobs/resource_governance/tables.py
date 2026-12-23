@@ -23,6 +23,7 @@ from openprogram.runtime.execution.store.run_tables import (
     log_for_path,
     tables_for,
 )
+from openprogram.runtime.jobs.resource_governance.usage import _budget_owners
 
 _log = logging.getLogger(__name__)
 
@@ -45,16 +46,9 @@ def load_job_sessions(tables: RunTables) -> None:
     sessions = {row["session_id"] for row in tables.handle.rows("budget_scopes", scope_kind="job")}
     for session_id in sessions:
         tables.ensure_session(session_id)
-
-
-def _chain(scope_id: str | None, scopes: dict[str, dict]) -> list[dict]:
-    chain: list[dict] = []
-    seen: set[str] = set()
-    while scope_id is not None and scope_id in scopes and scope_id not in seen:
-        seen.add(scope_id)
-        chain.append(scopes[scope_id])
-        scope_id = scopes[scope_id]["parent_scope_id"]
-    return chain
+        # The lock is not fair: without a pause this loop takes it again
+        # before a waiting request does, for every session in turn.
+        time.sleep(0.0005)
 
 
 def _with_recoverable_barrier(row: dict) -> dict:
@@ -73,22 +67,30 @@ def _with_recoverable_barrier(row: dict) -> dict:
 def rows_worth_keeping(stored: dict[str, list[dict]]) -> dict[str, list[dict]]:
     """What an older usage file still means: limits set, and work not finished."""
     scopes = {row["budget_scope_id"]: row for row in stored.get("budget_scopes", ())}
-    admissions = [
-        _with_recoverable_barrier(row)
-        for row in stored.get("job_admissions", ()) if row["state"] != "released"
-    ]
-    keep: set[str] = set()
-    for scope in scopes.values():
-        chain = _chain(scope["budget_scope_id"], scopes)
-        # A limit counts the usage of every scope under it.
-        if any(item[name] is not None for item in chain for name in _LIMIT_COLUMNS):
-            keep.update(item["budget_scope_id"] for item in chain)
-    for admission in admissions:
-        keep.update(item["budget_scope_id"] for item in _chain(admission["budget_scope_id"], scopes))
+    sessions = {row["session_id"]: row for row in scopes.values() if row["scope_kind"] == "session"}
     reservations = [
         {**row, "session_id": scopes[row["budget_scope_id"]]["session_id"]}
         for row in stored.get("usage_reservations", ())
-        if row["state"] in ("reserved", "started") and row["budget_scope_id"] in keep
+        if row["state"] in ("reserved", "started") and row["budget_scope_id"] in scopes
+    ]
+    # A request already sent can remain billable after a Job is released.
+    outstanding = {row["budget_scope_id"] for row in reservations}
+    outstanding.update(
+        row["budget_scope_id"] for row in stored.get("job_admissions", ()) if row["state"] != "released"
+    )
+    keep: set[str] = set()
+    owners: set[str] = set()
+    for scope_id in scopes:
+        chain = _budget_owners(scope_id, scopes.get, sessions.get)
+        if scope_id in outstanding:
+            owners.update(item["budget_scope_id"] for item in chain)
+        elif any(item[name] is not None for item in chain for name in _LIMIT_COLUMNS):
+            keep.update(item["budget_scope_id"] for item in chain)
+    keep.update(owners)
+    admissions = [
+        _with_recoverable_barrier(row)
+        for row in stored.get("job_admissions", ())
+        if row["state"] != "released" or row["budget_scope_id"] in owners
     ]
     return {
         "budget_scopes": [scopes[scope_id] for scope_id in scopes if scope_id in keep],
@@ -102,6 +104,10 @@ class TablesAccess:
     """How the governor reaches its rows."""
 
     ledger: Any
+    #: Set for a Job runner's governor. Its first pass, seconds later, asks
+    #: about every ended Job and every later pass asks again, so a session let
+    #: go here was only read from its log a second time.
+    keep_ended_sessions = False
     _opened_tables: RunTables | None = None
     _opening = threading.Lock()
 
@@ -117,13 +123,23 @@ class TablesAccess:
                         # The file keeps its tables, so the next start tries again.
                         _log.exception("job admission rows were not moved out of the usage file")
                     load_job_sessions(tables)
-                    # Reading them in settles what each still has unfinished;
-                    # the ones with nothing unfinished leave again at once,
-                    # as they would after an hour (they were 98 MB of a
-                    # Worker with 640 conversations).
-                    tables.forget_finished_sessions(0.0, now=time.time() + 1.0)
+                    if not self.keep_ended_sessions:
+                        self._forget_ended_sessions(tables)
                     self._opened_tables = tables
         return tables
+
+    @staticmethod
+    def _forget_ended_sessions(tables: RunTables) -> None:
+        """Reading the sessions in settled what each still has unfinished; the
+        ones with nothing unfinished leave memory at once instead of after an
+        hour (they were 98 MB over 640 conversations)."""
+        held = {row["session_id"] for row in tables.handle.rows(
+            "job_admissions", where=lambda row: row["state"] != "released")}
+        tables.forget_finished_sessions(0.0, now=time.time() + 1.0)
+        # An ended execution can still hold an admission, when a crash came
+        # between the two, and who releases it looks for it here.
+        for session_id in held:
+            tables.ensure_session(session_id)
 
     def _take_stored_rows(self, tables: RunTables) -> None:
         """Copy rows an older usage file still holds, then remove its tables."""

@@ -22,16 +22,16 @@ const stubs = {
   '../layout/use-resizable-rail': 'export const useResizableRail=({open})=>({style:{},shellProps:{},resizeHandleProps:{},closedSettled:!open});',
   './detail-panel': 'export const DetailPanel=()=>null,SessionViewSwitch=()=>null,VIEW_CONTEXT="context",VIEW_DETAIL="detail";',
 };
-await build({ absWorkingDir:web, stdin:{contents:`export {RightSidebar} from './components/right-sidebar/right-sidebar'; export {useCenterTabs} from './lib/tabs/center-tabs-store'; export {useSessionStore} from './lib/session-store'; export {shellParts} from './components/shell-part';`,resolveDir:web},bundle:true,format:'esm',platform:'node',packages:'external',jsx:'automatic',outfile:join(dir,'test.mjs'),tsconfig:join(web,'tsconfig.json'),loader:{'.css':'empty'},plugins:[{name:'fixtures',setup(b){ b.onResolve({filter:/.*/},a=>a.path in stubs ? {path:a.path,namespace:'fixture'}:null);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:stubs[a.path],resolveDir:web})); }}] });
+await build({ absWorkingDir:web, stdin:{contents:`export {RightSidebar} from './components/right-sidebar/right-sidebar'; export {useCenterTabs} from './lib/tabs/center-tabs-store'; export {useSessionStore} from './lib/session-store'; export {shellParts} from './components/shell-part'; export {markListArrived} from './lib/net/startup-ready';`,resolveDir:web},bundle:true,format:'esm',platform:'node',packages:'external',jsx:'automatic',outfile:join(dir,'test.mjs'),tsconfig:join(web,'tsconfig.json'),loader:{'.css':'empty'},plugins:[{name:'fixtures',setup(b){ b.onResolve({filter:/.*/},a=>a.path in stubs ? {path:a.path,namespace:'fixture'}:null);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:stubs[a.path],resolveDir:web})); }}] });
 const {window}=parseHTML('<html><body></body></html>');
 Object.assign(globalThis,{window,document:window.document,HTMLElement:window.HTMLElement,IS_REACT_ACT_ENVIRONMENT:true});
 globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};
-window.location={pathname:'/s/a',hash:''};
+window.location=new URL('http://localhost/s/a');
 window.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});
 const {act,createElement}=await import('react');
 const {createRoot}=await import('react-dom/client');
 globalThis.sidebarResourceFetch=async()=>({items:[]});
-const {RightSidebar,useCenterTabs,useSessionStore,shellParts}=await import(pathToFileURL(join(dir,'test.mjs')));
+const {RightSidebar,useCenterTabs,useSessionStore,shellParts,markListArrived}=await import(pathToFileURL(join(dir,'test.mjs')));
 // The panel's views as the app has them once its parts are read ahead.
 await Promise.all(shellParts().map(load=>load()));
 
@@ -96,5 +96,20 @@ test('web pane keeps the last visible chat for Resources and its drop target',as
     assert.equal(host.querySelector('#sessionResourcesPanel').hasAttribute('data-resource-drop-session'),false);
     await act(async()=>useCenterTabs.setState({groups:[{...group,visibleIds:[a.id,web.id],canvas:{focusedPaneId:'p0',root:{kind:'split',id:'row',dir:'row',sizes:[0.5,0.5],children:[{kind:'pane',id:'p0',content:a.id},{kind:'pane',id:'p2',content:web.id}]}}}]}));
     assert.equal(owner(),'a','hidden last chat cannot own the visible panel');
+  } finally {await act(async()=>root.unmount());host.remove();}
+});
+
+test('resources nobody looks at are read after the conversation list',async()=>{
+  const snapshots=[];
+  globalThis.sidebarResourceFetch=async path=>{snapshots.push(path);return {items:[]};};
+  const a={id:'s:a',kind:'session',sessionId:'a',title:'A'};
+  useCenterTabs.setState({tabs:[a],activeId:a.id,groups:[]});
+  useSessionStore.setState({currentSessionId:'a',activeChatKey:'a',rightDock:{open:false,view:'resources'}});
+  const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
+  try {
+    await act(async()=>root.render(createElement(RightSidebar)));
+    assert.deepEqual(snapshots,[]);
+    await act(async()=>{markListArrived(null);await new Promise(resolve=>setTimeout(resolve,200));});
+    assert.deepEqual(snapshots,['/api/session/a/resources']);
   } finally {await act(async()=>root.unmount());host.remove();}
 });

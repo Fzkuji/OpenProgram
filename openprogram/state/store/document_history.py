@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.filesystem import deep_directory
 from openprogram.state.store import reader_floor
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 from openprogram.state.store.snapshot.checkpoint.store import CheckpointStore
@@ -166,7 +167,10 @@ class DocumentHistory:
             db.commit()
 
     def _dir(self, project_id: str, relative: str) -> Path:
-        return self.root / hashlib.sha256(project_id.encode()).hexdigest() / hashlib.sha256(relative.encode()).hexdigest()
+        # Two digests, an operation id and a versioned blob name: about 250
+        # characters below the home folder.
+        return deep_directory(
+            self.root / hashlib.sha256(project_id.encode()).hexdigest() / hashlib.sha256(relative.encode()).hexdigest())
 
     def _store(self, project_id: str, relative: str) -> CheckpointStore:
         return CheckpointStore(recovery_root=self._dir(project_id, relative))

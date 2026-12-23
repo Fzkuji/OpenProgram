@@ -63,7 +63,7 @@ export function ComputerUseApproval({ args, target, allowedScopes }: { args: Arg
       <div className={styles.head}>
         {app?.icon
           ? <img className={styles.icon} src={app.icon} alt="" aria-hidden="true" />
-          : <SolarIcon name={browser ? "global" : "monitor"} size={18} aria-hidden="true" />}
+          : <SolarIcon name={browser ? "global" : "monitor"} size={16} aria-hidden="true" />}
         <div className={questionStyles.prompt}>{screen || browser ? text(`Allow operating ${name}?`, `允许操作${name}？`)
           : text(`Allow operating “${name}”?`, `允许操作「${name}」？`)}</div>
       </div>

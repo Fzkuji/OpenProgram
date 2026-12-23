@@ -8,7 +8,7 @@
 <tr><th scope="row">Repeated text</th><td><code translate="no">guards._RepeatedTextGuard</code></td><td>Stream consumer, <code translate="no">streaming.py</code></td><td>Response discarded and asked again</td></tr>
 <tr><th scope="row">Repeated tool rounds</th><td><code translate="no">tool_loop_guard.ToolLoopGuard</code></td><td>After each tool round, <code translate="no">runner.py</code></td><td>Turn ends with a notice</td></tr>
 <tr><th scope="row">Tool calls written as text</th><td><code translate="no">text_tool_calls.recover_text_tool_calls</code></td><td>When a reply ends, <code translate="no">streaming.py</code></td><td>Written calls become real ones</td></tr>
-<tr><th scope="row">Repeated failing call</th><td><code translate="no">failure_policy</code> and the tool executor</td><td>Each tool call, <code translate="no">tool_dispatch.py</code></td><td>Third identical failure is not run; a note answers it</td></tr>
+<tr><th scope="row">Repeated failing call</th><td><code translate="no">failure_policy</code> and the tool executor</td><td>Each tool call, <code translate="no">tool_dispatch.py</code></td><td>A call that failed twice with the same result is not run a third time while nothing changed; a note answers it</td></tr>
 <tr><th scope="row">Long stretch with nothing shown</th><td><code translate="no">progress_note.QuietStretch</code></td><td>After each tool round of a turn somebody is watching, <code translate="no">runner.py</code></td><td>After 6 rounds of tool calls only, one note for this turn asks for a few words of progress; nothing ends</td></tr>
 </tbody>
 </table>
@@ -19,6 +19,8 @@
 <p>A foreground turn can alternate recording an application and processing each clip. The paths and tool results change on every pass. The guard counts completed start and stop pairs on the same application independently of those values.</p>
 <p>It warns after two pairs and ends the turn after four. It checks the stop result, so a limit does not strand an active recording.</p>
 <p>New user input resets the count. The guard never starts a background recording. Long observations require an explicit task with a defined end and a cancellation path. Other changing tool results remain eligible for the existing progress checks.</p>
+<p>Only new human instructions reset the progress history. Synthetic steering and internal follow-ups can arrive while tools repeat. Their delivery preserves the existing count. Tests drive <code translate="no">agent_loop</code> with identical tool results, changing results and human corrections to distinguish these cases.</p>
+<p>A repeating sequence can include the same step more than once. The guard compares complete calls, arguments and results over a bounded history. A cycle needs at least three complete repetitions and eight rounds in total. A changing input or result keeps a productive batch running.</p>
 <h2>Repeated text</h2>
 <dl class="pairs">
 <dt>Checked on</dt><dd>A response offered tools; a bounded tail of its text</dd>
@@ -37,9 +39,23 @@
 <tr><th scope="row">Calls</th><td>Name and arguments with keys in one order (<code translate="no">failure_policy.repeat_key</code>); <code translate="no">bash</code>'s presentation-only <code translate="no">description</code> is ignored</td></tr>
 <tr><th scope="row">Results</th><td>Error flag, text and image content. Text about the run itself is normalized: <code translate="no">elapsed 1.2s</code>, <code translate="no">Wall time</code>, <code translate="no">duration_seconds</code></td></tr>
 <tr><th scope="row">Resets the count</th><td>A changed result; anything the user says mid-turn (steering)</td></tr>
-<tr><th scope="row">Never a loop</th><td>A round of only waits: a tool whose name has the word sleep, wait, delay, pause or poll (<code translate="no">clock__sleep</code>, <code translate="no">waitForCi</code>), or whose arguments are only a duration</td></tr>
+<tr><th scope="row">Waits</th><td>Successful waits such as <code translate="no">clock__sleep</code> and <code translate="no">waitForCi</code> are exempt. Failed calls and zero or invalid durations still count.</td></tr>
 </tbody>
 </table>
+
+<h2>Repeated failing call</h2>
+<p>A test, build or connection check is expected to be run again after a fix, so a failure counts as repeated only when the same call got the same result and nothing that could change it happened in between.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Count of a call</th></tr></thead>
+<tbody>
+<tr><th scope="row">Same call, same normalized result</th><td>Goes up; at two the call is not run</td></tr>
+<tr><th scope="row">Same call, different result</th><td>Starts at one</td></tr>
+<tr><th scope="row">The call succeeds</th><td>Cleared</td></tr>
+<tr><th scope="row">A file edit succeeds, or another command, Program, sub-agent or MCP tool not marked read-only starts, even one that fails</th><td>Cleared for every other call</td></tr>
+<tr><th scope="row">A read, search or task update in between</th><td>Unchanged</td></tr>
+</tbody>
+</table>
+<p>The note names the last error and says that the call can run again after an edit or another command, such as a short sleep while a server starts. The turn's journal keeps the counts and, beside them, a digest and excerpt of each last result. A count restored from a journal without that result starts at one.</p>
 
 <h2>Tool calls written as text</h2>
 <p>Deep into a long conversation a model may write calls in its chat template's shape instead of making them; nothing runs, the turn ends, and on "go on" it reads its own written call back and writes the next one the same way.</p>

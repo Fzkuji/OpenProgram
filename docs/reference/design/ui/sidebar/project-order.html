@@ -15,6 +15,8 @@
 <tr><th scope="row">Conversation sort</th><td>Explicit ascending or descending</td></tr>
 <tr><th scope="row">Under the pointer</th><td>Recent activity moves rows, as in ChatGPT, Claude and Codex. While the pointer is over the list the rows hold their order: a background run or a synced update waits until it leaves, then the list sorts in one step. A new conversation takes its place at once; a change of sort, filter or pin applies at once.</td></tr>
 <tr><th scope="row">Visibility</th><td>Only projects with visible, non-archived conversations, pinned ones included. Archiving the last conversation hides the project; restoring one brings it back. Registration, selection, management, archive and stored order are untouched.</td></tr>
+<tr><th scope="row">Same name</th><td>A list that chooses a project (the Project filter, Move to project, the composer's project menu) puts projects under the computer each is on, once any is on another. On one computer, same-named projects lead with the shortest parent folder that differs. Where a list has one line per project, the computer follows the name: "Work / OpenProgram · Mac Studio". A connected mesh peer has the name its projects carry.</td></tr>
+<tr><th scope="row">Move to project</th><td>Lists the other projects kept by the OpenProgram that keeps the chat. A project on an SSH host is kept on this computer; one of a <a href="../../integrations/remote-openprogram.html">paired computer</a> is kept there, so a chat never crosses between the two, by the menu or by dragging. A selection kept in both places has no targets.</td></tr>
 </tbody>
 </table>
 <details>
@@ -98,4 +100,4 @@
 <li>Real menu entry, computed focus and selected styles, light and dark, reduced motion, cancellation and unchanged save payloads.</li>
 </ul>
 </details>
-<p class="note">Implemented in full. Sources: <code translate="no">apps/web/lib/projects/project-groups.ts</code>, <code translate="no">apps/web/components/sidebar/sessions/use-project-drag.ts</code>, <code translate="no">apps/web/components/sidebar/projects/project-menu.tsx</code>, <code translate="no">apps/web/lib/prefs/recents-view.ts</code>, <code translate="no">openprogram/state/store/project/project_store.py</code>.</p>
+<p class="note">Implemented in full. Sources: <code translate="no">apps/web/lib/projects/project-groups.ts</code>, <code translate="no">apps/web/lib/projects/duplicate-names.ts</code>, <code translate="no">apps/web/lib/projects/machine-sections.ts</code>, <code translate="no">apps/web/components/sidebar/sessions/use-project-drag.ts</code>, <code translate="no">apps/web/components/sidebar/projects/project-menu.tsx</code>, <code translate="no">apps/web/lib/prefs/recents-view.ts</code>, <code translate="no">openprogram/state/store/project/project_store.py</code>.</p>

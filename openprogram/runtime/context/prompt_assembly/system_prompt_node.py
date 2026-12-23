@@ -176,6 +176,9 @@ def _legacy_snapshot_anchors(nodes: list[Any]) -> dict[str, str]:
     request but left ``predecessor=None``. The nearest earlier conversational
     node is therefore the request HEAD that existed at that write.
     """
+    if not any(_name_of(node).startswith(CONTEXT_NAME_PREFIX) and not _metadata_of(node).get("anchor_head_id")
+               for node in nodes):
+        return {}
     anchors: dict[str, str] = {}
     latest_conversation_id = ""
     for node in sorted(nodes, key=_seq_of):
@@ -235,10 +238,12 @@ def _branch_anchor_ids(
     if not selected:
         return None
     try:
-        branch = store.get_branch(session_id, selected) or []
+        read_ids = getattr(store, "get_branch_ids", None)  # The texts of the branch are not needed.
+        ids = (set(read_ids(session_id, selected)) if read_ids is not None
+               else {_id_of(node) for node in store.get_branch(session_id, selected) or []})
     except Exception:
         return set()
-    ids = {_id_of(node) for node in branch if _id_of(node)}
+    ids.discard("")
     return ids if selected in ids else set()
 
 

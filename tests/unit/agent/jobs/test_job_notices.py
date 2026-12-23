@@ -47,7 +47,7 @@ def _job(job_id="j1", **kw) -> Job:
 
 def _capture_dispatch(monkeypatch) -> list[tuple]:
     calls: list[tuple] = []
-    runner = SimpleNamespace(_dispatch_followup=lambda *jobs: calls.append(jobs))
+    runner = SimpleNamespace(_dispatch_followup=lambda *jobs, **_options: calls.append(jobs))
     monkeypatch.setattr("openprogram.runtime.jobs.get_runner", lambda: runner)
     return calls
 

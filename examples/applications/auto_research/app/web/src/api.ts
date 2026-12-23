@@ -32,6 +32,7 @@ declare global {
 const RUNNING = ["queued", "running", "cancelling", "pending", "starting"];
 let project = "";
 export const setProject = (path: string) => { project = path; };
+export const currentProject = () => project;
 
 export async function op<T = any>(name: string, input: object = {}, onEvent?: (e: any) => void, onStart?: (id: string) => void): Promise<T> {
   const body = name === "projects" || name === "browse" || name === "pick_folder" || !project ? input : { ...input, project };

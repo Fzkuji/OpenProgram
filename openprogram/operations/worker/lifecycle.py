@@ -283,6 +283,8 @@ def rotate_worker_log(path: Path | None = None, *, limit_bytes: int = WORKER_LOG
 
 def _launch_detached(log_file: Path, environment: Mapping[str, str] | None):
     """Start ``worker run`` as a detached child; the process and whether the App's executable wraps it."""
+    from openprogram.host.process_logging import dated
+
     # -u: unbuffered, so 'worker status' shows fresh output immediately.
     # --foreground: re-exec must not loop back through spawn_detached.
     cmd = _detached_worker_command()
@@ -290,7 +292,7 @@ def _launch_detached(log_file: Path, environment: Mapping[str, str] | None):
     # not keep one for the rest of an interactive session; doing so leaked one
     # descriptor on every worker recovery.
     with open(log_file, "a", buffering=1, encoding="utf-8") as log:
-        log.write(f"\n--- worker starting at {time.ctime()} ---\n")
+        log.write("\n" + dated("--- worker starting ---\n"))
         log.flush()
         if sys.platform == "darwin":
             # Its own responsible process: macOS then checks the worker's
@@ -525,29 +527,47 @@ def _await_stop(pid: int) -> int:
     return 1
 
 
-def prepare_successor(*, prefer_service: bool = True, environment: Mapping[str, str] | None = None) -> bool:
+def cancel_successor() -> None:
+    """Leave no process waiting to replace the worker, whoever asked for it.
+
+    A process that asked and then ended (an interrupted deploy) leaves the job
+    a service manager starts again and again beside the worker.
+    """
+    from openprogram.operations.worker import services
+
+    asked = handover.on_disk()
+    handover.withdraw()
+    # Another worker than the one it names has started since, perhaps at login as this very job.
+    if asked is not None and asked.job and current_worker_pid() in (None, asked.predecessor):
+        services.cancel_successor(asked.job)
+
+
+def prepare_successor(*, prefer_service: bool = True, environment: Mapping[str, str] | None = None,
+                      ready_seconds: float | None = None) -> bool:
     """Start the next worker beside the running one; True once it only waits for its turn.
 
     The running worker goes on serving throughout, also when this fails:
     then nothing is left waiting, and the caller stops the one and starts the
     other. False when no worker runs, when a service manager runs it that
-    cannot run two, and when the next version ends or does not get ready.
+    cannot run two, and when the next version ends or does not get ready
+    within ``ready_seconds`` (:data:`SUCCESSOR_READY_SECONDS`).
     """
     predecessor = current_worker_pid()
     if predecessor is None:
         return False
     ready = False
     try:
-        ready = _start_successor(predecessor, prefer_service, environment)
+        ready = _start_successor(predecessor, prefer_service, environment, ready_seconds or SUCCESSOR_READY_SECONDS)
     except Exception:  # noqa: BLE001 - replacing the worker the other way is what is left.
         _log.warning("the next worker could not be started beside this one", exc_info=True)
     finally:
         if not ready:
-            handover.withdraw()
+            cancel_successor()
     return ready
 
 
-def _start_successor(predecessor: int, prefer_service: bool, environment: Mapping[str, str] | None) -> bool:
+def _start_successor(predecessor: int, prefer_service: bool, environment: Mapping[str, str] | None,
+                     ready_seconds: float) -> bool:
     from openprogram.operations.worker import services
 
     started = services.start_successor(predecessor) if prefer_service else None
@@ -558,7 +578,7 @@ def _start_successor(predecessor: int, prefer_service: bool, environment: Mappin
         handover.request(predecessor)
         process, _wrapped = _launch_detached(paths.log_path(), environment)
     seen = time.monotonic()
-    deadline = seen + SUCCESSOR_READY_SECONDS
+    deadline = seen + ready_seconds
     while (now := time.monotonic()) < deadline:
         if handover.ready_successor() is not None:
             return True
@@ -567,7 +587,6 @@ def _start_successor(predecessor: int, prefer_service: bool, environment: Mappin
                 break
             seen = now
         time.sleep(0.1)
-    # A service's job is unloaded by the stop that follows.
     if process is not None and process.poll() is None:
         from openprogram.host._platform.processes import kill_process_tree
 

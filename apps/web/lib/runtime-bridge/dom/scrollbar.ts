@@ -38,8 +38,7 @@ const installed = new Map<Element, () => void>();
 /** The vertical thumb runs down the container's right edge. When that edge
  *  is a rounded card's (a canvas pane, the centre column), the track stops
  *  short of the card's corners, so the thumb never pokes out past them. */
-function track(el: HTMLElement): { top: number; height: number } {
-  const rect = el.getBoundingClientRect();
+function track(el: HTMLElement, rect: DOMRect): { top: number; height: number } {
   let topInset = 0, bottomInset = 0;
   for (let node = el.parentElement, depth = 0; node && depth < 6; node = node.parentElement, depth++) {
     const style = getComputedStyle(node);
@@ -75,11 +74,11 @@ export function layerOf(el: HTMLElement): number | null {
  *  it maps to the box's scroll offset. */
 interface AxisModel {
   overflows(): boolean;
-  /** Track start, track length and the thumb's length in it. */
-  lane(): { start: number; length: number; thumb: number };
+  /** Track start, length, thumb length and distance on the other axis. */
+  lane(): { start: number; length: number; thumb: number; cross: number };
   scroll: number;
   maxScroll(): number;
-  place(thumb: HTMLDivElement, start: number, length: number): void;
+  place(thumb: HTMLDivElement, start: number, length: number, cross: number): void;
   pointer(e: MouseEvent): number;
 }
 
@@ -90,17 +89,18 @@ function axisModel(el: HTMLElement, axis: Axis): AxisModel {
     return {
       overflows: () => el.scrollHeight > el.clientHeight + 1 && el.getBoundingClientRect().height > 0,
       lane() {
-        const t = track(el);
-        return { start: t.top, length: t.height, thumb: size(t.height, el.clientHeight, el.scrollHeight) };
+        const rect = el.getBoundingClientRect();
+        const t = track(el, rect);
+        return { start: t.top, length: t.height, thumb: size(t.height, el.clientHeight, el.scrollHeight),
+          cross: window.innerWidth - rect.right + 2 };
       },
       get scroll() { return el.scrollTop; },
       set scroll(v: number) { el.scrollTop = v; },
       maxScroll: () => el.scrollHeight - el.clientHeight,
-      place(thumb, start, length) {
-        const rect = el.getBoundingClientRect();
-        thumb.style.top = start + "px";
-        thumb.style.height = length + "px";
-        thumb.style.right = window.innerWidth - rect.right + 2 + "px";
+      place(thumb, start, length, cross) {
+        const scale = length / MIN_THUMB;
+        thumb.style.transform = `translate(${-cross}px, ${start}px) scaleY(${scale})`;
+        thumb.style.borderRadius = `var(--radius-sm) / calc(var(--radius-sm) / ${scale || 1})`;
       },
       pointer: (e) => e.clientY,
     };
@@ -110,16 +110,15 @@ function axisModel(el: HTMLElement, axis: Axis): AxisModel {
     lane() {
       const rect = el.getBoundingClientRect();
       return { start: rect.left + 2, length: Math.max(0, rect.width - 4),
-        thumb: size(Math.max(0, rect.width - 4), el.clientWidth, el.scrollWidth) };
+        thumb: size(Math.max(0, rect.width - 4), el.clientWidth, el.scrollWidth), cross: rect.bottom - 8 };
     },
     get scroll() { return el.scrollLeft; },
     set scroll(v: number) { el.scrollLeft = v; },
     maxScroll: () => el.scrollWidth - el.clientWidth,
-    place(thumb, start, length) {
-      const rect = el.getBoundingClientRect();
-      thumb.style.left = start + "px";
-      thumb.style.width = length + "px";
-      thumb.style.top = rect.bottom - 8 + "px";
+    place(thumb, start, length, cross) {
+      const scale = length / MIN_THUMB;
+      thumb.style.transform = `translate(${start}px, ${cross}px) scaleX(${scale})`;
+      thumb.style.borderRadius = `calc(var(--radius-sm) / ${scale || 1}) / var(--radius-sm)`;
     },
     pointer: (e) => e.clientX,
   };
@@ -141,6 +140,17 @@ function axisThumb(el: HTMLElement, axis: Axis, eager: boolean) {
     t.className = axis === "y" ? "overlay-thumb" : "overlay-thumb overlay-thumb-x";
     if (el.dataset.scrollbarLayer === "content") t.classList.add("overlay-thumb-content");
     t.style.display = "none";
+    // Keep one fixed box. Moving or resizing it via layout would force
+    // the next frame reader (such as the message rail) to lay it out.
+    // place() scales only the long axis and counter-scales its radius.
+    t.style.top = "0px";
+    t.style.transformOrigin = "top left";
+    if (axis === "y") {
+      t.style.height = MIN_THUMB + "px";
+    } else {
+      t.style.left = "0px";
+      t.style.width = MIN_THUMB + "px";
+    }
     // The thumb lives on <body>, outside any menu or dialog layer. Radix's
     // dismiss listener on document would read a press on it as a press
     // outside and close the menu or dialog being scrolled.
@@ -179,28 +189,28 @@ function axisThumb(el: HTMLElement, axis: Axis, eager: boolean) {
 
   return {
     get visible() { return !!thumb?.classList.contains("visible"); },
-    apply(reveal: boolean): void {
+    measure(): (reveal: boolean) => void {
       if (!model.overflows()) {
-        if (thumb) thumb.style.display = "none";
-        return;
+        return () => { if (thumb) thumb.style.display = "none"; };
       }
-      const t = make();
       const lane = model.lane();
       const max = model.maxScroll();
       const ratio = max > 0 ? model.scroll / max : 0;
-      model.place(t, lane.start + ratio * (lane.length - lane.thumb), lane.thumb);
       // The layer is read when the thumb is placed hidden or comes back
       // into view, not on every frame of a scroll: walking the ancestors'
       // computed styles per frame is wasted work for a box that stays put.
-      if (!t.classList.contains("overlay-thumb-content") && !t.classList.contains("visible")) {
-        const layer = layerOf(el);
-        t.style.zIndex = layer == null ? "" : String(layer);
-      }
-      t.style.display = "";
-      if (reveal) {
-        t.classList.add("visible");
-        fadeLater();
-      }
+      const content = thumb ? thumb.classList.contains("overlay-thumb-content") : el.dataset.scrollbarLayer === "content";
+      const layer = !content && !thumb?.classList.contains("visible") ? layerOf(el) : undefined;
+      return (reveal) => {
+        const t = make();
+        model.place(t, lane.start + ratio * (lane.length - lane.thumb), lane.thumb, lane.cross);
+        if (layer !== undefined) t.style.zIndex = layer === null ? "" : String(layer);
+        t.style.display = "";
+        if (reveal) {
+          t.classList.add("visible");
+          fadeLater();
+        }
+      };
     },
     move(e: MouseEvent): void {
       if (!dragging || !model.overflows()) return;
@@ -242,7 +252,9 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
       rafPending = false;
       const shown = reveal;
       reveal = false;
-      thumbs.forEach((t) => t.apply(shown));
+      // Moving one thumb dirties layout for the next axis's overflow check.
+      const placements = thumbs.map((t) => t.measure());
+      for (const place of placements) place(shown);
     });
   }
 

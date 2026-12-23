@@ -49,6 +49,44 @@ def test_canonical_execution_recovery_runs_before_legacy_dag_recovery(
     assert events == ["execution", "dag"]
 
 
+def test_the_mesh_starts_once_the_first_page_was_served(monkeypatch):
+    from openprogram.interfaces.server import server
+    from openprogram.interfaces.server.server_runtime import first_page
+    from openprogram.operations.mesh import use
+
+    async def recovered():
+        return None
+
+    began = threading.Event()
+
+    def need():
+        began.set()
+        return use.Need(False)
+
+    monkeypatch.setattr(server, "_recover_execution_control", recovered)
+    monkeypatch.setattr(server, "reconcile_interrupted_runs", lambda **_when: 0)
+    monkeypatch.setattr(use, "need", need)
+    monkeypatch.setattr("openprogram.extensions.mcp.load_mcp_servers", _async_noop)
+    monkeypatch.setattr("openprogram.extensions.mcp.shutdown_mcp_servers", _async_noop)
+    monkeypatch.setattr("openprogram.extensions.skills.watcher.start_watcher", lambda **_: None)
+    monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
+    monkeypatch.setattr(first_page, "SETTLE_SECONDS", 0.0)
+    first_page.reset()
+
+    app = server.create_app(owner_auth=object())
+
+    async def run_lifespan():
+        async with app.router.lifespan_context(app):
+            assert not began.is_set()
+            first_page.mark()
+            assert await asyncio.to_thread(began.wait, 30)
+
+    try:
+        asyncio.run(run_lifespan())
+    finally:
+        first_page.reset()
+
+
 def test_canonical_execution_recovery_failure_blocks_startup(monkeypatch):
     from openprogram.interfaces.server import server
 
@@ -463,10 +501,20 @@ def test_shutdown_rejects_new_websocket_work(monkeypatch):
         async def send_text(self, value):
             messages.append(json.loads(value))
 
-    asyncio.run(
-        server._handle_ws_command(Socket(), {"action": "chat", "message": "work"})
-    )
+    identity = {"action": "chat", "session_id": "s", "request_id": "wire", "client_request_id": "send"}
+    asyncio.run(server._handle_ws_command(Socket(), {
+        **identity, "text": "private", "attachments": [{"data": "secret"}], "command_id": "x" * 129,
+    }))
     assert messages[0]["data"]["code"] == "worker_stopping"
+    assert {key: messages[0]["data"][key] for key in identity} == identity
+    assert not ({"text", "attachments", "command_id"} & messages[0]["data"].keys())
+
+    stop.clear()
+    monkeypatch.setattr("openprogram.operations.self_update.verification.ui_checks.permits_ws_command",
+                        lambda *_: False)
+    asyncio.run(server._handle_ws_command(Socket(), {**identity, "client_request_id": "bad\nvalue"}))
+    assert messages[1]["data"] == {"code": "ui_verification_active", "action": "chat",
+                                    "session_id": "s", "request_id": "wire"}
 
 
 def test_worker_shutdown_blocks_new_invocations_without_user_cancel(monkeypatch):

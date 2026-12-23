@@ -390,3 +390,33 @@ def test_an_agent_named_with_two_spaces_keeps_them_and_answers_either_spelling(p
         assert out.startswith("[delivered]"), (to, out)
         assert parent_turn.async_calls[-1]["branch_from"] == "a0"
         assert parent_turn.async_calls[-1]["label"] == "Fix  the  login"
+
+
+def test_merged_target_keeps_its_head_when_parent_chain_lookup_fails(monkeypatch, caplog):
+    """A failed history lookup must not redirect the message to the parent."""
+    from types import SimpleNamespace
+
+    from openprogram.runtime.context import session_database
+    from openprogram.runtime.conversation.peer_agents import addressing
+
+    failure = OSError("branch history unavailable")
+
+    def history(session_id, head, tip):
+        raise failure
+
+    db = SimpleNamespace(
+        get_session_meta=lambda sid: {"id": sid, "branches": {"retired": {}}},
+        list_branches=lambda sid: [{"head_msg_id": "parent"}],
+        get_branch_ids=lambda sid, tip: ["retired", "parent"],
+        merged_heads=lambda sid: {"retired"},
+        get_branch_since=history,
+        get_branch_meta=lambda sid, head: {},
+    )
+    monkeypatch.setattr(session_database, "default_db", lambda: db)
+    monkeypatch.setattr(addressing, "_fast_jobs", lambda sid: [])
+    with caplog.at_level("DEBUG", logger=addressing.__name__):
+        result = addressing.resolve_existing_target("sender:retired", "sender")
+
+    assert result == ("ok", ("sender", "retired"))
+    assert any(record.exc_info and record.exc_info[1] is failure and "sender" in record.getMessage()
+               for record in caplog.records)

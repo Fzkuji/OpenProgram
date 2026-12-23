@@ -187,7 +187,10 @@ def test_cancel_during_confirmation_propagates_and_emits_resolved():
         cmd = parse_line("press cmd+v")
         t = asyncio.create_task(s.gate.finalize(cmd, Verdict("confirm", "clipboard")))
         assert await _until(lambda: len(s._pending_confirms) == 1)
+        cid = next(iter(s._pending_confirms))
+        s.verify_physical_approval = lambda **_: pytest.fail("Cancelled request checked physical input")
         t.cancel()
+        assert s.resolve_confirmation(cid, True) is False
         with pytest.raises(asyncio.CancelledError):
             await t
         assert t.cancelled()
@@ -197,8 +200,83 @@ def test_cancel_during_confirmation_propagates_and_emits_resolved():
         while not q.empty():
             kinds.append(q.get_nowait())
         resolved = [e for e in kinds if e["type"] == "confirmation.resolved"]
-        assert resolved and resolved[-1]["data"]["approved"] is False
+        assert len(resolved) == 1 and resolved[0]["data"]["approved"] is False
         s.unsubscribe((loop, q))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("terminal", ["decline", "steer", "pause", "stop", "expired", "expires_during_check"])
+def test_confirmation_cannot_be_approved_after_revocation(terminal, monkeypatch):
+    async def scenario():
+        s = LiveControlSession(mode="background", planner_model="t/m", start_capture=False, start_input_tap=False)
+        s.executor.release_all = lambda: None
+        s._broadcast_overlay = lambda **_: None
+        loop = asyncio.get_running_loop()
+        offset = 0
+        now = loop.time
+        monkeypatch.setattr(loop, "time", lambda: now() + offset)
+        checks = []
+
+        def verify(**_):
+            nonlocal offset
+            checks.append(True)
+            if terminal == "expires_during_check":
+                offset += s.confirm_timeout_s + 1
+
+        s.verify_physical_approval = verify
+        cmd, verdict = parse_line("press cmd+v"), Verdict("confirm", "clipboard")
+        task = asyncio.create_task(s._request_confirmation(cmd, verdict))
+        assert await _until(lambda: len(s._pending_confirms) == 1)
+        cid = next(iter(s._pending_confirms))
+        if terminal == "decline":
+            assert s.resolve_confirmation(cid, False)
+        elif terminal == "steer":
+            s._cancel_pending_confirmations()
+        elif terminal == "pause":
+            s.pause()
+        elif terminal == "stop":
+            await s.stop()
+        elif terminal == "expired":
+            offset += s.confirm_timeout_s + 1
+
+        # The owner loop has not run its cleanup or timeout callback yet.
+        assert s.resolve_confirmation(cid, True) is False
+        assert checks == ([True] if terminal == "expires_during_check" else [])
+        assert s.snapshot()["pending_confirmations"] == []
+        assert await task is False
+        if terminal in ("pause", "stop"):
+            assert await asyncio.wait_for(s._request_confirmation(cmd, verdict), 0.5) is False
+            assert s.state == ("paused" if terminal == "pause" else "stopped")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("revocation", ["steer", "pause_resume"])
+def test_approval_cannot_cross_a_revocation_before_delivery(revocation):
+    async def scenario():
+        s = LiveControlSession(mode="background", planner_model="t/m", start_capture=False, start_input_tap=False)
+        s._broadcast_overlay = lambda **_: None
+        s.executor.release_all = lambda: None
+        s.verify_physical_approval = lambda **_: None
+        cmd, verdict = parse_line("press cmd+v"), Verdict("confirm", "clipboard")
+        old = asyncio.create_task(s._request_confirmation(cmd, verdict))
+        assert await _until(lambda: len(s._pending_confirms) == 1)
+        cid = next(iter(s._pending_confirms))
+        assert s.resolve_confirmation(cid, True)
+        assert not s._pending_confirms
+        # An acknowledgement has been sent, but the owner has not resumed.
+        if revocation == "steer":
+            s._cancel_pending_confirmations()
+        else:
+            s.pause()
+            s.resume()
+        assert await old is False
+        fresh = asyncio.create_task(s._request_confirmation(cmd, verdict))
+        assert await _until(lambda: len(s._pending_confirms) == 1)
+        assert s.resolve_confirmation(cid, True) is False
+        assert s.resolve_confirmation(next(iter(s._pending_confirms)), True)
+        assert await fresh is True
 
     asyncio.run(scenario())
 
@@ -220,7 +298,8 @@ def test_resolve_confirmation_twice_does_not_raise_invalid_state():
         s._is_own_window_at = lambda _pt: True
         s.input_monitor.handle_event(event_hub.LEFT_MOUSE_DOWN, point=(50.0, 50.0))
         assert s.resolve_confirmation(cid, True)
-        assert s.resolve_confirmation(cid, False)
+        assert s.resolve_confirmation(cid, False) is False
+        assert s.snapshot()["pending_confirmations"] == []
         assert await t is True
         await _flush_loop()
         assert not errors, errors

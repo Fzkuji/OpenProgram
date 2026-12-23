@@ -24,7 +24,7 @@ registerHooks({
 
 const values = new Map();
 globalThis.window = {
-  fetch: globalThis.fetch,
+  fetch: async () => new Response(null, { status: 204 }),
   addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   location: { pathname: "/chat", hash: "", search: "" },
   history: { state: null, replaceState() {}, pushState() {} },

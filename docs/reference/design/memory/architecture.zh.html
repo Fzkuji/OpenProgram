@@ -6,22 +6,24 @@
 <table class="stack">
 <thead><tr><th scope="col">入口</th><th scope="col">触发</th><th scope="col">调用</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row">每轮结束</th><td><code translate="no">runtime/conversation/turn_runtime</code></td><td><code translate="no">write(session_id=…)</code></td><td>一次写入，且累计到 <code translate="no">memory.writer.trigger_tokens</code> 才动手（8000、16000 或 32000，默认 16000）</td></tr>
-<tr><th scope="row">会话空闲</th><td><code translate="no">state/memory/session_watcher</code>：30 分钟算空闲；在已知的下一个对话变空闲或重试到期时扫描，两次最多隔 5 分钟</td><td><code translate="no">write(…, force=True)</code></td><td>一遍遍写到没有剩余。会话结束后不会再有下一批。</td></tr>
+<tr><th scope="row">回复保存后</th><td><code translate="no">runtime/conversation/turn_runtime</code> 提交后台任务</td><td><code translate="no">write(session_id=…)</code></td><td>每轮最多处理一批。<code translate="no">memory.writer.trigger</code> 默认为 <code translate="no">compaction</code>。上下文压缩后，每轮处理一批，直到没有待写消息。</td></tr>
+<tr><th scope="row">会话空闲</th><td><code translate="no">state/memory/session_watcher</code> 按 <code translate="no">memory.writer.idle_minutes</code> 判断空闲，默认 360 分钟。按空闲和重试到期时间扫描，两次最多间隔 5 分钟。</td><td><code translate="no">write(…, force=True)</code></td><td>首个符合条件的分支写完最后一批，哪怕不足阈值。其余活跃分支需达到批次阈值。存下的计数显示没有要写的，就不读这个会话。</td></tr>
 <tr><th scope="row">每次空闲扫描之后</th><td><code translate="no">state/memory/session_watcher</code></td><td><code translate="no">organize_after_scan()</code></td><td>整理写入达到阈值的每份记忆，只看上次整理以来改动的 Topic；不增加内容</td></tr>
 <tr><th scope="row">每天 03:00</th><td><code translate="no">state/memory/scheduler</code>；手动 <code translate="no">openprogram memory sleep</code></td><td><code translate="no">reorganize(model=…)</code></td><td>归档笔记、拆分超限 Topic、整理改动过的内容；不增加内容</td></tr>
 </tbody>
 </table>
-<p class="note">写入通过 <code translate="no">get_branch</code> 重读会话存储，进程里不缓冲，所以重启不丢内容，每条消息的 ID 也稳定。只算用户消息和助手回复：工具调用与结果、运行时调度的轮次（子 Agent 汇报、分支合并通知）和空消息都不进入记忆。</p>
+<p>写入器等待模型响应时，用户可以继续发消息。同一会话的写入任务按顺序执行。队列已满或 Worker 重启时，空闲监视器可从会话存储中找回待处理消息。</p>
+<p>默认批次目标为 32,000 token。在 <code translate="no">tokens</code> 模式下，<code translate="no">memory.writer.trigger_tokens</code> 可设为 8,000、16,000（默认）或 32,000。此模式下，若检查时批次中最新的消息已满一小时，未达到阈值也可处理。</p>
+<p class="note">写入器通过 <code translate="no">get_branch</code> 读取符合条件的用户消息和助手回复，跳过空消息、工具调用与结果、自动触发的轮次，包括使用所有者权限的提醒。写入导入的消息需要开启 <code translate="no">memory.writer.imported_sessions</code>，默认关闭。</p>
 
 <h2 id="steps">写入五步</h2>
-<p>一次写入，全程持跨进程写锁。阈值决定要不要调用模型，不决定一次写多少。</p>
+<p>模型调用不占用工作区锁，其他会话和用户仍可编辑记忆。后台写入每次调用记忆智能体时单独设置 5 分钟的时限。一个批次可能需要多次调用。<a href="written-marker.zh.html#marking">批次标记规则</a>说明写入器如何核对来源和权限。</p>
 <ol>
-<li><strong>选取</strong>分支上没有已写标记的消息，排除工具调用和运行时调度的轮次（<code translate="no">runtime.pending()</code>）。</li>
-<li><strong>分批</strong>：从最早的消息累计到 token 阈值，其余留给下一次。</li>
-<li><strong>编辑</strong>：写入器拿到这批原文和目录结构，在暂存区里改 <code translate="no">topics/</code>。</li>
-<li><strong>提交</strong>事务，再标记节点。这批内容留在聊天记录里，脚注链接到消息，不复制。</li>
-<li><strong>计数</strong>：这次写入计入整理阈值，满 5 批或 40000 token，或距上次整理满一天且有新写入时到期。写入从不整理；<a href="overview.zh.html#why-the-nightly-reorganize-exists">整理</a>单独运行。</li>
+<li><strong>选取</strong>未标记的分支末尾消息，以及更早被更正的来源消息，逻辑见 <code translate="no">runtime/batch_sources.py</code>。</li>
+<li><strong>分批</strong>时优先处理最早的待写消息。在当前会话中复核消息 ID 和版本，跳过已经处理的批次。</li>
+<li><strong>提取</strong>这批消息中的事实。需要编辑时，写入器在独立暂存区中修改 <code translate="no">topics/</code>，并引用原始消息。</li>
+<li><strong>安装</strong>改动时持有工作区锁。保留备份，直到来源复核和批量标记均成功。任一环节失败时，从备份还原改过的文件。</li>
+<li><strong>计数</strong>时将每个已接受的批次计入<a href="overview.zh.html#why-the-nightly-reorganize-exists">整理</a>阈值。整理单独运行，累计 20 批或 300,000 token 时到期。过去一天内未做过全局整理且有新写入时，也会到期。</li>
 </ol>
 <details>
 <summary>安装前的校验</summary>
@@ -51,7 +53,7 @@
   <text class="t-soft" x="172" y="86"><tspan translate="no">topics/</tspan> 可写</text>
   <line class="ln" x1="226" y1="33" x2="332" y2="33" marker-end="url(#tx-a)"/>
   <text class="t-big" x="344" y="40">校验</text>
-  <text class="t-soft" x="344" y="66">四项检查，</text>
+  <text class="t-soft" x="344" y="66">核对改动，</text>
   <text class="t-soft" x="344" y="86">见下表</text>
   <line class="ln" x1="432" y1="33" x2="504" y2="33" marker-end="url(#tx-a)"/>
   <text class="t-big" x="516" y="40">安装</text>
@@ -64,7 +66,7 @@
 <ol class="flow fig-narrow">
   <li><strong>复制</strong><small>先读基线，再复制到系统临时目录</small></li>
   <li><strong>编辑</strong><small>只有暂存区的 <code translate="no">topics/</code> 可写</small></li>
-  <li><strong>校验</strong><small>四项检查，见下表</small><p class="refused">第一次被拒：恢复暂存区，按规则给出指引，修复一次。第二次被拒：<code translate="no">COMMIT_REJECTED</code>，仓库不变</p></li>
+  <li><strong>校验</strong><small>按下表的规则核对改动</small><p class="refused">第一次被拒：恢复暂存区，按规则给出指引，修复一次。第二次被拒：<code translate="no">COMMIT_REJECTED</code>，仓库不变</p></li>
   <li class="flow-end"><strong>安装</strong><small>备份，整体安装，重建视图，Git</small></li>
 </ol>
 </figure>
@@ -90,8 +92,8 @@
 </ul>
 </details>
 
-<h2 id="cursor">已写标记：身份，而不是位置</h2>
-<p>会话是图。重新提问、重试或派生子 Agent 都会产生分支。每条分支的消息都进入记忆，共享前缀不重复写入。</p>
+<h2 id="cursor">已写标记和来源版本</h2>
+<p>各分支共享同一条消息上的标记。图中的早期消息没有变动。如果有人更正 m2，即使 m3 已有标记，写入器也会先处理 m2，再处理 b4。</p>
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="九条消息 m1 到 m9 已写入并标记。从 m3 分出的分支增加 b4 到 b9，未标记，head 在 b9。从 head 回溯收集六个未标记节点，在已标记的 m3 停下。">
   <path class="ln" d="M30 40H478M142 40V130H478"/>
@@ -113,23 +115,24 @@
   <text x="510" y="46">已写，已标记</text>
   <text x="510" y="128">未标记，待写入</text>
   <text class="t-soft" x="510" y="150">head 在 b9</text>
-  <text class="t-soft" x="198" y="178">从 head 回溯，到第一个标记（m3）停下</text>
+  <text class="t-soft" x="198" y="178">截至 m3 的前缀未变，写入 b4 到 b9</text>
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>m1 到 m9</strong><small>已写，已标记</small></li>
   <li><strong>从 m3 分支：b4 到 b9</strong><small>未标记，待写入；head 在 b9</small></li>
-  <li class="flow-end"><strong>从 head 回溯</strong><small>到第一个标记（m3）停下</small></li>
+  <li class="flow-end"><strong>截至 m3 的前缀未变</strong><small>写入 b4 到 b9</small></li>
 </ol>
 </figure>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">位置</th><td>节点元数据，键是 <code translate="no">writing.py</code> 里的 <code translate="no">WRITTEN_NODE_MARKER</code>。值标识记忆工作区，导出的会话保留标记，也不会被当成另一个工作区的。</td></tr>
-<tr><th scope="row">时机</th><td>事务安装成功且这次确实改了文件之后。两步之间崩溃时不留标记，同一批继续待处理。先打标记会悄悄丢轮次。</td></tr>
-<tr><th scope="row">前缀</th><td>分支之间不需要先后：先写的分支标记共享消息，下一次回溯到那里停下。</td></tr>
-<tr><th scope="row">假设</th><td>回溯把标记当作前缀，这依赖每批都取最早的轮次。</td></tr>
-<tr><th scope="row">会话存储</th><td>标记不改 <code translate="no">updated_at</code>（空闲监视器读取它），也不走“标记已同步”的路径。</td></tr>
-<tr><th scope="row">代价</th><td>只标记当前批次。全量重扫会让 Git 增长变成平方级，因为会话目录每轮 <code translate="no">git add -A</code>，改动的节点是新 blob。会话索引重建实测：289 个节点、4.2 MB 用 14–50 ms。</td></tr>
+<tr><th scope="row">节点元数据</th><td><code translate="no">memory_written_scriptorium</code> 标识工作区。<code translate="no">memory_written_source_version</code> 记录来源身份、原文、归属和策略的摘要值。</td></tr>
+<tr><th scope="row">标记时机</th><td>安装成功、提取结果为空或写入器明确判定无需保留时，标记这一批消息。安装失败时，这批消息仍待处理。</td></tr>
+<tr><th scope="row">最终复核</th><td>重新核对会话、来源版本、目标工作区和权限，包括当前的记忆后端、写入器与导入设置。未改动文件也要复核。</td></tr>
+<tr><th scope="row">更正</th><td>在同一工作区更正一条已标记的来源消息后，这条消息重新进入待写范围。没有版本的旧标记仍按原义处理。</td></tr>
+<tr><th scope="row">待写数量</th><td>写入器和会话索引都按 <code translate="no">waiting_turns.py</code> 的规则核对来源版本。多个分支共用的节点只计一次。更正过的消息即使排在较新的已写消息之前，也要重新处理。</td></tr>
+<tr><th scope="row">会话存储</th><td>先把整批标记持久化为一条日志记录，再更新内存中的索引。标记不改变空闲监视器读取的 <code translate="no">updated_at</code>。</td></tr>
+<tr><th scope="row">并发</th><td>会话锁被占用时，后台写入器立即推迟这一批。后来追加的消息留给后续批次。</td></tr>
 </tbody>
 </table>
 <details>
@@ -147,11 +150,11 @@
 <table class="stack">
 <thead><tr><th scope="col">方面</th><th scope="col">节点标记</th><th scope="col">记忆里存 ID 集合</th></tr></thead>
 <tbody>
-<tr><th scope="row">待写内容</th><td>回溯到第一个标记</td><td>遍历分支，减去集合</td></tr>
-<tr><th scope="row">存储</th><td>现有节点上加一个字段</td><td>每个线程一个文件，存全部已写 ID</td></tr>
-<tr><th scope="row">增长</th><td>无；每次读几个节点</td><td>每条消息一项；读取要加载整张表</td></tr>
-<tr><th scope="row">缺失一项</th><td>回溯提前停下，更早的内容继续待处理</td><td>恰好那一轮重新待处理</td></tr>
-<tr><th scope="row">耦合</th><td>记忆往会话存储写字段，来源、显示类型、分支根和 rewind 状态本来也在那里</td><td>记忆自管文件、迁移和永久保留</td></tr>
+<tr><th scope="row">待写内容</th><td>来源版本有变的消息和分支末尾未标记的消息</td><td>遍历分支，减去集合</td></tr>
+<tr><th scope="row">存储</th><td>已处理节点上的工作区 ID 和来源摘要值</td><td>每个线程一个文件，存全部已写 ID</td></tr>
+<tr><th scope="row">增长</th><td>每个已处理节点增加固定大小的元数据。检查时读取分支。</td><td>每条消息一项。读取时加载整张表。</td></tr>
+<tr><th scope="row">缺失一项</th><td>位于较新有效标记之前的缺失项不在分支末尾。版本检查可识别已标记消息的更正。</td><td>恰好那一轮重新待处理</td></tr>
+<tr><th scope="row">耦合</th><td>记忆把元数据写入现有会话节点</td><td>记忆自管文件、迁移和保留策略</td></tr>
 </tbody>
 </table>
 <p>九个框架里，三个存分支对话（Claude Code、OpenClaw、pi-mono：带父指针的只追加文件），三个是线性的，一个重试时重写整个会话并毁掉旧分支，两个不存对话。没有一个把轮次标记为已被记忆消费。</p>
@@ -202,7 +205,7 @@
 <tr><th scope="row"><code translate="no">is_available()</code></th><td>这个后端能否启用</td><td>就绪检查和渠道 provider 路由</td></tr>
 <tr><th scope="row"><code translate="no">system_prompt(tier=…)</code></th><td>会话开始：把 <code translate="no">MEMORY.md</code> 包进 <code translate="no">memory-context</code> 注入，与用户输入区分</td><td>已接入</td></tr>
 <tr><th scope="row"><code translate="no">search(query)</code></th><td>每轮之前；默认 BM25，取前 5，时间预算紧</td><td>已接入</td></tr>
-<tr><th scope="row"><code translate="no">write(…)</code></th><td>每轮之后和空闲时，只有 <code translate="no">force</code> 不同</td><td>已接入</td></tr>
+<tr><th scope="row"><code translate="no">write(…)</code></th><td>回复后的后台任务，或空闲扫描时传入 <code translate="no">force=True</code></td><td>已接入</td></tr>
 <tr><th scope="row"><code translate="no">reorganize()</code></th><td>每天 03:00 和 <code translate="no">openprogram memory sleep</code></td><td>已接入</td></tr>
 <tr><th scope="row"><code translate="no">initialize(…)</code></th><td>会话开始时一次</td><td>只有策略包装层转发，运行时不调用</td></tr>
 <tr><th scope="row"><code translate="no">extract_before_discard()</code></th><td>压缩时询问摘要该保留什么；不存储</td><td>只有策略包装层转发，运行时不调用</td></tr>
@@ -215,8 +218,8 @@
 <table class="stack">
 <thead><tr><th scope="col">write() 返回</th><th scope="col">情况</th><th scope="col">空闲监视器</th></tr></thead>
 <tbody>
-<tr><th scope="row">无返回</th><td>已写完，或低于阈值</td><td>标记已处理，下次轮询跳过</td></tr>
-<tr><th scope="row">失败，可重试</th><td>锁被占，或本次改过的文件被别处改了；向量后端、模型或写入进程不可用；编辑被拒</td><td>不标记，按原因的范围记（见下）</td></tr>
+<tr><th scope="row">无返回</th><td>已接受批次、跳过不符合条件的会话，或暂无批次到期</td><td>标记已处理，下次轮询跳过</td></tr>
+<tr><th scope="row">失败，可重试</th><td>锁竞争、来源或设置有变、标记写入失败，或模型和存储暂时不可用</td><td>剩余内容按下表的规则重试</td></tr>
 <tr><th scope="row">失败，不可重试</th><td>两次编辑都被拒（<code translate="no">COMMIT_REJECTED</code>）；来源不可用或 patch 无效；没有 session ID</td><td>标记已处理并发布 <code translate="no">memory.ingest_ended</code>（<code translate="no">ok: false</code>）。内容相同，结果相同。登录或记忆库的原因按它的范围记。</td></tr>
 </tbody>
 </table>
@@ -241,9 +244,9 @@
 <tbody>
 <tr><th scope="row">无返回即成功</th><td>忘了 return 也是无返回，反过来解读会无限重试</td></tr>
 <tr><th scope="row">失败</th><td>封闭的 <code translate="no">MemoryWriteFailureCode</code> 集合；未分类的异常不重试</td></tr>
-<tr><th scope="row">每轮路径</th><td>在 debug 日志记下待写内容，下一轮重试</td></tr>
-<tr><th scope="row">锁竞争</th><td>算失败，不算未达阈值</td></tr>
-<tr><th scope="row">对话</th><td>记忆失败不会让对话失败：每个 hook 自己捕获并记录异常</td></tr>
+<tr><th scope="row">后台任务</th><td>记录失败原因。后续轮次或空闲扫描可继续处理待写消息。</td></tr>
+<tr><th scope="row">锁竞争</th><td>返回可重试的失败</td></tr>
+<tr><th scope="row">对话</th><td>写入失败或超时不阻塞下一条消息。</td></tr>
 </tbody>
 </table>
 
@@ -251,7 +254,7 @@
 <table class="stack">
 <thead><tr><th scope="col">情况</th><th scope="col">现状</th><th scope="col">缺口</th></tr></thead>
 <tbody>
-<tr><th scope="row">其他分支</th><td>强制的边界写入先写 head，再写其他未归档分支端点；标记给前缀去重。一轮之内只写 head。</td><td>由空闲监视器触发，不由 head 变化触发</td></tr>
+<tr><th scope="row">其他分支</th><td>每轮只检查当前分支。空闲监视器先检查当前分支，再检查其他未归档的分支端点。跳过调度任务分支，首个符合条件的分支即使未达阈值也会写入。</td><td>仅移动分支头不会触发写入。</td></tr>
 <tr><th scope="row">互斥分支</th><td>一条分支用 Flask，另一条用 FastAPI：同一 Topic 里相邻两段</td><td>Topic 格式表达不了互斥；检索两条都返回，整理还可能合并</td></tr>
 <tr><th scope="row">跨会话派生</th><td>两半各自记账，不丢不重。同一会话内的派生分支共用节点标记。</td><td>没有链接说明一半是另一半的延续</td></tr>
 <tr><th scope="row">压缩摘要成为 head</th><td>通常是侧分支，接在第一条被摘要轮次的前驱上</td><td>head 移上去时，摘要算未写的助手轮次，同样的事实换措辞再写一遍</td></tr>
@@ -326,7 +329,7 @@
 <tr><th scope="row">Scheduler</th><td>本地 owner 的提示任务可调用 <code translate="no">memory_search</code>、<code translate="no">memory_get</code>、<code translate="no">memory_update</code>；服务不双写。已删除的 <code translate="no">memory_id</code> 返回 <code translate="no">NOT_FOUND</code>，不留占位。</td></tr>
 <tr><th scope="row">模型范围</th><td>交互模型、写入器和整理器可以改写、合并、拆分或删除。删除块要在同一事务里修好指向它的链接。已提交的引用不复查。</td></tr>
 <tr><th scope="row">读取</th><td>只有一个读取器 <code translate="no">read_topic_tree</code> 逐个读取每个 <code translate="no">topics/**/*.md</code> 文件（扩展名不分大小写）；<code translate="no">read_checked_tree</code> 只对本次写入写过的文件做严格结构检查。去掉 BOM 和 CRLF，frontmatter 不算正文。没有 <code translate="no">^id</code> 的段落，或 ID 已被前面文件占用的段落，用路径和文字派生 ID。坏脚注当普通文字；不是 UTF-8 的文件产出为空；一个文件不影响其他文件。</td></tr>
-<tr><th scope="row">检索</th><td>BM25 和 embedding 都索引读取器返回的每个单元：每个带引用的论断一个事件，每个不带引用的段落也一个事件，用它自己的 ID，带 <code translate="no">origin</code>。BM25 不再有磁盘缓存：读最大的工作区只要几十毫秒，进程内索引按 Topic 文件签名复用；embedding 复用解析结果和向量。时间、大小或 inode 变化即失效。</td></tr>
+<tr><th scope="row">检索</th><td>BM25 和 embedding 都索引读取器返回的每个单元：每个带引用的论断一个事件，每个不带引用的段落也一个事件，用它自己的 ID，带 <code translate="no">origin</code>。两者都从运行目录里的 <code translate="no">topics.sqlite</code> 取事件，它按时间、大小和 inode 跟随 Topic 文件：见<a href="overview.zh.html#search-index">检索索引</a>。</td></tr>
 </tbody>
 </table>
 </details>

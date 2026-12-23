@@ -11,15 +11,16 @@
  * find match inside a closed row opens it.
  */
 import { useEffect, useState } from "react";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, ChevronRight } from "lucide-react";
 
 import type { ChatMsg, NoticeItem } from "@/lib/session-store";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
 import { Button } from "@/components/ui/button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
-import { HoverTip, TipBody } from "@/components/ui/tooltip";
+import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
-import { platformKeyCaps } from "@/lib/shortcut-keys";
+import { hasPrimaryModifier } from "@/lib/shortcut-keys";
+import { cn } from "@/lib/utils";
 import {
   MAIN_CONVERSATION,
   noticeDetail,
@@ -30,6 +31,7 @@ import { openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations"
 
 import { renderMarkdown, useMarkdownReady } from "../bubbles/markdown";
 import { useRowSessionId } from "../list/transcript-view-scope";
+import { ConversationOpenTip } from "./conversation-open-tip";
 
 interface PeerJumpTarget {
   sessionId: string;
@@ -108,20 +110,17 @@ function AgentEventRow({
             onClick={() => setOpen(!open)}
           >
             {head}
-            <SolarIcon name={open ? "alt-arrow-down" : "alt-arrow-right"} size={12} motionPreset="none" />
+            <ChevronRight
+              size={14}
+              className={cn("op-disclosure-chev shrink-0", open && "rotate-90")}
+              aria-hidden="true"
+            />
           </button>
         ) : (
           <div className="agent-event-head">{head}</div>
         )}
         {jumpTarget ? (
-          <HoverTip
-            label={
-              <TipBody
-                title={text("Open conversation", "打开会话")}
-                detail={text(`${platformKeyCaps("⌘")}-click to open in split view`, `按住 ${platformKeyCaps("⌘")} 点击以分屏打开`)}
-              />
-            }
-          >
+          <HoverTip label={<ConversationOpenTip title={text("Open conversation", "打开会话")} />}>
             <Button
               type="button"
               variant="ghost"
@@ -132,7 +131,7 @@ function AgentEventRow({
                 e.stopPropagation();
                 void openSessionAtBranch(jumpTarget.sessionId, jumpTarget.headId, {
                   currentSessionId,
-                  split: e.metaKey || e.ctrlKey,
+                  split: hasPrimaryModifier(e),
                 });
               }}
             >
@@ -177,7 +176,7 @@ export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeIte
               ? `Branch “${name}”`
               : `“${name}”`;
           const subjectZh = !name
-            ? "子 agent"
+            ? "子 Agent"
             : item.kind === "reply" && !elsewhere
               ? `分支「${name}」`
               : `「${name}」`;
@@ -212,10 +211,10 @@ export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeIte
           }
         } else if (item.kind === "report") {
           icon = item.failed ? "danger-triangle" : "ghost";
-          const who = name || text("A sub-agent", "子 agent");
+          const who = name || text("A sub-agent", "子 Agent");
           label = item.failed
-            ? text(`${who} failed; the error went back to the agent`, `${who} 失败了，错误交回主 agent`)
-            : text(`${who} finished; its report went back to the agent`, `${who} 已完成，结果交回主 agent`);
+            ? text(`${who} failed; the error went back to the Agent`, `${who} 失败了，错误交回主 Agent`)
+            : text(`${who} finished; its report went back to the Agent`, `${who} 已完成，结果交回主 Agent`);
         } else if (item.kind === "reply") {
           icon = item.failed ? "danger-triangle" : "chat-round-dots";
           // An address in another conversation is that conversation's agent, not a branch here.
@@ -231,7 +230,7 @@ export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeIte
         } else if (item.kind === "stalled") {
           icon = "danger-triangle";
           tone = "warn";
-          const who = name || text("A sub-agent", "子 agent");
+          const who = name || text("A sub-agent", "子 Agent");
           label = text(`${who} has stalled; it is still running`, `${who} 停滞了，仍在运行`);
         } else {
           icon = "check-circle";
@@ -282,7 +281,7 @@ export function ReceivedMessageRow({
     } else if (receipt.from) {
       label = text(`Steered by “${receipt.from}”`, `「${receipt.from}」中途引导`);
     } else {
-      label = text("Steered by another agent", "其他 agent 中途引导");
+      label = text("Steered by another Agent", "其他 Agent 中途引导");
     }
   } else if (receipt.kind === "reply") {
     icon = "chat-round-dots";

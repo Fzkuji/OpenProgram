@@ -38,12 +38,11 @@ import { newCommandId, buildExecutionCommand } from "@/lib/execution/execution-d
 import { postExecutionCommand } from "@/lib/net/execution/execution-client";
 import type { OutgoingSend, RosterFacts } from "@/lib/net/execution/activity-roster-client";
 import { navigate } from "@/lib/nav/navigate";
-import { getSocket } from "@/lib/runtime-bridge/state";
 import { showToast } from "@/lib/format-utils/toast";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { costOf } from "@/lib/chat/transcript/agent-card";
 import { loadSubAgentTranscript } from "@/lib/chat/transcript/sub-agent-transcripts";
-import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
+import { switchBranch } from "@/lib/runtime-bridge/session/checkout";
 import { SectionHeader } from "@/components/sidebar/sessions/section-header";
 import { Button } from "@/components/ui/button";
 import { SidebarNotice } from "../sidebar-notice";
@@ -240,8 +239,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
 
   /** Check out a branch, the same as clicking it in the Branches panel. */
   function switchTo(head: string, branchId?: string) {
-    sendRuntimeCommand({ action: "checkout_branch", session_id: sessionId, head_msg_id: head, branch_id: branchId });
-    sendRuntimeCommand({ action: "load_session", session_id: sessionId });
+    if (sessionId) void switchBranch(sessionId, head, branchId);
   }
 
   async function openConversationHead(
@@ -249,21 +247,6 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     targetHead?: string | null,
     split?: boolean,
   ) {
-    if (!getSocket()) {
-      if (destSessionId === sessionId) {
-        if (targetHead) switchTo(targetHead);
-      } else {
-        if (targetHead) {
-          sendRuntimeCommand({
-            action: "checkout_branch",
-            session_id: destSessionId,
-            head_msg_id: targetHead,
-          });
-        }
-        navigate("/s/" + destSessionId);
-      }
-      return;
-    }
     const { openSessionAtBranch } = await import("@/lib/runtime-bridge/session/conversations");
     await openSessionAtBranch(destSessionId, targetHead, {
       currentSessionId: sessionId,

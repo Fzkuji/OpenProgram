@@ -17,7 +17,7 @@
 <h2 id="flow">From setting to component</h2>
 <ol>
 <li><strong>Select.</strong> Appearance: Mode (Auto, Light, Dark), theme pack, accent colour, CSS overlay. Font options come from <code translate="no">font-pref.ts</code>.</li>
-<li><strong>Persist.</strong> Schema 3: <code translate="no">agentic_theme_style</code> + <code translate="no">agentic_theme_mode</code>; <code translate="no">agentic_theme_accent</code>; <code translate="no">agentic_custom_css_enabled</code>; <code translate="no">agentic_tabrow_color</code>. Fonts also keep a cookie for the first frame.</li>
+<li><strong>Persist.</strong> Schema 4: <code translate="no">agentic_theme_style</code> + <code translate="no">agentic_theme_mode</code>; <code translate="no">agentic_theme_accent</code>; <code translate="no">agentic_custom_css_enabled</code>; <code translate="no">agentic_tabrow_color</code>. Fonts also keep a cookie for the first frame.</li>
 <li><strong>Apply.</strong> The first-frame script and hook set <code translate="no">data-theme</code>, <code translate="no">data-custom-css</code>, accent tokens and <code translate="no">--font-sans</code>.</li>
 <li><strong>Resolve.</strong> The pack's token file. Accent overrides three tokens; the overlay sits on top.</li>
 <li><strong>Consume.</strong> The Tailwind bridge, CSS modules and desktop overlays read tokens.</li>

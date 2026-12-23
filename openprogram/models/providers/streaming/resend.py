@@ -21,8 +21,12 @@ failure is flagged ``transport_exhausted`` so no layer above retries it again.
 
 Not re-sent here:
 
-* a failure that is not transport (rate limit, overload, auth, a bad
-  request): the provider SDKs and the failover chain own those;
+* a failure that is not transport (rate limit, auth, a bad request): the
+  credential layer (``streaming/credential_failover.py``) and the failover
+  chain own those. A server error or overload before any content is the
+  credential layer's too. One that follows content is sent again here, at
+  most ``SERVER_RETRIES`` times less the tries that layer already made, so
+  a failing provider gets at most five requests;
 * a request under a governed reservation (a Goal or a budgeted job), which
   is one attempt by contract (``budget.provider_retry_attempts``);
 * a failure an adapter's own retry loop already spent its attempts on
@@ -55,6 +59,7 @@ class Resend:
         self._opts = opts
         self._max_attempts = 1 if governed else max(1, PROVIDER_STREAM_MAX_ATTEMPTS)
         self._failed = 0
+        self._server_retries = 0
         self._reserved = 0
         self._allow_network_wait = bool(network_wait)
         self._network_wait: dict[str, float] | None = None
@@ -62,6 +67,16 @@ class Resend:
     def _stopped(self) -> bool:
         signal = getattr(self._opts, "signal", None)
         return bool(signal is not None and callable(getattr(signal, "is_set", None)) and signal.is_set())
+
+    def _server_attempt_left(self, exc: BaseException) -> bool:
+        """Count one more attempt after a server error; ``False`` when they are spent."""
+        from .credential_failover import SERVER_RETRIES
+
+        self._server_retries += int(getattr(exc, "server_retries", 0) or 0)
+        if self._server_retries >= SERVER_RETRIES:
+            return False
+        self._server_retries += 1
+        return True
 
     def _exhausted(self, exc: BaseException) -> None:
         """Flag ``exc`` so no layer above spends another retry on it."""
@@ -94,7 +109,10 @@ class Resend:
         if getattr(exc, "transport_exhausted", False):
             return None
         reason, retryable, retry_after = taxonomy_fields(exc)
-        if not retryable or reason != ErrorReason.TRANSPORT.value:
+        if not retryable or not (
+            reason == ErrorReason.TRANSPORT.value
+            or (shown and reason == ErrorReason.PROVIDER_INTERNAL.value and self._server_attempt_left(exc))
+        ):
             return None
         state = current_recovery.get()
         if state is not None and state.phase == "cancelled":

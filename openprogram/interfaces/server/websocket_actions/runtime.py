@@ -9,6 +9,7 @@ import asyncio
 import json
 from typing import Any
 
+from openprogram.host import runtime_facts
 from openprogram.runtime.execution.control.submission import (  # noqa: F401
     PUBLIC_COMMAND_ACTIONS as _PUBLIC_COMMAND_ACTIONS,
     authorize_execution_target as _authorize_execution,
@@ -18,6 +19,7 @@ from openprogram.runtime.execution.control.submission import (  # noqa: F401
     validate_execution_command_request,
 )
 from openprogram.state.store.session.conversation_work import run_for_conversation
+from openprogram.state.store.session.reading.parts import run_blocks_of
 
 _log = logging.getLogger(__name__)
 
@@ -698,6 +700,7 @@ async def handle_stats(ws, cmd: dict):
         top_sessions = []
 
     try:
+        runtime_facts.load_programs()
         from openprogram.programs import list_registered_agent_tools
         top_tools = list_registered_agent_tools()
         tools_count = len(top_tools)
@@ -891,11 +894,11 @@ async def handle_subscribe_execution_stream(ws, cmd: dict):
         else:
             # Legacy records had only summaries and metadata.blocks. Keep the
             # old data visible as one attempt rather than dropping tool rows.
-            legacy_blocks = (node.metadata or {}).get("blocks") if node else None
+            legacy_blocks = run_blocks_of(node) if node else None
             attempts = stream_meta.get("attempts")
             if not isinstance(attempts, list):
                 attempts = []
-            if isinstance(legacy_blocks, list) and legacy_blocks:
+            if legacy_blocks:
                 attempts = [{
                     "attempt_id": stream_meta.get("current_attempt_id") or "legacy",
                     "attempt_index": 0,

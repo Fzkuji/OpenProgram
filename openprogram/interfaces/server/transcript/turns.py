@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host import runtime_facts
+from openprogram.state.store.session.reading.parts import parsed_once
+
 from .children import execution_rows
-from .legacy import parsed_once
 from .navigation import SINGLE, with_attach_stats, with_navigation
 from .rows import project_rows
 from .schema import Turn
@@ -58,6 +60,7 @@ class TurnReader:
 
     def stored_rows(self, entry: TurnEntry) -> list[dict]:
         """A turn's stored rows, read now, so a row changed after open reads fresh."""
+        runtime_facts.load_programs()
         from openprogram.programs.tools.planning.goal.presentation import annotate_messages
 
         view = self.view
@@ -67,7 +70,10 @@ class TurnReader:
 
     def project(self, entry: TurnEntry) -> Turn:
         from openprogram.interfaces.server.persistence import aggregate_tool_messages
-        from openprogram.interfaces.server.websocket_actions.session.tool_output import _truncate_tool_outputs_for_wire
+        from openprogram.interfaces.server.websocket_actions.session.tool_output import (
+            _truncate_tool_outputs_for_wire,
+            limit_turn_results,
+        )
         from openprogram.interfaces.server.websocket_actions.session.transcript import _runtime_card
 
         with parsed_once():
@@ -95,7 +101,9 @@ class TurnReader:
                 row_id: facts.get("label")
                 for row_id, facts in view.spawned_from.items() if facts.get("label")
             } if view.spawned_from else None
-            return {"id": entry.id, "rows": project_rows(
+            rows = project_rows(
                 _truncate_tool_outputs_for_wire(shown), session_id=view.session_id,
                 covered_by=view.covered_by, spawn_labels=labels, db=self.db,
-            )}
+            )
+            limit_turn_results(rows, raw_rows)
+            return {"id": entry.id, "rows": rows}

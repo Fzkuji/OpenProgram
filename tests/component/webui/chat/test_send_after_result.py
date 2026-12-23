@@ -125,6 +125,39 @@ def _later(seconds: float, action) -> threading.Thread:
     return thread
 
 
+@pytest.mark.parametrize("entry", ["send", "operation", "retry"])
+def test_a_slot_freed_right_after_the_refusal_is_taken(slots, monkeypatch, entry):
+    """The finishing turn gives its slot back between the refused attempt and
+    the look at who holds it: nobody does, so the request is not refused."""
+    from openprogram.interfaces.server.server_runtime import session_lifecycle
+
+    server, session_id = slots, "s-finishing"
+    assert server._try_reserve_run(session_id, "turn-a")
+    session_lifecycle.ServerRunSlot().finishing(session_id, "turn-a")
+    outwait = session_lifecycle._outwait_finishing
+
+    def after_release(*args):
+        server._take_owned_run(session_id, "turn-a")
+        return outwait(*args)
+
+    monkeypatch.setattr(session_lifecycle, "_outwait_finishing", after_release)
+    if entry == "send":
+        assert server._try_reserve_run(session_id, "turn-b")
+    elif entry == "operation":
+        assert server.reserve_operation(session_id, "retry", "turn-b") is None
+    else:
+        assert not session_lifecycle.selected_run_blocks(session_id)
+
+
+def test_a_refusal_without_a_holder_is_not_repeated_forever(slots, monkeypatch):
+    from openprogram.interfaces.server.server_runtime import session_lifecycle
+
+    tries = []
+    monkeypatch.setattr(session_lifecycle, "_try_reserve_run_once", lambda *_a, **_k: bool(tries.append(True)))
+    assert not slots._try_reserve_run("s-finishing", "turn-b")
+    assert len(tries) == 2
+
+
 @pytest.mark.parametrize("entry", ["send", "operation", "owner_turn"])
 def test_every_entry_waits_out_a_finishing_turn(slots, entry):
     from openprogram.interfaces.server.server_runtime.session_lifecycle import ServerRunSlot

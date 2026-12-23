@@ -72,6 +72,7 @@ export function CapabilitiesPage() {
 
   const refreshPlugins = usePluginsStore((s) => s.refresh);
   const fetchSkills = useSkills((s) => s.fetchSkills);
+  const skillsCount = useSkills((s) => s.skills.length);
 
   const setQuery = (value: string) => {
     persistedQuery = value;
@@ -138,7 +139,7 @@ export function CapabilitiesPage() {
                 placeholder={text("Search abilities…", "搜索能力…")}
                 aria-label={text("Search Programs, Plugins, Skills and MCP servers", "搜索程序、插件、技能和 MCP 服务器")}
               />
-              {kind === "skills" && skillsTab === "browse" && (
+              {kind === "skills" && skillsTab === "browse" && skillsCount > 0 && (
                 <Button
                   type="button"
                   variant="elevated"

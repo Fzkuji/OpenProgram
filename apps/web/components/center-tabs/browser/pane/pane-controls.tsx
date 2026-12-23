@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { House, PictureInPicture2, Star } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
 import { isBookmarked, subscribeBookmarks, toggleBookmark, updateBookmarkFavicon } from "@/lib/tabs/browser/bookmarks";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -48,7 +49,7 @@ export function BookmarkButton({ tabId, url, title }: { tabId: string; url: stri
 }
 
 export function findButton() {
-  return buttonVariants({ variant: "ghost", size: "icon-xs" });
+  return cn(buttonVariants({ variant: "ghost", size: "icon-xs" }), "rounded-sm");
 }
 
 export function resourceForLiveTab(tabId: string) {

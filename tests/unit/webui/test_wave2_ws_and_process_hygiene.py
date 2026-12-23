@@ -21,7 +21,6 @@ def test_broadcast_parses_json_once_across_multiple_sockets(monkeypatch):
     from openprogram.interfaces.server import ws_delivery
 
     parse_calls = {"n": 0}
-    # The server parses with orjson where it is installed, else json.
     real_loads = ws_delivery._json_loads
 
     def spy_loads(raw):

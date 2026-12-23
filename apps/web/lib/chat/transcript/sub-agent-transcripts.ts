@@ -32,7 +32,13 @@ function noteJobSession(jobId: string, sessionId: string | undefined): void {
 
 /** The views this client holds a cursor on, by key; how to read one again. */
 const cursors = new Map<string, number>();
-const viewSources = new Map<string, { sessionId: string; agentKey: string; source: { jobId?: string; headId?: string } }>();
+type Source = { jobId?: string; headId?: string };
+type ReadResult = { read: boolean; retry: boolean; tip: string | null };
+const viewSources = new Map<string, { sessionId: string; agentKey: string; source: Source }>();
+// A view can close before its first read gives it a cursor.
+const pending = new Map<string, {
+  socket: WebSocket; source: Source; controller: AbortController; result: Promise<ReadResult>;
+}>();
 
 export function subAgentCursor(view: string): number | undefined {
   return cursors.get(view);
@@ -43,12 +49,39 @@ export function advanceSubAgentCursor(view: string, revision: number): void {
 }
 
 export function forgetSubAgentCursor(view: string): void {
+  pending.get(view)?.controller.abort();
+  pending.delete(view);
   cursors.delete(view);
   viewSources.delete(view);
 }
 
 export function subAgentViews(sessionId: string): string[] {
   return [...viewSources].flatMap(([view, read]) => (read.sessionId === sessionId ? [view] : []));
+}
+
+// The main view and a split pane can show one server subscription. Only its
+// final reader may close it, and only on the connection that owns it.
+const mounted = new Map<string, { socket: WebSocket | undefined; count: number }>();
+
+export function retainSubAgentView(sessionId: string, agentKey: string): () => void {
+  const view = subAgentChatKey(sessionId, agentKey);
+  const socket = getSocket();
+  const held = mounted.get(view);
+  const owner = held && held.socket === socket ? held : { socket, count: 0 };
+  mounted.set(view, owner);
+  owner.count++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--owner.count || mounted.get(view) !== owner) return;
+    mounted.delete(view);
+    if (getSocket() === socket) closeSubAgentView(sessionId, agentKey);
+    else {
+      const active = pending.get(view);
+      if (active && active.socket === socket) active.controller.abort();
+    }
+  };
 }
 
 /** The expanded view closed: the server stops keeping it for this socket. */
@@ -75,6 +108,7 @@ export function releaseSubAgentTranscripts(sessionId: string): void {
     continues.delete(jobId);
   }
   for (const view of subAgentViews(sessionId)) forgetSubAgentCursor(view);
+  for (const view of pending.keys()) if (ownsSubAgentChatKey(sessionId, view)) forgetSubAgentCursor(view);
 }
 
 /** The first Job of the agent this Job belongs to. */
@@ -114,7 +148,7 @@ interface TranscriptReply {
 export async function loadSubAgentTranscript(
   sessionId: string,
   agentKey: string,
-  source: { jobId?: string; headId?: string },
+  source: Source,
 ): Promise<string | null> {
   return (await readSubAgentTranscript(sessionId, agentKey, source)).tip;
 }
@@ -133,34 +167,54 @@ export function subAgentReadRefused(error: string): boolean {
 export async function readSubAgentTranscript(
   sessionId: string,
   agentKey: string,
-  source: { jobId?: string; headId?: string },
-): Promise<{ read: boolean; retry: boolean; tip: string | null }> {
+  source: Source,
+): Promise<ReadResult> {
+  const socket = getSocket();
+  if (!socket || socket.readyState !== WebSocket.OPEN) return { read: false, retry: true, tip: null };
+  const view = subAgentChatKey(sessionId, agentKey);
+  const active = pending.get(view);
+  if (active?.socket === socket && active.source.jobId === source.jobId && active.source.headId === source.headId) {
+    return active.result;
+  }
+  active?.controller.abort();
+  const controller = new AbortController();
+  const result = readBranch(sessionId, agentKey, source, view, socket, controller.signal).finally(() => {
+    if (pending.get(view)?.controller === controller) pending.delete(view);
+  });
+  pending.set(view, { socket, source, controller, result });
+  return result;
+}
+
+async function readBranch(
+  sessionId: string, agentKey: string, source: Source, view: string, socket: WebSocket, signal: AbortSignal,
+): Promise<ReadResult> {
   const data = await wsRequest<TranscriptReply>(
     "load_sub_agent_transcript",
     { session_id: sessionId, job_id: source.jobId ?? "", head_id: source.headId ?? "" },
     "sub_agent_transcript",
-    { requestId: true },
+    { requestId: true, signal },
     8000,
   );
+  if (signal.aborted || getSocket() !== socket) return { read: false, retry: false, tip: null };
   if (!data) return { read: false, retry: true, tip: null };
   if (data.error) return { read: false, retry: !subAgentReadRefused(data.error), tip: null };
-  if (!Array.isArray(data.turns)) return { read: false, retry: false, tip: null };
+  if (data.session_id !== sessionId || data.view !== view || !Array.isArray(data.turns)) {
+    return { read: false, retry: false, tip: null };
+  }
   const messages = rowsOfTurns(data.turns);
   if (!messages.length) return { read: true, retry: false, tip: null };
   const tip = data.window?.head_id || null;
-  const view = data.view ?? subAgentChatKey(sessionId, agentKey);
   viewSources.set(view, { sessionId, agentKey, source });
   if (data.window) cursors.set(view, data.window.revision);
   // A turn that started after the server read the branch stays at the end.
-  const key = subAgentChatKey(sessionId, agentKey);
   const store = useSessionStore.getState();
   const loaded = new Set(messages.map((message) => message.id));
-  const held = selectViewRows(key)(store);
-  const newer = (store.messageOrder[key] ?? [])
+  const held = selectViewRows(view)(store);
+  const newer = (store.messageOrder[view] ?? [])
     .filter((id) => !loaded.has(id))
     .map((id) => held[id])
     .filter((message) => message !== undefined);
-  applyReadToView(key, [...messages, ...newer]);
+  applyReadToView(view, [...messages, ...newer]);
   return { read: true, retry: false, tip };
 }
 

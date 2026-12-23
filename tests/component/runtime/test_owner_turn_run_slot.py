@@ -285,7 +285,7 @@ def test_a_notice_on_an_unselected_branch_does_not_wait_for_a_held_lock(owner_tu
     from openprogram.interfaces.server.server_runtime import session_lifecycle
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout, session_interprocess_lock
 
-    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     monkeypatch.setattr(session_lifecycle, "_slot_of_branch", lambda _sid, branch: branch or "")
     held, done = threading.Event(), threading.Event()
 

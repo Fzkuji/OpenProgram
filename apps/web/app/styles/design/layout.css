@@ -4,9 +4,11 @@
   --sidebar-width: 288px;
   --detail-width: 300px;
   /* Collapsed rail: a 46px card (8px, a 30px square row, 8px) inside the
-     shell's two 8px gutters — components/layout/use-resizable-rail.ts
-     carries the same number. */
-  --rail-collapsed-w: 62px;
+     shell's two 8px gutters, 62px. components/layout/use-resizable-rail.ts
+     adds up the same parts. */
+  --rail-card-pad: 8px;
+  --rail-collapsed-card-w: calc(var(--ui-list-h) + 2 * var(--rail-card-pad));
+  --rail-collapsed-w: calc(var(--rail-collapsed-card-w) + 4 * var(--spacing));
   /* 聊天列（消息列 + 输入框三条带共用）：空间够就扩，封顶 900。
      消息正文左右不再内缩，文字边缘与输入框边缘对齐。 */
   --chat-column-max: 900px;

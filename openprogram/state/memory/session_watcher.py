@@ -7,7 +7,8 @@ conversation written since the last pass goes idle no sooner than
 ``updated_at`` exceeds ``idle_minutes`` and which we haven't already
 handled, hands the message list to the memory backend's
 ``write(..., force=True)``, which runs the writer over whatever the
-per-turn path left behind.
+per-turn path left behind. A session whose stored facts show that nothing
+waits is not read.
 
 Everything the watcher keeps lives in one file, ``ingest-state.json`` in
 the personal memory's runtime directory: conversations may move between
@@ -633,6 +634,43 @@ def _collect_eligible_messages(db: Any, session_id: str) -> list[dict[str, Any]]
     return collected
 
 
+def _nothing_waits(db: Any, session_id: str) -> bool:
+    """Whether the facts stored beside the conversation show that a write
+    would find no turn. False when they do not hold now or do not tell: the
+    conversation is then read.
+
+    Asked as ``writing.write`` asks: once per execution policy among the
+    turns, each in the memory that policy writes to.
+    """
+    from . import get_backend
+    from .local_backend import LocalMemoryBackend
+    from .policy import eligible, from_snapshot, scope
+    from .project_layer import write_target, written_elsewhere
+    from .waiting_turns import waiting_counts
+
+    if not hasattr(db, "facts_for") or not isinstance(get_backend(), LocalMemoryBackend):
+        return False  # Another memory system does not go by the markers.
+    try:
+        facts = db.facts_for([session_id], wait=0).get(session_id)
+        groups = facts["memory"] if facts else None
+        if groups is None or any(turns is None for *_, turns in groups):
+            return False
+        policies = {json.dumps(raw, sort_keys=True): raw
+                    for raw in (source.get("memory_policy") for _, _, source, _ in groups)}
+        for raw in policies.values():
+            if raw is not None and not eligible({"memory_policy": raw}):
+                continue
+            with scope(None if raw is None else from_snapshot(raw)), write_target(session_id):
+                written = {store.workspace_id(), *written_elsewhere()}
+                unwritten = [group for group in groups if group[0] not in written]
+                if waiting_counts({session_id: unwritten}, None)[session_id] != 0:
+                    return False
+    except Exception as exc:  # noqa: BLE001 - reading the conversation decides
+        logger.debug("memory: waiting turns of %s not told by its facts: %s", session_id, exc)
+        return False
+    return True
+
+
 def _scan(idle_minutes: int) -> int:
     """One pass. Returns number of sessions processed."""
     try:
@@ -656,6 +694,7 @@ def _scan_locked(
     retries = state["sessions"]
     n_done = 0
     inspected = 0
+    skipped = False
     sessions = _all_sessions(db)
     dirty = _expire_stops(state)
     # A deleted conversation has nothing left to retry.
@@ -690,6 +729,13 @@ def _scan_locked(
         target = _target_root(sid)
         if str(target) in state["workspaces"]:
             # Its memory is stopped; so is every conversation writing there.
+            continue
+        if _nothing_waits(db, sid):
+            # As after a write that found nothing. Saved once after the loop:
+            # no model call would be repeated if this were lost.
+            retries.pop(sid, None)
+            processed[sid] = updated_at
+            skipped = True
             continue
         if inspected > 0 and inter_session_pause > 0:
             time.sleep(inter_session_pause)
@@ -785,6 +831,8 @@ def _scan_locked(
         # already happened.
         processed[sid] = updated_at
         _save_state(state)
+    if skipped:
+        _save_state_safely(state)
     _next_due = min(due, default=None)
     return n_done
 

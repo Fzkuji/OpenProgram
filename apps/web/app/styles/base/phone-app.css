@@ -103,8 +103,11 @@
 /* The actions under the card: the icon over its name. */
 /* Framework7's large button sets its own height and type size after this
    sheet loads: the app's root comes first to outrank it. */
-.phone-app .button.phone-details-tile { flex-direction: column; gap: 4px; height: 58px; padding: 8px 4px; font-size: 12px; line-height: 1.25; }
+.phone-app .button.phone-details-tile { flex-direction: column; gap: 4px; height: 58px; padding: 8px 4px; font-size: 12px; line-height: 1.25; border-radius: calc(var(--radius-xl) + 2px); }
 .phone-app .phone-details-tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.2; }
+.phone-app .phone-details .segmented { border-radius: var(--radius-xl); }
+.phone-app .phone-details .segmented .button,
+.phone-app .phone-details .segmented .segmented-highlight { border-radius: calc(var(--radius-xl) - 3px); }
 
 /* The computer: a laptop with its connection as a dot (green when
    connected), which opens the computers' popover. */
@@ -442,34 +445,25 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 .ios .phone-app .page:has(> :is(.phone-conversation-body, .phone-details-panel, .phone-route-body)) { --phone-edge-color: var(--bg-primary); }
 .ios .phone-app .navbar .navbar-bg { height: calc(100% + 20px); }
 .ios .phone-app .navbar .navbar-bg::before {
-  /* VariableBlurView(maxBlurRadius: 1.0), ending 24pt above the edge's end. */
-  bottom: 24px;
-  backdrop-filter: blur(1px);
+  /* Strong frosted backdrop across the navbar band so scrolled list text
+     never bleeds legibly behind the navbar title. */
+  bottom: 20px;
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
   mask-image: linear-gradient(to bottom,
     rgb(0 0 0 / 1) calc(100% - 80px),
-    rgb(0 0 0 / 0.958) calc(100% - 67.2px),
-    rgb(0 0 0 / 0.917) calc(100% - 61.4px),
-    rgb(0 0 0 / 0.875) calc(100% - 58.0px),
-    rgb(0 0 0 / 0.829) calc(100% - 54.9px),
-    rgb(0 0 0 / 0.736) calc(100% - 49.9px),
-    rgb(0 0 0 / 0.625) calc(100% - 45.4px),
-    rgb(0 0 0 / 0.509) calc(100% - 41.0px),
-    rgb(0 0 0 / 0.389) calc(100% - 36.2px),
-    rgb(0 0 0 / 0.255) calc(100% - 30.6px),
+    rgb(0 0 0 / 0.96) calc(100% - 62px),
+    rgb(0 0 0 / 0.88) calc(100% - 52px),
+    rgb(0 0 0 / 0.72) calc(100% - 42px),
+    rgb(0 0 0 / 0.45) calc(100% - 32px),
     rgb(0 0 0 / 0) 100%);
 }
 .ios .phone-app .navbar .navbar-bg::after {
   background-image: linear-gradient(to bottom,
-    color-mix(in srgb, var(--phone-edge-color) 85%, transparent) calc(100% - 80px),
-    color-mix(in srgb, var(--phone-edge-color) 81.4%, transparent) calc(100% - 67.2px),
-    color-mix(in srgb, var(--phone-edge-color) 77.9%, transparent) calc(100% - 61.4px),
-    color-mix(in srgb, var(--phone-edge-color) 74.4%, transparent) calc(100% - 58.0px),
-    color-mix(in srgb, var(--phone-edge-color) 70.5%, transparent) calc(100% - 54.9px),
-    color-mix(in srgb, var(--phone-edge-color) 62.6%, transparent) calc(100% - 49.9px),
-    color-mix(in srgb, var(--phone-edge-color) 53.1%, transparent) calc(100% - 45.4px),
-    color-mix(in srgb, var(--phone-edge-color) 43.3%, transparent) calc(100% - 41.0px),
-    color-mix(in srgb, var(--phone-edge-color) 33.1%, transparent) calc(100% - 36.2px),
-    color-mix(in srgb, var(--phone-edge-color) 21.7%, transparent) calc(100% - 30.6px),
+    color-mix(in srgb, var(--phone-edge-color) 96%, transparent) 0%,
+    color-mix(in srgb, var(--phone-edge-color) 96%, transparent) calc(100% - 34px),
+    color-mix(in srgb, var(--phone-edge-color) 86%, transparent) calc(100% - 24px),
+    color-mix(in srgb, var(--phone-edge-color) 52%, transparent) calc(100% - 12px),
     color-mix(in srgb, var(--phone-edge-color) 0%, transparent) 100%);
 }
 
@@ -617,6 +611,12 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   overflow: hidden;
 }
 .phone-app .navbar { --phone-tg-accent: #007aff; }
+.dark .phone-app,
+.phone-app.dark {
+  --f7-theme-color: #3e88f7;
+  --f7-theme-color-rgb: 62, 136, 247;
+  --phone-tg-accent: #3e88f7;
+}
 .dark .phone-app .navbar,
 .phone-app.dark .navbar { --phone-tg-accent: #3e88f7; }
 
@@ -903,9 +903,25 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 .phone-app .phone-project > .toolbar-bottom .phone-new-chat-pane,
 .phone-app .phone-project > .toolbar-bottom .phone-new-chat-pane a { height: 40px; line-height: 40px; margin: 0; }
 /* Settings' avatar starts 17pt under the status bar, beside the bar's
-   buttons, as Telegram's does; the name 9pt under it, the cards 45pt on. */
+   buttons, as Telegram's does; the name 9pt under it, the cards 45pt on.
+   On the Settings index view, `.phone-route-body` itself is the single
+   vertical scroller so the profile hero, search bar, and grouped cards
+   scroll together cleanly without clipping rows mid-text. */
 .phone-route-body .phone-settings-profile { padding-top: 0; padding-bottom: 33px; }
 .phone-route-body:has(.phone-settings-profile):not(:has([data-phone-route-content])) { padding-top: calc(var(--f7-safe-area-top) + 17px); }
+.phone-route-body[data-phone-settings-index] {
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+.phone-route-body[data-phone-settings-index] > .main,
+.phone-route-body[data-phone-settings-index] [data-settings-view],
+.phone-route-body[data-phone-settings-index] [class*="secondary-rail_split"],
+.phone-route-body[data-phone-settings-index] [class*="secondary-rail_rail"] {
+  height: auto !important;
+  flex: none !important;
+  overflow: visible !important;
+}
 .phone-settings-name { margin-top: 9px; }
 .phone-settings-line { font-size: 16px; line-height: 20px; }
 /* Telegram's input panel floats on the wallpaper with nothing behind it:
@@ -913,8 +929,25 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 .phone-app .phone-conversation [data-composer-input-area]::before,
 .phone-app .phone-conversation [data-composer-input-area]::after { display: none !important; }
 
-/* The project page's dock has no band behind it, as the chat's input panel. */
-.ios .phone-app .phone-project > .toolbar-bottom::before,
+/* Soft bottom fade scrim behind the project dock so scrolled chat titles
+   never bleed illegibly through the translucent New chat capsule. */
+.phone-app .phone-project > .page-content {
+  padding-bottom: calc(var(--f7-safe-area-bottom) + 76px);
+}
+.ios .phone-app .phone-project > .toolbar-bottom::before {
+  display: block;
+  content: "";
+  position: absolute;
+  inset: -16px 0 0 0;
+  height: auto;
+  pointer-events: none;
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--phone-edge-color) 96%, transparent) 0%,
+    color-mix(in srgb, var(--phone-edge-color) 84%, transparent) 55%,
+    color-mix(in srgb, var(--phone-edge-color) 0%, transparent) 100%
+  );
+}
 .ios .phone-app .phone-project > .toolbar-bottom::after { display: none; }
 
 /* A page being pushed is painted before it slides in (phone-router.ts):

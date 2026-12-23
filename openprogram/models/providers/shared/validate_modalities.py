@@ -9,6 +9,13 @@ if TYPE_CHECKING:
 _MODALITY_TYPES = {"image", "video", "audio"}
 
 
+def _said(message: "object") -> bool:
+    """Whether a person's message, not one made from tool results."""
+    from .tool_attachments import AttachmentMessage
+
+    return getattr(message, "role", None) == "user" and not isinstance(message, AttachmentMessage)
+
+
 def validate_input_modalities(model: "Model", context: "Context") -> None:
     """Raise ValueError if the newest message a person sent contains a
     modality not in model.input.
@@ -19,15 +26,14 @@ def validate_input_modalities(model: "Model", context: "Context") -> None:
     (``media_budget.without_unsupported_images``), and assistant/toolResult
     content is always safe to replay, since it was produced by a prior call.
     """
-    from .tool_attachments import AttachmentMessage
+    from .message_history import history
 
     supported = set(model.input or ["text"])
     unsupported_found: set[str] = set()
 
-    newest = [msg for msg in context.messages
-              if getattr(msg, "role", None) == "user" and not isinstance(msg, AttachmentMessage)][-1:]
-    for msg in newest:
-        content = getattr(msg, "content", None)
+    said, _ = history(context.messages).where(_said)
+    for at in said[-1:]:
+        content = getattr(context.messages[at], "content", None)
         if not content or isinstance(content, str):
             continue
         for item in content:

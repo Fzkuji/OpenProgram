@@ -130,8 +130,23 @@
 <li>A Discord thread has its own chat id and falls back to its parent channel's lists.</li>
 <li>The allowlist applies to every group, so listing a bound contact as <code translate="no">chat</code> is refused, and binding someone removes them from the chat lists.</li>
 <li>Lists change only from the local CLI and settings page. CLI and worker both write <code translate="no">rooms.json</code>, under the same cross-process file lock as <code translate="no">access.json</code>.</li>
-<li>A question from <code translate="no">runtime.ask</code> belongs to the person who started the turn; in a group <code translate="no">/answer</code> and <code translate="no">/decline</code> from anyone else are refused while it runs.</li>
+<li>A question or approval belongs to the person who started the turn; in a group <code translate="no">/answer</code> and <code translate="no">/decline</code> from anyone else are refused, while the turn runs and while it is paused.</li>
+<li>A turn that stops at an approval or a question frees its thread. The placeholder gets the text written so far and a line saying that the turn waits. The answer resumes it, and <code translate="no">bound_reply</code> sends the rest to the same chat and thread, which <code translate="no">TurnRequest.channel_origin</code> keeps. A room event's reply stays out of the room after the pause too.</li>
+<li><code translate="no">/answer</code> on an approval allows that one call; option 2 or a refusal in words declines it. A form takes JSON; several questions at once take one answer each, separated by semicolons. An answer that does not fit leaves the question open and repeats how to answer.</li>
 </ul>
+<h2 id="messages-across-a-restart">Messages across a restart</h2>
+<p>A platform hands a message out once. <code translate="no">handle_inbound</code> saves it before the adapter confirms it (WeChat cursor, Telegram offset, Slack acknowledgement), so one waiting behind a long turn survives a stop or a crash.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Removed</th><td>When its turn is admitted, or when it ends without a turn: blocked, busy, empty</td></tr>
+<tr><th scope="row">While the worker stops</th><td>A waiting message is not begun, because its turn would be refused. Its file stays for the next start.</td></tr>
+<tr><th scope="row">At the next start</th><td>Handled in arrival order before new messages. It first waits for the turn the restart decides about and continues, which it would otherwise replace. The saved id is the admission's <code translate="no">client_request_id</code>, so a message admitted just before the stop starts no second turn.</td></tr>
+<tr><th scope="row">Reported instead</th><td>Older than 24 hours, beyond the newest 50, or already tried three times: one notice per chat</td></tr>
+<tr><th scope="row">Not saved</th><td>Commands, and group messages that start no turn of their own</td></tr>
+<tr><th scope="row">File</th><td>Readable by the owner only; attachment credentials are left out and added again</td></tr>
+</tbody>
+</table>
 <h2 id="loops-and-floods">Loops and floods</h2>
 <p>Bot messages are dropped. A room starts at most 10 turns in a sliding minute; past that, messages fall into pending history. One message delivered twice (Slack <code translate="no">message</code> and <code translate="no">app_mention</code>) starts one turn.</p>
 <h2 id="wechat">WeChat</h2>

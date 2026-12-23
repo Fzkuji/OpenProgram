@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Callable
 from .scopes.state import (
     _RUNTIME_PARAMS,
+    _body_begins,
     _run_pre_invocation_hooks,
     _inject_runtime,
     _current_runtime,
@@ -354,6 +355,7 @@ def _call_setup(self, fn, sig, args, kwargs, stack):
         # Usage metering is optional: without it the call is simply not
         # labelled for accounting.
         _log.debug("usage context not set for %s", fn.__name__, exc_info=True)
+    _body_begins()
     return call, new_args, new_kwargs
 
 def _make_async_wrapper(self, fn: Callable, sig: inspect.Signature) -> Callable:

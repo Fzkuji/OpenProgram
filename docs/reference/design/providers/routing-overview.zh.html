@@ -10,7 +10,7 @@
 <thead><tr><th scope="col">来源</th><th scope="col">提供</th></tr></thead>
 <tbody>
 <tr><th scope="row">会话索引（<code translate="no">list_sessions</code>）</th><td>标题、<code translate="no">source</code> / <code translate="no">channel</code>、当前轮次的 <code translate="no">running</code> 状态</td></tr>
-<tr><th scope="row">会话节点图（<code translate="no">list_branches</code>、<code translate="no">SessionNodeWriter.load</code>）</th><td>每个打开的分支末端、其最后一次回复的模型、末端是否从子 Agent 派生根开始</td></tr>
+<tr><th scope="row">会话节点图（<code translate="no">list_branches</code>、<code translate="no">SessionNodeWriter.load</code>）</th><td>每个打开的分支末端、其最后一次回复的模型、末端是否从子 Agent 派生根开始。没有记录供应商、而会话由外部编码智能体运行时，用它代替供应商（<code translate="no">codex-harness</code>）</td></tr>
 <tr><th scope="row">用量账本 <code translate="no">usage_events</code></th><td>时间窗内按会话和模型统计的 Provider 调用；<code translate="no">parent_session_id</code> 指向另一会话即为子会话</td></tr>
 <tr><th scope="row">用量账本 <code translate="no">route_events</code></th><td>每次故障切换一行：调用会话、失败的 <code translate="no">provider/model</code>、下一个 <code translate="no">provider/model</code>、原因</td></tr>
 <tr><th scope="row">凭据存储</th><td>在用 Provider 的每个账号：状态、限流冷却结束时间</td></tr>
@@ -33,6 +33,7 @@
 <tr><th scope="row"><code translate="no">background</code></th><td>任何列出的会话都解释不了的账本调用：有自己 <code translate="no">op-…</code> id 的程序运行、起标题、记忆维护。按模型归到一个“后台调用”条目下，所以图上的数能和上方的调用总数对上。</td></tr>
 </tbody>
 </table>
+<p>模型按供应商分组。外部编码智能体自成一组，用它的名称和图标；它没有账号，标题也不打开供应商页面。</p>
 <p class="note">活跃：运行中轮次的活动末端，或最近 90 秒内有账本调用。</p>
 
 <details>

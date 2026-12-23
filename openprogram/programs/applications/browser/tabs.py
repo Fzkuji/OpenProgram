@@ -28,7 +28,12 @@ The actions and their arguments are the browser family's of
 our names when they arrive here. Keys arrive in xdotool's spelling and are
 translated to Playwright's. Playwright's sync API
 belongs to one thread, so one owner thread holds the CDP connection to the
-App, reconnects when the App restarts, and runs each page call; waiting
+App, reconnects when the App restarts, and runs each page call. It lets go of
+the App, and of Playwright's process, once no action came for
+``APP_IDLE_SECONDS`` or that process passed ``DRIVER_MEMORY_LIMIT``, unless
+somebody holds a tab, a file chooser waits for its file or a recording runs;
+the next action connects again. A ref read before that names its element by
+role and name from then on, as Playwright numbers the elements anew. Waiting
 (``wait``, and settling after an action) happens on the caller's thread in
 short owner calls, so one agent's wait does not hold up the others. Tabs are
 listed, opened, captured and closed through the App's renderer
@@ -93,6 +98,12 @@ TAB_WAIT_SECONDS = 60.0
 OWN_WINDOW = "background"
 # The driver's own browser closes once none of its tabs was used for this long.
 OWN_IDLE_SECONDS = 30 * 60.0
+# The connection to the App, and Playwright's process with it, ends after this long without an action.
+APP_IDLE_SECONDS = OWN_IDLE_SECONDS
+# Playwright's process keeps something of every page it was attached to; a new one starts past this size,
+# looked at after an action at most once in DRIVER_LOOK_SECONDS.
+DRIVER_MEMORY_LIMIT = 768 << 20
+DRIVER_LOOK_SECONDS = 60.0
 # Tabs one conversation's agents hold at once; one more closes the least recently used.
 TABS_PER_CONVERSATION = 8
 _ROOM_NOTE = ("closed {count} tab(s) this conversation opened earlier and used least recently: "
@@ -284,6 +295,9 @@ class Tab:
     shots: dict[str, tuple[float, int, str, int, int, bytes]] = field(default_factory=dict)
     # Per agent: the document (navigation count) of its last snapshot; another one has no baseline.
     documents: dict[str, int] = field(default_factory=dict)
+    # The refs of the connection before this one, which count from the document number given with them.
+    former_roles: dict[str, tuple[str, str]] = field(default_factory=dict)
+    former_first: int = 0
     # Write actions as (sequence, agent), and per agent the sequence it last saw.
     writes: list[tuple[int, str]] = field(default_factory=list)
     seen: dict[str, int] = field(default_factory=dict)
@@ -302,6 +316,7 @@ class Tab:
     def forget_page(self) -> None:
         """Another page behind the same tab (the App restarted): nothing seen of the old one holds."""
         self.roles, self.documents, self.shots, self.chooser, self.file_fields = {}, {}, {}, None, {}
+        self.former_roles, self.former_first = {}, 0
 
     def row(self, url: str = "") -> dict[str, Any]:
         return {"tab": self.id, "title": self.title, "url": url or self.origin,
@@ -317,6 +332,8 @@ class _Watch:
     network: list[dict[str, Any]] = field(default_factory=list)
     pending: set = field(default_factory=set)
     documents: int = 0
+    # The document number this connection began with: refs of lower ones are of the connection before.
+    first: int = 0
     focus: Any = None
 
 
@@ -695,6 +712,12 @@ class Driver:
         self._own_pages: dict[str, Any] = {}
         self._own_used = 0.0
         self._own_timer: threading.Timer | None = None
+        # The logs of App tabs a connection that ended leaves to the next one.
+        self._past: dict[str, _Watch] = {}
+        self._app_used = 0.0
+        self._app_timer: threading.Timer | None = None
+        self._driver_looked = 0.0
+        self._recording_until = 0.0
 
     # -- the conversation's side: listing, choosing, opening, closing ------
 
@@ -715,6 +738,7 @@ class Driver:
             return self._run(action, args, session)
         finally:
             _VIEWER.reset(token)
+            self._after_use()
 
     def _acquire_tab_lock(self, tab_id: str, lock: threading.Lock, deadline: float) -> None:
         while not lock.acquire(timeout=0.25):
@@ -751,7 +775,10 @@ class Driver:
     def _run(self, action: str, args: dict[str, Any], session: str) -> dict[str, Any]:
         try:
             if action in video.ACTIONS:
-                return video.run(action, args, session)
+                result = video.run(action, args, session)
+                if result.get("ok") and action != "list_panes":
+                    self._recording_until = time.monotonic() + float(result.get("max_duration") or 0)
+                return result
             if action == "list_tabs":
                 return self._list(session, bool(args.get("all")))
             if action == "create_tab":
@@ -1397,6 +1424,9 @@ class Driver:
         except Exception as exc:
             self._disconnect()
             raise BrowserError("app_unavailable", f"cannot reach the App's browser ({type(exc).__name__})") from None
+        self._app_used = time.monotonic()
+        if self._app_timer is None:
+            self._app_wake(APP_IDLE_SECONDS)
         try:
             targets = self._browser.new_browser_cdp_session()
 
@@ -1423,6 +1453,9 @@ class Driver:
         """Let go of the App. Playwright stays while the driver's own browser runs on it."""
         steps = [getattr(self._browser, "close", None)]
         self._browser = None
+        if self._app_timer is not None:
+            self._app_timer.cancel()
+            self._app_timer = None
         if self._own is None:
             steps.append(getattr(self._playwright, "stop", None))
             self._playwright = None
@@ -1435,8 +1468,64 @@ class Driver:
                 _log.debug("browser disconnect step failed", exc_info=True)
         self._pages.clear()
         self._known.clear()
-        for target in [target for target in self._watches if not target.startswith("own:")]:
-            self._watches.pop(target, None)
+        with self._lock:
+            tabs = {tab.target_id: tab for tab in self._tabs.values()}
+        ended = {target: self._watches.pop(target)
+                 for target in [target for target in self._watches if not target.startswith("own:")]}
+        self._past = {target: watch for target, watch in {**self._past, **ended}.items() if target in tabs}
+        for target in ended.keys() & tabs.keys():
+            tab = tabs[target]
+            tab.former_roles, tab.former_first, tab.roles = tab.roles, ended[target].first, {}
+            tab.chooser, tab.file_fields = None, {}
+
+    def _app_wake(self, seconds: float) -> None:
+        self._app_timer = threading.Timer(seconds, lambda: self._owner.submit(self._app_sweep))
+        self._app_timer.daemon = True
+        self._app_timer.start()
+
+    def _app_in_use(self) -> bool:
+        """Whether the connection must stay: a held tab, a chooser waiting for its file, a recording."""
+        with self._lock:
+            tabs = list(self._tabs.values())
+        return (time.monotonic() < self._recording_until
+                or any(tab.lock.locked() or (tab.chooser is not None and tab.window_id != OWN_WINDOW) for tab in tabs))
+
+    def _app_sweep(self) -> None:
+        """On the owner thread, so between two page calls: a script still running is waited for."""
+        self._app_timer = None
+        if self._browser is None:
+            return
+        left = APP_IDLE_SECONDS - (time.monotonic() - self._app_used)
+        if left > 0:
+            self._app_wake(left)
+        elif self._app_in_use():
+            self._app_wake(min(DRIVER_LOOK_SECONDS, APP_IDLE_SECONDS))
+        else:
+            self._disconnect()
+
+    def _after_use(self) -> None:
+        now = time.monotonic()
+        self._app_used = now
+        if self._playwright is not None and now - self._driver_looked >= DRIVER_LOOK_SECONDS:
+            self._driver_looked = now
+            self._owner.submit(self._replace_a_large_driver)
+
+    def _driver_bytes(self) -> int:
+        from openprogram.host._platform.processes import resident_bytes
+        try:
+            process = self._playwright._impl_obj._connection._transport._proc
+        except AttributeError:  # another version of Playwright keeps it elsewhere
+            return 0
+        return resident_bytes(process.pid) or 0
+
+    def _replace_a_large_driver(self) -> None:
+        # The driver's own browser has its tabs on this process: it ends with them.
+        if self._playwright is None or self._own is not None or self._app_in_use():
+            return
+        size = self._driver_bytes()
+        if size > DRIVER_MEMORY_LIMIT:
+            _log.info("Playwright's process held %d MB; the next action starts another", size >> 20)
+            self._disconnect()
 
     # -- the owner thread: the driver's own browser -------------------------
 
@@ -1604,7 +1693,12 @@ class Driver:
         return page if page is not None and not page.is_closed() else None
 
     def _watch(self, page, target: str) -> None:
-        watch = self._watches[target] = _Watch()
+        past = self._past.pop(target, None)
+        # A document number of its own: whoever read the page before is given the whole of it next.
+        first = past.documents + 1 if past is not None else 0
+        watch = self._watches[target] = _Watch(
+            console=past.console if past is not None else [], network=past.network if past is not None else [],
+            documents=first, first=first)
         page.set_default_timeout(ACTION_TIMEOUT_MS)
         try:
             # A background tab fires no focus events, so inputs that open on focus stay shut.
@@ -1709,7 +1803,14 @@ class Driver:
         ref = str(args.get(f"{prefix}element") or "").strip().lstrip("@").removeprefix("ref=")
         role = str(args.get(f"{prefix}role") or "").strip()
         name = str(args.get(f"{prefix}name") or "")
-        if ref:
+        watch, read = self._watches.get(tab.target_id), tab.documents.get(_VIEWER.get())
+        if ref and watch is not None and read is not None and read < watch.first:
+            # Read before the App was connected to again: the same ref may be another element now.
+            role, name = tab.former_roles.get(ref, ("", "")) if read >= tab.former_first else ("", "")
+            if not role:
+                raise BrowserError("element_gone", f"{ref} is from an earlier look at the page and cannot be told "
+                                   "apart any more; the page as it is now follows", **self._state(page, tab, full=True))
+        elif ref:
             if not tab.roles:
                 self._snapshot(page, tab, full=True)
             locator = page.locator(f"aria-ref={ref}")

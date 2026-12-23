@@ -14,7 +14,8 @@
  * `working_dirs` broadcast is authoritative. Drafts only write the
  * store — the first chat frame carries the list (send-chat-message.ts).
  */
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { shallow } from "zustand/shallow";
 import { SolarIcon } from "@/components/solar-icons";
 
 import {
@@ -29,12 +30,13 @@ import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/changes";
-import { listSessionProjects, peekSessionProjects } from "@/lib/projects/list-projects";
+import { listSessionProjects, peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
 import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useBoundChat } from "../bound-chat";
 import { GROUP_LABEL, MENU_NOTE, MENU_NOTE_ERROR, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { activateOnKey, cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
+import type { Project, ProjectBadge } from "../menus/project-menu";
 import { GitChip } from "./git-chip";
 import { FOLDER_PILL } from "./folder-pill";
 
@@ -48,14 +50,16 @@ function baseName(path: string): string {
   return segments[segments.length - 1] ?? path;
 }
 
-interface Project {
-  id: string;
-  name: string;
-  path: string;
-  is_default: boolean;
-  session_count: number;
-  source_folders?: string[];
-  machine_id?: string;
+interface ProjectListing {
+  projects: Project[];
+  current_project_id: string | null;
+  session_id: string | null;
+}
+
+function projectFor(listing: ProjectListing | null, pending?: string | null) {
+  const id = pending ?? listing?.current_project_id ?? null;
+  const project = listing?.projects.find((item) => id == null ? item.is_default : item.id === id);
+  return { project, id: project?.id ?? id, machine: project ? projectMachineId(project) : null };
 }
 
 const AddWorkingDirPopover = memo(function AddWorkingDirPopover({
@@ -134,58 +138,65 @@ const AddWorkingDirPopover = memo(function AddWorkingDirPopover({
   );
 });
 
-export function WorkingDirChips() {
+export function WorkingDirChips({ mainFolder: MainFolder }: { mainFolder?: typeof ProjectBadge }) {
   const { text } = useTranslation();
   const { sessionId, chatKey: activeChatKey } = useBoundChat();
   const pendingProjectId = useSessionStore((s) =>
     activeChatKey ? s.pendingProjectsByChat[activeChatKey] ?? null : null,
   );
   const workingDirsKey = sessionId ?? activeChatKey;
-  const explicitWorkingDirs = useSessionStore((s) =>
-    workingDirsKey
-      ? s.additionalWorkingDirsBySession[workingDirsKey]
-      : undefined,
+  // A session read can return the same ordered paths in a fresh array.
+  // Keep undefined distinct from []: only the former inherits the project.
+  const explicitWorkingDirs = useSessionStore(
+    (s) => workingDirsKey ? s.additionalWorkingDirsBySession[workingDirsKey] : undefined,
+    shallow,
   );
   const setAdditionalWorkingDirs = useSessionStore(
     (s) => s.setAdditionalWorkingDirs,
   );
   const [open, setOpen] = useState(false);
-  const peeked = peekSessionProjects<{
-    projects: Project[];
-    current_project_id: string | null;
-    session_id: string | null;
-  }>(sessionId);
-  const [projectState, setProjectState] = useState<{
-    projects: Project[];
-    currentProjectId: string | null;
-  }>(() => ({
-    projects: peeked?.projects ?? [],
-    currentProjectId: peeked?.current_project_id ?? null,
-  }));
-  const projects = peeked?.projects ?? projectState.projects;
-  const currentProjectId = peeked?.projects
-    ? (peeked.current_project_id ?? null)
-    : projectState.currentProjectId;
-  const renderedRef = useRef({ projects, currentProjectId });
-  renderedRef.current = { projects, currentProjectId };
-  const effectiveProjectId = !sessionId ? pendingProjectId ?? currentProjectId : currentProjectId;
-  const selectedProject = projects.find(project=>project.id===effectiveProjectId) ?? projects.find(project=>project.is_default);
+  const subscribe = useCallback((notify: () => void) => subscribeSessionProjects(sessionId, notify), [sessionId]);
+  const snapshot = () => peekSessionProjects<ProjectListing>(sessionId);
+  const listing = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const projects = listing?.projects ?? NO_PROJECTS;
+  const { project: selectedProject, id: effectiveProjectId, machine: projectMachine } =
+    projectFor(listing, !sessionId ? pendingProjectId : null);
   const workingDirs = explicitWorkingDirs ?? selectedProject?.source_folders ?? NO_WORKING_DIRS;
   const refreshGeneration = useRef(0);
   const [pickerError, setPickerError] = useState<string | null>(null);
   // Working folders are on the project's machine: an SSH host's are chosen
   // there and have no git pill here, where git cannot read them.
-  const projectMachine = projectMachineId(selectedProject);
   const { pickFolder, dialogs: folderPickerDialog } = useFolderPickerOn(projectMachine);
-  const folderHere = useMachines((s) => projectFolderHere(selectedProject, s.items));
+  const folderHere = useMachines((s) => !!selectedProject && projectFolderHere(selectedProject, s.items));
 
-  // Whole-list replace: optimistic store write, then backend persist for
-  // real (non-draft) sessions.
-  function applyWorkingDirs(dirs: string[]) {
-    if (!workingDirsKey) return;
+  // Delayed choices and Git callbacks must still belong to this binding.
+  // Keep the latest inherited folders independently of the binding identity.
+  const binding = useMemo(() => ({ workingDirsKey, sessionId, effectiveProjectId, projectMachine }),
+    [workingDirsKey, sessionId, effectiveProjectId, projectMachine]);
+  const activeBinding = useRef<typeof binding | null>(null);
+  useLayoutEffect(() => {
+    const committed = activeBinding;
+    committed.current = binding;
+    return () => { committed.current = null; };
+  }, [binding]);
+
+  // Apply to the latest list for this pane. A Git command or a native
+  // picker can finish after another folder has already changed.
+  const updateWorkingDirs = useCallback((update: (paths: string[]) => string[]) => {
+    if (activeBinding.current !== binding || !binding.workingDirsKey) return;
+    const { workingDirsKey, sessionId } = binding;
+    // A peer's answer can arrive before React commits this pane's next
+    // render. Check the shared snapshot at the point of the write.
+    const store = useSessionStore.getState();
+    const listing = peekSessionProjects<ProjectListing>(sessionId);
+    const latest = projectFor(listing, !sessionId ? store.pendingProjectsByChat[workingDirsKey] : null);
+    if (latest.id !== binding.effectiveProjectId || latest.machine !== binding.projectMachine) return;
+    const current = store.additionalWorkingDirsBySession[workingDirsKey]
+      ?? latest.project?.source_folders ?? NO_WORKING_DIRS;
+    const dirs = update(current);
+    if (shallow(dirs, current)) return;
     setAdditionalWorkingDirs(workingDirsKey, dirs);
-    const isDraft = !sessionId;
-    if (!isDraft) {
+    if (sessionId) {
       void wsRequest(
         "set_working_dirs",
         { session_id: sessionId, dirs },
@@ -193,68 +204,34 @@ export function WorkingDirChips() {
         (d) => (d as { session_id?: string }).session_id === sessionId,
       );
     }
-  }
+  }, [binding, setAdditionalWorkingDirs]);
 
-  // The project chip's git menu adds a worktree here when the main
-  // folder is frozen (see ProjectBadge).
-  const applyRef = useRef(applyWorkingDirs);
-  applyRef.current = applyWorkingDirs;
-  const dirsRef = useRef(workingDirs);
-  dirsRef.current = workingDirs;
-  useEffect(() => {
-    const onAdd = (event: Event) => {
-      const path = (event as CustomEvent<{ path?: string }>).detail?.path;
-      if (path && !dirsRef.current.includes(path)) applyRef.current([...dirsRef.current, path]);
-    };
-    window.addEventListener("op:workdir-add", onAdd);
-    return () => window.removeEventListener("op:workdir-add", onAdd);
-  }, []);
+  const addFolder = useCallback((path: string) => {
+    updateWorkingDirs((dirs) => dirs.includes(path) ? dirs : [...dirs, path]);
+  }, [updateWorkingDirs]);
 
-  const answeredRef = useRef(false);
   const refresh = useCallback(async () => {
     const generation = ++refreshGeneration.current;
-    const data = await listSessionProjects<{
-      projects: Project[];
-      current_project_id: string | null;
-      session_id: string | null;
-    }>(sessionId);
-    if (generation !== refreshGeneration.current) return true;
-    if (data?.projects) {
-      const next = data.projects;
-      const nextId = data.current_project_id ?? null;
-      const shown = renderedRef.current;
-      if (
-        shown.currentProjectId === nextId
-        && shown.projects.length === next.length
-        && JSON.stringify(shown.projects) === JSON.stringify(next)
-      ) {
-        return true;
-      }
-      setProjectState({ projects: next, currentProjectId: nextId });
-      return true;
+    const data = await listSessionProjects<ProjectListing>(sessionId);
+    if (generation !== refreshGeneration.current || !Array.isArray(data?.projects)) return;
+    // Reconcile a missing draft choice only against a successful listing.
+    if (!sessionId && activeChatKey && pendingProjectId && !data.projects.some((p) => p.id === pendingProjectId)) {
+      const store = useSessionStore.getState();
+      if (store.pendingProjectsByChat[activeChatKey] === pendingProjectId) store.takePendingProject(activeChatKey);
     }
-    return false;
-  }, [sessionId]);
+  }, [sessionId, activeChatKey, pendingProjectId]);
 
   useEffect(() => {
     if (open) void refresh();
   }, [open, refresh]);
 
   useEffect(() => {
-    let cancelled = false;
     const refreshes = refreshGeneration;
-    const attempt = async () => {
-      const ok = await refresh();
-      if (!cancelled) answeredRef.current = ok;
-    };
-    const changed = () => void attempt();
-    const offOpen = onReconnected(() => {
-      if (!cancelled && !answeredRef.current) void attempt();
-    });
-    void attempt();
+    const changed = () => void refresh();
+    const offOpen = onReconnected(changed);
+    changed();
     window.addEventListener("project-changed", changed);
     return () => {
-      cancelled = true;
       ++refreshes.current;
       offOpen();
       window.removeEventListener("project-changed", changed);
@@ -276,43 +253,44 @@ export function WorkingDirChips() {
     setOpen(next);
   }, []);
 
-  const pickFolderRef = useRef(pickFolder);
-  pickFolderRef.current = pickFolder;
-  const textRef = useRef(text);
-  textRef.current = text;
+  // Invalidate the pending native dialog on every rebind, including
+  // A → B → A, and on unmount. A late failure cannot reopen a new pane.
+  const pendingChoice = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => {
+    pendingChoice.current = null;
+  }, [binding]);
 
   const chooseFolder = useCallback(async () => {
+    if (!projectMachine) {
+      setPickerError(text("Project unavailable. Try again.", "项目暂不可用，请重试。"));
+      void refresh();
+      return;
+    }
+    const choice = Symbol();
+    pendingChoice.current = choice;
     setOpen(false);
     setPickerError(null);
     try {
-      const path = await pickFolderRef.current();
-      if (path && !dirsRef.current.includes(path)) {
-        applyRef.current([...dirsRef.current, path]);
-      }
+      const path = await pickFolder();
+      if (choice === pendingChoice.current && path) addFolder(path);
     } catch (error) {
+      if (choice !== pendingChoice.current) return;
       const detail = error instanceof Error ? error.message : String(error);
-      setPickerError(textRef.current(`Couldn't choose a folder: ${detail}`, `无法选择文件夹：${detail}`));
+      setPickerError(text(`Couldn't choose a folder: ${detail}`, `无法选择文件夹：${detail}`));
       setOpen(true);
     }
-  }, []);
+  }, [addFolder, pickFolder, projectMachine, refresh, text, setPickerError]);
 
   const onAddRecent = useCallback((path: string) => {
-    applyRef.current([...dirsRef.current, path]);
+    addFolder(path);
     setOpen(false);
-  }, []);
-
-  const onChooseFolder = useCallback(() => {
-    void chooseFolder();
-  }, [chooseFolder]);
+  }, [addFolder]);
 
   // 未绑定项目的会话 current_project_id 为 null，但它实际生效的是默认
   // 项目（chip 显示的就是它）——回落到 is_default，别让"当前项目"混进
   // 最近列表。
-  const currentProjectPath =
-    projects.find((p) => p.id === effectiveProjectId)?.path ??
-    projects.find((p) => p.is_default)?.path ??
-    null;
-  const recent = open
+  const currentProjectPath = selectedProject?.path ?? null;
+  const recent = open && projectMachine
     ? projects.filter(
         (p) =>
           p.path &&
@@ -324,51 +302,23 @@ export function WorkingDirChips() {
 
   return (
     <>
+      {MainFolder ? (
+        <MainFolder
+          project={selectedProject}
+          sessionId={sessionId}
+          chatKey={activeChatKey}
+          folderHere={folderHere}
+          onAddFolder={addFolder}
+        />
+      ) : null}
       {workingDirs.map((dir, index) => (
-        <span key={dir} className={`${FOLDER_PILL} runtime-badge workdir-badge`} data-path={dir}>
-          <span className="folder-pill-seg">
-            <HoverTip
-              label={
-                <TipBody
-                  title={text(`Working folder: ${baseName(dir)}`, `工作目录：${baseName(dir)}`)}
-                  detail={<>{dir}<br />{text("The agent can read and edit files here", "agent 可以读写这里的文件")}</>}
-                />
-              }
-            >
-              <span className="folder-pill-name">
-                <SolarIcon name="folder-with-files" size={16} fit="fill" className="workdir-icon" />
-                <span className="badge-short">{baseName(dir)}</span>
-              </span>
-            </HoverTip>
-            {/* ✕ appears on hover / keyboard focus only; it takes no width otherwise. */}
-            <HoverTip
-              label={
-                <TipBody
-                  title={text("Remove from this conversation", "从本会话移除")}
-                  detail={text("Files on disk stay untouched", "磁盘上的文件不受影响")}
-                />
-              }
-            >
-              <span
-                role="button"
-                tabIndex={0}
-                aria-label={text("Remove folder", "移除文件夹")}
-                className="workdir-remove"
-                onClick={() => applyWorkingDirs(workingDirs.filter((d) => d !== dir))}
-                onKeyDown={activateOnKey(() =>
-                  applyWorkingDirs(workingDirs.filter((d) => d !== dir)),
-                )}
-              >
-                <SolarIcon name="close-circle" size={14} />
-              </span>
-            </HoverTip>
-          </span>
-          <GitChip
-            path={folderHere ? dir : null}
-            order={index + 1}
-            onUseFolder={(next) => applyWorkingDirs(workingDirs.map((d) => (d === dir ? next : d)))}
-          />
-        </span>
+        <WorkingDirPill
+          key={dir}
+          dir={dir}
+          index={index}
+          folderHere={folderHere}
+          updateWorkingDirs={updateWorkingDirs}
+        />
       ))}
       <AddWorkingDirPopover
         open={open}
@@ -376,9 +326,68 @@ export function WorkingDirChips() {
         recent={recent}
         pickerError={pickerError}
         onAddRecent={onAddRecent}
-        onChooseFolder={onChooseFolder}
+        onChooseFolder={chooseFolder}
       />
       {folderPickerDialog}
     </>
   );
 }
+
+const WorkingDirPill = memo(function WorkingDirPill({
+  dir,
+  index,
+  folderHere,
+  updateWorkingDirs,
+}: {
+  dir: string;
+  index: number;
+  folderHere: boolean;
+  updateWorkingDirs: (update: (dirs: string[]) => string[]) => void;
+}) {
+  const { text } = useTranslation();
+  const remove = () => updateWorkingDirs((dirs) => dirs.filter((d) => d !== dir));
+  return (
+    <span className={`${FOLDER_PILL} runtime-badge workdir-badge`} data-path={dir}>
+      <span className="folder-pill-seg">
+        <HoverTip
+          label={
+            <TipBody
+              title={text(`Working folder: ${baseName(dir)}`, `工作目录：${baseName(dir)}`)}
+              detail={<>{dir}<br />{text("The agent can read and edit files here", "agent 可以读写这里的文件")}</>}
+            />
+          }
+        >
+          <span className="folder-pill-name">
+            <SolarIcon name="folder-with-files" size={16} fit="fill" className="workdir-icon" />
+            <span className="badge-short">{baseName(dir)}</span>
+          </span>
+        </HoverTip>
+        {/* ✕ appears on hover / keyboard focus only; it takes no width otherwise. */}
+        <HoverTip
+          label={
+            <TipBody
+              title={text("Remove from this conversation", "从本会话移除")}
+              detail={text("Files on disk stay untouched", "磁盘上的文件不受影响")}
+            />
+          }
+        >
+          <span
+            role="button"
+            tabIndex={0}
+            aria-label={text("Remove folder", "移除文件夹")}
+            className="workdir-remove"
+            onClick={remove}
+            onKeyDown={activateOnKey(remove)}
+          >
+            <SolarIcon name="close-circle" size={14} />
+          </span>
+        </HoverTip>
+      </span>
+      <GitChip
+        path={folderHere ? dir : null}
+        order={index + 1}
+        onUseFolder={(next) => updateWorkingDirs((dirs) => dirs.map((d) => (d === dir ? next : d)))}
+      />
+    </span>
+  );
+});

@@ -39,9 +39,25 @@
 <tr><th scope="row">一轮怎么结束</th><td><code translate="no">result</code> 帧或 <code translate="no">cancelled</code>；执行状态为 <code translate="no">cancelled</code> 或 <code translate="no">failed</code> 时，在短暂宽限后结束，用于后面不再有帧的停止。失败是带帧里 <code translate="no">retryable</code> 和 <code translate="no">kind</code> 的 <code translate="no">TurnFailed</code>；确认之前的拒绝是 <code translate="no">TurnRefused</code>。</td></tr>
 <tr><th scope="row">停止</th><td>按执行 id 发 <code translate="no">execution.cancel</code>；确认还没给出执行 id 时，若 Worker 支持 <code translate="no">cancel_by_request</code>，按 <code translate="no">client_request_id</code> 发。结果保留停止前写出的文本。</td></tr>
 <tr><th scope="row">同步和异步</th><td><code translate="no">AsyncOpenProgram</code> 是实现；<code translate="no">OpenProgram</code> 在守护线程里的私有事件循环上运行它，和 Codex 的 <code translate="no">Codex</code>/<code translate="no">AsyncCodex</code> 一样成对。它的等待以阻塞方式回答，<code translate="no">run()</code> 的回调在调用方线程里运行，可以提示用户输入。</td></tr>
-<tr><th scope="row">没有 TypeScript SDK</th><td>Codex 和 OpenCode 都从 schema 生成。Worker 的帧没有 schema；最接近的是 TUI 在 <code translate="no">apps/cli/src/ws/client.ts</code> 里手写的类型。手写第二个 SDK 会走样，所以 TypeScript 等有了帧 schema 再做。</td></tr>
+<tr><th scope="row">没有 TypeScript SDK</th><td>Codex 和 OpenCode 都从 schema 生成。Worker 的帧里，<a href="../ui/transcript-model/wire.zh.html#frame-definition">命令、发送及其回应</a>已有 schema，其余没有。手写第二个 SDK 会走样，所以 TypeScript 等流式帧和列表帧也有定义后再做。</td></tr>
 </tbody>
 </table>
+
+<h2 id="turn-ownership">怎样确定回复属于哪次发送</h2>
+<p>同步和异步客户端共用一个异步回合实现。同一会话可以有多个请求等待接收。接收或拒绝回执必须属于当前会话和请求。接收之后，消息或执行标识必须与原请求一致。只要任一标识冲突，即使会话相同也忽略该帧。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">观测结果</th><th scope="col">客户端行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">一次发送</th><td><code translate="no">send()</code> 和 <code translate="no">run()</code> 接受 <code translate="no">client_request_id</code> 或其别名 <code translate="no">idempotency_key</code>，长度为 1 到 128 个字符，默认生成新标识。一个客户端内，同一会话、同一请求标识只允许一个活跃请求。用同一标识提交不同命令会产生冲突。</td></tr>
+<tr><th scope="row">等待接收</th><td>只有 <code translate="no">request_pending</code> 允许按指定延迟在原连接上重发一次原样写出的消息，并换用新的 <code translate="no">request_id</code>。收到确认、主动停止、断线或超时均取消重发。接收确认最多等待 30 秒。调用方指定的更短时限覆盖整个回合，包括迭代事件。超时后结果未知。</td></tr>
+<tr><th scope="row">处理程序之前的拒绝</th><td>立即抛出 <code translate="no">TurnRefused</code>，带有拒绝的错误码和固定文字。重复发送被拒绝或处理程序失败时，改为抛出错误码为 <code translate="no">admission_unknown</code> 的 <code translate="no">RequestError</code>。见<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#send-refusal">所有客户端共同的规则</a>。</td></tr>
+<tr><th scope="row">已接收</th><td><code translate="no">request_admitted</code> 让客户端跟踪原始消息和执行，忽略回执自己的新消息标识。<code translate="no">request_conflict</code> 表示拒绝发送。两种回执都不会触发重发。</td></tr>
+<tr><th scope="row">停止</th><td>确认到达前，支持按请求停止的 Worker 可为指定请求记录取消标记。确认后按执行标识停止。命令回执只确认停止请求的处理情况，回合结果由匹配的终帧或已保存的执行终态确定。</td></tr>
+<tr><th scope="row">结果缺失</th><td>执行已完成，短暂等待后仍无结果时，抛出错误码为 <code translate="no">result_unavailable</code> 的 <code translate="no">RequestError</code>。连接断开时，受影响的回合以 <code translate="no">ConnectionLost</code> 结束。重连后可以发送新请求。用 <code translate="no">messages()</code> 查阅历史或用 <code translate="no">attach_turn()</code> 跟踪已知执行。客户端不会在新连接重发写操作。</td></tr>
+</tbody></table>
+<p>已弃用的 <code translate="no">RunClient</code> 封装通过 HTTP 调用执行与工作流资源。它的事件流按游标恢复，与聊天请求的接收流程独立。</p>
+
+<p>确认到达前，每个回合最多暂存 16 个终帧或状态帧，确认后逐个核对归属。Program 运行只有收到自身代码节点的最终状态才能返回成功结果。执行已完成但缺少代码节点结果时，返回 <code translate="no">result_unavailable</code>。</p>
 
 <h2 id="protocol">协议新增</h2>
 <table class="stack fixed">
@@ -56,7 +72,7 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">对话、流式、审批、提问、停止、列表、选择模型和 Agent、Program 运行、同步和异步</th><td>已实现</td></tr>
-<tr><th scope="row">socket 或 Worker 重启后重新接上正在运行的一轮</th><td>未完成：<code translate="no">ConnectionLost</code> 结束轮次句柄；存下来的结果用 <code translate="no">messages()</code> 读取</td></tr>
+<tr><th scope="row">重新跟踪已有执行</th><td>显式调用 <code translate="no">attach_turn()</code> 读取执行快照并跟踪匹配的帧。已保存的回复可从会话历史中读取。</td></tr>
 <tr><th scope="row">让 <code translate="no">openprogram --print</code> 基于 SDK</th><td>未完成：<code translate="no">interfaces/cli/print_mode/worker_turn.py</code> 用自己的代码转发同样的帧</td></tr>
 <tr><th scope="row">引导正在运行的一轮、分叉、附件</th><td>未做</td></tr>
 <tr><th scope="row">TypeScript</th><td>等有机器可读的帧 schema</td></tr>

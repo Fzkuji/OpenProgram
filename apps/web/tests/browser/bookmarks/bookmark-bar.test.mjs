@@ -11,7 +11,7 @@ import { createElement as h } from "react";
 const pass = ({ children }) => h("div", null, children);
 export const DropdownMenu = pass;
 export const DropdownMenuTrigger = ({ children }) => children;
-export const DropdownMenuContent = ({ children }) => h("div", { role: "menu" }, children);
+export const DropdownMenuContent = ({ children, style }) => h("div", { role: "menu", "data-width": style?.width }, children);
 export const DropdownMenuItem = ({ children, onSelect, disabled }) =>
   h("div", { role: "menuitem", "aria-disabled": disabled ? "true" : undefined, onClick: () => { if (!disabled) onSelect?.(); } }, children);
 export const DropdownMenuSeparator = () => h("hr");

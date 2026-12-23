@@ -27,13 +27,25 @@ class _SearchFakeDB:
         rows.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
         return rows[:limit]
 
-    def search_messages(self, query: str, *, agent_id=None, limit: int = 50, offset: int = 0) -> list[dict]:
+    def unindexed_count(self, **_scope) -> int:
+        return 0
+
+    def search_sessions(self, query: str, **scope) -> list[dict]:
+        hits = self.search_messages(query, limit=10**9, **scope)
+        return list({hit["session_id"]: hit for hit in reversed(hits)}.values())
+
+    def search_messages(self, query: str, *, agent_id=None, session_ids=None, include_archived: bool = True,
+                        limit: int = 50, offset: int = 0, cancelled=None) -> list[dict]:
         q = query.lower()
         out = []
         for m in self._messages:
             if q in (m.get("content") or "").lower():
                 s = self._sessions.get(m["session_id"], {})
                 if agent_id is not None and s.get("agent_id") != agent_id:
+                    continue
+                if session_ids is not None and m["session_id"] not in session_ids:
+                    continue
+                if not include_archived and s.get("archived"):
                     continue
                 out.append({
                     **m,
@@ -158,7 +170,7 @@ def test_parse_session_reference_formats():
     assert parse_session_reference("ab") is None
 
 
-def test_search_messages_resolves_links_ids_and_external_sources(monkeypatch):
+def test_search_messages_resolves_links_ids_and_external_sources(monkeypatch, tmp_path):
     from openprogram.interfaces.server.websocket_actions.session import link_ref
 
     sessions = [
@@ -174,19 +186,11 @@ def test_search_messages_resolves_links_ids_and_external_sources(monkeypatch):
     monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s1": "Core", "local_imported_1": "Core", "s3": "Docs"}.get(sid, "Home"))
     monkeypatch.setattr(listing, "_project_member_ids", lambda pid: {"s1", "local_imported_1"} if pid == "p-core" else {"s3"})
 
-    class _FakeLedger:
-        def __init__(self):
-            self.entries = {
-                "antigravity:ag-ext-uuid-999": {"session_id": "local_imported_1"},
-            }
+    from openprogram.state.store.session.external_import import ledger
 
-        def load(self):
-            return self
-
-    monkeypatch.setattr(
-        "openprogram.state.store.session.external_import.ledger.Ledger",
-        _FakeLedger,
-    )
+    monkeypatch.setattr(ledger, "default_root", lambda: tmp_path / "imports")
+    with ledger.locked() as entries:
+        entries.put("antigravity", "ag-ext-uuid-999", {"session_id": "local_imported_1"})
 
     sent: list[dict] = []
 
@@ -306,3 +310,101 @@ def test_grouped_search_opens_no_conversation(store):
         store._sessions.clear()
     assert len(_search({"query": "zircon"})["results"]) == 50
     assert not store._sessions
+
+
+def test_tool_output_of_one_chat_does_not_hide_other_chats(store, monkeypatch):
+    store.create_session("old", "main")
+    store.append_message("old", {"id": "o1", "role": "user", "content": "the zircon plan", "timestamp": 1.0})
+    store.append_message("old", {"id": "o2", "role": "user", "content": "something else", "timestamp": 2.0, "predecessor": "o1"})
+    store.create_session("busy", "main")
+    store.append_message("busy", {"id": "b0", "role": "user", "content": "which zircon", "timestamp": 10.0})
+    store.append_messages("busy", [
+        {"id": f"t{i}", "role": "tool", "function": "bash", "content": f"zircon line {i}",
+         "timestamp": 100.0 + i, "caller": "b0"}
+        for i in range(300)
+    ])
+
+    found = _search({"query": "zircon", "limit": 50})
+    assert {r["session_id"]: r["message_id"] for r in found["results"]} == {"old": "o1", "busy": "b0"}
+    assert found["has_more"] is False
+    assert all("zircon" in r["preview"] and not r["content"] for r in found["results"])
+
+    monkeypatch.setattr(listing, "_project_member_ids", lambda pid: {"old"})
+    scoped = _search({"query": "zircon", "limit": 50, "project_id": "p"})
+    assert [r["session_id"] for r in scoped["results"]] == ["old"]
+
+
+def test_every_matching_chat_is_reachable_by_paging(store):
+    for i in range(60):
+        store.create_session(f"s{i}", "main")
+        store.append_message(f"s{i}", {"id": f"m{i}", "role": "user", "content": "zircon again", "timestamp": float(i)})
+    seen: list[str] = []
+    offset: int | None = 0
+    while offset is not None:
+        page = _search({"query": "zircon", "limit": 25, "offset": offset, "include_titles": False})
+        seen += [r["session_id"] for r in page["results"]]
+        assert page["has_more"] is (len(seen) < 60)
+        offset = page["next_offset"]
+    assert sorted(seen) == sorted(f"s{i}" for i in range(60))
+
+
+def test_a_match_the_text_does_not_confirm_does_not_drop_the_chat(store):
+    store.create_session("s", "main")
+    store.append_message("s", {"id": "m1", "role": "user", "content": "run foo.bar now", "timestamp": 1.0})
+    store.append_message("s", {"id": "m2", "role": "assistant", "content": "foo and then bar", "timestamp": 2.0, "predecessor": "m1"})
+    assert [r["message_id"] for r in _search({"query": r"foo\.bar"})["results"]] == ["m1"]
+
+
+def test_only_a_newer_query_of_the_same_search_field_stops_a_search(store, monkeypatch):
+    from openprogram.interfaces.server.server_runtime.websocket_dispatch import _note_search
+
+    sent: list[dict] = []
+
+    class _FakeWS:
+        async def send_text(self, text: str) -> None:
+            sent.append(json.loads(text)["data"])
+
+    ws = _FakeWS()
+
+    def ask(query: str, field: str) -> dict:
+        cmd = {"query": query, "request_id": query, "group_by_session": True, "search_scope": field}
+        _note_search(ws, cmd)
+        return cmd
+
+    def search_sessions(query, *, cancelled, **_scope):
+        ask("history", "page")
+        states.append(cancelled())
+        ask("zi", "palette")
+        states.append(cancelled())
+        return []
+
+    states: list[bool] = []
+    monkeypatch.setattr(store, "search_sessions", search_sessions)
+    asyncio.run(search.handle_search_messages(ws, ask("z", "palette")))
+    assert states == [False, True]
+    assert sent[-1]["superseded"] is True  # Not "nothing found".
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+def test_a_search_counts_the_conversations_of_its_scope_that_are_not_indexed(monkeypatch, grouped):
+    fake_db = _SearchFakeDB([{"id": "s1", "title": "One"}], [])
+    asked: list[dict] = []
+    pending = [3, 0]
+    monkeypatch.setattr(fake_db, "unindexed_count", lambda **scope: asked.append(scope) or pending.pop(0))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: "")
+    monkeypatch.setattr(listing, "_project_member_ids", lambda pid: {"s1"})
+    sent: list[dict] = []
+
+    class _FakeWS:
+        async def send_text(self, text: str) -> None:
+            sent.append(json.loads(text)["data"])
+
+    for _ in range(2):
+        asyncio.run(search.handle_search_messages(_FakeWS(), {
+            "action": "search_messages", "query": "zircon", "project_id": "p", "include_archived": False,
+            "group_by_session": grouped,
+        }))
+    assert sent[0]["index_pending"] == 3 and sent[0]["results"] == []
+    assert "index_pending" not in sent[1]
+    assert asked[0] == {"agent_id": None, "session_ids": {"s1"}, "include_archived": False}

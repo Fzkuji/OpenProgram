@@ -59,6 +59,8 @@ export function SkillsPage({
           externalFilter={query}
           searchBody={searchBody}
           onSearchBodyChange={onSearchBodyChange}
+          onAddSkill={() => setLocalNewOpen(true)}
+          onOpenDiscover={() => handleTabChange("discovery")}
         />
       ) : null
     : <DiscoverySources query={query} />;

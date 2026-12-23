@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 
-from openprogram.interfaces.server.transcript.legacy import parsed_extra, provider_call_id
 from openprogram.state.store.session.conversation_work import run_for_conversation
+from openprogram.state.store.session.reading.parts import call_id_of
 
 
 # Keep ordinary tool results byte-for-byte compatible while preventing one
@@ -54,7 +54,7 @@ def call_tree_rows(rows: list[dict]) -> list[dict]:
     spent = _serialized_size([])
     for row in rows:
         shape = {field: row[field] for field in CALL_ROW_FIELDS if field in row}
-        if call_id := provider_call_id(row):
+        if call_id := call_id_of(row):
             # What pairs a call's tree with its block (``transcript/children.py``).
             shape["tool_call_id"] = call_id
         if "content" in shape:
@@ -97,8 +97,7 @@ def _truncate_tool_record(
     """``record`` with a result over the wire cap cut to it; ``record`` itself otherwise.
 
     ``seen`` holds what one pass over a turn already decided. A reply's
-    calls are stored up to three times over (its calls, its blocks, the
-    blocks inside ``extra``), so the same result comes by again as the same
+    calls come twice (its calls and its blocks), so the same result comes by again as the same
     object or as an equal string.
     """
     result = record.get("result")
@@ -199,24 +198,83 @@ def _truncate_tool_outputs_for_wire(messages: list[dict]) -> list[dict]:
                 copied = {**copied, "blocks": truncated_blocks}
                 changed = True
 
-        extra = parsed_extra(message)
-        if isinstance(extra, dict) and isinstance(extra.get("blocks"), list):
-            extra_blocks, extra_changed = _truncate_tool_blocks(
-                extra["blocks"],
-                message_id=message_id,
-                tool_node_ids=tool_node_ids,
-                seen=seen,
-            )
-            if extra_changed:
-                truncated_extra = {**extra, "blocks": extra_blocks}
-                if isinstance(message.get("extra"), str):
-                    truncated_extra = json.dumps(
-                        truncated_extra, ensure_ascii=False, default=str,
-                    )
-                copied = {**copied, "extra": truncated_extra}
-                changed = True
         output.append(copied if changed else message)
     return output
+
+
+# All tool results of one turn on the wire: about half of what one live update
+# may carry (``publisher.MAX_UPDATE_BYTES``), so a long turn that ends still
+# goes out as an update.
+TURN_RESULTS_MAX_BYTES = 256 * 1024
+# What stays of a result past it, enough for the one line its closed card shows.
+TURN_RESULT_PREFIX_BYTES = 256
+
+
+def _fetchable_calls(stored: list[dict]) -> set[tuple[str, str]]:
+    """``(reply id, call id)`` of every call whose row ``get_full_tool_output`` finds."""
+    calls: set[tuple[str, str]] = set()
+    for row in stored:
+        caller, row_id = row.get("caller"), row.get("id")
+        if row.get("role") != "tool" or not caller or not row_id:
+            continue
+        calls.add((caller, row_id))
+        calls.add((caller, row_id.removeprefix(f"{caller}_t_")))
+        if call_id := call_id_of(row):
+            calls.add((caller, call_id))
+    return calls
+
+
+def limit_turn_results(rows: list[dict], stored: list[dict]) -> None:
+    """Keep the tool results of one projected turn within ``TURN_RESULTS_MAX_BYTES``.
+
+    The newest calls keep their results, being the ones next to the answer.
+    Past the limit a result is cut to a prefix with the same markers as a
+    single large one, and its card reads the rest when it is opened. A result
+    the store has no row for, or whose card reads it as data, stays whole.
+    """
+    from openprogram.interfaces.server.transcript.blocks import AGENTIC_TOOL_NAMES
+
+    calls = [
+        (row, block) for row in rows for block in row.get("blocks") or []
+        if block.get("type") == "tool" and isinstance(block.get("result"), str)
+    ]
+    if sum(len(block["result"]) for _, block in calls) * _JSON_CHAR_MAX_BYTES <= TURN_RESULTS_MAX_BYTES:
+        return
+    spent = 0
+    fetchable: set[tuple[str, str]] | None = None
+    cut: dict[int, dict] = {}
+    for row, block in reversed(calls):
+        size = _serialized_size(block["result"])
+        if spent + size <= TURN_RESULTS_MAX_BYTES or size <= TURN_RESULT_PREFIX_BYTES:
+            spent += size
+            continue
+        # Older results are cut from here on, also those that would still fit.
+        spent = TURN_RESULTS_MAX_BYTES
+        # A provider's search lists its sources from the result, in the closed row.
+        if block.get("mcp_app") or block.get("provider_executed") or block.get("tool") in AGENTIC_TOOL_NAMES:
+            continue
+        message_id, node_id = block.get("message_id") or row["id"], block.get("node_id") or block.get("tool_call_id")
+        if fetchable is None:
+            fetchable = _fetchable_calls(stored)
+        if (message_id, node_id) not in fetchable:
+            continue
+        block.update(
+            result=_serialized_string_prefix(block["result"], TURN_RESULT_PREFIX_BYTES), truncated=True,
+            total_bytes=block.get("total_bytes") or size, message_id=message_id, node_id=node_id,
+        )
+        cut[id(block)] = block
+    if not cut:
+        return
+    for row in rows:
+        # ``tools`` names the same calls in the same order (``blocks.project_blocks``).
+        tools = iter(row.get("tools") or [])
+        for block in row.get("blocks") or []:
+            if block.get("type") != "tool" or block.get("tool") in AGENTIC_TOOL_NAMES:
+                continue
+            tool = next(tools, None)
+            if tool is not None and id(block) in cut:
+                tool.update(truncated=True, totalBytes=block["total_bytes"],
+                            messageId=block["message_id"], nodeId=block["node_id"])
 
 
 # The most of a saved whole output one request returns; a longer one says
@@ -274,7 +332,7 @@ async def handle_get_full_tool_output(ws, cmd: dict) -> None:
                 message for message in messages
                 if message.get("role") == "tool"
                 and message.get("caller") == message_id
-                and (message.get("id") in row_ids or provider_call_id(message) == node_id)
+                and (message.get("id") in row_ids or call_id_of(message) == node_id)
             ),
             None,
         )

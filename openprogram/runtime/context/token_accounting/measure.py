@@ -16,6 +16,9 @@ A provider count is an anchor only when it measured one request:
   several model passes; xAI and OpenAI report their usage summed, so the
   count is a multiple of the prompt. Claude Code reads the last of
   Anthropic's ``usage.iterations`` for the same reason.
+* A request in which Anthropic compacted the history on its side (a
+  ``compaction`` block in the reply, or one sent back in the history) is
+  counted without what the block replaced, which the estimate includes.
 * A reply that failed or was stopped may carry partial or no usage.
 * A count larger than the window, or more than twice the local estimate of
   the same request plus a margin, did not measure that request.
@@ -34,6 +37,8 @@ _log = logging.getLogger(__name__)
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Optional
+
+from openprogram.models.providers.shared.message_history import history
 
 #: A count may exceed twice its request's estimate by this much before it is
 #: not trusted: small requests carry fixed overheads the estimate omits.
@@ -55,9 +60,22 @@ def single_pass(message: Any) -> bool:
     if getattr(message, "stop_reason", None) in ("error", "aborted"):
         return False
     for block in getattr(message, "content", None) or []:
-        if getattr(block, "type", None) == "serverToolUse":
+        if getattr(block, "type", None) in ("serverToolUse", "compaction"):
             return False
     return True
+
+
+def _compacted(message: Any) -> bool:
+    return getattr(message, "role", None) == "assistant" and any(
+        getattr(block, "type", None) == "compaction" and getattr(block, "content", None)
+        for block in getattr(message, "content", None) or ())
+
+
+def holds_compaction(messages: Any) -> bool:
+    """Whether a request's history holds a provider ``compaction`` block: the
+    provider drops what precedes it, so its count does not measure the
+    estimate of these messages."""
+    return bool(history(messages).where(_compacted)[0])
 
 
 def plausible(measured: int, estimate: int, window: int | None) -> bool:
@@ -95,7 +113,10 @@ class Anchor:
 
 def anchor_from(message: Any, estimate: int, window: int | None) -> Optional[Anchor]:
     """The anchor a finished reply gives, or ``None`` when its count did not
-    measure the request it answered."""
+    measure the request it answered. An ``estimate`` of 0 means the request
+    had none to compare with."""
+    if estimate <= 0:
+        return None
     usage = getattr(message, "usage", None)
     if usage is None or not getattr(usage, "tokens_reported", False):
         return None
@@ -203,5 +224,5 @@ def forget(session_id: Optional[str] = None, *, branch_id: Optional[str] = None)
             _latest.pop(k, None)
 
 
-__all__ = ["Anchor", "anchor_from", "apply", "forget", "latest", "model_key", "plausible",
+__all__ = ["Anchor", "anchor_from", "apply", "forget", "holds_compaction", "latest", "model_key", "plausible",
            "prompt_tokens", "remember", "request_size", "single_pass"]

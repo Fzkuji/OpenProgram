@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -69,7 +70,6 @@ def _isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(home / ".openprogram"))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(home / ".openprogram"))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     state = home / ".openprogram"
@@ -269,11 +269,13 @@ def test_pty_remote_exec_gate_ownership_fd_cleanup_and_ws_errors(tmp_path: Path)
             created_ptys.append(short_id)
 
             assert tc.delete(f"/api/mesh/pty/{owner_pty_id}", headers=hdrs_owner).status_code == 200
-            for _ in range(60):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
                 st_rows = tc.get(f"/api/mesh/pty?node_id={local_nid}", headers=hdrs_owner).json()["ptys"]
                 rec = next((r for r in st_rows if r["pty_id"] == short_id), None)
                 if rec is not None and rec["status"] == "exited" and len(get_mesh_pty_manager()._sessions) == 0:
                     break
+                time.sleep(0.05)
             mgr = get_mesh_pty_manager()
             assert len(mgr._sessions) == 0
         finally:

@@ -22,12 +22,16 @@ export function PluginTrustWarning({ name, currentLevel, onDone, onCancel }: Pro
     currentLevel === "untrusted" ? "community" : currentLevel,
   );
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   const submit = async () => {
     setBusy(true);
+    setError("");
     try {
       await setTrust(name, level);
       onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -68,6 +72,7 @@ export function PluginTrustWarning({ name, currentLevel, onDone, onCancel }: Pro
               {text("verified", "已验证（verified）")}
             </label>
           </RadioGroup>
+          {error && <div role="alert" className="mt-2.5 text-fs-xs text-(--error-form)">{error}</div>}
         </div>
         <DialogFooter>
           <Button variant="elevated" onClick={onCancel} disabled={busy}>{t("sidebar.cancel")}</Button>

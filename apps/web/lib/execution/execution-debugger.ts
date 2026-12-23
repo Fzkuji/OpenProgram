@@ -38,6 +38,8 @@ export type EventCursor = {
 };
 
 export type ExecutionSnapshot = {
+  /** The admitted branch, even when the latest run_state omitted it. */
+  foreground_task?: { branch_id?: string | null; side_branch?: boolean } | null;
   started_at?: number;
   task_label?: string | null;
   /** The scheduled task whose schedule started this top-level run. */

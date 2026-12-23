@@ -401,11 +401,12 @@ def _saved_context_stats(stats):
     The per-category breakdown is worked out from the conversation's own
     nodes, prompt and tools, and a first open works it out again
     (``load._after_session_loaded``); saving it put the whole tool catalog
-    and prompt in the log after every provider request.
+    and prompt in the log after every provider request. ``_context_rev`` is
+    this process's count of graph changes and says nothing to the next one.
     """
     if not isinstance(stats, dict):
         return stats
-    return {key: value for key, value in stats.items() if key != "breakdown"}
+    return {key: value for key, value in stats.items() if key not in ("breakdown", "_context_rev")}
 
 
 def _save_session(session_id: str):

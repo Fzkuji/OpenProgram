@@ -193,7 +193,7 @@ Source: .openprogram/commands/review.md</pre>
 <tbody>
 <tr><th scope="row">Web composer（<code translate="no">use-slash-menu.ts</code>）</th><td><code translate="no">/api/commands</code>，<code translate="no">/api/plugins/commands</code> 作回退；渲染文本落入输入框</td></tr>
 <tr><th scope="row">Rich REPL（<code translate="no">repl/handlers.py</code>）</th><td><code translate="no">_handle_slash</code> 和 <code translate="no">dispatch.invoke</code>。<code translate="no">register_repl_builtins</code> 用标记字符串注册本地动作，<code translate="no">_LOCAL_ACTIONS</code> 映射回去。存在性、别名和 <code translate="no">/help</code> 读 <code translate="no">list_all()</code></td></tr>
-<tr><th scope="row">Ink TUI（<code translate="no">apps/cli/src/commands/registry.ts</code>）</th><td>只硬编码 TUI 本地动作。<code translate="no">GET /api/commands</code> 供补全、Ctrl+K 和 <code translate="no">/help</code>；<code translate="no">POST /api/commands/invoke</code> 展开</td></tr>
+<tr><th scope="row">Ink TUI（<code translate="no">apps/cli/src/commands/registry.ts</code>）</th><td>终端在本地处理交互命令，要求明确指定启动 Goal 的操作，再通过 <code translate="no">chat</code> 将 <code translate="no">/goal</code> 交给 Worker 执行。<code translate="no">GET /api/commands</code> 供补全、Ctrl+K 和 <code translate="no">/help</code> 使用。<code translate="no">POST /api/commands/invoke</code> 展开命令模板。</td></tr>
 </tbody>
 </table>
 

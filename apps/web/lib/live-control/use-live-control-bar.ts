@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useApplicationList } from "@/lib/net/application-list";
 import { jsonFetch } from "@/lib/net/fetch-client";
+import { useStartupReady } from "@/lib/net/use-startup-ready";
 import { useSessionStore } from "@/lib/session-store";
 import { liveControlEnabled } from "./live-control-application";
 import { useLiveControlStore } from "./live-control-store";
@@ -13,12 +14,12 @@ let supportPromise: Promise<boolean> | null = null;
 function probeServerSupport(): Promise<boolean> {
   if (cachedServerSupport !== null) return Promise.resolve(cachedServerSupport);
   if (!supportPromise) {
-    supportPromise = jsonFetch<{ available?: boolean; capability?: string | null }>("/api/live-control/status", {
+    supportPromise = jsonFetch<{ supported?: boolean }>("/api/live-control/supported", {
       cache: "no-store",
     })
       .then((res) => {
-        // Supported on macOS even if TCC permission still needs granting (`capability` set).
-        const ok = Boolean(res && (res.available === true || res.capability));
+        // Supported on macOS even if TCC permission still needs granting.
+        const ok = res?.supported === true;
         cachedServerSupport = ok;
         return ok;
       })
@@ -44,9 +45,11 @@ export function useLiveControlAvailable(): boolean {
   const enabled = liveControlEnabled(builtin);
   const desktopSupported = Boolean(bridge?.platform === "darwin");
   const [serverSupported, setServerSupported] = useState<boolean>(() => cachedServerSupport === true);
+  // It decides a menu's row, which the first screen does not show.
+  const settled = useStartupReady();
 
   useEffect(() => {
-    if (!enabled || desktopSupported) return;
+    if (!settled || !enabled || desktopSupported) return;
     let alive = true;
     void probeServerSupport().then((ok) => {
       if (alive) setServerSupported(ok);
@@ -54,7 +57,7 @@ export function useLiveControlAvailable(): boolean {
     return () => {
       alive = false;
     };
-  }, [enabled, desktopSupported]);
+  }, [settled, enabled, desktopSupported]);
 
   return enabled && (desktopSupported || serverSupported);
 }

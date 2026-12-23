@@ -46,9 +46,10 @@ import {
 
 type Reply<T> = { ok: boolean; status: number; data: T };
 
-async function post<T>(url: string, body: unknown): Promise<Reply<T>> {
+async function post<T>(url: string, body: unknown, signal?: AbortSignal): Promise<Reply<T>> {
   const response = await fetch(url, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -77,9 +78,13 @@ function clearDialogTimer(): void {
 }
 
 /** The dry run. One that could not run at all reads as `transient`. */
-async function fetchPlan(sessionId: string, msgId: string): Promise<RewindPlan> {
+async function fetchPlan(sessionId: string, msgId: string, observed: readonly string[] = []): Promise<RewindPlan> {
   try {
-    const reply = await post<RewindPlan>("/api/chat/rewind_plan", { session_id: sessionId, msg_id: msgId });
+    const reply = await post<RewindPlan>("/api/chat/rewind_plan", {
+      session_id: sessionId,
+      msg_id: msgId,
+      ...(observed.length ? { restore_observed: observed } : {}),
+    });
     return reply.status >= 500 ? { status: "error", transient: true } : reply.data;
   } catch {
     return { status: "error", transient: true };
@@ -104,7 +109,7 @@ export async function requestRewind(sessionId: string, msgId: string, text: stri
   const token = ++flowToken;
   useRewindStore.setState({ flow: {
     sessionId, msgId, text, plan: null, preview: "pending",
-    mode: "code_and_conversation", visible: false, phase: "ready", error: null,
+    mode: "code_and_conversation", visible: false, phase: "ready", error: null, observed: [],
   } });
   dialogTimer = setTimeout(() => patchFlow({ visible: true }), DIALOG_DELAY_MS);
   const started = Date.now();
@@ -163,18 +168,43 @@ function reportFailedApply(sessionId: string, reply: Reply<RewindResult> | null)
   return message;
 }
 
-function applyPlan(sessionId: string, msgId: string, mode: RewindMode, plan: RewindPlan): Promise<Reply<RewindResult>> {
+function applyPlan(
+  sessionId: string, msgId: string, mode: RewindMode, plan: RewindPlan, observed: readonly string[] = [],
+): Promise<Reply<RewindResult>> {
   return post<RewindResult>("/api/chat/rewind", {
     session_id: sessionId,
     msg_id: msgId,
     plan_hash: plan.plan_hashes?.[mode],
     idempotency_key: plan.idempotency_key,
     mode,
+    ...(observed.length ? { restore_observed: observed } : {}),
   });
 }
 
 export function setRewindMode(mode: RewindMode): void {
   patchFlow({ mode, error: null, blocking: null });
+}
+
+/** Choose whether a file that changed while a command ran goes back too. The
+ *  server plans the new choice, so what is applied is what the dialog shows. */
+export async function setObservedSelected(path: string, selected: boolean): Promise<void> {
+  const flow = useRewindStore.getState().flow;
+  if (!flow || flow.phase !== "ready") return;
+  const token = flowToken;
+  const observed = [...flow.observed.filter(item => item !== path), ...(selected ? [path] : [])];
+  patchFlow({ observed, replanning: true, error: null, blocking: null });
+  const plan = await fetchPlan(flow.sessionId, flow.msgId, observed);
+  if (token !== flowToken || useRewindStore.getState().flow?.observed !== observed) return;
+  const outcome = planOutcome(plan, DIALOG_DELAY_MS, translateText);
+  if (outcome.kind !== "dialog" || outcome.preview.kind !== "files") {
+    patchFlow({
+      observed: flow.observed,
+      replanning: false,
+      error: translateText("Couldn't include this file. Try again.", "未能加入这个文件，请重试。"),
+    });
+    return;
+  }
+  patchFlow({ plan, preview: outcome.preview, replanning: false });
 }
 
 export function cancelRewind(): void {
@@ -187,8 +217,8 @@ export function cancelRewind(): void {
 
 export async function confirmRewind(): Promise<void> {
   const flow = useRewindStore.getState().flow;
-  if (!flow || !flow.plan || flow.phase !== "ready" || restoreInFlight) return;
-  const { sessionId, msgId, mode, text } = flow;
+  if (!flow || !flow.plan || flow.phase !== "ready" || flow.replanning || restoreInFlight) return;
+  const { sessionId, msgId, mode, text, observed } = flow;
   const token = flowToken;
   restoreInFlight = true;
   patchFlow({ phase: "running", error: null });
@@ -198,8 +228,8 @@ export async function confirmRewind(): Promise<void> {
   let reply: Reply<RewindResult> | null = null;
   try {
     // A dialog opened after a failed check has no plan to apply yet.
-    const plan = flow.plan.plan_hashes?.[mode] ? flow.plan : await fetchPlan(sessionId, msgId);
-    reply = plan.plan_hashes?.[mode] ? await applyPlan(sessionId, msgId, mode, plan) : null;
+    const plan = flow.plan.plan_hashes?.[mode] ? flow.plan : await fetchPlan(sessionId, msgId, observed);
+    reply = plan.plan_hashes?.[mode] ? await applyPlan(sessionId, msgId, mode, plan, observed) : null;
   } catch {
     reply = null;
   } finally {
@@ -230,7 +260,7 @@ export async function confirmRewind(): Promise<void> {
     void refreshRewindMarks(sessionId);
   }
   // The refused plan is spent: the next press applies a fresh one.
-  const fresh = await fetchPlan(sessionId, msgId);
+  const fresh = await fetchPlan(sessionId, msgId, observed);
   if (token !== flowToken) return;
   const outcome = planOutcome(fresh, DIALOG_DELAY_MS, translateText);
   if (outcome.kind === "refuse") {
@@ -331,7 +361,7 @@ export async function stopBlockingThenRewind(): Promise<void> {
 }
 
 function finishRewind(sessionId: string, mode: RewindMode, result: RewindResult, localText: string): void {
-  if (result.marks) setRewindMarks(sessionId, result.marks);
+  if (result.marks) commitRewindMarks(sessionId, result.marks);
   if (mode !== "code") {
     void refillComposer(sessionId, result.user_text || localText);
     reloadConversation(sessionId);
@@ -463,12 +493,27 @@ export function pickRewindPoint(sessionId: string, point: RewindPoint): void {
   void requestRewind(sessionId, point.msg_id, point.user_text ?? "");
 }
 
+// A transcript read can finish after a newer visit or an Undo/Redo reply.
+// Only the latest reader for this conversation may publish its marks.
+const markReads = new Map<string, AbortController>();
+
+function commitRewindMarks(sessionId: string, marks: RewindMark[]): void {
+  markReads.get(sessionId)?.abort();
+  markReads.delete(sessionId);
+  setRewindMarks(sessionId, marks);
+}
+
 export async function refreshRewindMarks(sessionId: string): Promise<void> {
+  markReads.get(sessionId)?.abort();
+  const reader = new AbortController();
+  markReads.set(sessionId, reader);
   try {
-    const reply = await post<{ marks?: RewindMark[] }>("/api/chat/rewind_marks", { session_id: sessionId });
-    if (reply.ok) setRewindMarks(sessionId, reply.data.marks ?? []);
+    const reply = await post<{ marks?: RewindMark[] }>("/api/chat/rewind_marks", { session_id: sessionId }, reader.signal);
+    if (reply.ok && !reader.signal.aborted) setRewindMarks(sessionId, reply.data.marks ?? []);
   } catch {
     // Marks are read again with the next transcript change.
+  } finally {
+    if (markReads.get(sessionId) === reader) markReads.delete(sessionId);
   }
 }
 
@@ -490,7 +535,7 @@ export async function switchRewindMark(sessionId: string, mark: RewindMark): Pro
       void refreshRewindMarks(sessionId);
       return;
     }
-    if (reply.data.marks) setRewindMarks(sessionId, reply.data.marks);
+    if (reply.data.marks) commitRewindMarks(sessionId, reply.data.marks);
     if (mark.variant === "pending") retractRefill(sessionId, reply.data.user_text);
     reloadConversation(sessionId);
   } catch {

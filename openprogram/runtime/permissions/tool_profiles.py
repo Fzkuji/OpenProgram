@@ -10,8 +10,8 @@ its name when its module loads; the permission code asks :func:`profile`.
 
 A tool with no profile is judged by its name alone, as in a process where
 no Program loaded. When the Programs have not loaded yet, the first lookup
-of an unregistered name loads them (``runtime.program_host``), so a profile
-is never missed because its tool had not been imported.
+of an unregistered name loads them (``host.runtime_facts.load_programs``), so
+a profile is never missed because its tool had not been imported.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from openprogram.runtime import program_host
+from openprogram.host import runtime_facts
 
 Arguments = Mapping[str, Any]
 
@@ -35,6 +35,15 @@ class NamedCall:
 
 
 @dataclass(frozen=True)
+class FileChange:
+    """One file a call changes, with its paths as the call writes them."""
+
+    kind: str  # "add", "update" or "delete"
+    path: str
+    moved_to: str | None = None
+
+
+@dataclass(frozen=True)
 class ToolProfile:
     """The questions about a call that only its tool can answer; ``None`` has no answer."""
 
@@ -43,6 +52,10 @@ class ToolProfile:
     capability: Callable[[Arguments | None], str] | None = None
     #: Whether a call only reads, so Auto mode lets it run without review.
     reads_only: Callable[[Arguments | None], bool] | None = None
+    #: Whether a call that does more than read (it sends a request out) may
+    #: still run beside others of its message: it changes nothing they use.
+    #: Decides nothing about permission.
+    runs_beside_others: Callable[[Arguments | None], bool] | None = None
     #: Whether a call runs code inside a signed-in page.
     page_script: Callable[[Arguments | None], bool] | None = None
     #: What a call asks the user before it operates something (an object
@@ -59,6 +72,9 @@ class ToolProfile:
     interaction_manifest: Callable[[dict], dict | None] | None = None
     #: The files a call writes, whose state an approval pins.
     written_paths: Callable[[Arguments], list[str]] | None = None
+    #: What a call does to each file, by the parser that runs it. Raises
+    #: ``ValueError`` for a call the tool cannot read.
+    file_changes: Callable[[Arguments], list[FileChange]] | None = None
     #: Whether a resolved tool is this tool's own read-only implementation
     #: (not a replacement under the same name).
     inspects: Callable[[Any], bool] | None = None
@@ -92,6 +108,17 @@ def named_call(name: str, args: Any) -> NamedCall | None:
     return found.named_call(args if isinstance(args, Mapping) else {})
 
 
+def file_changes(name: str, args: Any) -> list[FileChange] | None:
+    """What a call does to each file, or ``None`` when its tool cannot say."""
+    found = profile(name)
+    if found is None or found.file_changes is None or not isinstance(args, Mapping):
+        return None
+    try:
+        return found.file_changes(args)
+    except ValueError:
+        return None
+
+
 def call_names(name: str, args: Any) -> tuple[str, ...]:
     """The names a call is known under: its tool's, then that of the tool it runs."""
     other = named_call(name, args)
@@ -99,16 +126,17 @@ def call_names(name: str, args: Any) -> tuple[str, ...]:
 
 
 def _load_programs_once() -> bool:
-    """Load the Programs if nothing has yet; whether this call loaded them."""
+    """Load the Programs unless a call here did; whether to look again.
+
+    The Program host registers before the tools do, so while another thread
+    loads them this waits for the whole package, not for the host.
+    """
     global _loading_attempted
-    if _loading_attempted or program_host.loaded():
+    if _loading_attempted:
         return False
+    runtime_facts.load_programs()
     _loading_attempted = True
-    try:
-        program_host.host()
-    except RuntimeError:
-        return False
     return True
 
 
-__all__ = ["Arguments", "NamedCall", "ToolProfile", "call_names", "named_call", "profile", "register"]
+__all__ = ["Arguments", "FileChange", "NamedCall", "ToolProfile", "call_names", "file_changes", "named_call", "profile", "register"]

@@ -14,13 +14,14 @@ import io
 import json
 import sys
 import threading
+import time
 import types
 from contextlib import contextmanager
 
 import pytest
 
 from openprogram.host.security.backend_endpoint import BackendEndpoint
-from openprogram.interfaces.cli.print_mode import worker_turn
+from openprogram.interfaces.cli.print_mode import print_stop, worker_turn
 from openprogram.interfaces.cli.print_mode.worker_turn import (
     WorkerTurnCancelled,
     WorkerTurnError,
@@ -91,6 +92,7 @@ def fake_worker(script, capabilities=None, identity=None):
 
 
 def _ack(connection, command, **extra):
+    connection.bound_message = extra.get("msg_id", "u1")
     connection.send_frame({"type": "chat_ack", "data": {
         "session_id": command["session_id"], "msg_id": "u1",
         "execution_id": "exec1", "status_version": 3,
@@ -99,6 +101,10 @@ def _ack(connection, command, **extra):
 
 
 def _response(connection, session_id, **data):
+    # Like the Worker's _broadcast_chat_response, every turn broadcast
+    # after admission names the corresponding user message.
+    if getattr(connection, "bound_message", None):
+        data.setdefault("msg_id", connection.bound_message)
     connection.send_frame({"type": "chat_response",
                            "data": {"session_id": session_id, **data}})
 
@@ -299,8 +305,9 @@ def test_socket_closing_before_the_ack_is_an_error():
         connection.close()
 
     with fake_worker(script) as (endpoint, _seen):
-        with pytest.raises(WorkerTurnError, match="before the turn started"):
+        with pytest.raises(WorkerTurnError, match="may have started") as raised:
             run_turn_via_worker(endpoint, SESSION, "go")
+        assert raised.value.kind == "admission_unknown" and raised.value.retryable is False
 
 
 @pytest.fixture
@@ -313,7 +320,8 @@ def quick_reattach(monkeypatch):
 
 def _replay(connection, status, **snapshot):
     connection.send_frame({"type": "execution.replay", "execution_id": "exec1",
-                           "snapshot": {"execution_id": "exec1", "status": status, **snapshot}})
+                           "snapshot": {"execution_id": "exec1", "status": status,
+                                        "status_version": 4 if status == "running" else 5, **snapshot}})
 
 
 def test_no_worker_after_the_socket_closed_mid_turn_is_an_error(quick_reattach):
@@ -324,7 +332,7 @@ def test_no_worker_after_the_socket_closed_mid_turn_is_an_error(quick_reattach):
         connection.close()
 
     with fake_worker(script) as (endpoint, _seen):
-        with pytest.raises(WorkerTurnError, match="none came back.*Web UI shows it"):
+        with pytest.raises(WorkerTurnError, match="Check execution exec1 in session"):
             run_turn_via_worker(endpoint, SESSION, "go", reconnect=lambda: None)
 
 
@@ -561,6 +569,72 @@ def test_unknown_execution_after_a_reattach_is_an_error(quick_reattach):
             run_turn_via_worker(endpoint, SESSION, "go", reconnect=lambda: endpoint)
 
 
+def _refused_ending(connection, reason="[Errno 28] No space left on device"):
+    data = {"ending_refused": reason} if reason else {}
+    connection.send_frame({"type": "execution.updated", "data": data, "execution": {
+        "execution_id": "exec1", "status": "running", "status_version": 3}})
+
+
+def test_a_turn_whose_end_the_worker_cannot_record_ends_the_command(monkeypatch):
+    monkeypatch.setattr(print_stop, "ENDING_GRACE_S", 0.2)
+    left = threading.Event()
+
+    def script(connection, command):
+        _ack(connection, command)
+        _refused_ending(connection)
+        left.wait(10)
+
+    with fake_worker(script) as (endpoint, _received):
+        try:
+            with pytest.raises(WorkerTurnError, match="could not be recorded.*No space left") as raised:
+                run_turn_via_worker(endpoint, "s1", "hi", ask=None)
+        finally:
+            left.set()
+    assert raised.value.code == "ending_not_recorded"
+
+
+def test_an_end_recorded_after_a_refusal_is_the_turns_end(monkeypatch):
+    monkeypatch.setattr(print_stop, "ENDING_GRACE_S", 0.5)
+
+    def script(connection, command):
+        _ack(connection, command)
+        _refused_ending(connection)
+        # The run moved on: the next wait is a new one.
+        _refused_ending(connection, reason=None)
+        time.sleep(0.8)
+        _response(connection, command["session_id"], type="result", msg_id="u1", content="done")
+
+    with fake_worker(script) as (endpoint, _received):
+        assert run_turn_via_worker(endpoint, "s1", "hi", ask=None).reply == "done"
+
+
+def test_a_refusal_from_before_a_worker_restart_does_not_end_the_command(quick_reattach, monkeypatch):
+    """The Worker that comes back settles the turn: the wait starts anew with it."""
+    monkeypatch.setattr(print_stop, "ENDING_GRACE_S", 0.6)
+    # The new Worker answers late, still inside the time a reattach has.
+    monkeypatch.setattr(worker_turn, "_REATTACH_WINDOW_S", 3.0)
+
+    def script(connection, command):
+        if command["action"] == "chat":
+            _ack(connection, command)
+            _refused_ending(connection)
+            return
+        assert command["action"] == "execution.replay"
+        # The new Worker's own recovery outlasts what was left of the old wait.
+        time.sleep(0.3)
+        _replay(connection, "running", status_version=4)
+        time.sleep(0.2)
+        _response(connection, SESSION, type="result", msg_id="u1", content="done")
+
+    with fake_worker(script) as (endpoint, _seen):
+        back = time.monotonic() + 0.2
+
+        def reconnect():
+            return endpoint if time.monotonic() > back else None
+
+        assert run_turn_via_worker(endpoint, SESSION, "hi", ask=None, reconnect=reconnect).reply == "done"
+
+
 def test_structured_output_is_sent_and_read_from_the_result_frame():
     from openprogram.models.providers.structured_output import normalize_response_format
 
@@ -584,15 +658,56 @@ def test_structured_output_is_sent_and_read_from_the_result_frame():
     assert turn.reply == '{"ok": true}'
 
 
-def test_no_worker_without_a_reachable_endpoint(monkeypatch):
-    from openprogram.host.security import backend_endpoint as be
+def test_no_worker_with_an_unpublished_profile(monkeypatch, tmp_path):
+    from openprogram.state import paths
 
-    def refuse(state_dir=None):
-        raise be.OwnerAuthError("no active Web access snapshot")
-
-    monkeypatch.setattr(be, "resolve_backend_endpoint", refuse)
+    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path)
     monkeypatch.delenv(worker_turn.IN_PROCESS_ENV, raising=False)
     assert resolve_worker() is None
+
+
+@pytest.mark.parametrize("problem", ["owner", "permission", "invalid", "snapshot"])
+def test_print_refuses_an_unverified_worker_before_a_turn(monkeypatch, tmp_path, capsys, problem):
+    from openprogram.host.security import backend_endpoint as be
+    from openprogram.interfaces.cli import chat as chat_module
+    from openprogram.interfaces.cli.print_mode import print_turn
+
+    def refuse():
+        errors = {"owner": be.OwnerAuthError, "permission": PermissionError, "invalid": ValueError}
+        raise errors[problem]("private diagnostic")
+
+    monkeypatch.delenv(worker_turn.IN_PROCESS_ENV, raising=False)
+    if problem == "snapshot":
+        from openprogram.state import paths
+
+        monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path)
+        web = tmp_path / "web"
+        web.mkdir()
+        (web / "token").write_text(TOKEN)
+        (web / "access.json").write_text(json.dumps({
+            "version": 1, "port": 12345, "bind_host": "127.0.0.1",
+            "effective_origins": ["http://127.0.0.1:12345"], "token_fingerprint": "é",
+        }))
+        monkeypatch.setattr(be, "backend_accepts_owner_challenge",
+                            lambda *a, **kw: pytest.fail("accepted an invalid snapshot"))
+    else:
+        monkeypatch.setattr(be, "resolve_backend_endpoint", refuse)
+    monkeypatch.setattr(chat_module, "_print_oneshot_in_process", lambda *a, **kw: pytest.fail("ran locally"))
+    monkeypatch.setattr(chat_module, "_print_oneshot_via_worker", lambda *a, **kw: pytest.fail("submitted"))
+    monkeypatch.setattr(print_turn, "_ledger_rows", lambda run: [])
+    _resumable(monkeypatch)
+    usage = tmp_path / "usage.json"
+    with pytest.raises(SystemExit) as exited:
+        chat_module.run_cli_chat(oneshot="ping", resume="local_abc", tui=False,
+                                 usage_file=str(usage), output_format="json")
+    assert exited.value.code == 1
+    captured = capsys.readouterr()
+    assert "private diagnostic" not in captured.err + captured.out + usage.read_text()
+    assert "Worker" in captured.err
+    summary = json.loads(usage.read_text())
+    assert summary["ended"] == "failed" and summary["error_kind"] == "worker_unverified"
+    assert summary["model_requests"] == 0 and not summary.get("execution_id")
+    assert json.loads(captured.out)["error_kind"] == "worker_unverified"
 
 
 def test_in_process_env_skips_the_worker(monkeypatch):

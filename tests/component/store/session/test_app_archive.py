@@ -17,7 +17,7 @@ from openprogram.state.store.session.external_import import (
     cursor,
     service,
 )
-from openprogram.state.store.session.external_import.ledger import Ledger
+from openprogram.state.store.session.external_import.ledger import Ledger, locked
 from openprogram.state.store.session.external_import.live import Follower
 from openprogram.state.store.session.external_import.model import (
     ANTIGRAVITY,
@@ -456,6 +456,31 @@ def test_pending_outbound_prevents_inbound_ping_pong(tmp_path, store, monkeypatc
     changed = app_removals.follow(store, ledger_root, {ANTIGRAVITY: lambda _id, _e: True})
     assert changed == set()
     assert store.get_session("s-pp")["archived"] is False
+
+
+def test_one_taken_out_of_the_archive_here_is_not_archived_by_what_was_read_before(tmp_path, store, monkeypatch) -> None:
+    """The follow process says what the apps show before the Worker tells them what waited."""
+    from openprogram.state.store.session.external_import.live import Writer
+
+    archived = {"th-1"}
+    follower = Follower(codex_home=tmp_path / "codex", claude_homes=[], claude_app=tmp_path / "app",
+                        dsh_home=tmp_path / "dsh", antigravity_homes=[], cursor_homes=[], hermes_homes=[])
+    monkeypatch.setattr(follower, "_archived_threads", lambda: set(archived))
+    monkeypatch.setattr(app_archive, "_sync_codex", lambda target, archive, **_kw: (
+        archived.discard(target.source_id), app_archive.Outcome(app_archive.SYNCED, "", target))[1])
+    monkeypatch.setattr(app_removals, "_outbound_flusher", app_archive.flush_pending)
+    store.create_session("s-1", "main", title="Codex", source=CODEX, archived=False,
+                         imported_from={"agent": CODEX, "source_id": "th-1"})
+    store.update_session("s-1", **{app_archive.SYNC_FIELD: {"desired": False, "status": app_archive.PENDING, "tries": 0}})
+    with locked(tmp_path / "ledger") as ledger:
+        ledger.put(CODEX, "th-1", {"session_id": "s-1"})
+    writer = Writer(store, tmp_path / "ledger")
+    for _ in range(2):
+        writer.removals(follower.standing())
+        assert store.get_session("s-1")["archived"] is False
+    assert archived == set()
+    archived.add("th-1")  # archived in Codex: followed as before
+    assert writer.removals(follower.standing()) == {"s-1"}
 
 
 def test_sync_disabled_and_trash_skipped(tmp_path, store, monkeypatch) -> None:

@@ -4,9 +4,9 @@
  * to the worker's project-file actions. (Was part of the v1
  * files-panel store; the tab state moved to center-tabs-store.)
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 
-import { listSessionProjects } from "@/lib/projects/list-projects";
+import { listSessionProjects, peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
 import { onReconnected } from "@/lib/net/ws/changes";
 import { useSessionStore } from "@/lib/session-store";
 import {
@@ -47,13 +47,31 @@ export function useDraftPersistenceError(scope: string): string | null {
   );
 }
 
+/** Resolve one captured owner through the shared listing. A failed read
+ * is different from a successful read of a conversation without a folder. */
+export async function readCurrentProject(
+  sessionId: string | null, pendingProjectId: string | null,
+): Promise<Project | null | undefined> {
+  const data = await listSessionProjects<ProjectListResponse>(sessionId);
+  return selectProject(data, sessionId, pendingProjectId);
+}
+
+function selectProject(
+  data: ProjectListResponse | null, sessionId: string | null, pendingProjectId: string | null,
+): Project | null | undefined {
+  if (!data || data.status === "error" || !Array.isArray(data.projects)) return undefined;
+  const wantId = (!sessionId ? pendingProjectId : null) ?? data.current_project_id;
+  const cur = data.projects.find((p) => p.id === wantId) ?? data.projects.find((p) => p.is_default);
+  // The default ad-hoc project may have no real folder.
+  return cur?.path ? cur : null;
+}
+
 /**
  * Resolve the conversation's current project (id + path). Returns
  * undefined while resolving, null when nothing browsable is bound.
  *
- * Mirrors the topbar ProjectBadge: one-shot ``list_projects`` over WS
- * (retried until the socket answers), re-resolved on session change
- * and on the ``project-changed`` event the project menu fires.
+ * The shared project list refreshes mounted readers after invalidation.
+ * A new draft selection can retry an unanswered lookup.
  */
 export function useCurrentProject(scope?: { sessionId: string | null; chatKey: string | null }): Project | null | undefined {
   const sessionId = useSessionStore((s) => scope ? scope.sessionId : s.currentSessionId);
@@ -61,54 +79,19 @@ export function useCurrentProject(scope?: { sessionId: string | null; chatKey: s
     (scope ? scope.chatKey : s.activeChatKey)
       ? s.pendingProjectsByChat[(scope ? scope.chatKey : s.activeChatKey)!] ?? null : null,
   );
-  const [result, setResult] = useState<{ owner: string; project: Project | null } | null>(null);
-  const owner = `${sessionId ?? ""}:${pendingProjectId ?? ""}`;
-  const resolveGeneration = useRef(0);
-  const resolveController = useRef<AbortController | null>(null);
-
-  const resolve = useCallback(async (): Promise<boolean> => {
-    const generation = ++resolveGeneration.current;
-    resolveController.current?.abort();
-    const controller = new AbortController();
-    resolveController.current = controller;
-    setResult(null);
-    // Every reply on screen resolves its project here; they share one request.
-    const data = await listSessionProjects<ProjectListResponse>(sessionId);
-    if (generation !== resolveGeneration.current || controller.signal.aborted) return false;
-    if (!data || data.status === "error" || !Array.isArray(data.projects)) return false;
-    const projects = data.projects;
-    const wantId =
-      (!sessionId ? pendingProjectId : data.current_project_id) ??
-      data.current_project_id ??
-      null;
-    const cur =
-      projects.find((p) => p.id === wantId) ??
-      projects.find((p) => p.is_default) ??
-      null;
-    // The default ad-hoc project may have no real folder — treat a
-    // pathless project as "nothing bound".
-    setResult({ owner, project: cur && cur.path ? cur : null });
-    return true;
-  }, [pendingProjectId, sessionId, owner]);
-
+  const subscribe = useCallback(
+    (notify: () => void) => subscribeSessionProjects(sessionId, notify, "fresh"), [sessionId],
+  );
+  const current = () => selectProject(
+    peekSessionProjects<ProjectListResponse>(sessionId, "fresh"), sessionId, pendingProjectId,
+  );
   useEffect(() => {
-    let cancelled = false;
-    void resolve();
-    // Unanswered while the socket is down: asked again as it opens.
-    const offOpen = onReconnected(() => { if (!cancelled) void resolve(); });
-    const onChanged = () => resolve();
-    window.addEventListener("project-changed", onChanged);
-    return () => {
-      cancelled = true;
-      offOpen();
-      resolveGeneration.current += 1;
-      resolveController.current?.abort();
-      resolveController.current = null;
-      window.removeEventListener("project-changed", onChanged);
-    };
-  }, [resolve]);
+    const refresh = () => { void listSessionProjects(sessionId); };
+    refresh();
+    return onReconnected(refresh);
+  }, [sessionId, pendingProjectId]);
 
-  return result?.owner === owner ? result.project : undefined;
+  return useSyncExternalStore(subscribe, current, () => undefined);
 }
 
 /** Last mtime seen per project-relative file path (fed by the tree

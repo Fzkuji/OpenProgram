@@ -48,6 +48,14 @@ class SessionPlacementError(RuntimeError):
     """The durable session placement registry could not be consulted."""
 
 
+class ReadOnlyStoreError(RuntimeError):
+    """A store opened with ``read_only`` was asked to change something."""
+
+
+class UnfinishedRewindError(RuntimeError):
+    """A read-only store cannot show a conversation whose last rewind stopped half way."""
+
+
 _REWIND_RECOVERY_SESSIONS: ContextVar[frozenset[tuple[object, str]]] = ContextVar(
     "openprogram_rewind_recovery_sessions", default=frozenset(),
 )
@@ -56,7 +64,7 @@ _READING_CACHED_INDEX: ContextVar[bool] = ContextVar("openprogram_reading_cached
 
 from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_USER, ROLE_LLM, is_spawn_branch_root  # noqa: F401
 from openprogram.host._platform.filesystem import remove_tree  # noqa: F401
-from .._message_adapter import _msg_to_node, _node_to_msg, _row_to_session  # noqa: F401
+from .._message_adapter import _msg_to_node, _node_to_msg, _node_to_outline, _row_to_session  # noqa: F401
 from ..files.atomic_file import atomic_write_text, read_text_with_retry  # noqa: F401
 from ..files.session_log import RUN_ROWS_RECORD, SessionLog, report_foreign_change  # noqa: F401
 from ..files.session_state_file import SessionStateFile  # noqa: F401
@@ -246,6 +254,9 @@ def opening_call(inside: str = "/state/store/session/") -> str:
 
 
 _DEFAULT_CACHE_CAP = 256
+
+#: Conversation folders a store remembers the place of (``_session_dir``).
+PLACED_LIMIT = 1024
 
 
 def _resolve_cache_cap() -> int:

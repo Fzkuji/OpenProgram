@@ -11,14 +11,13 @@ task's agent reads. A task checked after the reading shows its check instead.
 
 import json
 import re
-import subprocess
 from datetime import datetime
 from pathlib import Path
 
 from openprogram import Agent, Context
 from openprogram import JsonSchemaOutput
 
-from . import brief, registry, stages
+from . import brief, registry, repository, stages
 from .trail import Trail
 
 FILE = "progress.json"
@@ -306,7 +305,7 @@ def _status(paper: Path) -> list[dict]:
 
 
 def _git(paper: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(paper), *args], capture_output=True, text=True).stdout.rstrip()
+    return repository.output(paper, *args).rstrip()
 
 
 def _now() -> str:

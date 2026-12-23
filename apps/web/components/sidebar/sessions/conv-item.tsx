@@ -14,6 +14,7 @@ import { keyFocus, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
 import styles from "../sidebar.module.css";
 import type { ChatRowProps } from "./use-chat-drag";
 import { type LegacyConv } from "./helpers";
+import type { MoveTarget } from "./list-context";
 import { RowMachine } from "./row-machine";
 import { RunningGlow } from "./running-glow";
 import { StatusMarker } from "./status-marker";
@@ -60,6 +61,7 @@ function ConvItem({
   onDelete,
   activity,
   machineId,
+  machineName,
 }: {
   conv: LegacyConv;
   label: string;
@@ -79,7 +81,7 @@ function ConvItem({
   onToggleArchive: () => void;
   onMoveToGroup: (group: string) => void;
   /** The other projects the chat can move to, for its menu. */
-  projects?: { id: string; name: string }[];
+  projects?: MoveTarget[];
   onMoveToProject?: (projectId: string) => void;
   /** Pointer handlers that let the row be dragged onto a project. */
   dragProps?: ChatRowProps;
@@ -90,6 +92,8 @@ function ConvItem({
   activity?: ConvRowActivity;
   /** The other computer the chat is on, where the list does not already say it. */
   machineId?: string;
+  /** What to call that computer where Settings does not list it. */
+  machineName?: string;
 }) {
   const { t, text } = useTranslation();
   // What a screen reader hears for the row: the logo is decorative, so a
@@ -250,6 +254,20 @@ function ConvItem({
     ]);
   }
 
+  const title = (
+    <span
+      ref={labelOuterRef}
+      className={`min-w-0 flex-1 overflow-hidden whitespace-nowrap text-fs-base leading-[20px] ${maskHover}`}
+    >
+      <span
+        ref={labelInnerRef}
+        className="inline-block whitespace-nowrap"
+        style={TITLE_REST}
+      >
+        {label}
+      </span>
+    </span>
+  );
   const agent = conv.harness ? agentName(conv.harness) ?? conv.harness : null;
 
   return (
@@ -280,7 +298,9 @@ function ConvItem({
         onClick={renaming ? undefined : (event) => {
           // A release that ended a drag is not a click on the chat.
           dragProps?.onClick?.(event);
-          if (!event.defaultPrevented) onClick(event);
+          if (!event.defaultPrevented) {
+            onClick(event);
+          }
         }}
         // A middle press would start autoscroll; its click opens a new tab.
         onMouseDown={renaming || !onOpenInNewTab ? dragProps?.onMouseDown : (event) => {
@@ -361,25 +381,14 @@ function ConvItem({
           // A channel chat's brand logo stands where the title starts and
           // the title follows 6px later; the logo stays put while a long
           // title scrolls.
-          withDetail(activity, <span className="flex min-w-0 flex-1 items-center gap-[6px]">
-            {conv.channel ? <span className="sr-only">{channelBrand(conv.channel)}: </span> : null}
-            {conv.channel ? <ChannelLogo channel={conv.channel} size={14} /> : null}
-            <span
-              ref={labelOuterRef}
-              className={`min-w-0 flex-1 overflow-hidden whitespace-nowrap text-fs-base leading-[20px] ${maskHover}`}
-            >
-              <span
-                ref={labelInnerRef}
-                className="inline-block whitespace-nowrap"
-                style={TITLE_REST}
-              >
-                {label}
-              </span>
-            </span>
-          </span>, machineId)
+          withDetail(activity, conv.channel ? <span className="flex min-w-0 flex-1 items-center gap-[6px]">
+            <span className="sr-only">{channelBrand(conv.channel)}: </span>
+            <ChannelLogo channel={conv.channel} size={14} />
+            {title}
+          </span> : title, machineId, machineName)
         )}
         {machineId && !activity && !renaming ? (
-          <RowMachine id={machineId} />
+          <RowMachine id={machineId} name={machineName} />
         ) : null}
         {/* The ⋯ takes the place of the agent's mark, so nothing beside it moves.
             A row with a computer and no agent keeps that place free. */}
@@ -387,11 +396,13 @@ function ConvItem({
         {agent && !activity ? (
           // The agent the chat runs in, by its own logo at the row's end
           // (T3 Code's provider mark); it steps aside for the ⋯ button on hover.
-          <span aria-hidden="true" data-flip-end="" className="flex shrink-0
-            transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"
-            style={menuOpen ? { opacity: 0 } : undefined}>
-            <AgentMark harness={conv.harness} size={14} fit="contain" />
-          </span>
+          <AgentMark
+            harness={conv.harness}
+            size={14}
+            fit="contain"
+            attributes={{ "data-flip-end": "" }}
+            className={`transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0${menuOpen ? " opacity-0" : ""}`}
+          />
         ) : null}
         {activity ? (
           // The time steps aside for the ⋯ button on hover.
@@ -402,19 +413,18 @@ function ConvItem({
           </span>
         ) : null}
 
-        {/* ⋯ button — hover-visible; anchors the menu. */}
-        {/* The menu opens at the click point: a zero-size trigger placed
-            there inside the row, so the menu follows the row on scroll. */}
-        <DropdownMenuTrigger asChild>
-          <span
-            aria-hidden="true"
-            tabIndex={-1}
-            className="pointer-events-none absolute size-0"
-            // Read only for an open menu: a layout read in every row's render
-            // forces a full layout each time the list renders.
-            style={menuOpen ? menuAnchorStyle(menu.point, rowRef.current) : undefined}
-          />
-        </DropdownMenuTrigger>
+        {/* The real button below stays keyboard accessible. Only an open
+            menu needs a second anchor at its click point inside the row. */}
+        {menuOpen ? (
+          <DropdownMenuTrigger asChild>
+            <span
+              aria-hidden="true"
+              tabIndex={-1}
+              className="pointer-events-none absolute size-0"
+              style={menuAnchorStyle(menu.point, rowRef.current)}
+            />
+          </DropdownMenuTrigger>
+        ) : null}
           <button
             type="button"
             onClick={(e) => {
@@ -477,7 +487,7 @@ const STATUS_TONE: Record<ActivityState, string> = {
 };
 
 /** The title, with an Activity row's project and status word under it. */
-function withDetail(activity: ConvRowActivity | undefined, title: React.ReactNode, machineId?: string) {
+function withDetail(activity: ConvRowActivity | undefined, title: React.ReactNode, machineId?: string, machineName?: string) {
   if (!activity) return title;
   const { project, status } = activity;
   return (
@@ -486,7 +496,7 @@ function withDetail(activity: ConvRowActivity | undefined, title: React.ReactNod
       {/* Always there: the rows of a list are equally high (list-window.ts). */}
       <span className="min-h-[16px] truncate text-fs-xs leading-[16px] text-text-muted">
         {project}
-        {machineId ? <>{project ? " · " : null}<RowMachine id={machineId} inline /></> : null}
+        {machineId ? <>{project ? " · " : null}<RowMachine id={machineId} name={machineName} inline /></> : null}
         {(project || machineId) && status ? " · " : null}
         {status ? <span className={STATUS_TONE[status.tone]}>{status.label}</span> : null}
       </span>
@@ -509,7 +519,8 @@ const DRAWN_FIELDS = ["id", "title", "pinned", "archived", "group", "status", "u
 
 const sameList = <T,>(a: readonly T[] | undefined, b: readonly T[] | undefined, same: (x: T, y: T) => boolean) =>
   a === b || (!!a && !!b && a.length === b.length && a.every((item, index) => same(item, b[index])));
-const sameProject = (a: { id: string; name: string }, b: { id: string; name: string }) => a.id === b.id && a.name === b.name;
+const sameProject = (a: MoveTarget, b: MoveTarget) => a.id === b.id && a.name === b.name && a.parent === b.parent
+  && a.machine_id === b.machine_id && a.machine_name === b.machine_name;
 
 function sameActivity(a: ConvRowActivity | undefined, b: ConvRowActivity | undefined): boolean {
   if (a === b) return true;
@@ -538,7 +549,7 @@ export function sameConvRow(a: ConvItemProps, b: ConvItemProps): boolean {
     && sameList(a.groups, b.groups, Object.is)
     && sameList(a.projects, b.projects, sameProject)
     && !a.onOpenInNewTab === !b.onOpenInNewTab && !a.onMoveToProject === !b.onMoveToProject
-    && sameActivity(a.activity, b.activity) && a.machineId === b.machineId
+    && sameActivity(a.activity, b.activity) && a.machineId === b.machineId && a.machineName === b.machineName
     && !a.bulk === !b.bulk
     && (!a.bulk || !b.bulk || (a.bulk.count === b.bulk.count && sameList(a.bulk.projects, b.bulk.projects, sameProject)))
     && sameDragProps(a.dragProps, b.dragProps);

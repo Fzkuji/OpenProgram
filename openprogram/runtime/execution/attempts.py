@@ -10,7 +10,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
-from .model import ExecutionRecord, ExecutionStatus
+from .model import (
+    TERMINAL_EXECUTION_STATUSES,
+    CommandKind,
+    CommandStatus,
+    ExecutionRecord,
+    ExecutionStatus,
+)
 from .store import ExecutionStore
 from .store.run_tables import RowConflict, TableHandle
 from .model import _json
@@ -304,6 +310,17 @@ class AttemptStore:
                 reason_code=reason_code,
                 clear_owner=True,
             )
+            if execution.status is ExecutionStatus.PAUSING and finished.status in TERMINAL_EXECUTION_STATUSES:
+                # The run ended before it reached a point where it could pause.
+                for pause in connection.rows(
+                    "commands", execution_id=attempt.execution_id, kind=CommandKind.PAUSE.value,
+                    status=[CommandStatus.ACCEPTED.value, CommandStatus.APPLYING.value],
+                ):
+                    self.executions._transition_command(
+                        connection, str(pause["command_id"]),
+                        expected_status=CommandStatus(pause["status"]), target=CommandStatus.REJECTED,
+                        result_version=finished.status_version, rejection_code="execution_terminal",
+                    )
             connection.update(
                 "attempts",
                 {"status": AttemptStatus.ENDED.value, "outcome": outcome, "ended_at": now, "updated_at": now,

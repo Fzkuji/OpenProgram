@@ -32,7 +32,6 @@ without one the caller runs the turn in-process as before.
 from __future__ import annotations
 
 import contextlib
-
 import dataclasses
 import json
 import logging
@@ -44,6 +43,10 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from openprogram.interfaces.cli.print_mode.print_stop import EndingWait, ReplyDeadline
+from openprogram.interfaces.send_refusal import SendAnswer, send_answer
+from openprogram.runtime.execution.model import ExecutionStatus, TERMINAL_EXECUTION_STATUSES
+
 _log = logging.getLogger(__name__)
 
 # Set to ``1`` to run a ``--print`` turn in this process even while a
@@ -52,13 +55,14 @@ _log = logging.getLogger(__name__)
 IN_PROCESS_ENV = "OPENPROGRAM_PRINT_IN_PROCESS"
 
 _CONNECT_TIMEOUT_S = 10.0
+_ACK_TIMEOUT_S = 20.0
+_READ_TIMEOUT_S = 20.0
 # After the worker closed the socket mid-turn (a restart), how long the relay
 # keeps looking for a worker to follow the turn on, and how often it looks.
 _REATTACH_WINDOW_S = 180.0
 _REATTACH_INTERVAL_S = 2.0
-# Reattached and hearing nothing, how often the execution's state is read
-# again, so a turn that ended without a frame this socket saw still ends
-# the relay.
+# An acknowledged turn can finish without a result reaching this socket.
+# Read its state periodically, even if unrelated broadcasts keep arriving.
 _SNAPSHOT_INTERVAL_S = 15.0
 # The longest one read of the socket waits. On Windows a blocking wait wakes
 # for no signal (Ctrl-Break never, Ctrl-C not inside a lock wait); the
@@ -134,26 +138,17 @@ class WorkerTurn:
     wire_facts: list | None = None
     # A slash command the Worker answered itself (no model turn): its name.
     local_command: str | None = None
+    # Stored messages contain text, without the result frame's structured field.
+    from_session: bool = False
 
 
 def resolve_worker():
-    """The verified endpoint of the running worker, or ``None``.
-
-    ``None`` means the turn runs in-process: no worker is up for this
-    profile, its state files do not verify, or the environment asks for
-    the in-process path.
-    """
+    """Use this profile's verified Worker or an explicitly offline runtime."""
     if os.environ.get(IN_PROCESS_ENV, "").strip() == "1":
         return None
-    from openprogram.host.security.backend_endpoint import (
-        OwnerAuthError,
-        resolve_backend_endpoint,
-    )
-    try:
-        return resolve_backend_endpoint()
-    except (OwnerAuthError, OSError, ValueError) as exc:
-        _log.debug("no worker for the one-shot turn: %s", exc)
-        return None
+    from openprogram.host.worker.ports import resolve_optional_backend
+
+    return resolve_optional_backend()
 
 
 def _response_format_payload(response_format) -> Any:
@@ -187,7 +182,8 @@ def _terminal_ask(question: str, function: str) -> str | None:
     return line.rstrip("\n")
 
 
-_LIVE_STATUSES = frozenset({"queued", "running", "pausing", "paused", "cancelling"})
+_KNOWN_STATUSES = frozenset(status.value for status in ExecutionStatus)
+_LIVE_STATUSES = _KNOWN_STATUSES - TERMINAL_EXECUTION_STATUSES - {"reconciliation_required"}
 _STOPPING_STATUSES = frozenset({"cancelling", "cancelled"})
 
 # After Ctrl-C or SIGTERM the relay waits as the in-process run does: the
@@ -195,7 +191,7 @@ _STOPPING_STATUSES = frozenset({"cancelling", "cancelled"})
 # :mod:`openprogram.interfaces.cli.print_mode.print_stop`'s.
 
 
-def _open(endpoint):
+def _open(endpoint, *, open_timeout: float = _CONNECT_TIMEOUT_S):
     """Connect to the worker; a handshake failure of any kind is a
     :class:`WorkerTurnError`."""
     from websockets.exceptions import ConnectionClosed
@@ -208,13 +204,43 @@ def _open(endpoint):
                 "Authorization": endpoint.authorization_header,
                 "Origin": endpoint.origin,
             },
-            open_timeout=_CONNECT_TIMEOUT_S,
+            open_timeout=open_timeout,
             max_size=None,
         )
     except (OSError, ConnectionClosed, TimeoutError) as exc:
         raise WorkerTurnError(f"cannot connect to the worker: {exc}") from exc
     except Exception as exc:  # noqa: BLE001 - handshake failures of every kind
         raise WorkerTurnError(f"cannot connect to the worker: {exc}") from exc
+
+
+def _close(ws, deadline: ReplyDeadline) -> None:
+    # Waiting for the closing handshake must not restart an expired wait.
+    with contextlib.suppress(Exception):
+        if deadline.until is not None:
+            ws.close_timeout = deadline.limit(_CONNECT_TIMEOUT_S)
+        ws.close()
+
+
+def _open_for_reply(endpoint, deadline: ReplyDeadline):
+    if deadline.until is None:
+        return _open(endpoint)
+    error = WorkerTurnError(
+        "Timed out connecting to the Worker before sending the request.",
+        kind="wait_timeout", reason="timeout", retryable=False,
+    )
+    timeout = deadline.limit(_CONNECT_TIMEOUT_S)
+    if not timeout:
+        raise error
+    try:
+        ws = _open(endpoint, open_timeout=timeout)
+    except WorkerTurnError as exc:
+        if deadline.expired():
+            raise error from exc
+        raise
+    if deadline.expired():
+        _close(ws, deadline)
+        raise error
+    return ws
 
 
 def _reply_text(content: Any) -> str:
@@ -237,6 +263,41 @@ def _tool_blocks(blocks: Any) -> int | None:
                if isinstance(block, dict) and block.get("type") == "tool")
 
 
+@dataclass
+class _PendingSend:
+    """One message, on its original connection only.
+
+    ``transport_id`` is the ``request_id`` of the current transmission. Each
+    write has its own, so an answer to an earlier one cannot end this one.
+    """
+
+    command: dict[str, Any]
+    deadline: float
+    transport_id: str = ""
+    repeat_at: float | None = None
+    repeated: bool = False
+
+    def write(self, ws) -> None:
+        self.transport_id = uuid.uuid4().hex
+        ws.send(json.dumps({**self.command, "request_id": self.transport_id}, ensure_ascii=False))
+
+    def defer(self, delay_ms: Any) -> None:
+        if self.repeated or self.repeat_at is not None:
+            return
+        delay = delay_ms if type(delay_ms) is int and delay_ms >= 0 else 1000
+        self.repeat_at = time.monotonic() + min(delay, 20_000) / 1000
+
+    def poll(self, ws, now: float) -> float:
+        until = self.deadline
+        if self.repeat_at is not None:
+            if now >= self.repeat_at:
+                self.repeated, self.repeat_at = True, None
+                self.write(ws)
+            else:
+                until = min(until, self.repeat_at)
+        return max(0.0, min(_SIGNAL_POLL_S, until - now))
+
+
 class _Relay:
     """The state of one turn's relay across the sockets it travels on.
 
@@ -249,7 +310,7 @@ class _Relay:
 
     def __init__(self, session_id: str, request_id: str, on_text, ask, on_stop=None,
                  on_execution=None, on_server=None, on_ack=None, on_notice=None,
-                 on_stream_event=None, on_status=None):
+                 on_stream_event=None, on_status=None, reply_deadline: ReplyDeadline | None = None):
         self.session_id = session_id
         self.request_id = request_id
         self.on_text = on_text
@@ -269,17 +330,20 @@ class _Relay:
         self.on_stream_event = on_stream_event
         # Called with ``(status, reason_code, detail_dict)`` on execution state changes.
         self.on_status = on_status
+        self.reply_deadline = reply_deadline or ReplyDeadline()
+        self.pending: _PendingSend | None = None
         self.execution_id: str | None = None
+        self.reply_id: str | None = None
+        self.read_deadline: float | None = None
+        self.next_snapshot: float | None = None
         self.status_version = None
         # The execution's status as the worker last broadcast it.
         self.status: str | None = None
         self.reason_code: str | None = None
         self.msg_id: str | None = None
-        # Set once the relay follows the turn on a socket other than the one
-        # that sent it: frames may have passed while no socket was open, so
-        # the execution's state is read on connect and again whenever the
-        # socket stays quiet.
-        self.reattached = False
+        # One recovery window across failed reconnects. Successfully
+        # opening another socket alone cannot extend the wait.
+        self.recovery_deadline: float | None = None
         self.awaiting_reply = False
         # Following the turn a Worker restart continued this one as.
         self.restarted = False
@@ -292,19 +356,53 @@ class _Relay:
         self.server: dict | None = None
         # Called with that identity each time the Worker gives it.
         self.on_server = on_server
+        self.ending = EndingWait()
 
     # -- helpers -----------------------------------------------------------
 
-    def _take_ack(self, data: dict) -> None:
-        """Keep what the ack of this turn's ``chat`` names."""
-        self.execution_id = data.get("execution_id")
+    def _check_reply_deadline(self) -> None:
+        if self.reply_deadline.expired():
+            detail = "Timed out waiting for the Worker. This command did not request cancellation"
+            if self.execution_id:
+                raise self.unconfirmed(detail, reason="timeout")
+            raise self.unknown(detail, reason="timeout")
+
+    def unknown(self, detail: str, *, reason: str = "transport") -> WorkerTurnError:
+        return WorkerTurnError(
+            f"{detail}. The turn may have started. Check session {self.session_id} "
+            f"(request {self.request_id}) before sending again.",
+            code="admission_unknown", kind="admission_unknown", reason=reason, retryable=False,
+        )
+
+    def unconfirmed(self, detail: str, *, reason: str = "transport") -> WorkerTurnError:
+        return WorkerTurnError(
+            f"{detail}. Check execution {self.execution_id} in session {self.session_id} "
+            "before sending again.",
+            code="execution_unconfirmed", kind="execution_unconfirmed", reason=reason, retryable=False,
+        )
+
+    def _take_ack(self, data: dict, *, receipt: bool = False) -> bool:
+        """Bind once. A replay refusal's own msg_id identifies the error, not the turn."""
+        if self.execution_id or not self._answers_this_send(data):
+            return False
+        execution_id = data.get("execution_id")
+        message_id = data.get("original_msg_id" if receipt else "msg_id")
+        if not all(isinstance(value, str) and value.strip() for value in (execution_id, message_id)):
+            return False
+        self.pending = None
+        self.next_snapshot = time.monotonic() + _SNAPSHOT_INTERVAL_S
+        self.execution_id = execution_id
+        self.msg_id = message_id
+        self.reply_id = f"{message_id}_reply" if receipt else data.get("reply_id") or None
         self.status_version = data.get("status_version")
-        self.msg_id = data.get("msg_id")
+        if receipt:
+            data = {**data, "msg_id": message_id}
         self._note_server(data.get("server"))
         if self.on_ack is not None:
             self.on_ack(data)
         if self.execution_id and self.on_execution is not None:
             self.on_execution(str(self.execution_id))
+        return True
 
     def _note_capabilities(self, data: dict, server: Any = None) -> None:
         """Keep what the Worker this socket reaches announced it does: a new
@@ -329,39 +427,90 @@ class _Relay:
         return version if isinstance(version, str) else None
 
     def _answers_this_send(self, data: dict) -> bool:
-        echoed = data.get("client_request_id")
-        if echoed is not None:
-            return echoed == self.request_id
-        return data.get("session_id") == self.session_id
+        return (data.get("session_id") == self.session_id
+                and data.get("client_request_id") == self.request_id)
+
+    def _gateway_answer(self, frame: dict) -> SendAnswer | None:
+        """An answer to this transmission that is no acknowledgement; none once the turn is known."""
+        if self.execution_id or self.pending is None:
+            return None
+        return send_answer(frame, session_id=self.session_id, request_id=self.pending.transport_id,
+                           client_request_id=self.request_id, repeated=self.pending.repeated)
 
     def _other_turn(self, data: dict) -> bool:
-        """A frame of another execution in this session.
+        """Require a bound message or execution and reject every conflicting identity."""
+        if data.get("session_id") != self.session_id:
+            return True
+        if not self.execution_id:
+            return not self._answers_this_send(data)
+        message_id, execution_id = data.get("msg_id"), data.get("execution_id")
+        return (
+            not (message_id or execution_id)
+            or message_id not in (None, self.msg_id)
+            or execution_id not in (None, self.execution_id)
+            or data.get("client_request_id") not in (None, self.request_id)
+            or bool(self.reply_id and data.get("assistant_msg_id") not in (None, self.reply_id))
+        )
 
-        A sub-agent the turn spawns runs as a branch of the same session
-        and streams, ends and fails under its own message id; only the
-        frames carrying the acked message id (or none, before the ack)
-        belong to this turn.
-        """
-        theirs = data.get("msg_id")
-        return bool(self.msg_id) and bool(theirs) and theirs != self.msg_id
+    def _for_execution(self, frame: dict, data: dict) -> bool:
+        """The Worker may include the same identity in both envelopes."""
+        if not self.execution_id:
+            return False
+        if frame.get("type") == "execution.replay" and not (
+                frame.get("execution_id") or data.get("execution_id")):
+            return False
+        return all(
+            part.get("execution_id") in (None, self.execution_id)
+            and part.get("session_id") in (None, self.session_id)
+            for part in (frame, data)
+        )
 
-    def _observe(self, execution: Any) -> None:
-        """Keep the status and version of this turn's execution current."""
+    def _observe(self, execution: Any) -> bool:
+        """Validate identity and version before using a status, including terminal ones."""
         if not isinstance(execution, dict) or not self.execution_id:
-            return
-        if execution.get("execution_id") not in (None, self.execution_id):
-            return
-        version = execution.get("status_version")
-        if type(version) is int and (type(self.status_version) is not int
-                                     or version >= self.status_version):
-            prev = (self.status, self.reason_code)
-            self.status_version = version
-            if execution.get("status"):
-                self.status = str(execution["status"])
-            raw_reason = execution.get("reason_code")
-            self.reason_code = str(raw_reason) if raw_reason else None
-            if self.on_status is not None and self.status and (self.status, self.reason_code) != prev:
-                self.on_status(self.status, self.reason_code, execution)
+            return False
+        if (execution.get("execution_id") != self.execution_id
+                or execution.get("session_id") not in (None, self.session_id)):
+            return False
+        version, status = execution.get("status_version"), execution.get("status")
+        if (type(version) is not int or version < 0
+                or not isinstance(status, str) or status not in _KNOWN_STATUSES):
+            return False
+        if type(self.status_version) is int:
+            if version < self.status_version:
+                return False
+            if version == self.status_version and self.status not in (None, status):
+                return False
+        self.status_version = version
+        prev = self.status, self.reason_code
+        self.status = status
+        raw_reason = execution.get("reason_code")
+        self.reason_code = str(raw_reason) if raw_reason else None
+        if self.on_status is not None and (self.status, self.reason_code) != prev:
+            self.on_status(status, self.reason_code, execution)
+        return True
+
+    def _admission_response(self, data: dict, *, stopping: bool) -> bool:
+        """Consume a matched pending/admitted receipt. A stop never schedules a resend."""
+        if data.get("type") != "error" or not self._answers_this_send(data):
+            return False
+        code = data.get("code")
+        if code == "request_pending":
+            if not stopping and self.pending is not None:
+                self.pending.defer(data.get("retry_after_ms"))
+            return True
+        if code == "request_admitted":
+            if not self.execution_id and not self._take_ack(data, receipt=True):
+                if not stopping:
+                    raise self.unknown("The Worker returned an incomplete admission receipt")
+                return True
+            # The receipt's msg_id identifies the error envelope. Its
+            # original_msg_id and execution must match the bound turn,
+            # whether the receipt arrived before or after the ACK.
+            if data.get("original_msg_id") == self.msg_id:
+                self._observe(data)
+            return True
+        return False
 
     def stop(self, ws, reconnect: Callable[[], Any] | None = None) -> WorkerTurnStopped:
         """Cancel the execution on the worker and wait until it has ended.
@@ -417,7 +566,7 @@ class _Relay:
             clock.sent()
 
         def ended() -> WorkerTurnStopped | None:
-            if self.status in _LIVE_STATUSES or not self.status:
+            if self.status not in TERMINAL_EXECUTION_STATUSES:
                 return None
             return WorkerTurnStopped(True, self.status)
 
@@ -470,10 +619,9 @@ class _Relay:
                         opened.append(candidate)
                         try:
                             self.query_state(candidate)
-                        except ConnectionClosed:
+                        except (ConnectionClosed, OSError):
                             continue
                         ws = candidate
-                        self.reattached = True
                         return True
                 time.sleep(max(0.0, min(_REATTACH_INTERVAL_S, remaining())))
             return False
@@ -481,7 +629,7 @@ class _Relay:
         def unconfirmed() -> WorkerTurnStopped:
             waited = clock.waited()
             if not self.execution_id:
-                detail = "the worker had not taken the turn yet"
+                detail = "the worker did not confirm whether it had taken the turn"
             elif ws is None:
                 detail = "no worker was reachable to stop the turn"
             elif clock.sent_at is None:
@@ -493,6 +641,9 @@ class _Relay:
 
         try:
             while True:
+                done = ended()
+                if done is not None:
+                    return done
                 try:
                     if ws is None:
                         if not reach():
@@ -501,7 +652,7 @@ class _Relay:
                         send_if_due()
                     done = self._stop_wait(ws, command_id, send_if_due, refused_by_request,
                                            ended, remaining, noted)
-                except ConnectionClosed as exc:
+                except (ConnectionClosed, OSError) as exc:
                     if not self.execution_id:
                         return WorkerTurnStopped(
                             False, self.status or "",
@@ -517,7 +668,7 @@ class _Relay:
                 if done == "stale":
                     if stale_left > 0 and "cancel_ignores_version" not in self.capabilities:
                         stale_left -= 1
-                        send_cancel()
+                        to_send = True
                         continue
                     return WorkerTurnStopped(
                         False, self.status or "", "the worker refused the stop (stale_version)")
@@ -562,21 +713,30 @@ class _Relay:
                 send_if_due()
                 continue
             if kind == "chat_ack":
-                if self._answers_this_send(data) and not self.execution_id:
-                    self._take_ack(data)
+                if self._take_ack(data):
+                    send_if_due()
+                continue
+            if kind == "chat_response" and self._admission_response(data, stopping=True):
+                done = ended()
+                if done is not None:
+                    return done
+                if self.execution_id:
                     send_if_due()
                 continue
             if not self.execution_id:
                 if kind == "execution.command.updated":
                     command = frame.get("command") or data.get("command") or {}
-                    if command.get("command_id") == command_id and command.get("status") == "rejected":
+                    if (isinstance(command, dict) and command.get("command_id") == command_id
+                            and command.get("session_id") in (None, self.session_id)
+                            and command.get("client_request_id") in (None, self.request_id)
+                            and command.get("status") == "rejected"):
                         refused_by_request()
                     continue
-                # The turn was refused before it started: nothing runs.
-                if kind == "action_error":
-                    return WorkerTurnStopped(True, "refused")
-                if kind == "operation_error" and data.get("session_id") in (None, self.session_id):
-                    return WorkerTurnStopped(True, "refused")
+                answer = self._gateway_answer(frame)
+                if answer is not None:
+                    if answer.refused:
+                        return WorkerTurnStopped(True, "refused")
+                    return WorkerTurnStopped(False, "", "the Worker did not confirm admission")
                 if kind == "chat_response" and self._answers_this_send(data):
                     if data.get("type") == "error":
                         return WorkerTurnStopped(True, "refused")
@@ -584,20 +744,23 @@ class _Relay:
                         # A slash command the worker answered itself.
                         return WorkerTurnStopped(True, "completed")
                 continue
+            if not self._for_execution(frame, data):
+                continue
             if kind == "execution.updated":
                 self._observe(frame.get("execution") or data.get("execution"))
                 send_if_due()
             elif kind == "execution.replay":
-                if (frame.get("execution_id") or data.get("execution_id")) != self.execution_id:
-                    continue
                 if frame.get("error"):
                     return WorkerTurnStopped(
                         False, "", f"the worker no longer knows the turn ({frame['error']})")
-                self._observe(frame.get("snapshot") or data.get("snapshot"))
+                if not self._observe(frame.get("snapshot") or data.get("snapshot")):
+                    continue
                 send_if_due()
             elif kind == "execution.command.updated":
                 command = frame.get("command") or data.get("command") or {}
-                if command.get("command_id") != command_id:
+                if (not isinstance(command, dict) or command.get("command_id") != command_id
+                        or command.get("execution_id") not in (None, self.execution_id)
+                        or command.get("session_id") not in (None, self.session_id)):
                     continue
                 self._observe(frame.get("execution") or data.get("execution"))
                 if command.get("status") == "rejected":
@@ -619,7 +782,7 @@ class _Relay:
                     # received still say it.
                     try:
                         self.query_state(ws)
-                    except ConnectionClosed:
+                    except (ConnectionClosed, OSError):
                         pass
                 continue
             else:
@@ -628,9 +791,17 @@ class _Relay:
             if done is not None:
                 return done
 
+    def _begin_read(self) -> None:
+        self.read_deadline = time.monotonic() + _READ_TIMEOUT_S
+        if self.recovery_deadline is not None:
+            self.read_deadline = min(self.read_deadline, self.recovery_deadline)
+
     def query_state(self, ws) -> None:
         """Ask the worker where the execution stands; the answer is an
         ``execution.replay`` frame."""
+        self.awaiting_reply = False
+        self.next_snapshot = None
+        self._begin_read()
         ws.send(json.dumps({
             "action": "execution.replay",
             "execution_id": self.execution_id,
@@ -640,7 +811,7 @@ class _Relay:
 
     @property
     def assistant_msg_id(self) -> str:
-        return f"{self.msg_id}_reply" if self.msg_id else ""
+        return self.reply_id or (f"{self.msg_id}_reply" if self.msg_id else "")
 
     # -- the loop ----------------------------------------------------------
 
@@ -659,22 +830,42 @@ class _Relay:
             # Ctrl-C or SIGTERM, wherever in the loop it landed.
             raise self.stop(ws, reconnect) from None
 
+    def _poll(self, ws) -> float:
+        """Deadlines run even on a busy socket carrying unrelated conversation frames."""
+        now = time.monotonic()
+        if self.pending is not None:
+            if now >= self.pending.deadline:
+                raise self.unknown("The Worker did not acknowledge this request within 20 seconds")
+            return self.pending.poll(ws, now)
+        if self.read_deadline is not None:
+            if now >= self.read_deadline:
+                raise self.unconfirmed("The Worker did not return the requested state or reply")
+            return min(_SIGNAL_POLL_S, self.read_deadline - now)
+        if self.next_snapshot is not None:
+            if now >= self.next_snapshot:
+                # A socket that remained live until the next scheduled
+                # read has recovered. Brief reconnects share one deadline.
+                if self.status in _LIVE_STATUSES:
+                    self.recovery_deadline = None
+                self.query_state(ws)
+            else:
+                return min(_SIGNAL_POLL_S, self.next_snapshot - now)
+        return _SIGNAL_POLL_S
+
     def _follow(self, ws) -> WorkerTurn:
-        heard = time.monotonic()
         while True:
-            wait = _SIGNAL_POLL_S
-            if self.reattached:
-                wait = max(0.0, min(wait, heard + _SNAPSHOT_INTERVAL_S - time.monotonic()))
+            unrecorded = self.ending.given_up()
+            if unrecorded is not None:
+                raise WorkerTurnError(unrecorded, code="ending_not_recorded")
+            # _poll may send a pending retry or a state query. Once the
+            # caller stops waiting, neither should leave this socket.
+            self._check_reply_deadline()
+            wait = self.reply_deadline.limit(self._poll(ws))
             try:
                 raw = ws.recv(timeout=wait)
             except TimeoutError:
-                if self.reattached and time.monotonic() - heard >= _SNAPSHOT_INTERVAL_S:
-                    # Quiet socket after a reattach: the turn may have ended
-                    # with frames this socket never saw.
-                    self.query_state(ws)
-                    heard = time.monotonic()
                 continue
-            heard = time.monotonic()
+            self._check_reply_deadline()
             try:
                 frame = json.loads(raw)
             except (TypeError, ValueError):
@@ -690,27 +881,28 @@ class _Relay:
                 self._note_capabilities(data, frame.get("server"))
                 continue
             if kind == "chat_ack":
-                if self._answers_this_send(data):
-                    self._take_ack(data)
+                self._take_ack(data)
                 continue
             if kind == "execution.updated":
-                self._observe(frame.get("execution") or data.get("execution"))
+                if (self._for_execution(frame, data)
+                        and self._observe(frame.get("execution") or data.get("execution"))
+                        and self.status not in _LIVE_STATUSES
+                        and self.read_deadline is None):
+                    # A terminal status may arrive without its chat result.
+                    due = time.monotonic() + _SIGNAL_POLL_S
+                    self.next_snapshot = min(self.next_snapshot or due, due)
+                self.ending.observe(frame, self.execution_id)
                 continue
-            if kind == "action_error":
-                raise WorkerTurnError(
-                    str(frame.get("message") or data.get("message")
-                        or "the worker refused the turn"),
-                    code=frame.get("code") or data.get("code"),
-                )
-            if kind == "operation_error":
-                if data.get("session_id") in (None, self.session_id):
-                    raise WorkerTurnError(
-                        str(data.get("message") or "the worker refused the turn"),
-                        code=data.get("code"),
-                    )
+            if kind in ("error", "action_error", "operation_error"):
+                answer = self._gateway_answer(frame)
+                if answer is not None and answer.refused:
+                    raise WorkerTurnError(answer.message, code=answer.code, kind=answer.code,
+                                          retryable=answer.retryable)
+                if answer is not None:
+                    raise self.unknown("The Worker failed while handling this request")
                 continue
             if kind == "execution.replay":
-                if (frame.get("execution_id") or data.get("execution_id")) != self.execution_id:
+                if self.awaiting_reply or not self._for_execution(frame, data):
                     continue
                 self._on_state(ws, frame)
                 continue
@@ -720,15 +912,26 @@ class _Relay:
                 continue
             if kind != "chat_response" or data.get("session_id") != self.session_id:
                 continue
+            was_bound = self.execution_id is not None
+            if self._admission_response(data, stopping=False):
+                if self.execution_id and not was_bound:
+                    self.query_state(ws)
+                continue
             if self._other_turn(data):
                 continue
-            if not self.execution_id and data.get("client_request_id") != self.request_id:
-                # Before the ack names the turn, only a frame echoing this
-                # send is about it (a refusal, a slash command's answer);
-                # another branch of the session may end or stop meanwhile.
+            what = data.get("type")
+            if not self.execution_id:
+                if what not in ("error", "local_command"):
+                    continue
+                if data.get("code") == "request_conflict":
+                    raise WorkerTurnError(
+                        f"Request {self.request_id} is already in use for different input. "
+                        f"Check session {self.session_id} before sending again.",
+                        code="request_conflict", kind="request_conflict", retryable=False,
+                    )
+            elif what == "local_command":
                 continue
 
-            what = data.get("type")
             if what == "stream_event":
                 event = data.get("event")
                 if isinstance(event, dict):
@@ -770,8 +973,6 @@ class _Relay:
                     local_command=str(data.get("command") or "") or None,
                 )
             elif what == "error":
-                if not self._answers_this_send(data):
-                    continue
                 raise WorkerTurnError(
                     str(data.get("content") or data.get("message") or "turn failed"),
                     code=data.get("code"),
@@ -796,7 +997,7 @@ class _Relay:
                 }, ensure_ascii=False))
 
     def _on_state(self, ws, frame: dict) -> None:
-        """Act on the execution's state read after a reattach.
+        """Act on the state of an acknowledged execution.
 
         A live execution is followed on; one that ended while no socket was
         open ends the relay the way its frames would have: the reply is read
@@ -804,27 +1005,29 @@ class _Relay:
         """
         error = frame.get("error")
         if error:
-            raise WorkerTurnError(
-                f"the worker no longer knows the turn's execution ({error}); "
-                "the Web UI shows the session"
-            )
-        snapshot = frame.get("snapshot")
-        if not isinstance(snapshot, dict):
-            snapshot = {}
-        self._observe(snapshot)
-        status = str(snapshot.get("status") or "")
-        reason = snapshot.get("reason_code")
-        if status in _LIVE_STATUSES or not status:
+            raise self.unconfirmed(f"The Worker no longer knows this execution ({error})")
+        data = frame.get("data") if isinstance(frame.get("data"), dict) else {}
+        snapshot = frame.get("snapshot") or data.get("snapshot")
+        if not self._observe(snapshot):
+            return
+        self.read_deadline = None
+        status, reason = self.status, self.reason_code
+        if status in _LIVE_STATUSES:
+            self.next_snapshot = time.monotonic() + _SNAPSHOT_INTERVAL_S
             return
         if status == "completed":
-            if not self.awaiting_reply:
-                self.awaiting_reply = True
-                ws.send(json.dumps({"action": "load_session", "session_id": self.session_id}))
+            self.awaiting_reply = True
+            self._begin_read()
+            ws.send(json.dumps({"action": "load_session", "session_id": self.session_id}))
             return
         if status == "cancelled":
             raise WorkerTurnCancelled("cancelled")
-        if status == "interrupted" and self._follows_restart(ws):
-            return
+        if status == "interrupted":
+            # A verified interruption hands off to the restart intent's
+            # independent, bounded settlement wait.
+            self.recovery_deadline = None
+            if self._follows_restart(ws):
+                return
         if status == "reconciliation_required":
             raise WorkerTurnError(
                 "the turn stopped: an operation's outcome is unknown and needs "
@@ -873,10 +1076,12 @@ class _Relay:
         """
         self.execution_id = execution_id
         self.msg_id = f"{execution_id}_user"
+        self.reply_id = f"{self.msg_id}_reply"
         self.status = None
         self.reason_code = None
         self.status_version = None
         self.restarted = True
+        self.ending.restart()
         if self.on_status is not None:
             self.on_status("restarted", "worker_restart", {"execution_id": execution_id})
         self.query_state(ws)
@@ -884,18 +1089,18 @@ class _Relay:
     def _reply_from_session(self, data: dict) -> WorkerTurn:
         wanted = self.assistant_msg_id
         for row in data.get("messages") or ():
-            if isinstance(row, dict) and row.get("id") == wanted:
+            if (isinstance(row, dict) and row.get("id") == wanted
+                    and row.get("role") == "assistant"
+                    and row.get("execution_id") in (None, self.execution_id)):
                 return WorkerTurn(
                     reply=_reply_text(row.get("content")),
                     session_id=self.session_id,
                     msg_id=self.msg_id or "",
                     assistant_msg_id=wanted,
+                    from_session=True,
                     restarted=self.restarted,
                 )
-        raise WorkerTurnError(
-            "the turn finished while the worker restarted, but its reply is not "
-            "in the session; the Web UI shows what happened"
-        )
+        raise self.unconfirmed("The execution finished but its reply could not be recovered")
 
 
 def _restart_continuation(execution_id: str) -> tuple[str, str | None]:
@@ -946,9 +1151,15 @@ def _reattach(relay: _Relay, resolve: Callable[[], Any], closed: Exception):
     Returns an open socket on which the execution's state has been asked
     for, or raises :class:`WorkerTurnError` once the window passes.
     """
-    deadline = time.monotonic() + _REATTACH_WINDOW_S
-    while time.monotonic() < deadline:
-        time.sleep(_REATTACH_INTERVAL_S)
+    if relay.recovery_deadline is None:
+        relay.recovery_deadline = time.monotonic() + _REATTACH_WINDOW_S
+    deadline = relay.recovery_deadline
+    if relay.reply_deadline.until is not None:
+        deadline = min(deadline, relay.reply_deadline.until)
+    while (left := deadline - time.monotonic()) > 0:
+        time.sleep(min(left, _REATTACH_INTERVAL_S))
+        if time.monotonic() >= deadline:
+            break
         try:
             endpoint = resolve()
         except Exception:  # noqa: BLE001 - the worker's state files mid-write
@@ -956,21 +1167,18 @@ def _reattach(relay: _Relay, resolve: Callable[[], Any], closed: Exception):
         if endpoint is None:
             continue
         try:
-            ws = _open(endpoint)
+            ws = _open_for_reply(endpoint, relay.reply_deadline)
         except WorkerTurnError:
             continue
-        relay.reattached = True
+        relay.ending.restart()
         try:
             relay.query_state(ws)
         except Exception:  # noqa: BLE001 - closed again at once; try the next
-            ws.close()
+            _close(ws, relay.reply_deadline)
             continue
         return ws
-    raise WorkerTurnError(
-        "the worker closed the connection before the turn finished "
-        f"({closed}) and none came back within {int(_REATTACH_WINDOW_S)} s; "
-        "the turn continues on the worker and the Web UI shows it"
-    ) from closed
+    relay._check_reply_deadline()
+    raise relay.unconfirmed("The Worker connection could not be restored") from closed
 
 
 def run_turn_via_worker(
@@ -987,6 +1195,7 @@ def run_turn_via_worker(
     ask: Callable[[str, str], str | None] | None = _terminal_ask,
     reconnect: Callable[[], Any] | None = None,
     on_stop: Callable[[], threading.Event] | None = None,
+    on_request: Callable[[str], None] | None = None,
     on_execution: Callable[[str], None] | None = None,
     effort: str | None = None,
     on_server: Callable[[dict], None] | None = None,
@@ -997,6 +1206,7 @@ def run_turn_via_worker(
     on_notice: Callable[[dict], None] | None = None,
     on_stream_event: Callable[[dict], None] | None = None,
     on_status: Callable[[str, str | None, dict], None] | None = None,
+    reply_deadline: ReplyDeadline | None = None,
 ) -> WorkerTurn:
     """Send one chat turn to the worker and wait for its result.
 
@@ -1012,8 +1222,8 @@ def run_turn_via_worker(
     execution stands and follows it to its end; a turn that finished in the
     meantime has its reply read from the session.
 
-    Raises :class:`WorkerTurnError` for an error frame, an ``action_error``
-    or ``operation_error`` that answers the send, a socket that closes
+    Raises :class:`WorkerTurnError` for an error frame, for the refusal or
+    the failure of the send (``interfaces/send_refusal.py``), a socket that closes
     before the ack, a worker that does not come back in time, or an
     execution that failed or was interrupted while no socket was open;
     :class:`WorkerTurnCancelled` when the execution was cancelled
@@ -1075,25 +1285,32 @@ def run_turn_via_worker(
         command["response_format"] = payload
 
     relay = _Relay(session_id, request_id, on_text, ask, on_stop, on_execution, on_server,
-                   on_ack, on_notice, on_stream_event=on_stream_event, on_status=on_status)
+                   on_ack, on_notice, on_stream_event=on_stream_event, on_status=on_status,
+                   reply_deadline=reply_deadline)
     find = reconnect or resolve_worker
-    ws = _open(endpoint)
+    ws = _open_for_reply(endpoint, relay.reply_deadline)
     try:
-        ws.send(json.dumps(command, ensure_ascii=False))
+        relay.pending = _PendingSend(command, time.monotonic() + _ACK_TIMEOUT_S)
+        if on_request is not None:
+            on_request(request_id)
+        try:
+            relay.pending.write(ws)
+        except KeyboardInterrupt:
+            raise relay.stop(ws, find) from None
+        except (ConnectionClosed, OSError) as exc:
+            raise relay.unknown("The connection failed while sending the request") from exc
         while True:
             try:
                 turn = relay.follow(ws, find)
                 return dataclasses.replace(
                     turn, worker_version=relay.worker_version,
                     worker_capabilities=frozenset(relay.capabilities))
-            except ConnectionClosed as exc:
-                ws.close()
+            except (ConnectionClosed, OSError) as exc:
+                _close(ws, relay.reply_deadline)
                 ws = None
+                relay._check_reply_deadline()
                 if not relay.execution_id:
-                    raise WorkerTurnError(
-                        "the worker closed the connection before the turn "
-                        f"started ({exc})"
-                    ) from exc
+                    raise relay.unknown("The connection closed before acknowledgement") from exc
                 try:
                     ws = _reattach(relay, find, exc)
                 except WorkerTurnStopped:
@@ -1104,31 +1321,45 @@ def run_turn_via_worker(
                     raise relay.stop(None, find) from None
     finally:
         if ws is not None:
-            ws.close()
+            _close(ws, relay.reply_deadline)
 
 
 def compact_via_worker(endpoint, session_id: str, *,
-                       keep_recent_tokens: int | None = None) -> str:
+                       keep_recent_tokens: int | None = None,
+                       reply_deadline: ReplyDeadline | None = None) -> str:
     """Compact ``session_id`` on the Worker, as the Web UI's ``/compact``
     does (the ``compact`` action), and wait for it to end. Returns what the
     Worker said; raises :class:`WorkerTurnError` for a refusal or a failed
     compaction."""
-    command: dict[str, Any] = {"action": "compact", "session_id": session_id}
+    request_id = uuid.uuid4().hex
+    command: dict[str, Any] = {"action": "compact", "session_id": session_id, "request_id": request_id}
     if keep_recent_tokens is not None:
         command["keep_recent_tokens"] = keep_recent_tokens
-    ws = _open(endpoint)
+    deadline = reply_deadline or ReplyDeadline()
+    ws = _open_for_reply(endpoint, deadline)
     try:
         ws.send(json.dumps(command))
-        while True:
+        while not deadline.expired():
             try:
-                raw = ws.recv(timeout=_SIGNAL_POLL_S)
+                raw = ws.recv(timeout=deadline.limit(_SIGNAL_POLL_S))
             except TimeoutError:
                 continue
+            if deadline.expired():
+                break
             try:
                 frame = json.loads(raw)
             except (TypeError, ValueError):
                 continue
-            if not isinstance(frame, dict) or frame.get("type") != "chat_response":
+            if not isinstance(frame, dict):
+                continue
+            answer = send_answer(frame, action="compact", session_id=session_id, request_id=request_id)
+            if answer is not None and answer.refused:
+                raise WorkerTurnError(f"The compaction was not started ({answer.code}).", code=answer.code,
+                                      kind=answer.code, retryable=answer.retryable)
+            if answer is not None:
+                raise WorkerTurnError("The Worker failed while handling the compaction.",
+                                      code=answer.code or None, kind="admission_unknown", retryable=False)
+            if frame.get("type") != "chat_response":
                 continue
             data = frame.get("data") if isinstance(frame.get("data"), dict) else {}
             if data.get("session_id") not in (None, session_id):
@@ -1142,8 +1373,12 @@ def compact_via_worker(endpoint, session_id: str, *,
                 raise WorkerTurnError(
                     str(data.get("error") or data.get("content") or "compact failed"),
                     code=data.get("code"), kind=data.get("kind"))
+        raise WorkerTurnError(
+            "Timed out waiting for compaction. The Worker may still be running it.",
+            kind="admission_unknown", reason="timeout", retryable=False,
+        )
     finally:
-        ws.close()
+        _close(ws, deadline)
 
 
 #: The name this command gives itself in a ``chat`` command.

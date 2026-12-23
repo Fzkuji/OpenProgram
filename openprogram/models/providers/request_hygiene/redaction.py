@@ -222,6 +222,7 @@ def restoring_stream(inner: Any, vault: Vault) -> Any:
                         ))
                 out.push(restored(ev))
                 if etype in ("done", "error"):
+                    await close_stream(inner, timeout=0.5)
                     return
             out.fail(RuntimeError("stream ended without a final message"))
         except BaseException as exc:  # noqa: BLE001

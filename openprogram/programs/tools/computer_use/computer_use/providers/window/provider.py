@@ -211,47 +211,24 @@ class AppProvider(Provider):
         with front.kept(front.named(app) if app else None):
             yield
 
-    def _note_window(self, computer, app: str, call: Call, observation=None) -> None:
-        """Announce the operated window and its optional PNG screenshot to the conversation preview."""
+    @staticmethod
+    def _note_window(call: Call, observation, *, whole: bool = True) -> None:
+        """Publish only the identity reported by this read, never another cached window."""
+        if observation is None:
+            return
         try:
-            wid = getattr(observation, "window_id", 0) or 0
-            pid = getattr(observation, "pid", 0) or 0
-            app_name = str(getattr(observation, "app", "") or app or "").strip()
-            window_title = str(getattr(observation, "window_title", "") or "").strip()
-            image = getattr(observation, "image", None)
-            if not wid:
-                held = getattr(computer, "_states", None)
-                if isinstance(held, dict):
-                    with getattr(computer, "_lock", None) or nullcontext():
-                        states = [
-                            state for key, state in held.items()
-                            if isinstance(key, tuple) and key and key[0] == call.agent
-                            and (not pid or getattr(state, "pid", 0) == pid)
-                        ]
-                    for state in reversed(states):
-                        candidate = getattr(state, "window_id", 0) or 0
-                        if type(candidate) is int and candidate > 0:
-                            wid = candidate
-                            pid = pid or int(getattr(state, "pid", 0) or 0)
-                            window_title = window_title or str(getattr(state, "window_title", "") or "").strip()
-                            break
-            if type(wid) is not int or wid <= 0 or not app_name:
+            wid, pid, app_name = observation.window_id, observation.pid, observation.app
+            if (type(wid) is not int or wid <= 0 or type(pid) is not int or pid <= 0
+                    or not isinstance(app_name, str) or not app_name.strip()):
                 return
             from openprogram.host.resources.native_window import note_operated_window
-            payload: dict = {
-                "window": {
-                    "window_id": wid,
-                    "pid": int(pid) if isinstance(pid, int) else 0,
-                    "app_name": app_name,
-                    **({"window_title": window_title} if window_title else {}),
-                },
-            }
-            if isinstance(image, bytes) and image:
-                payload["frame"] = image
+            payload = {"window": {"window_id": wid, "pid": pid, "app_name": app_name,
+                                  "window_title": observation.window_title}}
+            if whole and isinstance(observation.image, bytes) and observation.image:
+                payload["frame"] = observation.image
             note_operated_window(payload, session_id=call.conversation)
         except Exception:
             _log.debug("failed to record operated native window", exc_info=True)
-            return
 
     def list(self, kind: str, subject: dict, args: dict, call: Call) -> ToolReturn:
         base = _base()
@@ -276,24 +253,26 @@ class AppProvider(Provider):
         if include == "all" and not call.images:
             include = "tree"
         full = bool(options.get("full"))
+        window, window_id = subject.get("window"), subject.get("window_id")
         base = _base()
         try:
             computer = self._computer()
             with self._kept(app), _turn(self._key(computer, app), app, call.agent) as turn:
                 try:
-                    observation = computer.get_state(call.agent, app, window=subject.get("window") or None,
-                                                     window_id=subject.get("window_id"), full=full,
+                    observation = computer.get_state(call.agent, app, window=window, window_id=window_id, full=full,
                                                      as_diff=not full, include=include, claim=self._claim(call))
                 except base.NotAnswering as exc:
-                    # The app stayed busy for the whole read: a picture of its front window, when there is one.
+                    # The busy screenshot only identifies the front window of the app.
+                    if window not in (None, "") or window_id not in (None, "", 0):
+                        raise
                     shot = getattr(computer, "busy_screenshot", None) if (include != "tree" and call.images) else None
                     observation = shot(call.agent, app, exc) if callable(shot) else None
                     if observation is None:
                         raise
                     trace.recovered("busy_screenshot")
-                    self._note_window(computer, app, call, observation)
+                    self._note_window(call, observation)
                     return ToolReturn(text=observation.text, images=_images(observation, call))
-                self._note_window(computer, app, call, observation)
+                self._note_window(call, observation)
                 return ToolReturn(text=turn.state(observation.text), images=_images(observation, call))
         except base.ComputerUseError as exc:
             return _failed(exc)
@@ -336,6 +315,7 @@ class AppProvider(Provider):
             if action == "find":
                 query_text = step.get("text") or ""
                 query_role = step.get("role") or ""
+                prefix = ""
                 try:
                     text = computer.find(call.agent, app, query_text, query_role)
                 except base.NotDispatched as exc:
@@ -346,21 +326,18 @@ class AppProvider(Provider):
                                                      claim=self._claim(call), launch=False)
                     trace.recovered("auto_read")
                     text = computer.find(call.agent, app, query_text, query_role)
-                    self._note_window(computer, app, call, observation)
-                    return ToolReturn(text=f"{observation.text}\n\n{text}")
-                self._note_window(computer, app, call)
-                return ToolReturn(text=text)
+                    prefix = observation.text + "\n\n"
+                self._note_window(call, getattr(text, "window", None))
+                return ToolReturn(text=prefix + text)
             if action == "zoom":
                 observation = computer.zoom(call.agent, app, step.get("x"), step.get("y"), step.get("width"),
                                             step.get("height"))
-                self._note_window(computer, app, call)
+                self._note_window(call, observation, whole=False)
                 return ToolReturn(text=observation.text, images=_images(observation, call))
             if action == "start_audio_recording":
                 text = computer.start_audio(call.agent, app, step.get("max_duration"))
-                self._note_window(computer, app, call)
                 return ToolReturn(text=text)
             clip = computer.stop_audio(call.agent, app)
-            self._note_window(computer, app, call)
             # Models that accept audio input hear the recording itself; others get the text.
             return ToolReturn(
                 text=_clip_text(
@@ -401,7 +378,6 @@ class AppProvider(Provider):
                 summary = self._step(computer, app, subject, action, step, call, run, foreground=use_fg)
             except errors.OutcomeUnknown as exc:
                 trace.fail_error(exc)
-                self._note_window(computer, app, call)
                 return ToolReturn(text=exc.text(), is_error=True)
             except errors.Timeout:
                 # Only wait(text) checks the deadline inside a step, and it sends nothing.
@@ -437,7 +413,6 @@ class AppProvider(Provider):
                 tally = [f"{len(done)} of {len(steps)} steps done."] if batch else []
                 return ToolReturn(text="\n".join([*done, failure, *tally]), is_error=True,
                                   json_data={"action_dispatched": False} if untouched else None)
-            self._note_window(computer, app, call)
             return ToolReturn(text="\n".join(done))
         head = ("Done:\n" + "\n".join(done)) if batch else f"Done: {done[0]}."
         if failure:
@@ -446,7 +421,6 @@ class AppProvider(Provider):
             head += f"\n{len(done)} of {len(steps)} steps done."
         if silent:
             # The app stopped answering between two steps: the error says so, and there is no state to read.
-            self._note_window(computer, app, call)
             return ToolReturn(text=head, is_error=True)
         try:
             computer.settle(call.agent, app)
@@ -454,7 +428,6 @@ class AppProvider(Provider):
                                              claim=self._claim(call))
         except base.NotAnswering as exc:
             # The steps went out and the app is still carrying them out, so there is no state to return yet.
-            self._note_window(computer, app, call)
             unknown = errors.OutcomeUnknown(
                 f"{exc.app} has not answered since ({exc.seconds:.0f} s): it is still carrying the last step out, "
                 "so its state could not be read. Do not repeat the step; wait (action wait), then read it with "
@@ -464,7 +437,7 @@ class AppProvider(Provider):
             # The steps went out; what they left cannot be read (the app quit, the screen locked). They stay done.
             return ToolReturn(text=f"{head}\n\nIts state could not be read afterwards: {_line(exc)}",
                               is_error=bool(failure))
-        self._note_window(computer, app, call, observation)
+        self._note_window(call, observation)
         return ToolReturn(text=turn.state(f"{head}\n\n{observation.text}"), images=_images(observation, call),
                           is_error=bool(failure))
 
@@ -482,7 +455,7 @@ class AppProvider(Provider):
             return ToolReturn(text=(f"{progress}\n" if progress else "") + f"{gone.text()}\nThe state could not be "
                                    f"read: {_line(failure)}", is_error=True,
                               json_data={"action_dispatched": changed})
-        self._note_window(computer, app, call, observation)
+        self._note_window(call, observation)
         text = (f"{progress}\n" if progress else "") + f"{gone.text()}\n\n{observation.text}"
         return ToolReturn(text=turn.state(text), images=_images(observation, call), is_error=True,
                           json_data={"status": "observation_required", "action_dispatched": changed,
@@ -561,7 +534,7 @@ class AppProvider(Provider):
             call.check()
             observation = computer.get_state(call.agent, app, full=True, as_diff=False, include="tree",
                                              claim=self._claim(call))
-            self._note_window(computer, app, call, observation)
+            self._note_window(call, observation)
             seen = observation.text
             if observation.sparse and wanted not in " ".join(seen.split()).lower():
                 # A window with little tree lists the text of its screenshot, read only with a screenshot; on
@@ -569,7 +542,7 @@ class AppProvider(Provider):
                 try:
                     shot_obs = computer.get_state(call.agent, app, include="screenshot",
                                                   claim=self._claim(call))
-                    self._note_window(computer, app, call, shot_obs)
+                    self._note_window(call, shot_obs)
                     seen += "\n" + shot_obs.text
                 except base.NotAnswering:
                     raise

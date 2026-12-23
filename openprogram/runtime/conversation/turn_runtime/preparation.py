@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from openprogram.runtime.conversation.turn_runtime.turn_writer import TurnWriter
 
 _log = logging.getLogger(__name__)
+_code_context_failures: set[str] = set()
 
 RUNTIME_SOURCES = frozenset({"job_followup", "merge_turn", "process_exit"})
 
@@ -61,15 +62,27 @@ def _prefetch_code_context(
     *,
     req: "TurnRequest",
     session: dict[str, Any],
+    db,
 ) -> str:
-    """Return compact query-focused symbol matches from already-indexed owner workspace repos."""
+    """Where the names a message writes as code are defined, from an index the project already has.
+
+    ``OPENPROGRAM_PROACTIVE_CODE_PREFETCH=0`` turns it off.
+    """
     import hashlib
     import os
     from pathlib import Path
-    import re
     from openprogram.host import sandbox
+    from openprogram.runtime.conversation.model_tools import load_agent_profile, resolve_tools
+    from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
+    from openprogram.runtime.conversation.turn_runtime.turn_context import (
+        sandbox_override_for_turn, worktree_for_turn,
+    )
+    from openprogram.models.providers.types import ToolCall
+    from openprogram.runtime.tool_calls import limits
+    from openprogram.state.store.project.project_store import DEFAULT_PROJECT_ID, project_for_session
+    from openprogram.state.worktree.context import current_worktree_path
     from openprogram.state.authority import normalize_authority
-    from openprogram.state.code_index import get_pooled_repo_index
+    from openprogram.state.code_index import get_pooled_repo_index, names_as_code
     from openprogram.state.paths import get_state_dir
     from openprogram.state.relational import configured_relational_dialect
     from openprogram.state.safeguards.taint_ledger import contains_secret_material
@@ -80,19 +93,29 @@ def _prefetch_code_context(
     if normalize_authority(req).get("authority_tier") != "owner":
         return ""
     clean_q = str(query or "").strip()
-    if len(clean_q) < 12:
+    if not names_as_code(clean_q)[0]:
         return ""
-    if not re.search(r"[A-Za-z0-9_]{3,}(?:\.[A-Za-z0-9_]+|_[A-Za-z0-9_]+|[A-Z][a-z]+|\(\))", clean_q):
+    # work_dir binds a session to a project at creation. Re-resolve the
+    # binding for this branch, never a path supplied by a turn or stale
+    # session metadata. An unbound chat must not search the home directory.
+    project_id = session.get("project_id")
+    if not project_id or project_id == DEFAULT_PROJECT_ID:
         return ""
-    raw_wd = (
-        getattr(req, "workdir", None)
-        or getattr(req, "workspace_dir", None)
-        or (session or {}).get("workdir")
-        or (session or {}).get("workspace_dir")
-    )
-    if not raw_wd:
+    project = project_for_session(req.session_id)
+    if project is None or project.id != project_id:
         return ""
-    root = Path(str(raw_wd)).resolve()
+    directory = project_workdir_for(req.session_id)
+    if directory is None:
+        return ""
+    tree = worktree_for_turn(req)
+    if tree is not None and tree.parent_session != req.session_id:
+        return ""
+    root = Path(tree.worktree_path if tree else directory).resolve()
+    # A production Job may have bound its own directory before preparation.
+    # A conflicting or unregistered binding never falls back to the project.
+    bound = current_worktree_path()
+    if bound is not None and Path(bound).resolve() != root:
+        return ""
     if not root.is_dir():
         return ""
     repo_hash = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]
@@ -102,10 +125,20 @@ def _prefetch_code_context(
             return ""
 
     idx = get_pooled_repo_index(root, refresh=False)
-    hits = idx.hybrid_search(clean_q, top_k=4)
+    hits = idx.definitions_named_in(clean_q, limit=4)
     if not hits:
         return ""
-    policy = sandbox.SandboxPolicy()
+
+    # Preloading code must not give a tool-restricted task access it
+    # would lack if it requested the file itself.
+    profile = req.profile_snapshot if req.profile_snapshot is not None else load_agent_profile(req.agent_id)
+    tools = resolve_tools(profile, req.tools_override, source=req.source)
+    reader = next((tool for tool in tools or () if tool.name == "read"), None)
+    call = ToolCall(id="code-prefetch", name="read")
+    if reader is None or not limits.leaves_read_uncounted(reader, call):
+        return ""
+    override = sandbox_override_for_turn(req, db)
+    policy = sandbox.resolve_policy(session_enabled=override) or sandbox.SandboxPolicy()
 
     def _esc(val: str) -> str:
         return val.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -118,9 +151,19 @@ def _prefetch_code_context(
             continue
         try:
             abs_p = (root / rel).resolve()
-            if not abs_p.is_relative_to(root) or sandbox.read_is_denied(str(abs_p), policy):
+            if (not abs_p.is_relative_to(root) or not abs_p.is_file()
+                    or sandbox.read_is_denied(str(abs_p), policy)):
+                continue
+            args = {"file_path": str(abs_p)}
+            if (not limits.reads_only(reader, args) or limits.wants_approval(reader, args)
+                    or limits.refused_unasked(reader, req, call.id, args) is not None
+                    or limits.refused_unasked(reader, req, call.id, {"file_path": rel}) is not None):
                 continue
         except OSError:
+            continue
+        # The file may have been edited since it was indexed.
+        item = idx.as_it_is_now(item)
+        if item is None:
             continue
         qname = str(item.get("qualname") or item.get("name") or "")
         s_line = item.get("start_line") or item.get("line") or 0
@@ -165,8 +208,16 @@ def prepare_turn(
             peer_id=req.peer_id,
         )
         session = db.get_session(req.session_id) or {}
+    # A message the caller stored before is read with its history, once: a
+    # long conversation's rows cost more than the rest of this step.
+    at_message = None
+    if req.user_already_persisted and req.history_override is None:
+        from openprogram.runtime.context.compaction.persistence import rendered_history
+        at_message = rendered_history(db, req.session_id, head_id=user_msg_id) or None
     if req.history_override is not None:
         history = list(req.history_override)
+    elif at_message is not None and isinstance(req.branch_from, _InheritParent):
+        history = at_message
     elif isinstance(req.branch_from, _InheritParent):
         # Normal append — walk the turn's own branch: the selected one
         # unless the person selected another since it was admitted.
@@ -182,7 +233,10 @@ def prepare_turn(
         # Sibling fork — history is the branch ending at the explicit
         # parent. LLM sees what existed up to the fork point, not
         # what's currently on the active branch.
-        history = db.get_branch(req.session_id, req.branch_from)
+        # A stored message is sent with ``at_message``; the memory policy
+        # below reads no text of these rows.
+        read_branch = db.get_branch_outline if at_message is not None else db.get_branch
+        history = read_branch(req.session_id, req.branch_from)
 
     from openprogram.state.memory.policy import bind_history, stamp
     policy_history = list(history)
@@ -230,11 +284,15 @@ def prepare_turn(
             require_or_empty(exc)
             memory_prefetch = ""
         try:
-            code_ctx = _prefetch_code_context(recall_query, req=req, session=session)
+            code_ctx = _prefetch_code_context(recall_query, req=req, session=session, db=db)
             if code_ctx:
                 memory_prefetch = f"{memory_prefetch}\n\n{code_ctx}" if memory_prefetch else code_ctx
-        except Exception:
-            memory_prefetch = memory_prefetch
+        except Exception as exc:
+            # The turn goes on without it. Told once in a process for each kind of failure.
+            kind = type(exc).__name__
+            _log.log(logging.DEBUG if kind in _code_context_failures else logging.WARNING,
+                     "no code context for this turn (%s: %s)", kind, exc)
+            _code_context_failures.add(kind)
     user_msg: dict[str, Any] = {
         "id": user_msg_id,
         "role": "user",
@@ -315,6 +373,8 @@ def prepare_turn(
     beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "run_note", req.run_note or "")
     beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "application",
                                getattr(req, "application_note", None) or "")
+    beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "tool_guide",
+                               getattr(req, "guide_note", None) or "")
     if not req.restart_resume:
         # The reply this message follows was stopped: the note is written
         # now, onto this message, so every later request sends it unchanged.
@@ -444,13 +504,8 @@ def prepare_turn(
         })
     else:
         # Caller already wrote the user msg + emitted ack (webui
-        # path). Make sure history reflects that — load from DB if
-        # the caller didn't pass a history_override.
-        if req.history_override is None:
-            from openprogram.runtime.context.compaction.persistence import rendered_history
-            history = rendered_history(
-                db, req.session_id, head_id=user_msg_id,
-            ) or history
+        # path): the history is the one that ends at it.
+        history = at_message or history
     # The message is in the conversation (written here or by the chat action
     # before): a person's message can answer a decision in the pending inbox.
     from openprogram.runtime.conversation.always_on import pending as _pending

@@ -55,7 +55,7 @@ globalThis.localStorage = {
 globalThis.WebSocket = { OPEN: 1 };
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 Object.defineProperty(window, "location", {
-  value: { pathname: "/chat", hash: "" },
+  value: { pathname: "/chat", search: "", hash: "" },
   configurable: true,
 });
 window.matchMedia = () => ({
@@ -74,7 +74,10 @@ globalThis.fetch = async () => ({ ok: true, status: 200, async json() { return {
 
 const sent = [];
 const { runtimeState, setSocket } = await import("../../../lib/runtime-bridge/state.ts");
-setSocket({ readyState: WebSocket.OPEN, send(payload) { sent.push(JSON.parse(payload)); } });
+const socket = Object.assign(new window.EventTarget(), {
+  readyState: WebSocket.OPEN, send(payload) { sent.push(JSON.parse(payload)); },
+});
+setSocket(socket);
 const { disposeSessionLoads } = await import("../../../lib/runtime-bridge/session/session-load.ts");
 after(() => disposeSessionLoads(runtimeState.ws));
 
@@ -213,8 +216,19 @@ test("an early turn error with a fresh msg_id releases the send's running slot",
   assert.equal(useSessionStore.getState().runningTasks.busy?.execution_id, "e1");
 });
 
-test("deleting the open chat focuses its neighbour; the last one leaves a New chat", () => {
+test("a confirmed delete focuses the neighbour and the last one leaves a New chat", async () => {
   resetTabs();
+  const confirm = async (id) => {
+    const done = deleteSessionAndRefocus(id);
+    assert.equal(activeTab().sessionId, id);
+    const cmd = sent.at(-1);
+    assert.equal(cmd.session_id, id);
+    assert.ok(cmd.request_id);
+    socket.dispatchEvent(Object.assign(new Event("message"), {
+      data: JSON.stringify({ type: "session_delete_result", data: { ...cmd, status: "deleted" } }),
+    }));
+    await done;
+  };
   for (const id of ["A", "B", "C"]) {
     useSessionStore.getState().upsertConversation({ id, title: id });
     tabs().openSessionTab(id, id, { newTab: true });
@@ -225,17 +239,17 @@ test("deleting the open chat focuses its neighbour; the last one leaves a New ch
   tabs().openSessionTab("D", "D", { newTab: true });
   tabs().openSessionTab("E", "E");
   useSessionStore.getState().upsertConversation({ id: "E", title: "E" });
-  deleteSessionAndRefocus("E");
+  await confirm("E");
   assert.equal(activeTab().sessionId, "D");
   tabs().closeTab(activeTab().id);
   tabs().setActive(tabs().tabs.find((tab) => tab.sessionId === "B").id);
-  deleteSessionAndRefocus("B");
+  await confirm("B");
   assert.ok(sent.some((m) => m.action === "delete_session" && m.session_id === "B"));
   assert.equal(activeTab().sessionId, "C");
   assert.equal(useSessionStore.getState().conversations.B, undefined);
-  deleteSessionAndRefocus("C");
+  await confirm("C");
   assert.equal(activeTab().sessionId, "A");
-  deleteSessionAndRefocus("A");
+  await confirm("A");
   assert.equal(tabs().tabs.length, 1);
   assert.equal(activeTab().draft, true);
 });

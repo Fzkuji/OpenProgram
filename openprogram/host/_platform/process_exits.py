@@ -19,7 +19,7 @@ A PID can be reused. The process is first held by the operating system (a
 registered event, a pidfd, a handle), and only then is its birth identity
 compared with the one recorded: a process that already differs is reported
 as ended at once, and from then on the held process cannot be confused with
-another.
+another. An identity that cannot be read leaves the process watched.
 
 An exit is announced through :func:`announce_exits`, which ``changes``
 fills with its :func:`signal(topic, key)
@@ -51,7 +51,7 @@ class _Watch:
     identity: str | None
     topic: str
     key: str
-    identify: Callable[[int], str | None]
+    identify: Callable[[int], str | None] | None
 
 
 _lock = threading.Lock()
@@ -63,22 +63,18 @@ _running = False
 _announce: Callable[[str, str], None] | None = None
 
 
-def _start_token(pid: int) -> str | None:
-    from .processes import process_start_token
-    return process_start_token(pid)
-
-
 def watch_process(pid: int, identity: str | None, topic: str, key: str = "", *,
                   identify: Callable[[int], str | None] | None = None) -> None:
     """Signal ``topic`` (with ``key``) once process ``pid`` ends.
 
     ``identity`` is the birth identity recorded for it, as ``identify(pid)``
-    returns it (``process_start_token`` by default); a process with another
-    identity under that PID counts as ended. ``None`` skips the check.
+    returns it (``process_start_token`` by default), in any form
+    ``processes.same_start`` knows; a process with another identity under
+    that PID counts as ended. ``None`` skips the check.
     Watching the same process for the same topic and key again changes
     nothing.
     """
-    entry = _Watch(int(pid), identity, topic, key, identify or _start_token)
+    entry = _Watch(int(pid), identity, topic, key, identify)
     with _lock:
         if entry in _watches:
             return
@@ -138,16 +134,12 @@ def _ended(entry: _Watch) -> None:
         _announce(entry.topic, entry.key)
 
 
-def _same(entry: _Watch) -> bool:
-    """Whether ``entry``'s process still runs under its recorded identity."""
+def _other(entry: _Watch) -> bool:
+    """Whether ``entry``'s process is gone or another one has its PID."""
+    from .processes import process_alive, process_started_as
     if entry.identity is None:
-        from .processes import process_alive
-        return process_alive(entry.pid)
-    try:
-        return entry.identify(entry.pid) == entry.identity
-    except Exception:  # noqa: BLE001 - an identity that cannot be read is not a live match
-        _log.debug("identity of %s not read", entry.pid, exc_info=True)
-        return False
+        return not process_alive(entry.pid)
+    return process_started_as(entry.pid, entry.identity, entry.identify) is False
 
 
 def _run(backend: "_Backend") -> None:
@@ -163,7 +155,7 @@ def _run(backend: "_Backend") -> None:
                 held = backend.add(entry)
                 if held == GONE:
                     _ended(entry)
-                elif not _same(entry):
+                elif _other(entry):
                     backend.discard(entry)
                     _ended(entry)
                 elif held == UNHELD:
@@ -172,7 +164,7 @@ def _run(backend: "_Backend") -> None:
             if fallback:
                 now = time.monotonic()
                 if now >= next_look:
-                    for entry in [e for e in fallback if not _same(e)]:
+                    for entry in [e for e in fallback if _other(e)]:
                         fallback.discard(entry)
                         _ended(entry)
                     next_look = now + FALLBACK_SECONDS

@@ -151,6 +151,11 @@ class _Sessions:
         return [{**m, "session_id": sid} for sid in ("s2", "s1") for m in self.messages[sid]
                 if m["role"] != "tool" and pattern.search(m["content"])][:limit]
 
+    unindexed = 0
+
+    def unindexed_count(self):
+        return self.unindexed
+
     def get_session(self, sid):
         return self.rows.get(sid)
 
@@ -173,6 +178,10 @@ def test_sessions_are_searched_and_read(client, monkeypatch) -> None:
     wrong = _call(client, "sessions", "read_session", {"session": "codex:s1"})
     assert wrong["isError"]
     assert _call(client, "sessions", "search_sessions", {"query": "  "})["isError"]
+    assert "Not searched yet" not in found
+    monkeypatch.setattr(_Sessions, "unindexed", 3)
+    for query in ("login", "nobody wrote this"):  # An incomplete index is not taken for a complete one.
+        assert "Not searched yet" in _text(_call(client, "sessions", "search_sessions", {"query": query}))
 
 
 # Settings (settings_mcp_test.go)

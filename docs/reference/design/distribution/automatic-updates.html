@@ -141,7 +141,7 @@
 </tbody>
 </table>
 <p>An open page keeps the version it loaded and still gets its scripts from it. It changes over when hidden, or after 30 s without input; text being typed holds it, and an earlier part of a conversation holds it for 10 minutes.</p>
-<p>A version that cannot be compared counts as <code translate="no">app</code>. A worker that does not take new pages over within 20 s is restarted on them.</p>
+<p>A version that cannot be compared counts as <code translate="no">app</code>. A worker that does not take new pages over within 20 s is restarted on them. The <a href="dev-instance.html#what-a-deploy-restarts">development instance's deploy</a> goes by the same comparison.</p>
 
 <h2 id="never-stuck">Updating past a broken updater</h2>
 <p>Every step above runs inside the version being replaced: its <code translate="no">main.js</code> and its Python updater. When that version's updater is wrong, the release that fixes it cannot arrive, and the only way out used to be a reinstall by hand. These four paths do not depend on it:</p>

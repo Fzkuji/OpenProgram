@@ -20,6 +20,7 @@ from openprogram.models.providers.types import (
     AssistantMessage,
     EventDone,
     EventError,
+    EventRetry,
     EventStart,
     EventTextDelta,
     EventTextEnd,
@@ -91,6 +92,9 @@ class FakeProvider:
                 yield EventToolCallDelta(content_index=at, delta=json.dumps(step[3]), partial=msg())
                 content[at] = call
                 yield EventToolCallEnd(content_index=at, tool_call=call, partial=msg())
+            elif step[0] == "restart":
+                content.clear()
+                yield EventRetry(attempt=1, reason="transport", restart=True)
             elif step[0] == "error":
                 yield EventError(reason="error", error=msg("error", error_message="upstream broke",
                                                            error_reason=step[1]))
@@ -302,6 +306,28 @@ def test_anthropic_whole_reply_and_errors(client, provider) -> None:
     late = _sse(client.post("/gateway/anthropic/v1/messages", json={
         "model": REF, "max_tokens": 10, "stream": True, "messages": [{"role": "user", "content": "hi"}]}).text)
     assert late[-1][0] == "error" and late[-1][1]["error"]["type"] == "api_error"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_traced_reply_preserves_delivery_mode_on_provider_restart(client, provider, streaming, monkeypatch):
+    from openprogram.models.gateway import trace
+
+    monkeypatch.setattr(trace, "default", trace.Trace())
+    provider.replies.append([("text", "draft"), ("restart",), ("text", "replacement")])
+    reply = client.post("/gateway/anthropic/v1/messages", json={
+        "model": REF, "max_tokens": 40, "stream": streaming, "messages": [{"role": "user", "content": "hi"}],
+    })
+    assert len(provider.calls) == 1 and reply.status_code == 200
+    route, = trace.default.routes()
+    assert route.done and route.status == (502 if streaming else 200)
+    assert trace.default.totals["requests"] == 1
+    if streaming:
+        events = _sse(reply.text)
+        assert "draft" in reply.text and "replacement" not in reply.text
+        assert events[-1][0] == "error" and events[-1][1]["error"]["type"] == "api_error"
+        assert "interrupted" in events[-1][1]["error"]["message"]
+    else:
+        assert reply.json()["content"] == [{"type": "text", "text": "replacement"}]
 
 
 def test_anthropic_invalid_function_parameters_keep_upstream_status(client, monkeypatch):

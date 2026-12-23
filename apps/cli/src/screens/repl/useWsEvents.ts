@@ -6,20 +6,28 @@
  * current state without needing exhaustive-deps.
  */
 import { useEffect, useRef } from 'react';
+import { REPLY_INTERRUPTED, closeTurn, isCutOff, joinReply, openTurn, replyIdOf } from './shownTurn.js';
+import {
+  FAILED_UNANSWERED, HOLD_ASK_MS, HOLD_LIMIT_MS, MAY_HAVE_ARRIVED, NOT_ANSWERED, NOT_RECEIVED,
+  REPEAT_SEND, SEND_ATTEMPTS, UNANSWERED_NOTICE_MS, refused, runningActivity, waitingActivity, type QueueHold,
+} from './sentMessage.js';
+import { terminalStatus, type TurnLifecycle } from './turnLifecycle.js';
+import { handleAdmission, handleCommandSnapshot, handleRunningTaskEnvelope } from './turnEvents.js';
 import {
   BackendClient,
+  ChatResponseData,
   WsEnvelope,
   StatsEnvelope,
   ConnectionState,
   JobResource,
-  JobResourceView,
   JobRow,
 } from '../../ws/client.js';
+import type { CommandUpdate, TurnError } from '../../ws/wire.generated.js';
 import { Turn, type TurnBlock } from '../../components/Turn.js';
 import { trimHistoryFile } from '../../utils/history.js';
 import { randomLocalId, renderModel, stripProviderPrefix } from './helpers.js';
-import { handleChatResponse, offSelectedBranch, selectBranch } from './wsHandlers/handleChatResponse.js';
-import { branchDeletedOutcome, type BranchDeletedData } from './wsHandlers/branchDeleted.js';
+import { forgetCompaction, handleChatResponse, offSelectedBranch, selectBranch } from './wsHandlers/handleChatResponse.js';
+import { isControlError } from '../../commands/controlRequests.js';
 import { attachTodoBoard, changedTask } from './wsHandlers/streamingHelpers.js';
 import { handleChannelTurn } from './wsHandlers/handleChannelTurn.js';
 import { applyListFrame, type ConversationList } from './conversationList.js';
@@ -28,7 +36,6 @@ import type { SettingRow } from '../../components/SettingsPanel.js';
 import type {
   Activity,
   AgentInfo,
-  BranchRow,
   ChannelAccountRow,
   ChannelActivity,
   PendingAttach,
@@ -39,7 +46,6 @@ import type {
   SessionAliasRow,
   ThinkingEffort,
 } from './types.js';
-import { PERMISSION_MODES } from './types.js';
 import { formatJobResourceMessage } from '../../commands/jobResource.js';
 
 export interface LoadedBlock {
@@ -55,6 +61,7 @@ export interface LoadedBlock {
 }
 
 export interface LoadedMessage {
+  id?: string;
   role?: string;
   content?: string;
   thinking?: string | null;
@@ -73,6 +80,9 @@ function serializeLoadedInput(input: unknown): string | undefined {
   return undefined;
 }
 
+const loadedTurnId = (sessionId: string | undefined, index: number): string =>
+  `loaded-${sessionId ?? 's'}-${index}`;
+
 /** Hydrate `session_loaded.messages` including thinking & tool blocks when present. */
 export function hydrateLoadedMessages(
   sessionId: string | undefined,
@@ -84,7 +94,7 @@ export function hydrateLoadedMessages(
     const role = (
       m.role === 'assistant' ? 'assistant' : m.role === 'user' ? 'user' : 'system'
     ) as 'assistant' | 'user' | 'system';
-    const turnId = `loaded-${sessionId ?? 's'}-${i}`;
+    const turnId = loadedTurnId(sessionId, i);
     const blocks: TurnBlock[] = [];
 
     if (Array.isArray(m.blocks) && m.blocks.length > 0) {
@@ -172,11 +182,10 @@ export interface WsEventsCtx {
   setPendingDecisions: React.Dispatch<React.SetStateAction<PendingDecision[]>>;
   setChosenChannel: React.Dispatch<React.SetStateAction<string | undefined>>;
   setChosenAccount: React.Dispatch<React.SetStateAction<string | undefined>>;
-  setBranchesList: React.Dispatch<React.SetStateAction<BranchRow[]>>;
   setConversationTitle: React.Dispatch<React.SetStateAction<string | undefined>>;
   setConnState: React.Dispatch<React.SetStateAction<ConnectionState>>;
   setThinkingEffort: React.Dispatch<React.SetStateAction<ThinkingEffort>>;
-  setPermissionMode: React.Dispatch<React.SetStateAction<PermissionMode>>;
+  restorePermission: (data: Extract<WsEnvelope, { type: 'session_loaded' }>['data']) => void;
   setSearchResults: React.Dispatch<React.SetStateAction<SearchResultRow[]>>;
   setContextSearchQuery: React.Dispatch<React.SetStateAction<string>>;
   setSessionLiveByConv: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
@@ -192,9 +201,62 @@ export interface WsEventsCtx {
   agentSetRef: React.MutableRefObject<boolean>;
   sessionAliasesPrintRef: React.MutableRefObject<boolean>;
   sessionAliasesRef: React.MutableRefObject<SessionAliasRow[]>;
-  executionIdRef: React.MutableRefObject<string | undefined>;
-  executionVersionRef: React.MutableRefObject<number | undefined>;
+  turn: TurnLifecycle;
+  streamingRef: React.MutableRefObject<Turn | null>;
+  isElsewhere: (sessionId: string) => boolean;
+  isDraft: (sessionId: string) => boolean;
+  stored: (sessionId: string) => void;
+  holdRef: React.MutableRefObject<QueueHold | null>;
+  setHold: (hold: QueueHold | null) => void;
+  identifyAdmittedBranch: (sid: string, branch?: string) => void;
+  selectQueueBranch: (sid: string, branch: unknown, source: 'read' | 'checkout') => void;
 }
+
+/** The `session_loaded` frame's data as the REPL reads it. */
+interface LoadedSession {
+  id?: string;
+  request_id?: string | null;
+  run_seq?: number;
+  run_active?: boolean;
+  /** A restarted Worker has not decided whether an interrupted turn goes on. */
+  restart_undecided?: boolean;
+  title?: string;
+  messages?: LoadedMessage[];
+  provider_info?: { model?: string };
+  settings?: {
+    thinking_effort?: ThinkingEffort | null;
+    permission_mode?: PermissionMode | null;
+  };
+  active_branch_id?: string | null;
+  run_task?: { op_id?: string; op_kind?: string; reply_id?: string | null; msg_id?: string; execution_id?: string; status_version?: number } | null;
+}
+
+interface RunCheck {
+  sessionId: string;
+  requestId: string;
+  mode: 'open' | 'recover' | 'refresh';
+  retries: number;
+  resume?: string;
+  notice?: string;
+}
+
+/** How long to wait before a failed read of the conversation is repeated. */
+const LOAD_RETRY_MS = 1000;
+
+/** A turn that ended because a reply named no running one. */
+interface EndedTurn {
+  sessionId: string;
+  executionId: string | undefined;
+  marked: boolean;
+}
+
+/** The place of the row `replyId` among the hydrated `turns`, or -1. */
+function replyAt(turns: Turn[], data: LoadedSession, replyId: string | undefined): number {
+  const index = replyId ? (data.messages ?? []).findIndex((m) => m.id === replyId) : -1;
+  return index < 0 ? -1 : turns.findIndex((turn) => turn.id === loadedTurnId(data.id, index));
+}
+
+const interruptedLine = (): Turn => ({ id: `i-${Date.now()}`, role: 'system', text: REPLY_INTERRUPTED });
 
 type JobEnvelopeCtx = Pick<
   WsEventsCtx,
@@ -216,10 +278,7 @@ export function handleJobEnvelope(ev: WsEnvelope, ctx: JobEnvelopeCtx): boolean 
   if (ev.type !== 'job_status' && ev.type !== 'execution.command.updated') return false;
 
   if (ev.type === 'execution.command.updated') {
-    const data = ev.data ?? ev;
-    const execution = data.execution as Record<string, unknown> | undefined;
-    const command = data.command as Record<string, unknown> | undefined;
-    const event_cursor = data.event_cursor as { next_sequence?: number } | undefined;
+    const { execution, command, event_cursor }: Partial<CommandUpdate> = ev.data ?? ev;
     const executionId = String(
       execution?.execution_id ?? command?.execution_id ?? '',
     );
@@ -239,7 +298,7 @@ export function handleJobEnvelope(ev: WsEnvelope, ctx: JobEnvelopeCtx): boolean 
               status: String(execution?.status ?? job.status),
               status_version: typeof execution?.status_version === 'number'
                 ? execution.status_version : job.status_version,
-              event_cursor: event_cursor as JobResourceView["event_cursor"],
+              event_cursor,
               execution,
               resource: execution?.resource as JobResource | null | undefined,
               job_id: job.resource?.job_id ?? job.id,
@@ -273,15 +332,14 @@ export function handleJobEnvelope(ev: WsEnvelope, ctx: JobEnvelopeCtx): boolean 
   return true;
 }
 
-type RunningTaskEnvelopeCtx = Pick<
-  WsEventsCtx,
-  'conversationId' | 'executionIdRef' | 'executionVersionRef' | 'setStreaming'
->;
+type OperationErrorEnvelopeCtx = Pick<WsEventsCtx, 'conversationId' | 'setCommitted'>;
 
-type OperationErrorEnvelopeCtx = Pick<
-  WsEventsCtx,
-  'conversationId' | 'finishTurn' | 'setCommitted'
->;
+/** An error about a `chat` command. It ends a message or a control command
+ *  only through its identifiers, never by its conversation. */
+const isChatError = (ev: WsEnvelope): boolean => (
+  ev.type === 'error' ? ev.action === 'chat'
+    : (ev.type === 'operation_error' || ev.type === 'action_error') && ev.data?.action === 'chat'
+);
 
 function safeOperationMetadata(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value || [...value].length > 128) return undefined;
@@ -295,8 +353,7 @@ export function handleOperationErrorEnvelope(
   ctx: OperationErrorEnvelopeCtx,
 ): boolean {
   if (ev.type !== 'operation_error' && ev.type !== 'action_error') return false;
-  const rawSessionId = ev.data?.session_id;
-  const sessionId = safeOperationMetadata(rawSessionId);
+  const sessionId = safeOperationMetadata(ev.data?.session_id);
   if (sessionId && sessionId !== ctx.conversationId) return true;
   const action = safeOperationMetadata(ev.data?.action) ?? '?';
   const unknownAction = ev.data?.code === 'unknown_action'
@@ -310,39 +367,225 @@ export function handleOperationErrorEnvelope(
     ...turns,
     { id: `e-${Date.now()}`, role: 'system', text },
   ]);
-  const sessionMatches = sessionId !== undefined
-    ? sessionId === ctx.conversationId
-    : (rawSessionId === undefined || rawSessionId === null)
-      && ctx.conversationId === undefined;
-  if (action === 'chat' && sessionMatches) ctx.finishTurn();
   return true;
 }
 
-export function handleRunningTaskEnvelope(
-  ev: WsEnvelope,
-  ctx: RunningTaskEnvelopeCtx,
-): boolean {
-  if (ev.type !== 'running_task') return false;
-  if (ev.data.session_id !== ctx.conversationId) return true;
-  const executionId = ev.data.execution_id;
-  if (executionId) {
-    ctx.executionIdRef.current = executionId;
-    if (typeof ev.data.status_version === 'number') {
-      ctx.executionVersionRef.current = ev.data.status_version;
-    }
-    ctx.setStreaming((streaming) => (
-      streaming ? { ...streaming, executionId } : streaming
-    ));
-  }
-  return true;
-}
+export { handleRunningTaskEnvelope };
 
-export function useWsEvents(ctx: WsEventsCtx): void {
+export function useWsEvents(ctx: WsEventsCtx) {
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
+  const reads = useRef({ reload: () => {}, retire: () => {}, cancelRefresh: () => {} });
 
   useEffect(() => {
     const { client } = ctxRef.current;
+
+    let check: RunCheck | undefined;
+    let loadRetry: ReturnType<typeof setTimeout> | undefined;
+    let ended: EndedTurn | undefined;
+    let cutOff: string | undefined;
+    let operationId: string | undefined;
+    // A restart decision can arrive before the older read it supersedes.
+    let decidedSeq = 0;
+
+    const hold = (c: WsEventsCtx, sessionId: string, waitsFor: QueueHold['waitsFor']) => {
+      c.setHold({ sessionId, waitsFor, until: Date.now() + HOLD_LIMIT_MS });
+    };
+
+    const retire = () => {
+      clearTimeout(loadRetry);
+      check = undefined;
+    };
+    const checkRun = (
+      c: WsEventsCtx, sessionId: string, notice?: string,
+      mode: RunCheck['mode'] = 'recover', retries = 0,
+    ) => {
+      if (c.turn.checkingOut || sessionId !== c.conversationId) return;
+      if (mode === 'refresh' && (c.turn.waitingForView || c.holdRef.current)) mode = 'recover';
+      retire();
+      const requestId = randomLocalId();
+      check = { sessionId, requestId, notice, mode, retries,
+        resume: ended?.sessionId === sessionId ? ended.executionId : undefined };
+      // An initial view has no branch yet. Explicit checkout is still
+      // allowed, but no queued message can run before this read returns.
+      // A confirmed terminal receipt needs only a transcript refresh.
+      if (mode === 'recover') c.turn.waitForView();
+      if (mode !== 'refresh') hold(c, sessionId, 'load');
+      else {
+        loadRetry = setTimeout(retire, HOLD_LIMIT_MS);
+        loadRetry.unref?.();
+      }
+      client.send({ action: 'load_session', session_id: sessionId, request_id: requestId });
+    };
+
+    reads.current.retire = () => {
+      retire();
+      decidedSeq = 0;
+      ended = undefined;
+      cutOff = undefined;
+      operationId = undefined;
+    };
+    reads.current.reload = () => {
+      const c = ctxRef.current;
+      if (c.conversationId && client.getState() === 'connected') checkRun(c, c.conversationId);
+    };
+    reads.current.cancelRefresh = () => {
+      if (check?.mode === 'refresh') retire();
+    };
+
+    const releaseCheck = (c: WsEventsCtx) => {
+      retire();
+      c.turn.viewed();
+      c.setHold(null);
+    };
+
+    /** No wait lasts without an end: a held queue asks again, and a message
+     *  without an answer comes back. */
+    const poll = setInterval(() => {
+      const c = ctxRef.current;
+      const connected = client.getState() === 'connected';
+      const held = c.holdRef?.current;
+      if (held && held.sessionId === c.conversationId && connected && !c.turn.checkingOut) {
+        if (Date.now() >= held.until) {
+          // An unanswered read does not establish an idle branch. Ask for a
+          // fresh view instead of sending queued messages into an unknown run.
+          checkRun(c, held.sessionId, check?.notice, check?.mode);
+        } else if (held.waitsFor === 'restart') {
+          client.send({ action: 'get_run_state', session_id: held.sessionId });
+        }
+      }
+      const message = c.turn?.unanswered;
+      const sessionId = c.turn?.pending?.sessionId;
+      if (!message || !sessionId) return;
+      // A dead connection is replaced; what was sent on it is then lost.
+      const alive = connected && client.checkConnection();
+      if (c.turn.overdue(alive)) {
+        const { lost } = message;
+        c.turn.reject('unconfirmed', lost ? MAY_HAVE_ARRIVED : NOT_ANSWERED);
+        // The Worker may have it all the same: show the turn if one runs.
+        if (!lost) checkRun(c, sessionId, NOT_ANSWERED);
+      } else if (connected && Date.now() - message.waitingSince >= UNANSWERED_NOTICE_MS) {
+        c.setActivity(a => waitingActivity(a, message));
+      }
+    }, HOLD_ASK_MS);
+    poll.unref?.();
+
+    const retryRead = (asked: RunCheck) => {
+      // Retire the failed attempt immediately. A delayed success may no
+      // longer select its branch, even during the retry delay.
+      clearTimeout(loadRetry);
+      const waiting = { ...asked, requestId: '' };
+      check = waiting;
+      loadRetry = setTimeout(() => {
+        const c = ctxRef.current;
+        if (check === waiting && c.conversationId === asked.sessionId && client.getState() === 'connected') {
+          checkRun(c, asked.sessionId, asked.notice, asked.mode, asked.retries + 1);
+        }
+      }, LOAD_RETRY_MS * 2 ** Math.min(asked.retries, 4));
+      loadRetry.unref?.();
+    };
+
+    const checkFailed = (c: WsEventsCtx, ev: WsEnvelope): boolean => {
+      const error = ev.type === 'operation_error' || ev.type === 'action_error' ? ev.data
+        : ev.type === 'error' ? { ...ev, code: ev.error, retryable: true } : undefined;
+      if (error?.action === 'get_run_state') {
+        if (c.conversationId && error.session_id === c.conversationId
+          && typeof error.request_id === 'string' && c.turn.takeSnapshot(error.request_id)) {
+          checkRun(c, c.conversationId);
+        }
+        return true;
+      }
+      if (error?.action !== 'load_session') return false;
+      const asked = check;
+      if (!asked?.requestId || asked.sessionId !== error.session_id || asked.sessionId !== c.conversationId
+        || error.request_id !== asked.requestId) return true;
+      if (asked.mode === 'refresh') { retire(); return true; }
+      if (error.retryable === true || error.code === 'handler_error') {
+        retryRead(asked);
+        return true;
+      }
+      const lost = c.turn.unanswered?.lost;
+      const missing = error.code === 'session_not_found';
+      if (lost) {
+        c.turn.reject('unconfirmed', c.isDraft(asked.sessionId) ? (missing ? NOT_RECEIVED : MAY_HAVE_ARRIVED) : undefined);
+      }
+      if (missing && !c.turn.pending && (lost || c.turn.lostProvisional(asked.sessionId) || c.isDraft(asked.sessionId))) {
+        releaseCheck(c);
+        return true;
+      }
+      // A read that preceded a repeat cannot say whether it arrived.
+      if (c.turn.pending) return true;
+      // A permanent refusal needs a new selection or explicit reload.
+      // No timeout is allowed to send drafts to a missing conversation.
+      retire();
+      c.turn.waitForView();
+      c.setHold(null);
+      return false;
+    };
+
+    /** A broadcast can request a fresh read, never clear a newer local turn.
+     * A solicited snapshot is consumed by TurnLifecycle instead. */
+    const restartDecision = (c: WsEventsCtx, d: Extract<WsEnvelope, { type: 'run_state' }>['data']) => {
+      if (d.session_id !== c.conversationId || offSelectedBranch(d.branch_id, c.conversationId) || c.turn.pending) return;
+      if (!check && !c.holdRef.current && !c.turn.hydrated && !ended) return;
+      if (!d.restart_undecided) decidedSeq = Math.max(decidedSeq, d.run_seq ?? 0);
+      if (check || !c.turn.ordered(d.run_seq)) return;
+      const held = c.holdRef.current?.sessionId === d.session_id && c.holdRef.current.waitsFor === 'restart';
+      if (c.turn.hydrated && d.run_task?.execution_id !== c.turn.executionId) {
+        checkRun(c, d.session_id);
+      } else if (held && d.restart_undecided) {
+        hold(c, d.session_id, 'restart');
+      } else if (!d.restart_undecided && !c.turn.busy && (held || (d.run_task && ended?.sessionId === d.session_id))) {
+        checkRun(c, d.session_id);
+      }
+    };
+
+    /** Merge text and tools only by the stored reply and execution ids. */
+    const restoreTranscript = (c: WsEventsCtx, data: LoadedSession, asked?: RunCheck) => {
+      const sessionId = data.id!;
+      const rows = hydrateLoadedMessages(sessionId, data.messages);
+      const { turn } = c;
+      const shown = c.streamingRef.current;
+      const previousId = turn.executionId;
+      const previousReply = turn.replyId ?? replyIdOf(turn.messageId);
+      const task = data.run_task;
+      operationId = undefined;
+      if (task?.execution_id) {
+        const own = task.execution_id === previousId;
+        if (previousId && !own) c.finishTurn();
+        const replyId = task.reply_id ?? replyIdOf(task.msg_id);
+        const restored = turn.restore({
+          ...task, session_id: sessionId, run_seq: data.run_seq, reply_id: task.reply_id ?? undefined,
+        }, asked?.resume === task.execution_id);
+        if (!restored) return;
+        if (shown && !own && replyAt(rows, data, previousReply) < 0) rows.push(closeTurn(shown), interruptedLine());
+        const at = replyAt(rows, data, replyId);
+        const stored = at < 0 ? undefined : rows.splice(at, 1)[0];
+        const reply = stored ? joinReply(stored, own ? shown : null) : own ? shown : null;
+        c.setStreaming(reply ? openTurn(reply, task.execution_id) : null);
+        c.setActivity(runningActivity);
+        ended = undefined;
+      } else if (asked || data.run_active === false || task) {
+        const at = replyAt(rows, data, previousReply);
+        if (at >= 0) rows[at] = closeTurn(joinReply(rows[at]!, shown));
+        else if (shown) rows.push(closeTurn(shown));
+        const marked = (at < 0 && !!(shown || previousReply)) || (!!previousId && previousId === cutOff);
+        if (marked) rows.push(interruptedLine());
+        ended = previousId || shown ? { sessionId, executionId: previousId, marked } : undefined;
+        forgetCompaction(sessionId);
+        c.setStreaming(null);
+        c.finishTurn();
+        if (task || data.run_active === true) {
+          // Rewind and compaction operations do not have an execution to stop.
+          operationId = task?.op_id || task?.msg_id;
+          hold(c, sessionId, 'load');
+        }
+      } else {
+        c.setStreaming(null);
+      }
+      c.setCommitted(rows);
+      if (asked?.notice) c.pushSystem(asked.notice);
+    };
 
     const off = client.on((ev: WsEnvelope) => {
       const c = ctxRef.current;
@@ -351,55 +594,115 @@ export function useWsEvents(ctx: WsEventsCtx): void {
         if (!convId) return;
         c.setSessionLiveByConv((m) => ({ ...m, [convId]: true }));
       };
-      if (ev.type === 'execution.command.updated') {
-        // A refusal carries the execution's current version; keep it, so
-        // the next command goes out at it. The jobs view reads the frame too.
-        const command = ev.command ?? ev.data?.command;
-        const snapshot = command?.latest_snapshot;
-        if (
-          command?.status === 'rejected'
-          && snapshot
-          && snapshot?.execution_id === c.executionIdRef.current
-          && typeof snapshot.status_version === 'number'
-        ) {
-          c.executionVersionRef.current = snapshot.status_version;
+      if (ev.type === 'execution.command.updated') handleCommandSnapshot(ev, c);
+      // Session command errors are consumed by the original request listener.
+      if (isControlError(ev)) return;
+      if (handleJobEnvelope(ev, c) || checkFailed(c, ev)) {
+        return;
+      } else if (ev.type === 'worker_capabilities') {
+        const sid = c.turn.pending?.sessionId;
+        const message = c.turn.unanswered;
+        if (!sid || !message?.lost || sid !== c.conversationId || c.isElsewhere(sid)
+          || !client.hasCapability(REPEAT_SEND)) return;
+        if (message.attempts >= SEND_ATTEMPTS || c.turn.stop.commandId) {
+          c.turn.reject('unconfirmed', c.isDraft(sid) ? MAY_HAVE_ARRIVED : undefined);
+        } else {
+          c.turn.repeatLostSend();
         }
-      }
-      if (handleJobEnvelope(ev, c)) {
         return;
-      } else if (handleOperationErrorEnvelope(ev, c)) {
+      } else if (ev.type === 'run_state' && !ev.data.request_id) {
+        restartDecision(c, ev.data);
         return;
-      } else if (handleRunningTaskEnvelope(ev, c)) {
+      } else if (ev.type === 'execution.replay') {
+        const id = ev.data.execution_id;
+        if (id && isCutOff(ev.data.snapshot?.status)) {
+          cutOff = id;
+          if (ended?.executionId === id && ended.sessionId === c.conversationId && !ended.marked) {
+            ended.marked = true;
+            c.setCommitted(rows => [...rows, interruptedLine()]);
+          }
+        }
+        return;
+      } else if (ev.type === 'running_task' && ev.data.session_id === c.conversationId
+        && !offSelectedBranch(ev.data.branch_id, c.conversationId) && ended?.sessionId === ev.data.session_id
+        && !c.turn.busy && !check) {
+        checkRun(c, ev.data.session_id);
+        return;
+      } else if (ev.type === 'running_task_clear' && ev.data.session_id === c.conversationId
+        && !offSelectedBranch(ev.data.branch_id, c.conversationId)
+        && ((operationId && !c.turn.busy && operationId === ev.data.msg_id)
+          || (c.turn.hydrated && c.turn.clears(ev.data) && c.streamingRef.current))) {
+        checkRun(c, ev.data.session_id);
+        return;
+      } else if (isChatError(ev)) {
+        if (c.turn.controlRefused(ev, c.pushSystem)) return;
+        const sid = c.turn.pending?.sessionId;
+        const answer = c.turn.answer(ev);
+        if (!sid || !answer) return;
+        if (answer.refused) {
+          c.turn.reject('refused', `${answer.refused} It is back in the input.`);
+        } else {
+          // The turn may be running: the message waits with its request, and
+          // the conversation is read to show what runs.
+          c.turn.reject('unconfirmed');
+          checkRun(c, sid);
+        }
+        return;
+      } else if (ev.type === 'operation_error' || ev.type === 'action_error') {
+        handleOperationErrorEnvelope(ev, c);
+      } else if (handleRunningTaskEnvelope(ev, c, sid => checkRun(c, sid))) {
         return;
       } else if (ev.type === 'chat_ack') {
-        c.setConversationId(ev.data.session_id);
-        const executionId = ev.data.execution_id;
-        if (executionId) {
-          c.executionIdRef.current = executionId;
-          if (typeof ev.data.status_version === 'number') {
-            c.executionVersionRef.current = ev.data.status_version;
-          }
-          c.setStreaming((s) => (s ? { ...s, executionId } : s));
-        }
+        // Named one by one, so that a field renamed in the wire definition breaks the typecheck.
+        const { session_id, client_request_id, msg_id, reply_id, execution_id, status_version, branch_id } = ev.data;
+        if (offSelectedBranch(branch_id, c.conversationId) || !c.turn.acknowledge({
+          session_id, client_request_id, msg_id, reply_id, execution_id, status_version,
+        })) return;
+        if (check?.sessionId === session_id && c.turn.waitingForView) releaseCheck(c);
+        c.stored(session_id);
+        c.identifyAdmittedBranch(session_id, ev.data.admitted_branch_id);
+        c.setActivity(runningActivity);
+        c.setStreaming(s => s ? { ...s, executionId: execution_id } : s);
       } else if (ev.type === 'execution.updated') {
         const execution = ev.execution;
-        const currentId = c.executionIdRef.current;
-        if (execution?.execution_id && currentId && execution.execution_id === currentId) {
-          if (typeof execution.status_version === 'number') {
-            c.executionVersionRef.current = execution.status_version;
-          }
-          if (
-            execution.status === 'cancelled'
-            || execution.status === 'failed'
-            || execution.status === 'interrupted'
-            || execution.status === 'completed'
-            || execution.status === 'error'
-          ) {
-            c.finishTurn();
-          }
+        if (execution && c.turn.observe(execution) && terminalStatus(execution.status)) {
+          c.setStreaming(null);
+          c.finishTurn();
         }
       } else if (ev.type === 'chat_response') {
-        handleChatResponse(ev.data, c, markSessionLive);
+        const data = ev.data;
+        if ((data.type === 'local_command' || data.type === 'error') && c.turn.controlReply(
+          data.client_request_id, offSelectedBranch(data.branch_id, c.conversationId) ? undefined : data.session_id,
+          data.content, c.pushSystem,
+        )) return;
+        if (handleAdmission(data, c, (sid, notice, refresh) => {
+          if (data.type === 'error' && data.code === 'request_admitted') c.stored(sid);
+          checkRun(c, sid, notice, refresh ? 'refresh' : 'recover');
+        })) return;
+        const selected = !data.session_id || data.session_id === c.conversationId;
+        const ownsTurn = ['result', 'error', 'local_command', 'status', 'stream_event'].includes(data.type);
+        if (selected && ownsTurn && !c.turn.acceptsResponse(data)) return;
+        if (selected && data.type === 'error' && c.turn.pending && !offSelectedBranch(data.branch_id, c.conversationId)) {
+          const sid = c.turn.pending.sessionId;
+          const detail = String(data.content || data.code || 'the Worker refused it.');
+          // Another computer's turn that failed on its way back may have started.
+          const elsewhere = Boolean((data as TurnError).machine_id);
+          const reason = elsewhere ? `${FAILED_UNANSWERED} (${detail})` : refused(detail);
+          if (data.code === 'branch_config_conflict') {
+            // The selected branch may have changed elsewhere. Keep the
+            // rejected message in its own queue until explicitly edited.
+            c.turn.reject('refused');
+            c.pushSystem(`Not sent: ${detail}`);
+            return;
+          }
+          c.turn.reject(elsewhere ? 'unconfirmed' : 'refused', reason);
+          if (data.code === 'run_active') checkRun(c, sid, reason);
+          return;
+        }
+        handleChatResponse(data, c, markSessionLive);
+        if (selected && !offSelectedBranch(data.branch_id, c.conversationId)) {
+          if (data.type === 'result' && typeof data.content === 'string') c.finishTurn();
+        }
       } else if (ev.type === 'stats') {
         c.setStats(ev.data);
         if (ev.data.agent?.model) c.setModel(ev.data.agent.model);
@@ -433,30 +736,6 @@ export function useWsEvents(ctx: WsEventsCtx): void {
           : 'unattended — questions are withheld'}`);
       } else if (ev.type === 'channel_accounts') {
         c.setChannelAccounts((ev.data ?? []) as ChannelAccountRow[]);
-      } else if (ev.type === 'branches_list') {
-        const data = (ev as { data: { branches?: BranchRow[]; active?: string } }).data;
-        c.setBranchesList(data?.branches ?? []);
-      } else if (ev.type === 'branch_renamed' || ev.type === 'branch_deleted'
-                 || ev.type === 'branch_checked_out' || ev.type === 'branch_name_deleted') {
-        // Any structural change re-fetches the list so the picker /
-        // any UI reading branchesList stays consistent.
-        const sid = (ev as { data?: { session_id?: string } }).data?.session_id;
-        const switched = (ev as { data?: { ok?: boolean; active_branch_id?: string } }).data;
-        if (ev.type === 'branch_deleted' && sid && sid === c.conversationId) {
-          const outcome = branchDeletedOutcome((ev as { data: BranchDeletedData }).data);
-          c.pushSystem(outcome.text);
-          if (outcome.reload) client.send({ action: 'load_session', session_id: sid });
-        }
-        if (ev.type === 'branch_checked_out' && sid && switched?.ok) {
-          // The turn on the branch left runs on out of view; the reload
-          // that follows shows the branch entered and its run.
-          selectBranch(sid, switched.active_branch_id);
-          if (sid === c.conversationId) {
-            c.setStreaming(null);
-            c.finishTurn();
-          }
-        }
-        if (sid) client.send({ action: 'list_branches', session_id: sid });
       } else if (ev.type === 'channel_account_added') {
         const data = (ev as { data: { ok?: boolean; channel?: string; account_id?: string; error?: string } }).data;
         if (data?.ok) {
@@ -588,29 +867,47 @@ export function useWsEvents(ctx: WsEventsCtx): void {
         // attach.
         client.send({ action: 'list_session_aliases' } as never);
       } else if (ev.type === 'session_loaded') {
-        // Server reply to {action:'load_session'} — transcript + the
-        // per-session settings (tools/effort/permission) to restore.
-        const data = ev.data as {
-          id?: string;
-          title?: string;
-          messages?: LoadedMessage[];
-          provider_info?: { model?: string };
-          settings?: {
-            thinking_effort?: ThinkingEffort | null;
-            permission_mode?: PermissionMode | null;
-          };
-          active_branch_id?: string | null;
-          run_task?: { execution_id?: string; status_version?: number } | null;
-        };
-        if (data.id) c.setConversationId(data.id);
-        if (data.id) selectBranch(data.id, data.active_branch_id);
-        // The selected branch's running turn, so Esc stops that one.
-        if (data.run_task?.execution_id) {
-          c.executionIdRef.current = data.run_task.execution_id;
-          if (typeof data.run_task.status_version === 'number') {
-            c.executionVersionRef.current = data.run_task.status_version;
-          }
+        const data = ev.data as LoadedSession;
+        if (!data.id || data.id !== c.conversationId || c.turn.checkingOut) return;
+        const asked = check?.sessionId === data.id ? check : undefined;
+        if (asked && (!asked.requestId || data.request_id !== asked.requestId)) return;
+        if (!asked && (data.request_id || c.turn.waitingForView)) return;
+        if (asked?.mode === 'refresh' && c.turn.busy) { retire(); return; }
+        if (asked && typeof data.run_seq === 'number' && data.run_seq < decidedSeq) {
+          checkRun(c, data.id, asked.notice, asked.mode);
+          return;
         }
+        if (data.active_branch_id !== null
+          && (typeof data.active_branch_id !== 'string' || !data.active_branch_id.trim())) {
+          if (asked?.mode === 'refresh') retire();
+          else if (asked) retryRead(asked);
+          return;
+        }
+        if (c.turn.pending) {
+          // A read requested before a repeat cannot settle the send. When
+          // no repeat was possible, return the original draft for editing.
+          if (!asked || !c.turn.unanswered?.lost) return;
+          const reason = c.isDraft(data.id) && !data.active_branch_id ? MAY_HAVE_ARRIVED : undefined;
+          c.turn.reject('unconfirmed', reason);
+          asked.notice = reason;
+        }
+        const changedBranch = offSelectedBranch(data.active_branch_id ?? undefined, data.id);
+        if (!changedBranch && c.turn.awaitingLocalReply) return;
+        if (!c.turn.ordered(data.run_seq)) {
+          if (asked) checkRun(c, data.id, asked.notice, asked.mode);
+          return;
+        }
+        if (changedBranch) {
+          c.turn.detach();
+          c.setStreaming(null);
+          c.setActivity(null);
+        }
+        releaseCheck(c);
+        c.stored(data.id);
+        selectBranch(data.id, data.active_branch_id);
+        c.selectQueueBranch(data.id, data.active_branch_id, 'read');
+        c.restorePermission(ev.data);
+        if (data.restart_undecided) hold(c, data.id, 'restart');
         if (data.title) c.setConversationTitle(data.title);
         if (data.id) {
           c.setSessionLiveByConv((m) => ({ ...m, [data.id!]: false }));
@@ -628,8 +925,7 @@ export function useWsEvents(ctx: WsEventsCtx): void {
           c.setThinkingEffort(effort);
         }
 
-        c.setCommitted(hydrateLoadedMessages(data.id, data.messages));
-        c.setStreaming(null);
+        restoreTranscript(c, data, asked);
       } else if (ev.type === 'model_switched') {
         if (ev.data?.model) c.setModel(ev.data.model);
         c.pushSystem(
@@ -667,7 +963,7 @@ export function useWsEvents(ctx: WsEventsCtx): void {
       } else if ((ev as { type: string }).type === 'todos_update') {
         // A task changed: the newest task call of the shown turn draws its steps.
         const d = (ev as unknown as { data?: { session_id?: string; branch_id?: string; changed?: unknown } }).data ?? {};
-        if ((!d.session_id || d.session_id === c.conversationId) && !offSelectedBranch(d, c.conversationId)) {
+        if ((!d.session_id || d.session_id === c.conversationId) && !offSelectedBranch(d.branch_id, d.session_id ?? c.conversationId)) {
           const task = changedTask(d.changed);
           if (task) c.setStreaming((s) => (s ? { ...s, blocks: attachTodoBoard(s.blocks ?? [], task.board, task.title) } : s));
         }
@@ -686,7 +982,7 @@ export function useWsEvents(ctx: WsEventsCtx): void {
         // Resolved here, answered elsewhere, or stopped — drop it from
         // the queue. If that empties the queue, release the input slot
         // back to PromptInput; otherwise the next decision surfaces.
-        const id = ev.data?.id ? String(ev.data.id) : '';
+        const id = ev.data?.id;
         if (id) {
           c.setPendingDecisions((arr) => {
             const next = arr.filter((p) => p.id !== id);
@@ -696,17 +992,24 @@ export function useWsEvents(ctx: WsEventsCtx): void {
           });
         }
       } else if (ev.type === 'error') {
-        const data = (ev as { data?: { message?: string } }).data;
-        const msg = data?.message ?? 'unknown error';
+        // Its request, if any, is answered by the code that sent it.
+        if (ev.action === 'set_permission') return;
+        const action = ev.error === 'forbidden' && !ev.data ? safeOperationMetadata(ev.action) : undefined;
+        const msg = action ? `not authorized: ${action}` : ev.data?.message;
+        if (!msg) return;
         c.setCommitted((m) => [...m, { id: `e-${Date.now()}`, role: 'system', text: `error: ${msg}` }]);
-        c.finishTurn();
+        // A connection-level error cannot settle a particular execution.
       }
     });
     const onConnection = (state: ConnectionState) => {
       const current = ctxRef.current;
       current.setConnState(state);
+      if (state === 'disconnected' && current.turn) {
+        reads.current.retire();
+        current.turn.disconnected(current.conversationId);
+      }
       if (state === 'connected' && current.conversationId) {
-        client.send({ action: 'load_session', session_id: current.conversationId });
+        checkRun(current, current.conversationId, undefined, current.turn.waitingForView ? 'recover' : 'open');
       }
     };
     const offState = client.onState(onConnection);
@@ -721,8 +1024,18 @@ export function useWsEvents(ctx: WsEventsCtx): void {
     return () => {
       off();
       offState();
+      retire();
+      clearInterval(poll);
+      ctxRef.current.turn?.detach();
     };
   }, [ctx.client]);
+
+  // Selection changes are committed before a synchronous Worker reply can
+  // be observed. A locally minted chat has no read to wait for.
+  useEffect(() => {
+    if (ctx.conversationId && ctx.turn.waitingForView && !ctx.holdRef.current) reads.current.reload();
+  }, [ctx.conversationId, ctx.turn]);
+  return reads.current;
 }
 
 // Re-export PendingAttach so REPL.tsx can import everything from

@@ -5,7 +5,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import math
@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 from urllib.parse import quote
 
 from openprogram.host._platform.filesystem import replace_file
@@ -28,10 +28,13 @@ from openprogram.state.backend_adapter import (
 )
 from openprogram.state.safeguards.dlp import get_dlp_engine
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
+from openprogram.state.mesh_use import mesh_in_use
 from openprogram.state.paths import get_state_dir
-from openprogram.state.relational import configured_relational_dialect
 from openprogram.state.secrets.removal import remove_secrets
 from openprogram.state.safeguards.taint_ledger import contains_secret_material
+
+if TYPE_CHECKING:
+    from openprogram.operations.mesh.coordinator import MeshCoordinator
 
 _MAX_CLIPBOARD_BYTES = 64 * 1024  # 64 KiB
 _MAX_CLIPBOARD_MEDIA_BYTES = 16 * 1024 * 1024  # 16 MiB
@@ -354,11 +357,7 @@ class MeshContinuityHub:
             explicit = self._store
         if explicit is not None:
             return explicit
-        if (
-            _mesh_state._DEFAULT_STORE is not None
-            or (get_state_dir() / "agents" / "mesh_federation.db").exists()
-            or configured_relational_dialect() == "postgres"
-        ):
+        if _mesh_state._DEFAULT_STORE is not None or mesh_in_use():
             return get_mesh_state_store()
         return None
 
@@ -755,6 +754,9 @@ class MeshContinuityHub:
             now,
         )
         with self._lock:
+            known = self._runtime_snapshots.get(nid)
+            if known is not None and replace(known, updated_at=now) == replace(snap, updated_at=now):
+                return known  # Peers have it: writing it again would only move its time.
             while len(self._runtime_snapshots) >= _MAX_RUNTIME_SNAPSHOTS and nid not in self._runtime_snapshots:
                 self._runtime_snapshots.pop(next(iter(self._runtime_snapshots)), None)
             self._runtime_snapshots[nid] = snap
@@ -778,11 +780,16 @@ class MeshContinuityHub:
         now = time.time()
         cutoff = now - max(5.0, float(max_age_s))
         nid_filter = str(node_id).strip() if node_id else None
+        # A computer sends its snapshot again only when it changed, so one that is connected
+        # stands behind its last one, however old.
+        present: set[str] = set()
+        if st is not None:
+            present = {p.node_id for p in st.list_peers() if p.status == "online"} | {st.get_identity().node_id}
         with self._lock:
             snaps = [
                 s
                 for s in self._runtime_snapshots.values()
-                if s.updated_at >= cutoff and (nid_filter is None or s.node_id == nid_filter)
+                if (s.updated_at >= cutoff or s.node_id in present) and (nid_filter is None or s.node_id == nid_filter)
             ]
         return sorted(snaps, key=lambda s: s.node_id)
 
@@ -1586,58 +1593,64 @@ _RUNTIME_PROBE_TOOLS = (
 _BLOCKED_DEV_PORTS = frozenset({2375, 2376, 5432, 6379, 18100, 18200})
 
 
-def collect_local_runtime_snapshot(store: MeshStateStore | None = None) -> dict[str, Any]:
-    """Probe local developer runtimes and localhost listening dev ports cleanly and fail-soft."""
-    detected: dict[str, Any] = {
+def collect_local_runtime_snapshot() -> dict[str, Any]:
+    """What this computer tells its peers of itself without being asked: its system and developer runtimes."""
+    return {
         "os": sys.platform,
         "installed_runtimes": [name for name in _RUNTIME_PROBE_TOOLS if shutil.which(name) is not None],
     }
+
+
+def collect_listening_ports(store: MeshStateStore | None = None) -> list[dict[str, Any]]:
+    """The ports developer servers listen on here now, tunnelled ones first.
+
+    Runs ``lsof``, so only for somebody who asked: a peer
+    (``/api/mesh/continuity/ports``) or a page of this computer.
+    """
     ports: list[dict[str, Any]] = []
-    seen_ports: set[int] = set()
+    seen: set[int] = set()
+
+    def add(port: Any, label: str, protocol: str) -> None:
+        if (isinstance(port, int) and 1024 <= port <= 65535 and port not in _BLOCKED_DEV_PORTS
+                and port not in seen and len(ports) < 32):
+            seen.add(port)
+            ports.append({"port": port, "label": label, "protocol": protocol})
+
     with contextlib.suppress(Exception):
-        st = store or get_mesh_state_store()
-        for tun in st.list_port_tunnels(active_only=True):
-            raw_p = tun.get("remote_port") or tun.get("local_port")
-            if isinstance(raw_p, int) and 1024 <= raw_p <= 65535 and raw_p not in _BLOCKED_DEV_PORTS and raw_p not in seen_ports:
-                seen_ports.add(raw_p)
-                ports.append({"port": raw_p, "label": str(tun.get("label") or "tunnel"), "protocol": str(tun.get("protocol") or "http")})
+        for tun in (store or get_mesh_state_store()).list_port_tunnels(active_only=True):
+            add(tun.get("remote_port") or tun.get("local_port"), str(tun.get("label") or "tunnel"),
+                str(tun.get("protocol") or "http"))
     if sys.platform != "win32" and shutil.which("lsof"):
-        with contextlib.suppress(Exception):
-            proc = subprocess.run(
-                ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"],
-                capture_output=True,
-                text=True,
-                timeout=0.8,
-                check=False,
-            )
-            if proc.returncode == 0 and proc.stdout:
-                for line in proc.stdout.splitlines()[1:]:
-                    cols = line.split()
-                    if len(cols) < 9:
-                        continue
-                    cmd_name = cols[0][:40]
-                    name_col = cols[-1] if cols[-1] == "(LISTEN)" and len(cols) >= 10 else ""
-                    endpoint = cols[-2] if name_col else cols[-1]
-                    _, _, port_s = endpoint.rpartition(":")
-                    if not port_s.isdigit():
-                        continue
-                    port = int(port_s)
-                    if port < 1024 or port > 65535 or port in _BLOCKED_DEV_PORTS or port in seen_ports:
-                        continue
-                    seen_ports.add(port)
-                    ports.append({"port": port, "label": cmd_name, "protocol": "http"})
-                    if len(ports) >= 32:
-                        break
-    active_procs: list[dict[str, Any]] = []
-    with contextlib.suppress(Exception):
-        st2 = store or get_mesh_state_store()
-        for proj in st2.list_local_projects()[:16]:
-            active_procs.append({"kind": "project", "project_id": str(proj.get("mesh_project_id") or proj.get("project_id") or "")})
-    return {
-        "active_processes": active_procs[:32],
-        "listening_ports": sorted(ports[:32], key=lambda x: int(x["port"])),
-        "detected_runtimes": detected,
-    }
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            # Its exit status is 1 whenever one process may not be read; what it printed still holds.
+            listing = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"],
+                                     capture_output=True, text=True, timeout=3.0, check=False).stdout
+            for line in listing.splitlines()[1:]:
+                columns = line.removesuffix("(LISTEN)").split()
+                if len(columns) >= 9 and columns[-1].rpartition(":")[2].isdigit():
+                    add(int(columns[-1].rpartition(":")[2]), columns[0][:40], "http")
+    return sorted(ports, key=lambda item: item["port"])
+
+
+async def ask_listening_ports(coord: MeshCoordinator, *, node_id: str | None = None,
+                              timeout_s: float = 5.0) -> dict[str, list[dict[str, Any]]]:
+    """The listening ports of this computer and of every peer that answers, or of ``node_id`` alone."""
+    store = coord.store()
+    me = (await asyncio.to_thread(store.get_identity)).node_id
+    asked: dict[str, Any] = {}
+    if node_id in (None, me):
+        asked[me] = asyncio.to_thread(collect_listening_ports, store)
+    for peer in await asyncio.to_thread(store.list_peers):
+        if peer.status != "revoked" and node_id in (None, peer.node_id):
+            asked[peer.node_id] = asyncio.wait_for(
+                coord._post_to_peer_or_relay(peer, "/api/mesh/continuity/ports", {}, visited=()), timeout_s)
+    found: dict[str, list[dict[str, Any]]] = {}
+    for node, answer in zip(asked, await asyncio.gather(*asked.values(), return_exceptions=True), strict=True):
+        if isinstance(answer, dict):  # a peer's; one that is away, older or does not permit it gives none
+            answer = _sanitize_runtime_snapshot(node, (), answer.get("ports"), None, time.time()).listening_ports
+        if isinstance(answer, list):
+            found[node] = answer
+    return found
 
 
 async def _fetch_clipboard_chunk_stream(
@@ -1811,6 +1824,8 @@ __all__ = [
     "NodeRuntimeSnapshot",
     "ResourceWriteLease",
     "SteeringLease",
+    "ask_listening_ports",
+    "collect_listening_ports",
     "collect_local_runtime_snapshot",
     "get_mesh_continuity_hub",
     "hydrate_clipboard_cas_item",

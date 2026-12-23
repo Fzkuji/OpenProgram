@@ -18,14 +18,22 @@ import time
 ACTIONS = frozenset({"list_sessions", "load_session"})
 #: What a page reads before the services the Worker starts after binding
 #: are up (``operations/worker/services_ready``): these are answered at
-#: once, every other action waits for them. None of them starts a turn,
-#: claims a Job or asks a provider.
+#: once, every other action waits for them, beside the connection, so that
+#: one of those sent first does not hold these (``websocket_dispatch``). None
+#: of them starts a turn, claims a Job or asks a provider.
 BEFORE_SERVICES = frozenset({
     "framework_interface_register", "set_window_hidden", "list_sessions", "load_session",
     "get_running_sessions", "list_machines", "list_projects", "project_file_tree",
+    "git_folder_status", "changes_since", "mark_session_read", "session_worktrees",
+    "get_session_glance",
 })
 #: An action waits this long for those services, then runs anyway.
 SERVICES_WAIT_SECONDS = 120.0
+#: The Job runner starts this long after the port answers when no page comes.
+#: Short: a chat sent meanwhile waits for it.
+SERVICES_UNOPENED_SECONDS = 1.5
+#: Left before it for the conversation a page opens once its list has arrived.
+SERVICES_SETTLE_SECONDS = 0.5
 #: Warm-up starts this long after a Worker nobody has opened became ready.
 FALLBACK_SECONDS = 20.0
 #: The Worker's own loops, which deliver notices and watch files, start this

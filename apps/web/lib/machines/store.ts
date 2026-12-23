@@ -18,6 +18,7 @@ import { rememberMachineNames } from "@/lib/computer-use/computer-use-call";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import {
   LOCAL_ID,
+  projectMachineId,
   type KindInfo,
   type MachineInfo,
   type MachinesSnapshot,
@@ -128,12 +129,6 @@ export function resetMachinesForTests(): void {
 export function findMachine(items: MachineInfo[], id: string | null | undefined): MachineInfo | null {
   if (!id) return null;
   return items.find((machine) => machine.id === id) ?? null;
-}
-
-/** The machine a project is on: this computer for the home project and for a project that names none. */
-export function projectMachineId(project: { is_default?: boolean; machine_id?: string | null } | null | undefined): string {
-  if (!project || project.is_default) return LOCAL_ID;
-  return project.machine_id || LOCAL_ID;
 }
 
 /** The machine answered its last check (this computer always does). */

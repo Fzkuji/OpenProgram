@@ -7,8 +7,11 @@ import { useTranslation } from "@/lib/i18n";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { MorphLabel } from "@/components/ui/disclosure-motion";
 import { SimpleSelect } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
+import { SecretInput } from "@/components/ui/secret-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 
@@ -66,9 +69,14 @@ export function PluginOptionsDialog({ name, onClose }: Props) {
   const [values, setValues] = useState<Record<string, string | number | boolean>>({});
   const [initial, setInitial] = useState<Record<string, unknown>>({});
   const [err, setErr] = useState("");
+  const [loadedName, setLoadedName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [rawMode, setRawMode] = useState(false);
   const [rawText, setRawText] = useState("{}");
+
+  const loading = loadedName !== name;
+  const effectiveRawMode = loading ? false : rawMode;
+  const visibleErr = loading ? "" : err;
 
   useEffect(() => {
     let cancelled = false;
@@ -106,8 +114,15 @@ export function PluginOptionsDialog({ name, onClose }: Props) {
           }
         }
         setValues(seeded);
+        setErr("");
+        setRawMode(false);
       } catch (e) {
-        if (!cancelled) setErr(String(e));
+        if (!cancelled) {
+          setErr(String(e));
+          setRawMode(false);
+        }
+      } finally {
+        if (!cancelled) setLoadedName(name);
       }
     })();
     return () => { cancelled = true; };
@@ -119,10 +134,67 @@ export function PluginOptionsDialog({ name, onClose }: Props) {
     setValues((s) => ({ ...s, [k]: v }));
   };
 
+  const toggleMode = () => {
+    setErr("");
+    if (!effectiveRawMode) {
+      // Sync current form draft into JSON before entering Raw JSON mode.
+      const merged: Record<string, unknown> = { ...initial };
+      for (const [k, f] of Object.entries(schema)) {
+        const v = values[k];
+        if (f.sensitive) {
+          if (typeof v === "string" && v !== "") merged[k] = v;
+          continue;
+        }
+        if (f.type === "number") {
+          if (v === "" || v === null || v === undefined) {
+            delete merged[k];
+          } else {
+            const n = Number(v);
+            merged[k] = Number.isNaN(n) ? v : n;
+          }
+        } else if (f.type === "boolean") {
+          merged[k] = Boolean(v);
+        } else {
+          merged[k] = v ?? "";
+        }
+      }
+      setRawText(JSON.stringify(merged, null, 2));
+      setRawMode(true);
+      return;
+    }
+    // Sync valid Raw JSON edits back into the form draft.
+    try {
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setErr(text("Raw JSON must be an object.", "原始 JSON 必须是一个对象。"));
+        return;
+      }
+      const obj = parsed as Record<string, unknown>;
+      const next: Record<string, string | number | boolean> = {};
+      for (const [k, f] of Object.entries(schema)) {
+        const incoming = obj[k];
+        if (f.sensitive) {
+          // Keep newly typed secrets; leave unchanged initial mask untouched.
+          next[k] = typeof incoming === "string" && incoming !== initial[k] ? incoming : "";
+        } else if (incoming !== undefined) {
+          next[k] = f.type === "boolean" ? Boolean(incoming) : (incoming as string | number);
+        } else if (f.default !== undefined) {
+          next[k] = f.default as string | number | boolean;
+        } else {
+          next[k] = f.type === "boolean" ? false : "";
+        }
+      }
+      setValues(next);
+      setRawMode(false);
+    } catch (e) {
+      setErr(text(`JSON parse failed: ${(e as Error).message}`, `JSON 解析失败：${(e as Error).message}`));
+    }
+  };
+
   const save = async () => {
     setErr("");
     let payload: Record<string, unknown>;
-    if (rawMode || !hasSchema) {
+    if (effectiveRawMode || !hasSchema) {
       try {
         payload = JSON.parse(rawText);
       } catch (e) {
@@ -179,14 +251,16 @@ export function PluginOptionsDialog({ name, onClose }: Props) {
       <DialogContent className={styles.dialog} aria-describedby={undefined}>
         <div className="flex items-center justify-between gap-3 pr-8">
           <DialogHeader><DialogTitle>{text(`${name} options`, `${name} 选项`)}</DialogTitle></DialogHeader>
-          {hasSchema && (
-            <Button variant="ghost" onClick={() => setRawMode((v) => !v)}>
-              {rawMode ? text("Form", "表单") : "Raw JSON"}
+          {!loading && hasSchema && (
+            <Button variant="ghost" onClick={toggleMode}>
+              <MorphLabel text={effectiveRawMode ? text("Form", "表单") : text("Raw JSON", "原始 JSON")} />
             </Button>
           )}
         </div>
         <div className={styles.dialogBody}>
-          {(!hasSchema || rawMode) ? (
+          {loading ? (
+            <DelayedLoading loading rows={4} compact />
+          ) : (!hasSchema || effectiveRawMode) ? (
             <Textarea
               className="min-h-[200px] font-mono text-fs-sm"
               value={rawText}
@@ -220,23 +294,29 @@ export function PluginOptionsDialog({ name, onClose }: Props) {
                       className="w-full max-w-none"
                       options={f.enum.map((opt) => ({ value: String(opt), label: String(opt) }))}
                     />
-                  ) : (
-                    <Input
-                      type={f.sensitive ? "password" : f.type === "number" ? "number" : "text"}
+                  ) : f.sensitive ? (
+                    <SecretInput
                       value={String(values[k] ?? "")}
                       onChange={(e) => update(k, e.target.value)}
-                      placeholder={f.sensitive ? text("(unchanged)", "（不变）") : f.default !== undefined ? String(f.default) : ""}
+                      placeholder={text("(unchanged)", "（不变）")}
+                    />
+                  ) : (
+                    <Input
+                      type={f.type === "number" ? "number" : "text"}
+                      value={String(values[k] ?? "")}
+                      onChange={(e) => update(k, e.target.value)}
+                      placeholder={f.default !== undefined ? String(f.default) : ""}
                     />
                   )}
                 </div>
               ))}
             </div>
           )}
-          {err && <div className="mt-2.5 text-fs-xs text-(--error-form)">{err}</div>}
         </div>
+        {visibleErr && <div role="alert" className="text-fs-xs text-(--error-form)">{visibleErr}</div>}
         <DialogFooter>
           <Button variant="elevated" onClick={onClose} disabled={busy}>{t("sidebar.cancel")}</Button>
-          <Button onClick={save} disabled={busy}>
+          <Button onClick={save} disabled={busy || loading}>
             {busy ? text("Saving...", "保存中...") : text("Save", "保存")}
           </Button>
         </DialogFooter>

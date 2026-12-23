@@ -4,6 +4,8 @@
  * merges with a draft, and the wording for each cause.
  */
 
+import { duplicateNamePrefixes } from "../../projects/duplicate-names.ts";
+
 export type Text = (en: string, zh: string) => string;
 
 export type RewindMode = "code_and_conversation" | "conversation" | "code";
@@ -16,6 +18,10 @@ export type RewindRow = {
   deletions?: number;
 };
 
+/** A file that changed while a command ran: the command, the user or another
+ *  program may have written it, so it is put back only when selected. */
+export type ObservedRow = RewindRow & { selected?: boolean };
+
 export type RewindPlan = {
   status?: string;
   mode?: RewindMode;
@@ -23,6 +29,9 @@ export type RewindPlan = {
   summary?: { files?: number; additions?: number; deletions?: number; skipped?: number };
   has_changes?: boolean;
   skipped?: RewindRow[];
+  observed?: ObservedRow[];
+  /** Why other changes by commands may be missing from `observed`. */
+  shell_gaps?: string[];
   code_available?: boolean;
   code_unavailable_reason?: string | null;
   plan_hashes?: Partial<Record<RewindMode, string>>;
@@ -169,7 +178,7 @@ export function planOutcome(plan: RewindPlan, elapsedMs: number, text: Text): Pl
     return { kind: "refuse", message: text("Can't rewind to this message.", "无法回退到这条消息。") };
   }
   const skipped = plan.skipped ?? [];
-  if (plan.has_changes || skipped.length) {
+  if (plan.has_changes || skipped.length || plan.observed?.length) {
     return { kind: "dialog", preview: {
       kind: "files",
       files: plan.summary?.files ?? 0,
@@ -215,6 +224,32 @@ export function skippedLine(skipped: RewindRow[], text: Text): string {
   const reasons = new Set(skipped.map(row => row.reason));
   const cause = reasons.size === 1 ? `: ${skipCause(skipped[0].reason, text)}` : "";
   return text(`Not restored: ${names}${cause}`, `未恢复：${names}${cause}`);
+}
+
+/** Beside each file's checkbox: its name, with parent folders when two files
+ *  share it, and why it cannot be selected. By path. */
+export function observedLabels(rows: readonly ObservedRow[], text: Text): Map<string, string> {
+  const parents = duplicateNamePrefixes(rows.map(row => ({ id: row.path, name: basename(row.path), path: row.path })));
+  return new Map(rows.map(row => {
+    const parent = parents.get(row.path);
+    const name = parent ? `${parent}/${basename(row.path)}` : basename(row.path);
+    return [row.path, row.action === "skip" ? `${name}: ${skipCause(row.reason, text)}` : name];
+  }));
+}
+
+export function shellGapLine(gaps: readonly string[], text: Text): string {
+  if (gaps.includes("background")) {
+    return text(
+      "A command kept running in the background. Files it changed later are not listed.",
+      "有命令在后台继续运行，它之后改过的文件没有列出。",
+    );
+  }
+  return gaps.length
+    ? text(
+      "The folder has too many files to check them all. Commands may have changed files that are not listed.",
+      "文件夹里的文件太多，没有全部检查，命令可能还改过没有列出的文件。",
+    )
+    : "";
 }
 
 export function noCodeLine(reason: string | null, text: Text): string {

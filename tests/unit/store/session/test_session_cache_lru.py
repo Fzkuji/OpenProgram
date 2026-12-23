@@ -137,10 +137,12 @@ def test_read_snapshot_cannot_hide_a_later_atomic_write(tmp_path, monkeypatch, c
     writer.update_node("s", "n0", metadata={"status": "cancelling"})
     writer.update_session("s", title="before")
     writer_index = writer._sessions["s"][1]
-    original = SessionMemoryIndex.rebuild
+    # A session that is open takes the added lines, one that is not is read whole.
+    reads = "apply_records" if cached else "rebuild"
+    original = getattr(SessionMemoryIndex, reads)
     published = False
 
-    def rebuild_then_publish(index, *args, **kwargs):
+    def read_then_publish(index, *args, **kwargs):
         nonlocal published
         result = original(index, *args, **kwargs)
         if index is not writer_index and not published:
@@ -151,7 +153,7 @@ def test_read_snapshot_cannot_hide_a_later_atomic_write(tmp_path, monkeypatch, c
                 writer.update_session("s", title="after")
         return result
 
-    monkeypatch.setattr(SessionMemoryIndex, "rebuild", rebuild_then_publish)
+    monkeypatch.setattr(SessionMemoryIndex, reads, read_then_publish)
     reader.get_nodes("s")
     assert published
     if field == "history":

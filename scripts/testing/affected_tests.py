@@ -10,16 +10,25 @@ Usage (from the repository root):
     python -m scripts.testing.affected_tests --run --slow    # include slow tests
     python -m scripts.testing.affected_tests --run --report FILE  # results as JSON
 
+The gate adds ``--stage first`` or ``rest``, to stop after what fails soonest,
+and ``--earlier FILE``, to leave out what earlier runs prove for this tree.
+
 Python: a static import graph of ``openprogram/``, ``tests/`` and ``scripts/``
 (``import`` statements, relative imports, ``from package import submodule``,
 and dotted string literals such as ``importlib.import_module("...")`` or
 ``monkeypatch.setattr("openprogram.x.y.name", ...)``, plus source paths that
-tests read as text). From each changed module the selector walks reverse
+tests read as text); ``source_facts.py`` reads each file once and keeps what it
+found by content. From each changed module the selector walks reverse
 imports for a bounded number of steps and does not walk through hub modules
 (modules imported by very many files), because nearly every test reaches the
 core through some hub. Test files named after a changed module are added, and
 changed test files always run. Any non-empty change, wherever it is, runs the
 contract tests.
+
+Named paths: a file no import reaches (an application's source, a workflow, a
+lockfile, a data file) selects the tests that name it or a folder it is in,
+directly or in a helper they use. ``not covered by any selection rule`` lists
+what no test names.
 
 Web: the same walk over ``apps/web`` imports; Web tests also count path
 strings they read or bundle (``readFile``, ``esbuild`` entry points). Any
@@ -27,6 +36,10 @@ strings they read or bundle (``readFile``, ``esbuild`` entry points). Any
 ``node_modules``: ``--run`` clones them from the main checkout (never links),
 also when a selected Python test shells out to node. Checks that cannot run
 are left out, named by count, and the exit status is 2.
+
+Interactive CLI: changes to sources, tests, build configuration or workspace
+dependencies run the full Vitest suite (two workers) and TypeScript check.
+Each tool runs directly from the locked installation with a temporary HOME.
 
 Docs: every change runs ``scripts.docs_site.check`` over the same scope, so a
 code change is told which pages it may have outdated. A change under ``docs/``
@@ -41,16 +54,16 @@ Slow tests (``@pytest.mark.slow``: building a real bundle, cross-compiling,
 starting real processes for many seconds) are left out of a selection unless
 their own file changed or ``--slow`` is given; the full suite and CI run them.
 
-A real change must select tests. Selecting none, or a Web run that reports
-zero tests, is a failure.
+A real change must select tests. An empty selection, a Web run with zero
+tests, or a CLI run with no passing tests is a failure.
 """
 
 from __future__ import annotations
 
 import argparse
-import ast
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+from functools import cache, cached_property
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -59,11 +72,16 @@ import shlex
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+import time
 from typing import Iterable
+
+from scripts.testing.source_facts import TOP_FOLDERS, Facts, facts_of, module_name
 
 ROOT = Path(__file__).resolve().parents[2]
 
 PYTHON_ROOTS = ("openprogram", "tests", "scripts")
+CLI_ROOT = "apps/cli"
 WEB_ROOT = "apps/web"
 WEB_TESTS = "apps/web/tests"
 CONTRACTS = "tests/contracts"
@@ -83,6 +101,8 @@ HUB_START_DEPTH = 2
 WEB_HUB_FAN_IN = 25
 WEB_MAX_DEPTH = 3
 
+CHANGED_TEST = "changed test file"
+
 # Module names too generic to identify a test by file name.
 GENERIC_STEMS = {
     "__init__", "__main__", "base", "common", "core", "types", "utils", "util",
@@ -95,11 +115,18 @@ GENERIC_STEMS = {
 WEB_SOURCE_SUFFIXES = (".ts", ".tsx", ".mjs", ".js", ".mts", ".cjs", ".jsx")
 WEB_RESOLVE_SUFFIXES = ("", ".ts", ".tsx", ".mjs", ".js", "/index.ts", "/index.tsx", "/index.js")
 
-# Root packages are required; the Web workspace has its own only when npm
-# could not hoist them.
+# npm hoists TypeScript, while Vitest is installed in the CLI workspace.
+# Invoke the locked entries directly, without npm or global PATH fallback.
+CLI_VITEST = "node_modules/vitest/vitest.mjs"
+CLI_TSC = "../../node_modules/typescript/bin/tsc"
 REQUIRED_NODE_TREE = "node_modules"
-OPTIONAL_NODE_TREES = ("apps/web/node_modules",)
 EXIT_UNAVAILABLE = 2
+PROCESSES_VARIABLE = "OPENPROGRAM_TEST_PROCESSES"
+# A test over its time limit ends its process, which pytest-xdist replaces and
+# names the test. After this many pytest-xdist stops, and what is left has not run.
+WORKER_RESTARTS = 50
+# Checks that answer for their whole application and take minutes.
+REUSABLE_COMMANDS = ("tsc", "CLI Vitest", "CLI tsc")
 # A Python test that needs node and its packages says one of these.
 _NEEDS_NODE = re.compile(r"""@electron/|node_modules|["'](?:node|npx|npm)["']""")
 
@@ -153,13 +180,6 @@ def repository_files(root: Path) -> list[str]:
 # ------------------------------------------------------------ python graph
 
 
-def module_name(path: str) -> str:
-    parts = list(PurePosixPath(path).with_suffix("").parts)
-    if parts[-1] == "__init__":
-        parts.pop()
-    return ".".join(parts)
-
-
 def is_python_test(path: str) -> bool:
     pure = PurePosixPath(path)
     return (
@@ -181,7 +201,7 @@ class PythonGraph:
     references: dict[str, set[str]]  # path -> non-Python repository paths it names
     imports_docs_site: set[str]
 
-    @property
+    @cached_property
     def importers(self) -> dict[str, set[str]]:
         reverse: dict[str, set[str]] = {}
         for source, targets in self.imports.items():
@@ -190,119 +210,46 @@ class PythonGraph:
         return reverse
 
 
-class _ImportCollector(ast.NodeVisitor):
-    def __init__(self, package: str) -> None:
-        self.package = package
-        self.names: set[str] = set()
-        self.strings: set[str] = set()
-        self.paths: set[str] = set()
-
-    def _absolute(self, module: str | None, level: int) -> str:
-        if level == 0:
-            return module or ""
-        parts = self.package.split(".") if self.package else []
-        if level > 1:
-            parts = parts[: len(parts) - (level - 1)]
-        base = ".".join(parts)
-        if module:
-            return f"{base}.{module}" if base else module
-        return base
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.names.add(alias.name)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        base = self._absolute(node.module, node.level)
-        if base:
-            self.names.add(base)
-        for alias in node.names:
-            if alias.name != "*" and base:
-                self.names.add(f"{base}.{alias.name}")
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str) and len(node.value) < 300:
-            value = node.value.strip()
-            if re.fullmatch(r"(openprogram|tests|scripts)(\.[A-Za-z_]\w*)+", value):
-                self.strings.add(value)
-            elif "/" in value and re.match(r"^(\./)?(openprogram|apps|scripts|docs|tests)/", value):
-                self.paths.add(value.removeprefix("./"))
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        # ROOT / "openprogram" / "runtime" / "x.py" -> openprogram/runtime/x.py
-        if isinstance(node.op, ast.Div):
-            parts: list[str] = []
-            current: ast.AST = node
-            while isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div):
-                right = current.right
-                if isinstance(right, ast.Constant) and isinstance(right.value, str):
-                    parts.append(right.value)
-                else:
-                    parts = []
-                current = current.left
-            if isinstance(current, ast.Constant) and isinstance(current.value, str):
-                parts.append(current.value)
-            if parts:
-                joined = "/".join(reversed(parts))
-                if re.match(r"^(openprogram|apps|scripts|docs|tests)(/|$)", joined):
-                    self.paths.add(joined)
-        self.generic_visit(node)
+def _imported_names(facts: Facts) -> set[str]:
+    return {name for found in facts.imports for name in found.modules()} | set(facts.dotted)
 
 
 def build_python_graph(root: Path, files: Iterable[str]) -> PythonGraph:
-    python_files = [
+    python_files = {
         path for path in files
         if path.endswith(".py") and PurePosixPath(path).parts[0] in PYTHON_ROOTS
-    ]
+    }
     modules = {module_name(path): path for path in python_files}
-    imports: dict[str, set[str]] = {}
+    imports: dict[str, set[str]] = {path: set() for path in sorted(python_files)}
     references: dict[str, set[str]] = {}
     docs_site_users: set[str] = set()
 
+    @cache
     def resolve(name: str) -> str | None:
         while name:
             if name in modules:
                 return modules[name]
-            if "." not in name:
-                return None
-            name = name.rsplit(".", 1)[0]
+            name = name.rpartition(".")[0]
         return None
 
-    for path in python_files:
-        try:
-            tree = ast.parse((root / path).read_text(encoding="utf-8"), filename=path)
-        except (SyntaxError, UnicodeDecodeError, OSError):
-            imports[path] = set()
-            continue
-        name = module_name(path)
-        package = name if path.endswith("__init__.py") else name.rpartition(".")[0]
-        collector = _ImportCollector(package)
-        collector.visit(tree)
-        targets: set[str] = set()
-        for imported in collector.names | collector.strings:
-            # Exact module first: "from pkg import sub" names pkg.sub; when
-            # that is not a module, the longest module prefix is the target.
-            target = resolve(imported)
-            if target and target != path:
-                targets.add(target)
-            if imported.startswith("scripts.docs_site"):
-                docs_site_users.add(path)
-        named_paths: set[str] = set()
-        for value in collector.paths:
-            value = value.rstrip("/")
-            if value.endswith(".py") and value in python_files and value != path:
-                targets.add(value)
-            else:
-                named_paths.add(value)
-            if value == "scripts/docs_site" or value.startswith("scripts/docs_site/"):
-                docs_site_users.add(path)
+    for path, facts in facts_of(root, sorted(python_files)).items():
+        names = _imported_names(facts)
+        # Exact module first: "from pkg import sub" names pkg.sub; when that is
+        # not a module, the longest module prefix is the target.
+        targets = {target for name in names if (target := resolve(name))}
+        targets.update(python_files.intersection(facts.paths))
+        targets.discard(path)
         imports[path] = targets
-        references[path] = named_paths
+        references[path] = set(facts.paths) - python_files
+        if any(name.startswith("scripts.docs_site") for name in names) or any(
+                name == "scripts/docs_site" or name.startswith("scripts/docs_site/") for name in facts.paths):
+            docs_site_users.add(path)
     return PythonGraph(modules, imports, references, docs_site_users)
 
 
 # --------------------------------------------------------------- web graph
 
+_REPOSITORY_PATH = tuple(f"{folder}/" for folder in TOP_FOLDERS)
 
 _WEB_SPECIFIER = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)(['"])([^'"\n]+)\1"""
@@ -326,8 +273,9 @@ def _web_resolve(root: Path, base_directory: str, specifier: str, known: set[str
 @dataclass
 class WebGraph:
     imports: dict[str, set[str]]
+    outside: dict[str, set[str]]  # path -> repository paths outside apps/web it names
 
-    @property
+    @cached_property
     def importers(self) -> dict[str, set[str]]:
         reverse: dict[str, set[str]] = {}
         for source, targets in self.imports.items():
@@ -348,6 +296,7 @@ def build_web_graph(root: Path, files: Iterable[str]) -> WebGraph:
     ]
     known = set(web_files)
     imports: dict[str, set[str]] = {}
+    outside: dict[str, set[str]] = {}
     for path in web_files:
         if not path.endswith(WEB_SOURCE_SUFFIXES):
             continue
@@ -368,8 +317,13 @@ def build_web_graph(root: Path, files: Iterable[str]) -> WebGraph:
                 target = _web_resolve(root, WEB_ROOT, specifier, known)
             if target and target != path:
                 targets.add(target)
+            elif target is None and "/" in specifier:
+                # Read from its own folder, from apps/web or from the root.
+                named = {os.path.normpath(f"{base}{specifier}") for base in (f"{directory}/", f"{WEB_ROOT}/", "")}
+                outside.setdefault(path, set()).update(
+                    one for one in named if one.startswith(_REPOSITORY_PATH) and not one.startswith(f"{WEB_ROOT}/"))
         imports[path] = targets
-    return WebGraph(imports)
+    return WebGraph(imports, outside)
 
 
 # ---------------------------------------------------------------- selection
@@ -392,6 +346,11 @@ class Selection:
     # A file under apps/web/app/ changed: every shell route still needs an
     # interaction scenario (scripts/testing/perf/coverage.py).
     perf_coverage: bool = False
+    cli_changes: list[str] = field(default_factory=list)  # full Vitest suite and tsc
+    # Counted work of the main paths (scripts/testing/perf/work_check.py): the
+    # Worker's, the page's.
+    worker_work: bool = False
+    page_work: bool = False
 
     def add_python(self, path: str, reason: str) -> None:
         if not is_live_test(path):
@@ -441,14 +400,53 @@ def _tests_named_after(path: str, test_files: Iterable[str]) -> list[str]:
     stem = PurePosixPath(path).stem.lstrip("_")
     if f"_{stem}" in GENERIC_STEMS or stem in GENERIC_STEMS or len(stem) < 5:
         return []
-    pattern = re.compile(rf"^test_{re.escape(stem)}(_[a-z0-9_]+)?\.py$")
-    return [test for test in test_files if pattern.match(PurePosixPath(test).name)]
+    pattern = re.compile(rf"(?:.*/)?test_{re.escape(stem)}(_[a-z0-9_]+)?\.py")
+    return [test for test in test_files if stem in test and pattern.fullmatch(test)]
+
+
+def _affects_cli(path: str) -> bool:
+    # Include removed paths. A deleted test or changed config can alter test discovery.
+    if path in {
+        "package.json", "package-lock.json", ".npmrc",
+        # The CLI imports both Web modules, and keybindings/core reads the action table.
+        "apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts",
+        "openprogram/state/user/keybinding_actions.json",
+    }:
+        return True
+    if not path.startswith(f"{CLI_ROOT}/"):
+        return False
+    relative = path.removeprefix(f"{CLI_ROOT}/")
+    return relative in {"package.json", "package-lock.json", ".npmrc"} or relative.startswith((
+        "src/", "tests/", "scripts/", "build.", "tsconfig.", "vitest.", "vite.config.", "esbuild.",
+    ))
+
+
+@dataclass(frozen=True)
+class Graphs:
+    """What imports and names what in one tree; building them is most of a selection's cost."""
+
+    python: PythonGraph
+    web: WebGraph
+
+    @classmethod
+    def of(cls, root: Path, files: list[str]) -> Graphs:
+        return cls(build_python_graph(root, files), build_web_graph(root, files))
+
+
+def _conftests_of(path: str, graph: PythonGraph) -> list[str]:
+    """The ``conftest.py`` files a file of the tests is part of: itself, or those that load it."""
+    if not path.startswith("tests/"):
+        return []
+    if PurePosixPath(path).name == "conftest.py":
+        return [path]
+    return sorted(user for user in graph.importers.get(path, ()) if PurePosixPath(user).name == "conftest.py")
 
 
 def select(
     changed: Iterable[str],
     root: Path = ROOT,
     files: list[str] | None = None,
+    graphs: Graphs | None = None,
     *,
     hub_fan_in: int = HUB_FAN_IN,
     max_depth: int = MAX_DEPTH,
@@ -458,7 +456,7 @@ def select(
     changed = sorted(set(changed))
     files = repository_files(root) if files is None else files
     existing = set(files)
-    selection = Selection()
+    selection = Selection(cli_changes=[path for path in changed if _affects_cli(path)])
 
     python_changes = [
         path for path in changed
@@ -466,7 +464,7 @@ def select(
     ]
     other_source_changes = [
         path for path in changed
-        if PurePosixPath(path).parts[0] in ("openprogram", "scripts")
+        if PurePosixPath(path).parts[0] in PYTHON_ROOTS
         and not path.endswith(".py")
     ]
     docs_changes = [path for path in changed if path.startswith("docs/")]
@@ -474,7 +472,8 @@ def select(
 
     if changed:
         selection.docs_check = list(changed)
-        graph = build_python_graph(root, files)
+        graphs = graphs or Graphs.of(root, files)
+        graph = graphs.python
         importers = graph.importers
         test_files = sorted(
             path for path in graph.imports if is_python_test(path) and not is_live_test(path)
@@ -491,53 +490,52 @@ def select(
                 if path in existing:
                     selection.add_python(path, CHANGED_TEST)
                 continue
-            if pure.name == "conftest.py" and pure.parts[0] == "tests":
-                directory = str(pure.parent)
-                if len(pure.parts) <= 3:
-                    # tests/conftest.py and tests/<layer>/conftest.py apply to
-                    # hundreds of files; every selected test exercises them.
-                    selection.notes.append(
-                        f"{path} applies to every test under {directory}/; "
-                        "the selection exercises it, run that layer if the fixture itself changed behavior"
-                    )
-                    continue
+            # A conftest.py, and a module of the tests it loads, act on every test under its folder.
+            for conftest in _conftests_of(path, graph):
+                directory = PurePosixPath(conftest).parent
                 for test in test_files:
-                    if test.startswith(f"{directory}/"):
-                        selection.add_python(test, f"under changed {path}")
+                    if PurePosixPath(test).is_relative_to(directory):
+                        selection.add_python(test, f"under {conftest}" + (f", which loads {path}" * (conftest != path)))
+            if pure.name == "conftest.py":
                 continue
             if path not in existing:
                 # Deleted module: tests that still import it must fail or be
                 # updated; find them by name.
                 name = module_name(path)
-                for test, targets in graph.imports.items():
-                    if is_python_test(test) and any(
-                        text.startswith(name) for text in _imported_names(root, test)
-                    ):
+                for test, facts in facts_of(root, test_files).items():
+                    if any(text.startswith(name) for text in _imported_names(facts)):
                         selection.add_python(test, f"imports deleted {name}")
                 continue
             starts[path] = path
             for test in _tests_named_after(path, test_files):
                 selection.add_python(test, f"named after {path}")
 
+        # Everything the import graph does not hold is reached by its name: a
+        # workflow, a lockfile, a source of an application, a data file.
+        named: set[str] = set()
+        for path in changed:
+            if path.startswith("docs/") or path in python_changes:
+                continue
+            for user, references in graph.references.items():
+                if not any(names(reference, path) for reference in references):
+                    continue
+                named.add(path)
+                if not is_python_test(user):
+                    # A helper or a script: the tests that use it.
+                    starts.setdefault(user, f"{path} (named by {user})")
+                elif not is_live_test(user):
+                    selection.add_python(user, f"names path {path}")
+
+        folders = _modules_by_folder(graph.imports) if other_source_changes else {}
         for path in other_source_changes:
-            referenced = False
-            for test in test_files:
-                if any(
-                    path == reference or path.startswith(f"{reference}/")
-                    for reference in graph.references.get(test, ())
-                ):
-                    selection.add_python(test, f"names path {path}")
-                    referenced = True
             # Data files are loaded by the modules beside them.
-            directory = str(PurePosixPath(path).parent)
-            siblings = [
-                module for module in graph.imports
-                if str(PurePosixPath(module).parent) == directory
-                and not module.endswith("__init__.py")
-            ]
+            siblings = _beside(path, folders)
             for sibling in siblings:
-                starts.setdefault(sibling, f"{path} (beside {sibling})")
-            if not referenced and not siblings and not path.endswith("README.md"):
+                if not is_python_test(sibling):
+                    starts.setdefault(sibling, f"{path} (beside {sibling})")
+                elif not is_live_test(sibling):
+                    selection.add_python(sibling, f"beside {path}")
+            if path not in named and not siblings and not path.endswith("README.md"):
                 selection.uncovered.append(path)
 
         found = _reverse_walk(
@@ -565,26 +563,72 @@ def select(
                 "affected_tests; run `.venv/bin/python -m scripts.testing.live_tests` locally"
             )
 
-    if web_changes:
-        _select_web(root, files, existing, web_changes, selection)
+    if changed:
+        named |= _select_web(graphs.web, existing, web_changes, changed, selection)
     _select_performance_gates(changed, selection)
 
     handled_roots = ("openprogram/", "scripts/", "tests/", "docs/", f"{WEB_ROOT}/")
     for path in changed:
         if not path.startswith(handled_roots):
             selection.uncovered.append(path)
+    covered = {*selection.cli_changes, *named} if changed else set()
+    selection.uncovered = [path for path in selection.uncovered if path not in covered]
     return selection
+
+
+def names(reference: str, path: str) -> bool:
+    """Whether a file that names ``reference`` may read ``path``.
+
+    A folder stands for what is in it, unless it is a root of its own
+    (``openprogram``, ``apps/web``): those are named to build other paths, to
+    run a command there or to stand for the whole, never for one file.
+    """
+    if reference == path:
+        return True
+    depth = reference.count("/")
+    return depth > (1 if reference.startswith("apps/") else 0) and path.startswith(f"{reference}/")
+
+
+def _modules_by_folder(modules: Iterable[str]) -> dict[str, list[str]]:
+    folders: dict[str, list[str]] = {}
+    for module in modules:
+        folder, _slash, name = module.rpartition("/")
+        if name not in {"__init__.py", "conftest.py"}:
+            folders.setdefault(folder, []).append(module)
+    return folders
+
+
+def _beside(path: str, folders: dict[str, list[str]]) -> list[str]:
+    """The modules in the folder of a data file; for a fixture of the tests, in the
+    nearest folder above it that has some."""
+    folder = path.rpartition("/")[0]
+    while not folders.get(folder) and folder.startswith("tests/") and folder.count("/") > 1:
+        folder = folder.rpartition("/")[0]
+    return folders.get(folder, [])
 
 
 LINT_RATCHET = "scripts/lint/ratchet.mjs"  # relative to apps/web
 _LINTED_WEB = tuple(f"{WEB_ROOT}/{directory}/" for directory in ("app", "pages", "components", "lib", "src"))
 _LINT_RULE_FILES = (f"{WEB_ROOT}/scripts/lint/", f"{WEB_ROOT}/eslint.config.mjs", f"{WEB_ROOT}/package.json")
+PERF = "scripts/testing/perf/"
+WORK_BUDGETS = f"{WEB_TESTS}/perf/perf-budgets.json"
+#: What decides how much work a path of the Worker takes, beside the product itself.
+_WORKER_WORK_FILES = (WORK_BUDGETS, f"{PERF}work_", "scripts/testing/worker_responsiveness", "pyproject.toml", "uv.lock")
+#: Likewise for the page: the replayed Worker, the page mounted without a browser, and the libraries it loads.
+_PAGE_WORK_FILES = (WORK_BUDGETS, f"{PERF}work_check.py", f"{PERF}page_work.py", f"{PERF}probe.js", f"{PERF}replay.py",
+                    f"{PERF}world.py", f"{PERF}activity.py", f"{WEB_TESTS}/perf/", f"{WEB_TESTS}/_support/",
+                    f"{WEB_ROOT}/package.json", "package-lock.json")
 ASYNC_BLOCKING = "scripts.checks.async_blocking"
 _ASYNC_BLOCKING_FILES = ("scripts/checks/async_blocking.py", "scripts/checks/async_blocking_baseline.json")
 
 
 def _select_performance_gates(changed: list[str], selection: Selection) -> None:
-    """Changed Web sources get ESLint with the ratchet; changed Worker modules the async-blocking check."""
+    """Changed Web sources get ESLint with the ratchet and the page's counted work;
+    changed Worker modules the async-blocking check and the Worker's counted work."""
+    selection.worker_work = any(path.startswith(("openprogram/", *_WORKER_WORK_FILES)) for path in changed)
+    # The page also reads a few files of the Worker, the keyboard actions for one.
+    selection.page_work = any(path.startswith((*_LINTED_WEB, *_PAGE_WORK_FILES))
+                              or path.startswith("openprogram/") and path.endswith(".json") for path in changed)
     if any(path.startswith(_LINT_RULE_FILES) for path in changed):
         selection.lint_ratchet = ["--all"]
         # Linting every file is what covers the rules, the config and the baseline.
@@ -599,26 +643,27 @@ def _select_performance_gates(changed: list[str], selection: Selection) -> None:
                                     if path.startswith("openprogram/") and path.endswith(".py")]
 
 
-def _imported_names(root: Path, path: str) -> set[str]:
-    try:
-        tree = ast.parse((root / path).read_text(encoding="utf-8"))
-    except (SyntaxError, UnicodeDecodeError, OSError):
-        return set()
-    collector = _ImportCollector("")
-    collector.visit(tree)
-    return collector.names | collector.strings
-
-
 def _select_web(
-    root: Path,
-    files: list[str],
+    graph: WebGraph,
     existing: set[str],
     web_changes: list[str],
+    changed: list[str],
     selection: Selection,
-) -> None:
-    graph = build_web_graph(root, files)
+) -> set[str]:
+    """Select Web tests; returns the changed files outside ``apps/web`` that Web files name."""
     importers = graph.importers
     starts: dict[str, str] = {}
+    named: set[str] = set()
+    for path in changed:
+        if path.startswith((f"{WEB_ROOT}/", "docs/")):
+            continue
+        for user, outside in graph.outside.items():
+            if any(names(reference, path) for reference in outside):
+                named.add(path)
+                if is_web_test(user):
+                    selection.add_web(user, f"names path {path}")
+                else:
+                    starts.setdefault(user, f"{path} (named by {user})")
     for path in web_changes:
         if path.startswith(f"{WEB_ROOT}/app/"):
             selection.perf_coverage = True
@@ -626,7 +671,7 @@ def _select_web(
             selection.typecheck.append(path)
         if is_web_test(path):
             if path in existing:
-                selection.add_web(path, "changed test file")
+                selection.add_web(path, CHANGED_TEST)
             continue
         if path not in existing:
             selection.uncovered.append(path)
@@ -638,12 +683,118 @@ def _select_web(
     for test, chain in found.items():
         selection.add_web(test, f"imports {chain.split(' <- ')[0]}: {chain}")
     for path in starts:
-        if path.startswith(f"{WEB_TESTS}/"):
+        if path.startswith(f"{WEB_TESTS}/") or path not in web_changes:
             continue  # test helpers only matter through the tests that use them
         if not any(
             reason.startswith(f"imports {path}:") for reason in selection.web_tests.values()
         ) and not path.endswith((".ts", ".tsx")):
             selection.uncovered.append(path)
+    return named
+
+
+# ------------------------------------------------ what earlier runs proved
+
+# A change to one of these can turn any result. pytest.ini settings are in
+# pyproject.toml; the last four decide what runs and how it is judged.
+_DECIDE_EVERY_NAME = {"conftest.py", "pyproject.toml", "setup.py", "uv.lock",
+                      "package.json", "package-lock.json", ".npmrc"}
+_DECIDE_EVERY_PATH = {f"scripts/testing/{name}.py" for name in ("affected_tests", "source_facts", "record", "gate")}
+
+
+def decides_every_result(path: str, graph: PythonGraph) -> bool:
+    if PurePosixPath(path).name in _DECIDE_EVERY_NAME or path in _DECIDE_EVERY_PATH:
+        return True
+    return bool(_conftests_of(path, graph))
+
+
+@dataclass
+class Proven:
+    """Results of earlier runs that hold for this tree, with the commit each was found on."""
+
+    python: dict[str, tuple[str, str]] = field(default_factory=dict)  # path -> ("whole" or "fast", commit)
+    web: dict[str, str] = field(default_factory=dict)
+    commands: dict[str, str] = field(default_factory=dict)  # label -> commit
+
+
+def _typechecked(path: str, graph: WebGraph) -> bool:
+    """Whether tsc reads this file: it follows imports into JavaScript and JSON, also outside ``apps/web``."""
+    if path.startswith(f"{WEB_ROOT}/"):
+        return path.endswith((*WEB_SOURCE_SUFFIXES, ".json")) and not is_web_test(path)
+    return any(names(reference, path) for user, outside in graph.outside.items()
+               if not user.startswith(f"{WEB_TESTS}/") for reference in outside)
+
+
+def proven_by(runs: list[dict], root: Path, files: list[str], graphs: Graphs) -> Proven:
+    """A file that passed on an earlier tree is proven when what changed since does
+    not reach it, by the same rules that select tests for a change."""
+    proven = Proven()
+    for run in runs:
+        commit = run["commit"]
+        try:
+            since = changed_files(root, commit)
+        except subprocess.CalledProcessError:
+            continue  # Git dropped the unnamed commit
+        if any(decides_every_result(path, graphs.python) for path in since):
+            continue
+        reached = select(since, root, files, graphs, include_contracts=False)
+        for path, how in run["passed"]["python"].items():
+            if path not in reached.python_tests and proven.python.get(path, ("",))[0] != "whole":
+                proven.python[path] = (how, commit)
+        for path in run["passed"]["web"]:
+            if path not in reached.web_tests:
+                proven.web.setdefault(path, commit)
+        held = set(run["passed"]["commands"])
+        if reached.cli_changes:
+            held -= {"CLI Vitest", "CLI tsc"}
+        if any(_typechecked(path, graphs.web) for path in since):
+            held.discard("tsc")
+        for label in held:
+            proven.commands.setdefault(label, commit)
+    return proven
+
+
+def without_proven(selection: Selection, proven: Proven, *, slow: bool = False) -> tuple[Selection, dict]:
+    """The selection less what is proven, and that part as a run records what passed.
+
+    The contracts look at the whole tree, so no earlier tree answers for them.
+    """
+    python = {
+        path: proven.python[path][0] for path, reason in selection.python_tests.items()
+        if path in proven.python and not path.startswith(f"{CONTRACTS}/")
+        and (proven.python[path][0] == "whole" or not slow and reason != CHANGED_TEST)
+    }
+    web = sorted(set(selection.web_tests) & set(proven.web))
+    labels = [label for label, wanted in (("tsc", selection.typecheck), ("CLI Vitest", selection.cli_changes),
+                                          ("CLI tsc", selection.cli_changes)) if wanted and label in proven.commands]
+    if len([label for label in labels if label.startswith("CLI")]) == 1:
+        labels = [label for label in labels if label == "tsc"]  # they are planned together
+    left = replace(
+        selection,
+        python_tests={path: reason for path, reason in selection.python_tests.items() if path not in python},
+        web_tests={path: reason for path, reason in selection.web_tests.items() if path not in web},
+        typecheck=[] if "tsc" in labels else selection.typecheck,
+        cli_changes=[] if "CLI tsc" in labels else selection.cli_changes,
+    )
+    return left, {"python": python, "web": web, "commands": labels}
+
+
+def stages(selection: Selection, failed_before: Iterable[str] = ()) -> tuple[Selection, Selection]:
+    """What most likely fails and what takes seconds; then the rest.
+
+    A large run took half an hour to report what its first two minutes could.
+    """
+    failed = set(failed_before)
+    python = {path: reason for path, reason in selection.python_tests.items()
+              if path in failed or reason == CHANGED_TEST or path.startswith(f"{CONTRACTS}/")}
+    web = {path: reason for path, reason in selection.web_tests.items()
+           if path in failed or reason == CHANGED_TEST}
+    first = replace(selection, python_tests=python, web_tests=web, cli_changes=[])
+    rest = Selection(
+        python_tests={path: reason for path, reason in selection.python_tests.items() if path not in python},
+        web_tests={path: reason for path, reason in selection.web_tests.items() if path not in web},
+        cli_changes=selection.cli_changes,
+    )
+    return first, rest
 
 
 # ----------------------------------------------------------------- commands
@@ -654,21 +805,27 @@ def python_executable(root: Path) -> str:
     return ".venv/bin/python" if venv.exists() else sys.executable
 
 
-CHANGED_TEST = "changed test file"
 WITHOUT_SLOW = "not live and not browser and not slow"
 
 
 def commands(
-    selection: Selection, root: Path = ROOT, *, slow: bool = False,
+    selection: Selection, root: Path = ROOT, *, slow: bool = False, base: str | None = None,
 ) -> list[tuple[str, list[str]]]:
     """(working directory relative to root, argv) for each command to run.
 
     A changed test file runs whole; every other selected file runs without
-    its slow tests unless ``slow`` is set.
+    its slow tests unless ``slow`` is set. A budget of counted work may rise
+    above the one of ``base`` only with a new reason.
     """
     planned: list[tuple[str, list[str]]] = []
+    # Local checks share the machine with the interactive clients. Limit
+    # process fan-out even when the selection reaches the full suite; the gate,
+    # which runs once on the machine, says how many it has room for.
+    # worksteal keeps the tests of a file together, so what they share is built
+    # once; handing them out singly cost a tenth more on the contracts.
     pytest = [python_executable(root), "-m", "pytest", "-q", "-p", "no:cacheprovider",
-              "-n", "auto", "--timeout=300"]
+              "-n", "auto", f"--maxprocesses={os.environ.get(PROCESSES_VARIABLE, '3')}", "--dist", "worksteal",
+              f"--max-worker-restart={WORKER_RESTARTS}"]
     changed = sorted(path for path, reason in selection.python_tests.items() if reason == CHANGED_TEST)
     reached = sorted(path for path, reason in selection.python_tests.items() if reason != CHANGED_TEST)
     if slow:
@@ -683,15 +840,21 @@ def commands(
         )
         planned.append((WEB_ROOT, [
             "node", "--no-warnings", "--experimental-strip-types", "--test",
-            "--test-reporter=spec", *web_tests,
+            "--test-concurrency=2", "--test-reporter=spec", f"--test-timeout={WEB_FILE_LIMIT_MS}", *web_tests,
         ]))
     if selection.typecheck:
         planned.append((WEB_ROOT, ["npx", "tsc", "--noEmit", "-p", "."]))
+    if selection.cli_changes:
+        planned.append((CLI_ROOT, ["node", CLI_VITEST, "run", "--maxWorkers=2"]))
+        planned.append((CLI_ROOT, ["node", CLI_TSC, "--noEmit"]))
     if selection.lint_ratchet:
         planned.append((WEB_ROOT, ["node", LINT_RATCHET, *selection.lint_ratchet]))
     if selection.async_blocking:
         paths = [] if selection.async_blocking == ["--all"] else selection.async_blocking
         planned.append((".", [python_executable(root), "-m", ASYNC_BLOCKING, *paths]))
+    for name in ("worker", "page"):
+        if getattr(selection, f"{name}_work"):
+            planned.append((".", [python_executable(root), "-m", "scripts.testing.perf", name, "--base", base or "HEAD"]))
     if selection.perf_coverage:
         planned.append((".", [python_executable(root), "-m", "scripts.testing.perf", "coverage"]))
     if selection.docs_check:
@@ -715,6 +878,9 @@ def suite_sizes(root: Path = ROOT, files: list[str] | None = None) -> tuple[int,
 
 # ------------------------------------------------------------ running them
 
+# node --test waits for ever by default; the slowest file takes under a minute.
+WEB_FILE_LIMIT_MS = 180_000
+
 
 def main_checkout(root: Path) -> Path | None:
     """The checkout whose .git this tree shares; ``root`` itself when not a worktree."""
@@ -728,6 +894,18 @@ def main_checkout(root: Path) -> Path | None:
     return Path(common).parent
 
 
+def _drop_nested_link(tree: Path) -> None:
+    """Remove a ``node_modules`` link inside a cloned ``node_modules``.
+
+    A repeated ``ln -s`` in the main checkout leaves one pointing at the main
+    checkout's own packages. In a clone it is a second copy of every package:
+    two Reacts load, hooks fail, and tests that wait for a render never end.
+    """
+    nested = tree / "node_modules"
+    if nested.is_symlink():
+        nested.unlink()
+
+
 def _clone_tree(source: Path, target: Path) -> str | None:
     """Copy-on-write clone, renamed into place so a concurrent run never sees half."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -739,6 +917,7 @@ def _clone_tree(source: Path, target: Path) -> str | None:
     if result.returncode != 0:
         shutil.rmtree(partial, ignore_errors=True)
         return f"cloning {source} failed: {result.stderr.strip() or result.returncode}"
+    _drop_nested_link(partial)
     try:
         partial.rename(target)
     except OSError:
@@ -749,8 +928,8 @@ def _clone_tree(source: Path, target: Path) -> str | None:
     return None
 
 
-def prepare_web(root: Path) -> str | None:
-    """Make the Web checks runnable here; returns why they cannot be, or None."""
+def _prepare_node(root: Path, workspace: str) -> str | None:
+    """Clone only the requested workspace's packages and the hoisted tree."""
     if shutil.which("node") is None:
         return "node is not on PATH"
     checkout = main_checkout(root)
@@ -763,13 +942,41 @@ def prepare_web(root: Path) -> str | None:
         failure = _clone_tree(source, required)
         if failure:
             return failure
-    for relative in OPTIONAL_NODE_TREES:
-        target = root / relative
-        source = checkout / relative if checkout else None
-        if not target.is_dir() and source is not None and checkout != root and source.is_dir():
-            failure = _clone_tree(source, target)
-            if failure:
-                return failure
+    relative = Path(workspace) / "node_modules"
+    target = root / relative
+    if not target.is_dir() and checkout and checkout != root and (checkout / relative).is_dir():
+        failure = _clone_tree(checkout / relative, target)
+        if failure:
+            return failure
+    if checkout and checkout != root:
+        # Older workspace clones can still contain a second React.
+        for tree in (required, target):
+            if not tree.is_symlink():
+                _drop_nested_link(tree)
+    return None
+
+
+def prepare_web(root: Path) -> str | None:
+    return _prepare_node(root, WEB_ROOT)
+
+
+def prepare_cli(root: Path) -> str | None:
+    failure = _prepare_node(root, CLI_ROOT)
+    if failure:
+        return failure
+    try:
+        packages = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+        for entry, package in (
+            (CLI_VITEST, "apps/cli/node_modules/vitest"), (CLI_TSC, "node_modules/typescript"),
+        ):
+            if not (root / CLI_ROOT / entry).is_file():
+                return f"missing {entry} under {CLI_ROOT}. Restore the locked dependencies with npm ci"
+            installed = json.loads((root / package / "package.json").read_text(encoding="utf-8"))["version"]
+            expected = packages[package]["version"]
+            if installed != expected:
+                return f"{package} is {installed}, expected {expected} from package-lock.json. Run npm ci"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"cannot verify the CLI installation against package-lock.json: {exc}"
     return None
 
 
@@ -787,10 +994,11 @@ def web_test_count(lines: Iterable[str]) -> int | None:
     return total
 
 
-def _stream(command: list[str], directory: Path) -> tuple[int, list[str]]:
-    """Run, echoing output as it comes, and return its lines as well."""
+def _stream(command: list[str], directory: Path, *, env: dict[str, str] | None = None) -> tuple[int, list[str]]:
+    """Run, echoing output as it comes, and return the lines as well."""
     process = subprocess.Popen(
-        command, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        command, cwd=directory, env=_test_environment() if env is None else env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, errors="replace",
     )
     lines: list[str] = []
@@ -800,6 +1008,71 @@ def _stream(command: list[str], directory: Path) -> tuple[int, list[str]]:
         sys.stdout.flush()
         lines.append(line)
     return process.wait(), lines
+
+
+def _test_environment() -> dict[str, str]:
+    """The caller's variables, with compiled files kept: without them every
+    process compiles the product again. The gate names a folder for them; any
+    other checkout keeps them beside the sources, where Git ignores them."""
+    return {name: value for name, value in os.environ.items() if name != "PYTHONDONTWRITEBYTECODE"}
+
+
+def _run_recorded(label: str, command: list[str], directory: Path, *, measured: bool) -> tuple[int, list[str], dict]:
+    """Run one check; a measured pytest names failures as they happen and times each file."""
+    command = _with_kept_state(label, command)
+    if label != "pytest" or not measured:
+        return *_stream(command, directory), {}
+    with TemporaryDirectory(prefix="openprogram-test-record-") as folder:
+        record = Path(folder) / "files.json"
+        status, lines = _stream([*command[:3], "-p", "scripts.testing.record", *command[3:]], directory,
+                                env={**_test_environment(), "OPENPROGRAM_TEST_RECORD": str(record)})
+        try:
+            return status, lines, json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return status, lines, {}
+
+
+def _note_passed(passed: dict, directory: str, command: list[str], label: str, failure: FailedCommand | None) -> None:
+    """Add what a finished command proved; one that stopped early proves nothing."""
+    if failure is not None and not failure.complete:
+        return
+    failed = set(failure.files) if failure else set()
+    if label == "pytest":
+        how = "fast" if WITHOUT_SLOW in command else "whole"
+        passed["python"].update({part: how for part in command if part.startswith("tests/") and part not in failed})
+    elif label == "node --test":
+        passed["web"] += [f"{directory}/{part}" for part in command if part.endswith(".test.mjs") and part not in failed]
+    elif failure is None and label in REUSABLE_COMMANDS:
+        passed["commands"].append(label)
+
+
+def _with_kept_state(label: str, command: list[str]) -> list[str]:
+    """The command as it is run: tsc with its last results, when the caller keeps them."""
+    folder = os.environ.get("OPENPROGRAM_TYPESCRIPT_STATE")
+    if label == "tsc" and folder:
+        return [*command, "--incremental", "--tsBuildInfoFile", str(Path(folder) / "web.tsbuildinfo")]
+    return command
+
+
+def _vitest_passed(lines: Iterable[str]) -> bool:
+    return any(re.match(r"^\s*Tests\s+[1-9]\d* passed\b", _ANSI.sub("", line)) for line in lines)
+
+
+def cli_environment(home: str) -> dict[str, str]:
+    # The REPL can write history and drafts. Keep children away from the
+    # caller's profile, credentials, backend, and Node startup hooks.
+    env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "COMSPEC", "PATHEXT") if key in os.environ}
+    env.update(
+        HOME=home, USERPROFILE=home, OPENPROGRAM_DATA_DIR=str(Path(home) / "data"),
+        OPENPROGRAM_STATE_DIR=str(Path(home) / "state"), PYTHONDONTWRITEBYTECODE="1",
+        CI="1", NO_COLOR="1", npm_config_offline="true",
+    )
+    return env
+
+
+def _stream_cli(command: list[str], directory: Path) -> tuple[int, list[str]]:
+    with TemporaryDirectory(prefix="openprogram-cli-tests-") as home:
+        return _stream(command, directory, env=cli_environment(home))
 
 
 def needs_node(root: Path, test: str) -> bool:
@@ -816,6 +1089,10 @@ def needs_node(root: Path, test: str) -> bool:
                and re.search(rf"\b{re.escape(helper.stem)}\b", text))
 
 
+WORKER_WORK, PAGE_WORK = "counted work of the Worker", "counted work of the page"
+COUNTED_WORK = frozenset({WORKER_WORK, PAGE_WORK})
+
+
 def _is_pytest(command: list[str]) -> bool:
     return command[1:3] == ["-m", "pytest"]
 
@@ -825,12 +1102,16 @@ def _label(command: list[str]) -> str:
         return "lint ratchet"
     if ASYNC_BLOCKING in command:
         return "async blocking check"
+    if CLI_VITEST in command:
+        return "CLI Vitest"
+    if CLI_TSC in command:
+        return "CLI tsc"
     if command[0] == "node":
         return "node --test"
     if command[0] == "npx":
         return "tsc"
     if "scripts.testing.perf" in command:
-        return "scenario coverage"
+        return {"worker": WORKER_WORK, "page": PAGE_WORK}.get(command[3], "scenario coverage")
     return "docs check" if "scripts.docs_site.check" in command else "pytest"
 
 
@@ -849,9 +1130,12 @@ class FailedCommand:
 
 
 _PYTEST_FAILURE = re.compile(r"^(?:FAILED|ERROR) ((tests/\S+?\.py)(?:::[^\[\s]+(?:\[.*?\](?= - |$))?)?)(?: - .*)?$")
+_WORKER_ENDED = re.compile(r"^worker '\w+' crashed while running ")
 # pytest-xdist refuses to run anything when its workers collected different tests.
 _NOTHING_RAN = re.compile(r"^ERROR gw\d+ - Different tests were collected")
 _NODE_FAILURE = re.compile(r"^test at (\S+?):\d+:\d+$")
+_OVER_BUDGET = re.compile(r"^\w+: (?:\w+ is over its budget|\w+ was raised under its old reason|"
+                          r"\w+ has a budget without a reason|\w+ needs a reason of its own|no budgets for this path)$")
 # How each other check names a problem. Positions in the file are left out, so
 # the same problem reads the same after lines moved.
 _CHECK_FAILURE = {
@@ -860,6 +1144,8 @@ _CHECK_FAILURE = {
     "async blocking check": re.compile(r"^\S+: .+ \d+, the baseline allows \d+$"),
     "scenario coverage": re.compile(r"^  /\S*$"),
     "docs check": re.compile(r"^\S+?(?::\d+)?: error \S+: .*$"),
+    # Without the numbers, which move a little between runs; they are on the next line.
+    WORKER_WORK: _OVER_BUDGET, PAGE_WORK: _OVER_BUDGET,
 }
 _POSITION = re.compile(r"\(\d+,\d+\)(?=:)|:\d+(?=:)")
 
@@ -868,6 +1154,12 @@ def judge(directory: str, command: list[str], status: int, lines: Iterable[str])
     """What failed in a finished command, read from its output; None when it passed."""
     label = _label(command)
     clean = [_ANSI.sub("", line).rstrip() for line in lines]
+    if directory == CLI_ROOT:
+        # The terminal commands check the entire workspace. A failed or
+        # uncollected run must not be excused by a missing file on the parent.
+        if status == 0 and (label != "CLI Vitest" or _vitest_passed(clean)):
+            return None
+        return FailedCommand(directory, list(command), status, [], [], False)
     if status == 0 and (label != "node --test" or web_test_count(clean)):
         return None
     if label == "pytest" and status == 5 and (
@@ -896,38 +1188,74 @@ def judge(directory: str, command: list[str], status: int, lines: Iterable[str])
                 failures.append(line if seen[line] == 1 else f"{line} ({seen[line]})")
     # tsc exits 2 when it reports type errors; for the others 2 means they stopped early.
     finished = status == 1 or label == "tsc" and status == 2
-    complete = finished and bool(failures) and not (label == "pytest" and any(map(_NOTHING_RAN.match, clean)))
+    complete = finished and bool(failures) and not (label == "pytest" and (
+        any(map(_NOTHING_RAN.match, clean)) or sum(map(bool, map(_WORKER_ENDED.match, clean))) > WORKER_RESTARTS))
     return FailedCommand(directory, list(command), status, failures, sorted(files), complete)
+
+
+def numbers_of(command: list[str], lines: Iterable[str]) -> dict[str, str]:
+    """For the checks of counted work, what each failure says below its name: both numbers and what grew most."""
+    if _label(command) not in COUNTED_WORK:
+        return {}
+    clean = [line.rstrip() for line in lines]
+    return {line: below.strip() for line, below in zip(clean, clean[1:])
+            if _OVER_BUDGET.match(line) and below.startswith("    ")}
+
+
+_COUNTED = re.compile(r"budget ([\d,]+)(?: \(up to ([\d,]+) passes\))?, now ([\d,]+);")
+
+
+def adds_work(numbers: str, parent: str) -> bool:
+    """Whether a count over its budget on both sides is larger than the parent's by more
+    than its tolerance: the parent's own excess does not excuse that."""
+    counts = [_COUNTED.match(text) for text in (numbers, parent)]
+    if not all(counts):
+        return False
+    budget, passes, now = (int((text or "0").replace(",", "")) for text in counts[0].groups())
+    return now > int(counts[1][3].replace(",", "")) + max(0, passes - budget)
 
 
 def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs_tool_blocks: bool = True,
                 report: dict | None = None) -> int:
-    """Run everything that can run. 0 all passed, 1 a failure, 2 Web checks could not run.
+    """Run everything that can run. 0 all passed, 1 a failure, 2 Node checks could not run.
 
     ``docs_tool_blocks`` is off in the main checkout without named paths: the
     docs tool failing there may come from another session's half-edited file.
     ``report`` receives the failed commands and why anything could not run.
     """
-    web_commands = [command for directory, command in planned if directory == WEB_ROOT]
+    needs_packages = {id(command) for directory, command in planned if directory == WEB_ROOT or _label(command) == PAGE_WORK}
+    web_commands = [command for _directory, command in planned if id(command) in needs_packages]
     node_tests = [arg for _directory, command in planned if _is_pytest(command) for arg in command
                   if arg.startswith("tests/") and needs_node(root, arg)]
     unavailable = prepare_web(root) if web_commands or node_tests else None
+    cli_unavailable = prepare_cli(root) if any(directory == CLI_ROOT for directory, _ in planned) else None
     failed: list[str] = []
     if report is not None:
-        report.update(unavailable=unavailable, failed=[])
+        report.update(unavailable=unavailable or cli_unavailable, failed=[], durations={}, seconds={})
+        report.setdefault("passed", {"python": {}, "web": [], "commands": []})
     for directory, command in planned:
         label = _label(command)
-        if unavailable and directory == WEB_ROOT:
+        if (unavailable and id(command) in needs_packages) or (cli_unavailable and directory == CLI_ROOT):
             continue
         if unavailable and node_tests and _is_pytest(command):
             command = [arg for arg in command if arg not in node_tests]
             if not any(arg.startswith("tests/") for arg in command):
                 continue
         print(f"\n$ {render_command(directory, command)}", flush=True)
-        status, lines = _stream(command, root / directory)
+        began = time.monotonic()
+        if directory == CLI_ROOT:
+            status, lines = _stream_cli(command, root / directory)
+        else:
+            status, lines, durations = _run_recorded(label, command, root / directory, measured=report is not None)
+            if report is not None:
+                report["durations"].update(durations)
+        if report is not None:
+            report["seconds"][label] = report["seconds"].get(label, 0.0) + round(time.monotonic() - began, 1)
         failure = judge(directory, command, status, lines)
         if report is not None and failure and (docs_tool_blocks or label != "docs check" or status != 2):
             report["failed"].append(asdict(failure))
+        if report is not None:
+            _note_passed(report["passed"], directory, command, label, failure)
         if label == "docs check" and status == 2:
             print("docs check could not run (exit 2): this is the tool, not a page", file=sys.stderr)
             if docs_tool_blocks:
@@ -939,7 +1267,11 @@ def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs
         elif label == "node --test" and not web_test_count(lines):
             print("node --test finished without running a test", file=sys.stderr)
             failed.append("node --test (0 tests)")
-    if unavailable:
+        elif label == "CLI Vitest" and failure:
+            failed.append("CLI Vitest (no passing tests)")
+    if cli_unavailable:
+        print(f"\nCOULD NOT RUN CLI Vitest and the typecheck: {cli_unavailable}", file=sys.stderr)
+    if unavailable and web_commands:
         files = sum(1 for command in web_commands if command[0] == "node" for arg in command if arg.endswith(".test.mjs"))
         typecheck = any(command[0] == "npx" for command in web_commands)
         print(
@@ -951,7 +1283,7 @@ def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs
     if failed:
         print("\nfailed: " + ", ".join(failed))
         return 1
-    if unavailable:
+    if unavailable or cli_unavailable:
         return EXIT_UNAVAILABLE
     print("\nall selected checks passed")
     return 0
@@ -972,7 +1304,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--slow", action="store_true",
                         help="also run the slow tests of files that did not change")
     parser.add_argument("--report", metavar="FILE", type=Path,
-                        help="with --run, write what failed as JSON (scripts/testing/gate.py reads it)")
+                        help="with --run, write what failed and passed as JSON (scripts/testing/gate.py reads it)")
+    parser.add_argument("--earlier", metavar="FILE", type=Path,
+                        help="results of earlier runs as JSON: leave out what they prove for this tree")
+    parser.add_argument("--stage", choices=("first", "rest"),
+                        help="only the contracts, the changed tests, what failed before and the short checks; or only the rest")
     arguments = parser.parse_args(argv)
 
     files = repository_files(ROOT)
@@ -985,21 +1321,38 @@ def main(argv: list[str] | None = None) -> int:
         if base:
             changed = changed_files(ROOT, base)
             print(f"no uncommitted changes: checking this branch against dev ({base[:10]})")
-    selection = select(changed, ROOT, files)
+    graphs = Graphs.of(ROOT, files) if changed else None
+    selection = select(changed, ROOT, files, graphs)
     if not arguments.paths:
         # Without named paths the docs check works out the scope itself, and
         # only it knows a shared checkout's dirty tree is not this session's.
         selection.docs_scope = ["--base", base] if base else []
-    planned = commands(selection, ROOT, slow=arguments.slow)
+    earlier = json.loads(arguments.earlier.read_text(encoding="utf-8")) if arguments.earlier and changed else []
+    failed_before = {path for run in earlier if run["same_change"] for path in run["failed"]}
+    for path in sorted(failed_before.intersection(files)):
+        # It failed on this change once, whatever the rules say of it now.
+        (selection.add_web if is_web_test(path) else selection.add_python)(path, "failed in the last run of this change")
+    selected = selection
+    selection, reused = without_proven(selection, proven_by(earlier, ROOT, files, graphs) if earlier else Proven(),
+                                       slow=arguments.slow)
+    parts = stages(selection, failed_before)
+    if arguments.stage:
+        parts = parts[:1] if arguments.stage == "first" else parts[1:]
+    planned = [command for part in parts for command in commands(part, ROOT, slow=arguments.slow, base=base)]
     python_total, web_total = suite_sizes(ROOT, files)
 
+    if arguments.stage == "rest":
+        print("\nsecond part: everything selected that has not run yet")
     print(f"changed files: {len(changed)}")
     print(f"python test files: {len(selection.python_tests)} of {python_total}")
     print(f"web test files: {len(selection.web_tests)} of {web_total}")
-    print(f"typecheck: {'yes' if selection.typecheck else 'no'}")
+    print(f"web typecheck: {'yes' if selection.typecheck else 'no'}")
+    if selection.cli_changes:
+        print("interactive CLI: full Vitest suite and typecheck")
     print(f"docs check: {'yes' if selection.docs_check else 'no'}")
     for gate, chosen in (("lint ratchet", selection.lint_ratchet), ("async blocking check", selection.async_blocking)):
         print(f"{gate}: {'all files' if chosen == ['--all'] else f'{len(chosen)} files' if chosen else 'no'}")
+    print(f"counted work: {' and '.join(name for name in ('worker', 'page') if getattr(selection, f'{name}_work')) or 'no'}")
     for note in selection.notes:
         print(f"note: {note}")
     if selection.uncovered:
@@ -1007,6 +1360,10 @@ def main(argv: list[str] | None = None) -> int:
         for path in sorted(set(selection.uncovered)):
             print(f"  {path}")
     if arguments.explain:
+        if selection.cli_changes:
+            print("\nCLI suite and typecheck selected by:")
+            for path in selection.cli_changes:
+                print(f"  {path}")
         for label, chosen in (("python", selection.python_tests), ("web", selection.web_tests)):
             if chosen:
                 print(f"\n{label} tests:")
@@ -1015,7 +1372,10 @@ def main(argv: list[str] | None = None) -> int:
     if not changed:
         print("\nno changes, nothing to run")
         return 0
-    if not selection.python_tests and not selection.web_tests:
+    if any(reused.values()):
+        print(f"proven by earlier runs and not reached since: {len(reused['python'])} python and "
+              f"{len(reused['web'])} web test files" + "".join(f", {label}" for label in reused["commands"]))
+    if not selected.python_tests and not selected.web_tests and not selected.cli_changes:
         print(f"\nno test covers these {len(changed)} changes; the selector is wrong", file=sys.stderr)
         return 1
     print("\ncommands:")
@@ -1023,7 +1383,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {render_command(directory, command)}")
     if not arguments.run:
         return 0
-    report = {"uncovered": sorted(set(selection.uncovered))}
+    # What is proven holds for this tree too: the next run may start from it.
+    report = {"uncovered": sorted(set(selection.uncovered)), "passed": reused}
     status = run_planned(planned, ROOT, docs_tool_blocks=bool(arguments.paths) or linked, report=report)
     if arguments.report:
         arguments.report.write_text(json.dumps(report, indent=2), encoding="utf-8")

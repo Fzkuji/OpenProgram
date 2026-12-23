@@ -247,7 +247,7 @@
 }
 .compaction-error-body {
   border-color: color-mix(in srgb, var(--accent-red) 32%, var(--border));
-  background: color-mix(in srgb, var(--accent-red) 4%, var(--bg-subtle, transparent));
+  background: color-mix(in srgb, var(--accent-red) 4%, transparent);
 }
 .compaction-error-detail {
   margin: 0;
@@ -339,7 +339,7 @@
   margin-top: 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--bg-subtle, transparent);
+  background: transparent;
   overflow: hidden;
 }
 .compaction-card-copy {
@@ -377,7 +377,7 @@
   font-size: var(--fs-sm);
   line-height: 1.45;
   font-weight: 600;
-  color: var(--text-primary, var(--text));
+  color: var(--text-primary);
   margin: 14px 0 6px;
 }
 .compaction-card-md :is(h3, h4, h5) {
@@ -385,7 +385,7 @@
   line-height: 1.45;
   font-weight: 600;
   letter-spacing: 0.02em;
-  color: var(--text-primary, var(--text));
+  color: var(--text-primary);
   margin: 12px 0 4px;
 }
 .compaction-card-md p {
@@ -402,7 +402,7 @@
   margin: 3px 0;
 }
 .compaction-card-md strong {
-  color: var(--text-primary, var(--text));
+  color: var(--text-primary);
   font-weight: 600;
 }
 .compaction-card-md em {
@@ -428,15 +428,15 @@
   font-size: var(--fs-xs);
   padding: 1px 5px;
   border-radius: var(--radius-xs);
-  background: var(--bg-secondary, var(--bg-subtle));
-  color: var(--text-primary, var(--text));
+  background: var(--bg-secondary);
+  color: var(--text-primary);
 }
 .compaction-card-md pre {
   margin: 6px 0 8px;
   padding: 8px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  background: var(--bg-secondary, var(--bg-subtle));
+  background: var(--bg-secondary);
   overflow-x: auto;
 }
 .compaction-card-md pre code {
@@ -462,8 +462,8 @@
 }
 .compaction-card-md th {
   font-weight: 600;
-  color: var(--text-primary, var(--text));
-  background: var(--bg-secondary, var(--bg-subtle));
+  color: var(--text-primary);
+  background: var(--bg-secondary);
 }
 .text-hit {
   cursor: pointer;
@@ -474,7 +474,7 @@
   transition: color var(--motion-fast) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard), text-decoration-color var(--motion-fast) var(--ease-standard);
 }
 .text-hit:hover {
-  color: var(--text-primary, var(--text));
+  color: var(--text-primary);
   text-decoration-color: currentColor;
 }
 .text-hit:active {
@@ -497,8 +497,8 @@
   transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
 }
 .compaction-summary-toggle:hover {
-  color: var(--text-primary, var(--text));
-  background: var(--bg-hover, var(--bg-subtle));
+  color: var(--text-primary);
+  background: var(--bg-hover);
   text-decoration: none;
 }
 .compaction-summary-chev {
@@ -684,7 +684,7 @@
    in the same card; the header button switches back to the source. */
 .md-mermaid {
   display: flex;
-  justify-content: center;
+  justify-content: safe center;
   padding: 14px;
   overflow-x: auto;
 }
@@ -695,16 +695,17 @@
   margin-left: auto;
   margin-right: 2px;
   padding: 0 8px;
-  border: 0;
+  border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-family: var(--font-sans);
   font-size: var(--fs-xs);
   cursor: pointer;
   transition: background var(--transition), color var(--transition);
 }
-.md-mermaid-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
+.md-mermaid-toggle:hover,
+.md-mermaid-toggle[aria-pressed="true"] { background: var(--bg-hover); color: var(--text-primary); }
 /* The Claude app's reply spacing: same gap between any two blocks,
    listened carefully by eye rather than stacked margins, with headings
    half a gap higher above and a third of one tighter below. */
@@ -949,7 +950,8 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
 }
 
 /* Edit state: the bubble turns into an input box that matches the main
-   composer — --bg-input fill, --radius-xl (12px) corners, resting
+   composer — --bg-input fill, --radius-2xl (16px) corners concentric with
+   4px outer padding + 4px action bar padding + 8px button radius, resting
    --composer-shadow that deepens to --composer-shadow-focus on hover/focus. */
 .message.user.is-editing .message-content {
   width: 100%;
@@ -957,17 +959,13 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
   padding: 4px;
   border: 0;
   background: var(--bg-input);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-2xl);
   box-shadow: var(--composer-shadow);
   transition: box-shadow var(--motion-medium) var(--ease-standard);
 }
 .message.user.is-editing .message-content:hover,
 .message.user.is-editing .message-content:focus-within {
   box-shadow: var(--composer-shadow-focus);
-}
-.peer-session-pane .message.user.is-editing .message-content {
-  width: calc(100% - 8px);
-  max-width: calc(100% - 8px);
 }
 
 /* Terminal failures follow the reply trace and survive history reload.

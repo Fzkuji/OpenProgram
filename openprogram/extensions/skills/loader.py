@@ -43,6 +43,15 @@ SOURCES = ("playbook", "remote-cache", "plugin", "user", "project")
 # has to be enough for the model to decide whether to load the skill.
 MAX_LISTING_DESC_CHARS = 250
 
+#: How long the listing may be: it is part of every request. About 2% of a
+#: 200,000-token context, the share Codex gives it. One size for every model,
+#: so that changing the model does not change the prompt.
+MAX_LISTING_CHARS = 16_000
+#: Descriptions are not cut below this while there are locations to leave out.
+_USEFUL_LISTING_DESC_CHARS = 100
+#: A description cut shorter than this says nothing.
+_MIN_LISTING_DESC_CHARS = 24
+
 
 @dataclass
 class Skill:
@@ -412,24 +421,67 @@ def _escape_xml(s: str) -> str:
     )
 
 
-def _listing_description(skill: Skill) -> str:
+def _first_line(skill: Skill) -> str:
     lines = (skill.description or "").strip().splitlines()
-    desc = lines[0].strip() if lines else ""
-    if len(desc) > MAX_LISTING_DESC_CHARS:
-        desc = desc[:MAX_LISTING_DESC_CHARS - 1].rstrip() + "…"
-    return desc
+    return lines[0].strip() if lines else ""
+
+
+def _cut(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit - 1].rstrip() + "…" if limit >= _MIN_LISTING_DESC_CHARS else ""
+
+
+def _entry(skill: Skill, limit: int, *, location: bool = True) -> str:
+    lines = ["  <skill>", f"    <name>{_escape_xml(skill.name)}</name>"]
+    if description := _cut(_first_line(skill), limit):
+        lines.append(f"    <description>{_escape_xml(description)}</description>")
+    if location:
+        lines.append(f"    <location>{_escape_xml(skill.path)}</location>")
+    return "\n".join([*lines, "  </skill>"])
+
+
+def _entries(skills: list[Skill]) -> list[str]:
+    """The entries within ``MAX_LISTING_CHARS``.
+
+    Long descriptions are cut first, all to one length, so that short ones
+    stay whole. When they would get shorter than says what a skill is for,
+    the locations go instead: the ``skill`` tool finds a skill by its name,
+    and a description is all the model chooses by. A skill is never left out.
+    """
+    def fitting(shortest: int, **options: bool) -> list[str] | None:
+        """The entries with the longest descriptions that fit, or none."""
+        def entries(limit: int) -> list[str]:
+            return [_entry(skill, limit, **options) for skill in skills]
+
+        def fits(listed: list[str]) -> bool:
+            return sum(map(len, listed)) + len(listed) <= MAX_LISTING_CHARS
+
+        low, high = shortest, MAX_LISTING_DESC_CHARS
+        if fits(whole := entries(high)):
+            return whole
+        if not fits(entries(low)):
+            return None
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if fits(entries(middle)) else (low, middle)
+        return entries(low)
+
+    return (fitting(_USEFUL_LISTING_DESC_CHARS) or fitting(_MIN_LISTING_DESC_CHARS, location=False)
+            or [_entry(skill, 0, location=False) for skill in skills])
 
 
 def format_skills_for_prompt(skills: list[Skill]) -> str:
     """Render the ``<available_skills>`` block for the system prompt.
 
     One skill per entry: hierarchical name, first line of the description
-    capped at :data:`MAX_LISTING_DESC_CHARS`, and the absolute SKILL.md
+    capped at :data:`MAX_LISTING_DESC_CHARS`, or shorter when the whole
+    listing would pass :data:`MAX_LISTING_CHARS`, and the absolute SKILL.md
     path. The name is what the ``skill`` tool takes; the path is what
     ``read`` takes, and it is also the base directory for the relative
     paths a skill body refers to.
 
-    Every skill the caller passes is listed. Trimming the listing is the
+    Every skill the caller passes is listed. Leaving one out is the
     user's call through ``skills.disabled``, not a silent cutoff here — a
     skill the model never sees is a skill the user cannot reach.
 
@@ -448,14 +500,7 @@ def format_skills_for_prompt(skills: list[Skill]) -> str:
         "",
         "<available_skills>",
     ]
-    for sk in skills:
-        lines.append("  <skill>")
-        lines.append(f"    <name>{_escape_xml(sk.name)}</name>")
-        lines.append(
-            f"    <description>{_escape_xml(_listing_description(sk))}</description>"
-        )
-        lines.append(f"    <location>{_escape_xml(sk.path)}</location>")
-        lines.append("  </skill>")
+    lines += _entries(skills)
     lines.append("</available_skills>")
     return "\n".join(lines)
 

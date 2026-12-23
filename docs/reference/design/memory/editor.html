@@ -8,7 +8,7 @@
 <tbody>
 <tr><th scope="row">Open</th><td>A topic or Core source record shows rendered Markdown, with its footnotes and links. Controls: Preview, Edit, History.</td></tr>
 <tr><th scope="row">Edit</th><td>Source text. No Save button.</td></tr>
-<tr><th scope="row">Save</th><td>Each edit goes straight to local draft storage and through a writer serialized per file. A reply never marks newer typing as saved.</td></tr>
+<tr><th scope="row">Save</th><td>Each edit goes straight to local draft storage; after 400 ms without typing, or on leaving, it goes through a writer serialized per file. A reply never marks newer typing as saved.</td></tr>
 <tr><th scope="row">Undo, redo</th><td>Individual edits, across automatic saves</td></tr>
 <tr><th scope="row">History</th><td>Newest first, 50 at a time, with local date and time and commit message. Older entries load on demand.</td></tr>
 <tr><th scope="row">Select a revision</th><td>Lines added and removed against its parent</td></tr>
@@ -24,10 +24,11 @@
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Write path</th><td>Staged write: validates references, rebuilds derived views, commits Git history, renders Markdown as before. Source validation is unchanged.</td></tr>
-<tr><th scope="row">Stale edit</th><td>Submitted <code translate="no">base_content</code> is compared under the write lock; a mismatch is rejected and the draft kept with an error.</td></tr>
+<tr><th scope="row">Stale edit</th><td>Submitted <code translate="no">base_content</code> is compared under the write lock; a mismatch is rejected and the draft kept with an error. Saving stops until the person answers it.</td></tr>
+<tr><th scope="row">Failed save</th><td>No answer, a server error or a write lock held for 5 s (HTTP 503) stops nothing: the save is sent again after 0.5 s, doubling to 30 s, and a line says so meanwhile. A save without an answer is repeated with the same text and base; when the file already holds that text, apart from the IDs a save gives, the server answers as if it had just saved it.</td></tr>
 <tr><th scope="row">Normalization</th><td>The reply returns canonical saved text, because normalization may alter source.</td></tr>
 <tr><th scope="row">Headings only</th><td>Kept as saved: a person's save never prunes a Topic, and an uncited paragraph a person writes gets a block ID like any other.</td></tr>
-<tr><th scope="row">Status shown</th><td>Errors and warnings inline only (a failed Git commit); no saving or saved indicator. The preview puts a Nova badge "Added by you" after each paragraph a person added without a citation, and a file written outside OpenProgram gets one badge by its title, "Written outside OpenProgram · read only to memory".</td></tr>
+<tr><th scope="row">Status shown</th><td>Errors, a save being tried again, and warnings (a failed Git commit) inline only; no saving or saved indicator. The preview puts a Nova badge "Added by you" after each paragraph a person added without a citation, and a file written outside OpenProgram gets one badge by its title, "Written outside OpenProgram · read only to memory".</td></tr>
 <tr><th scope="row">Navigation, reload</th><td>Drafts survive locally.</td></tr>
 <tr><th scope="row">Access</th><td>Owner-authorized endpoints read bounded Git history restricted to topic Markdown. Path and revision inputs cannot escape Memory; a revision must be a full commit id.</td></tr>
 </tbody>

@@ -172,7 +172,11 @@ export function EditorPanel({ title, badge, meta, leading, scrollToBlockId, stat
               )}
             </div>
             {meta.length > 0 && (
-              <div className={styles.editorHeaderMeta}>{meta.map((m, i) => <span key={i}>{m}</span>)}</div>
+              <div className={styles.editorHeaderMeta}>
+                {meta.map((m, i) => (
+                  <span key={i} className={i === 0 ? "min-w-0 truncate" : "shrink-0"}>{m}</span>
+                ))}
+              </div>
             )}
           </div>
         </div>

@@ -138,3 +138,21 @@ def test_a_backfill_counts_once(store, monkeypatch):
     assert context_record.backfill(SESSION) is True
     assert context_record.backfill(SESSION) is False
     assert calls == ["a99"]
+
+
+def test_the_role_split_advances_with_a_cached_head(store, counting):
+    breakdown = _breakdown()
+    breakdown["history_by_role"] = {"user": 10, "assistant": 90, "tool_result": 3900, "other": 0}
+    breakdown["history_by_turn"] = {"previous": 0, **breakdown["history_by_role"]}
+    context_record.write(SESSION, "a97", breakdown, db=store)
+    found = context_record.at_head(SESSION, "a99", db=store)
+    assert counting == ["u98", "a98", "u99", "a99"]
+    split = found["history_by_role"]
+    assert split["user"] > 10 and split["assistant"] > 90
+    assert split["tool_result"] == 3900 and split["other"] == 0
+    assert sum(split.values()) == found["messages"]
+    current = found["history_by_turn"]
+    assert current["previous"] > 4000
+    assert current["user"] > 0 and current["assistant"] > 0 and current["tool_result"] == 0
+    assert sum(current.values()) == found["messages"]
+    assert context_record.at_head(SESSION, "a97", db=store)["history_by_role"] == breakdown["history_by_role"]

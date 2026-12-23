@@ -393,3 +393,261 @@ def test_last_outcome_orders_two_writes_inside_one_timestamp(
     stored = writer_status._WriterStatusStore(root).load()
     assert stored["last_outcome"] == "failure"
     assert stored["last_success_at"] == "2026-08-11T00:00:00+00:00"
+
+
+# The number of waiting turns
+
+
+@pytest.fixture
+def opened(monkeypatch) -> list[str]:
+    """The conversations whose messages were read, in order."""
+    from openprogram.state.store.session.files.session_log import SessionLog
+
+    read: list[str] = []
+    list_history = SessionLog.list_history
+    monkeypatch.setattr(SessionLog, "list_history", lambda log: read.append(log.path.name) or list_history(log))
+    return read
+
+
+@pytest.fixture
+def refresher():
+    """Installs what brings facts up to date; the default one again afterwards."""
+    from openprogram.state.store.session.session_store.facts import set_facts_refresher
+
+    yield set_facts_refresher
+    set_facts_refresher(None)
+
+
+def _another(db):
+    """The store of another process on the same files."""
+    from openprogram.state.store import SessionStore
+
+    db._flush_index()
+    return SessionStore(db.root_path)
+
+
+def _count(root, store) -> tuple[int | None, int]:
+    from openprogram.state.memory.runtime import writer_status
+
+    return writer_status.pending_turn_count(root, session_store=store)
+
+
+def _every_kind_of_turn(db) -> None:
+    """Conversations with everything that decides whether a turn is counted."""
+    from openprogram.state.memory.writing import WRITTEN_NODE_MARKER
+
+    # Three branches on a shared beginning, one of them archived.
+    _append(db, "branches", "u1")
+    _append(db, "branches", "a1", "u1", role="assistant")
+    for name in ("left", "right", "retired"):
+        _append(db, "branches", name, "a1")
+    db.set_branch_name("branches", "retired", "done")
+    db.set_branch_meta("branches", "retired", archived=True)
+    # A branch that ends in a scheduled run, and one the owner replied on:
+    # the reply counts, the scheduler's own prompt does not.
+    _append(db, "scheduled", "s1")
+    _append(db, "scheduled", "task", "s1", source="scheduler")
+    _append(db, "scheduled", "task_a", "task", role="assistant")
+    _append(db, "scheduled", "task2", "s1", source="scheduler")
+    _append(db, "scheduled", "reply", "task2")
+    # Deleted turns.
+    for name, before in (("d1", None), ("d2", "d1"), ("d3", "d2")):
+        _append(db, "deleted", name, before)
+    db.delete_nodes("deleted", ["d3"])
+    # A speaker whose words may not become memory, and the runtime's own turns.
+    _append(db, "speakers", "p1")
+    _append(db, "speakers", "p2", "p1", speaker_kind="external", authority_tier="paired")
+    _append(db, "speakers", "p3", "p2", display="runtime")
+    _append(db, "speakers", "p4", "p3", content="  ")
+    # Another tool's history, continued here.
+    _append(db, "imported", "i1", source="import")
+    _append(db, "imported", "i2", "i1", role="assistant", source="import")
+    _append(db, "imported", "i3", "i2")
+    # Written by this workspace, by another one and by none; archived whole.
+    for name, before, marker in (("w1", None, "w-00000001"), ("w2", "w1", "w-00000002"), ("w3", "w2", None)):
+        _append(db, "written", name, before, **({WRITTEN_NODE_MARKER: marker} if marker else {}))
+    db.set_archived("written", True)
+    db.create_session("draft", "main")
+
+
+@pytest.mark.parametrize("imported", [False, True])
+@pytest.mark.parametrize("workspace, left", [("w-00000001", 2), ("w-00000002", 2), (None, 3)])
+def test_the_number_is_the_one_counted_from_the_messages(
+    environment, monkeypatch, opened, workspace, left, imported,
+):
+    from openprogram.state.memory.workspace_layout import ensure_runtime_dir
+    from openprogram.state import authority
+    from tests.support.waiting_turns import counted_from_the_messages
+
+    db, root = environment
+    # Every tier may append today; the table is what denies one.
+    monkeypatch.setitem(authority.TIER_CAPABILITIES, "paired", frozenset({"reply"}))
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
+                        lambda: {"memory": {"writer": {"imported_sessions": imported}}})
+    _every_kind_of_turn(db)
+    if workspace:
+        (ensure_runtime_dir(root) / "workspace-id").write_text(workspace)
+    counted = counted_from_the_messages(db, workspace)
+    assert counted == {"branches": 4, "scheduled": 2, "deleted": 2, "speakers": 1,
+                       "imported": 3 if imported else 1, "written": left, "draft": 0}
+    db.close()
+    first = _another(db)
+    assert _count(root, first) == (sum(counted.values()), 0)
+
+    # The facts are beside the logs now: another process reads those alone.
+    opened.clear()
+    second = _another(db)
+    assert _count(root, second) == (sum(counted.values()), 0)
+    assert opened == [] and second.in_memory() == set()
+
+
+def test_an_agents_memory_setting_changes_the_number_without_a_write(environment, monkeypatch, opened):
+    from openprogram.runtime.agent_registry import manager
+
+    db, root = environment
+    agent = SimpleNamespace(id="scout", memory=None, memory_policy_epoch=0, created_at=0)
+    monkeypatch.setattr(manager, "get", lambda agent_id: agent if agent_id == "scout" else None)
+    _append(db, "one", "u1", agent_id="scout")
+    _append(db, "one", "u2", "u1")
+    db.close()
+    store = _another(db)
+    assert _count(root, store) == (2, 0)
+    files = {path: path.read_bytes() for path in db.root_path.rglob("*.json*")}
+    opened.clear()
+    for mode, number in (("off", 1), ("read_write", 2), ("read_only", 1)):
+        agent.memory = {"mode": mode, "read_spaces": ["global"], "write_space": "global"}
+        assert _count(root, store) == (number, 0), mode
+    assert opened == [] and files == {path: path.read_bytes() for path in db.root_path.rglob("*.json*")}
+
+
+def test_the_number_is_null_until_every_conversation_was_worked_out_once(environment, monkeypatch, refresher):
+    from openprogram.state.memory.runtime import writer_status
+
+    db, root = environment
+    monkeypatch.setattr(writer_status, "time", SimpleNamespace(monotonic=lambda: now))
+    now = 1000.0
+    for sid in ("one", "two"):
+        _append(db, sid, "u")
+    store, able = _another(db), {"one"}
+    refresher(lambda _store, ids, _wait: {sid: _another(db).conversation_facts(sid) for sid in ids if sid in able})
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
+    shown = writer_status.status(root)
+    assert shown["pending_turns"] is None and "pending_turns_unknown" not in shown
+    able.add("two")
+    shown = writer_status.status(root)
+    assert shown["pending_turns"] == 2 and "pending_turns_unknown" not in shown
+    # Afterwards a conversation that is not known in time is left out and told of.
+    able.clear()
+    _append(store, "three", "u")
+    _append(store, "two", "v", "u")
+    shown = writer_status.status(root)
+    assert (shown["pending_turns"], shown["pending_turns_unknown"]) == (1, 2)
+
+
+def test_a_conversation_that_cannot_be_read_does_not_hide_the_number_for_good(
+    environment, monkeypatch, refresher,
+):
+    from openprogram.state.memory.runtime import writer_status
+
+    db, root = environment
+    monkeypatch.setattr(writer_status, "time", SimpleNamespace(monotonic=lambda: now))
+    now = 1000.0
+    for sid in ("one", "two"):
+        _append(db, sid, "u")
+    _another(db).conversation_facts("one")
+    refresher(lambda *_asked: {})
+    store = _another(db)
+    assert _count(root, store) == (None, 1)
+    now += writer_status._MISSING_SETTLED_SECONDS - 1
+    assert _count(root, store) == (None, 1)
+    now += 1
+    assert _count(root, store) == (1, 1)
+
+
+def test_the_number_stays_null_while_conversations_are_still_worked_out(environment, monkeypatch, refresher):
+    """Asked rarely, one conversation at a time: the others are still to come."""
+    from openprogram.state.memory.runtime import writer_status
+
+    db, root = environment
+    monkeypatch.setattr(writer_status, "time", SimpleNamespace(monotonic=lambda: now))
+    now = 1000.0
+    for sid in ("one", "two", "three"):
+        _append(db, sid, "u")
+    store = _another(db)
+    refresher(lambda _store, ids, _wait: {ids[0]: _another(db).conversation_facts(ids[0])})
+    for number in (None, None, 3):
+        assert _count(root, store)[0] == number
+        now += 10 * writer_status._MISSING_SETTLED_SECONDS
+
+
+def test_a_running_conversation_does_not_hold_the_number_back_again(environment, refresher):
+    db, root = environment
+    for sid in ("one", "two"):
+        _append(db, sid, "u")
+    store, able = _another(db), "one"
+    refresher(lambda _store, ids, _wait: {able: _another(db).conversation_facts(able)} if able in ids else {})
+    assert _count(root, store) == (None, 1)
+    able = "two"
+    _append(store, "one", "v", "u")  # Behind again; both have been worked out once.
+    assert _count(root, store) == (1, 1)
+
+
+def test_a_turn_that_names_no_speaker_leaves_out_only_its_conversation(environment):
+    from openprogram.state import authority
+    from openprogram.state.memory.runtime import writer_status
+
+    db, root = environment
+    _append(db, "one", "u1")
+    _append(db, "two", "u2")
+    db.append_message("unnamed", {"id": "u3", "role": "user", "content": "x", authority.MESSAGE_SCHEMA_FIELD: 1})
+    shown = writer_status.status(root)
+    assert (shown["pending_turns"], shown["pending_turns_unknown"]) == (2, 1)
+
+
+def test_callers_at_the_same_time_share_one_computation(environment, monkeypatch, refresher):
+    from openprogram.state.memory.runtime import writer_status
+
+    db, root = environment
+    for sid in ("one", "two"):
+        _append(db, sid, "u")
+    store = _another(db)
+    begun, go_on, waiting, computed = threading.Event(), threading.Event(), threading.Semaphore(0), []
+
+    class Shared(writer_status.Future):
+        def result(self, timeout=None):
+            waiting.release()
+            return super().result(timeout)
+
+    def slow(_store, ids, _wait):
+        computed.append(sorted(ids))
+        begun.set()
+        assert go_on.wait(30)
+        return {sid: _another(db).conversation_facts(sid) for sid in ids}
+
+    refresher(slow)
+    monkeypatch.setattr(writer_status, "Future", Shared)
+    numbers = []
+    callers = [threading.Thread(target=lambda: numbers.append(_count(root, store))) for _ in range(10)]
+    callers[0].start()
+    assert begun.wait(30)
+    for caller in callers[1:]:
+        caller.start()
+    try:
+        assert all(waiting.acquire(timeout=30) for _ in callers[1:])
+    finally:
+        go_on.set()
+        for caller in callers:
+            caller.join(30)
+    assert numbers == [(2, 0)] * 10 and computed == [["one", "two"]]
+
+
+def test_a_computation_that_fails_is_not_kept(environment, monkeypatch):
+    from openprogram.state.memory.runtime import writer_status
+
+    db, root = environment
+    _append(db, "one", "u")
+    facts_for = db.facts_for
+    monkeypatch.setattr(db, "facts_for", lambda _ids, wait: (_ for _ in ()).throw(OSError("disk")))
+    assert writer_status.status(root)["pending_turns"] is None
+    monkeypatch.setattr(db, "facts_for", facts_for)
+    assert writer_status.status(root)["pending_turns"] == 1

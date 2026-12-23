@@ -352,7 +352,7 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
             <RotateCcw className="size-4" aria-hidden="true" />
           </Button>
           <Button type="button" variant="ghost" size="icon-sm" onClick={stopTerminal} disabled={status !== "running"} aria-label={text("Stop process", "停止进程")} title={text("Stop process", "停止进程")}>
-            <Square aria-hidden="true" />
+            <Square className="size-4" aria-hidden="true" />
           </Button>
         </div>
       </div>

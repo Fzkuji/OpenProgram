@@ -14,7 +14,7 @@
  */
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { installLoader } from "../../_support/load.mjs";
 import { installDom } from "../../_support/dom.mjs";
@@ -24,7 +24,7 @@ installDom({ pathname: "/chat" });
 globalThis.WebSocket = { OPEN: 1 };
 
 const sent = [];
-const { setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+const { setSocket, runtimeState } = await import("../../../lib/runtime-bridge/state.ts");
 const openSocket = () => setSocket({ readyState: 1, send: (payload) => sent.push(JSON.parse(payload)) });
 openSocket();
 
@@ -44,13 +44,23 @@ const { stopSession } = await import("../../../components/chat/composer/submit/u
 const { handleRunningTaskClear, restoreForegroundExecutionTask } = await import(
   "../../../lib/runtime-bridge/session/chat-handlers.ts"
 );
+const { applyRunState } = await import("../../../lib/chat/run/running-sessions.ts");
 const { steerQueuedMessage, takeBackQueuedSteer } = await import("../../../lib/chat/send/steer-message.ts");
+
+const { acknowledgePendingUserText, clearPendingFirstAck, clearPendingUserText } =
+  await import("../../../lib/chat/send/pending-user-text.ts");
 
 const A = "sess_a";
 const B = "sess_b";
 const draft = (text) => ({ text, thinking: "medium", webSearchEnabled: false, background: false });
 const store = useSessionStore.getState();
-const run = (sid) => store.setRunningTaskFor(sid, { session_id: sid, msg_id: "m" });
+// An admitted turn starts after the previous send received its ACK.
+// Merely setting the slot idle must never stand in for that receipt.
+const run = (sid) => {
+  acknowledgePendingUserText(sid);
+  clearPendingUserText(sid);
+  store.setRunningTaskFor(sid, { session_id: sid, msg_id: "m" });
+};
 const idle = (sid) => store.setRunningTaskFor(sid, null);
 const queue = (sid) => useSendQueue.getState().queues[sid];
 const texts = () => sent.map((m) => m.text);
@@ -60,7 +70,26 @@ const settle = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
   await new Promise((resolve) => setTimeout(resolve, 0));
 };
+const resetPending = () => [A, B].forEach(clearPendingUserText);
+// Stop probes continue until a Worker responds. This suite owns the
+// simulated socket, so settle its outstanding commands on teardown.
+const testSessions = new Set([A, B]);
+after(() => {
+  setSocket(null);
+  useSendQueue.setState({ queues: {} });
+  for (const sid of testSessions) {
+    clearPendingUserText(sid);
+    clearPendingFirstAck(sid);
+    releaseStopHold(sid, false);
+    store.setRunningTaskFor(sid, null, "never");
+    delete runtimeState._optimisticStops[sid];
+  }
+  for (const [id, cancel] of Object.entries(runtimeState._optimisticCancels)) {
+    if (testSessions.has(cancel.sessionId)) delete runtimeState._optimisticCancels[id];
+  }
+});
 const fresh = () => {
+  resetPending();
   sent.length = 0;
   useSendQueue.setState({ queues: {} });
 };
@@ -191,8 +220,56 @@ describe("reconnect", () => {
     assert.equal(queue(A), undefined);
   });
 
+  test("the queue waits while a restart has not decided about the interrupted turn", async () => {
+    fresh();
+    run(A);
+    enqueueMessage(A, draft("after-restart"));
+    applyRunState({ session_id: A, run_active: false, run_task: null, restart_undecided: true });
+    await settle();
+    await settle();
+    assert.equal(sent.length, 0, "a send now would replace the interrupted turn");
+    // Continued: the queue follows the turn to its end.
+    applyRunState({ session_id: A, run_active: true, run_task: { msg_id: "m", execution_id: "e" } });
+    await settle();
+    await settle();
+    assert.equal(sent.length, 0);
+    assert.equal(useSessionStore.getState().runningTasks[A]?.execution_id, "e");
+    handleRunningTaskClear(A, { msg_id: "m", execution_id: "e" });
+    await settle();
+    assert.deepEqual(texts(), ["after-restart"]);
+    store.setRunningTaskFor(A, null, "never");
+  });
+
+  test("a restart that does not continue the turn lets the queue go", async () => {
+    fresh();
+    enqueueMessage(A, draft("not-continued"));
+    reconcileAfterSessionLoad(A, false, null, true, true);
+    useSendQueue.getState().drain(A);
+    await settle();
+    assert.equal(sent.length, 0);
+    reconcileAfterSessionLoad(A, false, null);
+    await settle();
+    assert.deepEqual(texts(), ["not-continued"]);
+    store.setRunningTaskFor(A, null, "never");
+  });
+
+  test("a decision that is never heard is asked for, and does not hold the queue for good", async (t) => {
+    fresh();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const turn = async () => { for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve)); };
+    enqueueMessage(A, draft("unheard"));
+    reconcileAfterSessionLoad(A, false, null, true, true);
+    t.mock.timers.tick(15_000);
+    await turn();
+    assert.deepEqual(sent, [{ action: "get_run_state", session_id: A }]);
+    t.mock.timers.tick(45_000);
+    await turn();
+    assert.deepEqual(texts().filter(Boolean), ["unheard"]);
+    store.setRunningTaskFor(A, null, "never");
+  });
+
   test("a load that lands as a turn ends: the clear naming that turn idles the slot and drains", async () => {
-    sent.length = 0;
+    fresh();
     store.setRunningTaskFor(A, null, "never");
     enqueueMessage(A, draft("after-late-load"));
     reconcileAfterSessionLoad(A, true, { msg_id: "late", execution_id: "late_exec" });
@@ -281,6 +358,18 @@ describe("steering", () => {
         if (loseSteerReceipt) throw new Error("receipt lost");
         return Response.json({ command: { command_id: command.command_id, status: "applied" } });
       }
+      if (String(url).startsWith("/api/execution/command/")) {
+        const original = steerCommands.at(-1);
+        const target = new URL(url, "http://localhost");
+        assert.equal(target.pathname, `/api/execution/command/${original.command_id}`);
+        assert.equal(target.searchParams.get("conversation_session_id"), A);
+        assert.equal(target.searchParams.get("receipt_only"), "1");
+        assert.equal(init?.cache, "no-store");
+        return Response.json({ command: {
+          command_id: original.command_id, execution_id: original.execution_id, kind: original.action,
+          expected_version: original.expected_version, status: "applied",
+        } });
+      }
       assert.equal(url, `/api/execution/active-execution?conversation_session_id=${A}`);
       return Response.json({ snapshot: {
         execution_id: "active-execution", session_id: A, status_version: 7,
@@ -315,7 +404,8 @@ describe("steering", () => {
       assert.equal(sent.length, 0, "an unknown receipt blocks the ordinary drain");
       loseSteerReceipt = false;
       assert.equal(await steerQueuedMessage(A, uncertainId), true);
-      assert.deepEqual(steerCommands.at(-1), originalCommand, "the retry keeps the immutable command envelope");
+      assert.equal(steerCommands.length, 2, "one successful submission and one lost response, no duplicate POST");
+      assert.deepEqual(steerCommands.at(-1), originalCommand);
       assert.equal(queue(A), undefined);
     } finally {
       globalThis.fetch = originalFetch;
@@ -342,6 +432,13 @@ describe("steering", () => {
         withdrawn.push(commandId);
         return withdrawReply(commandId);
       }
+      if (String(url).startsWith("/api/execution/command/")) {
+        if (holdSteer) await holdSteer;
+        return Response.json({ command: {
+          command_id: new URL(url, "http://localhost").pathname.split("/").at(-1),
+          execution_id: "active-execution", kind: "execution.steer", expected_version: 7, status: steerStatus,
+        } });
+      }
       return Response.json({ snapshot: {
         execution_id: "active-execution", session_id: A, status_version: 7,
         status: "running", capabilities: { steer: true },
@@ -357,14 +454,14 @@ describe("steering", () => {
       return id;
     };
     try {
-      // Taken back: the row is an ordinary queued row again.
+      // Taken back: an editable draft, held until explicit submission.
       const editId = await waiting("take-me-back");
       const commandId = queue(A)[0].steerCommand.command_id;
       assert.equal(useSendQueue.getState().beginEdit(A, editId), false, "a row in the turn's hands cannot be edited directly");
       assert.equal(await takeBackQueuedSteer(A, editId), true);
       assert.deepEqual(withdrawn, [commandId]);
       assert.equal(queue(A)[0].steerCommand, undefined);
-      assert.equal(queue(A)[0].steerError, undefined);
+      assert.equal(queue(A)[0].steerError, "withdrawn");
       assert.equal(useSendQueue.getState().beginEdit(A, editId), true);
       useSendQueue.getState().endEdit(A, editId);
       assert.equal(useSendQueue.getState().removeDraft(A, editId), true);
@@ -448,6 +545,7 @@ describe("durable continuation", () => {
 // Cross-language acceptance: the Python test submits this exact frontend envelope.
 test("writes the Stop cancel frame for the Python cancellation test", { skip: !process.env.OPENPROGRAM_TEST_CANCEL_FRAME }, () => {
   const target = JSON.parse(process.env.OPENPROGRAM_TEST_CANCEL_TARGET);
+  testSessions.add(target.session_id);
   store.setRunningTaskFor(target.session_id, target);
   stopSession(target.session_id, (frame) => {
     writeFileSync(process.env.OPENPROGRAM_TEST_CANCEL_FRAME, JSON.stringify(frame));
@@ -456,4 +554,179 @@ test("writes the Stop cancel frame for the Python cancellation test", { skip: !p
   // The stop hold keeps asking a server that is not there; drop it so the
   // process can exit once the frame is written.
   releaseStopHold(target.session_id, false);
+});
+
+test("receipt queries bind the session and reject any conflicting control identity", async () => {
+  const { getExecutionCommandReceipt } = await import("../../../lib/net/execution/execution-client.ts");
+  const original = globalThis.fetch;
+  const identity = {
+    type: "execution.command", action: "execution.steer",
+    command_id: "cmd/a", execution_id: "exec", expected_version: 5,
+  };
+  const valid = {
+    command_id: "cmd/a", execution_id: "exec", expected_version: 5, kind: "execution.steer", status: "applied",
+  };
+  const read = () => getExecutionCommandReceipt(identity, AbortSignal.timeout(1000), "local & remote");
+  const calls = [];
+  try {
+    for (const patch of [
+      { command_id: "other" }, { execution_id: "other" }, { expected_version: 6 },
+      { kind: "execution.cancel" }, { status: "unknown" }, null, {},
+    ]) {
+      globalThis.fetch = async (url, init) => {
+        calls.push({ url, init });
+        return patch ? Response.json({ command: { ...valid, ...patch } }) : Response.json({}, { status: 404 });
+      };
+      if (patch && !Object.keys(patch).length) assert.deepEqual(await read(), valid);
+      else await assert.rejects(read());
+    }
+    assert.equal(calls.length, 7);
+    for (const { url, init } of calls) {
+      const route = new URL(url, "http://localhost");
+      assert.equal(route.pathname, "/api/execution/command/cmd%2Fa");
+      assert.equal(route.searchParams.get("conversation_session_id"), "local & remote");
+      assert.equal(route.searchParams.get("receipt_only"), "1");
+      assert.equal(init.method ?? "GET", "GET");
+      assert.equal(init.body, undefined);
+      assert.equal(init.cache, "no-store");
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+for (const when of ["before steer", "during snapshot", "during fallback", "before version retry"]) {
+  test("branch queue never redirects a steer when checkout happens " + when, async t => {
+    fresh();
+    const sid = "branch-steer-" + when;
+    testSessions.add(sid);
+    const select = active_branch_id => store.setComposerSettings({ active_branch_id }, sid);
+    const runOn = branch => store.setRunningTaskFor(sid, {
+      session_id: sid, branch_id: branch, msg_id: "m-" + branch, execution_id: "exec-" + branch,
+    }, "never");
+    select("A");
+    runOn("A");
+    const id = enqueueMessage(sid, draft("only for A"));
+    const requests = [];
+    const original = globalThis.fetch;
+    t.after(() => { globalThis.fetch = original; });
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).startsWith("/api/execution/")) return new Response(null, { status: 204 });
+      if (init?.method === "POST") {
+        const body = JSON.parse(init.body);
+        requests.push(body.execution_id);
+        if (when === "before version retry") {
+          select("B");
+          return Response.json({ command: { command_id: body.command_id, status: "rejected", rejection_code: "stale_version" } });
+        }
+        return Response.json({ command: { command_id: body.command_id, status: "applied" } });
+      }
+      const task = useSessionStore.getState().runningTasks[sid];
+      if (when === "during snapshot" || when === "during fallback") select("B");
+      if (when === "during fallback") idle(sid);
+      return Response.json({ snapshot: {
+        execution_id: task.execution_id, session_id: sid, status_version: 2, status: "running", capabilities: { steer: true },
+      } });
+    };
+    if (when === "before steer") { select("B"); runOn("B"); }
+    await steerQueuedMessage(sid, id);
+    await settle();
+    assert.deepEqual(requests, when === "before version retry" ? ["exec-A"] : []);
+    assert.deepEqual(sent.filter(f => f.action === "chat" && f.session_id === sid), []);
+    assert.equal(queue(sid)[0].id, id);
+  });
+}
+
+test("branch queue reload keeps its owner and never guesses the branch of an old or malformed row", async () => {
+  fresh();
+  const sid = "branch-reload";
+  testSessions.add(sid);
+  const { parseQueues, storableQueues } = await import("../../../lib/chat/send/queue-storage.ts");
+  store.setComposerSettings({ active_branch_id: "original" }, sid);
+  enqueueMessage(sid, draft("original message"));
+  const saved = JSON.parse(JSON.stringify(storableQueues(useSendQueue.getState().queues)));
+  const old = { id: "old", queuedAt: 2, ...draft("unknown") };
+  saved[sid].unshift(old, { ...old, id: "malformed", branchId: {} });
+  useSendQueue.setState({ queues: parseQueues(saved) });
+  store.setComposerSettings({ active_branch_id: "elsewhere" }, sid);
+  reconcileAfterSessionLoad(sid, false);
+  await settle();
+  assert.equal(sent.filter(f => f.session_id === sid && f.action === "chat").length, 0);
+  store.setComposerSettings({ active_branch_id: "original" }, sid);
+  reconcileAfterSessionLoad(sid, false);
+  await settle();
+  assert.deepEqual(sent.filter(f => f.session_id === sid && f.action === "chat").map(f => [f.text, f.expected_branch_id]),
+    [["original message", "original"]]);
+  assert.deepEqual(queue(sid).map(row => row.id), ["old", "malformed"]);
+});
+
+test("branch queue checks the authoritative execution branch when a remote checkout beats a load", async t => {
+  fresh();
+  const sid = "branch-snapshot";
+  testSessions.add(sid);
+  store.setComposerSettings({ active_branch_id: "A" }, sid);
+  const id = enqueueMessage(sid, draft("only for A"));
+  // run_state reports the selected operation without a branch field.
+  reconcileAfterSessionLoad(sid, true, { msg_id: "remote", execution_id: "remote-exec" });
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const posts = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === "/api/execution/steer") {
+      const body = JSON.parse(init.body);
+      posts.push(body.execution_id);
+      return Response.json({ command: { command_id: body.command_id, status: "applied" } });
+    }
+    return Response.json({ snapshot: {
+      execution_id: "remote-exec", session_id: sid, status_version: 2, status: "running",
+      foreground_task: { branch_id: "B", side_branch: false }, capabilities: { steer: true },
+    } });
+  };
+  await steerQueuedMessage(sid, id);
+  assert.deepEqual(posts, []);
+  assert.equal(queue(sid)[0].id, id);
+});
+
+test("branch queue Stop on a new branch leaves earlier steer receipts alone", () => {
+  fresh();
+  const sid = "branch-stopped";
+  testSessions.add(sid);
+  store.setComposerSettings({ active_branch_id: "A" }, sid);
+  const command = {
+    type: "execution.command", action: "execution.steer", execution_id: "exec-A", command_id: "steer-A", expected_version: 1,
+  };
+  enqueueMessage(sid, { ...draft("old"), steerCommand: command, steerError: "unconfirmed" });
+  store.setComposerSettings({ active_branch_id: "B" }, sid);
+  store.setRunningTaskFor(sid, { session_id: sid, msg_id: "m-B", execution_id: "exec-B", branch_id: "B" }, "never");
+  enqueueMessage(sid, { ...draft("new"), injecting: true });
+  stopSession(sid, () => true);
+  assert.deepEqual(queue(sid).map(row => row.steerError), ["unconfirmed", "cancelled"]);
+  releaseStopHold(sid, false);
+});
+
+test("branch queue Stop cannot cancel an old execution during checkout", () => {
+  fresh();
+  const sid = "branch-checkout-stop";
+  testSessions.add(sid);
+  store.setComposerSettings({ active_branch_id: "A" }, sid);
+  const previous = { session_id: sid, msg_id: "old", execution_id: "old-A", branch_id: "A", status_version: 3 };
+  store.setRunningTaskFor(sid, previous, "never");
+  store.setComposerSettings({ active_branch_id: "B", branchSettingsPending: true }, sid);
+  const commands = [];
+  stopSession(sid, frame => { commands.push(frame); return true; });
+  assert.deepEqual(commands, []);
+  assert.deepEqual(useSessionStore.getState().runningTasks[sid], previous);
+});
+
+test("branch queue allows Stop when the first execution arrives before the selected branch", () => {
+  fresh();
+  const sid = "local_new-first-stop";
+  testSessions.add(sid);
+  store.setRunningTaskFor(sid, {
+    session_id: sid, msg_id: "first", execution_id: "first-execution", branch_id: "first-branch", status_version: 3,
+  }, "never");
+  const commands = [];
+  stopSession(sid, frame => { commands.push(frame); return true; });
+  assert.deepEqual(commands.map(f => [f.execution_id, f.expected_version]), [["first-execution", 3]]);
+  releaseStopHold(sid, false);
 });

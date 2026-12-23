@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import { useSessionStore, type PendingDecision } from "@/lib/session-store";
-import { useDecisionSubmissions, type DecisionSubmission } from "@/lib/chat/decisions/decision-submissions";
+import { submittedAnswer, useDecisionSubmissions, type DecisionSubmission } from "@/lib/chat/decisions/decision-submissions";
 import { isSettled, showsReceipt } from "@/lib/chat/decisions/decision-receipts";
 import { useTranslation } from "@/lib/i18n";
 import { AnswerSummary } from "../../composer/modes/question/answer-summary";
@@ -26,8 +26,9 @@ function DecisionOutput({ decision, submission }: {
   const dequeue = useSessionStore((s) => s.dequeueDecision);
   const status = submission?.status;
   const terminal = status === "answered" || status === "declined" || status === "closed";
-  const answer = submission?.command.payload.answer;
-  const reason = submission?.command.payload.reason;
+  const payload = submission?.command.payload;
+  const answer = submittedAnswer(submission);
+  const reason = payload && "reason" in payload ? payload.reason : undefined;
   return (
     <section className={styles.card} data-decision-output={decision.id}
       data-decision-status={status ?? "open"} data-session-id={decision.sessionId}

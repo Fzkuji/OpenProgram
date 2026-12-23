@@ -73,13 +73,21 @@ export function NumberedCode({ content, path }: { content: string; path?: string
 
   return (
     <div
-      className="flex h-full min-h-0 flex-1 flex-col"
+      tabIndex={0}
+      className="flex h-full min-h-0 flex-1 flex-col outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-(--focus-ring)"
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
           event.preventDefault();
-          setFindOpen(true);
-          searchInputRef.current?.focus();
-          searchInputRef.current?.select();
+          if (findOpen) {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          } else {
+            setFindOpen(true);
+            requestAnimationFrame(() => {
+              searchInputRef.current?.focus();
+              searchInputRef.current?.select();
+            });
+          }
         }
       }}
     >

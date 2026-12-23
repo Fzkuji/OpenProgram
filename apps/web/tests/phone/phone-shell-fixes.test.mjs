@@ -65,7 +65,7 @@ test("SHELL-02: PhoneApp only hides TAB_ROOT back button inside native mobileBri
 
 test("SHELL-13 & CHAT-05: PhoneDetails tiles, centered Navbar title, disambiguation, unified labels, and visible bypass shield", () => {
   const home = read("components/phone/phone-home.tsx");
-  assert.match(home, /duplicateNamePrefixes/);
+  assert.match(home, /projectTitles\(projects, machines\)/);
   assert.match(home, /t\("nav\.agents"\)/);
   assert.doesNotMatch(home, /text\("Agents",\s*"智能体"\)/);
 

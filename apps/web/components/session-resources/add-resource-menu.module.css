@@ -59,7 +59,7 @@
 .result small { font-size: var(--fs-xs); color: var(--text-muted); }
 
 .hint { margin: 0; font-size: var(--fs-xs); color: var(--text-muted); overflow-wrap: anywhere; }
-.error { margin: 0; font-size: var(--fs-xs); color: var(--status-error); }
+.error { margin: 0; font-size: var(--fs-xs); color: var(--destructive); }
 
 /* The panel before anything is listed: the choices themselves. */
 .empty {

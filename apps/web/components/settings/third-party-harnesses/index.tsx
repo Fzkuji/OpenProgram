@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { ManageEmptyState, ManageSubnav } from "@/components/ui/manage-page";
+import { Progress } from "@/components/ui/progress";
 import { SearchInput } from "@/components/ui/search-input";
 import { HoverTip } from "@/components/ui/tooltip";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -59,7 +60,16 @@ const DAYS = 30;
 const REREAD_MS = 10_000;
 /** How long the Undo of a move to the trash stays up. */
 const UNDO_MS = 6_000;
-const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const DATE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+function formatHarnessDate(ts: number, locale: string): string {
+  const tag = locale === "zh" ? "zh-CN" : "en-US";
+  let fmt = DATE_FORMATS.get(tag);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(tag, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    DATE_FORMATS.set(tag, fmt);
+  }
+  return fmt.format(new Date(ts * 1000));
+}
 /** The segment that lists the trash. */
 const TRASH = "trash";
 
@@ -95,7 +105,7 @@ export function ThirdPartyHarnessesSection() {
       description={text("Connect local clients and view their sessions and usage.", "连接本机客户端，查看会话与用量。")}
       bodyClassName={usage.usagePage}
       subnav={
-        <ToggleGroup type="single" variant="segmented" size="sm" value={section} onValueChange={(value) => { if (value) setSection(value); }} aria-label={text("Client settings", "客户端设置")}>
+        <ToggleGroup type="single" variant="segmented" value={section} onValueChange={(value) => { if (value) setSection(value); }} aria-label={text("Client settings", "客户端设置")}>
           <ToggleGroupItem value="clients">{text("Clients", "客户端")}</ToggleGroupItem>
           <ToggleGroupItem
             value="history"
@@ -113,7 +123,7 @@ export function ThirdPartyHarnessesSection() {
 }
 
 function HarnessHistory() {
-  const { text } = useTranslation();
+  const { locale, text } = useTranslation();
   const data = useSettingsData<Report>(HARNESSES_URL);
   const [agent, setAgent] = useState("");
   const [query, setQuery] = useState("");
@@ -235,7 +245,7 @@ function HarnessHistory() {
     }
     await refreshSettings(HARNESSES_URL);
   }
-  const when = (ts: number) => DATE_FORMAT.format(new Date(ts * 1000));
+  const when = (ts: number) => formatHarnessDate(ts, locale);
   const estimateTip = text("At API list prices, not your subscription bill", "按 API 价格估算，不是订阅账单");
 
   const empty = data && data.agents.every((a) => a.calls === 0);
@@ -305,12 +315,15 @@ function HarnessHistory() {
                           </span>
                           <span>{text(`${Math.round(w.used_percent)}% used`, `已用 ${Math.round(w.used_percent)}%`)}</span>
                         </div>
-                        <div className={local.meter} role="meter" aria-valuenow={w.used_percent} aria-valuemin={0} aria-valuemax={100}>
-                          <i style={{ width: `${Math.min(100, w.used_percent)}%` }} />
-                        </div>
+                        <Progress
+                          value={w.used_percent}
+                          tone={w.used_percent >= 95 ? "danger" : w.used_percent >= 80 ? "warning" : "normal"}
+                          className="h-1.5"
+                          aria-label={text("Quota usage", "额度使用率")}
+                        />
                         <div className={usage.cardLabel}>
                           {w.resets_at ? text(`Resets ${when(w.resets_at)}`, `${when(w.resets_at)} 重置`) + " · " : ""}
-                          {quota.credits != null && i === 0 ? text(`Credits ${Math.round(quota.credits).toLocaleString()}`, `Credits ${Math.round(quota.credits).toLocaleString()}`) + " · " : ""}
+                          {quota.credits != null && i === 0 ? text(`Credits ${Math.round(quota.credits).toLocaleString()}`, `点数 ${Math.round(quota.credits).toLocaleString()}`) + " · " : ""}
                           {text(`as of ${when(quota.observed_at)}`, `截至 ${when(quota.observed_at)}`)}
                         </div>
                       </div>
@@ -357,11 +370,11 @@ function HarnessHistory() {
               <>
                 <SearchInput value={query} onChange={setQuery} placeholder={text("Search sessions", "搜索会话")} className="w-[220px] max-w-full" />
                 {agent === TRASH ? (
-                  <Button variant="ghost" size="sm" disabled={trashCount === 0} onClick={() => setEmptying(true)}>
+                  <Button variant="ghost" disabled={trashCount === 0} onClick={() => setEmptying(true)}>
                     {text("Empty Trash…", "清空回收站…")}
                   </Button>
                 ) : (
-                  <Button variant="ghost" size="sm" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
+                  <Button variant="ghost" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
                     {selecting ? text("Done", "完成") : text("Select", "选择")}
                   </Button>
                 )}

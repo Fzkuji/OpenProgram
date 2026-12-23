@@ -689,7 +689,7 @@ test("LLM tree rows show and copy replies from legacy and current projections", 
           node: { name: "LLM", node_type: "exec", params: { _content: "输入" }, ...fields },
         })));
         assert.match(host.textContent, /实际回复/);
-        await act(async () => host.querySelector("button").click());
+        await act(async () => host.querySelector("button.tl-btn").click());
         assert.equal(copied, "实际回复");
       } finally { await act(async () => root.unmount()); host.remove(); }
     }

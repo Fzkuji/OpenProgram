@@ -483,6 +483,22 @@ class FinalizationOperations:
         return [self._intent_tuple(row) for row in rows]
 
 
+    def open_admissions(self) -> list[tuple[str, str]]:
+        """``(session_id, job_id)`` of every admission not released yet."""
+        rows = self._read().rows(
+            "job_admissions", where=lambda row: row["state"] != "released", order="admitted_seq",
+        )
+        return [(str(row["session_id"]), str(row["job_id"])) for row in rows]
+
+
+    def admission_closed(self, job_id: str) -> bool:
+        """Whether nothing is left to do for an ended Job's admission: it is
+        released, no stop holds it back and no deferred resume is staged."""
+        row = self._admission(self._read(), job_id)
+        return (row is not None and row["state"] == "released"
+                and not row["terminal_blocked"] and row["resume_parent_msg_id"] is None)
+
+
     def admission_fence(self, job_id: str) -> tuple[str | None, int] | None:
         """Return the current admission owner fence for a projection."""
         row = self._admission(self._read(), job_id)

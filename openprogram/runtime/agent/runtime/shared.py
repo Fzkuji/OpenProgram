@@ -471,6 +471,10 @@ def _run_async(coro):
     - No running event loop → asyncio.run
     - Running event loop (Jupyter, FastAPI, pytest-asyncio) → run in a worker
       thread so we don't clash with the live loop.
+
+    The loop made here lives for this call. The connections of the model
+    requests inside do not belong to it (``http_transport/provider_loop.py``),
+    so the next call finds them open.
     """
     # Detect a running loop, then run OUTSIDE the try/except. If we called
     # asyncio.run() inside the `except RuntimeError` and the coroutine later
@@ -482,7 +486,7 @@ def _run_async(coro):
     except RuntimeError:
         running = None
     if running is None:
-        return asyncio.run(_run_and_reap(coro))
+        return asyncio.run(coro)
     import concurrent.futures
 
     # Carry the caller's ContextVars (the published exec deadline, the
@@ -491,38 +495,7 @@ def _run_async(coro):
     # the inner stream-retry loop would never see the deadline.
     ctx = contextvars.copy_context()
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(ctx.run, asyncio.run, _run_and_reap(coro)).result()
-
-
-async def _reap_loop_clients() -> None:
-    """Close shared httpx clients bound to the running loop (best-effort)."""
-    try:
-        from openprogram.models.providers.http_transport.http_client import (
-            aclose_current_loop_clients,
-        )
-
-        await aclose_current_loop_clients()
-    except Exception:
-        # Best-effort close; the loop is being torn down anyway.
-        _log.debug("loop http clients not closed", exc_info=True)
-
-
-async def _run_and_reap(coro):
-    """Await ``coro``, then close any shared httpx client this throwaway loop
-    built, *before* ``asyncio.run`` tears the loop down.
-
-    Every ``Runtime.exec`` provider call reaches here via ``asyncio.run`` on a
-    fresh loop. Providers that keep-alive-cache their client
-    (``get_shared_async_client``) key it by ``(name, loop_id)``; once this loop
-    dies the entry is dead weight — unusable (httpx forbids cross-loop reuse)
-    and never evicted, leaking one connection pool + its sockets per call.
-    Reaping here, while still inside the loop, closes it cleanly and keeps the
-    cache from growing without bound. Best-effort: never mask the real result.
-    """
-    try:
-        return await coro
-    finally:
-        await _reap_loop_clients()
+        return pool.submit(ctx.run, asyncio.run, coro).result()
 
 
 def _guess_mime(path: str) -> str:

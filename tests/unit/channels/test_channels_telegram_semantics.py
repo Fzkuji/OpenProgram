@@ -283,6 +283,48 @@ def test_telegram_keeps_polling_through_a_conflict(monkeypatch):
     assert sleeps == [5]
 
 
+def test_a_failed_identity_check_is_repeated_before_the_next_messages(monkeypatch):
+    """Without the bot's own name no mention is recognised, so a group that
+    answers only mentions would stay silent until the Worker restarts."""
+    stop = threading.Event()
+    calls: list[str] = []
+
+    class _Api:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def get(self, url, **_kwargs):
+            method = url.rsplit("/", 1)[1]
+            calls.append(method)
+            if method == "getMe":
+                if calls.count("getMe") <= 2:
+                    raise httpx.ConnectError("network is unreachable")
+                return httpx.Response(200, json={"ok": True, "result": {"id": 999, "username": "mybot"}})
+            poll = calls.count("getUpdates")
+            if poll == 1:
+                return httpx.Response(200, json={"ok": True, "result": []})
+            if poll > 4:
+                stop.set()
+                return httpx.Response(200, json={"ok": True, "result": []})
+            update = _update(f"@mybot question {poll}")
+            update["update_id"] = poll
+            return httpx.Response(200, json={"ok": True, "result": [update]})
+
+    monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", lambda *_a, **_k: _Api())
+    ch = _adapter(require_mention="on")
+    got: list = []
+    monkeypatch.setattr(ch, "handle_inbound", got.append)
+    ch.run(stop)
+
+    # The first repeat fails too; the next batch asks again and is recognised.
+    assert [(m.text, m.mentioned) for m in got] == [
+        ("@mybot question 2", False), ("question 3", True), ("question 4", True)]
+    assert calls.count("getMe") == 3
+
+
 def _edit_update(ch: TelegramChannel, sent_at: float) -> dict:
     upd = _update("changed", chat_type="private")
     upd["edited_message"] = {**upd.pop("message"), "date": sent_at,
@@ -378,7 +420,7 @@ def test_wechat_cursor_write_is_atomic_and_round_trips(monkeypatch):
     assert wechat_module._load_cursor_for_account("a1") == "second"
 
 
-def _slack_handler(monkeypatch):
+def _slack_handler(monkeypatch, acknowledged: list | None = None):
     """Run the Slack adapter against stand-in SDK modules; return its listener."""
     listeners: list = []
 
@@ -398,8 +440,9 @@ def _slack_handler(monkeypatch):
         def __init__(self, app_token, web_client):
             self.app_token = app_token
 
-        def send_socket_mode_response(self, _response):
-            return None
+        def send_socket_mode_response(self, response):
+            if acknowledged is not None:
+                acknowledged.append((response, len(got)))
 
         def connect(self):
             return None
@@ -425,8 +468,8 @@ def _slack_handler(monkeypatch):
     _accounts.save_credentials(
         "slack", "a1", {"bot_token": "xoxb", "app_token": "xapp"},
     )
-    ch = SlackChannel(account_id="a1")
     got: list = []
+    ch = SlackChannel(account_id="a1")
     ch.handle_inbound = got.append  # type: ignore[method-assign]
     stop = threading.Event()
     stop.set()
@@ -448,6 +491,19 @@ def test_slack_takes_a_thread_broadcast(monkeypatch):
     assert [(m.text, m.thread_id, m.quoted_text) for m in got] == [
         ("hi", "100.0", "the parent"),
     ]
+
+
+def test_slack_acknowledges_an_event_after_its_message_is_taken(monkeypatch):
+    """Slack repeats an event until it is acknowledged; ``handle_inbound``
+    has saved the message when it returns."""
+    acknowledged: list = []
+    handle, got = _slack_handler(monkeypatch, acknowledged)
+    handle(None, _slack_event())
+    assert len(got) == 1
+    assert acknowledged == [("e", 1)]
+    # An event that carries nothing to read would only come again.
+    handle(None, _slack_event(subtype="message_changed"))
+    assert len(acknowledged) == 2
 
 
 def test_slack_still_ignores_other_subtypes(monkeypatch):

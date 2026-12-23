@@ -36,7 +36,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
+from openprogram.host._platform import changes
+
 from .. import stash
+from ..keys import gateway_dir
 
 _log = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -412,45 +415,73 @@ def rewire() -> list[str]:
             moved.append(agent.name)
         except AgentConfigError as exc:
             _log.info("%s not moved to %s: %s", agent.name, now, exc)
+    from .codex_cli import restore_function
+    try:
+        restore_function()
+    except (AgentConfigError, OSError) as exc:
+        _log.info("the codex function not put in a shell profile: %s", exc)
     return moved
 
 
-#: How often :func:`keep_running` looks (magpie ``scienceTick``).
+#: How often :func:`keep_running` looks while something is kept (magpie
+#: ``scienceTick``), and in case a change of what is wasn't announced.
 KEEP_EVERY = 10.0
+KEEP_RESYNC = 300.0
 
 
-def keep_once() -> None:
+def keep_once() -> bool:
     """One round of each connected agent's keeper (``Agent.keep``): Claude
     Science's daemon started again on the gateway, OpenMausBot's model list
     written again over the one it wrote back (magpie ``KeepClaudeScience``,
     ``KeepOpenMausBotListed``). Each keeper looks for itself whether what it
     keeps is still this instance's: what it keeps is what ``owned`` would
-    call changed."""
+    call changed. Whether there is one."""
     from . import find
+    kept = False
     for agent_id in _connected():
         agent = find(agent_id)
         if agent is None or agent.keep is None:
             continue
+        kept = True
         try:
             agent.keep()
         except Exception:  # noqa: BLE001 - logged, tried again next round
             _log.exception("keeping %s on the gateway failed", agent.name)
+    return kept
+
+
+def wake_keeper() -> None:
+    """Have :func:`keep_running` look now, at its ``stop`` too."""
+    changes.signal(stash.CHANGED)
 
 
 def keep_running(stop: threading.Event) -> None:
-    """As the Worker starts, the Codex app's watcher (it keeps the app on its
-    provider and its chats readable, magpie ``KeepCodexAppOnItsProvider``);
-    then :func:`keep_once` every :data:`KEEP_EVERY` seconds until ``stop`` is
-    set (the Worker), and what is due of the remote OpenPrograms
-    (``remote_openprogram.keep_due``)."""
+    """From the start of the Worker until ``stop``: the Codex app's watcher
+    where a Codex is connected (it keeps the app on its provider, magpie
+    ``KeepCodexAppOnItsProvider``), Codex's rollouts portable while it is off
+    the gateway, and every :data:`KEEP_EVERY` seconds :func:`keep_once` and
+    what is due of the remote OpenPrograms (``remote_openprogram.keep_due``).
+    With no agent kept and no remote it waits for one to be connected."""
+    from openprogram.state.user.config import CONFIG_TOPIC
+    from ..codex import app as codex_app
+    home = codex_app.codex_home()
     try:
-        from ..codex import app as codex_app
-        codex_app.ensure_watching(codex_app.codex_home())
+        if codex_app.wanted():
+            codex_app.ensure_watching(home)
     except Exception:  # noqa: BLE001 - the rest is kept without it
         _log.exception("the Codex app's watcher didn't start")
-    while not stop.wait(KEEP_EVERY):
-        keep_once()
-        # the remote OpenPrograms' lists, Libraries and agents' picks, each
-        # when due, on a thread of their own (remote_openprogram.py)
-        from .. import remote_openprogram
-        remote_openprogram.keep_due()
+    changes.watch(gateway_dir(), stash.CHANGED, names={stash.NAME})  # connected from the CLI
+    codex_app.keep_portable(home)
+    with changes.listen(stash.CHANGED, CONFIG_TOPIC) as changed:
+        stop.wait(KEEP_EVERY)
+        while not stop.is_set():
+            kept = keep_once()
+            # the remote OpenPrograms' lists, Libraries and agents' picks, each
+            # when due, on a thread of their own (remote_openprogram.py)
+            from .. import remote_openprogram
+            kept = remote_openprogram.keep_due() or kept
+            port_at = codex_app.keep_portable(home)
+            if kept:
+                stop.wait(KEEP_EVERY)  # a change is seen by the next round
+            else:
+                changes.wait_for(changed, resync=KEEP_RESYNC, poll=KEEP_EVERY, due=port_at)

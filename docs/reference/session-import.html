@@ -49,8 +49,8 @@
 <thead class="sr"><tr><th scope="col">Since the last import</th><th scope="col">Result</th></tr></thead>
 <tbody>
 <tr><th scope="row">Nothing new</th><td>Skipped, nothing written</td></tr>
-<tr><th scope="row">New messages</th><td>Appended to the same conversation</td></tr>
-<tr><th scope="row">Rewound in the other agent, or continued here</th><td>A new conversation; nothing already here is rewritten</td></tr>
+<tr><th scope="row">New messages</th><td>New messages append to the same conversation when the imported history still matches. The last imported turn can be updated if it was incomplete.</td></tr>
+<tr><th scope="row">Rewound in the other agent, or continued here</th><td>If the histories diverge, import into a new conversation. A linked external thread or intervening cross-session deliveries can still allow an append when the imported history matches.</td></tr>
 <tr><th scope="row">Imported conversation deleted here</th><td>Imported again as new</td></tr>
 </tbody>
 </table>

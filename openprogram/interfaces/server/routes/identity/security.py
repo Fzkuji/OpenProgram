@@ -1,4 +1,8 @@
-"""REST control-plane endpoints for Dataflow-Taint Firewall & MCP Supply-Chain Pinning."""
+"""REST control-plane endpoints for Dataflow-Taint Firewall & MCP Supply-Chain Pinning.
+
+A handler without a body is a plain function, which the framework runs in a
+thread. One with a body authenticates, reads it and hands the rest to a thread.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -77,7 +81,7 @@ def _actor_principal(actor: dict[str, Any] | None) -> str:
 
 
 @router.get("/api/security/taint/sessions")
-async def list_taint_sessions(
+def list_taint_sessions(
     request: Request,
     workspace_id: str = "",
     min_tier: str = "",
@@ -92,8 +96,7 @@ async def list_taint_sessions(
         return JSONResponse({"error": "forbidden"}, status_code=403)
     filter_ws = eff_ws if (_is_scoped(actor) or req_ws is not None) else None
     ledger = get_taint_ledger()
-    rows = await asyncio.to_thread(
-        ledger.list_sessions,
+    rows = ledger.list_sessions(
         workspace_id=filter_ws,
         min_tier=min_tier.strip() or None,
         limit=max(1, min(int(limit), 500)),
@@ -102,12 +105,12 @@ async def list_taint_sessions(
 
 
 @router.get("/api/security/taint/sessions/{session_id}")
-async def get_taint_session(request: Request, session_id: str):
+def get_taint_session(request: Request, session_id: str):
     actor, _, err = authorize_route_actor(request, "policies:read")
     if err:
         return JSONResponse({"error": "unauthorized" if err == 401 else "forbidden"}, status_code=err)
     ledger = get_taint_ledger()
-    rec = await asyncio.to_thread(ledger.get_session, session_id)
+    rec = ledger.get_session(session_id)
     if rec is None:
         return JSONResponse({"error": "not_found"}, status_code=404)
     _, ok = _resolve_workspace(actor, rec.workspace_id)
@@ -117,12 +120,12 @@ async def get_taint_session(request: Request, session_id: str):
 
 
 @router.delete("/api/security/taint/sessions/{session_id}")
-async def clear_taint_session(request: Request, session_id: str):
+def clear_taint_session(request: Request, session_id: str):
     actor, _, err = authorize_route_actor(request, "policies:write")
     if err:
         return JSONResponse({"error": "unauthorized" if err == 401 else "forbidden"}, status_code=err)
     ledger = get_taint_ledger()
-    rec = await asyncio.to_thread(ledger.get_session, session_id)
+    rec = ledger.get_session(session_id)
     if rec is None:
         return JSONResponse({"error": "not_found"}, status_code=404)
     _, ok = _resolve_workspace(actor, rec.workspace_id)
@@ -130,12 +133,12 @@ async def clear_taint_session(request: Request, session_id: str):
         return JSONResponse({"error": "forbidden"}, status_code=403)
     from openprogram.runtime.security.taint import clear_session_taint
 
-    await asyncio.to_thread(clear_session_taint, session_id)
+    clear_session_taint(session_id)
     return JSONResponse({"cleared": True, "session_id": session_id})
 
 
 @router.get("/api/security/taint/policy")
-async def get_taint_policy(
+def get_taint_policy(
     request: Request,
     scope_type: str = "workspace",
     scope_id: str = "",
@@ -151,9 +154,8 @@ async def get_taint_policy(
         return JSONResponse({"error": "forbidden"}, status_code=403)
     ledger = get_taint_ledger()
     strict = _is_scoped(actor)
-    effective = await asyncio.to_thread(ledger.get_policy, org_id=org_id, workspace_id=ws_id)
-    policies = await asyncio.to_thread(
-        ledger.list_policies,
+    effective = ledger.get_policy(org_id=org_id, workspace_id=ws_id)
+    policies = ledger.list_policies(
         org_id=org_id,
         workspace_id=ws_id,
         strict_scope=strict,
@@ -173,7 +175,10 @@ async def put_taint_policy(request: Request):
         return JSONResponse({"error": "invalid_json"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+    return await asyncio.to_thread(_put_taint_policy, request, body)
 
+
+def _put_taint_policy(request: Request, body: dict[str, Any]) -> JSONResponse:
     scope_type = str(body.get("scope_type") or "workspace").strip().lower()
     scope_id = str(body.get("scope_id") or "").strip()
     req_ws = scope_id if scope_type == "workspace" and scope_id else None
@@ -197,8 +202,7 @@ async def put_taint_policy(request: Request):
 
     target_scope_id = ws_id if scope_type == "workspace" else (org_id if scope_type == "org" else "global")
     ledger = get_taint_ledger()
-    saved = await asyncio.to_thread(
-        ledger.set_policy,
+    saved = ledger.set_policy(
         policy,
         scope_type=scope_type,
         scope_id=target_scope_id or "default",
@@ -210,7 +214,7 @@ async def put_taint_policy(request: Request):
 
 
 @router.get("/api/mcp/pins")
-async def list_mcp_pins(
+def list_mcp_pins(
     request: Request,
     server_name: str = "",
     status: str = "",
@@ -224,8 +228,7 @@ async def list_mcp_pins(
     if not ok or eff_ws is None:
         return JSONResponse({"error": "forbidden"}, status_code=403)
     store = get_mcp_supply_chain_store()
-    pins = await asyncio.to_thread(
-        store.list_pins,
+    pins = store.list_pins(
         server_name=server_name.strip() or None,
         status=status.strip() or None,
         workspace_id=eff_ws,
@@ -234,7 +237,7 @@ async def list_mcp_pins(
 
 
 @router.get("/api/mcp/pins/drifts")
-async def list_mcp_pin_drifts(
+def list_mcp_pin_drifts(
     request: Request,
     server_name: str = "",
     event_kind: str = "",
@@ -249,8 +252,7 @@ async def list_mcp_pin_drifts(
     if not ok or eff_ws is None:
         return JSONResponse({"error": "forbidden"}, status_code=403)
     store = get_mcp_supply_chain_store()
-    drifts = await asyncio.to_thread(
-        store.list_drifts,
+    drifts = store.list_drifts(
         server_name=server_name.strip() or None,
         event_kind=event_kind.strip() or None,
         workspace_id=eff_ws,
@@ -260,7 +262,7 @@ async def list_mcp_pin_drifts(
 
 
 @router.get("/api/mcp/pins/policy")
-async def get_mcp_pin_policy(request: Request, workspace_id: str = ""):
+def get_mcp_pin_policy(request: Request, workspace_id: str = ""):
     req_ws = workspace_id.strip() or None
     actor, _, err = authorize_route_actor(request, "policies:read", workspace_id=req_ws)
     if err:
@@ -269,7 +271,7 @@ async def get_mcp_pin_policy(request: Request, workspace_id: str = ""):
     if not ok or eff_ws is None:
         return JSONResponse({"error": "forbidden"}, status_code=403)
     store = get_mcp_supply_chain_store()
-    pol = await asyncio.to_thread(store.get_policy, eff_ws)
+    pol = store.get_policy(eff_ws)
     return JSONResponse({"policy": pol.to_dict()})
 
 
@@ -284,6 +286,10 @@ async def put_mcp_pin_policy(request: Request):
         return JSONResponse({"error": "invalid_json"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+    return await asyncio.to_thread(_put_mcp_pin_policy, request, body)
+
+
+def _put_mcp_pin_policy(request: Request, body: dict[str, Any]) -> JSONResponse:
     req_ws = str(body.get("workspace_id") or "").strip() or None
     actor, _, err = authorize_route_actor(request, "mcp:manage", workspace_id=req_ws)
     if err:
@@ -293,8 +299,7 @@ async def put_mcp_pin_policy(request: Request):
         return JSONResponse({"error": "forbidden"}, status_code=403)
     store = get_mcp_supply_chain_store()
     try:
-        saved = await asyncio.to_thread(
-            store.set_policy,
+        saved = store.set_policy(
             mode=str(body.get("mode") or "tofu"),
             block_poisoned_descriptions=bool(body.get("block_poisoned_descriptions", True)),
             quarantine_on_drift=bool(body.get("quarantine_on_drift", True)),
@@ -316,6 +321,10 @@ async def approve_mcp_pin(request: Request, server: str, tool: str):
         body = {}
     if not isinstance(body, dict):
         return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+    return await asyncio.to_thread(_approve_mcp_pin, request, server, tool, body)
+
+
+def _approve_mcp_pin(request: Request, server: str, tool: str, body: dict[str, Any]) -> JSONResponse:
     req_ws = str(body.get("workspace_id") or "").strip() or None
     actor, _, err = authorize_route_actor(request, "mcp:manage", workspace_id=req_ws)
     if err:
@@ -328,8 +337,7 @@ async def approve_mcp_pin(request: Request, server: str, tool: str):
     ack_poison = bool(body.get("acknowledge_poisoning", False))
     store = get_mcp_supply_chain_store()
     try:
-        pin = await asyncio.to_thread(
-            store.approve_tool,
+        pin = store.approve_tool(
             server,
             tool,
             approved_by=_actor_principal(actor),
@@ -347,7 +355,7 @@ async def approve_mcp_pin(request: Request, server: str, tool: str):
     # workspace-scoped approvals are enforced per-workspace at permission_decision time.
     if not _is_scoped(actor):
         from openprogram.extensions.mcp.registry import resync_server_tools
-        registered = await asyncio.to_thread(resync_server_tools, server)
+        registered = resync_server_tools(server)
     else:
         registered = []
     return JSONResponse({"pin": pin.to_dict(), "registered_tools": registered})
@@ -364,6 +372,10 @@ async def quarantine_mcp_pin(request: Request, server: str, tool: str):
         body = {}
     if not isinstance(body, dict):
         return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+    return await asyncio.to_thread(_quarantine_mcp_pin, request, server, tool, body)
+
+
+def _quarantine_mcp_pin(request: Request, server: str, tool: str, body: dict[str, Any]) -> JSONResponse:
     req_ws = str(body.get("workspace_id") or "").strip() or None
     actor, _, err = authorize_route_actor(request, "mcp:manage", workspace_id=req_ws)
     if err:
@@ -375,8 +387,7 @@ async def quarantine_mcp_pin(request: Request, server: str, tool: str):
     reason = str(body.get("reason") or "quarantined by operator").strip()
     store = get_mcp_supply_chain_store()
     try:
-        pin = await asyncio.to_thread(
-            store.quarantine_tool,
+        pin = store.quarantine_tool(
             server,
             tool,
             reason=reason,
@@ -387,7 +398,7 @@ async def quarantine_mcp_pin(request: Request, server: str, tool: str):
         return JSONResponse({"error": "pin_not_found"}, status_code=404)
     if not _is_scoped(actor):
         from openprogram.extensions.mcp.registry import resync_server_tools
-        registered = await asyncio.to_thread(resync_server_tools, server)
+        registered = resync_server_tools(server)
     else:
         registered = []
     return JSONResponse({"pin": pin.to_dict(), "registered_tools": registered})

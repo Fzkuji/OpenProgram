@@ -19,6 +19,7 @@ from openprogram.runtime.execution.state_machine import (
         (ExecutionStatus.RUNNING, ExecutionStatus.PAUSING),
         (ExecutionStatus.RUNNING, ExecutionStatus.PAUSED),
         (ExecutionStatus.PAUSING, ExecutionStatus.PAUSED),
+        (ExecutionStatus.PAUSING, ExecutionStatus.COMPLETED),
         (ExecutionStatus.PAUSED, ExecutionStatus.RUNNING),
         (ExecutionStatus.RUNNING, ExecutionStatus.CANCELLING),
         (ExecutionStatus.PAUSED, ExecutionStatus.CANCELLING),

@@ -57,7 +57,7 @@
 <tbody>
 <tr><th scope="row">单个前台调用</th><td>调用方阻塞；attach 卡直接到最终状态</td><td>回复作为工具结果</td><td>停止会话会取消子 Agent 和父轮次；返回部分输出。放弃这次调用（超时，或发起它的代码已结束）只取消子 Agent。</td></tr>
 <tr><th scope="row">单个后台调用</th><td>调用方继续；显示运行中卡片</td><td>以统一结果形状的通知轮次告知；<code translate="no">read_conversation</code> 可提前读取</td><td>从界面取消或 <code translate="no">close_agent</code>；用户停止会告知调用方</td></tr>
-<tr><th scope="row">多个后台调用</th><td>按池宽运行，其余 <code translate="no">queued</code>，先进先出</td><td>各自返回；一轮内同时结束的合并为一条通知</td><td>各有状态和错误；父 Agent 自行处理部分结果</td></tr>
+<tr><th scope="row">多个后台调用</th><td>线程池按准入顺序选取最早符合条件的 Job。会话达到并发上限后，剩余 Job 保持 <code translate="no">queued</code>，其他符合条件的会话仍可运行。</td><td>各自返回；一轮内同时结束的合并为一条通知</td><td>各有状态和错误；父 Agent 自行处理部分结果</td></tr>
 <tr><th scope="row">长任务被取消</th><td>占用槽位直到 worker 退出</td><td>部分输出</td><td>30 秒后升级</td></tr>
 </tbody>
 </table>
@@ -70,7 +70,7 @@
 <tr><th scope="row">池</th><td><code translate="no">ThreadPoolExecutor</code>，与聊天运行相同的线程模型。<code translate="no">process_user_turn</code> 自己开事件循环，不会嵌套冲突。</td></tr>
 <tr><th scope="row">宽度</th><td><code translate="no">OPENPROGRAM_JOB_WORKERS</code>，默认 8</td></tr>
 <tr><th scope="row">准入</th><td>资源治理负责准入和限制，见<a href="../reliability/agent-resource-governance.html">资源分配</a></td></tr>
-<tr><th scope="row">每会话限制</th><td>无</td></tr>
+<tr><th scope="row">每会话限制</th><td>默认每个会话最多并发运行 6 个 Job，且不超过线程池容量。显式设置的 <code translate="no">max_live_per_session</code> 优先于默认值。将 <code translate="no">agent.max_running_agents</code> 设为 0 只取消默认限制。正在停止的 Job 仍计入并发数。</td></tr>
 </tbody>
 </table>
 
@@ -82,7 +82,7 @@
 <tr><th scope="row">存储</th><td>每会话一个 <code translate="no">jobs.json</code>，<code translate="no">{"jobs": {id: Job}, "version": 1}</code>；每次写入是会话日志中的一行</td></tr>
 <tr><th scope="row">加锁</th><td>每会话一把锁：读、改、写</td></tr>
 <tr><th scope="row">worker 丢失</th><td>没有当前 attempt 或已接受命令的非终态 Job 变为 <code translate="no">errored</code>，<code translate="no">worker died before completion</code>。有规范 attempt 的按<a href="control.zh.html#restart-window">重启恢复</a>处理。</td></tr>
-<tr><th scope="row">通知</th><td>待发通知在 <code translate="no">&lt;caller-session-dir&gt;/notices.json</code>，重启不丢；入队前崩溃的情况见<a href="#handoffs">跨崩溃的交接</a></td></tr>
+<tr><th scope="row">通知</th><td>待发通知在 <code translate="no">&lt;caller-session-dir&gt;/notices.json</code>，重启不丢。一轮通知携带的条目在该轮准入后才算已告知；未能准入就重试，等待逐次翻倍，最长 60 秒，八次后对话中写入一条列出它们的错误行。入队前崩溃的情况见<a href="#handoffs">跨崩溃的交接</a></td></tr>
 </tbody>
 </table>
 

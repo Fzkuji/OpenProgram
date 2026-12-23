@@ -6,12 +6,23 @@
 <p>停止是打断：占用在取消意图发出时释放，不等旧轮次线程结束。</p>
 
 <h2 id="stop">停止</h2>
+<p>切换分支时，客户端等所选分支的状态加载完成后才允许停止。原分支的执行和<a href="send-queue-reliability.zh.html#branch-destination">排队草稿</a>保持独立。第一轮的执行标识可能先于首个分支的确认回执到达，此时已经可以按执行标识停止。</p>
 <ol>
 <li>为规范执行发送 <code translate="no">execution.cancel</code>（<code translate="no">use-chat-submit.ts</code> 的 <code translate="no">stopSession</code>）。确认消息给出这一轮的 id 之前，停止改为按 <code translate="no">session_id</code> 和 <code translate="no">client_request_id</code> 指明这次发送；<code translate="no">/compact</code> 或回退用 <code translate="no">operation.cancel</code> 停止（<a href="../../runtime/execution/control.zh.html#branch-operations">每个分支一个前台操作</a>）。</li>
 <li>用 Stop 覆盖层（<code translate="no">stopOverlay</code>）把进行中的回复画成 <code translate="no">cancelled</code>，保留已流出的文字。覆盖层盖在行上，从不改写行：服务端的行到达已结束状态，或服务端拒绝这次取消的命令 id 时，它就结束。</li>
-<li><code translate="no">setRunningTaskFor(sessionId, null, "always")</code>：队列在 0ms 排空，发送可用。不因旧轮次收尾禁用发送。</li>
+<li><code translate="no">setRunningTaskFor(sessionId, null, "always")</code> 立即恢复输入框。服务端释放旧回合期间，客户端把后续消息加入队列。匹配的清除事件或空闲状态让队列继续发送，回执丢失时有超时保护。</li>
 </ol>
 <p class="note">如果运行任务上留着 <code translate="no">cancelling: true</code> 或用 <code translate="no">drain: "never"</code>，输入框会锁到 <code translate="no">running_task_clear</code>。Claude Code：运行时回车排队，Esc 打断后发送队列。Vercel AI SDK：stop 立即中止。</p>
+
+<h2 id="send-receipts">发送回执</h2>
+<p>回执对应一个会话中的一个客户端请求。已经接收的重复请求只确认一次原始用户消息。当前执行以有序的运行状态为准。请求标识冲突时恢复草稿。其他请求的回执不能修改当前草稿、附件和停止记录。</p>
+<p>只有服务端明确告知请求仍在预留中，客户端才在同一连接上按指定延迟重发一次相同的报文。停止、断开连接或收到确认都会取消重发。等待确认有时限。用户重试未确认的文本或队列消息时沿用原编号，编辑后生成新请求。传输报文不写入持久化存储。</p>
+<h2 id="foreground-identity">前台回合标识</h2>
+<ul>
+<li>服务端用 <code translate="no">run_seq</code> 排序分支占用事件。单个执行的更新序号只在该执行内有意义。其他执行的更新不能覆盖当前正在运行的回合。</li>
+<li>等待确认的消息保留请求编号。旧确认不能接管新请求或其停止指令。先匹配执行编号，对尚未绑定执行的占位记录再匹配消息编号。回复行编号只用于显示。</li>
+<li>空闲分支可从首次前台投影恢复。终态更新只释放对应执行。即使重试同一条用户消息，已结束的执行也不能替换新的执行。</li>
+</ul>
 
 <h2 id="invariants">不变量</h2>
 <table class="stack fixed">
@@ -36,12 +47,14 @@
 <p class="note">下一次 <code translate="no">_try_reserve_run</code> 不等旧驱动线程。只有与槽位执行匹配的 clear 才生效；停止并发送后的无范围 clear 已过期。</p>
 
 <h2 id="finishing">轮次刚结束时发出的消息</h2>
-<p>一轮的终止帧（<code translate="no">result</code> 或 <code translate="no">error</code>）发出时，槽位还没空：这一轮还要写完执行记录和上下文数字，大约十分之一秒后才发 <code translate="no">running_task_clear</code>。看到“完成”就发出的消息，以前会在这段间隙被拒绝 <code translate="no">run_active</code>，而只有网页会重发被拒绝的消息。</p>
+<p>一轮的终止帧（<code translate="no">result</code> 或 <code translate="no">error</code>）发出时，执行已经结束，但槽位还没空：这次运行还要应用执行的结束并写完上下文数字，大约十分之一秒后才发 <code translate="no">running_task_clear</code>。</p>
+<p>看到“完成”就发出的消息，以前会在这段间隙被拒绝 <code translate="no">run_active</code>，而只有网页会重发被拒绝的消息。</p>
 <table class="stack">
 <caption>请求到达时占着该分支槽位的是什么</caption>
 <thead><tr><th scope="col">占用者</th><th scope="col">请求</th></tr></thead>
 <tbody>
 <tr><th scope="row">已发出终止帧的轮次</th><td>不持锁等待槽位交还，然后占用；最多 5 秒（<code translate="no">FINISHING_WAIT_SECONDS</code>），超过后照旧拒绝</td></tr>
+<tr><th scope="row">已没有占用者：它在请求被拒绝之后离开</th><td>再试一次</td></tr>
 <tr><th scope="row">仍在运行的轮次、其他操作</th><td>立即拒绝，<code translate="no">run_active</code></td></tr>
 <tr><th scope="row">同一个请求（同一个键）</th><td>按重复请求处理（<a href="../../runtime/execution/control.zh.html#branch-operations">每个分支一个前台操作</a>），从不等待</td></tr>
 </tbody>
@@ -49,7 +62,7 @@
 <ul>
 <li><strong>标记</strong>：轮次运行时在发出这一帧之前调用 <code translate="no">run_slot.finishing</code>，所以没人能在槽位不知情时看到“完成”。标记的是这一轮的消息 id 占着的槽位，切换分支把它移到哪里就标哪里（<code translate="no">mark_run_finishing</code>）。</li>
 <li><strong>所有入口</strong>：发送、发往未选中分支的发送、<code translate="no">reserve_operation</code>（重试、编辑、函数运行）以及运行时自己发起的轮次（所有者轮次、渠道、经 Worker 的 <code translate="no">--print --resume</code>）都同样等待。</li>
-<li><strong>为什么不先释放槽位</strong>：收尾要写这个分支的执行记录和数字，这时准入的轮次会和它同时写。Codex 的做法与此相同：发 <code translate="no">TurnComplete</code> 之前把活动轮次标为 <code translate="no">finishing</code>，期间到达的输入等它结束（<code translate="no">codex-rs/core/src/tasks/mod.rs</code> 的 <code translate="no">on_task_finished</code>，<code translate="no">session/inject.rs</code>）。</li>
+<li><strong>为什么不先释放槽位</strong>：收尾还要写这个分支的数字并应用执行的结束，这时准入的轮次会和它同时写。Codex 的做法与此相同：发 <code translate="no">TurnComplete</code> 之前把活动轮次标为 <code translate="no">finishing</code>，期间到达的输入等它结束（<code translate="no">codex-rs/core/src/tasks/mod.rs</code> 的 <code translate="no">on_task_finished</code>，<code translate="no">session/inject.rs</code>）。</li>
 <li><strong>为什么不放在客户端</strong>：终端客户端、<code translate="no">--print</code>、渠道和脚本都得各写一套重试。</li>
 <li><strong>测试</strong>：<code translate="no">tests/component/webui/chat/test_send_after_result.py</code> 在第一轮的 <code translate="no">result</code> 广播的那一刻经真实的聊天处理器发送。</li>
 </ul>
@@ -103,7 +116,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">机制</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">iter_until_cancelled</code></th><td>位于 <code translate="no">providers/streams/cancelable_stream.py</code>：在一个 <code translate="no">__anext__</code> 未完成时最多每 250ms 轮询取消信号，取消后退出，让 <code translate="no">async with</code> 关闭流。Anthropic 和 OpenAI Completions 适配器使用它。</td></tr>
+<tr><th scope="row"><code translate="no">iter_until_cancelled</code></th><td>位于 <code translate="no">providers/streams/cancelable_stream.py</code>：在一个 <code translate="no">__anext__</code> 等待期间每 100 毫秒查询一次取消信号，取消后退出，让 <code translate="no">async with</code> 关闭流；服务器在 250 毫秒内看到关闭。Anthropic、Google、Gemini 订阅、OpenAI Completions、OpenAI Responses 和 Azure Responses 适配器使用它。</td></tr>
 <tr><th scope="row">不用 <code translate="no">wait_for</code></th><td>不要对下一块 <code translate="no">wait_for</code>：超时会取消那次读取，杀死 httpx 和 OpenAI 的 SSE 迭代器。Grok 思考时常超过 250ms 没有分块，会结束成空回复。</td></tr>
 <tr><th scope="row"><code translate="no">finish_reason</code></th><td>结束轮次。Grok 和 xAI 常在最后一个 token 后不关闭 SSE，所以用量只收 <code translate="no">USAGE_DRAIN_S</code>（1.5 秒），随后 <code translate="no">EventDone</code>。</td></tr>
 </tbody>

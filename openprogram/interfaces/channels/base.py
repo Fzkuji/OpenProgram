@@ -167,6 +167,9 @@ class _InboundTicket:
 
 _INBOUND_ORDER = _InboundOrder()
 
+#: Sent for a saved message that is too old to answer.
+UNANSWERED_NOTICE = "OpenProgram 停止运行期间，你之前发来的消息没有得到处理。如果还需要，请再发一次。"
+
 
 @dataclass(frozen=True)
 class MessageHandle:
@@ -319,6 +322,11 @@ class Channel(abc.ABC):
         tag = f"{self.platform_id}:{self.account_id}"
         backoff = self.RESTART_BACKOFF
         try:
+            if not stop.is_set():
+                try:
+                    self.handle_left_messages()
+                except Exception:  # noqa: BLE001 - new messages must still be received
+                    _log.exception("[%s] messages left by the last run not handled", tag)
             while not stop.is_set():
                 started = time.time()
                 try:
@@ -372,7 +380,60 @@ class Channel(abc.ABC):
 
         排队号在这里、adapter 的收消息顺序上领, 线程起来之后再领就晚了.
         命令 (/answer 等) 不排队: 一轮停在提问上时前面的消息都在等它.
+
+        返回之前消息已经写进 :mod:`.inbound._journal`: adapter 要等返回后再
+        向平台确认收到 (移动游标、回执), worker 停掉时排着队的消息才不会丢.
         """
+        entry = None
+        if self._must_answer(ch_msg):
+            from openprogram.interfaces.channels.inbound import _journal
+            entry = _journal.record(self.platform_id, self.account_id, ch_msg)
+        self._submit(ch_msg, entry)
+
+    def _must_answer(self, ch_msg) -> bool:
+        """Whether someone waits for this message's reply. Not a command, whose
+        moment is over after a restart, nor a group message that starts no turn
+        of its own."""
+        from openprogram.interfaces.channels.inbound import _room
+        if ch_msg.from_bot or _room.command_verb(ch_msg.text):
+            return False
+        if not _room.is_room(ch_msg.chat_type) or ch_msg.mentioned:
+            return True
+        return _room.activation(self.platform_id, self.account_id, ch_msg.chat_id) == "always"
+
+    def restored(self, ch_msg):
+        """A saved message with what its file leaves out (attachment credentials)."""
+        return ch_msg
+
+    def handle_left_messages(self) -> None:
+        """Handle the messages an earlier worker took and did not answer, before
+        new ones arrive. Those too old to run get a notice, one per chat."""
+        from openprogram.interfaces.channels.inbound import _journal
+        again, given_up = _journal.take_left(self.platform_id, self.account_id)
+        for entry in again:
+            try:
+                self._submit(self.restored(entry.message), entry)
+            except Exception:  # noqa: BLE001 - its file stays for the next start
+                _log.exception("[%s:%s] saved message not handled",
+                               self.platform_id, self.account_id)
+        told: set[tuple[str, str]] = set()
+        for entry in given_up:
+            place = (self.peer_id_for(entry.message), entry.message.thread_id)
+            if place not in told and self._may_write_to(entry.message):
+                told.add(place)
+                self._reply(place[0], UNANSWERED_NOTICE, entry.message.thread_id)
+            entry.remove()
+
+    def _may_write_to(self, ch_msg) -> bool:
+        from openprogram.interfaces.channels.inbound import _access, _room
+        if _room.is_room(ch_msg.chat_type):
+            return _access.group_sender_access(
+                self.platform_id, self.account_id, ch_msg.chat_id, ch_msg.user_id,
+                parent_chat_id=ch_msg.parent_chat_id) is not None
+        allowed = _access.describe(self.platform_id, self.account_id)["allowlist"]
+        return (ch_msg.user_id or ch_msg.chat_id) in allowed
+
+    def _submit(self, ch_msg, entry) -> None:
         from openprogram.interfaces.channels.inbound import _room
 
         is_cmd = bool(_room.command_verb(ch_msg.text))
@@ -382,21 +443,28 @@ class Channel(abc.ABC):
                 (self.platform_id, self.account_id, self.peer_id_for(ch_msg)),
             )
         try:
-            self._get_executor(command=is_cmd).submit(self._dispatch_in_order, ch_msg, ticket)
+            self._get_executor(command=is_cmd).submit(self._dispatch_in_order, ch_msg, ticket, entry)
         except BaseException:
             # 提交失败就没人还这个号, 这个 peer 后面的消息会一直等下去.
             if ticket is not None:
                 ticket.leave()
             raise
 
-    def _dispatch_in_order(self, ch_msg, ticket) -> None:
+    def _dispatch_in_order(self, ch_msg, ticket, entry=None) -> None:
+        from openprogram.interfaces.channels.inbound._journal import LeftForNextStart
         try:
-            self._dispatch_and_reply(ch_msg, ticket)
+            self._dispatch_and_reply(ch_msg, ticket, entry)
+        except LeftForNextStart:
+            entry.leave()
+            entry = None
         finally:
             if ticket is not None:
                 ticket.leave()
+            # 到这里要么已经准入, 要么不开启轮次就结束了 (被挡下、忙、空的…).
+            if entry is not None:
+                entry.remove()
 
-    def _dispatch_and_reply(self, ch_msg, ticket=None) -> None:
+    def _dispatch_and_reply(self, ch_msg, ticket=None, saved=None) -> None:
         from openprogram.interfaces.channels.inbound import _room
 
         peer_id = self.peer_id_for(ch_msg)
@@ -484,6 +552,11 @@ class Channel(abc.ABC):
 
         if ticket is not None:
             ticket.wait_for_turn()
+        if saved is not None:
+            from openprogram.interfaces.channels.inbound._journal import LeftForNextStart
+            from openprogram.runtime.conversation.run_control import is_worker_draining
+            if is_worker_draining():
+                raise LeftForNextStart
 
         # ---- 附件下载 + quoted 块 → agent 可见的 user_text ---------------
         user_text = ch_msg.text
@@ -491,17 +564,17 @@ class Channel(abc.ABC):
         if ch_msg.attachments:
             from openprogram.interfaces.channels.inbound import _attachments
             failed: list[dict] = []
-            saved = _attachments.download_inbound(
+            downloaded = _attachments.download_inbound(
                 self.platform_id, self.account_id, ch_msg.attachments,
                 failed=failed,
             )
-            turn_attachments = _attachments.to_turn_attachments(saved)
+            turn_attachments = _attachments.to_turn_attachments(downloaded)
             # 说文字的放前面, 文件标记放最后: 网页把标记渲染成 chip.
             sections = [
                 user_text,
-                *_attachments.voice_notes(saved),
+                *_attachments.voice_notes(downloaded),
                 "\n".join(_attachments.failure_notes(failed)),
-                "\n".join(_attachments.attachment_notes(saved)),
+                "\n".join(_attachments.attachment_notes(downloaded)),
             ]
             user_text = "\n\n".join(part for part in sections if part)
         # 命令 (/answer · /decline) 原样交给 dispatch 解析, 不拼上下文块.
@@ -558,6 +631,9 @@ class Channel(abc.ABC):
                 thread_id=ch_msg.thread_id or None,
                 on_busy=keep_room_history if in_room and not verb else None,
                 on_session_locked=ticket.leave if ticket is not None else None,
+                **({"request_id": saved.request_id, "on_admitted": saved.remove,
+                    "left_by_restart": saved.left}
+                   if saved is not None else {}),
             )
         finally:
             typing.stop()

@@ -5,6 +5,8 @@
     python -m scripts.testing.perf --runs 3        run three times; report counts that moved
     python -m scripts.testing.perf --update-budgets  write today's counts as the budgets
     python -m scripts.testing.perf coverage        only: every shell route has a scenario
+    python -m scripts.testing.perf worker          only: the counted work of the Worker's paths (work_check.py)
+    python -m scripts.testing.perf page            only: the counted work of the page's paths, no build needed
 
 The bundle budget checks the production export in apps/web/out (it must be
 built first, as the development deploy does). Design and budgets:
@@ -36,11 +38,12 @@ def build_profiling(web: Path) -> None:
     started = time.monotonic()
     env = dict(os.environ, OPENPROGRAM_WEB_PROFILING="1", NEXT_IGNORE_INCORRECT_LOCKFILE="1",
                NEXT_TELEMETRY_DISABLED="1")
-    result = subprocess.run(["npx", "--no-install", "next", "build", "--webpack"], cwd=web, env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if result.returncode != 0:
-        sys.stdout.write(result.stdout[-4000:])
-        raise SystemExit("the profiling build failed")
+    # Its own cache in place first, as `npm run build` does for the production build.
+    for command in (["node", "scripts/runtime/bundler-cache.mjs"], ["npx", "--no-install", "next", "build", "--turbopack"]):
+        result = subprocess.run(command, cwd=web, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if result.returncode != 0:
+            sys.stdout.write(result.stdout[-4000:])
+            raise SystemExit("the profiling build failed")
     print(f"profiling build: {time.monotonic() - started:.0f} s")
 
 
@@ -134,6 +137,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["coverage"]:
         return coverage.main()
+    if argv[:1] in (["worker"], ["page"]):
+        from . import page_work, work_check, work_paths
+        paths = work_paths if argv[0] == "worker" else page_work
+        return work_check.main(argv[0], paths.PATHS, paths.measure, argv[1:])
     if argv[:1] == ["_flow"]:
         from .scenarios import run_flow
         flow, scale, out = argv[1], argv[2], Path(argv[3])

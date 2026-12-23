@@ -550,6 +550,21 @@ def _file_identity(stat: os.stat_result) -> tuple:
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
 
+def published_identity() -> Optional[tuple]:
+    """What tells the registry as it is now from every other one published at
+    its path, or None while the file is too young to be told apart."""
+    p = _registry_path()
+    try:
+        identity = _file_identity(os.stat(p))
+    except FileNotFoundError:
+        return (str(p), None)
+    except OSError:
+        return None
+    if identity[3] + _SNAPSHOT_SETTLE_NS >= time.time_ns():
+        return None
+    return (str(p), identity)
+
+
 def _build_session_index(data: dict[str, dict]) -> dict[str, str]:
     index: dict[str, str] = {}
     for pid, d in data.items():

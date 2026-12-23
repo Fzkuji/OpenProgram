@@ -1,4 +1,12 @@
-"""Supervised background control-plane daemons for workflows, timers, swarms, batches, and routing."""
+"""Supervised background control-plane daemons for workflows, timers, swarms, batches, and routing.
+
+Each queue has its own follower on one event loop. It looks when its store
+announced work (``state.work``), when the next work is due, and every
+:data:`RESYNC_SECONDS` in case another process added some; between that it
+sleeps, so an empty queue costs nothing and a long workflow holds up no other
+queue. Workers that share their stores do not hear each other's commits:
+with them each queue is looked into every ``interval_s``.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -10,7 +18,22 @@ import threading
 import time
 from typing import Any, Awaitable, Callable
 
+from openprogram.host._platform import background_passes, changes
+from openprogram.operations.worker.fleet import DRAIN_TOPIC
+from openprogram.state import work
+from openprogram.state.backend_adapter import stores_shared
+
 _log = logging.getLogger(__name__)
+
+#: A look into every store even when nobody announced work.
+RESYNC_SECONDS = 300.0
+#: The next try where work is due and could not be taken.
+RETRY_SECONDS = 5.0
+#: The longest wait for work that is due later: the clock of a wait may stand still while the
+#: computer sleeps, so the time of day is looked at this often.
+SLICE_SECONDS = 60.0
+#: How often to ask whether this Worker drains where no file event tells of another process's order.
+DRAIN_POLL_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -31,6 +54,10 @@ class ControlPlaneTickReport:
     forge_bindings_polled: int = 0
     forge_webhooks_processed: int = 0
     errors: tuple[str, ...] = ()
+
+
+#: The follower of the mesh, which is no queue of a store.
+_MESH = "mesh"
 
 
 class ControlPlaneDaemons:
@@ -103,21 +130,20 @@ class ControlPlaneDaemons:
         self._last_wake_flush: dict[str, float] = {}
         self._p2p_bound: Any = None
         self._p2p_tcp_bound: Any = None
+        self._p2p_quic_bound: Any = None
+        #: What wakes each follower, made on the loop.
+        self._woken: dict[str, asyncio.Event] = {}
+        #: Looks into a queue since the start, for its limit in tests.
+        self.looks = 0
         self._approval_push_dirty = False
         self._relay_pool: Any = None
         self._relay_channel: Any = None
+        self._mesh_entered = False
+        self._mesh_pass: asyncio.Task[Any] | None = None
 
     def active_jobs_count(self) -> int:
         with self._jobs_lock:
             return self._active_jobs
-
-    @staticmethod
-    def _drain_warm_pool_safe() -> None:
-        from openprogram.host.backend import docker as docker_mod
-
-        pool = getattr(docker_mod, "_WARM_POOL", None)
-        if pool is not None:
-            pool.drain_idle()
 
     def _begin_job(self) -> None:
         with self._jobs_lock:
@@ -184,10 +210,8 @@ class ControlPlaneDaemons:
     def _is_worker_draining(self, fleet_reg: Any) -> bool:
         if fleet_reg is None:
             return False
-        for w in fleet_reg.list_workers(include_stale=True):
-            if w.worker_id == self.worker_id:
-                return bool(w.draining)
-        return False
+        me = fleet_reg.get(self.worker_id)
+        return bool(me is not None and me.draining)
 
     def register_local_worker(
         self,
@@ -259,11 +283,19 @@ class ControlPlaneDaemons:
         known = {w.worker_id for w in workers}
         return self.worker_id not in known
 
-    async def _drain_workflows_and_timers(self, wf_engine: Any) -> tuple[int, int, list[str]]:
-        timers_fired = 0
-        workflows_processed = 0
-        errors: list[str] = []
+    async def _drain_audit(self) -> int:
+        def drain() -> int:
+            from openprogram.operations.audit_outbox import get_audit_outbox_store
 
+            return int(get_audit_outbox_store().drain_to_webhooks(limit=20, worker_id=self.worker_id) or 0)
+
+        with contextlib.suppress(Exception):
+            return await asyncio.to_thread(drain)
+        return 0
+
+    async def _drain_timers(self, wf_engine: Any) -> tuple[int, list[str]]:
+        timers_fired = 0
+        errors: list[str] = []
         try:
             self._begin_job()
             try:
@@ -274,7 +306,11 @@ class ControlPlaneDaemons:
         except Exception as exc:
             errors.append(f"workflow_timers: {type(exc).__name__}: {exc}")
             _log.debug("control plane timer drain failed", exc_info=True)
+        return timers_fired, errors
 
+    async def _drain_workflows(self, wf_engine: Any) -> tuple[int, list[str]]:
+        workflows_processed = 0
+        errors: list[str] = []
         for _ in range(self.max_workflows_per_tick):
             self._begin_job()
             try:
@@ -289,7 +325,7 @@ class ControlPlaneDaemons:
                 break
             workflows_processed += 1
 
-        return timers_fired, workflows_processed, errors
+        return workflows_processed, errors
 
     def _track_task(self, task: asyncio.Task[Any]) -> None:
         self._active_tasks.add(task)
@@ -360,6 +396,7 @@ class ControlPlaneDaemons:
                     once[0] = True
                     self._inflight_swarms.discard(swarm_id)
                     self._end_job()
+                    self._wake(work.SWARMS)  # One that waited for room may start.
 
                 async def _run_one(
                     swarm_id: str = sid,
@@ -459,6 +496,7 @@ class ControlPlaneDaemons:
                     once[0] = True
                     self._inflight_batches.discard(batch_id)
                     self._end_job()
+                    self._wake(work.BATCHES)
 
                 async def _run_batch(
                     rec: dict[str, Any] = claimed,
@@ -518,7 +556,7 @@ class ControlPlaneDaemons:
             return 0, [f"router_sync: {type(exc).__name__}: {exc}"]
 
     async def run_once(self, *, background_jobs: bool | None = None) -> ControlPlaneTickReport:
-        """Execute one non-blocking control-plane orchestration cycle across all queues."""
+        """Look into every queue once, one after another."""
         eff_bg = self.background_jobs if background_jobs is None else bool(background_jobs)
         errors: list[str] = []
         fleet_reg = await asyncio.to_thread(self._resolve_fleet_registry)
@@ -536,16 +574,11 @@ class ControlPlaneDaemons:
         forge_wh_processed = 0
 
         if not draining:
-            with contextlib.suppress(Exception):
-                from openprogram.operations.audit_outbox import get_audit_outbox_store
-
-                await asyncio.to_thread(
-                    get_audit_outbox_store().drain_to_webhooks,
-                    limit=20,
-                    worker_id=self.worker_id,
-                )
+            await self._drain_audit()
             wf_engine = self._resolve_workflow_engine()
-            timers_fired, workflows_processed, wf_errs = await self._drain_workflows_and_timers(wf_engine)
+            timers_fired, timer_errs = await self._drain_timers(wf_engine)
+            errors.extend(timer_errs)
+            workflows_processed, wf_errs = await self._drain_workflows(wf_engine)
             errors.extend(wf_errs)
 
             orchestrator = self._resolve_swarm_orchestrator()
@@ -576,11 +609,6 @@ class ControlPlaneDaemons:
         router_synced, r_errs = await self._sync_router_if_due(router)
         errors.extend(r_errs)
 
-        try:
-            await asyncio.to_thread(self._drain_warm_pool_safe)
-        except Exception as exc:
-            errors.append(f"warm_pool_drain: {type(exc).__name__}: {exc}")
-
         mesh_synced, mesh_flushed, mesh_leases_reaped, mesh_pairs_synced, mesh_models_synced, mesh_errs = await self._sync_mesh_if_due()
         errors.extend(mesh_errs)
 
@@ -608,30 +636,43 @@ class ControlPlaneDaemons:
         )
 
     @staticmethod
-    def _hibernate_idle_sandboxes_safe() -> int:
+    def _sandbox_store_exists() -> bool:
         from openprogram.operations import sandbox_manager
         from openprogram.state.paths import get_state_dir
         from openprogram.state.relational import configured_relational_dialect
 
-        has_db = (
+        return (
             sandbox_manager._DEFAULT_MANAGER is not None
             or (get_state_dir() / "sandboxes" / "sandboxes.sqlite").exists()
             or configured_relational_dialect() == "postgres"
         )
-        if not has_db:
+
+    @classmethod
+    def _hibernate_idle_sandboxes_safe(cls) -> int:
+        if not cls._sandbox_store_exists():
             return 0
         from openprogram.operations.sandbox_hibernator import get_sandbox_hibernator
 
         return len(get_sandbox_hibernator().hibernate_idle_sandboxes())
 
     def _resolve_mesh_coordinator(self) -> Any | None:
+        """The coordinator while the mesh runs here, else ``None``.
+
+        The server holds the connections (``operations.mesh.transport``) and
+        synchronising starts once they are open; a process without a server
+        opens them in its own first pass.
+        """
         if self._mesh_coordinator is not None:
             return self._mesh_coordinator
-        from openprogram.state.paths import get_state_dir
-        from openprogram.state.relational import configured_relational_dialect
+        from openprogram.operations.mesh import transport, use
 
-        has_db = (get_state_dir() / "agents" / "mesh_federation.db").exists()
-        if not has_db and configured_relational_dialect() != "postgres":
+        held = transport.current()
+        try:
+            needed = held.running if held is not None else use.need().needed
+        except Exception:  # noqa: BLE001 - the mesh's database cannot be read now: it goes on as it was
+            _log.warning("whether the mesh is in use is not known", exc_info=True)
+            needed = self._mesh_entered
+        if not needed:
             return None
         try:
             from openprogram.operations.mesh.coordinator import get_mesh_coordinator
@@ -676,26 +717,79 @@ class ControlPlaneDaemons:
         with contextlib.suppress(RuntimeError, AttributeError):
             loop.call_soon_threadsafe(_schedule)
 
+    @staticmethod
+    def _expire_leases() -> int:
+        """End the leases on this computer that ran out; the mesh being unused keeps none alive."""
+        from openprogram.state.mesh_use import forget, mesh_use
+
+        until = mesh_use().lease_until
+        if not until or until > time.time():
+            return 0
+        from openprogram.state.mesh_state import get_mesh_state_store
+
+        try:
+            return get_mesh_state_store().expire_stale_compute_leases()
+        finally:
+            forget()
+
+    async def _leave_mesh(self) -> None:
+        """Undo what synchronising set up. Nothing where it never ran."""
+        # A pass that goes on would open again what is closed here.
+        passing = self._mesh_pass
+        if passing is not None and passing is not asyncio.current_task():
+            passing.cancel()
+            await asyncio.wait({passing})
+        if not self._mesh_entered:
+            return
+        self._mesh_entered = False
+        from openprogram.host.backend.mesh import register_mesh_sync_trigger
+        from openprogram.operations.mesh.approval_bridge import (
+            notify_approval_wait_changed,
+            register_p2p_approval_pusher,
+        )
+        from openprogram.operations.mesh.continuity import register_p2p_continuity_pusher
+        from openprogram.operations.mesh.workspace_watcher import stop_mesh_workspace_watcher
+        from openprogram.runtime.execution.waits import unregister_wait_change_listener
+
+        # The changes of this computer stop being sent before the connections close.
+        register_mesh_sync_trigger(None)
+        register_p2p_continuity_pusher(None)
+        register_p2p_approval_pusher(None)
+        unregister_wait_change_listener(notify_approval_wait_changed)
+        udp, tcp, quic, pool, channel = (
+            self._p2p_bound, self._p2p_tcp_bound, self._p2p_quic_bound, self._relay_pool, self._relay_channel)
+        self._p2p_bound = self._p2p_tcp_bound = self._p2p_quic_bound = self._relay_pool = self._relay_channel = None
+        if udp is not None and hasattr(udp, "set_on_peer_reachable"):
+            udp.set_on_peer_reachable(None)
+        if quic is not None and channel is not None:
+            channel.attach_p2p_quic_transport(None)  # A stopped one keeps no certificate: the next pass makes another.
+        for close in (
+            *([pool.stop_all(channel=channel)] if pool is not None else ()),
+            *(part.stop() for part in (tcp, quic) if part is not None),
+            stop_mesh_workspace_watcher(),
+        ):
+            try:
+                await close
+            except Exception:  # noqa: BLE001 - the others still close
+                _log.debug("a mesh connection of the control plane did not close", exc_info=True)
+
+    def leave_mesh(self, *, timeout_s: float = 5.0) -> None:
+        """Stop synchronising and close this loop's connections, before the server closes its own."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        with contextlib.suppress(RuntimeError, TimeoutError):
+            asyncio.run_coroutine_threadsafe(self._leave_mesh(), loop).result(timeout_s)
+
     def trigger_mesh_sync(self) -> bool:
-        """Reset mesh sync throttle and serialize an immediate daemon tick without racing run_once()."""
+        """Synchronise at once, on the follower of the mesh. Whether it runs."""
         self._last_mesh_sync = 0.0
         self._last_p2p_probe = 0.0
         loop = self._loop
         if self._stop_event.is_set() or loop is None or loop.is_closed():
             return False
-
-        def _kick() -> None:
-            if self._stop_event.is_set() or len(self._active_tasks) >= 32:
-                return
-            for existing in self._active_tasks:
-                if existing.get_name() == "cp-mesh-reload-sync" and not existing.done():
-                    return
-            t = asyncio.create_task(self._sync_mesh_if_due(), name="cp-mesh-reload-sync")
-            self._active_tasks.add(t)
-            t.add_done_callback(self._active_tasks.discard)
-
-        with contextlib.suppress(RuntimeError, AttributeError):
-            loop.call_soon_threadsafe(_kick)
+        with contextlib.suppress(RuntimeError):  # the loop is closing
+            loop.call_soon_threadsafe(self._wake, _MESH)
             return True
         return False
 
@@ -703,10 +797,11 @@ class ControlPlaneDaemons:
         now = self._clock()
         if (now - self._last_mesh_sync) < self.mesh_sync_interval_s:
             return 0, 0, 0, 0, 0, []
-        self._last_mesh_sync = now
         coord = await asyncio.to_thread(self._resolve_mesh_coordinator)
         if coord is None:
-            return 0, 0, 0, 0, 0, []
+            return 0, 0, await asyncio.to_thread(self._expire_leases), 0, 0, []
+        self._last_mesh_sync = now
+        self._mesh_entered = True
         if hasattr(coord, "get_session_store") and hasattr(coord, "set_session_store") and coord.get_session_store() is None:
             try:
                 from openprogram.state.store.session.session_store import shared as _ss_shared
@@ -742,18 +837,8 @@ class ControlPlaneDaemons:
                 with contextlib.suppress(Exception):
                     hub.sync_from_crdt(st)
                 try:
-                    snap_now = self._clock()
-                    last_snap_at = float(getattr(self, "_last_runtime_snap_at", 0.0))
-                    if (snap_now - last_snap_at) >= 15.0:
-                        ident = st.get_identity()
-                        snap_payload = collect_local_runtime_snapshot(st)
-                        hub.publish_runtime_snapshot(
-                            ident.node_id,
-                            active_processes=snap_payload["active_processes"],
-                            listening_ports=snap_payload["listening_ports"],
-                            detected_runtimes=snap_payload["detected_runtimes"],
-                        )
-                        self._last_runtime_snap_at = snap_now
+                    hub.publish_runtime_snapshot(
+                        st.get_identity().node_id, detected_runtimes=collect_local_runtime_snapshot())
                 except Exception:
                     _log.debug("mesh runtime snapshot publish skipped", exc_info=True)
                 synced_cnt = 0
@@ -903,6 +988,7 @@ class ControlPlaneDaemons:
                         if p2p_quic is not None:
                             rpc.attach_p2p_quic_transport(p2p_quic)
                     if p2p_quic is not None and p2p_quic.local_port <= 0:
+                        self._p2p_quic_bound = p2p_quic
                         await p2p_quic.start()
 
                     p2p = rpc.get_p2p_transport()
@@ -966,7 +1052,7 @@ class ControlPlaneDaemons:
                         if rb.enabled and hasattr(rpc, "crypto"):
                             with contextlib.suppress(Exception):
                                 def _collect_peer_pubs() -> dict[str, str]:
-                                    peers = coord.store().list_peers(active_only=True)
+                                    peers = coord.store().list_peers()
                                     out: dict[str, str] = {}
                                     for peer in peers:
                                         pid = str(getattr(peer, "node_id", "") or "")
@@ -1085,50 +1171,219 @@ class ControlPlaneDaemons:
         except Exception as exc:
             return 0, [f"forge_webhooks: {type(exc).__name__}: {exc}"]
 
+    # -- Followers ---------------------------------------------------------
+
+    def _wake(self, name: str) -> None:
+        """Let ``name``'s follower look now. On the loop; nothing without one."""
+        woken = self._woken.get(name)
+        if woken is not None:
+            woken.set()
+
+    async def _look_timers(self) -> tuple[int, float | None]:
+        engine = self._resolve_workflow_engine()
+        fired, _errors = await self._drain_timers(engine)
+        return fired, await asyncio.to_thread(engine.next_timer_due)
+
+    async def _look_workflows(self) -> tuple[int, float | None]:
+        engine = self._resolve_workflow_engine()
+        processed, _errors = await self._drain_workflows(engine)
+        next_due = getattr(engine._queue_adapter(), "next_due", None)  # of a shared one the interval asks
+        return processed, await asyncio.to_thread(next_due, "workflows") if next_due is not None else None
+
+    async def _look_audit(self) -> tuple[int, float | None]:
+        def next_due() -> float | None:
+            from openprogram.operations.audit_outbox import get_audit_outbox_store
+
+            return get_audit_outbox_store().next_due()
+
+        return await self._drain_audit(), await asyncio.to_thread(next_due)
+
+    async def _look_swarms(self) -> tuple[int, float | None]:
+        orchestrator = self._resolve_swarm_orchestrator()
+        fleet = await asyncio.to_thread(self._resolve_fleet_registry)
+        dispatched, _errors = await self._drain_swarms(orchestrator, fleet, background=self.background_jobs)
+        if self._swarm_executor is None or len(self._inflight_swarms) >= self.max_concurrent_swarms:
+            return dispatched, None  # The end of one of them wakes this.
+        waiting = [rec for rec in await asyncio.to_thread(orchestrator.list_swarms)
+                   if rec.status == "queued" and rec.swarm_id not in self._inflight_swarms]
+        return dispatched, time.time() if waiting else None
+
+    async def _look_batches(self) -> tuple[int, float | None]:
+        store = await asyncio.to_thread(self._resolve_batch_store)
+        if store is None or self._batch_executor_factory is None:
+            return 0, None
+        executed, _errors = await self._drain_batches(
+            store, await asyncio.to_thread(self._resolve_file_store), background=self.background_jobs)
+        if len(self._inflight_batches) >= self.max_concurrent_batches:
+            return executed, None
+        return executed, await asyncio.to_thread(store.next_due)
+
+    async def _look_forge(self) -> tuple[int, float | None]:
+        from openprogram.state.forge_connections import get_forge_connection_store, has_initialized_forge_store
+
+        if not await asyncio.to_thread(has_initialized_forge_store):
+            return 0, None
+        self._begin_job()
+        try:
+            polled, _errors = await self._poll_forge_if_due()
+            processed, _errors = await self._drain_forge_webhooks()
+        finally:
+            self._end_job()
+
+        def next_due() -> float | None:
+            store = get_forge_connection_store()
+            due = store.next_webhook_due()
+            if store.list_pr_bindings(status="active", limit=1):
+                poll = time.time() + self._last_forge_poll + self.forge_poll_interval_s - self._clock()
+                due = poll if due is None else min(due, poll)
+            return due
+
+        return polled + processed, await asyncio.to_thread(next_due)
+
+    async def _look_sandboxes(self) -> tuple[int, float | None]:
+        def look() -> tuple[int, float | None]:
+            if not self._sandbox_store_exists():
+                return 0, None
+            from openprogram.operations.sandbox_manager import get_sandbox_manager
+
+            return self._hibernate_idle_sandboxes_safe(), get_sandbox_manager().next_hibernation()
+
+        return await asyncio.to_thread(look)
+
+    async def _follow(self, name: str, look: Callable[[], Awaitable[tuple[int, float | None]]]) -> None:
+        """Take ``name``'s work as it comes and as it falls due, except while this Worker drains."""
+        woken = self._woken[name]
+        while True:
+            woken.clear()
+            due: float | None = None
+            taken = 0
+            try:
+                fleet = await asyncio.to_thread(self._resolve_fleet_registry)
+                if not await asyncio.to_thread(self._is_worker_draining, fleet):
+                    self.looks += 1
+                    taken, due = await look()
+            except Exception:  # noqa: BLE001 - the queue is looked into again
+                _log.debug("control plane %s look failed", name, exc_info=True)
+                due = 0.0
+            timeout = self.interval_s if stores_shared() else RESYNC_SECONDS
+            if due is not None:
+                left = due - time.time()
+                timeout = min(timeout, SLICE_SECONDS, left if left > 0 else 0.0 if taken else RETRY_SECONDS)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(woken.wait(), timeout)
+            background_passes.because("signal" if woken.is_set() else "interval")
+
+    async def _follow_mesh(self) -> None:
+        """Synchronise with the paired computers while the mesh runs, and end leases of this one always."""
+        from openprogram.state.mesh_use import mesh_use
+
+        woken = self._woken[_MESH]
+        while True:
+            woken.clear()
+            before = self._last_mesh_sync
+            await self._pass_over_mesh()
+            timeout = RESYNC_SECONDS
+            if self._mesh_entered:
+                timeout = self.mesh_sync_interval_s
+                if self._last_mesh_sync != before:  # else it failed before it began
+                    timeout = max(0.05, self._last_mesh_sync + timeout - self._clock())
+            elif until := (await asyncio.to_thread(mesh_use)).lease_until:
+                timeout = min(timeout, max(1.0, until - time.time()))
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(woken.wait(), timeout)
+            background_passes.because("signal" if woken.is_set() else "interval")
+
+    async def _pass_over_mesh(self) -> None:
+        """One synchronisation, in a task of its own: leaving the mesh cancels it and not its follower."""
+        self._mesh_pass = passing = asyncio.create_task(
+            background_passes.run("mesh-sync-pass", self._sync_mesh_if_due()), name="cp-mesh-pass")
+        try:
+            await asyncio.wait({passing})
+        finally:
+            self._mesh_pass = None
+            passing.cancel()
+        if not passing.cancelled() and passing.exception() is not None:
+            _log.debug("mesh synchronisation failed", exc_info=passing.exception())
+
+    async def _follow_router(self) -> None:
+        """Take over the route measurements of the other Workers, where there are any."""
+        while stores_shared():
+            await self._sync_router_if_due(self._resolve_router())
+            await asyncio.sleep(self.router_sync_interval_s)
+
+    async def _follow_drain(self) -> None:
+        """Hold the queues when somebody orders this Worker to drain, and go on when it is taken back."""
+        loop = asyncio.get_running_loop()
+        asked = asyncio.Event()
+
+        def ask(_keys: tuple[str, ...]) -> None:
+            with contextlib.suppress(RuntimeError):  # the loop is closed
+                loop.call_soon_threadsafe(asked.set)
+
+        unsubscribe = changes.subscribe(DRAIN_TOPIC, ask)
+        draining: bool | None = None
+        try:
+            while True:
+                asked.clear()
+                with contextlib.suppress(Exception):
+                    fleet = await asyncio.to_thread(self._resolve_fleet_registry)
+                    if fleet is not None and hasattr(fleet, "read_drain"):
+                        await asyncio.to_thread(fleet.read_drain)
+                    now = await asyncio.to_thread(self._is_worker_draining, fleet)
+                    if draining is not None and now != draining:
+                        for woken in self._woken.values():
+                            woken.set()
+                    draining = now
+                told = changes.file_events_available() and not stores_shared()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(asked.wait(), RESYNC_SECONDS if told else DRAIN_POLL_SECONDS)
+                background_passes.because("signal" if asked.is_set() else "interval")
+        finally:
+            unsubscribe()
+
     async def _async_loop(self) -> None:
         stop_ev = asyncio.Event()
         self._async_stop = stop_ev
-        self._loop = asyncio.get_running_loop()
-        try:
-            while not self._stop_event.is_set() and not stop_ev.is_set():
-                try:
-                    await self.run_once()
-                except Exception:
-                    _log.debug("control plane daemon tick failed", exc_info=True)
-                if self._stop_event.is_set():
-                    break
-                try:
-                    await asyncio.wait_for(stop_ev.wait(), timeout=self.interval_s)
-                except asyncio.TimeoutError:
-                    continue
-        finally:
-            with contextlib.suppress(Exception):
-                if self._relay_pool is not None:
-                    await self._relay_pool.stop_all(channel=self._relay_channel)
-                    self._relay_pool = None
-                    self._relay_channel = None
-                if self._p2p_bound is not None and hasattr(self._p2p_bound, "set_on_peer_reachable"):
-                    self._p2p_bound.set_on_peer_reachable(None)
-                self._p2p_bound = None
-                if self._p2p_tcp_bound is not None and hasattr(self._p2p_tcp_bound, "stop"):
-                    await self._p2p_tcp_bound.stop()
-                self._p2p_tcp_bound = None
-                from openprogram.host.backend.mesh import register_mesh_sync_trigger
-                from openprogram.operations.mesh.approval_bridge import (
-                    notify_approval_wait_changed,
-                    register_p2p_approval_pusher,
-                )
-                from openprogram.operations.mesh.continuity import register_p2p_continuity_pusher
-                from openprogram.operations.mesh.workspace_watcher import stop_mesh_workspace_watcher
-                from openprogram.runtime.execution.waits import unregister_wait_change_listener
+        loop = asyncio.get_running_loop()
+        looks = {
+            work.AUDIT: self._look_audit,
+            work.TIMERS: self._look_timers,
+            work.WORKFLOWS: self._look_workflows,
+            work.SWARMS: self._look_swarms,
+            work.BATCHES: self._look_batches,
+            work.FORGE: self._look_forge,
+            work.SANDBOXES: self._look_sandboxes,
+        }
+        self._woken = {name: asyncio.Event() for name in (*looks, _MESH)}
+        self._loop = loop
+        loop.set_default_executor(background_passes.Executor(thread_name_prefix="control-plane"))
 
-                register_mesh_sync_trigger(None)
-                register_p2p_continuity_pusher(None)
-                register_p2p_approval_pusher(None)
-                unregister_wait_change_listener(notify_approval_wait_changed)
-                await stop_mesh_workspace_watcher()
+        def announced(name: str) -> Callable[[tuple[str, ...]], None]:
+            def wake(_keys: tuple[str, ...]) -> None:
+                with contextlib.suppress(RuntimeError):  # the loop is closed
+                    loop.call_soon_threadsafe(self._wake, name)
+
+            return wake
+
+        unsubscribe = [changes.subscribe(work.topic(name), announced(name)) for name in looks]
+        followers = [asyncio.create_task(background_passes.follow(f"control-plane-{name}", self._follow(name, look)), name=f"cp-{name}") for name, look in looks.items()]
+        followers += [asyncio.create_task(background_passes.follow("mesh-sync", self._follow_mesh()), name="cp-mesh"),
+                      asyncio.create_task(background_passes.follow("router-sync", self._follow_router()), name="cp-router"),
+                      asyncio.create_task(background_passes.follow("control-plane-drain", self._follow_drain()), name="cp-drain")]
+        try:
+            if not self._stop_event.is_set():
+                await stop_ev.wait()
+        finally:
+            for end in unsubscribe:
+                end()
+            for follower in followers:
+                follower.cancel()
+            await asyncio.gather(*followers, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                await self._leave_mesh()
             await self.drain_active_tasks(timeout_s=2.0)
             self._async_stop = None
+            self._woken = {}
             self._loop = None
 
     def _thread_main(self) -> None:
@@ -1192,10 +1447,23 @@ def stop_control_plane_daemons(*, timeout_s: float = 2.0) -> None:
         daemons.stop(timeout_s=timeout_s)
 
 
+def mesh_transport_changed(running: bool) -> None:
+    """The server opened the mesh's connections, or is about to close them."""
+    with _DAEMONS_LOCK:
+        daemons = _DEFAULT_DAEMONS
+    if daemons is None:
+        return
+    if running:
+        daemons.trigger_mesh_sync()
+    else:
+        daemons.leave_mesh()
+
+
 __all__ = [
     "ControlPlaneDaemons",
     "ControlPlaneTickReport",
     "get_control_plane_daemons",
+    "mesh_transport_changed",
     "start_control_plane_daemons",
     "stop_control_plane_daemons",
 ]

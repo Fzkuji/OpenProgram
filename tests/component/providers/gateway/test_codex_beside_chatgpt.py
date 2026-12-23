@@ -244,49 +244,54 @@ def test_api_and_gateway_sign_ins_and_back(homes, backend, monkeypatch) -> None:
     assert "model_provider" not in _toml(config)
 
 
-def test_a_keychain_sign_in_is_read_there(homes, backend, keychain) -> None:
+KEYRING = 'cli_auth_credentials_store = "keyring"\n'
+
+
+def test_a_codex_that_uses_the_keychain_stays_beside_and_is_put_there_by_always_chatgpt(homes, backend) -> None:
+    """Its sign-in isn't read, so not known: a new connect by default makes OpenProgram its provider and
+    says why; the user's own word puts it beside the sign-in, and a re-apply leaves it there."""
     from openprogram.models.gateway.agents import engine
-    codex = homes / ".codex"
-    (codex / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n')
-    keychain.put(codex_store.SERVICE, codex_store.keychain_account(codex),
-                 _auth("tok-key", "user-1", "acct-1", "me@example.com").encode())
+    config = homes / ".codex" / "config.toml"
+    config.write_text(KEYRING)
+    row = engine.connect("codex", {"model": "deepseek/deepseek-chat"})
+    assert _toml(config)["model_provider"] == "openprogram"
+    assert "keychain, which OpenProgram doesn't read" in row["notice"]
+    engine.connect("codex", {"model": "deepseek/deepseek-chat", "login": "chatgpt"})
+    assert codex_beside.is_join_url(_toml(config)["openai_base_url"])
     engine.connect("codex", {"model": "deepseek/deepseek-chat"})
-    doc = _toml(codex / "config.toml")
-    assert codex_beside.is_join_url(doc["openai_base_url"])
-    assert backend.seen[0].headers["authorization"] == "Bearer tok-key"
-    # a read is kept while the item's date stands: no prompt each time
-    finds = keychain.finds
-    codex_beside.signin(codex)
-    codex_beside.signin(codex)
-    assert keychain.finds == finds
+    assert codex_beside.is_join_url(_toml(config)["openai_base_url"])
 
 
-def test_keychain_store_reads(homes, keychain, monkeypatch) -> None:
+def test_only_a_file_is_read_and_a_keychain_is_said_as_it_is(homes) -> None:
     codex = homes / ".codex"
     (codex / "config.toml").write_text('cli_auth_credentials_store = "auto"\n')
     _signed_in(codex)
-    # auto with no item: the file, as Codex falls back to it
-    assert codex_store.read(codex)[1] is False
-    keychain.put(codex_store.SERVICE, codex_store.keychain_account(codex), b'{"tokens":{"access_token":"k"}}')
-    codex_store.reset()
-    data, in_keychain = codex_store.read(codex)
-    assert in_keychain and json.loads(data)["tokens"]["access_token"] == "k"
+    # auto with a file: Codex takes it away when it saves to the keychain
+    assert json.loads(codex_store.read(codex))["tokens"] and not codex_store.in_keychain(codex)
+    (codex / "auth.json").unlink()
+    assert codex_store.in_keychain(codex) and codex_store.known(codex) == (None, False)
+    for config, said in ((KEYRING, "keychain"), (KEYRING + "[features]\nsecret_auth_storage = true\n", "encrypted"),
+                         ('cli_auth_credentials_store = "ephemeral"\n', "memory")):
+        (codex / "config.toml").write_text(config)
+        with pytest.raises(codex_store.StoreError, match=said):
+            codex_store.read(codex)
+        with pytest.raises(codex_store.StoreError, match=said):
+            codex_store.save(codex, b"{}")
+    assert not (codex / "auth.json").exists()
 
-    def refused(service, account):
-        raise codex_store.KeychainRefused("denied")
-    (codex / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n')
-    codex_store.reset()
-    monkeypatch.setattr(keychain, "find", refused)
-    with pytest.raises(codex_store.StoreError) as raised:
-        codex_store.read(codex)
-    assert raised.value.retry
-    # Codex's encrypted storage isn't read: not known to be signed in, says so
-    (codex / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n[features]\nsecret_auth_storage = true\n')
-    with pytest.raises(codex_store.StoreError, match="encrypted"):
-        codex_store.read(codex)
-    (codex / "config.toml").write_text('cli_auth_credentials_store = "ephemeral"\n')
-    with pytest.raises(codex_store.StoreError, match="memory"):
-        codex_store.read(codex)
+
+def test_a_saved_account_is_not_renewed_while_codex_may_be_on_it(homes, backend, monkeypatch) -> None:
+    """Two holders of a refresh token sign each other out: a copy Codex may hold in the keychain is left."""
+    _signed_in(homes / ".codex")
+    codex_logins.remember(force=True)
+    (homes / ".codex" / "auth.json").unlink()
+    (homes / ".codex" / "config.toml").write_text(KEYRING)
+    monkeypatch.setattr(codex_logins, "refreshed", lambda *_a: pytest.fail("renewed"))
+    [login] = codex_logins.logins()
+    token, _ = codex_logins.sign(login.key)
+    with pytest.raises(RuntimeError, match="keychain"):
+        codex_logins.sign(login.key, token)
+    assert not codex_logins.saved(login.key).lapsed
 
 
 # The gateway's Codex path (codex_backend_test.go, codex_models_auth_test.go)
@@ -337,6 +342,31 @@ def test_chatgpt_turn_goes_to_openai_on_codex_signin(beside_client, backend) -> 
     q = codex_accounts.known(MAIN)
     assert sorted((w.span, w.used) for w in q.windows) == [(18000.0, 12.0), (604800.0, 40.0)]
     assert q.credits is False
+
+
+def test_a_turn_of_a_codex_that_uses_the_keychain_goes_on_as_it_sent_it(beside_client, homes, backend) -> None:
+    """On the account Codex is on alone, whose sign-in it sends itself; no other bearer goes to OpenAI."""
+    from openprogram.models.gateway.keys import token_for
+    _remembered(homes)
+    codex_logins.set_turn([WORK])
+    (homes / ".codex" / "auth.json").unlink()
+    (homes / ".codex" / "config.toml").write_text(KEYRING)
+    token = _jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-1"}})
+    url = _base() + "/responses"
+    assert beside_client.post(url, json=_turn("gpt-5.5"), headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    up = backend.seen[-1]
+    assert up.headers["authorization"] == f"Bearer {token}" and up.headers["chatgpt-account-id"] == "acct-1"
+    slugs = beside_client.get(_base() + "/models", headers={"Authorization": f"Bearer {token}"}).json()["models"]
+    assert [m["slug"] for m in slugs][:2] == ["gpt-5.5", "gpt-5.5-mini"]
+    with beside_client.websocket_connect(url, headers={"Authorization": f"Bearer {token}"}) as socket:
+        socket.send_text(json.dumps({"type": "response.create", **_turn("gpt-5.5")}))
+        assert json.loads(socket.receive_text())["type"] == "codex.rate_limits"
+    assert set(backend.tokens("/backend-api/codex/responses")) == {token}
+    asked = len(backend.seen)
+    for bearer in ("sk-api-key", token_for("codex")):
+        got = beside_client.get(_base() + "/other", headers={"Authorization": f"Bearer {bearer}"})
+        assert got.status_code == 401
+    assert len(backend.seen) == asked
 
 
 def test_openprogram_model_is_served_here(beside_client, backend, provider) -> None:  # noqa: F811
@@ -475,16 +505,14 @@ def test_switch_signs_codex_in_to_a_remembered_account(homes, monkeypatch) -> No
     assert "account" not in kept("codex")
 
 
-def test_switch_writes_the_keychain_item_where_codex_keeps_it(homes, keychain) -> None:
+def test_a_codex_that_uses_the_keychain_is_not_switched(homes) -> None:
     _remembered(homes)
     codex = homes / ".codex"
-    item = (codex_store.SERVICE, codex_store.keychain_account(codex))
-    keychain.put(*item, (codex / "auth.json").read_bytes().strip())
     (codex / "auth.json").unlink()
-    (codex / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n')
-    codex_accounts.switch(WORK)
-    assert json.loads(keychain.items[item])["tokens"]["access_token"] == "tok-work"
-    assert b"\n" not in keychain.items[item] and not (codex / "auth.json").exists()
+    (codex / "config.toml").write_text(KEYRING)
+    with pytest.raises(codex_accounts.SwitchRefused, match="nothing was changed"):
+        codex_accounts.switch(WORK)
+    assert not (codex / "auth.json").exists()
 
 
 def test_an_account_in_another_folder_is_not_switched_to(homes) -> None:

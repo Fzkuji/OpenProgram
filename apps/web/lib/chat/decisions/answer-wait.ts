@@ -2,11 +2,12 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useSessionStore } from "@/lib/session-store";
 import type { PendingDecision } from "@/lib/session-store/types";
 import { ExecutionApiError, postExecutionCommand, type WaitCommand } from "@/lib/net/execution/execution-client";
+import type { QuestionAsked, WaitAnswerCommand, WaitDeclineCommand } from "@/lib/net/ws/wire.generated";
 import { isSettled } from "./decision-receipts";
 import { useDecisionSubmissions, type DecisionSubmission } from "./decision-submissions";
 
 type Text = (en: string, zh: string) => string;
-export type WaitAction = "execution.wait.answer" | "execution.wait.decline";
+export type WaitAction = WaitCommand["action"];
 
 /** The oldest open request of a session: its run waits on it, so text typed
  *  in the composer answers it instead of starting another turn. */
@@ -30,7 +31,7 @@ export async function sendWaitAnswer(q: PendingDecision, action: WaitAction, val
       if (!response.ok) throw new Error("Unable to check request");
       const data = await response.json() as { questions?: unknown };
       if (!Array.isArray(data.questions)) throw new Error("Invalid request list");
-      const questions = data.questions as Array<{ id: string; expected_version?: unknown; wait_generation?: unknown }>;
+      const questions = data.questions as Array<Pick<QuestionAsked, "id" | "expected_version" | "wait_generation">>;
       const current = questions.find((item) => item.id === q.id);
       if (!current) {
         const ended = text("This request has ended. This answer was not accepted.", "请求已结束，本次回答未被接受。");
@@ -49,17 +50,19 @@ export async function sendWaitAnswer(q: PendingDecision, action: WaitAction, val
   }
   const previous = useDecisionSubmissions.getState().submissions[q.id];
   if (previous && ["sending", "answered", "declined", "closed"].includes(previous.status)) return;
-  const command: WaitCommand = previous?.status === "unknown" ? previous.command : {
-    type: "execution.command", action,
+  const envelope = {
     command_id: `web-wait-${crypto.randomUUID()}`,
     execution_id: q.executionId, expected_version: q.expectedVersion,
-    payload: action === "execution.wait.answer"
-      ? { wait_id: q.id, generation: q.waitGeneration, answer: value }
-      : { wait_id: q.id, generation: q.waitGeneration, reason: value },
   };
+  const wait = { wait_id: q.id, generation: q.waitGeneration };
+  const command: WaitCommand = previous?.status === "unknown" ? previous.command
+    : action === "execution.wait.answer"
+      ? { type: "execution.command", action, ...envelope, payload: { ...wait, answer: value } } satisfies WaitAnswerCommand
+      : { type: "execution.command", action, ...envelope,
+        payload: { ...wait, reason: value as string | undefined } } satisfies WaitDeclineCommand;
   save(command, "sending");
   try {
-    const result = await postExecutionCommand(command, AbortSignal.timeout(15000));
+    const result = await postExecutionCommand(command, AbortSignal.timeout(15000), q.sessionId);
     if (result.command_id === command.command_id && result.status === "rejected") {
       await reconcileRejected(command);
       return;

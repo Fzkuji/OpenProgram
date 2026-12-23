@@ -1,0 +1,97 @@
+<title>UI 组件方法论</title>
+<meta name="description" content="apps/web 如何复用共享原语、在统一视觉体系下接入外部组件，并避免各功能重复实现控件。">
+<h1>UI 组件方法论</h1>
+
+<p><code translate="no">apps/web/</code> 中的新界面优先组合现有原语与共享模式，而不是按功能从头重写控件，把视觉表现与维护边界收敛在一处。</p>
+
+<h2 id="decision-order">复用优先的决策顺序</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 116" role="img" aria-label="四步 UI 组件决策流程：1. 复用 components/ui 现有组件，2. 就地扩展共享原语，3. 按 radix-nova 接入或封装单一专业库，4. 自研进 components/ui 并在第二次出现时沉淀。">
+  <defs><marker id="cm-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="4" y="14" width="146" height="72" rx="8"/>
+  <rect class="tile" x="178" y="14" width="146" height="72" rx="8"/>
+  <rect class="tile" x="352" y="14" width="146" height="72" rx="8"/>
+  <rect class="tile" x="526" y="14" width="150" height="72" rx="8"/>
+  <text class="t-big mid" x="77" y="44">1. 复用</text>
+  <text class="t-soft mid" x="77" y="66">现有组件库</text>
+  <text class="t-big mid" x="251" y="44">2. 扩展</text>
+  <text class="t-soft mid" x="251" y="66">补齐共享变体</text>
+  <text class="t-big mid" x="425" y="44">3. 接入</text>
+  <text class="t-soft mid" x="425" y="66">Nova 或薄封装</text>
+  <text class="t-big mid" x="601" y="44">4. 自研</text>
+  <text class="t-soft mid" x="601" y="66">沉淀进共享库</text>
+  <line class="ln" x1="150" y1="50" x2="174" y2="50" marker-end="url(#cm-a)"/>
+  <line class="ln" x1="324" y1="50" x2="348" y2="50" marker-end="url(#cm-a)"/>
+  <line class="ln" x1="498" y1="50" x2="522" y2="50" marker-end="url(#cm-a)"/>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>1. 复用</strong><small>优先选用共享组件库</small></li>
+  <li><strong>2. 扩展</strong><small>补充缺失变体或插槽</small></li>
+  <li><strong>3. 接入</strong><small>引入 radix-nova 或封装专有库</small></li>
+  <li class="flow-end"><strong>4. 自研</strong><small>基于 token 编写并沉淀</small></li>
+</ol>
+</figure>
+<table class="stack fixed">
+<thead><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. 复用</th><td>写 JSX 前先查 <code translate="no">apps/web/components/ui/</code>、<code translate="no">apps/web/components/settings/settings-ui.tsx</code>、<code translate="no">apps/web/components/layout/use-resizable-rail.ts</code> 与 <code translate="no">apps/web/app/styles/base/list-row.css</code>。调用方只传 props、variant 与布局工具类。</td></tr>
+<tr><th scope="row">2. 扩展</th><td>当共享组件缺少多处界面都需要的新变体、插槽或回调时，直接修改共享组件本身，不要复制一份或在功能 CSS 模块里覆盖外观。</td></tr>
+<tr><th scope="row">3. 接入</th><td>缺少通用基础控件时，从 shadcn <code translate="no">radix-nova</code> 安装源码到 <code translate="no">apps/web/components/ui/</code> 并一次性完成 token 规范化。专业领域组件选定单一库后，用绑定 token 的产品封装层包一层。</td></tr>
+<tr><th scope="row">4. 自研</th><td>只有上游库无法覆盖交互模型时（例如 <code translate="no">SlidingThumb</code> 或 <code translate="no">SecondaryRail</code>）才手写新原语，基于现有 token 组合构建并登记到下方目录。</td></tr>
+<tr><th scope="row">两次即沉淀</th><td>当某个功能局部模式被第二个功能需要，或包含键盘、焦点与动效逻辑时，立刻提升到 <code translate="no">apps/web/components/ui/</code>，禁止跨功能拷贝 JSX 或样式。</td></tr>
+</tbody>
+</table>
+
+<h2 id="inventory">共享组件目录</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">分组</th><th scope="col">现有原语与归属</th></tr></thead>
+<tbody>
+<tr><th scope="row">已接入 <code translate="no">radix-nova</code> 控件</th><td>位于 <code translate="no">apps/web/components/ui/</code>：<code translate="no">button.tsx</code>、<code translate="no">input.tsx</code>、<code translate="no">textarea.tsx</code>、<code translate="no">label.tsx</code>、<code translate="no">field.tsx</code>、<code translate="no">checkbox.tsx</code>、<code translate="no">radio-group.tsx</code>、<code translate="no">switch.tsx</code>、<code translate="no">slider.tsx</code>、<code translate="no">select.tsx</code>（<code translate="no">Select</code>、<code translate="no">SimpleSelect</code>）、<code translate="no">toggle.tsx</code>、<code translate="no">toggle-group.tsx</code>、<code translate="no">tabs.tsx</code>、<code translate="no">badge.tsx</code>、<code translate="no">card.tsx</code>、<code translate="no">separator.tsx</code>、<code translate="no">progress.tsx</code>、<code translate="no">breadcrumb.tsx</code>、<code translate="no">kbd.tsx</code>、<code translate="no">dialog.tsx</code>、<code translate="no">alert-dialog.tsx</code>、<code translate="no">popover.tsx</code>、<code translate="no">dropdown-menu.tsx</code>、<code translate="no">context-menu.tsx</code>、<code translate="no">tooltip.tsx</code>、<code translate="no">command.tsx</code>、<code translate="no">sidebar.tsx</code>。</td></tr>
+<tr><th scope="row">反馈与操作原语</th><td>位于 <code translate="no">apps/web/components/ui/</code>：<code translate="no">confirm-dialog.tsx</code>（<code translate="no">ConfirmDialog</code>、<code translate="no">confirmAction</code>、<code translate="no">chooseAction</code>）、<code translate="no">copy-button.tsx</code>、<code translate="no">toast-host.tsx</code>、<code translate="no">spinner.tsx</code>、<code translate="no">connection-banner.tsx</code>、<code translate="no">zoom-indicator.tsx</code>、<code translate="no">tooltip.tsx</code>（<code translate="no">HoverTip</code>、<code translate="no">TipBody</code>）、<code translate="no">fill-icon.tsx</code>、<code translate="no">hover-pop.ts</code>。</td></tr>
+<tr><th scope="row">输入与选择器</th><td>位于 <code translate="no">apps/web/components/ui/</code>：<code translate="no">search-input.tsx</code>、<code translate="no">secret-input.tsx</code>、<code translate="no">folder-picker.tsx</code>、<code translate="no">qr-code.tsx</code>。</td></tr>
+<tr><th scope="row">选择、菜单与页面框架</th><td><code translate="no">disclosure-motion.tsx</code>（<code translate="no">MotionDrawer</code>、<code translate="no">MorphLabel</code>）、<code translate="no">sliding-thumb.tsx</code>、<code translate="no">capsule.ts</code>、<code translate="no">section-slide.tsx</code>、<code translate="no">manage-page.tsx</code>、<code translate="no">secondary-rail.tsx</code>、<code translate="no">menu/menu-parts.tsx</code>（<code translate="no">MenuRow</code>、<code translate="no">MenuIcon</code>、<code translate="no">MenuKey</code>、<code translate="no">MenuCheck</code>）、<code translate="no">menu/menu-styles.ts</code>（<code translate="no">MENU_PANEL</code>、<code translate="no">itemCls</code>、<code translate="no">GROUP_LABEL</code>）、<code translate="no">menu/phone-sheet.tsx</code>。</td></tr>
+<tr><th scope="row">布局与设置区块</th><td><code translate="no">apps/web/components/layout/use-resizable-rail.ts</code>（可调宽可折叠侧栏）、<code translate="no">apps/web/app/styles/base/list-row.css</code>（<code translate="no">.ui-list-item</code>）、<code translate="no">apps/web/components/settings/settings-ui.tsx</code>（<code translate="no">SettingsPage</code>、<code translate="no">SettingsSection</code>、<code translate="no">SettingsRow</code>）。</td></tr>
+<tr><th scope="row">专业领域三方库</th><td>每个领域只保留一个库：<code translate="no">@codemirror/view</code>（编辑器）、<code translate="no">@xterm/xterm</code>（终端）、<code translate="no">@pierre/trees</code>（树形视图）、<code translate="no">cmdk</code>（经 <code translate="no">command.tsx</code> 封装的命令面板）、<code translate="no">@schedule-x/react</code>（日历）、<code translate="no">framer-motion</code>（弹簧与图标 hover-pop）。禁止再引入第二套通用 UI 库。</td></tr>
+</tbody>
+</table>
+
+<h2 id="adoption-contract">统一接入与封装规范</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">规则</th><th scope="col">要求</th></tr></thead>
+<tbody>
+<tr><th scope="row">单一上游风格</th><td>shadcn 原语只取自 <code translate="no">radix-nova</code>，不得混入 <code translate="no">radix-luma</code> 或 <code translate="no">radix-rhea</code> 模板。</td></tr>
+<tr><th scope="row">导入边界</th><td>业务功能组件从 <code translate="no">apps/web/components/ui/</code> 导入控件，不直接导入 <code translate="no">@radix-ui/*</code>。专业三方组件必须经过一层产品封装来对接主题 token 与键盘行为。</td></tr>
+<tr><th scope="row">Token 规范化</th><td>把上游的 <code translate="no">rem</code> 控件高度改为 px 高度档位 token，字号映射到 <code translate="no">text-fs-*</code>，颜色绑定到 <code translate="no">apps/web/app/styles/design/shadcn.css</code>、<code translate="no">apps/web/app/styles/design/color.css</code> 与<a href="surface-system.zh.html">界面表面体系</a>定义的语义角色。</td></tr>
+<tr><th scope="row">调用方纪律</th><td>通过 <code translate="no">variant</code> 与 <code translate="no">size</code> 选择外观，并用 Tailwind 工具类排布间距与尺寸。禁止在功能 CSS 模块里重画按钮、下拉框、遮罩层或菜单行外观。</td></tr>
+</tbody>
+</table>
+
+<h2 id="layout-and-motion">布局与动效规则</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">原则</th><th scope="col">做法</th></tr></thead>
+<tbody>
+<tr><th scope="row">由主尺寸推导</th><td>次级尺寸优先用 CSS <code translate="no">calc()</code> 从主 token 推导，不重复写像素字面量：收起宽度由行高加内边距得出，外圆角由内圆角加内边距得出。</td></tr>
+<tr><th scope="row">零位移结构对齐</th><td>图标、头像等持久锚点在展开与收起态始终锁在同一轴线上，不切换两套 DOM 也不翻转对齐方式；会淡出的标签始终按展开宽度排版并由容器裁切，避免动画中途重排换行。</td></tr>
+<tr><th scope="row">首帧即响应动效</th><td>直接交互控件、弹出层和抽屉优先使用首帧就有明显位移的 <code translate="no">ease-out</code> 曲线，避免 <code translate="no">ease-in-out</code> 带来的起手迟滞感；仅在动画会重排大块兄弟布局时适当放缓起手。</td></tr>
+<tr><th scope="row">几何与文字错峰时长</th><td>次级文字淡出略快于容器尺寸变化（如 150ms 淡出配 200ms 宽度变化），让文字在移动边界落位前完全消失。折叠/展开区块与变宽切换按钮默认优先使用 <code translate="no">apps/web/components/ui/disclosure-motion.tsx</code> 的 <code translate="no">MotionDrawer</code> 与 <code translate="no">MorphLabel</code>（双轨道 WAAPI 高度 + 内层滑入淡入，收起时内层 230ms 先行淡出且支持半途无缝反向），替代无动画条件挂载或易丢帧的 rAF CSS 过渡。</td></tr>
+<tr><th scope="row">低重排样式过渡</th><td>过渡只改动非继承属性（<code translate="no">width</code>、<code translate="no">opacity</code>、<code translate="no">transform</code>、<code translate="no">padding</code>），不在大列表收起中途切换继承属性；收起落位后再写入 <code translate="no">content-visibility: hidden</code>。</td></tr>
+<tr><th scope="row">同行几何对齐</th><td>同一工具栏或标题行里的相邻控件必须落在同一<a href="design-tokens.zh.html#control-heights">控件高度档位</a>和图标档位上，不允许 1–2px 高低错位。</td></tr>
+</tbody>
+</table>
+
+<h2 id="guards">自动化守卫</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">检查项</th><th scope="col">约束范围</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-design-tokens.mjs</code></th><td>拦截脱离档位的字号、字重、圆角、墨色名、图标尺寸、颜色字面量以及纯布局 CSS 模块膨胀。</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/tests/ui/ui-kit-is-nova.test.mjs</code></th><td>校验组件库全部出自 <code translate="no">radix-nova</code>，并校验 CSS 与 TSX 是否使用 px 高度档位。</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-menu-rows.mjs</code></th><td>强制所有操作菜单使用统一的 <code translate="no">MenuRow</code> 结构。</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-secondary-rail.mjs</code></th><td>校验各列表页使用共享 <code translate="no">SecondaryRail</code> 结构。</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-a11y-wiring.mjs</code></th><td>检查交互控件的无障碍属性接线。</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/scripts/ui/check-component-reuse.mjs</code></th><td>拦截 <code translate="no">apps/web/components/ui/</code> 之外直接导入 <code translate="no">@radix-ui/*</code>、非手机端的原生 <code translate="no">&lt;select&gt;</code>，以及对退役库（<code translate="no">@base-ui-components/react</code>、<code translate="no">react-arborist</code>）的导入。</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">实现状态</h2>
+<p>已在 <code translate="no">apps/web/</code> 生效：共享组件库与上述六项自动化检查已接入 <code translate="no">npm run check</code> 与 <code translate="no">npm test</code>。待清理项：在下次重打运行时层的功能版本发布时，从 <code translate="no">apps/web/package.json</code> 移除未使用的 <code translate="no">@base-ui-components/react</code> 与 <code translate="no">react-arborist</code>（见<a href="unification-work.zh.html">界面统一工作</a>）。</p>
+<p class="next"><a href="surface-system.zh.html">界面表面体系</a></p>

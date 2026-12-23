@@ -32,6 +32,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -497,7 +498,7 @@ def app_closed(home: Optional[Path] = None) -> None:
 #: How often a change is looked at while the app may be open (magpie ``codexProjectsEvery``).
 EVERY = 30.0
 _lock = threading.Lock()
-_state: dict[str, Any] = {"last": None, "tried": 0.0, "owner": "", "short": False}
+_state: dict[str, Any] = {"last": None, "open": None, "tried": 0.0, "owner": "", "short": False}
 
 
 def _mark(home: Path) -> str:
@@ -511,27 +512,37 @@ def _mark(home: Path) -> str:
     return ";".join(parts)
 
 
-def step(home: Path, app_open: Callable[[], tuple[bool, bool]], now: Optional[float] = None) -> None:
+def step(home: Path, app_open: Callable[[], tuple[bool, bool]], now: Optional[float] = None, *,
+         again: bool = True, told_when_closed: Callable[[], bool] = lambda: False) -> float:
     """One look from the Codex app's watcher: once the state file or the
     sign-in changed, the projects are shared while the app is closed, and
     an open app is looked at for showing fewer projects than its accounts
-    have (magpie ``codexProjectsStep``)."""
+    have (magpie ``codexProjectsStep``). In how many seconds to look again:
+    ``math.inf`` with nothing left to share, or while the app is open and
+    ``told_when_closed`` has its end announced. Without ``again``, only for a
+    file written since the last look."""
     now = time.monotonic() if now is None else now
     mark = _mark(home)
     with _lock:
-        skip = mark == _state["last"] or now - _state["tried"] < EVERY
-        if not skip:
-            _state["tried"] = now
-    if skip:
-        return
+        if mark == _state["last"] or (mark == _state["open"] and not again):
+            return math.inf
+        if (left := EVERY - (now - _state["tried"])) > 0:
+            return left
+        _state["tried"] = now
     opened, known = app_open()
     if not known or opened:
         if opened:
             look(home)
-        return  # shared once it is closed: what it has open it writes over
+        with _lock:
+            _state["open"] = mark
+        # shared once it is closed: what it has open it writes over
+        return math.inf if told_when_closed() else EVERY
     with _lock:
-        _state["owner"], _state["short"] = "", False
+        before = _state["last"]
+        _state["owner"], _state["short"], _state["open"] = "", False, None
     app_closed(home)
+    with _lock:
+        return EVERY if _state["last"] is None or _state["last"] == before else math.inf
 
 
 def projects_short_in(home: Path) -> tuple[str, bool, bool]:

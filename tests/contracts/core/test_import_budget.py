@@ -49,7 +49,7 @@ _NOT_BEFORE_USE = {
     # function list load it on use.
     "openprogram.programs": "the application service's start, a turn or the function list",
     # Mesh encryption and GitHub App signing: the mesh transport's start
-    # (server.py _bootstrap_mesh_relay_rpc) and a forge call that signs.
+    # (operations/mesh/transport.py) and a forge call that signs.
     "cryptography": "the mesh transport's start or a GitHub App token",
 }
 

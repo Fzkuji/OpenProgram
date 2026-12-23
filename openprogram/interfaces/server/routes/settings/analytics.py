@@ -1,14 +1,22 @@
-"""REST endpoints for trace analytics, prompt versioning A/B comparison, and model router health."""
+"""REST endpoints for trace analytics, prompt versioning A/B comparison, and model router health.
+
+A handler without a body is a plain function, which the framework runs in a
+thread. One with a body reads it and hands the rest to a thread.
+"""
 from __future__ import annotations
 
 import asyncio
-
+import json
 from typing import Any
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from openprogram.interfaces.server.rbac import authorize_route_actor
+from openprogram.runtime.context.prompt_assembly.rollout_port import (
+    reset_active_rollout_template,
+    set_active_rollout_template,
+)
 from openprogram.state.org_hierarchy import workspace_belongs_to_org
 
 
@@ -107,9 +115,24 @@ def _filter_traces_for_actor(
     return []
 
 
+_MAX_ANALYTICS_BODY_BYTES = 1024 * 1024
+
+
+def _parse_json_dict(raw: bytes) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    if len(raw) > _MAX_ANALYTICS_BODY_BYTES:
+        return None, JSONResponse({"error": "request_body_too_large"}, status_code=413)
+    try:
+        body = json.loads(raw) if raw and raw.strip() else {}
+    except Exception:
+        return None, JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(body, dict):
+        return None, JSONResponse({"error": "body_must_be_object"}, status_code=400)
+    return body, None
+
+
 def register(app) -> None:
     @app.get("/api/analytics/traces")
-    async def list_traces(
+    def list_traces(
         request: Request,
         workspace_id: str | None = None,
         model: str | None = None,
@@ -125,8 +148,7 @@ def register(app) -> None:
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
         tstore = get_trace_analytics_store()
-        data = await asyncio.to_thread(
-            tstore.query_traces,
+        data = tstore.query_traces(
             workspace_id=eff_ws,
             model=model,
             prompt_version=prompt_version,
@@ -136,7 +158,7 @@ def register(app) -> None:
             limit=limit,
         )
         raw_traces = list(data.get("traces") or ())
-        filtered = await asyncio.to_thread(_filter_traces_for_actor, actor, raw_traces)
+        filtered = _filter_traces_for_actor(actor, raw_traces)
         if len(filtered) != len(raw_traces):
             data = {
                 "traces": filtered,
@@ -145,7 +167,7 @@ def register(app) -> None:
         return JSONResponse(data)
 
     @app.get("/api/analytics/traces/failure-clusters")
-    async def list_failure_clusters(
+    def list_failure_clusters(
         request: Request,
         workspace_id: str | None = None,
         since: float | None = None,
@@ -159,17 +181,12 @@ def register(app) -> None:
         from openprogram.runtime.evals.clustering import cluster_failed_traces
 
         tstore = get_trace_analytics_store()
-        data = await asyncio.to_thread(
-            tstore.query_traces,
+        data = tstore.query_traces(
             workspace_id=eff_ws,
             since=since,
             limit=max(1, min(1000, int(limit))),
         )
-        traces = await asyncio.to_thread(
-            _filter_traces_for_actor,
-            actor,
-            list(data.get("traces") or ()),
-        )
+        traces = _filter_traces_for_actor(actor, list(data.get("traces") or ()))
         cand_ids = [
             str(t.get("trace_id") or "")
             for t in traces
@@ -180,7 +197,7 @@ def register(app) -> None:
             )
         ]
         if cand_ids:
-            span_map = await asyncio.to_thread(tstore.get_error_spans_for_traces, cand_ids)
+            span_map = tstore.get_error_spans_for_traces(cand_ids)
             for t in traces:
                 tid = str(t.get("trace_id") or "")
                 if tid in span_map:
@@ -192,13 +209,13 @@ def register(app) -> None:
             "total_traces_scanned": len(traces),
         })
 
-    async def _load_scoped_trace(
+    def _load_scoped_trace(
         trace_id: str,
         actor: dict[str, Any] | None,
     ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
-        trace = await asyncio.to_thread(get_trace_analytics_store().get_trace, trace_id)
+        trace = get_trace_analytics_store().get_trace(trace_id)
         if trace is None:
             return None, JSONResponse({"error": "trace_not_found"}, status_code=404)
         if _is_scoped(actor):
@@ -217,60 +234,62 @@ def register(app) -> None:
         return trace, None
 
     @app.get("/api/analytics/traces/{trace_id}")
-    async def get_trace(trace_id: str, request: Request):
+    def get_trace(trace_id: str, request: Request):
         actor, _eff_ws, err = _require_scope(request, "analytics:read")
         if err is not None:
             return err
-        trace, trace_err = await _load_scoped_trace(trace_id, actor)
+        trace, trace_err = _load_scoped_trace(trace_id, actor)
         if trace_err is not None:
             return trace_err
         return JSONResponse({"trace": trace})
 
     @app.get("/api/analytics/traces/{trace_id}/tree")
-    async def get_trace_tree(trace_id: str, request: Request):
+    def get_trace_tree(trace_id: str, request: Request):
         actor, _eff_ws, err = _require_scope(request, "analytics:read")
         if err is not None:
             return err
-        _trace, trace_err = await _load_scoped_trace(trace_id, actor)
+        _trace, trace_err = _load_scoped_trace(trace_id, actor)
         if trace_err is not None:
             return trace_err
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
-        tree = await asyncio.to_thread(get_trace_analytics_store().get_trace_tree, trace_id)
+        tree = get_trace_analytics_store().get_trace_tree(trace_id)
         if tree is None:
             return JSONResponse({"error": "trace_not_found"}, status_code=404)
         return JSONResponse({"trace": tree})
 
     @app.get("/api/analytics/traces/{trace_id}/feedback")
-    async def list_trace_feedback(trace_id: str, request: Request, limit: int = 100):
+    def list_trace_feedback(trace_id: str, request: Request, limit: int = 100):
         actor, _eff_ws, err = _require_scope(request, "analytics:read")
         if err is not None:
             return err
-        _trace, trace_err = await _load_scoped_trace(trace_id, actor)
+        _trace, trace_err = _load_scoped_trace(trace_id, actor)
         if trace_err is not None:
             return trace_err
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
-        rows = await asyncio.to_thread(get_trace_analytics_store().list_feedback, trace_id, limit=limit)
+        rows = get_trace_analytics_store().list_feedback(trace_id, limit=limit)
         return JSONResponse({"feedback": rows})
 
     @app.post("/api/analytics/traces/{trace_id}/feedback")
     async def add_trace_feedback(trace_id: str, request: Request):
+        return await asyncio.to_thread(_add_trace_feedback, trace_id, request, await request.body())
+
+    def _add_trace_feedback(trace_id: str, request: Request, raw: bytes):
         actor, actor_ws, err = _require_scope(request, "analytics:write")
         if err is not None:
             return err
-        _trace, trace_err = await _load_scoped_trace(trace_id, actor)
+        _trace, trace_err = _load_scoped_trace(trace_id, actor)
         if trace_err is not None:
             return trace_err
-        body, jerr = await _parse_json_dict(request)
+        body, jerr = _parse_json_dict(raw)
         if jerr is not None or body is None:
             return jerr
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
         actor_id = str((actor or {}).get("principal_id") or "") or None
         try:
-            rec = await asyncio.to_thread(
-                get_trace_analytics_store().add_feedback,
+            rec = get_trace_analytics_store().add_feedback(
                 trace_id,
                 rating=str(body.get("rating") or ""),
                 score=float(body["score"]) if body.get("score") is not None else None,
@@ -289,28 +308,26 @@ def register(app) -> None:
 
     @app.post("/api/analytics/traces/{trace_id}/promote-eval")
     async def promote_trace_eval(trace_id: str, request: Request):
+        return await asyncio.to_thread(_promote_trace_eval, trace_id, request, await request.body())
+
+    def _promote_trace_eval(trace_id: str, request: Request, raw: bytes):
         actor, _actor_ws, err = _require_scope(request, "analytics:write")
         if err is not None:
             return err
-        trace, trace_err = await _load_scoped_trace(trace_id, actor)
+        trace, trace_err = _load_scoped_trace(trace_id, actor)
         if trace_err is not None or trace is None:
             return trace_err
         trace_ws = str(trace.get("workspace_id") or "default")
         _eval_actor, _eval_ws, eval_err = _require_scope(request, "evals:write", workspace_id=trace_ws)
         if eval_err is not None:
             return eval_err
-        raw = await request.body()
-        if raw.strip():
-            body, jerr = await _parse_json_dict(request)
-            if jerr is not None or body is None:
-                return jerr
-        else:
-            body = {}
+        body, jerr = _parse_json_dict(raw)
+        if jerr is not None or body is None:
+            return jerr
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
         try:
-            res = await asyncio.to_thread(
-                get_trace_analytics_store().promote_trace_to_eval_case,
+            res = get_trace_analytics_store().promote_trace_to_eval_case(
                 trace_id,
                 suite_id=str(body["suite_id"]).strip() if isinstance(body.get("suite_id"), str) and body["suite_id"].strip() else None,
                 suite_name=str(body["suite_name"]).strip() if isinstance(body.get("suite_name"), str) and body["suite_name"].strip() else None,
@@ -326,7 +343,7 @@ def register(app) -> None:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
     @app.get("/api/analytics/prompts")
-    async def list_prompts(
+    def list_prompts(
         request: Request,
         name: str | None = None,
         workspace_id: str | None = None,
@@ -337,8 +354,7 @@ def register(app) -> None:
             return err
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
-        prompts = await asyncio.to_thread(
-            get_trace_analytics_store().list_prompts,
+        prompts = get_trace_analytics_store().list_prompts(
             name=name,
             workspace_id=eff_ws,
             limit=limit,
@@ -347,12 +363,12 @@ def register(app) -> None:
 
     @app.post("/api/analytics/prompts")
     async def register_prompt(request: Request):
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse({"error": "invalid_json"}, status_code=400)
-        if not isinstance(body, dict):
-            return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+        return await asyncio.to_thread(_register_prompt, request, await request.body())
+
+    def _register_prompt(request: Request, raw: bytes):
+        body, jerr = _parse_json_dict(raw)
+        if jerr is not None or body is None:
+            return jerr
         req_ws = str(body.get("workspace_id") or "").strip() or None
         actor, eff_ws, err = _require_scope(request, "analytics:write", workspace_id=req_ws)
         if err is not None:
@@ -368,8 +384,7 @@ def register(app) -> None:
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
         target_ws = eff_ws or str((actor or {}).get("workspace_id") or "default")
-        record = await asyncio.to_thread(
-            get_trace_analytics_store().register_prompt,
+        record = get_trace_analytics_store().register_prompt(
             name,
             version,
             template,
@@ -379,7 +394,7 @@ def register(app) -> None:
         return JSONResponse({"prompt": record}, status_code=201)
 
     @app.get("/api/analytics/prompts/compare")
-    async def compare_prompts(
+    def compare_prompts(
         request: Request,
         baseline: str = "",
         candidate: str = "",
@@ -395,8 +410,7 @@ def register(app) -> None:
             )
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
-        comparison = await asyncio.to_thread(
-            get_trace_analytics_store().compare_prompts,
+        comparison = get_trace_analytics_store().compare_prompts(
             baseline,
             candidate,
             workspace_id=eff_ws,
@@ -404,29 +418,13 @@ def register(app) -> None:
         return JSONResponse(comparison)
 
     @app.get("/api/analytics/models/health")
-    async def model_router_health(request: Request):
+    def model_router_health(request: Request):
         _actor, _ws, err = _require_scope(request, "analytics:read")
         if err is not None:
             return err
         from openprogram.models.providers.streaming.routing import get_adaptive_model_router
 
         return JSONResponse({"models": get_adaptive_model_router().snapshot()})
-
-    _MAX_ANALYTICS_BODY_BYTES = 1024 * 1024
-
-    async def _parse_json_dict(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
-        import json
-
-        raw = await request.body()
-        if len(raw) > _MAX_ANALYTICS_BODY_BYTES:
-            return None, JSONResponse({"error": "request_body_too_large"}, status_code=413)
-        try:
-            body = json.loads(raw) if raw and raw.strip() else {}
-        except Exception:
-            return None, JSONResponse({"error": "invalid_json"}, status_code=400)
-        if not isinstance(body, dict):
-            return None, JSONResponse({"error": "body_must_be_object"}, status_code=400)
-        return body, None
 
     def _resolve_workspace(
         actor_ws: str | None,
@@ -449,23 +447,22 @@ def register(app) -> None:
 
     @app.put("/api/analytics/prompts/{name}/rollout")
     async def upsert_prompt_rollout(name: str, request: Request):
+        return await asyncio.to_thread(_upsert_prompt_rollout, name, request, await request.body())
+
+    def _upsert_prompt_rollout(name: str, request: Request, raw: bytes):
         actor, actor_ws, err = _require_scope(request, "analytics:write")
         if err is not None:
             return err
-        body, jerr = await _parse_json_dict(request)
+        body, jerr = _parse_json_dict(raw)
         if jerr is not None or body is None:
             return jerr
         ws_id, werr = _resolve_workspace(actor_ws, body.get("workspace_id"), actor=actor)
         if werr is not None:
             return werr
-        from openprogram.operations.telemetry.prompt_rollouts import (
-            async_set_prompt_rollout,
-            get_prompt_rollout_manager,
-        )
+        from openprogram.operations.telemetry.prompt_rollouts import get_prompt_rollout_manager
 
         try:
-            res = await async_set_prompt_rollout(
-                get_prompt_rollout_manager(),
+            res = get_prompt_rollout_manager().set_rollout(
                 name,
                 workspace_id=ws_id,
                 baseline_version=int(body.get("baseline_version", 1)),
@@ -482,20 +479,17 @@ def register(app) -> None:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
     @app.get("/api/analytics/prompts/{name}/rollout")
-    async def get_prompt_rollout(name: str, request: Request, workspace_id: str | None = None):
+    def get_prompt_rollout(name: str, request: Request, workspace_id: str | None = None):
         actor, actor_ws, err = _require_scope(request, "analytics:read")
         if err is not None:
             return err
         ws_id, werr = _resolve_workspace(actor_ws, workspace_id, actor=actor)
         if werr is not None:
             return werr
-        from openprogram.operations.telemetry.prompt_rollouts import (
-            async_get_prompt_rollout,
-            get_prompt_rollout_manager,
-        )
+        from openprogram.operations.telemetry.prompt_rollouts import get_prompt_rollout_manager
 
         try:
-            res = await async_get_prompt_rollout(get_prompt_rollout_manager(), name, workspace_id=ws_id)
+            res = get_prompt_rollout_manager().get_rollout(name, workspace_id=ws_id)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         if res is None:
@@ -504,23 +498,22 @@ def register(app) -> None:
 
     @app.post("/api/analytics/prompts/{name}/resolve")
     async def resolve_prompt_rollout(name: str, request: Request):
+        return await asyncio.to_thread(_resolve_prompt_rollout, name, request, await request.body())
+
+    def _resolve_prompt_rollout(name: str, request: Request, raw: bytes):
         actor, actor_ws, err = _require_scope(request, "analytics:read")
         if err is not None:
             return err
-        body, jerr = await _parse_json_dict(request)
+        body, jerr = _parse_json_dict(raw)
         if jerr is not None or body is None:
             return jerr
         ws_id, werr = _resolve_workspace(actor_ws, body.get("workspace_id"), actor=actor)
         if werr is not None:
             return werr
-        from openprogram.operations.telemetry.prompt_rollouts import (
-            async_resolve_prompt_version,
-            get_prompt_rollout_manager,
-        )
+        from openprogram.operations.telemetry.prompt_rollouts import get_prompt_rollout_manager
 
         try:
-            res = await async_resolve_prompt_version(
-                get_prompt_rollout_manager(),
+            res = get_prompt_rollout_manager().resolve_version(
                 name,
                 workspace_id=ws_id,
                 sticky_key=body.get("sticky_key"),
@@ -532,26 +525,24 @@ def register(app) -> None:
 
     @app.post("/api/analytics/prompts/{name}/rollout/evaluate")
     async def evaluate_prompt_rollout(name: str, request: Request):
+        return await asyncio.to_thread(_evaluate_prompt_rollout, name, request, await request.body())
+
+    def _evaluate_prompt_rollout(name: str, request: Request, raw: bytes):
         actor, actor_ws, err = _require_scope(request, "analytics:write")
         if err is not None:
             return err
-        body, jerr = await _parse_json_dict(request)
+        body, jerr = _parse_json_dict(raw)
         if jerr is not None or body is None:
             return jerr
         ws_id, werr = _resolve_workspace(actor_ws, body.get("workspace_id"), actor=actor)
         if werr is not None:
             return werr
-        from openprogram.operations.telemetry.prompt_rollouts import (
-            async_evaluate_prompt_canary,
-            async_record_prompt_outcome,
-            get_prompt_rollout_manager,
-        )
+        from openprogram.operations.telemetry.prompt_rollouts import get_prompt_rollout_manager
 
         manager = get_prompt_rollout_manager()
         try:
             if body.get("version") is not None and body.get("ok") is not None:
-                recorded = await async_record_prompt_outcome(
-                    manager,
+                recorded = manager.record_outcome(
                     name,
                     int(body["version"]),
                     ok=bool(body["ok"]),
@@ -561,7 +552,7 @@ def register(app) -> None:
                 )
                 if recorded.get("evaluation") is not None:
                     return JSONResponse(recorded["evaluation"])
-            res = await async_evaluate_prompt_canary(manager, name, workspace_id=ws_id)
+            res = manager.evaluate_canary(name, workspace_id=ws_id)
             return JSONResponse(res)
         except KeyError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
@@ -570,23 +561,22 @@ def register(app) -> None:
 
     @app.put("/api/analytics/prompts/{name}/templates/{version}")
     async def put_prompt_template(name: str, version: int, request: Request):
+        return await asyncio.to_thread(_put_prompt_template, name, version, request, await request.body())
+
+    def _put_prompt_template(name: str, version: int, request: Request, raw: bytes):
         actor, actor_ws, err = _require_any_scope(request, "prompts:manage", "analytics:*")
         if err is not None:
             return err
-        body, jerr = await _parse_json_dict(request)
+        body, jerr = _parse_json_dict(raw)
         if jerr is not None or body is None:
             return jerr
         ws_id, werr = _resolve_workspace(actor_ws, body.get("workspace_id"), actor=actor)
         if werr is not None:
             return werr
-        from openprogram.operations.telemetry.prompt_rollouts import (
-            async_register_prompt_template,
-            get_prompt_rollout_manager,
-        )
+        from openprogram.operations.telemetry.prompt_rollouts import get_prompt_rollout_manager
 
         try:
-            res = await async_register_prompt_template(
-                get_prompt_rollout_manager(),
+            res = get_prompt_rollout_manager().register_template(
                 name,
                 version,
                 body.get("template_body", ""),
@@ -598,21 +588,17 @@ def register(app) -> None:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
     @app.get("/api/analytics/prompts/{name}/templates/{version}")
-    async def get_prompt_template(name: str, version: int, request: Request, workspace_id: str | None = None):
+    def get_prompt_template(name: str, version: int, request: Request, workspace_id: str | None = None):
         actor, actor_ws, err = _require_scope(request, "analytics:read")
         if err is not None:
             return err
         ws_id, werr = _resolve_workspace(actor_ws, workspace_id, actor=actor)
         if werr is not None:
             return werr
-        from openprogram.operations.telemetry.prompt_rollouts import (
-            async_get_prompt_template,
-            get_prompt_rollout_manager,
-        )
+        from openprogram.operations.telemetry.prompt_rollouts import get_prompt_rollout_manager
 
         try:
-            res = await async_get_prompt_template(
-                get_prompt_rollout_manager(),
+            res = get_prompt_rollout_manager().get_template(
                 name,
                 version,
                 workspace_id=ws_id,
@@ -625,17 +611,24 @@ def register(app) -> None:
 
     @app.post("/api/analytics/traces/{trace_id}/replay")
     async def replay_trace(trace_id: str, request: Request):
+        planned = await asyncio.to_thread(_plan_replay, trace_id, request, await request.body())
+        if isinstance(planned, JSONResponse):
+            return planned
+        return await _run_replay(trace_id, **planned)
+
+    def _plan_replay(trace_id: str, request: Request, raw: bytes) -> JSONResponse | dict[str, Any]:
+        """What the replay runs with, or the answer when nothing is to run."""
         actor, _actor_ws, err = _require_scope(request, "analytics:write")
         if err is not None:
             return err
-        body, jerr = await _parse_json_dict(request)
+        body, jerr = _parse_json_dict(raw)
         if jerr is not None or body is None:
             return jerr
 
         from openprogram.operations.telemetry.trace_store import get_trace_analytics_store
 
-        trace = await asyncio.to_thread(get_trace_analytics_store().get_trace, trace_id)
-        if not trace or not await asyncio.to_thread(lambda: bool(_filter_traces_for_actor(actor, [trace]))):
+        trace = get_trace_analytics_store().get_trace(trace_id)
+        if not trace or not _filter_traces_for_actor(actor, [trace]):
             return JSONResponse({"error": "trace_not_found"}, status_code=404)
 
         trace_ws = str(trace.get("workspace_id") or "default")
@@ -673,13 +666,9 @@ def register(app) -> None:
 
         tpl_spec = None
         if prompt_ver is not None:
-            from openprogram.operations.telemetry.prompt_rollouts import (
-                async_get_prompt_template,
-                get_prompt_rollout_manager,
-            )
+            from openprogram.operations.telemetry.prompt_rollouts import get_prompt_rollout_manager
 
-            tpl_spec = await async_get_prompt_template(
-                get_prompt_rollout_manager(),
+            tpl_spec = get_prompt_rollout_manager().get_template(
                 prompt_name,
                 prompt_ver,
                 workspace_id=trace_ws,
@@ -687,8 +676,7 @@ def register(app) -> None:
 
         from openprogram.models.providers.streaming.routing_policy import get_gateway_routing_policy_store
 
-        route_plan = await asyncio.to_thread(
-            get_gateway_routing_policy_store().resolve_effective_route,
+        route_plan = get_gateway_routing_policy_store().resolve_effective_route(
             trace_ws,
             req_model,
             allow_shadow=False,
@@ -709,11 +697,29 @@ def register(app) -> None:
                 "input_preview": input_text[:500],
             })
 
-        if not dry_run:
-            _chat_actor, _chat_ws, chat_err = _require_scope(request, "chat:write", workspace_id=trace_ws)
-            if chat_err is not None:
-                return chat_err
+        _chat_actor, _chat_ws, chat_err = _require_scope(request, "chat:write", workspace_id=trace_ws)
+        if chat_err is not None:
+            return chat_err
+        from openprogram.runtime.conversation.turn_admission.turn_input import input_too_large
 
+        if input_too_large(input_text):
+            return JSONResponse({"error": "replay_input_too_large"}, status_code=413)
+        return {
+            "actor": actor, "trace": trace, "trace_ws": trace_ws, "eff_model": eff_model,
+            "input_text": input_text, "prompt_ver": prompt_ver, "tpl_spec": tpl_spec,
+        }
+
+    async def _run_replay(
+        trace_id: str,
+        *,
+        actor: dict[str, Any] | None,
+        trace: dict[str, Any],
+        trace_ws: str,
+        eff_model: str,
+        input_text: str,
+        prompt_ver: int | None,
+        tpl_spec: dict[str, Any] | None,
+    ) -> JSONResponse:
         import difflib
         import time
         from openprogram.interfaces.server.routes.openai_compatible import (
@@ -726,18 +732,11 @@ def register(app) -> None:
             resolve_target,
             v1_evaluate_budget_action,
         )
-        from openprogram.runtime.context.prompt_assembly.rollout_port import (
-            reset_active_rollout_template,
-            set_active_rollout_template,
-        )
-        from openprogram.runtime.conversation.turn_admission.turn_input import input_too_large
         from openprogram.state.audit_chain import get_audit_chain_store
         from openprogram.state.authority import build_worker_authority
         from openprogram.state.store.session.conversation_work import run_for_conversation
 
         replay_auth = build_worker_authority(actor, workspace_id=trace_ws)
-        if input_too_large(input_text):
-            return JSONResponse({"error": "replay_input_too_large"}, status_code=413)
         sanitized_input, dlp_in_err = await apply_v1_dlp_async(
             input_text, authority=replay_auth, direction="prompt_ingress"
         )
@@ -745,13 +744,12 @@ def register(app) -> None:
             return JSONResponse({"error": dlp_in_err.message, "code": dlp_in_err.code}, status_code=dlp_in_err.status)
         input_text = sanitized_input
         try:
-            target_agent, _ = await run_for_conversation(
-                None,
-                lambda m, c: resolve_target(m, c, actor=replay_auth),
-                eff_model,
-                None,
-            )
-            _enforce_v1_model_policy(target_agent, replay_auth)
+            def allowed_target() -> str:
+                target, _ = resolve_target(eff_model, None, actor=replay_auth)
+                _enforce_v1_model_policy(target, replay_auth)
+                return target
+
+            target_agent = await run_for_conversation(None, allowed_target)
         except Exception as exc:
             return JSONResponse({"error": f"replay target unavailable: {exc}"}, status_code=400)
 
@@ -790,6 +788,7 @@ def register(app) -> None:
             run.leave()
 
         latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        trace_meta = trace.get("metadata") if isinstance(trace.get("metadata"), dict) else {}
         baseline_out = str(trace.get("output_preview") or trace_meta.get("output_preview") or "")
         replay_out = str(run.last_final_text or "")
         if replay_out:
@@ -809,12 +808,10 @@ def register(app) -> None:
                     {"error": guard_err.message, "code": guard_err.code},
                     status_code=guard_err.status,
                 )
-        diff_ratio = round(
-            difflib.SequenceMatcher(None, baseline_out[:4000], replay_out[:4000]).ratio(),
-            4,
-        )
+        diff_ratio = round(await asyncio.to_thread(
+            lambda: difflib.SequenceMatcher(None, baseline_out[:4000], replay_out[:4000]).ratio()), 4)
         await asyncio.to_thread(
-            get_audit_chain_store().append,
+            lambda **entry: get_audit_chain_store().append(**entry),
             category="analytics",
             action="trace.replayed",
             outcome="failure" if run.last_error else "success",

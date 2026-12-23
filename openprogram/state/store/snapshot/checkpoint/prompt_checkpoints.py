@@ -41,6 +41,7 @@ CHECKPOINT_DIRECTORY = "checkpoints"
 BLOB_DIRECTORY = "blobs"
 ORIGIN_FILE = "origin.json"
 MAX_WRITERS_PER_PATH = 32
+MAX_GAP_PATHS = 200
 
 
 def _unavailable(reason: str) -> dict:
@@ -234,6 +235,36 @@ class PromptCheckpoints:
                     return
             files[path_key] = dict(entry)
             manifest.save(self._path(str(owner["user_msg_id"])), owner)
+
+    def note_shell_gaps(self, turn_id: str, reasons: set[str], paths: list[str]) -> None:
+        """Say what the scan around a shell command could not record.
+
+        ``reasons`` are ``scan_limit`` (the folder holds more files than one
+        scan reads) and ``background`` (the command outlived its scan);
+        ``paths`` changed but have no saved copy.
+        """
+        with self._lock():
+            rows = self.all()
+            owner = next((row for row in rows if turn_id in (row.get("turn_ids") or [])), None)
+            owner = owner or (rows[-1] if rows else None)
+            if owner is None:
+                return
+            held = owner.get("shell_gaps") or {}
+            value = {
+                "reasons": sorted(set(held.get("reasons") or []) | reasons),
+                "paths": sorted(set(held.get("paths") or []) | set(paths))[:MAX_GAP_PATHS],
+            }
+            if value != held:
+                owner["shell_gaps"] = value
+                manifest.save(self._path(str(owner["user_msg_id"])), owner)
+
+    def shell_gaps(self, user_ids: list[str]) -> tuple[list[str], list[str]]:
+        """``(reasons, paths)`` noted for the listed prompts."""
+        held = [(self.get(user_id) or {}).get("shell_gaps") or {} for user_id in user_ids]
+        return (
+            sorted({reason for value in held for reason in value.get("reasons") or []}),
+            sorted({path for value in held for path in value.get("paths") or []}),
+        )
 
     def store_bytes_blob(self, data: bytes) -> str:
         """Persist raw bytes into the shared blob store and return the hex digest."""

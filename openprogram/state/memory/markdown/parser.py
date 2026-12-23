@@ -437,17 +437,19 @@ def read_topic_file(
 
 
 def settle_ids(
-    files: list[tuple[str, list[MemoryUnit]]],
+    files: list[tuple[str, list[MemoryUnit]]], *, after=frozenset(), taken=frozenset(),
 ) -> TopicTree:
     """Join per-file units in path order, each ID held once.
 
     A file whose ``^id`` an earlier file (by path) already holds keeps its
-    paragraph under a derived ID instead, and the clash is named.
+    paragraph under a derived ID instead, and the clash is named. The files
+    in ``after`` come behind all others, so they take no ID from them.
+    ``taken`` are the IDs held by files that come before all of these.
     """
     units: list[MemoryUnit] = []
     problems: dict[str, str] = {}
-    seen: set[str] = set()
-    for relative, file_units in sorted(files, key=lambda item: item[0]):
+    seen: set[str] = set(taken)
+    for relative, file_units in sorted(files, key=lambda item: (item[0] in after, item[0])):
         offset = len(units)
         for unit in file_units:
             memory_id, derived = unit.memory_id, unit.derived_id

@@ -20,6 +20,8 @@ registerHooks({
     if (specifier === "@/lib/net/fetch-client") return stub("export const jsonFetch = async () => ({ agent_id: 'scout', channel_targets: [] })");
     if (specifier === "@/lib/chat/transcript/channel-speaker") return stub("export const channelName = channel => channel");
     if (specifier === "@/components/ui/checkbox") return stub(`export const Checkbox = ({ checked, onCheckedChange }) => globalThis.createPart("input", { type: "checkbox", checked: checked === true, readOnly: true, onClick: () => onCheckedChange(!checked) });`);
+    if (specifier === "@/components/ui/switch") return stub(`export const Switch = ({ id, checked, onCheckedChange }) => globalThis.createPart("button", { id, role: "switch", "aria-checked": String(checked === true), onClick: () => onCheckedChange(!checked) });`);
+    if (specifier === "@/components/settings/settings-ui") return stub(`export const SettingsRow = ({ label, description, children }) => globalThis.createPart("div", null, globalThis.createPart("strong", null, label), description ? globalThis.createPart("small", null, description) : null, children);`);
     if (specifier === "@/components/ui/field") return passThrough(["Field", "FieldLabel"]);
     if (specifier === "@/components/ui/select") return passThrough(["SimpleSelect"]);
     if (specifier === "@/components/ui/radio-group") return passThrough(["RadioGroup", "RadioGroupItem"]);

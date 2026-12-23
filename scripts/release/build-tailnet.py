@@ -63,10 +63,14 @@ def build(go: str, target: str) -> Path:
 def install(binary: Path, runtime: Path) -> Path:
     destination = runtime / "bin" / binary.name
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(binary, destination)
-    destination.chmod(0o755)
+    # Signed under another name and moved in: a running sidecar keeps the file it was started from.
+    staged = destination.with_name(f".new-{destination.name}")
+    shutil.copy2(binary, staged)
+    staged.chmod(0o755)
     if sys.platform == "darwin":
-        subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(destination)], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", "--identifier", destination.stem,
+                        str(staged)], check=True)
+    os.replace(staged, destination)
     print(f"installed {destination}", flush=True)
     return destination
 

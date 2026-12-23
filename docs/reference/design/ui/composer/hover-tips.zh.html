@@ -13,7 +13,7 @@
 <tr><th scope="row">工作文件夹上的 ✕</th><td>从本对话移除</td><td>磁盘上的文件保留</td></tr>
 <tr><th scope="row">Git 分段</th><td>&lt;仓库&gt; · &lt;完整分支&gt;</td><td>这个文件夹的未提交文件和 +/−；文件夹之外改了几个文件；worktree 路径；菜单提供什么</td></tr>
 <tr><th scope="row">添加文件夹</th><td>添加工作文件夹</td><td>再给 Agent 一个文件夹</td></tr>
-<tr><th scope="row">网页 chip</th><td>网页：&lt;标题&gt;</td><td>Agent 可以读取和操作；点击关闭预览或重新显示</td></tr>
+<tr><th scope="row">网页 chip</th><td>网页：&lt;标题&gt;</td><td>Agent 可以读取并操作该网页。仅当此标签能控制浮动预览时，才显示收起或恢复预览的操作。</td></tr>
 <tr><th scope="row">Goal chip</th><td>目标</td><td>目标文字；点击查看进度和控件</td></tr>
 <tr><th scope="row">权限徽标</th><td>权限：&lt;模式&gt;</td><td>该模式的说明</td></tr>
 <tr><th scope="row">选项（+）</th><td>选项</td><td>添加文件，开关网页搜索或沙箱</td></tr>
@@ -35,7 +35,7 @@
 <tr><th scope="row">关闭（✕）</th><td>关闭预览</td><td>隐藏预览；Agent 继续工作</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">components/center-tabs/pip/web-tab-pip.tsx</code>。八个调整大小的手柄保留 <code translate="no">aria-label</code>，不显示提示。标题和状态文字是标签，保留原生 <code translate="no">title</code> 以显示截断内容。</p>
+<p class="note"><code translate="no">components/center-tabs/pip/web-tab-pip.tsx</code>。八个调整大小的手柄保留 <code translate="no">aria-label</code>，不显示提示。网页标题是预览框的无障碍名称。显示状态时，状态文字有独立的 <code translate="no">aria-label</code>。</p>
 
 <h2>原生 title 例外</h2>
 <dl class="pairs">

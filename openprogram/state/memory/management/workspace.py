@@ -19,6 +19,7 @@ from .config import MemoryConfig
 from .patching import apply_memory_changes
 from .topic_normalization import TopicNormalizationMixin
 from .transaction import (
+    BatchCommit,
     TransactionError,
     TransactionLimits,
     TransactionResult,
@@ -88,8 +89,10 @@ class MemoryWorkspace(
         *,
         config: MemoryConfig | None = None,
         allowed_new_source_refs: set[str] | None = None,
+        batch_commit: BatchCommit | None = None,
     ):
         self.memory_dir = Path(memory_dir).resolve()
+        self.batch_commit = batch_commit
         # Topic files written outside OpenProgram (paths under topics/):
         # on the stage to be read, closed to every edit. Refreshed with
         # the stage.
@@ -346,6 +349,8 @@ class MemoryWorkspace(
                 with workspace_write_lock(self.memory_dir):
                     self._take_in_outside_changes()
                     self._synchronize()
+                    if self.batch_commit is not None:
+                        self.batch_commit.finish()
             finally:
                 self._transaction_source_refs = None
             after_units = read_topic_tree(self.memory_dir / "topics").units

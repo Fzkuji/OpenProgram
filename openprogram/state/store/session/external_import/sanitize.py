@@ -325,6 +325,7 @@ def remove_secrets(session: Any, *, start: int = 0) -> Any:
                     block.result = remove_secret_values(block.result, clean)
             elif isinstance(block.get("text"), str):
                 block["text"] = remove_secret_values(block["text"], clean)
+        turn.redacted = True
     title = session.title or ""
     if title.lstrip().startswith(ENVELOPE_TITLE) and session.turns:
         first_text = session.turns[0].user_text

@@ -6,11 +6,17 @@
  * image is clicked. The tiles themselves render in ``attachment-strip``.
  */
 
-import React, { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import React, { useEffect, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
-import { Pencil } from "lucide-react";
+import { Pencil, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { HoverTip } from "@/components/ui/tooltip";
 import { formatAttachmentSize, imagePreviewDataUrl, type PendingImage } from "../image/image-attach";
 import { ImageAnnotator } from "../image/image-annotator";
 
@@ -65,7 +71,6 @@ function LocalFilePreviewModal({
   const { text } = useTranslation();
   const [annotating, setAnnotating] = useState(false);
   const imageSrc = image ? imagePreviewDataUrl(image.attachment) || image.previewUrl || "" : "";
-  const dialogRef = useRef<HTMLDivElement>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   useEffect(() => {
     if (!doc?.dataB64 || (doc.ext !== "pdf" && doc.mediaType !== "application/pdf")) return;
@@ -74,146 +79,77 @@ function LocalFilePreviewModal({
     setPdfUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [doc?.dataB64, doc?.ext, doc?.mediaType]);
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    dialogRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    function onKey(e: KeyboardEvent) {
-      if (annotating) return;
-      if (e.key === "Escape") { e.stopPropagation(); onClose(); }
-      // Keep keyboard focus on the preview's own buttons.
-      if (e.key === "Tab") {
-        e.preventDefault();
-        const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
-        const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        buttons[(at + (e.shiftKey ? buttons.length - 1 : 1)) % buttons.length]?.focus();
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      if (previous?.isConnected) previous.focus();
-    };
-  }, [onClose, annotating]);
-  if (typeof document === "undefined") return null;
-  return createPortal(
-    <div
-      data-native-view-occluder="true"
-      onClick={onClose}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 10_001,
-        background: "rgba(0,0,0,0.55)",
-        backdropFilter: "blur(2px)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        animation: "overlayIn 140ms ease-out",
-      }}
-    >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={image?.attachment.filename || doc?.filename || text("Attachment preview", "附件预览")}
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          width: "min(720px, 90vw)",
-          maxHeight: "80vh",
-          background: "var(--bg-secondary)",
-          border: "1px solid var(--border)",
-          borderRadius: "var(--radius-xl)",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-        }}
-      >
-        <div
-          style={{
-            padding: "12px 16px",
-            borderBottom: "1px solid var(--border)",
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-          }}
+
+  const title = image?.attachment.filename || doc?.filename || text("Attachment preview", "附件预览");
+  return (
+    <>
+      <Dialog open onOpenChange={(open) => { if (!open && !annotating) onClose(); }}>
+        <DialogContent
+          showCloseButton={false}
+          onEscapeKeyDown={(event) => { if (annotating) event.preventDefault(); }}
+          onPointerDownOutside={(event) => { if (annotating) event.preventDefault(); }}
+          className="flex max-h-[80vh] w-[min(720px,90vw)] max-w-[min(720px,90vw)] flex-col gap-0 overflow-hidden rounded-xl border border-border bg-bg-secondary p-0 sm:max-w-[min(720px,90vw)]"
         >
-          <span style={{
-            fontSize: "var(--fs-sm)",
-            color: "var(--text-primary)",
-            flex: 1,
-            overflowWrap: "anywhere",
-            whiteSpace: "normal",
-          }}>
-            {image?.attachment.filename || doc?.filename || ""}
-          </span>
-          {onReplaceImage && imageSrc ? (
-            <Button variant="ghost" size="icon-xs" onClick={() => setAnnotating(true)} aria-label={text("Annotate", "标注")}>
-              <Pencil />
-            </Button>
-          ) : null}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={text("Close preview", "关闭预览")}
-            style={{
-              width: 26, height: 26,
-              border: "none",
-              borderRadius: 13,
-              background: "transparent",
-              color: "var(--text-muted)",
-              cursor: "pointer",
-              fontSize: "var(--fs-title)",
-              lineHeight: 1,
-            }}
-          >×</button>
-        </div>
-        <div style={{ padding: "10px 16px 0", fontSize: "var(--fs-xs)", color: "var(--text-muted)", overflowWrap: "anywhere" }}>
-          <div>{formatAttachmentSize(image?.sizeBytes ?? doc?.sizeBytes, { folder: doc?.ext === "folder" })}</div>
-          <div>{image ? text("An original copy is saved with the message when sent.", "发送后，原图副本保存在聊天中。")
-            : doc?.sourcePath ? text("Reference to the original file", "引用原文件")
-            : text("A copy is saved with the message when sent.", "发送后，文件副本保存在聊天中。")}</div>
-          {doc?.sourcePath && <div>{doc.sourcePath}</div>}
-          {(image?.error || doc?.error) && <div role="alert">{image?.error || doc?.error}</div>}
-        </div>
-        <div
-          style={{
-            flex: 1,
-            overflow: "auto",
-            padding: 16,
-            fontFamily: "var(--font-mono)",
-            fontSize: "var(--fs-xs)",
-            lineHeight: 1.5,
-            color: "var(--text-primary)",
-            whiteSpace: "pre-wrap",
-            wordBreak: "break-word",
-          }}
-        >
-          {image && (imagePreviewDataUrl(image.attachment) || image.previewUrl) ? (
-            <img
-              src={imagePreviewDataUrl(image.attachment) || image.previewUrl || ""}
-              alt={image.attachment.filename || text("image", "图片")}
-              style={{
-                display: "block",
-                maxWidth: "100%",
-                maxHeight: "60vh",
-                margin: "0 auto",
-                objectFit: "contain",
-              }}
-            />
-          ) : pdfUrl ? (
-            <iframe title={doc?.filename || "PDF"} src={pdfUrl} style={{width:"100%",height:"55vh",border:0}} />
-          ) : doc?.content === null || doc == null ? (
-            <span style={{ color: "var(--text-muted)" }}>
-              {text(
-                "No text preview. The assistant can read this file when the task requires it.",
-                "此文件没有文字预览。助手会根据任务需要读取。",
-              )}
-            </span>
-          ) : doc.content || (
-            <span style={{ color: "var(--text-muted)" }}>{text("(empty)", "（空）")}</span>
-          )}
-        </div>
-      </div>
+          <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
+            <DialogTitle className="min-w-0 flex-1 break-words text-fs-sm font-medium text-text-primary">
+              {title}
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              {text("Attachment preview", "附件预览")}
+            </DialogDescription>
+            {onReplaceImage && imageSrc ? (
+              <HoverTip label={text("Annotate", "标注")}>
+                <Button variant="ghost" size="icon-xs" onClick={() => setAnnotating(true)} aria-label={text("Annotate", "标注")}>
+                  <Pencil size={14} />
+                </Button>
+              </HoverTip>
+            ) : null}
+            <HoverTip label={text("Close preview", "关闭预览")}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={onClose}
+                aria-label={text("Close preview", "关闭预览")}
+              >
+                <X size={14} />
+              </Button>
+            </HoverTip>
+          </div>
+          <div className="break-words px-4 pt-2.5 text-fs-xs text-text-muted">
+            <div>{formatAttachmentSize(image?.sizeBytes ?? doc?.sizeBytes, { folder: doc?.ext === "folder" })}</div>
+            <div>{image ? text("An original copy is saved with the message when sent.", "发送后，原图副本保存在聊天中。")
+              : doc?.sourcePath ? text("Reference to the original file", "引用原文件")
+              : text("A copy is saved with the message when sent.", "发送后，文件副本保存在聊天中。")}</div>
+            {doc?.sourcePath && <div>{doc.sourcePath}</div>}
+            {(image?.error || doc?.error) && (
+              <div role="alert" className="mt-1 text-[var(--accent-red)]">
+                {image?.error || doc?.error}
+              </div>
+            )}
+          </div>
+          <div className="flex-1 overflow-auto p-4 font-mono text-fs-xs leading-[1.5] whitespace-pre-wrap break-words text-text-primary">
+            {image && (imagePreviewDataUrl(image.attachment) || image.previewUrl) ? (
+              <img
+                src={imagePreviewDataUrl(image.attachment) || image.previewUrl || ""}
+                alt={image.attachment.filename || text("image", "图片")}
+                className="mx-auto block max-h-[60vh] max-w-full object-contain"
+              />
+            ) : pdfUrl ? (
+              <iframe title={doc?.filename || "PDF"} src={pdfUrl} className="h-[55vh] w-full border-0" />
+            ) : doc?.content === null || doc == null ? (
+              <span className="text-text-muted">
+                {text(
+                  "No text preview. The assistant can read this file when the task requires it.",
+                  "此文件没有文字预览。助手会根据任务需要读取。",
+                )}
+              </span>
+            ) : doc.content || (
+              <span className="text-text-muted">{text("(empty)", "（空）")}</span>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
       {annotating && image && onReplaceImage ? (
         <ImageAnnotator
           src={imageSrc}
@@ -222,7 +158,6 @@ function LocalFilePreviewModal({
           onSave={(file) => { setAnnotating(false); void Promise.resolve(onReplaceImage(file)).then(onClose); }}
         />
       ) : null}
-    </div>,
-    document.body,
+    </>
   );
 }

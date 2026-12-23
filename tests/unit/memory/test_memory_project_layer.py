@@ -436,3 +436,110 @@ def test_an_empty_project_reads_as_before_while_writes_go_to_it(
     assert "green tea" in (setup.personal / "topics/note.md").read_text()
     # Nothing landed in the project, so its workspace is not created.
     assert not setup.project.exists()
+
+
+@pytest.fixture
+def fresh_personal(setup, tmp_path, monkeypatch):
+    from openprogram.state.memory import store
+    from openprogram.state.store.project import layout
+
+    personal = tmp_path / "fresh"
+    monkeypatch.setattr(layout, "personal_memory_dir", lambda: personal)
+    assert store.root() == personal and not any(personal.iterdir())
+    return personal
+
+
+def test_automatic_recall_leaves_an_empty_workspace_without_git_until_initialized(
+    fresh_personal, monkeypatch,
+):
+    from openprogram.state.memory import store
+    from openprogram.state.memory.local_backend import LocalMemoryBackend
+
+    history = []
+    initialize = store._ensure_git_history
+
+    def observed(base):
+        history.append(base)
+        initialize(base)
+
+    monkeypatch.setattr(store, "_ensure_git_history", observed)
+    for _ in range(2):
+        assert LocalMemoryBackend().search("tea preference", session_id="s-adhoc", tier="owner") == ""
+    assert history == []
+    assert not any(fresh_personal.iterdir())
+    assert store.ensure() == fresh_personal
+    assert history == [fresh_personal]
+    assert (fresh_personal / ".git" / "openprogram-memory-ready").is_file()
+
+
+def test_automatic_recall_keeps_project_results_with_empty_personal_memory(setup, fresh_personal):
+    from openprogram.state.memory.local_backend import LocalMemoryBackend
+
+    _turn_on(setup)
+    _seed_project(setup)
+    backend = LocalMemoryBackend()
+    reply = backend.search("API transport gRPC", session_id="s-project", tier="owner")
+    assert "gRPC" in reply and "project:topics/note.md" in reply
+    assert backend.search("API transport gRPC", session_id="s-adhoc", tier="owner") == ""
+    assert backend.search("API transport gRPC", session_id="s-project", tier="unknown") == ""
+    assert not any(fresh_personal.iterdir())
+
+
+def test_automatic_recall_does_not_cache_emptiness_across_first_write(fresh_personal):
+    from openprogram.state.memory import store
+    from openprogram.state.memory.local_backend import LocalMemoryBackend
+
+    backend = LocalMemoryBackend()
+    assert backend.search("tea preference", session_id="s-adhoc") == ""
+    assert not (fresh_personal / ".git").exists()
+    _seed(store.ensure(), "Personal: my tea preference is oolong.", "abc11111")
+    assert "oolong" in backend.search("tea preference", session_id="s-adhoc")
+    assert (fresh_personal / ".git" / "openprogram-memory-ready").is_file()
+
+
+def test_automatic_recall_prepares_existing_files_and_migrations(fresh_personal):
+    from openprogram.state.memory.local_backend import LocalMemoryBackend
+
+    _seed(fresh_personal, "Personal: my tea preference is oolong.", "abc11111")
+    (fresh_personal / "journal").mkdir()
+    (fresh_personal / "journal" / "old.md").write_text("prior", encoding="utf-8")
+    reply = LocalMemoryBackend().search("tea preference", session_id="s-adhoc")
+    assert "oolong" in reply
+    assert (fresh_personal / ".git" / "openprogram-memory-ready").is_file()
+    moved = fresh_personal.with_name("fresh-superseded") / "journal" / "old.md"
+    assert moved.read_text(encoding="utf-8") == "prior"
+
+
+def test_automatic_recall_recovers_a_stranded_topic_install(setup):
+    from openprogram.state.memory.local_backend import LocalMemoryBackend
+    from openprogram.state.memory.workspace_layout import runtime_dir
+
+    root = setup.personal
+    backup = root / f"{runtime_dir(root).name}-block-backup"
+    backup.mkdir()
+    (root / "topics").rename(backup / "topics")
+    reply = LocalMemoryBackend().search("user prefers tea", session_id="s-adhoc")
+    assert "prefers tea" in reply
+    assert (root / "topics" / "note.md").exists() and not backup.exists()
+
+
+def test_automatic_recall_checks_the_next_authorized_space_after_an_empty_one(
+    fresh_personal, monkeypatch,
+):
+    from openprogram.state.facts import execution
+    from openprogram.state.memory import policy
+    from openprogram.state.memory.local_backend import LocalMemoryBackend
+
+    spec = {"memory": {"mode": "read_only", "read_spaces": ["global", "self"]}}
+    monkeypatch.setattr(execution, "agent_registry", lambda: {"private": spec})
+    backend = policy.ScopedBackend(LocalMemoryBackend())
+    identity = policy.resolve("private")
+    private = policy.space_path(identity, "self")
+    _seed(private, "Private: my tea preference is oolong.", "abc11111")
+
+    with policy.scope(identity):
+        result = backend.search("tea preference", session_id="s-adhoc", tier="owner")
+        assert result.count("oolong") == 1
+        spec["memory"]["read_spaces"] = ["global"]
+        assert backend.search("tea preference", session_id="s-adhoc", tier="owner") == ""
+    assert not any(fresh_personal.iterdir())

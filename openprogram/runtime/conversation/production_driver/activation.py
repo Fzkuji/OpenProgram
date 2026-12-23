@@ -27,6 +27,24 @@ from openprogram.runtime.execution.driver import ActivationInput
 _log = logging.getLogger(__name__)
 
 
+def _turn_capabilities(request: shared.Mapping[str, shared.Any]) -> CapabilitySet:
+    """A Job and a chat can both select the native loop or an external agent."""
+    from openprogram.runtime.harness_link import turn_engine
+
+    engine = turn_engine(request)
+    if engine is not None:
+        return CapabilitySet(steer=engine.capabilities.steer)
+    return _native_capabilities()
+
+
+def _native_capabilities() -> CapabilitySet:
+    return CapabilitySet(
+        pause=True, step=True, steer=True, fork=True, retry=True,
+        safe_point_kinds=shared.AGENT_SAFE_POINT_KINDS,
+        state_schema_version=AGENT_STATE_SCHEMA_VERSION,
+    )
+
+
 class ActivationOperations:
     def _resolve_durable_input(self, record: shared.Any) -> shared.Mapping[str, shared.Any]:
         if self.executions is None:
@@ -106,25 +124,14 @@ class ActivationOperations:
         if not isinstance(payload, shared.Mapping):
             raise shared.AgentDriverError("invalid_input", "Agent admission input must be an object")
         if payload.get("kind") == "job_agent":
-            # Job input has its own strict envelope.  A Job is still driven by
-            # the same Agent loop, so it exposes the same provider/tool safe
-            # points and durable steering contract as ordinary chat.
             from openprogram.runtime.execution.admission_input.job_input import JobAgentInputError
             from openprogram.runtime.jobs.input import JobAgentInputV1
 
             try:
-                JobAgentInputV1.parse(payload)
+                job = JobAgentInputV1.parse(payload)
             except JobAgentInputError as exc:
                 raise shared.AgentDriverError("invalid_job_input", str(exc)) from exc
-            return CapabilitySet(
-                pause=True,
-                step=True,
-                steer=True,
-                fork=True,
-                retry=True,
-                safe_point_kinds=shared.AGENT_SAFE_POINT_KINDS,
-                state_schema_version=AGENT_STATE_SCHEMA_VERSION,
-            )
+            return _turn_capabilities(job.turn_request)
         envelope = shared.normalize_agent_turn_payload(payload)
         if envelope["kind"] != "chat":
             tool_name = str(envelope.get("tool_name") or "")
@@ -154,20 +161,7 @@ class ActivationOperations:
             or text.startswith(("/forced_tool", "/spawn", "/merge"))
         ):
             return CapabilitySet()
-        from openprogram.runtime.harness_link import runs_in_harness
-        if runs_in_harness(request):
-            # An outside agent has no safe point to pause, step or fork at;
-            # steering goes to it while it runs.
-            return CapabilitySet(steer=True)
-        return CapabilitySet(
-            pause=True,
-            step=True,
-            steer=True,
-            fork=True,
-            retry=True,
-            safe_point_kinds=shared.AGENT_SAFE_POINT_KINDS,
-            state_schema_version=AGENT_STATE_SCHEMA_VERSION,
-        )
+        return _turn_capabilities(request)
 
 
     def capabilities(self) -> CapabilitySet:
@@ -176,15 +170,7 @@ class ActivationOperations:
         Admission uses ``capabilities_for_payload`` so a forced tool cannot
         inherit ordinary-chat controls from a mutable driver instance.
         """
-        return CapabilitySet(
-            pause=True,
-            step=True,
-            steer=True,
-            fork=True,
-            retry=True,
-            safe_point_kinds=shared.AGENT_SAFE_POINT_KINDS,
-            state_schema_version=AGENT_STATE_SCHEMA_VERSION,
-        )
+        return _native_capabilities()
 
 
     async def activate(
@@ -238,6 +224,9 @@ class ActivationOperations:
         # checkpoints; only mutable chat/Job requests need this runtime field.
         if not isinstance(request, shared.ForcedToolActivation):
             setattr(request, "_execution_revision_id", execution.revision_id)
+            # A branch's model can change after admission. A newly selected
+            # engine must still implement all controls offered to the caller.
+            request._admitted_controls = frozenset(execution.capabilities)
             if execution.parent_execution_id is not None and record.assistant_message_id == f"{execution.execution_id}_reply":
                 request.advance_head = False
         steer_inputs = tuple(activation.steer_inputs) if activation is not None else ()
@@ -366,13 +355,17 @@ class ActivationOperations:
                 self._control_service().attempts.ensure_held(
                     attempt.attempt_id, generation=attempt.generation,
                 )
-                result = shared.asyncio.run(
-                    self._run_attempt(
-                        attempt, request, cancel_event,
-                        continuation=continuation,
-                        steer_inputs=steer_inputs,
+                from openprogram.runtime.events.turn_performance import observe_attempt
+                with observe_attempt(execution, attempt, record.user_message_id) as timing:
+                    result = shared.asyncio.run(
+                        self._run_attempt(
+                            attempt, request, cancel_event,
+                            continuation=continuation,
+                            steer_inputs=steer_inputs,
+                        )
                     )
-                )
+                    if timing is not None and getattr(result, "_execution_safe_point_handoff", False):
+                        timing.status = "handoff"
             except BaseException as exc:
                 self._recover_owner_loss(attempt)
                 task.set_exception(exc)

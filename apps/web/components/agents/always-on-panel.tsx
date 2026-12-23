@@ -22,9 +22,11 @@ import type { Agent, Text } from "./agent-types";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import styles from "./agents-page.module.css";
+import { SettingsRow } from "@/components/settings/settings-ui";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { SimpleSelect } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
@@ -74,7 +76,18 @@ export function AlwaysOnPanel({ draft, update, text }: Props) {
       "Keep conversations with this Agent working while you are away: each one wakes when there is something to look at, works on the standing goal, checks for news with read-only tools in the background, and only writes to you when it finds something. A conversation's Activity panel shows its wakes and reports.",
       "让使用此 Agent 的会话在你离开时持续工作：每个会话在有事要看时唤醒，推进常驻目标，在后台用只读工具巡检新情况，只有发现值得说的事才给你发消息。会话的运行记录面板会显示它的唤醒和报告。",
     )}</p></div>
-    <label className={styles.memorySpace}><Checkbox checked={config.enabled} onCheckedChange={(checked) => patch({ enabled: (checked === true) })} /><span><strong>{text("Keep conversations with this Agent always on", "让使用此 Agent 的会话常驻")}</strong><small>{text("A conversation takes part once you use it after this is on; older ones stay quiet until you use them again, and archiving one stops it. Each works with this Agent's model, instructions, capabilities and memory, under its own permissions. It runs on this computer, in each conversation's folder and sandbox, while OpenProgram's worker is running. Turning this off stops the wakes and keeps the conversations, reports, memory and these settings.", "开启后你用过的会话会加入；更早的会话在你再次使用前保持安静，归档会话即停止。每个会话使用此 Agent 的模型、指令、能力与记忆，遵循会话自己的权限设置。它在这台电脑上运行，使用各会话的文件夹和沙箱，需要 OpenProgram 的 worker 在运行。关闭后不再唤醒，会话、报告、记忆和这些设置都会保留。")}</small></span></label>
+    <SettingsRow
+      className="border-b border-border"
+      htmlFor="always-on-enabled"
+      label={text("Keep conversations with this Agent always on", "让使用此 Agent 的会话常驻")}
+      description={text("A conversation takes part once you use it after this is on; older ones stay quiet until you use them again, and archiving one stops it. Each works with this Agent's model, instructions, capabilities and memory, under its own permissions. It runs on this computer, in each conversation's folder and sandbox, while OpenProgram's worker is running. Turning this off stops the wakes and keeps the conversations, reports, memory and these settings.", "开启后你用过的会话会加入；更早的会话在你再次使用前保持安静，归档会话即停止。每个会话使用此 Agent 的模型、指令、能力与记忆，遵循会话自己的权限设置。它在这台电脑上运行，使用各会话的文件夹和沙箱，需要 OpenProgram 的 worker 在运行。关闭后不再唤醒，会话、报告、记忆和这些设置都会保留。")}
+    >
+      <Switch
+        id="always-on-enabled"
+        checked={config.enabled}
+        onCheckedChange={(enabled) => patch({ enabled })}
+      />
+    </SettingsRow>
     <fieldset className={styles.memoryFields} disabled={!config.enabled}>
       <label className={styles.dialogField}>{text("Standing goal", "常驻目标")}<Textarea className={styles.alwaysOnGoal} rows={3} maxLength={4000} value={config.goal} onChange={(event) => patch({ goal: event.target.value })} placeholder={text("For example: keep the docs site free of broken links and tell me when a fix needs review.", "例如：保持文档站没有死链，有需要我审阅的修复时告诉我。")} /><small>{text("Started as a Goal in each conversation. A changed goal starts after the current one ends. Leave empty to only check in.", "作为目标在每个会话中启动。修改后的目标会在当前目标结束后开始。留空则只做巡检。")}</small></label>
       <label className={styles.memorySpace}><Checkbox checked={config.wake_minutes !== null} onCheckedChange={(checked) => patch({ wake_minutes: checked === true ? (config.wake_minutes ?? WAKE_MINUTES_DEFAULT) : null })} /><span><strong>{text("Wake on a fixed interval", "按固定间隔唤醒")}</strong><small>{config.wake_minutes === null
@@ -107,10 +120,12 @@ export function AlwaysOnPanel({ draft, update, text }: Props) {
         ["act", text("Start goals on its own", "可自行开始目标"), text("May turn a finding into a Goal, which then runs under the conversation's permissions.", "可把发现转为目标，按会话权限执行。")],
       ] as const).map(([mode, label, help]) => <label key={mode} className={config.autonomy === mode ? styles.modeActive : styles.modeCard}><RadioGroupItem value={mode} /><span><strong>{label}</strong><small>{help}</small></span></label>)}</RadioGroup>
       <fieldset className={styles.memoryFields}><legend>{text("Notify me", "通知我")}</legend>
-        {REPORT_KINDS.map((kind) => <div className={`${styles.memorySpace} flex-wrap`} key={kind}>
-          <span className="min-w-0 flex-1"><strong>{reportKindLabel(kind, text)}</strong><small>{reportKindHelp(kind, text)}</small></span>
-          <Field orientation="horizontal" className="w-auto"><Checkbox id={`always-on-notify-${kind}-desktop`} checked={config.notify[kind].desktop} onCheckedChange={(checked) => patchNotify(kind, { desktop: checked === true })} /><FieldLabel htmlFor={`always-on-notify-${kind}-desktop`}>{text("Desktop notification", "桌面通知")}</FieldLabel></Field>
-          <Field orientation="horizontal" className="w-auto"><Checkbox id={`always-on-notify-${kind}-channels`} checked={config.notify[kind].channels} onCheckedChange={(checked) => patchNotify(kind, { channels: checked === true })} /><FieldLabel htmlFor={`always-on-notify-${kind}-channels`}>{text("Channels", "渠道")}</FieldLabel></Field>
+        {REPORT_KINDS.map((kind) => <div className={`${styles.memorySpace} flex-wrap items-center gap-y-2.5`} key={kind}>
+          <span className="basis-full sm:basis-0 sm:min-w-[200px] sm:flex-1"><strong>{reportKindLabel(kind, text)}</strong><small>{reportKindHelp(kind, text)}</small></span>
+          <div className="flex flex-wrap items-center gap-4">
+            <Field orientation="horizontal" className="w-auto"><Checkbox id={`always-on-notify-${kind}-desktop`} checked={config.notify[kind].desktop} onCheckedChange={(checked) => patchNotify(kind, { desktop: checked === true })} /><FieldLabel htmlFor={`always-on-notify-${kind}-desktop`}>{text("Desktop notification", "桌面通知")}</FieldLabel></Field>
+            <Field orientation="horizontal" className="w-auto"><Checkbox id={`always-on-notify-${kind}-channels`} checked={config.notify[kind].channels} onCheckedChange={(checked) => patchNotify(kind, { channels: checked === true })} /><FieldLabel htmlFor={`always-on-notify-${kind}-channels`}>{text("Channels", "渠道")}</FieldLabel></Field>
+          </div>
         </div>)}
         <p className={styles.note}>{text("Every report still appears in its conversation with an unread dot. Channels means the channel conversations picked below and the channel a conversation is bound to.", "每条报告仍会出现在它的会话里并显示未读标记。渠道指下面选中的渠道会话，以及会话绑定的渠道。")}</p>
       </fieldset>

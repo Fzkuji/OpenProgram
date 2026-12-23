@@ -47,27 +47,36 @@ def test_web_search_names_come_from_the_live_registry(monkeypatch):
     assert is_declared_credential_name(invented)
 
 
-def test_community_provider_names_are_declared():
+def test_community_provider_names_are_declared(monkeypatch):
     """models.dev providers have no static row — their env vars must still
-    resolve, or a community provider's key could never be saved."""
-    from openprogram.models.providers.catalog.sources import models_dev
+    resolve, or a community provider's key could never be saved.
 
-    catalogue = models_dev.list_providers()
-    if not catalogue:
-        pytest.skip("models.dev catalogue cache is empty")
+    The catalogue is this test's own, in the shape models.dev publishes: the
+    real one needs the network, and what is cached in this process may be
+    another test's."""
+    import time
 
     from openprogram.models.auth.login.login_method_registry import env_vars, listed_providers
+    from openprogram.models.providers.catalog.sources import models_dev
 
     static = {name for provider in listed_providers() for name in env_vars(provider)}
-    community = [
-        provider["env_var"]
-        for provider in catalogue
-        if provider.get("env_var") and provider["env_var"] not in static
-    ]
-    assert community, "expected community providers outside the static table"
+    community = ["ORCHARD_API_KEY", "HARBOUR_TOKEN"]
+    assert not static & set(community)
+    assert not any(map(is_declared_credential_name, community)), "declared before the catalogue names them"
+    published = {
+        "orchard": {"id": "orchard", "name": "Orchard", "env": ["ORCHARD_API_KEY", "ORCHARD_REGION"],
+                    "models": {"pippin": {"id": "pippin", "name": "Pippin"}}},
+        "harbour": {"id": "harbour", "name": "Harbour", "env": ["HARBOUR_TOKEN"],
+                    "models": {"pilot": {"id": "pilot", "name": "Pilot"}}},
+        "no-key": {"id": "no-key", "name": "No key", "env": [], "models": {}},
+    }
+    now = time.time()
+    monkeypatch.setattr(models_dev, "_cache", {
+        "data": models_dev._slim(published), "fetched_at": now, "last_attempt_at": now, "refreshing": False})
 
-    undeclared = [name for name in community if not is_declared_credential_name(name)]
-    assert undeclared == []
+    assert [name for name in community if not is_declared_credential_name(name)] == []
+    # The first name of a provider is its key; the others are settings.
+    assert not is_declared_credential_name("ORCHARD_REGION")
 
 
 def test_community_names_come_from_the_catalogue_not_a_local_table(monkeypatch):

@@ -367,3 +367,92 @@ def test_file_paths_without_a_chat_checks_absolute_paths_only(client, project):
         str(project / "sub" / "hello.txt"): str((project / "sub" / "hello.txt").resolve()),
         "sub/hello.txt": None,
     }
+
+
+# --- many projects ----------------------------------------------------------
+
+
+@pytest.fixture
+def many_projects(tmp_path, monkeypatch):
+    """150 projects; one conversation, in the project ``p075``."""
+    state = tmp_path / "state"
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
+    projects = state / "projects"
+    for number in range(150):
+        (projects / f"p{number:03}" / "chats").mkdir(parents=True)
+    repo = projects / "p075" / "chats" / "local_s"
+    (repo / "agents").mkdir(parents=True)
+    (repo / "main.jsonl").write_text("", encoding="utf-8")
+    return projects
+
+
+def test_the_path_check_does_not_resolve_every_projects_folder(many_projects, monkeypatch):
+    from openprogram.interfaces.server.routes.files import file_search
+
+    repo = many_projects / "p075" / "chats" / "local_s"
+    monkeypatch.setattr(file_search, "_chat_root", lambda *_: repo)
+    kept = [repo / f"f{number}.txt" for number in range(60)]
+    for path in kept[:30]:
+        path.write_text("x", encoding="utf-8")
+    counted = {"resolve": 0, "is_relative_to": 0}
+    for name in counted:
+        plain = getattr(attachments.Path, name)
+
+        def count(self, *args, _name=name, _plain=plain, **kwargs):
+            counted[_name] += 1
+            return _plain(self, *args, **kwargs)
+        monkeypatch.setattr(attachments.Path, name, count)
+    found = file_search._existing_files([str(path) for path in kept], "local_s")
+    assert [path for path in found.values() if path] == [str(path.resolve()) for path in kept[:30]]
+    # One for each path, and a few for the folders of the conversation.
+    assert counted["resolve"] < 60 + 90 and counted["is_relative_to"] < 60
+
+
+def test_a_linked_projects_folder_counts_as_what_it_leads_to(many_projects, tmp_path):
+    outside = tmp_path / "outside"
+    (outside / "chats").mkdir(parents=True)
+    (outside / "chats" / "note.txt").write_text("x", encoding="utf-8")
+    linked_chats = many_projects / "p001" / "chats"
+    linked_chats.rmdir()
+    linked_chats.symlink_to(outside / "chats")
+    (many_projects / "zz-linked").symlink_to(outside)
+    (many_projects / "zz-broken").mkdir()
+    (many_projects / "zz-broken" / "chats").symlink_to(tmp_path / "gone")
+    roots = attachments._chats_roots(many_projects.parent)
+    # 149 plain folders, and the same place once for each of the two links.
+    assert len(roots) == 151 and roots.count((outside / "chats").resolve()) == 2
+    assert linked_chats not in roots
+    # A link inside a chats folder still leads out of it.
+    secret = tmp_path / "secret.txt"
+    secret.write_text("x", encoding="utf-8")
+    (many_projects / "p002" / "chats" / "s").symlink_to(secret)
+    assert attachments.resolve_within(many_projects / "p002" / "chats" / "s", roots) is None
+    # A chats folder that becomes a link is seen by the next request.
+    linked_chats.unlink()
+    linked_chats.mkdir()
+    assert linked_chats.resolve() in attachments._chats_roots(many_projects.parent)
+
+
+def test_a_conversation_is_found_only_while_one_project_holds_it(many_projects, tmp_path):
+    first = many_projects / "p075" / "chats" / "local_s"
+    assert attachments._session_repo_candidates("local_s") == [first.resolve()]
+    moved = many_projects / "p140" / "chats" / "local_s"
+    shutil.copytree(first, moved)
+    assert attachments._session_repo_candidates("local_s") == []
+    shutil.rmtree(first)
+    assert attachments._session_repo_candidates("local_s") == [moved.resolve()]
+    # A folder outside the projects does not count, whatever leads to it.
+    shutil.move(moved, tmp_path / "elsewhere")
+    moved.symlink_to(tmp_path / "elsewhere")
+    assert attachments._session_repo_candidates("local_s") == []
+
+
+def test_a_plain_root_admits_what_a_guarded_one_refuses(tmp_path):
+    key = tmp_path / "home" / "work" / "id_rsa"
+    key.parent.mkdir(parents=True)
+    key.write_text("x", encoding="utf-8")
+    home, work = attachments.WorkdirRoot((tmp_path / "home").resolve()), key.parent.resolve()
+    assert attachments.resolve_within(key, [home]) is None
+    assert attachments.resolve_within(key, [home, work]) == key.resolve()
+    note = key.with_name("note.txt")
+    assert attachments.resolve_within(note, [home]) == note.resolve()

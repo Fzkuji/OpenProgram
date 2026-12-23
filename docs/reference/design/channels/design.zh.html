@@ -124,8 +124,9 @@ register_channel("whatsapp", WhatsAppChannel)</code></pre>
 <tr><th scope="row"><code translate="no">_format.py</code></th><td>Markdown 转平台格式</td><td><code translate="no">_transport</code></td></tr>
 <tr><th scope="row"><code translate="no">_access.py</code></th><td>白名单和配对门禁，<code translate="no">access.json</code></td><td><code translate="no">handle_inbound</code>（检查）；CLI、回环 Web UI（修改）</td></tr>
 <tr><th scope="row"><code translate="no">_room.py</code></th><td>激活和记忆模式（<code translate="no">rooms.json</code>）、待处理历史、洪泛限制、重复投递</td><td><code translate="no">handle_inbound</code></td></tr>
-<tr><th scope="row"><code translate="no">_active_turns.py</code></th><td>每个会话运行中的回合：会话、发言者、ambient 标记</td><td><code translate="no">_conversation</code>、<code translate="no">chat_send</code>、<code translate="no">/answer</code> 门禁</td></tr>
+<tr><th scope="row"><code translate="no">_active_turns.py</code></th><td>每个会话运行中的回合：会话、发言者、ambient 标记；停在提问上的回合从保存的请求里读</td><td><code translate="no">_conversation</code>、<code translate="no">chat_send</code>、<code translate="no">/answer</code> 门禁</td></tr>
 <tr><th scope="row"><code translate="no">_attachments.py</code></th><td>入站下载；图片块和 <code translate="no">[attachment: path]</code> 说明</td><td><code translate="no">handle_inbound</code></td></tr>
+<tr><th scope="row"><code translate="no">_journal.py</code></th><td>已从平台取走、还没准入的消息，每条一个文件，放在账号的 <code translate="no">inbox/</code></td><td><code translate="no">handle_inbound</code></td></tr>
 <tr><th scope="row"><code translate="no">_message.py</code></th><td><code translate="no">ChannelMessage</code>、<code translate="no">Attachment</code></td><td>适配器</td></tr>
 <tr><th scope="row"><code translate="no">_wechat_media.py</code></th><td>iLink 媒体项、CDN key、AES-128-ECB、出站媒体项</td><td>微信适配器、<code translate="no">_attachments</code>、<code translate="no">_transport</code></td></tr>
 <tr><th scope="row"><code translate="no">outbound.py</code></th><td><code translate="no">send</code>、<code translate="no">send_full</code>、<code translate="no">send_file</code></td><td>定时任务、notebook、Agent 方法</td></tr>
@@ -133,8 +134,8 @@ register_channel("whatsapp", WhatsAppChannel)</code></pre>
 <tr><th scope="row"><code translate="no">_session_store.py</code></th><td>会话路径、创建、加载、保存</td><td><code translate="no">dispatch_inbound</code></td></tr>
 <tr><th scope="row"><code translate="no">_session_routing.py</code></th><td><code translate="no">session_key</code>、重置策略</td><td><code translate="no">dispatch_inbound</code></td></tr>
 <tr><th scope="row"><code translate="no">_broadcast.py</code></th><td>事件总线上的 WS 帧（<code translate="no">emit_ws_frame</code> → <code translate="no">ws.frame</code>）；渠道从不导入 webui</td><td><code translate="no">dispatch_inbound</code></td></tr>
-<tr><th scope="row"><code translate="no">_question_bridge.py</code></th><td>把待回答的 <code translate="no">runtime.ask</code> 推送到聊天</td><td>问题路径</td></tr>
-<tr><th scope="row"><code translate="no">_question_commands.py</code></th><td><code translate="no">/answer</code>、<code translate="no">/decline</code></td><td><code translate="no">_conversation</code></td></tr>
+<tr><th scope="row"><code translate="no">_question_bridge.py</code></th><td>把未答复的提问或审批（<code translate="no">question.asked</code> 事件）发到提问回合所在的聊天和话题</td><td>问题路径</td></tr>
+<tr><th scope="row"><code translate="no">_question_commands.py</code></th><td><code translate="no">/answer</code>、<code translate="no">/decline</code>：把文字换成每种等待接受的值</td><td><code translate="no">_conversation</code></td></tr>
 <tr><th scope="row"><code translate="no">_heartbeats.py</code></th><td>适配器运行标记：线程启动时设置，结束时清除</td><td>状态 API</td></tr>
 <tr><th scope="row"><code translate="no">bound_reply.py</code></th><td>把绑定聊天的助手回复发到渠道，用于不是从渠道发起的回合</td><td><code translate="no">openprogram.runtime.conversation.bound_reply</code></td></tr>
 <tr><th scope="row"><code translate="no">link_registration.py</code></th><td>实现 <code translate="no">openprogram.runtime.channel_link</code>，核心代码无需导入本接口即可访问渠道</td><td>核心，导入时注册</td></tr>

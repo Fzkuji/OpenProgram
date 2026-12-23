@@ -11,6 +11,8 @@ process. What Claude Code says becomes the chat's frames and cards:
 thinking and text as they stream, tool calls and their results, context
 use. Permission prompts reach the person as live waits; messages sent
 while a turn runs go in as its next input; Stop is an ``interrupt``.
+A turn lasts until the commands and subagents it left in the background end
+and Claude Code has answered them: closing its process would end them.
 This follows T3 Code and Paseo, which drive the same program through the
 Agent SDK.
 
@@ -33,8 +35,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref
-from openprogram.runtime.harnesses.claude_code import client
+from openprogram.runtime.harnesses import handoff, split_ref, steering
+from openprogram.runtime.harnesses.claude_code import account, client
 from openprogram.runtime.harnesses.claude_code.client import ClaudeError, ClaudeProcess
 
 _log = logging.getLogger(__name__)
@@ -53,6 +55,13 @@ APP_SYNCED_SECONDS = 1.0
 #: How long after a ``result`` a turn that took steering watches for such a turn to begin, when
 #: Claude Code began a message after the steering (its request may have gone out before it).
 _STEER_QUIET_SECONDS = 3.0
+#: How long after a ``result`` a turn waits for a command Claude Code left in the background. A
+#: server or a watcher never ends by itself; Claude Code's own limit for one is 30 minutes.
+_BACKGROUND_COMMAND_SECONDS = 600.0
+#: The same for its other background work (subagents, workflows), which ends by itself.
+_BACKGROUND_WORK_SECONDS = 3600.0
+#: How long the turn Claude Code takes on background work that ended may need to begin.
+_FOLLOW_UP_SECONDS = 30.0
 #: How long a Stop waits for the turn to end before the process is stopped (T3 Code).
 CANCEL_GRACE_SECONDS = 10.0
 #: OpenProgram's permission modes as Claude Code's own.
@@ -97,20 +106,6 @@ def _error_reason(message: str):
     return ErrorReason.UNKNOWN
 
 
-def _key_env(config_dir: Optional[str] = None) -> Optional[dict[str, str]]:
-    """``ANTHROPIC_API_KEY`` from Model Services when Claude Code (run on the config folder
-    ``config_dir``) has no sign-in of its own now, else None: its own sign-in is left in charge."""
-    from openprogram.runtime.harnesses.models import read_harness
-    try:
-        entry = read_harness("claude-code")
-    except Exception:
-        return None
-    if "otherSignIn" not in entry:
-        return None
-    key = client.sign_in_now(bool(entry["otherSignIn"]), config_dir)[1]
-    return {"ANTHROPIC_API_KEY": key} if key else None
-
-
 def _config_dir(session_id: Optional[str]) -> Optional[str]:
     """The config folder holding Claude Code session ``session_id`` when it is not the
     one a plain ``claude`` uses (``CLAUDE_CONFIG_DIR``, else ``~/.claude``), else None.
@@ -128,12 +123,6 @@ def _config_dir(session_id: Optional[str]) -> Optional[str]:
     return str(home)
 
 
-def _read_again() -> None:
-    from openprogram.runtime.harnesses.models import read_harness
-    threading.Thread(target=read_harness, args=("claude-code",), kwargs={"refresh": True},
-                     daemon=True, name="harness-read-claude-code").start()
-
-
 def _result_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -146,6 +135,12 @@ def _result_text(content: Any) -> str:
                 parts.append("[image]")
         return "\n".join(parts)
     return "" if content is None else str(content)
+
+
+def _is_awaited(task: dict) -> bool:
+    """Whether a turn waits for this background task, as ``claude -p`` does: not for Claude Code's
+    own, nor for a command a subagent started, whose end is told to that subagent."""
+    return not task.get("ambient") and not (task.get("parent_task_id") and task.get("task_type") == "local_bash")
 
 
 class ClaudeCodeEngine:
@@ -204,6 +199,11 @@ class ClaudeTurn:
         self.inited = False  # the process announced its session
         self.fresh = False  # the session could not be resumed: this turn starts a new one
         self.thread_key = handoff.thread_key(req, history)
+        self.background: dict[str, dict] = {}  # what runs in Claude Code's background, by task id
+        self.foreground: dict[str, dict] = {}  # tasks a tool call waits for; they can move there
+        self.background_listed = False  # Claude Code sends the whole set, so single events are not counted
+        self.unanswered = 0  # background work that ended and Claude Code has not answered yet
+        self.answer_by = 0.0  # when a turn that answers it should have begun
 
     # -- frames and blocks ------------------------------------------------
 
@@ -313,9 +313,8 @@ class ClaudeTurn:
                 slug = os.path.basename(os.path.dirname(str(transcript)))
                 current_slug = _re.sub(r"[^A-Za-z0-9]", "-", str(folder)) if folder else ""
                 if current_slug != slug:
-                    for rec in _cc_import._records(Path(str(transcript))):
-                        origin_cwd = rec.get("cwd")
-                        if isinstance(origin_cwd, str) and origin_cwd and os.path.isdir(origin_cwd):
+                    for origin_cwd in _cc_import.folders(Path(str(transcript))):
+                        if os.path.isdir(origin_cwd):
                             if _re.sub(r"[^A-Za-z0-9]", "-", origin_cwd) == slug or not (folder and os.path.isdir(str(folder))):
                                 folder = origin_cwd
                                 break
@@ -497,7 +496,7 @@ class ClaudeTurn:
         key = f"{self.req.session_id}:{self.thread_key}"
         # on OpenProgram's model the launch file blanks any key of its own;
         # the marker restarts a process moving onto, off or along the gateway
-        env = self._gateway_marker() if self._gateway_ref() else _key_env(self.config_dir)
+        env = self._gateway_marker() if self._gateway_ref() else account.key_env(self.config_dir, self.cwd)
         if self.config_dir:
             # the session is kept in another config folder (another Claude account's):
             # Claude Code finds it, and writes the turn and a fork, only run on that folder
@@ -628,8 +627,8 @@ class ClaudeTurn:
                     # The next turn starts afresh, with whatever sign-in or key there is by then,
                     # and the Harness menu shows the sign-in as it is now.
                     broken = True
-                    _read_again()
-                    if _key_env(self.config_dir) is None and "claude auth login" not in message.lower():
+                    account.read_again(self.config_dir)
+                    if "ANTHROPIC_API_KEY" not in (live.env or {}) and "claude auth login" not in message.lower():
                         message = f"{message} Sign in with `claude auth login` or add an Anthropic key in Model Services."
                 raise LLMError(message=f"Claude Code: {message}", reason=reason,
                                provider=PROVIDER, model=self.model_id)
@@ -649,6 +648,11 @@ class ClaudeTurn:
         finally:
             for call_id in list(self.open_cards):
                 self._end_card(call_id, "Stopped", True, "cancelled")
+            if self.background:
+                names = "; ".join(str(task.get("description") or task.get("task_type") or task_id)
+                                  for task_id, task in self.background.items())
+                self._add_text("text", "Still running in the background when this turn ended, "
+                                       f"and stopped with it: {names}", None)
             if live is not None and getattr(live, "user_model", None) is not None:
                 # what the turn's /model (or Claude Code's 1M rewrite) left in
                 # the user's settings.json goes back (magpie ClaudeLaunchAfter)
@@ -659,7 +663,10 @@ class ClaudeTurn:
                     _log.warning("Claude Code's model in settings.json not restored", exc_info=True)
             if live is not None:
                 # A process that took steering may still hold a turn of it: no later turn reads that.
-                client.pool().release(key, live, broken=broken or bool(self.last_steer_at) or not live.process.alive)
+                # One with background work left does not close by itself.
+                left = bool(self.background) or self.unanswered > 0 and self.cancel_event.is_set()
+                client.pool().release(key, live, broken=broken or left or bool(self.last_steer_at)
+                                      or not live.process.alive)
             if finished:
                 self._remember_seen()
             elif self.own:
@@ -709,8 +716,9 @@ class ClaudeTurn:
 
     def _leave_plan(self) -> None:
         """An approved plan ends Plan here as it does in Claude Code, so the menu says what runs."""
+        from openprogram.runtime.permissions.state import leave_plan
         try:
-            mode = _restore_after_plan(self.req)
+            mode = leave_plan(self.req.session_id, self.req, branch_id=getattr(self.req, "branch_id", None))
         except Exception:  # noqa: BLE001 - the next turn's mode is applied as chosen
             _log.warning("Plan not ended for %s", self.req.session_id, exc_info=True)
             return
@@ -758,15 +766,15 @@ class ClaudeTurn:
             _log.warning("Claude Code session record not kept for %s", self.req.session_id, exc_info=True)
 
     def _drain(self) -> Optional[dict]:
-        """Handle Claude Code's messages until its ``result``; None when stopped."""
+        """Handle Claude Code's messages until its last ``result``; None when stopped."""
         assert self.process is not None
         stop_seen: Optional[float] = None
         steered = time.monotonic()
-        ended: Optional[dict] = None  # a result, while a message sent mid-turn waits for its own turn
+        ended: Optional[dict] = None  # a result, while another turn of Claude Code's may follow it
         ended_at = 0.0
-        wait = 0.0
+        answer: Optional[dict] = None  # the last result that answered something
         while True:
-            if ended is not None and (stop_seen is not None or time.monotonic() - ended_at >= wait):
+            if ended is not None and (stop_seen is not None or not self._more_follows(ended, ended_at)):
                 return ended
             if stop_seen is None and time.monotonic() - steered >= 0.5:
                 steered = time.monotonic()
@@ -790,6 +798,9 @@ class ClaudeTurn:
                     return None if ended is None else ended
                 raise ClaudeError("Claude Code stopped unexpectedly", exited=True)
             if kind == "result":
+                from openprogram.runtime.harnesses.usage import claude_result
+
+                claude_result(self.usage, message)
                 for model, info in (message.get("modelUsage") or {}).items():
                     if isinstance(info, dict) and info.get("contextWindow"):
                         _windows[model] = int(info["contextWindow"])
@@ -797,18 +808,18 @@ class ClaudeTurn:
                     self.session_id = str(message["session_id"])
                 if stop_seen is not None:
                     return None if message.get("is_error") else message
-                if self.last_steer_at:
-                    # A message sent mid-turn may be answered as a turn of its own (T3 Code):
-                    # this turn goes on to that one's result. Surely so when it came after
-                    # Claude Code last began a message; maybe when its request was already out.
-                    pending = self.last_steer_at > self.last_start_at
-                    wait = _STEER_FOLLOW_SECONDS if pending else _STEER_QUIET_SECONDS
-                    ended, ended_at = message, time.monotonic()
-                    continue
-                return message
+                if self._answers_background(message, first=answer is None):
+                    self.unanswered = max(0, self.unanswered - 1)
+                    if message.get("num_turns") == 0 and not message.get("is_error"):
+                        # Completions answered together give one result each, all but the last empty.
+                        message = answer or message
+                answer = ended = message
+                ended_at = time.monotonic()
+                self.answer_by = ended_at + _STEER_QUIET_SECONDS
+                continue
             if ended is not None and not message.get("parent_tool_use_id") and (
                     kind in ("assistant", "stream_event") or kind == "system" and message.get("subtype") == "init"):
-                ended = None  # the steered turn began
+                ended = None  # the turn that follows began
             if kind == "control_request":
                 self._answer(message)
             elif kind == "system" and message.get("subtype") == "init" and message.get("session_id"):
@@ -817,6 +828,8 @@ class ClaudeTurn:
                 self._mark()
                 if self.fresh:
                     self._save_own()
+            elif kind == "system":
+                self._background(message)
             elif message.get("parent_tool_use_id"):
                 continue  # a subagent's own steps: its outcome comes back as the tool's result
             elif kind == "stream_event":
@@ -826,41 +839,80 @@ class ClaudeTurn:
             elif kind == "user":
                 self._tool_results(message)
 
+    def _more_follows(self, result: dict, ended_at: float) -> bool:
+        """Whether, after ``result`` at ``ended_at``, Claude Code still has a turn to take here."""
+        now = time.monotonic()
+        failed = bool(result.get("is_error"))  # a failed turn waits for no background work
+        for task in () if failed else self.background.values():
+            limit = _BACKGROUND_COMMAND_SECONDS if task.get("task_type") == "local_bash" else _BACKGROUND_WORK_SECONDS
+            # From the first result it outlived, so turns in between do not extend it.
+            if now - task.setdefault("waited_from", now) < limit:
+                return True
+        if self.unanswered and not failed and now < self.answer_by:
+            return True
+        if not self.last_steer_at:
+            return False
+        # A message sent mid-turn may be answered as a turn of its own (T3 Code): this turn
+        # goes on to that one's result. Surely so when it came after Claude Code last began a
+        # message; maybe when its request was already out.
+        pending = self.last_steer_at > self.last_start_at
+        return now - max(ended_at, self.last_steer_at) < (_STEER_FOLLOW_SECONDS if pending else _STEER_QUIET_SECONDS)
+
+    def _answers_background(self, result: dict, *, first: bool) -> bool:
+        """Whether ``result`` ends a turn Claude Code took on background work that ended."""
+        origin = result.get("origin")
+        if isinstance(origin, dict):
+            return origin.get("kind") == "task-notification"
+        return not first and self.unanswered > 0  # a Claude Code that names no origin
+
+    def _starts_in_background(self, task: dict) -> bool:
+        """Whether a ``task_started`` is of background work. A Claude Code before 2.1.238 does not
+        say it of a command or subagent; its tool call then does."""
+        said = task.get("is_backgrounded")
+        if isinstance(said, bool) or task.get("task_type") not in ("local_bash", "local_agent"):
+            return said is not False
+        card = self.open_cards.get(str(task.get("tool_use_id") or ""))
+        return card is not None and json.loads(card["input"]).get("run_in_background") is True
+
+    def _background(self, message: dict) -> None:
+        """Keep the set of what runs in Claude Code's background.
+
+        ``background_tasks_changed`` holds the whole set (Claude Code 2.1.203 and later);
+        before the first one, and without them, ``task_started`` and its end are paired."""
+        kind, task_id = message.get("subtype"), str(message.get("task_id") or "")
+        if kind == "background_tasks_changed":
+            self.background_listed = True
+            before = self.background
+            self.background = {}
+            for task in message.get("tasks") or []:
+                if isinstance(task, dict) and _is_awaited(task):
+                    task_id = str(task.get("task_id") or "")
+                    self.background[task_id] = {**before.get(task_id, {}), **task}
+        elif kind == "task_notification":
+            self.foreground.pop(task_id, None)
+            if task_id in self.background:
+                self.unanswered += 1
+                self.answer_by = time.monotonic() + _FOLLOW_UP_SECONDS
+                del self.background[task_id]
+        elif self.background_listed:
+            return
+        elif kind == "task_started" and _is_awaited(message):
+            held = self.background if self._starts_in_background(message) else self.foreground
+            held[task_id] = {key: message.get(key) for key in ("description", "task_type")}
+        elif kind == "task_updated" and (message.get("patch") or {}).get("is_backgrounded") and task_id in self.foreground:
+            self.background[task_id] = self.foreground.pop(task_id)
+
     def _steer(self) -> None:
         """Messages the person sends while the turn runs go in as its next input (T3 Code, Paseo)."""
-        hook = self.execution_context.get("safe_point_hook")
-        waiting = self.execution_context.get("steer_inputs")
-        if hook is None or not hasattr(hook, "take_open_steers") or not isinstance(waiting, list):
-            return
-        try:
-            hook.take_open_steers()
-        except Exception:  # noqa: BLE001 - steering waits for the next poll
-            return
-        if not waiting:
-            return
-        import asyncio
-        from types import SimpleNamespace
-        from openprogram.runtime.context import session_database
-        from openprogram.runtime.conversation.turn_runtime.loop_runner import _steering_source
-
-        take, delivered = _steering_source(
-            self.req, model=SimpleNamespace(input=["text"]), db=session_database.turn_store(self.req.session_id),
-            assistant_msg_id=self.assistant_msg_id, execution_context=self.execution_context,
-        )
-        for message in asyncio.run(take()):
-            frame = delivered.pop(message.recorded_as, None)
-            if frame is None:
-                continue
-            self.blocks.append({"type": "steering", "message_id": frame["msg_id"],
-                                "text": frame["content"], "timestamp": frame["timestamp"]})
+        for steer in steering.taken(self.req, self.execution_context, assistant_msg_id=self.assistant_msg_id,
+                                    blocks=self.blocks, on_event=self.on_event, images=False):
             self.last_message = None
-            self.on_event({"type": "chat_response", "data": frame})
             assert self.process is not None
             steer_uuid = str(uuid.uuid4())
             self.own.append(steer_uuid)
-            self.process.send(self._user_message(str(frame["content"]), priority="next", uuid=steer_uuid))
+            self.process.send(self._user_message(steer.text, priority="next", uuid=steer_uuid))
             self.last_steer_at = time.monotonic()
-            self.held_id = str(frame["msg_id"])
+            self.held_id = steer.message_id
 
     def _stream(self, event: dict) -> None:
         kind = event.get("type")
@@ -1028,29 +1080,6 @@ def _card_question(question: dict) -> dict:
         "option_descriptions": {str(o["label"]): str(o["description"]) for o in options if o.get("description")},
         "multi": bool(question.get("multiSelect")), "allow_custom": True,
     }
-
-
-def _restore_after_plan(req: Any) -> Optional[str]:
-    """The branch's permission back to what it was before Plan, as OpenProgram's own
-    plan mode does when its plan is approved (``plan_mode/exit.py``); the mode now set."""
-    from openprogram.runtime.events import emit_ws_frame
-    from openprogram.runtime.permissions.modes import global_default_permission
-    from openprogram.runtime.permissions.state import permission_state, update_permission
-    from openprogram.state.authority import normalize_authority
-
-    branch_id = getattr(req, "branch_id", None)
-    state = permission_state(req.session_id, branch_id=branch_id)
-    if state["mode"] != "plan":
-        return None
-    updated = update_permission(req.session_id, state.get("before_plan") or global_default_permission(), state["version"],
-                                normalize_authority(req), branch_id=branch_id)
-    # Every open window showing that branch follows, as when the owner clicks it.
-    from openprogram.runtime.context.session_database import default_db
-    active = (default_db().get_session(req.session_id) or {}).get("active_branch_id")
-    emit_ws_frame({"type": "permission_changed", "data": {
-        "session_id": req.session_id, "action": "set_permission", "mode": updated["mode"],
-        "version": updated["version"], "branch_id": branch_id or active, "active_branch_id": active}})
-    return str(updated["mode"])
 
 
 def _synced_since(records: dict, session_id: Optional[str], since: float) -> bool:

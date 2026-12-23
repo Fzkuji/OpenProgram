@@ -1,6 +1,6 @@
 <title>Goals in chat</title>
 <meta name="description" content="A Goal keeps an objective active across chat turns until an independent verification accepts it.">
-<meta name="covers" content="openprogram/programs/tools/planning/goal/ openprogram/interfaces/server/routes/execution/goal.py">
+<meta name="covers" content="openprogram/programs/tools/planning/goal/ openprogram/interfaces/server/routes/execution/goal.py openprogram/interfaces/cli/commands/conversations/goals.py">
 <h1>Goals in chat</h1>
 <p>A Goal keeps an objective active across ordinary turns of the current agent, with the conversation's tools, model, permissions and history. There is no nested working agent.</p>
 <figure>
@@ -26,7 +26,7 @@
 </ol>
 </figure>
 <h2 id="start-and-plan">Start and plan</h2>
-<p>Enter <code translate="no">/goal &lt;objective&gt;</code>, use <strong>Abilities → Programs → Tools → planning → goal → Use</strong>, or ask the agent. The objective shows as your message, labelled Goal. In the Rich REPL <code translate="no">/goal</code> starts a canonical chat execution and prints its ID.</p>
+<p>Enter <code translate="no">/goal --set &lt;objective&gt;</code>, use <strong>Abilities → Programs → Tools → planning → goal → Use</strong>, or ask the agent. The objective shows as your message, labelled Goal. In the Rich REPL <code translate="no">/goal</code> starts a canonical chat execution and prints its ID.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
@@ -43,12 +43,15 @@
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">/goal</code> or <code translate="no">/goal status</code></th><td>Reads the current state</td></tr>
+<tr><th scope="row"><code translate="no">/goal help</code></th><td>Lists controls and budget options</td></tr>
+<tr><th scope="row"><code translate="no">/goal --set &lt;objective&gt;</code></th><td>Starts a Goal even when its first word names a control. The interactive terminal also accepts <code translate="no">/goal set &lt;objective&gt;</code>. It requires an explicit start so a mistyped control only shows usage. Web chat also accepts <code translate="no">/goal &lt;objective&gt;</code>.</td></tr>
 <tr><th scope="row"><code translate="no">/goal pause</code></th><td>Saves a pause and requests cancellation of the current execution</td></tr>
 <tr><th scope="row"><code translate="no">/goal resume</code></th><td>Continues with cumulative usage</td></tr>
 <tr><th scope="row"><code translate="no">/goal verify</code></th><td>Independently verifies the latest finished work, without marking it achieved</td></tr>
 <tr><th scope="row"><code translate="no">/goal edit &lt;objective&gt;</code></th><td>Saves a new revision and pauses</td></tr>
-<tr><th scope="row"><code translate="no">/goal clear</code></th><td>Cancels the Goal</td></tr>
-<tr><th scope="row"><code translate="no">/goal budget max_tokens=10000 max_elapsed_s=3600 max_cost_usd=2</code></th><td>Token, active-seconds and cost limits; zero removes one</td></tr>
+<tr><th scope="row"><code translate="no">/goal cancel</code> or <code translate="no">/goal clear</code></th><td>Cancels the Goal and requests that its execution stop</td></tr>
+<tr><th scope="row"><code translate="no">/goal stop</code></th><td>Retries a previously saved stop request</td></tr>
+<tr><th scope="row"><code translate="no">/goal budget max_tokens=10000 max_elapsed_s=3600 max_cost_usd=2</code></th><td>Sets limits on tokens, active seconds and cost. The respective short names are <code translate="no">tokens</code>, <code translate="no">elapsed</code>, <code translate="no">cost</code>. Zero removes a limit. An invalid or duplicate setting rejects the entire change.</td></tr>
 <tr><th scope="row"><code translate="no">/goal persistent [24h] &lt;objective&gt;</code></th><td>Starts a persistent Goal: it works, rests and continues by itself until the deadline (24 hours unless a time such as <code translate="no">90m</code> or <code translate="no">2d</code> is given, 30 days at most)</td></tr>
 <tr><th scope="row"><code translate="no">/goal deadline 24h</code>, <code translate="no">/goal deadline off</code></th><td>Gives the current Goal a wall-clock deadline, or removes it. Rests count toward it; when it passes the Goal ends as budget exhausted</td></tr>
 <tr><th scope="row"><code translate="no">/goal wake</code></th><td>Ends a rest now</td></tr>
@@ -112,4 +115,13 @@
 </tbody>
 </table>
 </details>
+<h2 id="goal-cli">Manage a Goal from the command line</h2>
+<p>Use the same profile and session ID throughout. The profile’s Worker must be running. This example sets the limits before the first turn and specifies a request ID you can reuse.</p>
+<pre translate="no" tabindex="0">openprogram goals start SESSION "Review the changes" --max-tokens 10000 --max-elapsed 600 --max-cost 2 --client-request-id review-1 --json
+openprogram goals show SESSION --json</pre>
+<ul>
+<li><code translate="no">start</code> returns the admitted execution ID and <code translate="no">client_request_id</code>. Completion is reported separately. If you lose the reply, repeat the exact command with the same ID. A pending request needs more time. Changing the objective or limits under that ID causes a conflict.</li>
+<li><code translate="no">show</code> reports the Goal, execution and available controls. Use <code translate="no">budget</code> with the same limit flags to change only the supplied limits. Zero removes one Goal limit. Task limits still apply.</li>
+<li><code translate="no">pause</code> keeps the Goal for later. <code translate="no">edit</code> saves a new objective and pauses. <code translate="no">resume</code> starts an eligible Goal again. <code translate="no">cancel</code> and <code translate="no">clear</code> end it. If the Worker saved your change but could not confirm the stop, the command exits with an error. Use <code translate="no">openprogram goals stop SESSION</code> to retry the saved stop.</li>
+</ul>
 <p class="next"><a href="../reference/design/runtime/reliability/goal-and-recovery.html">Engineering design</a></p>

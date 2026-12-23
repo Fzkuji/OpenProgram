@@ -89,7 +89,7 @@ def test_sqlite_stores_wal_and_batched_cleanup(tmp_path, monkeypatch):
 
 
 def test_shadow_git_batched_add_size_cap_and_flag_filename(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     proj = tmp_path / "proj"
     proj.mkdir()
     flag_file = proj / "-dash-name.txt"
@@ -108,7 +108,7 @@ def test_shadow_git_batched_add_size_cap_and_flag_filename(tmp_path, monkeypatch
 
 
 def test_prompt_checkpoints_cache_started_cap_and_gc_intent_protection(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     sess_dir = tmp_path / "session1"
     cp = PromptCheckpoints(sess_dir)
     target = tmp_path / "work.txt"
@@ -211,7 +211,7 @@ def test_session_index_merge_context_commit_cache_and_metadata_lock(tmp_path):
 def test_project_settings_atomic_save(tmp_path, monkeypatch):
     from openprogram.state.store.project import project_store
 
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     work = tmp_path / "repo"
     work.mkdir()
     proj = project_store.resolve_project(str(work))

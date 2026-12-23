@@ -12,7 +12,7 @@
 <tr><th scope="row">账本</th><td><code translate="no">~/.openprogram/usage.db</code>，随 profile</td><td>跨会话、模型、来源和时间的总花费</td><td><code translate="no">models/usage/recorder.py</code> 的 <code translate="no">record_message</code></td></tr>
 </tbody>
 </table>
-<p class="note">三者消费者和生命周期不同，互不读写。会话 meta 是基于 git 的累计快照：不能跨会话聚合、按时间查询或按模型索引，子进程写它还会争抢 git 锁。</p>
+<p class="note">三者消费者和生命周期不同，互不读写。会话 meta 是保存在单个会话里的快照：不能跨会话聚合、按时间查询或按模型索引，子进程写它还会争抢会话锁。</p>
 
 <h2>分层</h2>
 <table class="stack fixed">
@@ -36,7 +36,10 @@
 <tr><th scope="row">在这里，不在 <code translate="no">api_registry</code></th><td>每个 provider 在 Protocol 后面各有 <code translate="no">stream_simple</code>，在那里采集要改 Protocol 或到处包装。<code translate="no">stream.py</code> 已经拿着带价格的模型和最终 usage。</td></tr>
 <tr><th scope="row">在终止事件、yield 之前，由 <code translate="no">recorded</code> 保护</th><td><code translate="no">agent_loop</code> 收到 done 就返回，生成器停在 <code translate="no">yield</code>，循环之后的代码永远不执行</td></tr>
 <tr><th scope="row">不阻塞流式</th><td>只在 done 或 error 上触发一次</td></tr>
-<tr><th scope="row">失败的回复也记录</th><td>已到达提供商、没有最终消息就结束的那次尝试可能被计费。<code translate="no">record_failed_request</code> 记下它最后一个部分消息上报的 token；没有上报时记一条 <code translate="no">tokens_known</code> 为 false、费用为 <code translate="no">unknown</code> 的事件。到达的依据是已流出内容、已上报 token，或回复静默满空闲上限；适配器的 <code translate="no">start</code> 事件不算。被拒绝的请求和在任何内容之前就断开的连接不记录。</td></tr>
+<tr><th scope="row">执行依据</th><td>空的 <code translate="no">start</code> 不能证明请求到达。任一快照中的服务端工具执行记录都能证明请求到达，包括在已有内容前插入工具或原地更新同一条消息的情况。</td></tr>
+<tr><th scope="row">中断或取消的请求</th><td>收到 <code translate="no">aborted</code> 回执后，请求只记一次。若未收到终态事件，已交付内容、已执行服务端工具、已上报用量或达到流空闲上限时，<code translate="no">record_failed_request</code> 记录这次请求。空的开始事件可能在发送前初始化零计数，仅凭这些计数不记账。</td></tr>
+<tr><th scope="row">最终用量</th><td>普通请求分别用观测到的最高累计计数和费用补齐最终回执中缺失的字段。最终回执只报 token 总量时保留先前的报价，只报费用时保留先前的 token 计数。明确上报的零只覆盖对应字段，乱序到达的中间报告不累加。作业和目标仍按各自的最终用量要求结算预留。</td></tr>
+<tr><th scope="row">用量未知</th><td>只有总量、没有计费分项或服务商报价时，费用标为未知。只报费用时，<code translate="no">tokens_known</code> 为 false。请求中止前已交付内容或执行服务端工具，但两项均未上报时，两项都标为未知。</td></tr>
 <tr><th scope="row">尽力而为</th><td>计量失败只记日志，绝不打断回复。结算预算或 Goal 回执的调用方使用严格的事件构造。</td></tr>
 <tr><th scope="row">不新增定价</th><td><code translate="no">providers/catalog/models.py</code> 的 <code translate="no">calculate_cost</code></td></tr>
 </tbody>
@@ -51,7 +54,7 @@
 <tr><th scope="row">归属</th><td><code translate="no">session_id</code>、<code translate="no">parent_session_id</code>、<code translate="no">agent_id</code>、<code translate="no">call_kind</code>、<code translate="no">call_label</code>、<code translate="no">origin_pid</code></td></tr>
 <tr><th scope="row">预算</th><td><code translate="no">job_id</code>、<code translate="no">budget_scope_id</code>、<code translate="no">reservation_id</code>、<code translate="no">request_id</code>、<code translate="no">goal_id</code>、<code translate="no">goal_revision</code>、<code translate="no">goal_session_id</code>、<code translate="no">execution_id</code></td></tr>
 <tr><th scope="row">模型</th><td><code translate="no">provider</code>、<code translate="no">api</code>、<code translate="no">model_id</code></td></tr>
-<tr><th scope="row">token</th><td><code translate="no">input_tokens</code>、<code translate="no">output_tokens</code>、<code translate="no">cache_read_tokens</code>、<code translate="no">cache_write_tokens</code>、<code translate="no">total_tokens</code>（不小于四项之和；汇总按各项相加，缓存 token 一定计入）；<code translate="no">tokens_known</code> 区分未上报和零</td></tr>
+<tr><th scope="row">token</th><td><code translate="no">input_tokens</code>、<code translate="no">output_tokens</code>、<code translate="no">cache_read_tokens</code>、<code translate="no">cache_write_tokens</code>、<code translate="no">total_tokens</code>。汇总时，逐条取上报总量和四项之和中的较大值。<code translate="no">tokens_known</code> 区分未上报和零。</td></tr>
 <tr><th scope="row">费用，美元，扁平便于 <code translate="no">SUM</code></th><td><code translate="no">cost_input</code>、<code translate="no">cost_output</code>、<code translate="no">cost_cache_read</code>、<code translate="no">cost_cache_write</code>、<code translate="no">cost_total</code>、<code translate="no">cost_source</code>（<code translate="no">model_catalog</code>、<code translate="no">configured</code>、<code translate="no">provider_reported</code>、<code translate="no">unknown</code>）</td></tr>
 <tr><th scope="row">延迟</th><td><code translate="no">first_token_ms</code> 到首个任意内容；<code translate="no">first_text_ms</code> 到首段可见文本。在 <code translate="no">streaming/first_token.py</code> 测量，随 <code translate="no">Usage</code> 携带，没有则为 <code translate="no">None</code>。参考 magpie 的 TTFT（yetone/magpie，MIT）。</td></tr>
 <tr><th scope="row">提示缓存</th><td><code translate="no">prefix_hash</code>、<code translate="no">break_at</code>、<code translate="no">break_cause</code>、<code translate="no">expected</code>：请求的缓存前缀在哪里断开、为什么（<a href="../context/cache-prefix.zh.html">提示缓存前缀</a>）</td></tr>
@@ -90,6 +93,7 @@
 <tr><th scope="row"><code translate="no">route_events</code></th><td>故障切换。不是用量，聚合不读</td></tr>
 <tr><th scope="row"><code translate="no">probe_events</code></th><td>OpenProgram 为自身发出的请求：<a href="auth/credential-validation-unification.zh.html">探测日志</a>。不是用量</td></tr>
 <tr><th scope="row"><code translate="no">prefix_baselines</code></th><td>每个提示缓存通道上一次得到回复的请求，下一次请求与它比较。不是用量</td></tr>
+<tr><th scope="row"><code translate="no">prefix_baseline_units</code></th><td>那个请求的历史单元，每行 128 个，长对话因此只写一次请求新增的部分</td></tr>
 </tbody>
 </table>
 <p>分组和过滤全是 <code translate="no">usage_hourly</code> 列的 <code translate="no">query()</code>，窗口里整小时的部分从这张表读，两头不满一小时的部分从 <code translate="no">usage_events</code> 累加，在同一个快照里完成。</p>
@@ -103,7 +107,7 @@
 <summary>Agent 方法子进程</summary>
 <ul>
 <li>子进程直接写共享数据库，带 <code translate="no">origin_pid</code>。账本是事实来源，父进程不重复计数，结果 pickle 不带用量。</li>
-<li><code translate="no">process_runner.py</code> 用 spawn：父进程已加载 PyTorch、libomp 和 Cocoa，fork 后会 SIGSEGV。spawn 不复制 contextvar，所以 <code translate="no">run_agentic_in_subprocess</code> 把 <code translate="no">snapshot()</code> 作为 <code translate="no">usage_ctx_snapshot</code> 传入，子进程在 <code translate="no">os.setpgrp()</code> 后应用。</li>
+<li><code translate="no">process_runner.py</code> 用 spawn：父进程已加载 PyTorch、libomp 和 Cocoa，fork 后会 SIGSEGV。spawn 不复制 contextvar，所以 <code translate="no">run_agent_method_in_subprocess</code> 把 <code translate="no">snapshot()</code> 作为 <code translate="no">usage_ctx_snapshot</code> 传入，子进程在 <code translate="no">os.setpgrp()</code> 后应用。</li>
 <li><code translate="no">_connect()</code> 发现 <code translate="no">os.getpid()</code> 变化就重新打开，因为句柄不能跨进程使用。</li>
 <li>SIGKILL 时已追加的事件保留且为真。被杀掉打断的调用不记录：绝不捏造。</li>
 </ul>

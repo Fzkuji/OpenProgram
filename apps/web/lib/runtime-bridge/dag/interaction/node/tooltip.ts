@@ -26,12 +26,16 @@
  
 
 import { type GNode } from "../../types";
+import { setKeySheet } from "../selection/key-sheet";
 import {
   clampText,
   kindLabel,
   tooltipRows,
 } from "./tooltip-content";
 export { bodyText as _bodyText } from "./tooltip-content";
+
+/** Dispatched when a node detail card opens so guide panels close cleanly. */
+export const DAG_DETAIL_OPEN_EVENT = "op:dag-detail-open";
 
 const SHOW_DELAY_MS = 450;   // hover-stay before the card appears
 const BRIEF_CHARS = 120;     // chars per body block, hover cut
@@ -146,6 +150,10 @@ export function expandTooltip(
   }
   _currentId = String(node.id || "");
   _detailOpen = true;
+  setKeySheet(false);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(DAG_DETAIL_OPEN_EVENT));
+  }
   tip.innerHTML = "";
   renderNodeInfo(tip, node, el, true);
   const sep = document.createElement("div");
@@ -260,26 +268,38 @@ function _appendBlock(
 function _position(tip: HTMLElement, body: HTMLElement, nodeRect: DOMRect): void {
   void body;
   tip.style.position = "fixed";
-  const tw = tip.offsetWidth;
-  const th = tip.offsetHeight;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  const pad = 8;
+  const composerEl = document.getElementById("composer-mount")?.firstElementChild as HTMLElement | null;
+  const composerTop = composerEl ? composerEl.getBoundingClientRect().top : vh;
+  const maxBottom = Math.max(
+    pad + 160,
+    Math.min(vh - pad, composerTop > pad + 120 ? composerTop - 12 : vh - pad),
+  );
+  if (tip.classList.contains("detail")) {
+    tip.style.maxHeight = `${Math.max(160, Math.min(480, Math.floor(maxBottom - pad)))}px`;
+  } else {
+    tip.style.maxHeight = "";
+  }
+  const tw = tip.offsetWidth;
+  const th = tip.offsetHeight;
 
-  // Vertical: below the node by default.
+  // Vertical: below the node by default, flip above if clipped, then 4-side clamp.
   let topPx = nodeRect.bottom + GAP;
-  if (topPx + th > vh - 6) {
+  if (topPx + th > maxBottom) {
     const aboveTop = nodeRect.top - GAP - th;
-    if (aboveTop >= 6) {
+    if (aboveTop >= pad) {
       topPx = aboveTop;
     } else {
-      topPx = Math.max(6, vh - 6 - th);
+      topPx = Math.max(pad, maxBottom - th);
     }
   }
+  topPx = Math.max(pad, Math.min(topPx, maxBottom - th));
 
-  // Horizontal: center under the node, then clamp.
+  // Horizontal: center under the node, then clamp inside [pad, vw - pad - tw].
   let leftPx = nodeRect.left + nodeRect.width / 2 - tw / 2;
-  if (leftPx + tw > vw - 6) leftPx = vw - 6 - tw;
-  if (leftPx < 6) leftPx = 6;
+  leftPx = Math.max(pad, Math.min(leftPx, vw - pad - tw));
 
   tip.style.left = leftPx + "px";
   tip.style.top = topPx + "px";

@@ -377,9 +377,9 @@ def _limited_runs_open() -> bool:
 # ── conversation.harness_link ────────────────────────────────────────────
 
 def _turn_engine(req):
-    from openprogram.runtime.harnesses import turn_engine
+    from openprogram.runtime.harnesses.execution import external_turn
 
-    return turn_engine(req)
+    return external_turn(req)
 
 
 def _runs_in_harness(request) -> bool:
@@ -397,11 +397,12 @@ def _is_harness_provider(provider) -> bool:
 def _compact_thread(provider, *, session_id: str, branch_id: str,
                     history: list[dict], model_id, on_event, cancel_event):
     from openprogram.runtime.harnesses import engine_for
+    from openprogram.runtime.harnesses.capabilities import ENGINES
 
-    compact_fn = getattr(engine_for(provider), "compact", None)
-    if not callable(compact_fn):
+    capabilities = ENGINES.get(provider)
+    if capabilities is None or not capabilities.compact:
         return None
-    return compact_fn(
+    return engine_for(provider).compact(
         session_id=session_id,
         branch_id=branch_id,
         history=history,
@@ -687,12 +688,19 @@ def _local_exec(root: Any, cmd: str) -> dict[str, Any]:
     return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
 
 
+def _file_changes(tool_name: str, arguments: Any) -> Any:
+    from openprogram.runtime.permissions import tool_profiles
+
+    return tool_profiles.file_changes(tool_name, arguments)
+
+
 def _register_runtime_parts() -> None:
     from openprogram.runtime import conversation_link, evals_link, harness_link, scheduler_link
-    from openprogram.runtime.verification.gates import register_speculative_repair_factory
+    from openprogram.runtime.verification.gates import register_file_changes, register_speculative_repair_factory
 
     evals_link.register(distill_speculative_run=_distill_speculative_run)
     register_speculative_repair_factory(_make_speculative_repair_executor)
+    register_file_changes(_file_changes)
 
     conversation_link.register(
         agent_driver=_agent_driver,

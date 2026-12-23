@@ -166,6 +166,30 @@ async def _require_peer_or_operator(
     return None, None, JSONResponse({"error": "forbidden"}, status_code=403)
 
 
+async def _require_peer_or_owner(
+    request: Request,
+    coord: MeshCoordinator,
+    *,
+    peer_permission: str | None = None,
+    operator_scope: str = "mesh:read",
+) -> tuple[dict[str, Any] | None, MeshPeer | None, JSONResponse | None]:
+    """As ``_require_peer_or_operator``, for what conversations of any computer hold.
+
+    Another computer's conversation belongs to no workspace known here, and the
+    peer takes what this node sends as this node's. An API key or another scoped
+    identity is therefore refused, whatever its scopes, before anything is read
+    or sent.
+    """
+    actor, peer, err = await _require_peer_or_operator(
+        request, coord, peer_permission=peer_permission, operator_scope=operator_scope)
+    if err is None and peer is None:
+        from openprogram.interfaces.server.rbac import limited_access
+
+        if limited_access(request.scope):
+            return None, None, JSONResponse({"error": "forbidden"}, status_code=403)
+    return actor, peer, err
+
+
 async def _read_json_obj(
     request: Request,
     *,
@@ -597,7 +621,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         include_offline: bool = True,
     ):
         coord = _coord()
-        _actor, _peer, err = await _require_peer_or_operator(
+        _actor, _peer, err = await _require_peer_or_owner(
             request,
             coord,
             peer_permission="read_projects",
@@ -633,7 +657,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
     @router.get("/api/mesh/sessions/{session_id}/messages")
     async def get_mesh_session_messages(session_id: str, request: Request, limit: int = 100):
         coord = _coord()
-        _actor, _peer, err = await _require_peer_or_operator(
+        _actor, _peer, err = await _require_peer_or_owner(
             request,
             coord,
             peer_permission="read_projects",
@@ -647,7 +671,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
     @router.post("/api/mesh/messages")
     async def post_mesh_message(request: Request):
         coord = _coord()
-        actor, peer, err = await _require_peer_or_operator(
+        actor, peer, err = await _require_peer_or_owner(
             request,
             coord,
             peer_permission="send_messages",
@@ -750,7 +774,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
     @router.post("/api/mesh/search")
     async def post_mesh_search(request: Request):
         coord = _coord()
-        _actor, peer, err = await _require_peer_or_operator(
+        _actor, peer, err = await _require_peer_or_owner(
             request,
             coord,
             peer_permission="read_projects",
@@ -786,7 +810,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
     @router.post("/api/mesh/search/federated")
     async def post_mesh_search_federated(request: Request):
         coord = _coord()
-        _actor, peer, err = await _require_peer_or_operator(
+        _actor, peer, err = await _require_peer_or_owner(
             request,
             coord,
             peer_permission="read_projects",
@@ -929,7 +953,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
     @router.get("/api/mesh/events")
     async def get_mesh_events(request: Request, once: bool = False):
         coord = _coord()
-        _actor, _peer, err = await _require_peer_or_operator(request, coord, operator_scope="mesh:read")
+        _actor, _peer, err = await _require_peer_or_owner(request, coord, operator_scope="mesh:read")
         if err is not None:
             return err
 
@@ -968,7 +992,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         from openprogram.operations.mesh.turn_stream import get_mesh_turn_stream_broker
 
         coord = _coord()
-        actor, peer, err = await _require_peer_or_operator(
+        actor, peer, err = await _require_peer_or_owner(
             request,
             coord,
             peer_permission="send_messages",
@@ -1087,7 +1111,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         from openprogram.operations.mesh.turn_stream import get_mesh_turn_stream_broker
 
         coord = _coord()
-        _actor, _peer, err = await _require_peer_or_operator(
+        _actor, _peer, err = await _require_peer_or_owner(
             request,
             coord,
             peer_permission="read_projects",
@@ -1147,7 +1171,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         from openprogram.operations.mesh.turn_stream import get_mesh_turn_stream_broker
 
         coord = _coord()
-        _actor, _peer, err = await _require_peer_or_operator(
+        _actor, _peer, err = await _require_peer_or_owner(
             request,
             coord,
             peer_permission="read_projects",
@@ -1279,6 +1303,18 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             return JSONResponse({"error": str(exc)}, status_code=400)
         except RuntimeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=503)
+
+    @router.post("/api/mesh/continuity/ports")
+    async def post_mesh_continuity_ports(request: Request):
+        """What a peer that looks for developer servers asks this computer."""
+        from openprogram.operations.mesh.continuity import collect_listening_ports
+
+        coord = _coord()
+        _actor, _peer, err = await _require_peer_or_operator(
+            request, coord, peer_permission="read_projects", operator_scope="mesh:read")
+        if err is not None:
+            return err
+        return JSONResponse({"ports": await asyncio.to_thread(collect_listening_ports, coord.store())})
 
     @router.post("/api/mesh/continuity/push")
     async def post_mesh_continuity_push(request: Request):

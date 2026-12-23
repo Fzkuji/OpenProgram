@@ -10,7 +10,9 @@ or a vision call may not reach one for a long time.
 
 Design:
   - Parent calls ``run_agent_method_in_subprocess(...)``.
-  - We spawn (mp.get_context("spawn")) and pass snapshotted ContextVars,
+  - The process is one that waits with the runtime loaded
+    (``prepared_process``), or a new one. We spawn
+    (mp.get_context("spawn")) and pass snapshotted ContextVars,
     registry/sandbox/usage state explicitly so Cocoa/libomp/libdispatch stay safe.
   - Child puts itself in its own process group (``os.setpgrp``) so
     ``os.killpg(pgid, SIGKILL)`` reaches every grandchild (e.g. a
@@ -40,6 +42,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from openprogram.runtime.conversation import prepared_process
 from openprogram.runtime.conversation.surface_context import (
     page_cleanup_failure as _page_cleanup_failure,
 )
@@ -417,6 +420,9 @@ def _child_entry(
     detached: bool = False,
     call_identity: Optional[dict] = None,
 ) -> None:
+    # A new interpreter: the tool's own commands start here.
+    from openprogram.host._platform import process_launcher
+    process_launcher.install()
     # This process keeps a read-only view of the run tables. Its progress goes
     # in its own log; run state changes through its parent.
     from openprogram.runtime.execution.store.run_tables import this_process_only_reads_run_tables
@@ -515,13 +521,12 @@ def _child_entry(
     # Marker so the wrapper inside the child uses orig_execute directly
     # instead of recursing into another subprocess.
     os.environ["OPENPROGRAM_IN_AGENTIC_SUBPROCESS"] = "1"
-    # Spawn context: re-import openprogram so the agent_tools registry
-    # populates in this fresh interpreter (the Program host loads the
-    # Programs on first use, through the root package's loader).
+    # Spawn context: this interpreter registers the Programs itself. Loading
+    # the host does; listing them for a model (``agent_tools``) would also look
+    # for every outside agent on the machine, with a login shell.
     try:
-        import openprogram  # noqa: F401
         from openprogram.runtime import program_host
-        program_host.host().agent_tools()  # force registration
+        program_host.host()
     except Exception:
         # The tool may still run; a missing registry shows up as an unknown tool.
         _log.warning("agent tool registry warm-up failed in subprocess", exc_info=True)
@@ -695,7 +700,7 @@ def _child_entry(
 
         import asyncio
         from openprogram.runtime.agent.scopes.state import (
-            _render_range_override,
+            _render_range_override, on_first_body,
         )
         loop = asyncio.new_event_loop()
         render_range_token = _render_range_override.set(render_range)
@@ -742,9 +747,11 @@ def _child_entry(
                 ) if attempt_id is not None else nullcontext()
             )
             with binding, question_binding:
+                on_first_body(lambda: _on_event(prepared_process.loaded_modules()))
                 result = loop.run_until_complete(
                     wrapped.execute(call_id, dict(kwargs or {}), None, None)
                 )
+                _on_event(prepared_process.loaded_modules(ended=True))
         finally:
             _render_range_override.reset(render_range_token)
             try:
@@ -981,6 +988,46 @@ def _capture_sandbox_snapshot() -> dict:
     from openprogram.host.sandbox import policy_snapshot
     return policy_snapshot()
 
+
+def _process_for(
+    tool_name: str, cancel_event: Any, call: tuple, parent_call_id: str | None, context: tuple,
+) -> tuple[Any, Any, Any, Any] | None:
+    """The process that runs a call, and its queues for events, answers and the stop.
+
+    ``None`` when the call was cancelled while a prepared process was still loading.
+
+    ``call``, ``parent_call_id`` and ``context`` are what ``_child_entry`` takes
+    before, between and after the queues.
+    """
+    prepared = prepared_process.take(tool_name, cancel_event)
+    if prepared is not None:
+        if prepared.run((call, parent_call_id, context)):
+            return prepared.process, prepared.event_queue, prepared.answer_queue, prepared.stop_queue
+        prepared.discard()
+    if cancel_event is not None and cancel_event.is_set():
+        return None
+    # ``spawn`` (not fork) because the parent worker has already loaded
+    # PyTorch/libomp + (potentially) Cocoa frameworks; fork()'ing leaves
+    # libdispatch / libomp in an unsafe state and the child SIGSEGVs the
+    # first time it does a BLAS call.
+    ctx = mp.get_context("spawn")
+    event_queue: mp.Queue = ctx.Queue()
+    # parent→child answer channel (user-input-requests.md Phase 2): the
+    # child blocks in runtime.ask; the parent routes the user's reply back
+    # through this queue so the child's local registry can wake the call.
+    answer_queue: mp.Queue = ctx.Queue()
+    # parent→child stop channel: one message stops what the child runs
+    # (``_stop_when_told``).
+    stop_queue: mp.Queue = ctx.Queue()
+    p = ctx.Process(
+        target=_child_entry,
+        args=(*call, event_queue, parent_call_id, answer_queue, stop_queue, *context),
+        daemon=False,
+    )
+    p.start()
+    return p, event_queue, answer_queue, stop_queue
+
+
 def run_agent_method_in_subprocess(
     *,
     tool_name: str,
@@ -1055,20 +1102,6 @@ def run_agent_method_in_subprocess(
 
     result_dir = tempfile.mkdtemp(prefix="op_subproc_")
     result_path = os.path.join(result_dir, "result.pkl")
-    # ``spawn`` (not fork) because the parent worker has already loaded
-    # PyTorch/libomp + (potentially) Cocoa frameworks; fork()'ing leaves
-    # libdispatch / libomp in an unsafe state and the child SIGSEGVs the
-    # first time it does a BLAS call. Spawn pays a one-time ~1s import
-    # cost but is rock-stable.
-    ctx = mp.get_context("spawn")
-    event_queue: mp.Queue = ctx.Queue()
-    # parent→child answer channel (user-input-requests.md Phase 2): the
-    # child blocks in runtime.ask; the parent routes the user's reply back
-    # through this queue so the child's local registry can wake the call.
-    answer_queue: mp.Queue = ctx.Queue()
-    # parent→child stop channel: one message stops what the child runs
-    # (``_stop_when_told``).
-    stop_queue: mp.Queue = ctx.Queue()
 
     # Snapshot the parent's UsageContext so the child can restore it after
     # spawn (spawn doesn't copy contextvars). Best-effort — the child
@@ -1087,20 +1120,24 @@ def run_agent_method_in_subprocess(
 
     function_log_path, function_policy = (
         _function_process_settings(session_id, eid, attempt_id) if keeps_steps else (None, None))
-    p = ctx.Process(
-        target=_child_entry,
-        args=(tool_name, dict(kwargs or {}), session_id, anchor_msg_id,
-              work_dir, result_path, event_queue, parent_call_id,
-              answer_queue, stop_queue, response_format_snapshot,
-              render_range, usage_ctx_snapshot, sandbox_policy_snapshot,
-              authority, permission_rules_snapshot, surface_context_snapshot,
-              provider, model, eid, attempt_id, generation, model_setup_error,
-              original_owner_input, permission_mode_snapshot,
-              _link_registration_modules(), function_log_path, function_policy, detached,
-              call_identity),
-        daemon=False,
+    given = _process_for(
+        tool_name, cancel_event,
+        (tool_name, dict(kwargs or {}), session_id, anchor_msg_id, work_dir, result_path),
+        parent_call_id,
+        (response_format_snapshot,
+         render_range, usage_ctx_snapshot, sandbox_policy_snapshot,
+         authority, permission_rules_snapshot, surface_context_snapshot,
+         provider, model, eid, attempt_id, generation, model_setup_error,
+         original_owner_input, permission_mode_snapshot,
+         _link_registration_modules(), function_log_path, function_policy, detached,
+         call_identity),
     )
-    p.start()
+    if given is None:
+        shutil.rmtree(result_dir, ignore_errors=True)
+        close_records("cancelled")
+        prepared_process.prepare_next()
+        return {"killed": True}
+    p, event_queue, answer_queue, stop_queue = given
 
     running = _Running(p, stop_queue)
     with _active_lock:
@@ -1152,6 +1189,8 @@ def run_agent_method_in_subprocess(
     worker_call_server = WorkerCallServer(answer_queue, p.is_alive)
 
     def _handle(env) -> None:
+        if prepared_process.note_modules(env):
+            return
         try:
             progress.record(env)
         except Exception:
@@ -1244,15 +1283,6 @@ def run_agent_method_in_subprocess(
             except Exception:
                 logging.getLogger(__name__).debug("forwarded %s report failed", forwarded.kind, exc_info=True)
             return
-        if isinstance(env, dict) and env.get("type") == "goal_update":
-            try:
-                sid = str((env.get("data") or {}).get("session_id") or "")
-                if sid:
-                    from openprogram.runtime.context.session_database import default_db
-                    default_db().invalidate_cache(sid)
-            except Exception:
-                # Cache refresh only; the next read reloads from disk.
-                _log.debug("goal cache invalidation failed for execution %s", eid, exc_info=True)
         # execution_stream.v1: parent validates identity against the launch
         # record, then forwards. Do not reallocate revision here.
         if (
@@ -1457,6 +1487,7 @@ def run_agent_method_in_subprocess(
         out["page_cleanup_result"] = cleanup_result
     if out.get("incompatible") and attempt_id is not None:
         _pause_incompatible_function(eid, attempt_id)
+    prepared_process.prepare_next()
     return out
 
 

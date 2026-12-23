@@ -28,7 +28,16 @@ export interface RowActions {
   clearSelection: () => void;
 }
 
-export interface NamedProject { id: string; name: string }
+/** A project a chat can be moved to, as the move menus list it. */
+export interface MoveTarget {
+  id: string;
+  name: string;
+  /** The parent folder that tells it from its like on the same computer. */
+  parent?: string;
+  is_default?: boolean;
+  machine_id?: string;
+  machine_name?: string;
+}
 
 /** What the list's rows read beside their own conversation. A change here
  *  reaches the rows that are drawn; a change of a conversation goes to its
@@ -46,8 +55,10 @@ export interface ListState {
   /** The names of the user's groups, for a row's menu. */
   groups: readonly string[];
   /** Where chats can be moved; none with a single project. */
-  projects?: readonly NamedProject[];
-  projectOf: (id: string) => NamedProject | undefined;
+  projects?: readonly MoveTarget[];
+  projectOf: (id: string) => MoveTarget | undefined;
+  /** The computer whose OpenProgram keeps a chat, "" for this one. */
+  keeperOf: (id: string) => string;
   /** Set where rows are dragged between projects. */
   dragProps?: (id: string, projectId: string) => ChatRowProps;
   /** By state the rows have a second line and a time (epoch seconds: now). */

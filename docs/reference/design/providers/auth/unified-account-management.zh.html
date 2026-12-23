@@ -34,11 +34,12 @@
 <thead><tr><th scope="col">错误</th><th scope="col">凭据</th><th scope="col">请求</th></tr></thead>
 <tbody>
 <tr><th scope="row">429，Retry-After ≤ 5 秒</th><td>不变</td><td>同一个凭据再试一次</td></tr>
-<tr><th scope="row">429</th><td><code translate="no">cooling</code>，时长按 Retry-After，否则 60 秒起每次翻倍，最多 15 分钟</td><td>下一个可用的</td></tr>
+<tr><th scope="row">429</th><td><code translate="no">cooling</code>，时长按 Retry-After，否则 60 秒起每次翻倍，最多 15 分钟。同时在途的请求被同一个限制拒绝，只算一次</td><td>下一个可用的</td></tr>
 <tr><th scope="row">额度或余额</th><td><code translate="no">quota</code>，到服务给的重置时间，否则 24 小时</td><td>下一个可用的</td></tr>
 <tr><th scope="row">401，或指明密钥的 403</th><td>登录先刷新一次（只在这里，adapter 不再刷新）；之后 <code translate="no">invalid_key</code> 或 <code translate="no">needs_login</code></td><td>刷新后用同一个，否则下一个；密钥全部被拒：<a href="credential-model.zh.html#request">改走同厂商的另一个接入点</a></td></tr>
 <tr><th scope="row">其他 403</th><td>关于模型的 403（验证、组织）封这个模型；关于地区或策略的不动密钥</td><td>下一个可用的，或报错</td></tr>
 <tr><th scope="row">登录账号以 400 拒绝推理强度</th><td>不冷却；一小时内在该模型上排在可能接受该强度的其他凭据之后</td><td>下一个可能接受的；都不接受：报错并列出它接受的强度，绝不暗中降低强度</td></tr>
+<tr><th scope="row">登录续期时连不上令牌服务，或收到 429、5xx</th><td>不变</td><td>下一个可用的；都没有：按网络失败处理并重发（<a href="../reliability/error-and-timeout-mechanism.zh.html">错误与超时</a>）</td></tr>
 <tr><th scope="row">模型被拒</th><td>这个模型封 24 小时</td><td>下一个可用的</td></tr>
 <tr><th scope="row">5xx、网络</th><td>不变</td><td>同一个凭据退避重试两次</td></tr>
 <tr><th scope="row">都不可用</th><td>—</td><td>60 秒内有恢复的就等，刚失败的那个也算（只有一个密钥遇到 429 会等它冷却完）；否则走模型回退；再否则报错，列出每个凭据的状态</td></tr>

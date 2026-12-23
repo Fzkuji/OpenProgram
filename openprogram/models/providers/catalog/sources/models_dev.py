@@ -368,24 +368,18 @@ def _write_disk_cache(data: dict[str, Any]) -> None:
 
 
 def _read_disk_cache() -> dict[str, Any]:
-    import json
+    from openprogram.host._platform import json_codec
 
     path = None
     try:
         path = _disk_cache_path()
-        raw = path.read_bytes()
-        data = None
-        try:
-            import orjson
-            data = orjson.loads(raw)
-        except (ImportError, ValueError):
-            data = json.loads(raw.decode("utf-8"))
+        data = json_codec.loads(path.read_bytes())
         if not isinstance(data, dict):
             raise TypeError("models.dev cache must be an object")
         return _slim(data)
     except FileNotFoundError:
         return {}
-    except (OSError, TypeError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, TypeError, ValueError) as exc:
         _logger.warning(
             "provider metadata load failed",
             extra={

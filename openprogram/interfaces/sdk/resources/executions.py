@@ -332,14 +332,12 @@ class AsyncExecutions(Resource):
         command_id: str | None = None,
     ) -> dict[str, Any]:
         """Stop the execution. A workflow run stops with ``op.workflows.runs.cancel``."""
-        body = {
-            "type": "execution.command",
-            "action": "execution.cancel",
-            "command_id": command_id or f"sdk_cancel_{uuid.uuid4().hex}",
-            "execution_id": execution_id,
-            "expected_version": max(0, int(expected_version)),
-            "payload": {},
-        }
+        from openprogram.runtime.execution.control.command_schema import CancelCommand, command_frame
+
+        body = command_frame(
+            CancelCommand, command_id=command_id or f"sdk_cancel_{uuid.uuid4().hex}", execution_id=execution_id,
+            expected_version=max(0, int(expected_version)), payload={},
+        )
         connection = await self._connected()
         res = await connection.http("POST", "/api/execution/cancel", body=body)
         return res if isinstance(res, dict) else {"data": res}

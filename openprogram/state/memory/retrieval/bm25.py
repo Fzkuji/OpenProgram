@@ -1,85 +1,38 @@
-"""Local event-level BM25 retrieval over the memory workspace.
+"""Keyword ranking of the memory's paragraphs, by BM25+.
 
-The index is deliberately lexical: it uses no embedding model or vector store.
-Topic files are indexed; timeline files are excluded because they duplicate
-topic events, and the conversations a Topic cites stay in the chat history.
-
-Topic files are read by the one lenient reader, ``read_topic_file``; this
-module only turns the units it returns into events. An event is one cited
-claim of a block: a paragraph citing two things in two places is two
-events, ``<block>:1`` and ``<block>:2``. A paragraph that cites nothing (a
-person's note, a file another tool wrote) is one event under its own ID,
-with no refs and its ``origin`` saying where it came from.
+It uses no embedding model and no vector store. The words come from
+:mod:`.words`, the paragraphs and their entries from :mod:`.index`; this module
+scores them. A search reads only the entries of the words of the message: of
+``MOST_TERMS`` words at most, and about ``MOST_ENTRIES`` entries, however large
+the memory or the message.
 """
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
-import threading
-from dataclasses import asdict, dataclass
-from datetime import date, timedelta
+import sqlite3
+from collections.abc import Sequence
+from dataclasses import asdict
+from datetime import date
 from pathlib import Path
 from typing import Any
 
-from ..markdown.models import MemoryUnit
-from ..markdown.parser import read_topic_file, settle_ids, topic_files
 from ..workspace_layout import runtime_dir
+from .events import MemoryEvent, path_prefix_of, time_window
+from .index import EVENT, TopicIndex, event_of, has_topics, place_words
+from .words import content_terms, search_terms, tokenize
 
-_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
-_CAMEL_SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
-# Scripts written without spaces, where a whole run would otherwise become one
-# token: CJK ideographs (plus extensions A/B and compatibility), hiragana,
-# katakana and hangul syllables.
-_UNSEGMENTED_RE = re.compile(
-    r"[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯]"
-    r"|[\U00020000-\U0002a6df]"
-)
 _DATE_RE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
-_TEMPORAL_VALUE_RE = re.compile(r"\d{4}(?:-\d{2}(?:-\d{2})?)?")
-_COMMENT_RE = re.compile(r"<!--.*?-->")
-_MARKDOWN_LINK_RE = re.compile(r"\[([^]]+)\]\(([^)]+)\)")
-
-
-@dataclass(frozen=True)
-class MemoryEvent:
-    event_id: str
-    path: str
-    line: int
-    headings: list[str]
-    date: str
-    dates: list[str]
-    content: str
-    refs: list[str]
-    # ``cited``, ``person`` or ``outside``: see ``MemoryUnit.origin``.
-    origin: str = "cited"
-
-
-def tokenize(text: str) -> list[str]:
-    """Tokenize lexical text without language-model dependencies.
-
-    Space-delimited scripts split on word boundaries; mixed-case identifiers
-    (``camelCase`` / ``PascalCase``) additionally emit sub-tokens while keeping
-    the folded whole token first. Scripts written without spaces are additionally
-    indexed per character and as adjacent pairs.
-    """
-    tokens = []
-    for token in _WORD_RE.findall(text):
-        folded = token.casefold()
-        tokens.append(folded)
-        if token.isascii() and any("A" <= ch <= "Z" for ch in token) and any("a" <= ch <= "z" for ch in token):
-            parts = _CAMEL_SPLIT_RE.findall(token)
-            if len(parts) >= 2:
-                tokens.extend(part.casefold() for part in parts if part)
-        characters = _UNSEGMENTED_RE.findall(folded)
-        if len(characters) < 2 or len(characters) != len(folded):
-            continue
-        tokens.extend(characters)
-        tokens.extend(
-            first + second
-            for first, second in zip(characters, characters[1:])
-        )
-    return tokens
+#: The words of a message that are looked up. Of a longer one the first and the
+#: last count: a request stands before or after what was pasted.
+MOST_TERMS = 64
+_LAST_TERMS = 16
+#: Places in the texts that one search reads, the rarest words first: about 50 ms. A word beyond that stands in so many
+#: paragraphs that it hardly tells them apart, and counts only for the share of the message a result holds.
+MOST_ENTRIES = 30_000
+_K1, _B, _DELTA = 1.5, 0.75, 1.0
 
 
 def recency_boost(
@@ -145,349 +98,44 @@ def bm25plus_scores(
     return scores
 
 
-#: Words that say nothing about a subject: function words, and what a person
-#: types to acknowledge or keep a conversation going ("ok", "继续").
-STOPWORDS = frozenset("""
-a an the and or but if so of to in on at for with from by about as into onto
-is are was were be been being am do does did done have has had will would
-can could should shall may might must it its this that these those there here
-i me my mine you your yours we us our he she they them their his her
-what which who whom whose how why when where
-not no yes yeah yep ok okay okey k kk sure fine cool great nice good thanks
-thank thx ty please pls continue go keep going on next again more also too
-just now then let lets hi hello hey done right alright
-""".split()) | frozenset({
-    "继续", "好的", "好吧", "好", "嗯", "嗯嗯", "哦", "噢", "行", "行吧", "可以",
-    "对", "对的", "是的", "谢谢", "多谢", "收到", "明白", "知道了", "没问题",
-    "请", "一下", "然后", "接着", "下一步", "开始",
-})
-#: Characters of unsegmented scripts that only bind a sentence together.
-_STOP_CHARACTERS = frozenset("的了吗呢吧啊呀嘛")
-#: The multi-character fillers, longest first, cut out of a Chinese run.
-_RUN_FILLERS = sorted(
-    (word for word in STOPWORDS if _UNSEGMENTED_RE.match(word) and len(word) > 1),
-    key=len, reverse=True,
-)
-
-
-def content_terms(text: str) -> list[str]:
-    """The words of ``text`` that name something, as index tokens.
-
-    Stopwords and fillers are left out. A run of an unsegmented script loses
-    its fillers and binding characters first, and the pieces left become
-    their adjacent pairs (a lone character stands as itself), the same
-    pairs ``tokenize`` indexes. Empty for "ok 继续" or "thanks": a message
-    that names nothing.
-    """
-    terms: list[str] = []
-    for token in _WORD_RE.findall(text):
-        word = token.casefold()
-        if word in STOPWORDS:
-            continue
-        characters = _UNSEGMENTED_RE.findall(word)
-        if len(characters) != len(word):
-            terms.append(word)
-            continue
-        for filler in _RUN_FILLERS:
-            word = word.replace(filler, " ")
-        for piece in "".join(
-            " " if char in _STOP_CHARACTERS else char for char in word
-        ).split():
-            if piece in STOPWORDS:
-                continue
-            if len(piece) == 1:
-                terms.append(piece)
-            else:
-                terms.extend(a + b for a, b in zip(piece, piece[1:]))
-    return list(dict.fromkeys(terms))
-
-
-def _clean_markdown(text: str) -> str:
-    text = _MARKDOWN_LINK_RE.sub(r"\1", text)
-    text = _COMMENT_RE.sub(" ", text)
-    return " ".join(text.split())
-
-
-def temporal_bounds(value: str) -> tuple[date, date]:
-    """Expand a year, month, or day to a half-open calendar interval."""
-    value = str(value).strip()
-    if not _TEMPORAL_VALUE_RE.fullmatch(value):
-        raise ValueError(f"invalid temporal value: {value}")
-    parts = value.split("-")
-    year = int(parts[0])
-    try:
-        if len(parts) == 1:
-            return date(year, 1, 1), date(year + 1, 1, 1)
-        month = int(parts[1])
-        start = date(year, month, int(parts[2]) if len(parts) == 3 else 1)
-        if len(parts) == 3:
-            return start, start + timedelta(days=1)
-        end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
-        return start, end
-    except ValueError as error:
-        raise ValueError(f"invalid temporal value: {value}") from error
-
-
-def _normalize_path_prefix(path_prefix: str) -> str:
-    """Resolve a search prefix against the indexed roots.
-
-    A prefix may name the root ("topics"), a path under it
-    ("topics/tooling"), or a path relative to topics ("tooling"). Compare the
-    bare root name, not the slash-stripped string: stripping "topics/" down to
-    "topics" and then testing for a "topics/" prefix fails, which silently
-    rewrote the most common query into "topics/topics" and matched nothing.
-    """
-    normalized = path_prefix.strip().strip("/")
-    if not normalized:
-        return ""
-    head = normalized.split("/", 1)[0]
-    if head == "topics":
-        return normalized
-    return f"topics/{normalized}"
-
-
-def event_matches_path_prefix(event_path: str, normalized: str) -> bool:
-    return event_path.startswith(normalized)
-
-
-def _query_time_window(
-    date_from: str | None, date_to: str | None
-) -> tuple[date | None, date | None] | None:
-    if not date_from and not date_to:
-        return None
-    try:
-        start = temporal_bounds(date_from)[0] if date_from else None
-    except ValueError as error:
-        raise ValueError(f"invalid date_from: {date_from}") from error
-    try:
-        end = temporal_bounds(date_to)[1] if date_to else None
-    except ValueError as error:
-        raise ValueError(f"invalid date_to: {date_to}") from error
-    if start is not None and end is not None and start >= end:
-        raise ValueError("date_from must not be after date_to")
-    return start, end
-
-
-def _event_overlaps_window(
-    event: MemoryEvent, window: tuple[date | None, date | None] | None
-) -> bool:
-    if window is None:
-        return True
-    query_start, query_end = window
-    for value in event.dates:
-        try:
-            event_start, event_end = temporal_bounds(value)
-        except ValueError:
-            continue
-        if (query_end is None or event_start < query_end) and (
-            query_start is None or query_start < event_end
-        ):
-            return True
-    return False
-
-
-def unit_events(units: list[MemoryUnit]) -> list[MemoryEvent]:
-    """Every paragraph of ``units`` as events: one per cited claim, or one
-    for the whole paragraph when it cites nothing.
-
-    Whatever a Topic file holds is memory and is found by search; whether
-    it cites is said in the result, not decided by admission. A merged
-    paragraph is one unit per absorbed ID; its events go under the last,
-    its own.
-    """
-    own: dict[tuple[str, int], MemoryUnit] = {}
-    for unit in units:
-        own[(unit.topic_path, unit.created_order)] = unit
-    events = []
-    for unit in own.values():
-        if not unit.source_refs:
-            content = _clean_markdown(unit.content)
-            if content:
-                events.append(MemoryEvent(
-                    event_id=unit.memory_id,
-                    path=f"topics/{unit.topic_path}",
-                    line=unit.line,
-                    headings=list(unit.headings),
-                    date="",
-                    dates=[],
-                    content=content,
-                    refs=[],
-                    origin=unit.origin,
-                ))
-            continue
-        claims: dict[int, list] = {}
-        for annotation in unit.evidence:
-            claims.setdefault(annotation.claim, []).append(annotation)
-        for claim, annotations in sorted(claims.items()):
-            dates = list(dict.fromkeys(a.when for a in annotations if a.when))
-            refs = list(dict.fromkeys(
-                ref for a in annotations for ref in a.source_refs
-            ))
-            content = _clean_markdown(annotations[0].quote)
-            if not content or not refs:
-                continue
-            if dates and not content.startswith("["):
-                content = f"[{'; '.join(dates)}] {content}"
-            events.append(MemoryEvent(
-                event_id=f"{unit.memory_id}:{claim}",
-                path=f"topics/{unit.topic_path}",
-                line=unit.line,
-                headings=list(unit.headings),
-                date=dates[0] if dates else "",
-                dates=dates,
-                content=content,
-                refs=refs,
-            ))
-    return events
-
-
-def topic_events(memory_dir: Path, files: dict[str, Path]) -> list[MemoryEvent]:
-    """Every event of the indexable ``files`` (keyed ``topics/...``)."""
-    from ..management.ownership import outside_paths
-
-    topics = Path(memory_dir).resolve() / "topics"
-    try:
-        outside = outside_paths(Path(memory_dir).resolve())
-    except Exception:  # noqa: BLE001 - provenance never stops recall
-        outside = set()
-    read = [
-        (
-            relative.removeprefix("topics/"),
-            read_topic_file(
-                path, topics,
-                outside=relative.removeprefix("topics/") in outside,
-            )[0],
-        )
-        for relative, path in sorted(files.items())
-    ]
-    return unit_events(settle_ids(read).units)
-
-
-def _indexable_files(
-    memory_dir: Path,
-    files: list[Path] | tuple[Path, ...] | None = None,
-) -> dict[str, Path]:
-    root = memory_dir.resolve()
-    candidates = topic_files(root / "topics") if files is None else iter(files)
-
-    result = {}
-    for candidate in candidates:
-        path = Path(candidate)
-        path = (root / path).resolve() if not path.is_absolute() else path.resolve()
-        try:
-            relative = path.relative_to(root)
-        except ValueError as error:
-            raise ValueError("index path escapes memory workspace") from error
-        if (
-            len(relative.parts) >= 2
-            and relative.parts[0] == "topics"
-            and path.suffix.lower() == ".md"
-            and path.is_file()
-            and not path.is_symlink()
-        ):
-            result[relative.as_posix()] = path
-    return result
-
-
 class MemoryBM25Index:
-    """Incrementally parsed local Topic BM25 index with inverted posting lists."""
+    """Search in one memory workspace; its index follows the Topic files."""
 
-    def __init__(
-        self,
-        memory_dir: str | Path,
-        *,
-        files: list[Path] | tuple[Path, ...] | None = None,
-        recency_half_life_days: float | None = None,
-    ):
+    def __init__(self, memory_dir: str | Path, *, recency_half_life_days: float | None = None):
         self.memory_dir = Path(memory_dir).resolve()
-        self.topics_dir = self.memory_dir / "topics"
-        self._visible_files = None if files is None else tuple(files)
         self._recency_half_life_days = recency_half_life_days
-        self._lock = threading.RLock()
-        self.events: list[MemoryEvent] = []
-        self._doc_tokens: list[list[str]] = []
-        self._doc_token_sets: list[set[str]] = []
-        self._doc_lengths: list[int] = []
-        self._postings: dict[str, list[tuple[int, int]]] = {}
-        self._date_postings: dict[str, list[int]] = {}
-        # A per-file cache from before the one reader; reading the whole
-        # tree costs tens of milliseconds, and ``inspect`` keeps the index
-        # until the workspace changes.
-        stale = self.memory_dir / f"{runtime_dir(self.memory_dir).name}-bm25.json"
-        if files is None and stale.is_file():
-            try:
-                stale.unlink()
-            except OSError:
-                pass
-        self.refresh()
+        self._index: TopicIndex | None = None
+        self._followed = False
 
-    def refresh(self) -> None:
-        with self._lock:
-            self.events = topic_events(
-                self.memory_dir,
-                _indexable_files(self.memory_dir, self._visible_files),
-            )
-            self._build_inverted_index()
+    def refresh(self, wait: float | None = None) -> bool:
+        """Bring the index up to the files, in about ``wait`` seconds. Whether it holds all of them."""
+        there = TopicIndex.place(self.memory_dir).exists()
+        if not there:
+            self._index = None      # the workspace was removed, and may have been made again since
+        if self._index is None and (there or has_topics(self.memory_dir)):
+            # An empty memory gets no file: looking something up leaves no trace.
+            self._index = TopicIndex.at(self.memory_dir)
+            # The index that versions before the one in SQLite kept beside the workspace.
+            stale = self.memory_dir / f"{runtime_dir(self.memory_dir).name}-bm25.json"
+            with contextlib.suppress(OSError):
+                stale.unlink(missing_ok=True)
+        self._followed = True
+        return self._index is None or self._index.follow(wait)
 
-    def _build_inverted_index(self) -> None:
-        doc_tokens: list[list[str]] = []
-        doc_token_sets: list[set[str]] = []
-        doc_lengths: list[int] = []
-        postings: dict[str, list[tuple[int, int]]] = {}
-        date_postings: dict[str, list[int]] = {}
-        for idx, event in enumerate(self.events):
-            tokens = tokenize(self._search_text(event))
-            doc_tokens.append(tokens)
-            doc_token_sets.append(set(tokens))
-            doc_lengths.append(len(tokens))
-            counts: dict[str, int] = {}
-            for tok in tokens:
-                counts[tok] = counts.get(tok, 0) + 1
-            for tok, freq in counts.items():
-                postings.setdefault(tok, []).append((idx, freq))
-            if event.date:
-                date_postings.setdefault(event.date, []).append(idx)
-        self._doc_tokens = doc_tokens
-        self._doc_token_sets = doc_token_sets
-        self._doc_lengths = doc_lengths
-        self._postings = postings
-        self._date_postings = date_postings
+    @property
+    def index(self) -> TopicIndex | None:
+        if not self._followed:
+            self.refresh()
+        return self._index
+
+    @property
+    def events(self) -> list[MemoryEvent]:
+        return self.index.events() if self.index is not None else []
 
     @staticmethod
     def _search_text(event: MemoryEvent) -> str:
-        path = event.path.removeprefix("topics/").replace("/", " ").replace("_", " ")
-        headings = " ".join(event.headings)
-        return f"{event.content} {path} {headings} {' '.join(event.dates)}"
-
-    @staticmethod
-    def _rule_adjustment(event: MemoryEvent, query: str, tokens: list[str]) -> tuple[float, list[str]]:
-        adjustment = 0.0
-        reasons: list[str] = []
-        content_tokens = set(tokenize(event.content))
-        path_tokens = set(tokenize(event.path + " " + " ".join(event.headings)))
-        significant = {token for token in tokens if len(token) >= 3}
-
-        entity_hits = significant & content_tokens
-        if entity_hits:
-            bonus = min(0.18, 0.03 * len(entity_hits))
-            adjustment += bonus
-            reasons.append("exact_terms=" + ",".join(sorted(entity_hits)[:5]))
-
-        path_hits = significant & path_tokens
-        if path_hits:
-            bonus = min(0.15, 0.05 * len(path_hits))
-            adjustment += bonus
-            reasons.append("path_heading=" + ",".join(sorted(path_hits)[:4]))
-
-        query_dates = set(_DATE_RE.findall(query))
-        if query_dates and event.date in query_dates:
-            adjustment += 0.12
-            reasons.append("exact_date")
-
-        if event.refs:
-            adjustment += 0.02
-            reasons.append("source_grounded")
-        return adjustment, reasons
+        """All that is indexed of an event."""
+        return f"{event.content} {place_words(event)} {' '.join(event.dates)}"
 
     def search(
         self,
@@ -500,152 +148,182 @@ class MemoryBM25Index:
         rerank: bool = True,
         refresh_index: bool = True,
         recency_half_life_days: float | None = None,
+        wait: float | None = None,
     ) -> list[dict[str, Any]]:
+        """The events that match ``query`` best, with how each score came about.
+
+        ``wait`` limits how long new files are read before the search begins.
+        """
+        window = time_window(date_from, date_to)
         if refresh_index:
-            self.refresh()
-        query_tokens = tokenize(query)
-        if not query_tokens or not self.events:
+            self.refresh(wait)
+        index = self.index
+        asked = _chosen(search_terms(query))
+        if index is None or not asked:
             return []
+        half_life = self._recency_half_life_days if recency_half_life_days is None else recency_half_life_days
+        where, values = limits(path_prefix_of(path_prefix) if path_prefix else "", window)
+        names = set(content_terms(query))
+        return index.ask(lambda db: _ranked(
+            db, asked, names, set(_DATE_RE.findall(query)) if rerank else set(), where, values,
+            max(1, min(int(top_k), 50)), rerank, half_life))
 
-        time_window = _query_time_window(date_from, date_to)
-        normalized_prefix = _normalize_path_prefix(path_prefix) if path_prefix else None
-        with self._lock:
-            events = self.events
-            doc_lengths = self._doc_lengths
-            doc_token_sets = self._doc_token_sets
-            postings = self._postings
-            date_postings = self._date_postings
 
-        allowed_indices: list[int] = []
-        allowed_set: set[int] = set()
-        for idx, event in enumerate(events):
-            if normalized_prefix and not event_matches_path_prefix(event.path, normalized_prefix):
-                continue
-            if not _event_overlaps_window(event, time_window):
-                continue
-            allowed_indices.append(idx)
-            allowed_set.add(idx)
-        if not allowed_indices:
-            return []
+def _chosen(terms: list[str]) -> list[str]:
+    if len(terms) <= MOST_TERMS:
+        return terms
+    return terms[:MOST_TERMS - _LAST_TERMS] + terms[-_LAST_TERMS:]
 
-        total = len(allowed_indices)
-        average = (sum(doc_lengths[idx] for idx in allowed_indices) / total) or 1.0
-        k1, b, delta = 1.5, 0.75, 1.0
 
-        raw_scores: dict[int, float] = {}
-        for term in query_tokens:
-            term_postings = postings.get(term)
-            if not term_postings:
-                continue
-            filtered = [(idx, freq) for idx, freq in term_postings if idx in allowed_set]
-            if not filtered:
-                continue
-            idf = math.log((total + 1) / len(filtered))
-            for idx, frequency in filtered:
-                norm = k1 * (1 - b + b * doc_lengths[idx] / average)
-                raw_scores[idx] = raw_scores.get(idx, 0.0) + idf * (
-                    delta + frequency * (k1 + 1) / (norm + frequency)
-                )
+def limits(prefix: str, window: tuple[date | None, date | None] | None) -> tuple[str, dict[str, Any]]:
+    """The events a search may return, as a condition on ``event`` and its values."""
+    conditions = []
+    values: dict[str, Any] = {}
+    if prefix:
+        conditions.append("substr(event.path, 1, length(:prefix))=:prefix")
+        values["prefix"] = prefix
+    if window is not None:
+        start, end = window
+        conditions.append("EXISTS(SELECT 1 FROM moment WHERE moment.event=event.id "
+                          "AND (:until IS NULL OR first<:until) AND (:since IS NULL OR after>:since))")
+        values |= {"since": start and start.isoformat(), "until": end and end.isoformat()}
+    return " AND ".join(conditions), values
 
-        # Include any non-lexical matches that match exact query dates when reranking.
-        candidate_hit_ids = set(raw_scores.keys())
+
+def _ranked(
+    db: sqlite3.Connection, asked: Sequence[str], names: set[str], days: set[str], where: str, values: dict[str, Any],
+    top_k: int, rerank: bool, half_life: float | None,
+) -> list[dict[str, Any]]:
+    if where:
+        total, words = db.execute(f"SELECT count(*), sum(length) FROM event WHERE {where}", values).fetchone()
+    else:
+        total, words = (_state(db, key) for key in ("events", "words"))
+    if not total:
+        return []
+    average = words / total or 1.0
+
+    counts: dict[str, int] = {}
+    unread: list[str] = []
+    room = MOST_ENTRIES
+    known = [(term, *row) for term in asked for row in db.execute("SELECT doc, cnt FROM vocabulary WHERE term=?", (term,))]
+    # Of each word: the events that hold it, and whether in the text or in the path and headings.
+    raw: dict[int, float] = {}
+    entries: dict[str, dict[int, tuple[int, int]]] = {}
+    cited: dict[int, int] = {}
+    condition = f" AND {where}" if where else ""
+    for term, in_events, places in sorted(known, key=lambda row: row[1]):
+        if places > room and entries:
+            unread.append(term)
+            counts[term] = in_events
+            continue
+        room -= places
+        found = db.execute(
+            "SELECT doc, count(*), max(col='content'), max(col='place'), event.length, event.cited "
+            "FROM occurrence CROSS JOIN event ON event.id=doc "
+            f"WHERE term=:term{condition} GROUP BY doc", {**values, "term": term}).fetchall()
+        if not found:
+            continue
+        counts[term] = len(found)
+        idf = math.log((total + 1) / len(found))
+        entries[term] = held = {}
+        for event, frequency, in_content, in_place, length, has_refs in found:
+            norm = _K1 * (1 - _B + _B * length / average)
+            raw[event] = raw.get(event, 0.0) + idf * (_DELTA + frequency * (_K1 + 1) / (norm + frequency))
+            held[event] = in_content, in_place
+            cited[event] = has_refs
+    dated: set[int] = set()
+    for day in days:
+        for event, has_refs in db.execute(
+                f"SELECT id, cited FROM event WHERE date=:day{condition}", {**values, "day": day}):
+            dated.add(event)
+            cited[event] = has_refs
+            raw.setdefault(event, 0.0)
+
+    best = max(raw.values(), default=0.0)
+    telling = [held for term, held in entries.items() if _tells(term)]
+    in_text: dict[int, int] = {}
+    in_path: dict[int, int] = {}
+    if rerank:
+        for held in telling:
+            for event, (content, place) in held.items():
+                in_text[event] = in_text.get(event, 0) + content
+                in_path[event] = in_path.get(event, 0) + place
+    ages = _ages(db, raw, half_life) if half_life is not None and half_life > 0 else {}
+    scores: dict[int, tuple[float, float]] = {}     # final, and what the rules add
+    for event, score in raw.items():
+        lexical = score / best if best else 0.0
+        added = ages.get(event, 0.0)
         if rerank:
-            for dstr in _DATE_RE.findall(query):
-                for idx in date_postings.get(dstr, ()):
-                    if idx in allowed_set:
-                        candidate_hit_ids.add(idx)
+            added += (min(0.18, 0.03 * in_text.get(event, 0)) + min(0.15, 0.05 * in_path.get(event, 0))
+                      + (0.12 if event in dated else 0.0) + (0.02 if cited[event] else 0.0))
+        if lexical > 0 or added > 0.02:
+            scores[event] = round(lexical + added, 6), added
 
-        max_positive = max((score for score in raw_scores.values() if score > 0), default=0.0)
-        q_terms = content_terms(query)
-        coverage_fn = _coverage_from_sets(q_terms, [doc_token_sets[idx] for idx in allowed_indices], allowed_indices)
-        half_life = (
-            recency_half_life_days
-            if recency_half_life_days is not None
-            else self._recency_half_life_days
-        )
-        results = []
-        for idx in candidate_hit_ids:
-            event = events[idx]
-            raw = float(raw_scores.get(idx, 0.0))
-            lexical = raw / max_positive if max_positive else 0.0
-            adjustment, reasons = self._rule_adjustment(event, query, query_tokens) if rerank else (0.0, [])
-            if half_life is not None and half_life > 0:
-                eff_date = event.date
-                if not eff_date:
-                    m = _DATE_RE.search(event.content) or _DATE_RE.search(" ".join(event.headings))
-                    eff_date = m.group(0) if m else ""
-                rec_bonus = recency_boost(eff_date, half_life_days=float(half_life))
-                if rec_bonus > 0:
-                    adjustment += rec_bonus
-                    reasons = [*reasons, f"recency={rec_bonus:.3f}"]
-            final = lexical + adjustment
-            if lexical <= 0 and adjustment <= 0.02:
-                continue
-            results.append({
-                **asdict(event),
-                "bm25_score": round(raw, 6),
-                "lexical_score": round(lexical, 6),
-                "rule_adjustment": round(adjustment, 6),
-                "final_score": round(final, 6),
-                "coverage": round(coverage_fn(idx), 4),
-                "rule_features": reasons,
-            })
+    # Equal scores are ordered by their place, so every event as good as the last one shown is read.
+    least = sorted((final for final, _ in scores.values()), reverse=True)[:top_k][-1:]
+    chosen = [event for event, (final, _) in scores.items() if least and final >= least[0]]
+    placed = []
+    for at in range(0, len(chosen), 500):
+        part = chosen[at:at + 500]
+        placed += db.execute(
+            f"SELECT id, path, line, event_id FROM event WHERE id IN ({','.join('?' * len(part))})", part).fetchall()
+    placed.sort(key=lambda row: (-scores[row[0]][0], *row[1:]))
 
-        results.sort(key=lambda row: (-row["final_score"], row["path"], row["line"], row["event_id"]))
-        return results[: max(1, min(int(top_k), 50))]
-
-
-def _coverage_from_sets(
-    terms: list[str],
-    documents: list[set[str]],
-    doc_indices: list[int],
-):
-    total = len(documents)
-    weights = {}
-    for term in terms:
-        frequency = sum(term in document for document in documents)
-        if frequency:
-            weights[term] = math.log(1 + total / frequency)
+    placed = placed[:top_k]
+    for term in unread:
+        entries[term] = {event: (0, 0) for event, *_ in placed if db.execute(
+            "SELECT 1 FROM words WHERE words MATCH ? AND rowid=?", (f'"{term}"', event)).fetchone()}
+    weights = {term: math.log(1 + total / count) for term, count in counts.items() if term in names}
     whole = sum(weights.values())
-    doc_by_idx = dict(zip(doc_indices, documents))
+    results = []
+    for event, *_place in placed:
+        final, added = scores[event]
+        reasons = []
+        if rerank:
+            text = sorted(term for term, held in entries.items() if _tells(term) and held.get(event, (0, 0))[0])
+            path = sorted(term for term, held in entries.items() if _tells(term) and held.get(event, (0, 0))[1])
+            reasons += ["exact_terms=" + ",".join(text[:5])] if text else []
+            reasons += ["path_heading=" + ",".join(path[:4])] if path else []
+            reasons += ["exact_date"] if event in dated else []
+            reasons += ["source_grounded"] if cited[event] else []
+        if ages.get(event):
+            reasons.append(f"recency={ages[event]:.3f}")
+        covered = sum(weight for term, weight in weights.items() if event in entries[term])
+        results.append({
+            **asdict(event_of(db.execute(f"SELECT {EVENT} FROM event WHERE id=?", (event,)).fetchone())),
+            "bm25_score": round(raw[event], 6),
+            "lexical_score": round(raw[event] / best if best else 0.0, 6),
+            "rule_adjustment": round(added, 6),
+            "final_score": final,
+            # The share of the message's content words the event holds, the rare ones counting more. BM25+ gives every
+            # event a floor for every word and the final score is relative to the best one, so neither says whether an
+            # event is about the message at all. A word no event holds is left out: nothing could match it.
+            "coverage": round(covered / whole, 4) if whole else 0.0,
+            "rule_features": reasons,
+        })
+    return results
 
-    def share(doc_index: int) -> float:
-        if not whole:
-            return 0.0
-        document = doc_by_idx.get(doc_index)
-        if not document:
-            return 0.0
-        return sum(w for term, w in weights.items() if term in document) / whole
 
-    return share
+def _tells(term: str) -> bool:
+    """Whether finding exactly this word says something: shorter ones stand in many other names."""
+    return len(term) >= 3
 
 
-def _coverage(terms: list[str], corpus: list[list[str]]):
-    """``coverage(i)``: the share of the query's content terms document ``i``
-    holds, each weighted by its inverse document frequency.
+def _ages(db: sqlite3.Connection, events: dict[int, float], half_life: float | None) -> dict[int, float]:
+    """What each event gains for being recent, by its own date or the first one in its text or headings."""
+    bonus = {}
+    for event in events:
+        day, content, headings = db.execute("SELECT date, content, headings FROM event WHERE id=?", (event,)).fetchone()
+        if not day:
+            found = _DATE_RE.search(content) or _DATE_RE.search(headings)
+            day = found.group(0) if found else ""
+        bonus[event] = recency_boost(day, half_life_days=float(half_life or 0))
+    return bonus
 
-    BM25Plus gives every document a floor for every query term, and the
-    final score is normalized to the best hit, so neither says whether a
-    hit is about the query at all. This does: 0 for a hit that holds none
-    of the words that name something, 1 for one that holds them all. A
-    term no document holds is left out, since nothing could match it.
-    """
-    documents = [set(tokens) for tokens in corpus]
-    total = len(documents)
-    weights = {}
-    for term in terms:
-        frequency = sum(term in document for document in documents)
-        if frequency:
-            weights[term] = math.log(1 + total / frequency)
-    whole = sum(weights.values())
 
-    def share(index: int) -> float:
-        if not whole:
-            return 0.0
-        document = documents[index]
-        return sum(w for term, w in weights.items() if term in document) / whole
-
-    return share
+def _state(db: sqlite3.Connection, key: str) -> int:
+    row = db.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+    return row[0] if row else 0
 
 
 #: What a result that cites nothing says instead of its refs.
@@ -676,3 +354,9 @@ def render_search_results(results: list[dict[str, Any]]) -> str:
             + source_line(row)
         )
     return "\n".join(blocks)
+
+
+__all__ = [
+    "MemoryBM25Index", "MemoryEvent", "bm25plus_scores", "content_terms", "limits", "recency_boost", "render_search_results",
+    "source_line", "tokenize",
+]

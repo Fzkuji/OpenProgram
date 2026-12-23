@@ -8,7 +8,10 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
-from .legacy import branch_row_ids, parsed_extra, parsed_once, resolve_folded_head
+from openprogram.host import runtime_facts
+from openprogram.state.store.session.reading.parts import caller_of, parsed_once
+
+from .legacy import branch_row_ids, resolve_folded_head
 
 MAX_VIEWS = 16
 SUB_AGENT_KEY = "#sub-agent:"
@@ -210,15 +213,17 @@ def _spliced(chain: list[dict], by_parent: dict[str, list[dict]]) -> list[dict]:
 
 
 def _fold_parent(row: dict) -> str | None:
-    """The row a stored tool row folds into; old rows name it inside ``extra``."""
-    caller = row.get("caller")
-    if not caller:
-        caller = ((parsed_extra(row) or {}).get("tool_use") or {}).get("caller")
-    return caller if caller and caller != "ROOT" else None
+    """The row a stored tool row folds into."""
+    caller = caller_of(row)
+    return caller if caller != "ROOT" else None
 
 
 def _needs_graph(rows: list[dict]) -> bool:
     return any(row.get("covers_ids") or row.get("source") == "agent_spawn" or row.get("function") == "attach" for row in rows)
+
+
+#: The parent of what hangs from a call the outline keeps as an id only.
+_A_CALL = {"role": "tool"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,9 +255,19 @@ class TranscriptView:
     tip_from: str | None = None
 
 
-def _raw_ids_by_turn(groups: list[tuple[str, list[dict]]], raw_rows: list[dict], card_ids: set[str]) -> list[tuple[str, ...]]:
+def _add_calls(found: dict[str, None], reply_id: str, calls: dict[str, list[str]],
+               kids: dict[str, list[dict]], stack: list[tuple[dict, dict | None]]) -> None:
+    """Add a reply's plain calls, and queue what ran inside them."""
+    for call_id in calls.get(reply_id, ()):
+        found[call_id] = None
+        stack.extend((kid, _A_CALL) for kid in kids.get(call_id, ()))
+
+
+def _raw_ids_by_turn(
+    groups: list[tuple[str, list[dict]]], raw_rows: list[dict], card_ids: set[str],
+    calls: dict[str, list[str]], order: dict[str, int],
+) -> list[tuple[str, ...]]:
     """For each turn, its drawn rows plus every stored row folded under them."""
-    order = {row.get("id"): at for at, row in enumerate(raw_rows)}
     kids: dict[str, list[dict]] = {}
     for row in raw_rows:
         parent = _fold_parent(row)
@@ -269,6 +284,7 @@ def _raw_ids_by_turn(groups: list[tuple[str, list[dict]]], raw_rows: list[dict],
                 found[row_id] = None
                 if row_id not in card_ids:
                     stack.extend((kid, row) for kid in kids.get(row_id, []))
+                    _add_calls(found, row_id, calls, kids, stack)
         while stack:
             row, parent = stack.pop()
             row_id = row.get("id")
@@ -278,6 +294,7 @@ def _raw_ids_by_turn(groups: list[tuple[str, list[dict]]], raw_rows: list[dict],
                 continue
             found[row_id] = None
             stack.extend((kid, row) for kid in kids.get(row_id, []))
+            _add_calls(found, row_id, calls, kids, stack)
         result.append(tuple(sorted(found, key=order.__getitem__)))
     return result
 
@@ -291,9 +308,15 @@ def card_rows(chain: list[dict], raw_by_id: dict) -> set[str]:
     }
 
 
-def turn_entries(display: list[dict], raw_rows: list[dict], card_ids: set[str]) -> list[TurnEntry]:
+def turn_entries(
+    display: list[dict], raw_rows: list[dict], card_ids: set[str], *,
+    calls: dict[str, list[str]] | None = None, order: dict[str, int] | None = None,
+) -> list[TurnEntry]:
+    """The turns of ``display``. ``calls`` and ``order`` are the outline's, for rows it keeps as ids only."""
     groups = turn_groups(display)
-    raw_ids = _raw_ids_by_turn(groups, raw_rows, card_ids)
+    if order is None:
+        order = {row.get("id"): at for at, row in enumerate(raw_rows)}
+    raw_ids = _raw_ids_by_turn(groups, raw_rows, card_ids, calls or {}, order)
     return [
         TurnEntry(turn_id, tuple(row["id"] for row in rows if row.get("id")), stored)
         for (turn_id, rows), stored in zip(groups, raw_ids)
@@ -316,21 +339,22 @@ def build_view(
 ) -> TranscriptView:
     """Index a branch from the store. Runs on a worker thread.
 
-    Each stored ``extra`` is parsed once for the whole build: folding the
-    tool rows, pairing them with their calls and finding their parents all
-    read it.
+    The rows are the store's outline: which turn a row belongs to follows from
+    its edges, its role and its marks. Their texts stay in the log, but for the
+    few a spawned branch's name is taken from.
 
     With ``tip_from`` the branch is a sub-agent's: its own prompts and replies
     up to the newest turn below that head. It has no version arrows and no
     place in the session graph, because the view never moves HEAD.
     """
-    from openprogram.interfaces.server.persistence import aggregate_tool_messages
+    from openprogram.interfaces.server.persistence import rows_beside_calls
     from openprogram.interfaces.server.websocket_actions.session.transcript import (
         _annotate_spawn_origin,
         _rebuild_runtime_cards,
         _spawned_branch,
         splice_compaction_event_rows,
     )
+    runtime_facts.load_programs()
     from openprogram.programs.tools.planning.goal.presentation import verification_executions
     from openprogram.runtime.context.git import active_branch_chain, head_or_tip
     from openprogram.state.store.session.graph.builder import build_session_graph
@@ -338,12 +362,15 @@ def build_view(
     from .navigation import SINGLE, sibling_table
 
     revision = next_revision()
-    raw_rows = visible_rows(db.get_messages(session_id) or [])
+    outline = db.transcript_shape(session_id)
+    raw_rows = visible_rows(outline.rows)
     goal_executions = verification_executions(session_id, {row.get("id") for row in raw_rows})
-    # Aggregation folds into the row dicts it is given; these copies are ours.
-    all_rows = aggregate_tool_messages([dict(row) for row in raw_rows])
+    all_rows = rows_beside_calls(raw_rows)
     if tip_from is None:
         head = state[3] if state and state[3] else head_or_tip({"head_id": conv_head}, all_rows)
+        if head in outline.order and (called := db.get_node(session_id, head)) is not None:
+            # A call the outline keeps as an id only belongs to its reply.
+            head = called.caller if head in outline.calls.get(called.caller, ()) else head
         head = resolve_folded_head(head, raw_rows, all_rows)
         chain = active_branch_chain(all_rows, branch_row_ids(db, session_id, head), head)
     else:
@@ -366,24 +393,25 @@ def build_view(
     }
     graph: list[dict] = []
     if tip_from is None and _needs_graph(raw_rows):
-        graph = build_session_graph(session_id, head, messages=raw_rows, include_layout=False)
+        graph = build_session_graph(session_id, head, messages=raw_rows, include_layout=False, include_texts=False)
     _annotate_spawn_origin(graph, raw_rows)
     spawned_from = {node["id"]: node["spawned_from"] for node in graph if node.get("spawned_from")}
-    display = [dict(row) for row in chain]
-    display = splice_compaction_event_rows(display, graph, all_rows)
+    display = splice_compaction_event_rows(chain, graph, all_rows)
     synthetic = {row["id"]: row for row in display if row.get("id") and row["id"] not in by_id}
     covered_by = {
         covered: row["id"]
         for row in display if row.get("kind") == "compaction" and row.get("slot") == "card"
         for covered in row.get("covers_ids") or []
     }
-    turns = turn_entries(display, raw_rows, card_ids)
+    turns = turn_entries(display, raw_rows, card_ids, calls=outline.calls, order=outline.order)
     positions = positions_of(turns, 0)
     return TranscriptView(
         session_id=session_id, fingerprint=state or (), revision=revision, head_id=head, turns=turns,
         positions=positions, navigation=navigation, synthetic=synthetic, covered_by=covered_by,
         card_ids=frozenset(card_ids), goal_executions=goal_executions, spawned_from=spawned_from,
-        spawned_branch=None if tip_from is not None else _spawned_branch(head, raw_rows), tip_from=tip_from,
+        spawned_branch=None if tip_from is not None else _spawned_branch(
+            head, raw_rows, calls_of=lambda caller: db.transcript_children(session_id, caller)),
+        tip_from=tip_from,
     )
 
 

@@ -3,6 +3,7 @@
    accents so the same rules read on light and dark themes. */
 .diff {
   --review-numbers: 44px 44px;
+  --review-number-pad: 10px;
   /* Where a line's text starts: cards sit under it, past the numbers. */
   --review-inset: 106px;
   padding: 4px 0 12px;
@@ -21,7 +22,7 @@
 .del { background: color-mix(in srgb, var(--accent-red) 9%, transparent); }
 
 .number {
-  padding-right: 10px;
+  padding-right: var(--review-number-pad);
   text-align: right;
   color: var(--text-muted);
   opacity: 0.75;
@@ -74,12 +75,22 @@
 }
 .hunkAction { color: var(--text-muted); }
 .line { position: relative; }
+.line:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: -1.5px;
+}
 .commentButton {
   position: absolute;
   top: -2px;
   right: 8px;
   color: var(--text-muted);
   background: var(--bg-primary);
+}
+@media (hover: none) {
+  .commentButton {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 /* A commented line ends in a small accent dot. */
 .dot {
@@ -144,3 +155,20 @@
   overflow-wrap: anywhere;
 }
 .comment textarea { min-height: 64px; }
+
+@container review (max-width: 560px) {
+  .diff {
+    --review-numbers: 32px 32px;
+    --review-number-pad: 6px;
+    --review-inset: 12px;
+  }
+  .oneNumber {
+    --review-numbers: 36px;
+    --review-inset: 12px;
+  }
+  .comment,
+  .card {
+    margin-left: 12px;
+    margin-right: 12px;
+  }
+}

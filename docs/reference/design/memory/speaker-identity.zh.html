@@ -17,6 +17,7 @@
 </tbody></table>
 <p class="note">会话行只存一个 peer，所以身份跟着每条消息走。路由：<code translate="no">openprogram/interfaces/channels/inbound/_session_routing.py</code>。<code translate="no">session_scope</code> 的取值继承自 openclaw 的 <code translate="no">dmScope</code>。</p>
 <h2 id="chain">身份怎么传递</h2>
+<p>执行权限不能单独证明有人亲自发言。提醒可以使用所有者权限，经与人工消息相同的网页入口发起。写入器和压缩器在认定发言人之前核对已持久化的自动执行和投递字段，不从正文措辞推断身份。</p>
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 290" role="img" aria-label="渠道适配器读取发信人的 id 和显示名，分发器、轮次请求和会话存储把它们放在正文旁传递。实时 Agent、记忆写入器和网页聊天都从已存的消息节点读取。">
   <defs><marker id="si-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>

@@ -1,19 +1,24 @@
 /**
  * Move the export's source maps out of what the Worker serves.
  *
- * The browser bundle is built with hidden source maps (next.config.mjs).
- * After `next build` each `out/**\/*.map` moves to the same path under
- * `out-maps/`, with a copy of its chunk, so a character position a long
- * frame reports can be mapped (`openprogram performance report`). Release packages
+ * Turbopack ends each script and style with a comment that names its map,
+ * whose file name is another one than the script's. After `next build` this
+ * step removes the comment, so the browser never asks for a map, and moves
+ * each `out/**\/*.map` below `out-maps/` under the name of its file plus
+ * `.map`, with a copy of the file. A character position a long frame reports
+ * can then be mapped (`openprogram performance report`). Release packages
  * copy only `out/`, so they carry no maps. Chunks are named by their
  * content, so maps of earlier builds stay until they are
  * {@link KEEP_DAYS} days old: a week's log still finds its maps.
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, utimesSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const KEEP_DAYS = 30;
+
+/** The last line of a script or a style that has a map. */
+const MAP_COMMENT = /\n(?:\/\/# sourceMappingURL=([^\s*]+)|\/\*# sourceMappingURL=([^\s*]+)\s*\*\/)\s*$/;
 
 function walk(directory) {
   if (!existsSync(directory)) return [];
@@ -23,25 +28,35 @@ function walk(directory) {
   });
 }
 
+/** Take the comment off the end of `file`; returns the map it named. */
+function detachMap(file) {
+  const text = readFileSync(file, "utf8");
+  const comment = MAP_COMMENT.exec(text.slice(-512));
+  if (!comment) return null;
+  writeFileSync(file, text.slice(0, text.length - comment[0].length));
+  return join(dirname(file), decodeURIComponent(comment[1] ?? comment[2]));
+}
+
 /** Move maps from `out` to `maps`; returns how many moved and how many old files were removed. */
 export function moveSourceMaps(out, maps, { now = Date.now(), keepDays = KEEP_DAYS } = {}) {
   let moved = 0;
   const seconds = now / 1000;
-  for (const path of walk(out)) {
-    if (!path.endsWith(".map")) continue;
-    const target = join(maps, relative(out, path));
+  const move = (map, file) => {
+    const copy = join(maps, relative(out, file));
+    const target = `${copy}.map`;
     mkdirSync(dirname(target), { recursive: true });
     rmSync(target, { force: true });
-    renameSync(path, target);
-    utimesSync(target, seconds, seconds);
-    const chunk = path.slice(0, -".map".length);
-    if (existsSync(chunk)) {
-      const copy = target.slice(0, -".map".length);
-      copyFileSync(chunk, copy);
-      utimesSync(copy, seconds, seconds);
-    }
+    renameSync(map, target);
+    if (existsSync(file)) copyFileSync(file, copy);
+    for (const path of [target, copy]) if (existsSync(path)) utimesSync(path, seconds, seconds);
     moved += 1;
+  };
+  for (const file of walk(join(out, "_next", "static"))) {
+    const map = /\.(js|css)$/.test(file) ? detachMap(file) : null;
+    if (map && existsSync(map)) move(map, file);
   }
+  // A script that names no map (Next's polyfills for old browsers).
+  for (const map of walk(out)) if (map.endsWith(".map")) move(map, map.slice(0, -".map".length));
   let removed = 0;
   const oldest = now - keepDays * 86_400_000;
   for (const path of walk(maps)) {

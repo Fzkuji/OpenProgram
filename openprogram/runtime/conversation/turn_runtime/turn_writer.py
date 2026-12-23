@@ -295,24 +295,28 @@ class TurnWriter:
         return {"head_forward_only": True, **({"expected_branch_id": branch} if branch else {})}
 
     def record_failure(self, head_for_next: Optional[str]) -> None:
-        """Mark the session failed; move head to the failed turn ONLY
-        on an advancing turn whose branch is still selected — a spawned
-        turn's error stays on its side branch, and a turn the person
-        switched away from never pulls the selection back. A background
-        turn's failure is recorded by whoever started it, not on the
-        conversation."""
-        if beside_conversation(self.req):
+        """Move head to the failed turn ONLY on an advancing turn whose
+        branch is still selected — a spawned turn's error stays on its side
+        branch, and a turn the person switched away from never pulls the
+        selection back."""
+        if not head_for_next or not self.advance or beside_conversation(self.req):
             return
         from openprogram.state.store.session.branch_config import BranchConfigConflict
-        head = head_for_next if self.advance else None
         try:
-            try:
-                mark_session_finished(
-                    self.db, self.req.session_id, failed=True,
-                    head_id=head, **(self.on_own_branch() if head else {}),
-                )
-            except BranchConfigConflict:
-                mark_session_finished(self.db, self.req.session_id, failed=True)
+            self.db.update_session(self.req.session_id, head_id=head_for_next, **self.on_own_branch())
+        except BranchConfigConflict:
+            pass
+        except Exception:
+            _log.warning("failed to move the head of session %s to its failed turn",
+                         self.req.session_id, exc_info=True)
+
+    def mark_failed(self) -> None:
+        """Mark the session failed. A background turn's failure is recorded
+        by whoever started it, not on the conversation."""
+        if beside_conversation(self.req):
+            return
+        try:
+            mark_session_finished(self.db, self.req.session_id, failed=True)
         except Exception:
             _log.warning(
                 "failed to record error status for session %s",

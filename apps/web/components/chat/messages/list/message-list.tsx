@@ -43,8 +43,7 @@ import { SelectionQuote } from "../editing/quote-to-chat";
 import { TranscriptRows, usePlacedDecisions } from "./transcript-rows";
 import { BotStatus, BotTyping } from "../bubbles/bot-message";
 import { BotViewContext } from "./transcript-view-scope";
-import { timeBreakSignature, timeBreaks } from "@/lib/chat/transcript/bot-view";
-import { useBotView } from "@/lib/chat/transcript/use-bot-view";
+import { useBotTimeLabels, useBotView } from "@/lib/chat/transcript/use-bot-view";
 import { useBotViewTransition } from "./use-bot-view-transition";
 import { OperationStatusIndicator, PendingReplyIndicator, TranscriptSkeleton } from "./rows/list-states";
 import { operationStatusText } from "@/lib/chat/run/run-operation";
@@ -70,7 +69,8 @@ export const MessageList = memo(function MessageList({
   const viewKey = transcriptViewKey(sessionId, chatKey);
   useHistoryWindow(sessionId, paintRows);
   const ids = useMessageIds(viewKey);
-  const { shown: botView, markerRef: viewMarker, labelledRows } = useBotViewTransition(viewKey, useBotView(viewKey));
+  const targetBotView = useBotView(viewKey);
+  const { shown: botView, markerRef: viewMarker, labelledRows } = useBotViewTransition(viewKey, targetBotView);
   const heldRows = selectViewRows(viewKey)(useSessionStore.getState());
   // Read as the three things drawn from it: the task object is replaced by
   // every status frame of a run.
@@ -188,17 +188,9 @@ export const MessageList = memo(function MessageList({
   // this guard the user sees two stacked "Agentic" rows: the real
   // placeholder bubble + the standalone, double-rendering.
   const showPending = isRunning && lastRole === "user";
-  const timeSig = useSessionStore((s) =>
-    botView && viewKey ? timeBreakSignature(ids, selectViewRows(viewKey)(s)) : "",
-  );
-  const timeLabels = useMemo(() => {
-    void timeSig;
-    return timeBreaks(ids.flatMap((id) => {
-      const message = selectRow(viewKey, id)(useSessionStore.getState());
-      return message ? [message] : [];
-    }));
-  }, [ids, viewKey, timeSig]);
-  labelledRows.current = timeLabels;
+  const timeLabels = useBotTimeLabels(viewKey, ids, targetBotView || botView);
+  // The reverse transition uses the outgoing labels in its layout effect.
+  if (targetBotView || botView) labelledRows.current = timeLabels;
   const botContext = useMemo(() => botView ? { breaks: timeLabels } : null, [botView, timeLabels]);
   const placedDecisionAnchors = usePlacedDecisions(sessionId, ids);
 

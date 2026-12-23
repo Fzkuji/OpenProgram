@@ -45,6 +45,9 @@
 </table>
 <p class="note">前导需要 <code translate="no">sh</code>、<code translate="no">cat</code>、<code translate="no">mv</code>、<code translate="no">od</code> 和 <code translate="no">awk</code>。远端的 Python 和 Node 调用拦截层的 <code translate="no">rm</code> 和 <code translate="no">rmdir</code>。</p>
 
+<p class="note"><code translate="no">rm</code> 和 <code translate="no">rmdir</code> 与真正的命令一样拒绝 <code translate="no">/</code>、<code translate="no">.</code> 和 <code translate="no">..</code>，判断时用的是原样输入的操作数，在转成绝对路径之前。Python 和 Node 的调用同样拒绝这些路径；在 Windows 上，驱动器和网络共享的根目录也拒绝。空操作数按文件不存在处理。</p>
+<p class="note"><code translate="no">find -delete</code> 跳过起点 <code translate="no">.</code>；和 <code translate="no">-prune</code> 一起用而没有写 <code translate="no">-depth</code> 时拒绝执行，与 GNU find 一致。在 macOS 上这一组合照常执行，与系统自带的 find 一致。</p>
+
 <h2 id="measured">实测过的 shell 和镜像</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">环境</th><th scope="col">结果</th></tr></thead>

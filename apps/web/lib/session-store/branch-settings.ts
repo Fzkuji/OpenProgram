@@ -7,24 +7,28 @@ export function branchSettingsPatch(
   current: Partial<ComposerSettings>, branchId: string | null,
   settings: Record<string, unknown>,
 ): Partial<ComposerSettings> {
-  const sameBranch = current.active_branch_id === branchId;
+  const sameBranch = !current.branchSettingsPending && current.active_branch_id === branchId;
+  // A write confirmed while this branch was being read can be newer.
+  const known = current.active_branch_id === branchId;
   const permission = permissionSnapshotPatch(
-    sameBranch ? current : {},
+    known ? current : {},
     { mode: settings.permission_mode, version: settings.permission_version ?? 0 },
   );
   const resolved = settings.resolved as ResolvedBranchSettings | undefined;
   const followed = resolved?.values?.web_search;
   return {
     active_branch_id: branchId,
+    ...(current.branchSettingsPending ? { branchSettingsPending: false } : {}),
     thinking: typeof settings.thinking_effort === "string" ? settings.thinking_effort : "",
     // A branch that sets no web search shows its Agent's choice.
     webSearch: typeof settings.web_search === "boolean" ? settings.web_search
       : typeof followed === "boolean" ? followed : true,
-    ...(resolved && typeof resolved === "object" ? { resolved } : {}),
+    ...(resolved && typeof resolved === "object" ? { resolved } : sameBranch ? {} : { resolved: undefined }),
     fast: settings.service_tier === "priority",
     fastByModel: sameBranch ? { ...(current.fastByModel ?? {}) } : {},
     sandbox: typeof settings.sandbox === "boolean" ? settings.sandbox : undefined,
-    ...permission,
+    // A missing permission snapshot must not inherit a different branch's bypass.
+    ...(permission ?? (sameBranch || (known && current.permission_version !== undefined) ? {} : { permission_mode: "", effective_permission: undefined, permission_version: 0 })),
   };
 }
 

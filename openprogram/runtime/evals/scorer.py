@@ -5,6 +5,8 @@ import json
 import math
 from typing import Any, Callable, Sequence
 
+from openprogram.runtime.evals.metrics import duration_ms, recorded_cost
+from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.evals.models import EvalAssertion, EvalAssertionResult
 from openprogram.runtime.execution.trajectory import TrajectoryBundle
 
@@ -39,15 +41,15 @@ def _extract_final_output(bundle: TrajectoryBundle) -> str:
 def _eval_one(bundle: TrajectoryBundle, assertion: EvalAssertion) -> EvalAssertionResult:
     kind = str(assertion.kind or "").strip().lower()
     expected = assertion.value
-    final_out = _extract_final_output(bundle)
+    final_out = _extract_final_output(bundle) if kind in {"exact_match", "contains", "json_schema"} else ""
 
     if kind == "exact_match":
-        passed = final_out.strip() == str(expected or "").strip()
+        passed = expected is not None and final_out.strip() == str(expected).strip()
         return EvalAssertionResult(kind=kind, passed=passed, score=1.0 if passed else 0.0)
 
     if kind == "contains":
-        needle = str(expected or "")
-        passed = needle in final_out
+        needle = str(expected) if expected is not None else ""
+        passed = bool(needle.strip()) and needle in final_out
         return EvalAssertionResult(
             kind=kind,
             passed=passed,
@@ -56,15 +58,15 @@ def _eval_one(bundle: TrajectoryBundle, assertion: EvalAssertion) -> EvalAsserti
         )
 
     if kind == "json_schema":
+        if not isinstance(expected, (dict, list, tuple)):
+            return EvalAssertionResult(kind, False, 0.0, "expected schema or required keys")
         try:
             obj = json.loads(final_out)
         except ValueError as exc:
             return EvalAssertionResult(kind=kind, passed=False, score=0.0, detail=f"invalid JSON: {exc}")
-        required = []
-        if isinstance(expected, dict):
-            required = list(expected.get("required") or ())
-        elif isinstance(expected, (list, tuple)):
-            required = list(expected)
+        required = expected.get("required", ()) if isinstance(expected, dict) else expected
+        if not isinstance(required, (list, tuple)) or not all(isinstance(key, str) for key in required):
+            return EvalAssertionResult(kind, False, 0.0, "invalid required keys")
         missing = [k for k in required if not isinstance(obj, dict) or k not in obj]
         passed = isinstance(obj, dict) and not missing
         return EvalAssertionResult(
@@ -89,7 +91,7 @@ def _eval_one(bundle: TrajectoryBundle, assertion: EvalAssertion) -> EvalAsserti
         )
 
     if kind == "cost_under_usd":
-        cap = _finite_float(expected, default=0.0 if expected is None else None)
+        cap = _finite_float(expected)
         if cap is None or cap < 0.0:
             return EvalAssertionResult(
                 kind=kind,
@@ -97,7 +99,10 @@ def _eval_one(bundle: TrajectoryBundle, assertion: EvalAssertion) -> EvalAsserti
                 score=0.0,
                 detail=f"invalid cost threshold: {expected!r}",
             )
-        passed = float(bundle.total_cost_usd) <= cap
+        cost = recorded_cost(bundle)
+        if cost is None:
+            return EvalAssertionResult(kind, False, 0.0, "cost unavailable")
+        passed = cost <= cap
         return EvalAssertionResult(
             kind=kind,
             passed=passed,
@@ -106,7 +111,7 @@ def _eval_one(bundle: TrajectoryBundle, assertion: EvalAssertion) -> EvalAsserti
         )
 
     if kind == "latency_under_ms":
-        cap_ms = _finite_float(expected, default=0.0 if expected is None else None)
+        cap_ms = _finite_float(expected)
         if cap_ms is None or cap_ms < 0.0:
             return EvalAssertionResult(
                 kind=kind,
@@ -114,9 +119,9 @@ def _eval_one(bundle: TrajectoryBundle, assertion: EvalAssertion) -> EvalAsserti
                 score=0.0,
                 detail=f"invalid latency threshold: {expected!r}",
             )
-        elapsed_ms = float(bundle.metadata.get("duration_ms") or 0.0)
-        if elapsed_ms <= 0.0 and len(bundle.steps) >= 2:
-            elapsed_ms = max(0.0, (bundle.steps[-1].timestamp - bundle.steps[0].timestamp) * 1000.0)
+        elapsed_ms = duration_ms(bundle)
+        if elapsed_ms is None:
+            return EvalAssertionResult(kind, False, 0.0, "duration unavailable")
         passed = elapsed_ms <= cap_ms
         return EvalAssertionResult(
             kind=kind,
@@ -126,8 +131,10 @@ def _eval_one(bundle: TrajectoryBundle, assertion: EvalAssertion) -> EvalAsserti
         )
 
     if kind == "tool_used":
-        target = str(expected or "")
-        passed = any(target == s.name or target in s.name for s in bundle.steps)
+        target = str(expected) if expected is not None else ""
+        passed = bool(target.strip()) and any(
+            s.kind in {"tool", "effect"} and s.name in {target, f"tool:{target}"} for s in bundle.steps
+        )
         return EvalAssertionResult(
             kind=kind,
             passed=passed,
@@ -168,6 +175,12 @@ def score_bundle(
         weighted_sum += bounded
         total_weight += 1.0
     if not results:
-        return True, 1.0, ()
+        raise ValueError("an evaluation case needs an assertion or a rubric")
+    if bundle.status in {
+        ExecutionStatus.FAILED, ExecutionStatus.CANCELLED, ExecutionStatus.INTERRUPTED,
+        "error", "timed_out", "timeout",
+    }:
+        results.append(EvalAssertionResult("execution_status", False, 0.0, bundle.status))
+        return False, 0.0, tuple(results)
     mean = weighted_sum / total_weight if total_weight > 0.0 else (sum(r.score for r in results) / len(results))
     return all(r.passed for r in results), round(mean, 4), tuple(results)

@@ -175,3 +175,156 @@ def test_the_forked_prompt_says_it_is_not_the_users_request(monkeypatch):
     assert "Leave this message out of every section" in head
     assert "last user message before it" in head
     assert FORK_SUMMARY_PROMPT.endswith(SUMMARY_PROMPT), "the same sections as the text path"
+
+
+# --- what is kept, and for how long ------------------------------------
+
+
+def _kept(session_id="c"):
+    return [source.anchor_id for key, source in fork._requests.items() if key[0] == session_id]
+
+
+@pytest.mark.parametrize("branch", ["main", None])
+def test_a_branch_keeps_only_its_latest_request(branch):
+    for turn in range(4):
+        fork.remember_request("c", f"u{turn}", MODEL, _request(), branch_id=branch, ended=True)
+    fork.remember_request("c", "s1", MODEL, _request(), branch_id="side")
+    assert _kept() == ["u3", "s1"]
+    chain = [f"u{turn}" for turn in range(4)]
+    source = fork.fork_source("c", chain, MODEL, prompt=SUMMARY_PROMPT, output_tokens=20_000)
+    assert source is not None and source.anchor_id == "u3"
+
+
+def test_a_running_turn_leaves_the_turn_before_it_to_fork():
+    """A compaction between a turn's steps covers the chain before the turn's
+    message, so the request it can fork is that of the turn before."""
+    for turn in ("u1", "u2"):
+        fork.remember_request("c", turn, MODEL, _request(), branch_id="main", ended=True)
+    for _step in range(3):
+        fork.remember_request("c", "u3", MODEL, _request(), branch_id="main")
+    source = fork.fork_source("c", ["u1", "a1", "u2", "a2"], MODEL, prompt=SUMMARY_PROMPT,
+                              output_tokens=20_000, covered_ids=["u1", "a1"])
+    assert source is not None and source.anchor_id == "u2"
+    fork.remember_request("c", "u3", MODEL, _request(), branch_id="main", ended=True)
+    assert _kept() == ["u3"]
+
+
+def test_an_old_request_is_dropped_on_use_and_by_the_idle_reaper(monkeypatch):
+    from openprogram.operations.worker.idle_reaper import IdleResourceReaper
+
+    clock = [1_000.0]
+    monkeypatch.setattr(fork.time, "time", lambda: clock[0])
+    fork.remember_request("c", "u1", MODEL, _request(), branch_id="main")
+    clock[0] += fork._MAX_AGE_S + 1
+    assert fork.fork_source("c", ["u1"], MODEL, prompt=SUMMARY_PROMPT, output_tokens=20_000) is None
+    assert _kept() == []
+
+    fork.remember_request("c", "u2", MODEL, _request(), branch_id="main")
+    clock[0] += fork._MAX_AGE_S + 1
+    none = lambda *_a, **_k: []  # noqa: E731
+    report = IdleResourceReaper(
+        lsp_reaper=none, mcp_reaper=none, docker_reaper=none, worktree_reaper=none,
+        approval_escalator=lambda: 0, mcp_token_refresher=lambda: 0, sandbox_reaper=lambda: 0,
+    ).run_once()
+    assert report.errors == () and report.compaction_requests_dropped == 1
+    assert _kept() == []
+
+
+def test_the_bytes_kept_are_bounded_and_the_latest_request_stays(monkeypatch):
+    from openprogram.models.providers.types import ImageContent
+
+    def screenshot(size):
+        return Context(messages=[UserMessage(timestamp=1, content=[
+            ImageContent(data="x" * size, mime_type="image/png")])])
+
+    monkeypatch.setattr(fork, "_MAX_BYTES", 1_000)
+    for number in range(3):
+        fork.remember_request(f"c{number}", "u1", MODEL, screenshot(400), branch_id="main")
+    assert [key[0] for key in fork._requests] == ["c1", "c2"]
+    fork.remember_request("big", "u1", MODEL, screenshot(5_000), branch_id="main")
+    assert [key[0] for key in fork._requests] == ["big"]
+
+
+def test_a_compacted_chain_and_a_deleted_conversation_drop_theirs(monkeypatch, tmp_path):
+    from openprogram.interfaces.server.websocket_actions.session import batch, lifecycle
+    from openprogram.interfaces.server import server as srv
+    from openprogram.runtime.context.engine import DefaultContextEngine
+    from openprogram.state.store.session.session_store import SessionStore
+
+    store = SessionStore(tmp_path / "sessions")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
+    monkeypatch.setattr(srv, "_broadcast", lambda *_a: None)
+    for module in (batch, lifecycle):
+        monkeypatch.setattr(module, "_close_browser_tabs", lambda _sid: None)
+        monkeypatch.setattr(module, "_remove_conversation_instances", lambda *_sids: None)
+    for sid in ("c", "d"):
+        store.create_session(sid, "main")
+    previous = None
+    for i in range(6):
+        store.append_message("c", {"id": f"u{i}", "role": "user", "predecessor": previous,
+                                   "content": f"request {i} " + "detail " * 400})
+        store.append_message("c", {"id": f"a{i}", "role": "assistant", "predecessor": f"u{i}",
+                                   "content": f"answer {i} " + "finding " * 400, "status": "done"})
+        previous = f"a{i}"
+    store.set_head("c", previous)
+    try:
+        fork.remember_request("c", "u5", MODEL, _request(), branch_id="main")
+        fork.remember_request("c", "s5", MODEL, _request(), branch_id="side")
+
+        async def reply(*_args):
+            return AssistantMessage(content=[TextContent(text=sectioned())], api=MODEL.api,
+                                    provider=MODEL.provider, model=MODEL.id, timestamp=0)
+
+        install_summary_reply(monkeypatch, reply)
+        result = asyncio.run(DefaultContextEngine().compact(
+            agent=None, session_id="c", model=MODEL, user_initiated=True, keep_recent_tokens=10))
+        assert result.summary_id
+        assert _kept() == ["s5"], "the other branch's request still serves it"
+
+        asyncio.run(lifecycle.delete_session_now("c"))
+        assert _kept() == []
+        fork.remember_request("d", "u1", MODEL, _request(), branch_id="main")
+        asyncio.run(batch.delete_sessions_batch(["d"]))
+        assert _kept("d") == []
+
+        store.create_session("e", "main")
+        fork.remember_request("e", "u1", MODEL, _request(), branch_id="main")
+
+        class Socket:
+            async def send_text(self, _text):
+                return None
+
+        asyncio.run(lifecycle.handle_clear_sessions(Socket(), {}))
+        assert _kept("e") == []
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("frozen", ["main", None], ids=["admitted-branch", "selected-branch"])
+def test_a_turn_names_its_branch_with_the_request_it_sends(frozen):
+    from types import SimpleNamespace
+
+    from openprogram.models.providers.types import EventDone
+    from openprogram.runtime.agent.loop import agent_loop
+    from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
+    from openprogram.runtime.conversation.turn_runtime.turn_compaction import TurnCompaction
+
+    async def stream(model, _context, _options):
+        yield EventDone(reason="stop", message=AssistantMessage(
+            content=[TextContent(text="done")], api=model.api, provider=model.provider,
+            model=model.id, timestamp=0))
+
+    async def turn(user_id):
+        compaction = TurnCompaction(
+            engine=None, req=SimpleNamespace(session_id="c", user_msg_id=user_id, branch_id=frozen),
+            db=SimpleNamespace(get_session=lambda _sid: {"active_branch_id": "main"}), agent_profile={}, model=MODEL, tools=[], system_prompt="", render_kwargs={},
+            turn_tip=user_id, prefix_len=0, on_event=lambda _e: None, cancel_event=None)
+        await agent_loop(
+            [UserMessage(content="go", timestamp=0)], AgentContext(messages=[], tools=[], memory_prefetch=""),
+            AgentLoopConfig(model=MODEL, session_id="c", max_tokens=512, convert_to_llm=lambda m: m,
+                            compact_turn=compaction),
+            stream_fn=stream).result()
+
+    for user_id in ("u1", "u2"):
+        asyncio.run(turn(user_id))
+    assert list(fork._requests) == [("c", "main", "u2")]

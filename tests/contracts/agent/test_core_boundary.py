@@ -45,15 +45,16 @@ def test_only_the_store_writes_a_whole_node():
     is, inside the conversation's write lock.
     """
     package = ROOT / "openprogram"
+    whole_node_writes = ("write_history", "append_records")
     writes = []
     for path in sorted(package.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if "write_history" not in source or path.is_relative_to(package / "state" / "store"):
+        if path.is_relative_to(package / "state" / "store") or not any(name in source for name in whole_node_writes):
             continue
         writes += [
             f"{path.relative_to(ROOT).as_posix()}:{node.lineno}"
             for node in ast.walk(ast.parse(source))
-            if isinstance(node, ast.Attribute) and node.attr == "write_history"
+            if isinstance(node, ast.Attribute) and node.attr in whole_node_writes
         ]
     assert writes == []
 

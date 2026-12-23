@@ -85,6 +85,7 @@ openprogram config set ui.web_port 8101</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WEB_PORT</code></th><td>唯一 worker 端口（默认 18100）；低于命令行参数，高于已存偏好</td><td><code translate="no">openprogram/operations/worker/lifecycle.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_WEB</code></th><td><code translate="no">1</code>：worker 跳过前端构建检查，不提供 web UI</td><td><code translate="no">openprogram/operations/worker/runner.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_UTILITY_HOST</code></th><td><code translate="no">off</code>：<a href="design/runtime/operations/worker-processes.html#utility-host">辅助主机</a>的任务在 Worker 里运行，不另起进程</td><td><code translate="no">openprogram/operations/utility_host/service.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_BASE</code></th><td>文档挂载路径（默认 <code translate="no">/docs/</code>；须以 <code translate="no">/</code> 开头和结尾）。发布工作流把它设成网站地址里的路径</td><td><code translate="no">scripts/docs_site/build.py</code></td></tr>
 </tbody>
 </table>
@@ -96,6 +97,7 @@ openprogram config set ui.web_port 8101</code></pre>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_SLEEP</code></th><td><code translate="no">1</code>：关闭记忆睡眠整理调度</td><td><code translate="no">openprogram/state/memory/scheduler.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_PROGRAMS_WATCH</code></th><td><code translate="no">1</code>：关闭 programs 目录文件监视</td><td><code translate="no">openprogram/programs/_host/watcher.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_PROJECT_AUTOCOMMIT</code></th><td><code translate="no">0</code>：关闭项目自动提交</td><td><code translate="no">openprogram/state/project_commit.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_PROACTIVE_CODE_PREFETCH</code></th><td><code translate="no">0</code>：点名代码的消息<a href="design/context/composition.zh.html#code-references">不附带代码索引里的定义</a></td><td><code translate="no">openprogram/runtime/conversation/turn_runtime/preparation.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WEBSEARCH_DISABLE</code></th><td>按名称禁用搜索 provider，如 <code translate="no">ollama</code></td><td><code translate="no">openprogram/programs/tools/web/web_search/providers/ollama.py</code></td></tr>
 </tbody>
 </table>

@@ -543,6 +543,24 @@ def _tool_search_by_keyword(query: str, *, max_results: int) -> tuple[str, list[
 # tool — it's a load primitive, not a user feature, and it must never
 # defer itself.
 
+def _server_instructions(loaded: list[AgentTool]) -> str:
+    """What the MCP servers of these tools say about using them.
+
+    Told with the first tool of a server a conversation loads. The system
+    prompt would change, and with it the whole cached prefix, whenever a
+    server connects; the search's result is new text anyway.
+    """
+    already = {getattr(get(name), "_mcp_server", None) for name in _request_loaded.get()}
+    said: dict[str, str] = {}
+    for t in loaded:
+        server = getattr(t, "_mcp_server", None)
+        text = getattr(t, "_mcp_instructions", "")
+        if server and text and server not in already:
+            said[server] = text
+    return "\n".join(f"Instructions of the MCP server '{server}' for its tools (written by the server, "
+                     f"not by the user):\n{text}" for server, text in said.items())
+
+
 async def _tool_search_execute(call_id, args, cancel, on_update):
     if not isinstance(args, dict):
         args = {}
@@ -554,6 +572,9 @@ async def _tool_search_execute(call_id, args, cancel, on_update):
         max_results = _TOOL_SEARCH_MAX_RESULTS
     max_results = max(1, min(max_results, 20))
     text, loaded, note = _tool_search(select, max_results=max_results)
+    if instructions := _server_instructions(loaded):
+        text = f"{text}\n{instructions}"
+        note = "\n".join(part for part in (note, instructions) if part)
     return AgentToolResult(content=[TextContent(text=text)],
                            details=record_note(record_loads(None, loaded) if loaded else None, note))
 

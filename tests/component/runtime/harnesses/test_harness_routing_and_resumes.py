@@ -11,6 +11,7 @@ import pytest
 from openprogram.runtime.conversation.session_settings.session_model import ensure_session_chat_model
 from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings
 from openprogram.runtime.harnesses import turn_engine, turn_provider
+from openprogram.runtime.harnesses.antigravity import agy
 from openprogram.runtime.harnesses.antigravity.engine import AntigravityTurn
 from openprogram.runtime.harnesses.claude_code.engine import ClaudeTurn
 from openprogram.runtime.harnesses.hermes.engine import HermesTurn
@@ -183,3 +184,6 @@ def test_hermes_and_antigravity_preserve_imported_profile_homes(tmp_path):
     )
     assert a_turn._imported_home() == ag_insiders
     assert a_turn._home() == ag_insiders
+    # The headless agy keeps its conversations apart from the app this one came from.
+    a_turn.via = "agy"
+    assert a_turn._home() == agy.home()

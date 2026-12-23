@@ -36,7 +36,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from .store import canonical_provider, get_store
+from .store import UNCHANGED, canonical_provider, get_store
 from .types import (
     STRATEGIES,
     AuthConfigError,
@@ -51,6 +51,8 @@ _log = logging.getLogger(__name__)
 
 QUOTA_HOLD_MS = 24 * 60 * 60_000
 MODEL_BLOCK_MS = 24 * 60 * 60_000
+COOLDOWN_BASE_MS = 60_000
+COOLDOWN_MAX_MS = 15 * 60_000
 
 BINDING_KEY = "credential_binding"
 PIN_KEY = "credential_pin"
@@ -440,16 +442,17 @@ def _changed(provider: str, credential_id: str, **detail) -> None:
 _URL_SECRET = re.compile(r"(?i)([?&](?:key|api_key|apikey|access_token|token|sig)=)[^&\s\"'<>]+")
 
 
-def _scrubbed(row: Credential, message: str) -> str:
+def without_secrets(row: Credential, message: str) -> str:
     """``message`` as it may be stored and shown: a provider or proxy that
     echoes the key (in the body, a ``Bearer`` header or a ``?key=`` URL)
     must not put it in a listing, an error card or the transcript."""
     from openprogram.state.secrets.removal import remove_secrets
     text = str(message or "")
-    value = row.payload.auth_value
-    value = (value or "").strip()
-    if len(value) >= 8:
-        text = text.replace(value, "····" + value[-4:])
+    # A refused renewal may echo the refresh token as a refused request does the key.
+    for value in (row.payload.auth_value, (row.payload.data or {}).get("refresh_token")):
+        value = str(value or "").strip()
+        if len(value) >= 8:
+            text = text.replace(value, "····" + value[-4:])
     text = _URL_SECRET.sub(lambda m: m.group(1) + "[secret removed]", text)
     return remove_secrets(text)[:300]
 
@@ -463,7 +466,7 @@ def mark(provider: str, credential_id: str, status: str, *, until_ms: int = 0,
     def _set(row: Credential) -> None:
         row.status = status
         row.cooldown_until_ms = until_ms if status in ("cooling", "quota") else 0
-        row.last_error = {"code": code or status, "message": _scrubbed(row, message), "at": now}
+        row.last_error = {"code": code or status, "message": without_secrets(row, message), "at": now}
         row.updated_at_ms = now
 
     cred = get_store().update(provider, credential_id, _set)
@@ -472,12 +475,50 @@ def mark(provider: str, credential_id: str, status: str, *, until_ms: int = 0,
     return cred
 
 
+def rate_limited(provider: str, credential_id: str, *, sent_at_ms: int,
+                 hold_ms: Optional[int] = None, message: str = "") -> None:
+    """A 429 for a request sent at ``sent_at_ms``: cool the credential down.
+
+    ``hold_ms`` is the wait the provider asked for; without one the hold
+    doubles with every limit in a row. Requests in flight together are all
+    refused by one limit, so only the first report of it counts a strike;
+    a later one moves the end only when the provider asks for longer. The
+    whole decision is made on the stored row under its lock. A row held for
+    a spent quota or a refused key keeps that state."""
+    until = 0
+
+    def _set(pool: CredentialPool):
+        nonlocal until
+        row, now = pool.find(credential_id), _now_ms()
+        if row is None or row.status in ("invalid_key", "needs_login"):
+            return UNCHANGED
+        held = row.status in ("cooling", "quota") and row.cooldown_until_ms > now
+        if held and row.status == "quota":
+            return UNCHANGED
+        if held or sent_at_ms <= row.cooldown_since_ms:
+            until = now + hold_ms if hold_ms else 0 if held else now + COOLDOWN_BASE_MS
+            if held and until <= row.cooldown_until_ms:
+                return UNCHANGED
+        else:
+            until = now + (hold_ms or min(COOLDOWN_MAX_MS, COOLDOWN_BASE_MS * 2 ** min(row.strikes, 8)))
+            row.strikes += 1
+            row.cooldown_since_ms = now
+        row.status = "cooling"
+        row.cooldown_until_ms = until
+        row.last_error = {"code": "rate_limit", "message": without_secrets(row, message), "at": now}
+        row.updated_at_ms = now
+        return row
+
+    if get_store().mutate(provider, _set) is not None:
+        _changed(canonical_provider(provider), credential_id, status="cooling", until_ms=until)
+
+
 def block_model(provider: str, credential_id: str, model: str, *, message: str = "") -> None:
     now = _now_ms()
 
     def _set(row: Credential) -> None:
         row.blocked_models[model] = now + MODEL_BLOCK_MS
-        row.last_error = {"code": "model_not_allowed", "message": _scrubbed(row, message), "at": now}
+        row.last_error = {"code": "model_not_allowed", "message": without_secrets(row, message), "at": now}
         row.updated_at_ms = now
 
     if get_store().update(provider, credential_id, _set) is not None:
@@ -506,7 +547,7 @@ def clear(provider: str, credential_id: str) -> Optional[Credential]:
 
     def _clear(row: Credential) -> None:
         row.status = "ready"
-        row.cooldown_until_ms = 0
+        row.cooldown_until_ms = row.cooldown_since_ms = 0
         row.blocked_models = {}
         row.last_error = None
         row.strikes = 0
@@ -565,8 +606,9 @@ def lease(cred: Credential) -> Lease:
 
 
 __all__ = [
-    "BINDING_KEY", "Lease", "NoUsableCredential", "PIN_KEY", "STRATEGIES",
+    "BINDING_KEY", "COOLDOWN_BASE_MS", "COOLDOWN_MAX_MS", "Lease", "NoUsableCredential", "PIN_KEY", "STRATEGIES",
     "back_at", "bind", "block_model", "bound", "choose", "clear",
     "conversation_of", "forget_bindings", "import_file_missing", "lease", "mark",
-    "pinned", "session_credentials", "set_pin", "state_of", "succeeded", "usable",
+    "pinned", "rate_limited", "session_credentials", "set_pin", "state_of", "succeeded", "usable",
+    "without_secrets",
 ]

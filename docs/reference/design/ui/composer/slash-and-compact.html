@@ -3,7 +3,7 @@
 <h1>Slash commands and context compaction</h1>
 
 <h2>Slash commands</h2>
-<p>When input starts with <code translate="no">/</code> and has no space, the menu opens upward from the <code translate="no">/</code> as the same glass popover as the <code translate="no">@</code> menu, one row per command with an icon, its arguments and description; a built-in has its own icon, a skill, plugin or user command its source's; a space closes it at once.</p>
+<p>When input starts with <code translate="no">/</code> and has no space, the menu opens upward from the <code translate="no">/</code> as the same popover as the <code translate="no">@</code> menu, one row per command with an icon, its arguments and description; a built-in has its own icon, a skill, plugin or user command its source's; a space closes it at once.</p>
 <p>Enter runs a registered first word, otherwise sends chat. A menu that is closing intercepts neither Enter nor the history arrows. On a bare <code translate="no">/</code> Enter runs nothing until a command is typed or highlighted. Skills, plugins and user commands come from <code translate="no">/api/commands</code>; built-ins win dispatch.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Command</th><th scope="col">Selection or Enter</th></tr></thead>
@@ -21,11 +21,12 @@
 </tbody>
 </table>
 <p class="note">Optional arguments (only <code translate="no">[…]</code>) run at once. Without a session, session commands keep the input and warn "Start a conversation first".</p>
-<p>A command the server runs (<code translate="no">type: "local"</code> in <code translate="no">/api/commands</code>: <code translate="no">/goal</code>, <code translate="no">/rename</code> …) leaves as the composer's own message, through <code translate="no">sendChatMessage</code>:</p>
+<p>The composer sends server commands such as <code translate="no">/goal</code> and <code translate="no">/rename</code> (listed by <code translate="no">/api/commands</code> as <code translate="no">type: "local"</code>) for its own conversation.</p>
 <ul>
 <li>From a New chat draft it carries the draft's <code translate="no">local_*</code> id, permission mode, Agent, project and folders: it runs in the draft, and the tab becomes that conversation.</li>
 <li>It draws no bubble of its own. One that goes on as a turn (<code translate="no">/goal &lt;objective&gt;</code>) gets its message from <code translate="no">chat_ack</code>, before the reply starts; one that only answers (<code translate="no">/goal status</code>, <code translate="no">/goal pause</code>) leaves just its reply line.</li>
-<li>During a run or a waiting request it goes at once beside the turn, with no bubble.</li>
+<li>During a run or while a decision is pending, the composer sends the command directly over the WebSocket alongside the turn, without a bubble.</li>
+<li>Otherwise the command goes through <code translate="no">sendChatMessage</code>. If the same conversation still awaits confirmation of a previous send, the command stays in the input. It leaves the pending request intact.</li>
 </ul>
 <details>
 <summary>Known small issues</summary>

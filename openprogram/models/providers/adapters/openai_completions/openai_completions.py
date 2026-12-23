@@ -73,17 +73,18 @@ from ...streams.cancelable_stream import iter_until_cancelled
 from ...streams.stream_idle import (
     StreamIdleTimeout,
     event_idle_timeout_s,
-    idle_bounded,
     idle_bounded_open,
 )
 from ...failures.errors import classify_error
 from ...streams.json_parse import parse_partial_json
 from ...streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS, stream_backoff_seconds
 from ...request_hygiene.sanitize_unicode import sanitize_surrogates
+from ...shared.request_body import prebuilt
+from ...shared.wire_history import WireForm, model_key, of_messages, wire_items
 from ...shared.simple_options import apply_on_payload
 from ...shared.transform_messages import (
     sanitize_tool_call_id as _sanitize_tool_call_id,
-    transform_messages as _transform_messages,
+    transform_segment as _transform_segment,
 )
 from ...shared.validate_modalities import validate_input_modalities
 
@@ -192,6 +193,16 @@ def _replay_reasoning(entry: dict[str, Any], msg: AssistantMessage, model: Model
         entry[field] = "\n".join(sanitize_surrogates(b.thinking) for b in blocks)
     if _requires_reasoning_content(model):
         entry.setdefault("reasoning_content", "")
+
+
+def _request_messages(model: Model, context: Context) -> list[dict[str, Any]]:
+    """The request's messages. The ones before the open step are those earlier
+    requests were given (``shared.wire_history``)."""
+    return wire_items(context.messages, WireForm(
+        key=("completions", model_key(model)),
+        transform=lambda messages: _transform_segment(messages, model),
+        convert=lambda messages, _before: _build_messages(of_messages(messages), model),
+    ), lead=_build_messages(Context(system_prompt=context.system_prompt, messages=[]), model))
 
 
 def _build_messages(context: Context, model: Model) -> list[dict[str, Any]]:
@@ -404,10 +415,8 @@ async def stream_simple(
             model=model.id,
         )
 
-    # Shared hardened httpx client: same proxy semantics (env + override),
-    # keepalive/IPv4 hardening, and one connection pool per event loop
-    # instead of a fresh SDK-built client per call. The SDK never closes
-    # externally-supplied clients.
+    # The shared managed client, on the process's connections. The SDK never
+    # closes a client it was given.
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
     from ...http_transport.http_client import get_shared_async_client
 
@@ -429,16 +438,8 @@ async def stream_simple(
         ),
     )
 
-    # Transform messages for cross-provider compatibility
-    transformed_msgs = _transform_messages(context.messages, model)
-    transformed_context = Context(
-        system_prompt=context.system_prompt,
-        messages=transformed_msgs,
-        tools=context.tools,
-    )
-
-    messages = _build_messages(transformed_context, model)
-    tools = _build_tools(transformed_context, model)
+    messages = _request_messages(model, context)
+    tools = _build_tools(context, model)
 
     params: dict[str, Any] = {
         "model": model.id,
@@ -635,7 +636,7 @@ async def stream_simple(
                 # attempt as a retryable StreamIdleTimeout, retried below.
                 idle_s = event_idle_timeout_s()
                 async with await idle_bounded_open(
-                    client.chat.completions.create(**params), idle_s,
+                    client.chat.completions.create(**prebuilt(params)), idle_s,
                     label=model.provider,
                 ) as stream:
                     # Per-minute headroom (``x-ratelimit-*``) the reply carries.
@@ -645,10 +646,8 @@ async def stream_simple(
                         getattr(getattr(stream, "response", None), "headers", None),
                         account=_cred_id,
                     )
-                    # <=250ms cancel poll — do not wait for the next token.
-                    async for chunk in idle_bounded(
-                        iter_until_cancelled(stream, _stop), idle_s,
-                        label=f"{model.provider} chunk",
+                    async for chunk in iter_until_cancelled(
+                        stream, _stop, idle_s=idle_s, label=f"{model.provider} chunk",
                     ):
                         actual_tier = getattr(chunk, "service_tier", None) or actual_tier
                         # Process usage from chunks

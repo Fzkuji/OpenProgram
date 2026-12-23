@@ -257,10 +257,35 @@ class ProjectionOperations:
             return future is None or not future.done()
 
 
-    def _project_existing_canonical_terminals(self) -> list[tuple[str, str]]:
+    def _closed_already(self, job, execution) -> bool:
+        """Whether an earlier pass, or an earlier Worker, left nothing to do for this ended Job.
+
+        Its admission is released and so is the claim this very ending asked
+        to release. A Job with a worktree of its own is not judged here: the
+        folder is outside these records.
+        """
+        closed = getattr(self._governor, "admission_closed", None)
+        if closed is None or job.worktree_id or not closed(job.id):
+            return False
+        released = self._execution_store.list_resource_intents(execution_id=job.id)
+        return (all(intent["state"] == "applied" for intent in released)
+                and any(intent["kind"] == "resource.release.intent"
+                        and intent["payload"].get("terminal_version") == execution.status_version
+                        for intent in released))
+
+
+    def _open_jobs(self) -> list[shared.Job]:
+        """The Jobs whose admission is not released: all that a claim depends on."""
+        loaded = (shared._store_load(*key) for key in self._governor.open_admissions())
+        return [job for job in loaded if job is not None]
+
+
+    def _project_existing_canonical_terminals(self, *, open_only: bool = False) -> list[tuple[str, str]]:
         """Close projection gaps left by a crash or by an ending made straight in the store.
 
-        Returns each Job this pass ended, for its card and status to follow.
+        ``open_only`` visits the Jobs with an open admission instead of every
+        Job of every conversation. Returns each Job this pass ended, for its
+        card and status to follow.
         """
         completed: list[tuple[str, str]] = []
         pending_ids: set[str] = set()
@@ -271,7 +296,7 @@ class ProjectionOperations:
                 pending_ids.add(job_id)
                 if self._project_pending_canonical_terminal(intent):
                     completed.append((job_id, str(intent[1])))
-        jobs = self.list_jobs()
+        jobs = self._open_jobs() if open_only else self.list_jobs()
         # The notice pass that follows reads again only the conversations
         # this listing shows it could have work in.
         self._pass_jobs = jobs
@@ -300,6 +325,9 @@ class ProjectionOperations:
                 known = closed.get(job.id)
                 if (was_ended and known is not None and known[0] == state
                         and now - known[1] < RECLOSE_SECONDS):
+                    continue
+                if was_ended and self._closed_already(job, execution):
+                    closed[job.id] = (state, now)
                     continue
                 fence = getattr(self._governor, "admission_fence", None)
                 owner_generation = fence(job.id) if fence is not None else None

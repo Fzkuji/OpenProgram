@@ -87,7 +87,8 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "list_worktrees", "merge_worktree", "session_worktrees",
     ),
     "folder_git": (
-        "git_create_pr", "git_create_worktree", "git_folder_status", "git_switch_branch",
+        "git_create_pr", "git_create_worktree", "git_folder_pull_request", "git_folder_status",
+        "git_switch_branch",
     ),
     "project": (
         "add_session_workdir", "archive_project_chats", "cancel_project_worktree", "create_project",
@@ -106,7 +107,7 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "webtab_closed", "webtab_popup", "webtab_register", "webtab_result",
     ),
     "interface": (
-        "changes_since", "framework_interface_register", "framework_interface_result",
+        "application_windows", "changes_since", "framework_interface_register", "framework_interface_result",
         "reminder_shown",
     ),
     "embedded_window": (

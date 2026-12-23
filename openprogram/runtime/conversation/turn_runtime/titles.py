@@ -812,10 +812,6 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
             )
         )
     finally:
-        # Here, not at import: the provider HTTP client loads httpx.
-        from openprogram.models.providers.http_transport.http_client import shutdown_loop_clients
-
-        shutdown_loop_clients(loop)
         loop.close()
 
     if harness_mode and pin_provider and result.ok and result.summary_id:

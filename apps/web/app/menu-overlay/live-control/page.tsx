@@ -31,6 +31,7 @@ import {
   type LiveControlNeedsDrive,
   type LiveControlSnapshot,
 } from "@/lib/live-control/live-control-application";
+import { createLiveConfirmations, noticeForPrompt, scheduleConfirmationExpiry, type ConfirmationNotice } from "@/lib/live-control/confirmations";
 import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -94,8 +95,10 @@ interface SseEnvelope {
   type?: string;
   snapshot?: HudSnapshot;
   event?: {
+    session_id?: string;
     type?: string;
     data?: {
+      id?: string;
       control?: NativeControl;
       cue?: NativeActionCue;
       handoff?: HandoffCardRecord;
@@ -111,6 +114,8 @@ const NEW_CONV_TARGET = "__new__";
 const REOPEN_SSE_MS = 2000;
 const VOICE_MODEL_SETTING_KEY = "live_control.voice_model";
 const VOICE_LEVEL_SPEAKING_THRESHOLD = 0.015;
+// Match Electron host's MAX_HEIGHT cap (apps/desktop/main/windows/live-control-bar.js).
+const LIVE_CONTROL_MAX_HEIGHT = 340;
 
 function wsUrlForLiveControl(sessionId: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -137,7 +142,7 @@ function LiveControlHud() {
   const initialTargetApp = params.get("targetApp") || "";
   const initialOriginSessionId = params.get("sessionId") || "";
 
-  const [snapshot, setSnapshot] = useState<HudSnapshot | null>(null);
+  const [snapshot, publishSnapshot] = useState<HudSnapshot | null>(null);
   const [voiceModel, setVoiceModel] = useState<VoiceModelStatus>({
     setting: "auto",
     resolved: null,
@@ -148,7 +153,7 @@ function LiveControlHud() {
   const [speaking, setSpeaking] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [confirmNotice, setConfirmNotice] = useState<{ confirmId: string; text: string } | null>(null);
+  const [notice, setConfirmNotice] = useState<ConfirmationNotice | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [drivePrompt, setDrivePrompt] = useState(false);
   const [handoffCard, setHandoffCard] = useState<HandoffCardRecord | null>(null);
@@ -159,6 +164,7 @@ function LiveControlHud() {
   const [handoffSending, setHandoffSending] = useState(false);
   const [needsDrive, setNeedsDrive] = useState<LiveControlNeedsDrive | null>(null);
   const [missingPermission, setMissingPermission] = useState<MissingPermission | null>(null);
+  const [selectPopupOpen, setSelectPopupOpen] = useState(false);
 
   const recorderRef = useRef<VoiceRecorder | null>(null);
   const duplexRef = useRef<DuplexVoiceController | null>(null);
@@ -170,9 +176,29 @@ function LiveControlHud() {
   const sseReopenTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
 
-  useEffect(() => {
-    snapshotRef.current = snapshot;
-  }, [snapshot]);
+  const [confirmations] = useState(createLiveConfirmations<HudSnapshot>);
+  const respondToConfirmation = (id: string, confirmId: string, approved: boolean) => confirmations.respond(id, confirmId, approved, {
+    current: () => mountedRef.current && snapshotRef.current?.id === sessionIdRef.current
+      ? snapshotRef.current : null,
+    publish: (feedback, next) => {
+      if (!mountedRef.current) return;
+      setConfirmNotice(feedback);
+      if (next) {
+        snapshotRef.current = next;
+        publishSnapshot(next);
+      }
+    },
+  });
+  const setSnapshot = useCallback((incoming: HudSnapshot, resolvedId?: string) => {
+    if (!mountedRef.current || sessionIdRef.current !== incoming.id) return;
+    const next = confirmations.receive(incoming, snapshotRef.current, resolvedId);
+    snapshotRef.current = next;
+    publishSnapshot(next);
+  }, [confirmations]);
+
+  useEffect(() => scheduleConfirmationExpiry(snapshot, (current) => {
+    if (snapshotRef.current === current) setSnapshot(current);
+  }), [snapshot, setSnapshot]);
 
   const loadHandoffTargets = useCallback(async () => {
     try {
@@ -217,18 +243,20 @@ function LiveControlHud() {
   const connectSse = useCallback(
     async (id: string) => {
       await waitForOwnerAuthBootstrap();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || sessionIdRef.current !== id) return;
       clearTimeout(sseReopenTimerRef.current);
       sseRef.current?.close();
       const source = new EventSource(`/api/live-control/sessions/${encodeURIComponent(id)}/events`);
       sseRef.current = source;
       source.onmessage = (ev) => {
-        if (sseRef.current !== source) {
+        if (sseRef.current !== source || sessionIdRef.current !== id) {
           source.close();
           return;
         }
         try {
           const parsed = JSON.parse(ev.data) as SseEnvelope;
+          if (parsed.snapshot && parsed.snapshot.id !== id) return;
+          if (parsed.event?.session_id && parsed.event.session_id !== id) return;
           const isStopped =
             parsed.type === "session.stopped" ||
             parsed.event?.type === "session.stopped" ||
@@ -246,7 +274,8 @@ function LiveControlHud() {
             return;
           }
           if (parsed.snapshot) {
-            setSnapshot(parsed.snapshot);
+            const resolvedId = parsed.event?.type === "confirmation.resolved" ? parsed.event.data?.id : undefined;
+            setSnapshot(parsed.snapshot, resolvedId);
             if (parsed.snapshot.mode !== "background") {
               setNeedsDrive(null);
             } else {
@@ -309,12 +338,12 @@ function LiveControlHud() {
         if (sseRef.current !== source) return;
         sseReopenTimerRef.current = setTimeout(() => {
           void recoverOwnerAuth().finally(() => {
-            if (mountedRef.current && sessionIdRef.current) void connectSseRef.current(sessionIdRef.current);
+            if (mountedRef.current && sseRef.current === source && sessionIdRef.current === id) void connectSseRef.current(id);
           });
         }, REOPEN_SSE_MS);
       };
     },
-    [initialOriginSessionId, loadHandoffTargets, stopMic],
+    [initialOriginSessionId, loadHandoffTargets, setSnapshot, stopMic],
   );
 
   useEffect(() => {
@@ -359,7 +388,7 @@ function LiveControlHud() {
       );
       return null;
     }
-  }, [initialTargetApp, queryMode, text]);
+  }, [initialTargetApp, queryMode, setSnapshot, text]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -403,22 +432,44 @@ function LiveControlHud() {
     voiceModel.setting === "google/gemini-live-1" ||
     voiceModel.resolved === "google/gemini-live-1";
 
+  // Watch portalled Select listboxes so Electron expands up to LIVE_CONTROL_MAX_HEIGHT
+  // for popup headroom while a dropdown is open.
+  useEffect(() => {
+    const checkPopup = () => {
+      const nodes = document.querySelectorAll<HTMLElement>('[role="listbox"]');
+      let open = false;
+      for (const node of nodes) {
+        if (node.getAttribute("data-state") === "closed") continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          open = true;
+          break;
+        }
+      }
+      setSelectPopupOpen(open);
+    };
+    const observer = new MutationObserver(checkPopup);
+    observer.observe(document.body, { childList: true, subtree: false });
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     const hasSteps = Boolean(snapshot?.steps.length);
     const drawerExtra = expandedSteps ? (showGeminiDisclosure ? 80 : 44) : 0;
     const handoffHeight = handoffCard && handoffCard.status !== "cancelled" ? 132 : 0;
+    const baseHeight = computeHudHeight(
+      snapshot,
+      expandedSteps && hasSteps,
+      Boolean(drivePrompt),
+      Boolean(needsDrive && (snapshot?.mode ?? DEFAULT_LIVE_CONTROL_MODE) === "background"),
+      Boolean(missingPermission),
+    ) + drawerExtra + handoffHeight;
     const height = Math.min(
-      360,
-      computeHudHeight(
-        snapshot,
-        expandedSteps && hasSteps,
-        Boolean(drivePrompt),
-        Boolean(needsDrive && (snapshot?.mode ?? DEFAULT_LIVE_CONTROL_MODE) === "background"),
-        Boolean(missingPermission),
-      ) + drawerExtra + handoffHeight,
+      LIVE_CONTROL_MAX_HEIGHT,
+      selectPopupOpen ? LIVE_CONTROL_MAX_HEIGHT : baseHeight,
     );
     desktopBridge()?.liveControl?.resizeBar(height);
-  }, [snapshot, expandedSteps, drivePrompt, handoffCard, needsDrive, missingPermission, showGeminiDisclosure]);
+  }, [snapshot, expandedSteps, drivePrompt, handoffCard, needsDrive, missingPermission, showGeminiDisclosure, selectPopupOpen]);
 
   const openHandoffDraft = useCallback(async () => {
     const id = sessionIdRef.current ?? (await ensureSession());
@@ -717,128 +768,66 @@ function LiveControlHud() {
     } catch {
       setErrorMsg(text("Microphone access denied.", "麦克风权限被拒绝。"));
     }
-  }, [connectSse, ensureSession, initialTargetApp, micOn, refreshVoiceStatus, text, uploadPhraseWav, voiceModel]);
+  }, [connectSse, ensureSession, initialTargetApp, micOn, refreshVoiceStatus, setSnapshot, text, uploadPhraseWav, voiceModel]);
+
+  // HTTP actions can complete after a newer SSE frame or a session change.
+  // Apply replies and errors only to the snapshot on which the action began.
+  const postSnapshot = useCallback(async (
+    action: "/mode" | "/needs-drive/dismiss" | "/pause" | "/resume",
+    fallback?: string,
+    body?: Record<string, unknown>,
+  ): Promise<boolean> => {
+    const id = sessionIdRef.current;
+    const before = snapshotRef.current;
+    if (!id || !before || before.id !== id) return false;
+    const current = () => mountedRef.current && sessionIdRef.current === id && snapshotRef.current === before;
+    try {
+      const next = await jsonFetch<HudSnapshot>(
+        `/api/live-control/sessions/${encodeURIComponent(id)}${action}`,
+        { method: "POST", ...(body && { body: JSON.stringify(body) }) },
+      );
+      if (!current() || next.id !== id) return false;
+      setSnapshot(next);
+      return true;
+    } catch (err) {
+      if (fallback && current()) {
+        setErrorMsg(err instanceof Error && err.message ? err.message : fallback);
+      }
+      return false;
+    }
+  }, [setSnapshot]);
 
   const switchMode = useCallback(async (mode: LiveControlMode, driveConsent = false) => {
-    const id = sessionIdRef.current;
-    if (!id) return;
+    if (!sessionIdRef.current) return;
     if (mode === "drive" && !driveConsent && !snapshot?.drive_consent) {
       setDrivePrompt(true);
       return;
     }
     setDrivePrompt(false);
-    try {
-      const snap = await jsonFetch<LiveControlSnapshot>(
-        `/api/live-control/sessions/${encodeURIComponent(id)}/mode`,
-        {
-          method: "POST",
-          body: JSON.stringify({ mode, ...(driveConsent ? { drive_consent: true } : {}) }),
-        },
-      );
-      setSnapshot(snap);
+    if (await postSnapshot("/mode", text("Mode switch failed.", "切换模式失败。"), {
+      mode, ...(driveConsent ? { drive_consent: true } : {}),
+    })) {
       setNeedsDrive(null);
       setErrorMsg("");
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error && err.message
-          ? err.message
-          : text("Mode switch failed.", "切换模式失败。"),
-      );
     }
-  }, [snapshot?.drive_consent, text]);
+  }, [postSnapshot, snapshot?.drive_consent, text]);
 
   const dismissNeedsDrive = useCallback(async () => {
     setNeedsDrive(null);
-    const id = sessionIdRef.current;
-    if (!id) return;
-    try {
-      const snap = await jsonFetch<HudSnapshot>(
-        `/api/live-control/sessions/${encodeURIComponent(id)}/needs-drive/dismiss`,
-        { method: "POST" },
-      );
-      setSnapshot(snap);
-    } catch {
-      // Keep local dismissal; next SSE snapshot reconciles state if needed.
-    }
-  }, []);
-
-  const resolveConfirm = useCallback(async (confirmId: string, approved: boolean) => {
-    const id = sessionIdRef.current;
-    if (!id) return;
-    setConfirmNotice(null);
-    try {
-      await waitForOwnerAuthBootstrap();
-      const resp = await fetch(
-        `/api/live-control/sessions/${encodeURIComponent(id)}/confirm/${encodeURIComponent(confirmId)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ approved }),
-        },
-      );
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as { error?: unknown; code?: string };
-        const msg =
-          body.code === "physical_input_required"
-            ? text("Please click to confirm with your mouse.", "请用鼠标点击确认。")
-            : body.code === "physical_check_unavailable"
-              ? text(
-                  "Grant Accessibility permission in System Settings to approve confirmations.",
-                  "请在系统设置中开启辅助功能权限后再确认。",
-                )
-              : errorDetailText(body.error, text("Confirmation failed.", "确认操作失败。"));
-        setConfirmNotice({ confirmId, text: msg });
-        setErrorMsg(msg);
-      } else {
-        setErrorMsg("");
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : text("Confirmation failed.", "确认操作失败。");
-      setConfirmNotice({ confirmId, text: msg });
-      setErrorMsg(msg);
-    }
-  }, [text]);
+    // The next SSE snapshot reconciles a failed dismissal.
+    await postSnapshot("/needs-drive/dismiss");
+  }, [postSnapshot]);
 
   const togglePause = useCallback(async () => {
-    const id = sessionIdRef.current;
-    if (!id || !snapshot) return;
-    const action = snapshot.state === "paused" ? "resume" : "pause";
-    try {
-      const next = await jsonFetch<LiveControlSnapshot>(
-        `/api/live-control/sessions/${encodeURIComponent(id)}/${action}`,
-        { method: "POST" },
-      );
-      setSnapshot(next);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error && err.message
-          ? err.message
-          : text("Could not update session state.", "更新会话状态失败。"),
-      );
-    }
-  }, [snapshot, text]);
+    if (!snapshot) return;
+    const action = snapshot.state === "paused" ? "/resume" : "/pause";
+    await postSnapshot(action, text("Could not update session state.", "更新会话状态失败。"));
+  }, [postSnapshot, snapshot, text]);
 
   const stopCurrentRun = useCallback(async () => {
     stopMic();
-    const id = sessionIdRef.current;
-    if (!id) return;
-    try {
-      const next = await jsonFetch<LiveControlSnapshot>(
-        `/api/live-control/sessions/${encodeURIComponent(id)}/pause`,
-        { method: "POST" },
-      );
-      setSnapshot(next);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error && err.message
-          ? err.message
-          : text("Could not stop the current run.", "无法停止当前任务。"),
-      );
-    }
-  }, [stopMic, text]);
+    await postSnapshot("/pause", text("Could not stop the current run.", "无法停止当前任务。"));
+  }, [postSnapshot, stopMic, text]);
 
   const stopAndClose = useCallback(async () => {
     stopMic();
@@ -854,7 +843,34 @@ function LiveControlHud() {
     desktopBridge()?.liveControl?.closeBar();
   }, [stopMic]);
 
+  // Dismiss locally opened HUD drawers on Escape when no Select popup owns Escape.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || selectPopupOpen) return;
+      if (handoffCard && handoffCard.status !== "cancelled") {
+        event.preventDefault();
+        if (handoffCard.status === "draft" || handoffCard.status === "queued" || handoffCard.status === "failed") {
+          void cancelHandoff();
+        } else {
+          setHandoffCard(null);
+        }
+      } else if (drivePrompt) {
+        event.preventDefault();
+        setDrivePrompt(false);
+      } else if (needsDrive) {
+        event.preventDefault();
+        void dismissNeedsDrive();
+      } else if (expandedSteps) {
+        event.preventDefault();
+        setExpandedSteps(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cancelHandoff, dismissNeedsDrive, drivePrompt, expandedSteps, handoffCard, needsDrive, selectPopupOpen]);
+
   const activeConfirm = snapshot?.pending_confirmations[0] ?? null;
+  const confirmNotice = noticeForPrompt(snapshot, notice);
   const recentSteps = snapshot?.steps.slice(-3) ?? [];
   const stateKey = micOn && speaking ? "listening" : (snapshot?.state ?? "idle");
   const isActiveRun =
@@ -907,11 +923,12 @@ function LiveControlHud() {
   return (
     <div className="fixed inset-0 flex items-end justify-center p-6 pointer-events-none">
       <div
+        data-live-control-hud=""
         className={cn(
           POPOVER_SURFACE,
           styles.hud,
           // Concentric outer/inner radii: rounded-2xl (16px) = p-2 (8px) + rounded-md (8px) inner cards.
-          "w-[560px] rounded-2xl p-2 flex flex-col gap-2 pointer-events-auto",
+          "w-full max-w-[560px] max-h-full overflow-y-auto rounded-2xl p-2 flex flex-col gap-2 pointer-events-auto",
         )}
       >
         <div className="flex items-center gap-1.5">
@@ -924,7 +941,7 @@ function LiveControlHud() {
           </span>
 
           <form
-            className="flex-1 min-w-[240px] flex items-center"
+            className="flex-1 min-w-0 sm:min-w-[240px] flex items-center"
             onSubmit={(e) => {
               e.preventDefault();
               void sendUtterance(inputText);
@@ -1022,7 +1039,7 @@ function LiveControlHud() {
 
         <MotionDrawer open={showNeedsDrive}>
           {showNeedsDrive ? (
-            <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
+            <div data-live-control-card="warn" className={cn(styles.warnCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
               <div className="min-w-0 flex-1">
                 <div className="font-semibold truncate">
                   {text("This step requires taking over the mouse", "这一步需要接管鼠标")}
@@ -1031,8 +1048,8 @@ function LiveControlHud() {
                   {needsDrive?.command || text("Background delivery could not reach this target.", "后台方式无法触达该目标。")}
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <Button type="button" size="sm" variant="ghost" onClick={() => void dismissNeedsDrive()}>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button type="button" size="sm" variant="elevated" onClick={() => void dismissNeedsDrive()}>
                   {text("Skip", "跳过")}
                 </Button>
                 <Button type="button" size="sm" onClick={() => void switchMode("drive", true)}>
@@ -1044,7 +1061,7 @@ function LiveControlHud() {
         </MotionDrawer>
 
         <MotionDrawer open={drivePrompt}>
-          <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
+          <div data-live-control-card="warn" className={cn(styles.warnCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
             <div className="min-w-0 flex-1">
               <div className="font-semibold truncate">{text("Allow Drive mode?", "允许接管真实键鼠？")}</div>
               <div className="text-fs-2xs text-text-secondary">
@@ -1054,8 +1071,8 @@ function LiveControlHud() {
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <Button type="button" size="sm" variant="ghost" onClick={() => setDrivePrompt(false)}>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button type="button" size="sm" variant="elevated" onClick={() => setDrivePrompt(false)}>
                 {text("Cancel", "取消")}
               </Button>
               <Button type="button" size="sm" onClick={() => void switchMode("drive", true)}>
@@ -1067,7 +1084,11 @@ function LiveControlHud() {
 
         <MotionDrawer open={Boolean(handoffCard && handoffCard.status !== "cancelled")}>
           {handoffCard && handoffCard.status !== "cancelled" ? (
-            <div className={cn(styles.confirmCard, "flex flex-col gap-1.5 px-2.5 py-2 rounded-md text-fs-xs")}>
+            <div
+              data-live-control-card="neutral"
+              data-handoff-card=""
+              className={cn(styles.neutralCard, "flex flex-col gap-1.5 px-2.5 py-2 rounded-md text-fs-xs")}
+            >
               {handoffCard.status === "draft" || handoffCard.status === "failed" ? (
                 <>
                   <div className="flex items-center justify-between gap-2">
@@ -1089,7 +1110,7 @@ function LiveControlHud() {
                     placeholder={text("Task for Agent…", "输入交给 Agent 的任务…")}
                   />
                   {handoffCard.fallback_notice || handoffCard.error ? (
-                    <div className="text-fs-2xs text-text-secondary">
+                    <div className={cn("text-fs-2xs", handoffCard.error ? "text-destructive" : "text-text-secondary")}>
                       {handoffCard.error || handoffCard.fallback_notice}
                     </div>
                   ) : null}
@@ -1102,7 +1123,7 @@ function LiveControlHud() {
                       <span>{text("Attach current screenshot", "附上当前截图")}</span>
                     </label>
                     <div className="flex items-center gap-1.5">
-                      <Button type="button" size="sm" variant="ghost" onClick={() => void cancelHandoff()}>
+                      <Button type="button" size="sm" variant="elevated" onClick={() => void cancelHandoff()}>
                         {text("Cancel", "取消")}
                       </Button>
                       <Button
@@ -1132,7 +1153,7 @@ function LiveControlHud() {
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {handoffCard.status === "queued" ? (
-                      <Button type="button" size="sm" variant="ghost" onClick={() => void cancelHandoff()}>
+                      <Button type="button" size="sm" variant="elevated" onClick={() => void cancelHandoff()}>
                         {text("Cancel", "取消")}
                       </Button>
                     ) : null}
@@ -1140,7 +1161,7 @@ function LiveControlHud() {
                       <Button
                         type="button"
                         size="sm"
-                        variant="ghost"
+                        variant="elevated"
                         onClick={() => openTargetConversation(handoffCard.target_session_id!)}
                       >
                         <ArrowUpRight size={12} />
@@ -1164,8 +1185,8 @@ function LiveControlHud() {
         </MotionDrawer>
 
         <MotionDrawer open={Boolean(activeConfirm)}>
-          {activeConfirm ? (
-            <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
+          {snapshot && activeConfirm ? (
+            <div data-live-control-card="danger" className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="font-mono font-semibold truncate">{activeConfirm.command}</span>
@@ -1176,15 +1197,15 @@ function LiveControlHud() {
                 <div className="text-fs-2xs text-text-secondary">
                   {activeConfirm.reason} · {remainingConfirmSeconds(activeConfirm, nowMs)}s
                 </div>
-                {confirmNotice && confirmNotice.confirmId === activeConfirm.id ? (
+                {confirmNotice?.text ? (
                   <div className="text-fs-2xs text-destructive mt-0.5">{confirmNotice.text}</div>
                 ) : null}
               </div>
-              <div className="flex items-center gap-1.5">
-                <Button type="button" size="sm" variant="ghost" onClick={() => void resolveConfirm(activeConfirm.id, false)}>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button type="button" size="sm" variant="elevated" disabled={confirmNotice?.pending} onClick={() => void respondToConfirmation(snapshot.id, activeConfirm.id, false)}>
                   {text("Cancel", "取消")}
                 </Button>
-                <Button type="button" size="sm" onClick={() => void resolveConfirm(activeConfirm.id, true)}>
+                <Button type="button" size="sm" disabled={confirmNotice?.pending} onClick={() => void respondToConfirmation(snapshot.id, activeConfirm.id, true)}>
                   {text("Confirm", "允许")}
                 </Button>
               </div>

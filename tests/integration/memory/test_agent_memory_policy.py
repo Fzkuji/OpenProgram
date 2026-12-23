@@ -544,3 +544,16 @@ def test_report_is_not_a_source_for_an_agent_writing_to_the_shared_space(runtime
     rows = {row['id']: row for row in db.get_branch('s') if row.get('role') in ('user', 'assistant')}
     assert rows[report_id].get(writing.WRITTEN_NODE_MARKER) is None
     assert all(row.get(writing.WRITTEN_NODE_MARKER) for key, row in rows.items() if key != report_id)
+
+
+def test_a_long_history_is_judged_once_per_policy_it_carries(monkeypatch):
+    from openprogram.state.memory import policy as P
+
+    asked = []
+    monkeypatch.setattr(P, 'eligible', lambda row: asked.append(row) or row.get('memory_policy') != {'mode': 'off'})
+    policy = P.MemoryPolicy(**{**P.resolve('private', None).__dict__, 'eligible': True})
+    stamps = [{'agent_id': 'a', 'memory_policy': {'mode': 'read_write'}}, {'agent_id': 'b'},
+              {'agent_id': 'b', 'always_on_report': True}]
+    rows = [{**stamps[i % 3], 'id': str(i)} for i in range(600)]
+    assert P.restrict_history(policy, rows) is policy and len(asked) == 3
+    assert not P.restrict_history(policy, [*rows, {'agent_id': 'a', 'memory_policy': {'mode': 'off'}}]).eligible

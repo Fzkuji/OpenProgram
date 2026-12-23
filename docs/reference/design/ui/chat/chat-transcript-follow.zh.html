@@ -209,14 +209,14 @@
 <tr><th scope="row">KaTeX</th><td>在被观察的列上 <code translate="no">typesetMath</code>，位于贴底路径内；不扫描整个文档</td></tr>
 </tbody>
 </table>
-<p class="note">不跟随：DAG 条展开、压缩折叠 <code translate="no">easeScrollBy</code> / <code translate="no">pinWhile</code>、返回父节点 <code translate="no">scrollIntoView</code>、消息导轨定位、任务块定位（从滚动区外发起时用 <code translate="no">chat-reader-seek</code> 事件告知，按滚轮处理）、分支切换 <code translate="no">_postCheckoutScrollTo</code>。CLI 的 <code translate="no">ScrollBox</code> 是另一套。后端协议不变，占用、队列准入和 ack 配对不受影响。</p>
+<p class="note">不跟随：DAG 条展开、返回父节点 <code translate="no">scrollIntoView</code>、消息导轨定位、任务块定位（从滚动区外发起时用 <code translate="no">chat-reader-seek</code> 事件告知，按滚轮处理）、分支切换 <code translate="no">_postCheckoutScrollTo</code>。CLI 的 <code translate="no">ScrollBox</code> 是另一套。后端协议不变，占用、队列准入和 ack 配对不受影响。</p>
 
 <details id="api">
 <summary>接口</summary>
 <pre translate="no" tabindex="0"><code>latestScrollTop(area: ScrollMetrics): number
 snapToLatest(area: HTMLElement): void
-animateJumpToLatest(area, onDone?, {getTarget?, reducedMotion?}): () =&gt; void
-readComposerOverlay(area, composerRoot?): number
+animateJumpToLatest(area, onDone?, {getTarget?, reducedMotion?, durationMs?}): () =&gt; void
+visibleComposerHeight(composerRoot): number
 
 type TakeLatestNote = {
   sessionId: string
@@ -279,7 +279,7 @@ subscribeTakeLatest(listener): () =&gt; void</code></pre>
 <table class="stack">
 <thead><tr><th scope="col">入口</th><th scope="col">前提</th><th scope="col">观察结果</th></tr></thead>
 <tbody>
-<tr><th scope="row">输入框提交</th><td>在最新窗口上远离底部</td><td>追加后 0 ms，用户气泡（和等待指示）在输入框上方；瞬时；贴底；定位时隐藏跳转按钮</td></tr>
+<tr><th scope="row">输入框提交</th><td>在最新窗口上远离底部</td><td>280 ms 滚动（减少动态时瞬时）把用户气泡停在距顶部 16 px 处，等待指示在它下面；贴底；到位时隐藏跳转按钮</td></tr>
 <tr><th scope="row">输入框提交</th><td>已贴底</td><td>相同；流式保持贴住</td></tr>
 <tr><th scope="row">欢迎页首条</th><td>溢出已锁</td><td>0 ms 隐藏欢迎页；解锁后首行在实时区</td></tr>
 <tr><th scope="row">队列出队</th><td>聚焦在别的会话</td><td>同发送，key 来自捕获的会话；只入队不移动</td></tr>
@@ -309,7 +309,7 @@ subscribeTakeLatest(listener): () =&gt; void</code></pre>
 <tr><th scope="row">F04</th><td>滚动后 600 ms 内发送；延迟增长跟随一次。发送后向上滚：不弹回</td></tr>
 <tr><th scope="row">F05</th><td>脱离时增长不改顶部；只有到底部才重新贴底；增长、更早一页和滚轮惯性都不脱离、不出按钮</td></tr>
 <tr><th scope="row">F06</th><td><code translate="no">after</code> 时发送：不写旧页，按钮可见，成功定位；失败和取消保持脱离</td></tr>
-<tr><th scope="row">F07</th><td>加载较旧或定位窗口时发送且无 <code translate="no">after</code>：结束后取最新；旧响应不胜过新手势</td></tr>
+<tr><th scope="row">F07</th><td>最新页仍在窗口内时，发送和跳转在 <code translate="no">older</code> 预取期间立即滚动，旧页返回后仍保留最新一行。已设置 <code translate="no">after</code> 或正在读取 <code translate="no">around</code> 时，等当前读取结束后只请求一次最新页。后续手势可取消这次跳转。</td></tr>
 <tr><th scope="row">F08</th><td>Strict Mode 下发送和最新清理：不丢意图、不重复发送、不留等待状态</td></tr>
 <tr><th scope="row">F09</th><td>发送、脱离、切走再回：落在最新处且不重放；请求中切换不移动新会话</td></tr>
 <tr><th scope="row">F10</th><td>就绪前的欢迎页发送和临时绑定；一次有效重试；已取消的重试不写入</td></tr>

@@ -406,7 +406,7 @@ def test_real_adapter_zero_and_missing_usage_remain_distinct(runtime, monkeypatc
                 class Models:
                     async def generate_content_stream(self, **kwargs):
                         async def chunks():
-                            yield types.GenerateContentResponse(candidates=[], usage_metadata=(
+                            yield types.GenerateContentResponse(candidates=[types.Candidate(finish_reason="STOP")], usage_metadata=(
                                 types.GenerateContentResponseUsageMetadata(
                                     prompt_token_count=30 if components else 0, candidates_token_count=20 if components else 0,
                                     thoughts_token_count=40 if components else 0, cached_content_token_count=10 if components else 0,
@@ -425,7 +425,7 @@ def test_real_adapter_zero_and_missing_usage_remain_distinct(runtime, monkeypatc
                     async def __aexit__(self, *args):
                         return None
                     async def aiter_lines(self):
-                        chunk = {"candidates": []}
+                        chunk = {"candidates": [{"finishReason": "STOP"}]}
                         if reported:
                             chunk["usageMetadata"] = {"promptTokenCount": 0, "candidatesTokenCount": 0, "totalTokenCount": 0}
                             if components:
@@ -435,7 +435,7 @@ def test_real_adapter_zero_and_missing_usage_remain_distinct(runtime, monkeypatc
                 class Client(Response):
                     def stream(self, *args, **kwargs):
                         return Response()
-                monkeypatch.setattr(cli, "build_async_client", lambda **kwargs: Client())
+                monkeypatch.setattr(cli, "get_shared_async_client", lambda *args, **kwargs: Client())
                 async for event in cli.stream_google_gemini_cli(m, context, {"api_key": "test", "project_id": "test"}):
                     yield event
 
@@ -515,3 +515,28 @@ def test_partial_cumulative_usage_survives_interruption_without_double_count(run
     assert usage["unknown_token_requests"] == (0 if terminal else 1)
     assert usage["unknown_cost_requests"] == (0 if terminal else 1)
     assert sum(row.events for row in meter.query()) == (1 if terminal else 0)
+
+
+@pytest.mark.parametrize("price_first", [False, True])
+def test_goal_settlement_uses_only_its_terminal_token_or_price_report(runtime, price_first):
+    from openprogram.models.providers.types import EventStart
+
+    _, chat, meter, goal = runtime
+    tokens = Usage(total_tokens=11)
+    price = Usage(provider_cost_usd=0.03)
+
+    class Provider:
+        requires_credentials = False
+
+        async def stream_simple(self, m, context, options):
+            yield EventStart(partial=final(m, price if price_first else tokens).message)
+            yield final(m, tokens if price_first else price)
+
+    with bound(chat, goal):
+        run(Provider())
+    [event] = meter.query_events()
+    assert event["request_id"]
+    assert bool(event["tokens_known"]) is price_first
+    assert event["total_tokens"] == (11 if price_first else 0)
+    assert event["cost_source"] == ("unknown" if price_first else "provider_reported")
+    assert event["cost_total"] == pytest.approx(0 if price_first else 0.03)

@@ -27,8 +27,24 @@ registerHooks({
 globalThis.__mermaidRendered = rendered;
 
 const { window } = parseHTML("<html><body></body></html>");
-Object.assign(globalThis, { window, document: window.document });
-globalThis.getComputedStyle = () => ({ color: "", colorScheme: "light", fontFamily: "Inter" });
+const observers = [];
+class FakeMutationObserver {
+  constructor(callback) {
+    this.callback = callback;
+    observers.push(this);
+  }
+  observe(target, options) {
+    this.target = target;
+    this.options = options;
+  }
+  disconnect() {}
+  trigger() {
+    this.callback([], this);
+  }
+}
+Object.assign(globalThis, { window, document: window.document, MutationObserver: FakeMutationObserver });
+let scheme = "light";
+globalThis.getComputedStyle = () => ({ color: "", colorScheme: scheme, fontFamily: "Inter" });
 
 const { renderMermaidIn } = await import("../../../lib/chat/markdown/mermaid.ts");
 
@@ -87,4 +103,42 @@ test("a card replaced while drawing is not touched", async () => {
   host.innerHTML = "";
   await settle();
   assert.equal(stale.querySelector(".md-mermaid"), null);
+});
+
+test("switching data-theme-mode re-renders mounted diagrams while preserving code toggle state", async () => {
+  const host = document.createElement("div");
+  host.innerHTML = card("mermaid", "graph TD; M1--&gt;M2") + card("mermaid", "graph LR; C1--&gt;C2");
+  document.body.appendChild(host);
+  renderMermaidIn(host);
+  await settle();
+  const [diagramCard, codeCard] = host.querySelectorAll(".md-code");
+  const beforeDiagramId = diagramCard.querySelector(".md-mermaid svg")?.getAttribute("data-id");
+  const beforeCodeId = codeCard.querySelector(".md-mermaid svg")?.getAttribute("data-id");
+  assert.ok(beforeDiagramId && beforeCodeId);
+
+  // Flip second card to source-code view before theme change.
+  codeCard.querySelector(".md-mermaid-toggle").dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.equal(codeCard.dataset.mermaid, "code");
+  assert.equal(codeCard.querySelector("pre").hidden, false);
+  assert.equal(codeCard.querySelector(".md-mermaid").hidden, true);
+
+  assert.ok(observers.length >= 1, "MutationObserver installed on documentElement");
+  scheme = "dark";
+  document.documentElement.setAttribute("data-theme-mode", "dark");
+  observers.forEach((o) => o.trigger());
+  await settle();
+
+  assert.equal(globalThis.__mermaidConfig.themeVariables.darkMode, true);
+  assert.notEqual(diagramCard.querySelector(".md-mermaid svg")?.getAttribute("data-id"), beforeDiagramId);
+  assert.notEqual(codeCard.querySelector(".md-mermaid svg")?.getAttribute("data-id"), beforeCodeId);
+  // Diagram/code toggle states survive theme re-render.
+  assert.equal(diagramCard.dataset.mermaid, "diagram");
+  assert.equal(diagramCard.querySelector("pre").hidden, true);
+  assert.equal(codeCard.dataset.mermaid, "code");
+  assert.equal(codeCard.querySelector("pre").hidden, false);
+  assert.equal(codeCard.querySelector(".md-mermaid").hidden, true);
+
+  scheme = "light";
+  document.documentElement.removeAttribute("data-theme-mode");
+  host.remove();
 });

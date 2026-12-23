@@ -91,6 +91,7 @@
 <tr><th scope="row">绝不把 Agent 的工具存到会话上</th><td>列表会冻结：之后加入 <code translate="no">DEFAULT_TOOLS</code> 的工具永远到不了。<code translate="no">list[str]</code> 只表示 <code translate="no">/skill</code> 允许清单。</td></tr>
 <tr><th scope="row">绝不过滤历史</th><td>历史 <code translate="no">tool_use</code> 和 <code translate="no">tool_result</code> 从消息渲染，与 <code translate="no">context.tools</code> 无关。破坏配对会导致供应商 400。</td></tr>
 <tr><th scope="row">轮内数组只因发现而增长</th><td>其他方式会让本轮剩余部分丢失缓存前缀</td></tr>
+<tr><th scope="row">代码预取遵守读取权限</th><td>仅当会话绑定了项目或其工作树，并且启用了 <code translate="no">read</code> 工具，才可预取代码。受工具调用次数限制时跳过预取。只纳入沙箱和工具规则均允许免审批读取的文件。</td></tr>
 </tbody>
 </table>
 

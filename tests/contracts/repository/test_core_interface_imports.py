@@ -15,11 +15,11 @@ functions and string imports through ``importlib.import_module`` and
 """
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 
+from scripts.testing.source_facts import Facts, package_modules, read_facts
+
 ROOT = Path(__file__).resolve().parents[3]
-CORE = ROOT / "openprogram"
 INTERFACES = ("openprogram.interfaces",)
 
 # Composition roots: they exist to start an interface.
@@ -36,41 +36,21 @@ def _names_interface(name: object) -> bool:
     )
 
 
-def _interface_imports(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+def _interface_imports(facts: Facts) -> list[str]:
     found: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found += [f"{node.lineno}: import {a.name}" for a in node.names if _names_interface(a.name)]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            if _names_interface(node.module):
-                found.append(f"{node.lineno}: from {node.module} import …")
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            callee = (
-                func.id if isinstance(func, ast.Name)
-                else func.attr if isinstance(func, ast.Attribute) else ""
-            )
-            first = node.args[0]
-            if (
-                callee in {"import_module", "__import__"}
-                and isinstance(first, ast.Constant)
-                and _names_interface(first.value)
-            ):
-                found.append(f"{node.lineno}: {callee}({first.value!r})")
+    for one in facts.imports:
+        if one.call:
+            found += [f"{one.line}: {one.call}({one.module!r})"] * _names_interface(one.module)
+        elif one.module:
+            found += [f"{one.line}: from {one.module} import …"] * (not one.relative and _names_interface(one.module))
+        else:
+            found += [f"{one.line}: import {name}" for name in one.names if _names_interface(name)]
     return found
 
 
 def _core_violations() -> dict[str, list[str]]:
-    violations: dict[str, list[str]] = {}
-    for path in sorted(CORE.rglob("*.py")):
-        relative = path.relative_to(ROOT).as_posix()
-        if relative.startswith("openprogram/interfaces/") or "__pycache__" in relative:
-            continue
-        found = _interface_imports(path)
-        if found:
-            violations[relative] = found
-    return violations
+    return {relative: found for relative, facts in package_modules(ROOT).items()
+            if not relative.startswith("openprogram/interfaces/") and (found := _interface_imports(facts))}
 
 
 def test_core_modules_do_not_import_an_interface():
@@ -84,9 +64,8 @@ def test_core_modules_do_not_import_an_interface():
     )
 
 
-def test_the_scan_sees_function_local_and_string_imports(tmp_path):
-    sample = tmp_path / "sample.py"
-    sample.write_text(
+def test_the_scan_sees_function_local_and_string_imports():
+    sample = (
         "import importlib\n"
         "def f():\n"
         "    from openprogram.interfaces.server import server\n"
@@ -94,7 +73,6 @@ def test_the_scan_sees_function_local_and_string_imports(tmp_path):
         "    __import__('openprogram.interfaces.server')\n"
         "    from openprogram.interfaces import cli\n"
         "    from openprogram.interfaces.channels import outbound\n"
-        "    import openprogram.interfaces.speech\n",
-        encoding="utf-8",
+        "    import openprogram.interfaces.speech\n"
     )
-    assert len(_interface_imports(sample)) == 6
+    assert len(_interface_imports(read_facts("openprogram/sample.py", sample))) == 6

@@ -9,13 +9,15 @@ import logging
 import os
 import shutil
 import stat
+import subprocess
 import threading
 import time
+from collections import Counter
 from typing import Any
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from openprogram.host._platform.filesystem import is_link_metadata
+from openprogram.host._platform.filesystem import deep_directory, filesystem_path, is_link_metadata
 
 from . import manifest
 from .paths import (
@@ -35,6 +37,8 @@ _STATS_MAX_BYTES = 1024 * 1024
 _NO_UNFINISHED_REWIND: dict[str, tuple[int, int]] = {}
 #: The coarsest file time in use (FAT) is two seconds.
 _DIRECTORY_TIME_SETTLED_NS = 3 * 10**9
+# Matching takes up to 20 ms at this many line pairs, about what a git call costs.
+_STATS_MAX_PAIRS = 10_000
 _DIR_FD_APPLY_SUPPORTED = (
     hasattr(os, "O_DIRECTORY")
     and hasattr(os, "O_NOFOLLOW")
@@ -111,10 +115,35 @@ def _line_stats(before: Path | None, after: Path | None) -> tuple[dict, str]:
     raw_after = after.read_bytes() if after is not None else b""
     if b"\0" in raw_before or b"\0" in raw_after:
         return {"added": None, "removed": None, "binary": True}, "binary"
-    old = text_lines(raw_before)
-    new = text_lines(raw_after)
-    added = 0
-    removed = 0
+    added, removed = _count_changed_lines(
+        text_lines(raw_before), text_lines(raw_after), before, after,
+    )
+    return {"added": added, "removed": removed, "binary": False}, "available"
+
+
+def _count_changed_lines(
+    old: list[str], new: list[str], before: Path | None, after: Path | None,
+) -> tuple[int, int]:
+    """``(added, removed)``. Matching is quadratic in repeated lines, so it sees
+    only the part that differs, and git counts that when it is long."""
+    start, end = 0, min(len(old), len(new))
+    while start < end and old[start] == new[start]:
+        start += 1
+    tail = 0
+    while tail < end - start and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    old = old[start:len(old) - tail]
+    new = new[start:len(new) - tail]
+    if not old or not new:
+        return len(new), len(old)
+    if len(old) * len(new) > _STATS_MAX_PAIRS:
+        counted = _git_line_counts(before, after)
+        if counted is not None:
+            return counted
+        # Without git: lines that only moved are not counted.
+        held, wanted = Counter(old), Counter(new)
+        return (wanted - held).total(), (held - wanted).total()
+    added = removed = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
         a=old, b=new, autojunk=False,
     ).get_opcodes():
@@ -122,7 +151,49 @@ def _line_stats(before: Path | None, after: Path | None) -> tuple[dict, str]:
             added += j2 - j1
         if tag in {"delete", "replace"}:
             removed += i2 - i1
-    return {"added": added, "removed": removed, "binary": False}, "available"
+    return added, removed
+
+
+def _git_line_counts(before: Path, after: Path) -> tuple[int, int] | None:
+    from openprogram.host._platform.process_ownership import no_window_creation_flags
+
+    try:
+        # The user's git settings must not change what counts as a line. The
+        # caller holds the conversation lock, so the wait is short.
+        done = subprocess.run(
+            ["git", "-c", "core.autocrlf=false", "diff", "--no-index", "--numstat", "--text",
+             "--no-ext-diff", "--no-textconv", "--", str(before), str(after)],
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=1,
+            creationflags=no_window_creation_flags(),
+        )
+        added, removed, _names = done.stdout.split(b"\t", 2)
+        return int(added), int(removed)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def with_provenance(row: dict) -> dict:
+    """A record as read, with a change only seen around a shell command as ``observed``.
+
+    Anyone could have written such a change while the command ran, so no
+    operation puts it back unasked. Older records call these changes exact
+    and are recognised by their operation.
+    """
+    if (row.get("recoverability", "exact") == "exact" and row.get("operation") == "bash"
+            and not str(row.get("path") or "").startswith("mesh://")):
+        return {**row, "recoverability": "observed"}
+    return row
+
+
+def _only_observed(paths: list[str]) -> dict:
+    return {
+        "status": "unavailable",
+        "actions": [],
+        "conflicts": [],
+        "unavailable": paths,
+        "observed": paths,
+        "error": "these files changed while a command ran; nothing else was recorded",
+    }
 
 
 class CheckpointStore:
@@ -132,19 +203,29 @@ class CheckpointStore:
         if session_dir is None and recovery_root is None:
             raise TypeError("session_dir or recovery_root is required")
         self.session_dir = Path(session_dir) if session_dir is not None else None
-        self.recovery_root = Path(recovery_root) if recovery_root is not None else None
+        self.recovery_root = deep_directory(recovery_root) if recovery_root is not None else None
+        # ``(turn id, path)`` of older records that do not say who wrote them
+        # and that the conversation cannot attribute to an edit tool.
+        self.unattributed: set[tuple[str, str]] = set()
+
+    def _provenance(self, turn_id: str, entry: dict) -> dict:
+        row = with_provenance(entry)
+        if row.get("recoverability") == "exact" and (turn_id, row.get("path")) in self.unattributed:
+            row = {**row, "recoverability": "observed"}
+        return row
 
     def _capture_regular(self, source: Path, destination: Path) -> dict:
         """Publish a durable, immutable version before any manifest references it."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination = destination.with_name(f"{destination.name}.{uuid.uuid4().hex}")
+        native_source = filesystem_path(source)
         try:
-            observed = os.lstat(source)
+            observed = os.lstat(native_source)
             if (not stat.S_ISREG(observed.st_mode) or is_link_metadata(observed)
                     or observed.st_nlink != 1):
                 raise OSError("snapshot source must be an ordinary non-linked file")
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-            with os.fdopen(os.open(source, flags), "rb") as handle:
+            with os.fdopen(os.open(native_source, flags), "rb") as handle:
                 before = os.fstat(handle.fileno())
                 if (before.st_dev, before.st_ino) != (observed.st_dev, observed.st_ino):
                     raise OSError("snapshot source changed before opening")
@@ -159,7 +240,7 @@ class CheckpointStore:
                     output.flush()
                     os.fsync(output.fileno())
                 after = os.fstat(handle.fileno())
-                current = os.lstat(source)
+                current = os.lstat(native_source)
                 identity = lambda info: (info.st_dev, info.st_ino, info.st_size,
                                          info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
                 # Windows descriptor and pathname stat APIs can represent mode
@@ -216,6 +297,12 @@ class CheckpointStore:
         existing = manifest.load(manifest_path).get("files", {}).get(backup_name)
         if existing and existing.get("status") != "aborted":
             if existing.get("status") == "committed":
+                if not existing.get("pending") and not self._state_matches(
+                    self._inspect_state(abs_path), existing.get("after") or {},
+                ):
+                    # The entry keeps one before and one after state, so from
+                    # here on it also covers a change this turn did not make.
+                    manifest.mark_observed(manifest_path, backup_name)
                 manifest.mark_pending(manifest_path, backup_name)
             return
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
@@ -249,6 +336,7 @@ class CheckpointStore:
             unavailable_reason=unavailable_reason,
             project_locator=project_locator,
             first_sequence=started,
+            recorded_by="tool",
         )
 
     def commit_after_edit(
@@ -348,8 +436,13 @@ class CheckpointStore:
         is_mesh: bool = False,
         operation: str = "bash",
         project_locator: dict | None = None,
+        observed: bool = False,
     ) -> None:
-        """Persist one pre/post-mutation pair caught from bash or ``mesh://`` tools."""
+        """Persist one pre/post-mutation pair caught from bash or ``mesh://`` tools.
+
+        ``observed`` marks a difference found around a shell command: the
+        command, the user or another program may have written it.
+        """
         if not turn_id or not target_path:
             return
         backup_name = path_basename(target_path)
@@ -373,7 +466,7 @@ class CheckpointStore:
                 target_path,
                 pre_existing=before_bytes is not None,
                 before=before_state,
-                recoverability="exact",
+                recoverability="observed" if observed else "exact",
                 project_locator=project_locator,
                 first_sequence=first_started,
             )
@@ -411,7 +504,35 @@ class CheckpointStore:
             stats=stats,
             diff_state=diff_state,
             mutation_sequence=mutation_sequence,
+            recoverability="observed" if observed else None,
         )
+
+    def explains_change(
+        self, turn_id: str, path: str, before: bytes | None, after: bytes | None, since: int,
+    ) -> bool:
+        """Whether this turn's own edit accounts for a difference found around a command.
+
+        A turn can run an edit tool beside a command. When something else
+        changed the file before that edit, the edit's record is marked too.
+        """
+        name = path_basename(path)
+        manifest_path = turn_manifest_path(self.session_dir, turn_id)
+        entry = manifest.load(manifest_path).get("files", {}).get(name)
+        if not entry or entry.get("status") != "committed" or entry.get("recoverability") != "exact":
+            return False
+
+        def matches(state: dict | None, content: bytes | None) -> bool:
+            if content is None:
+                return (state or {}).get("kind") == "absent"
+            return (state or {}).get("digest") == f"sha256:{hashlib.sha256(content).hexdigest()}"
+
+        if entry.get("pending"):
+            return True  # An edit is being written now and its commit records the result.
+        if not matches(entry.get("after"), after):
+            return False
+        if int(entry.get("first_sequence") or 0) > since and not matches(entry.get("before"), before):
+            manifest.mark_observed(manifest_path, name)
+        return True
 
     def _note_writer(self, path: str, stage: str) -> int | None:
         try:
@@ -479,7 +600,7 @@ class CheckpointStore:
             turn_manifest_path(self.session_dir, turn_id),
         ):
             if entry.get("status") == "committed":
-                row = dict(entry)
+                row = dict(self._provenance(turn_id, entry))
                 if row.get("pending"):
                     row.update(recoverability="unavailable", unavailable_reason="mutation_incomplete",
                                diff_state="unavailable")
@@ -497,7 +618,7 @@ class CheckpointStore:
                     continue
             elif status not in {"prepared", "committed"}:
                 continue
-            row = dict(entry)
+            row = dict(self._provenance(turn_id, entry))
             if status in {"prepared", "aborted"} or entry.get("pending"):
                 row.update(after={"kind": "unavailable"},
                            stats={"added": None, "removed": None, "binary": False},
@@ -619,6 +740,7 @@ class CheckpointStore:
 
     @staticmethod
     def _inspect_state_path(path: Path) -> dict:
+        path = filesystem_path(path)
         try:
             info = os.lstat(path)
         except FileNotFoundError:
@@ -711,6 +833,12 @@ class CheckpointStore:
         actions = []
         conflicts = []
         unavailable = []
+        observed = sorted(
+            row["path"] for row in mutations if row.get("recoverability") == "observed"
+        )
+        mutations = [row for row in mutations if row.get("recoverability") != "observed"]
+        if not mutations:
+            return _only_observed(observed)
         for mutation in mutations:
             path = mutation.get("path") or ""
             source = mutation.get("after") if direction == "revert" else mutation.get("before")
@@ -779,6 +907,7 @@ class CheckpointStore:
             "actions": actions,
             "conflicts": [],
             "unavailable": [],
+            "observed": sorted(observed),
         }
 
     def plan_rewind_operation(
@@ -789,6 +918,10 @@ class CheckpointStore:
         """Fold a related turn set into one reversible action per path."""
         if direction not in {"revert", "reapply"}:
             return {"status": "error", "error": f"unknown direction {direction!r}"}
+        observed = {
+            row["path"] for turn_id in turn_ids for row in self.list_mutations(turn_id)
+            if row.get("recoverability") == "observed"
+        }
         folded: dict[str, dict] = {}
         unavailable: list[str] = []
         discontinuous: list[str] = []
@@ -797,7 +930,10 @@ class CheckpointStore:
             (turn_id, mutation)
             for turn_id in reversed(ordered_turn_ids)
             for mutation in self.list_mutations(turn_id)
+            if mutation.get("path") not in observed
         ]
+        if observed and not records:
+            return _only_observed(sorted(observed))
         if records and all(
             isinstance(mutation.get("mutation_sequence"), int)
             for _turn_id, mutation in records
@@ -891,6 +1027,7 @@ class CheckpointStore:
             "actions": actions,
             "conflicts": [],
             "unavailable": [],
+            "observed": sorted(observed),
         }
 
     def _intent_path(self, turn_id: str, direction: str, key: str) -> Path:
@@ -1068,8 +1205,11 @@ class CheckpointStore:
         guard_name: str,
     ) -> str | None:
         parent = self._verify_parent_path(str(target), chain)
-        tmp_path = parent / tmp_name
-        guard_path = parent / guard_name
+        # The names beside the target are about 60 characters longer than its
+        # own, so they pass 260 for a target that is still well inside it.
+        tmp_path = filesystem_path(parent / tmp_name)
+        guard_path = filesystem_path(parent / guard_name)
+        native_target = filesystem_path(target)
         try:
             if state.get("kind") == "regular":
                 blob = Path(str(state.get("blob_path"))) \
@@ -1098,11 +1238,11 @@ class CheckpointStore:
                     os.close(tmp_descriptor)
 
             if expected.get("kind") == "regular":
-                os.rename(target, guard_path)
+                os.rename(native_target, guard_path)
                 moved = self._inspect_state_path(guard_path)
                 if not self._state_matches(moved, expected):
                     try:
-                        os.rename(guard_path, target)
+                        os.rename(guard_path, native_target)
                     except FileExistsError:
                         pass
                     raise OSError(f"stale current state for {target}")
@@ -1111,7 +1251,7 @@ class CheckpointStore:
 
             if state.get("kind") == "regular":
                 try:
-                    os.link(tmp_path, target)
+                    os.link(tmp_path, native_target)
                 except FileExistsError as exc:
                     raise OSError(f"external writer created {target}") from exc
                 os.unlink(tmp_path)
@@ -1120,7 +1260,7 @@ class CheckpointStore:
 
             sync_directory(parent)
             guard_exists = self._inspect_state_path(guard_path).get("kind") != "absent"
-            return str(guard_path) if guard_exists else None
+            return str(parent / guard_name) if guard_exists else None
         finally:
             try:
                 os.unlink(tmp_path)
@@ -1173,11 +1313,11 @@ class CheckpointStore:
         applied_path = parent / applied_name
         guard_path = parent / guard.name
         if self._inspect_state_path(target).get("kind") != "absent":
-            os.rename(target, applied_path)
+            os.rename(filesystem_path(target), filesystem_path(applied_path))
             action["recovery_artifact"] = str(applied_path)
         if self._inspect_state_path(target).get("kind") != "absent":
             raise OSError(f"external writer recreated {target}")
-        os.rename(guard_path, target)
+        os.rename(filesystem_path(guard_path), filesystem_path(target))
         sync_directory(parent)
 
     @staticmethod
@@ -1188,7 +1328,7 @@ class CheckpointStore:
     def _unlink_sibling(self, action: dict, name: str) -> None:
         chain = action["expected_current"].get("parent_chain") or self._capture_parent_chain(action["path"])
         if not _DIR_FD_APPLY_SUPPORTED:
-            os.unlink(self._verify_parent_path(action["path"], chain) / name)
+            os.unlink(filesystem_path(self._verify_parent_path(action["path"], chain) / name))
             return
         descriptor = self._open_verified_parent(action["path"], chain)
         try:
@@ -1251,8 +1391,9 @@ class CheckpointStore:
                     os.close(descriptor)
             else:
                 parent = self._verify_parent_path(action["path"], chain)
-                os.link(parent / guard.name, target)
-                os.unlink(parent / guard.name)
+                native_guard = filesystem_path(parent / guard.name)
+                os.link(native_guard, filesystem_path(target))
+                os.unlink(native_guard)
                 sync_directory(parent)
         except OSError:
             _log.warning("could not put back %s", guard, exc_info=True)
@@ -1331,6 +1472,7 @@ class CheckpointStore:
             "replayed": replayed,
             "mode": intent.get("mode", "code_and_conversation"),
             "skipped": intent.get("skipped", []),
+            "observed": intent.get("observed", []),
         }
 
     def read_rewind_intent(self, key: str) -> dict | None:
@@ -2282,7 +2424,8 @@ class CheckpointStore:
         manifest_path = turn_manifest_path(self.session_dir, turn_id)
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
         for backup_name, entry in manifest.entries(manifest_path):
-            if entry.get("status") == "aborted":
+            if (entry.get("status") == "aborted"
+                    or self._provenance(turn_id, entry).get("recoverability") == "observed"):
                 continue
             original = entry.get("path") or ""
             pre_existing = bool(entry.get("pre_existing"))

@@ -62,7 +62,12 @@ describe("TabListMenu", () => {
       setRect(toggle, { left: 700, right: 728, top: 6, bottom: 34, width: 28, height: 28 });
 
       await view.act(() => toggle.click());
-      const menu = view.container.querySelector('[role="menu"]');
+      assert.equal(
+        view.container.querySelector('[role="menu"]'),
+        null,
+        "popover portals out of the tab strip so no sibling jumps .tabListBtn",
+      );
+      const menu = document.body.querySelector('[role="menu"]');
       assert.ok(menu, "popover opens in browser mode");
       assert.ok(menu.textContent.includes("Hidden tabs"));
       assert.ok(menu.textContent.includes("Open tabs"));
@@ -88,16 +93,16 @@ describe("TabListMenu", () => {
       assert.ok(closeBtn);
       await view.act(() => closeBtn.click());
       assert.deepEqual(closed, ["b:machines"]);
-      assert.ok(view.container.querySelector('[role="menu"]'), "popover remains open after inline close");
+      assert.ok(document.body.querySelector('[role="menu"]'), "popover remains open after inline close");
 
       // Select row to activate and dismiss
       await view.act(() => filteredRows[0].click());
       assert.deepEqual(activated, ["b:machines"]);
-      assert.equal(view.container.querySelector('[role="menu"]'), null, "popover closes after selecting a tab");
+      assert.equal(document.body.querySelector('[role="menu"]'), null, "popover closes after selecting a tab");
 
       // Re-open and dismiss with Escape
       await view.act(() => toggle.click());
-      assert.ok(view.container.querySelector('[role="menu"]'));
+      assert.ok(document.body.querySelector('[role="menu"]'));
       await view.act(() => {
         window.dispatchEvent(
           Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), {
@@ -105,7 +110,7 @@ describe("TabListMenu", () => {
           }),
         );
       });
-      assert.equal(view.container.querySelector('[role="menu"]'), null);
+      assert.equal(document.body.querySelector('[role="menu"]'), null);
     } finally {
       await view.unmount();
     }
@@ -236,7 +241,8 @@ describe("TabListMenu", () => {
       // Popover opens with highlighted = -1 (no false active highlight on row 0).
       setRect(toggle, { left: 700, right: 728, top: 6, bottom: 34, width: 28, height: 28 });
       await view.act(() => toggle.click());
-      const menu = view.container.querySelector('[role="menu"]');
+      assert.equal(view.container.querySelector('[role="menu"]'), null);
+      const menu = document.body.querySelector('[role="menu"]');
       assert.ok(menu);
       const rows = [...menu.querySelectorAll('[role="menuitemradio"]')];
       assert.equal(rows.every((r) => !r.hasAttribute("data-highlighted")), true);

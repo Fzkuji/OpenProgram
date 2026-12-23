@@ -208,6 +208,7 @@ class JobGovernanceContext:
     effective_limits: tuple[tuple[str, int | str | None], ...]
     deadline_callback: Callable[[float | None], float | None]
     activity_callback: Callable[[str], bool]
+    lease_generation: int = 0
 
 
 _current_job_governance: contextvars.ContextVar[
@@ -373,7 +374,8 @@ def get_runner() -> JobRunner:
     global _runner
     with _runner_lock:
         if _runner is None:
-            _runner = JobRunner()
+            # Chats already sent wait for the Worker's runner to start.
+            _runner = JobRunner(stored_jobs_later=True)
         return _runner
 
 

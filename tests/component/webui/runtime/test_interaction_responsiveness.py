@@ -121,19 +121,18 @@ def test_handle_load_session_offloads_slow_history_and_keeps_new_head(
     store.append_message("s", {
         "id": "a", "role": "assistant", "content": "r", "predecessor": "u",
     })
-    original = store.get_messages
-    old_rows = original("s")
+    old_shape = store.transcript_shape("s")
     started = threading.Event()
     release = threading.Event()
 
-    def slow_messages(session_id, *, limit=None):
+    def slow_shape(session_id):
         started.set()
         assert release.wait(2)
-        return list(old_rows)
+        return old_shape
 
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     if phase == "read":
-        monkeypatch.setattr(store, "get_messages", slow_messages)
+        monkeypatch.setattr(store, "transcript_shape", slow_shape)
     else:
         from importlib import import_module
         module_name, name = {
@@ -238,6 +237,7 @@ def test_handle_load_session_offloads_slow_history_and_keeps_new_head(
 def test_negotiated_history_delivery_does_not_disconnect_on_large_snapshot(kind):
     import json
     from openprogram.interfaces.server.ws_delivery import QueuedWebSocket
+    from tests.support.wire_frames import check_frame
 
     class Raw:
         _history_protocol = 3
@@ -261,6 +261,7 @@ def test_negotiated_history_delivery_does_not_disconnect_on_large_snapshot(kind)
             fragments = [json.loads(f)['data'] for f in raw.frames]
             assert ''.join(f['text'] for f in fragments) == payload
             assert fragments[-1]['final']
+            assert {check_frame(json.loads(f)).__name__ for f in raw.frames} == {'HistoryFragmentFrame'}
         finally:
             await ws.stop()
     asyncio.run(scenario())
@@ -300,4 +301,36 @@ def test_branch_graph_preparation_keeps_event_loop_responsive(monkeypatch):
             await task
         assert len(ws.frames) == 1
 
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("long_prefix", [False, True])
+def test_history_wire_budget_includes_utf8_escapes_and_fragment_envelope(long_prefix):
+    from openprogram.interfaces.server.ws_delivery import QueuedWebSocket
+
+    class Raw:
+        _history_protocol = 3
+
+        def __init__(self):
+            self.frames = []
+
+        async def send_text(self, payload):
+            self.frames.append(payload)
+
+    async def scenario():
+        raw = Raw()
+        ws = QueuedWebSocket(raw, asyncio.get_running_loop())
+        ws.start()
+        prefix = {"request_id": "r" * 320} if long_prefix else {}
+        text = ('中文🤔\\\n"\t' * 16000) + ("x" * 27000)
+        payload = json.dumps({**prefix, "type": "session_loaded", "data": {"id": "s", "content": text}}, ensure_ascii=False)
+        try:
+            await ws.send_text(payload)
+            assert max(len(wire.encode("utf-8")) for wire in raw.frames) <= 16 * 1024
+            parts = [json.loads(wire)["data"] for wire in raw.frames]
+            assert [p["index"] for p in parts] == list(range(len(parts)))
+            assert [p["final"] for p in parts] == [False] * (len(parts) - 1) + [True]
+            assert "".join(p["text"] for p in parts) == payload
+        finally:
+            await ws.stop()
     asyncio.run(scenario())

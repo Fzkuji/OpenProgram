@@ -17,7 +17,7 @@
   flex-direction: column;
   justify-content: flex-end;
   align-items: center;
-  padding: 0 24px 12px;
+  padding: 12px 24px;
 }
 
 .content {

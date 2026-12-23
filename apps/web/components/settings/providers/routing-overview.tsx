@@ -24,6 +24,7 @@ import { useTranslation } from "@/lib/i18n";
 import { useChanged } from "@/lib/net/ws/changes";
 import { useNow, whenChanges } from "@/lib/clock/use-now";
 import { useSessionStore } from "@/lib/session-store";
+import { agentLogo, agentName, isHarnessProvider } from "@/lib/models/harnesses";
 import { openSession } from "@/lib/tabs/navigation/open-session";
 
 import { ProviderIcon } from "./icons/provider-icon";
@@ -227,6 +228,10 @@ export function RoutingOverview({
   const shownNow = data ? data.now + Math.max(0, clock - (data.read_at ?? clock)) : 0;
 
   const labels = useMemo(() => new Map(providers.map((p) => [p.id, p.label])), [providers]);
+  const providerDisplayName = useCallback(
+    (id: string) => labels.get(id) || agentName(id) || id || text("Unknown", "未知"),
+    [labels, text],
+  );
 
   // The model column: every model a visible lane uses, plus the models the
   // failover chain just switched away from, grouped by provider.
@@ -312,7 +317,8 @@ export function RoutingOverview({
   const pending = data !== null && dataKey !== windowKey;
 
   return (
-    <div className={["flex min-w-0 flex-col gap-4 px-5 pt-4 pb-6 @max-[560px]:px-3", pending && styles.pending].filter(Boolean).join(" ")} aria-busy={pending}>
+    <div className="@container w-full min-w-0">
+      <div className={["flex min-w-0 flex-col gap-4 px-5 pt-4 pb-6 @max-[560px]:px-3", pending && styles.pending].filter(Boolean).join(" ")} aria-busy={pending}>
       <div className={styles.header}>
         <div className="flex min-w-0 flex-[1_1_16rem] items-center gap-3">
           <div className={styles.headerIcon}><Waypoints size={20} strokeWidth={1.75} aria-hidden /></div>
@@ -438,13 +444,28 @@ export function RoutingOverview({
           <div className={styles.gutter} />
 
           <div className={styles.models}>
-            {groups.map((g) => (
-              <section key={g.provider} className={styles.group}>
-                <Button variant="ghost" size="sm" className="w-full min-w-0 justify-start text-left" onClick={() => g.provider && onSelectProvider(g.provider)}>
-                  <ProviderIcon id={g.provider} size={16} />
-                  <span className={styles.groupName}>{labels.get(g.provider) || g.provider || text("Unknown", "未知")}</span>
+            {groups.map((g) => {
+              const iconId = agentLogo(g.provider) ?? g.provider;
+              const name = providerDisplayName(g.provider);
+              const clickable = Boolean(g.provider && !isHarnessProvider(g.provider) && labels.has(g.provider));
+              const header = (
+                <>
+                  <ProviderIcon id={iconId} size={16} />
+                  <span className={styles.groupName}>{name}</span>
                   <AccountChip accounts={data?.accounts[g.provider] ?? []} />
-                </Button>
+                </>
+              );
+              return (
+              <section key={g.provider} className={styles.group}>
+                {clickable ? (
+                  <Button variant="ghost" size="sm" className="w-full min-w-0 justify-start text-left" onClick={() => onSelectProvider(g.provider)}>
+                    {header}
+                  </Button>
+                ) : (
+                  <div className="flex h-(--ui-button-h-sm) w-full min-w-0 items-center gap-1.5 rounded-md px-2.5 text-left">
+                    {header}
+                  </div>
+                )}
                 {g.models.map((m) => {
                   const mk = modelKey(m.provider, m.model);
                   const failure = (data?.events ?? []).find((e) => e.from_provider === m.provider && e.from_model === m.model);
@@ -467,7 +488,8 @@ export function RoutingOverview({
                   );
                 })}
               </section>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -481,15 +503,16 @@ export function RoutingOverview({
               <span className={styles.switchText}>
                 {e.session_title ? <b>{e.session_title}</b> : null}
                 {e.session_title ? " · " : ""}
-                {`${labels.get(e.from_provider) || e.from_provider} ${e.from_model}`}
+                {`${providerDisplayName(e.from_provider)} ${e.from_model}`}
                 <span className={styles.arrow}>→</span>
-                {`${labels.get(e.to_provider) || e.to_provider} ${e.to_model}`}
+                {`${providerDisplayName(e.to_provider)} ${e.to_model}`}
               </span>
               <span className={styles.switchTime}>{ago(shownNow, e.ts, text)}</span>
             </div>
           ))}
         </div>
       )}
+      </div>
     </div>
   );
 }

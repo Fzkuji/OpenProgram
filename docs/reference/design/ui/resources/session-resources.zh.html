@@ -45,7 +45,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">预览范围</th><td>按会话 ID 保存，与聊天标签无关。在标签内导航只显示所选会话的预览。</td></tr>
+<tr><th scope="row">预览范围</th><td>资源归会话所有。每个分支分别保存预览选择、可见性和展开状态，与聊天标签无关。分支尚未确定时关闭预览，只对首个确认的分支生效。分屏时由同一个控制器决定显示哪个预览。</td></tr>
 <tr><th scope="row">私有页面</th><td>未作为顶部标签打开的保留 Agent 页面属于其会话。清单、轮次上下文、截图、解析、激活和关闭都按可信执行归属强制执行。</td></tr>
 <tr><th scope="row">打开页面</th><td>成为普通标签：其他会话可发现，并在独占页面租约允许时获取。来源和预览归属不变。</td></tr>
 <tr><th scope="row">待返回结果</th><td>交付前仍须匹配当前访问范围</td></tr>

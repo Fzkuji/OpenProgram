@@ -71,7 +71,7 @@
 <h2 id="add">Adding a provider</h2>
 <p>With nothing connected, the page shows the same choices Add provider shows, and no prose:</p>
 <ol>
-<li><strong>Popular</strong>: a grid of sixteen, four to a row; a tile is one click into step 2.</li>
+<li><strong>Popular</strong>: a grid of sixteen, four to a row, three in a window narrower than 640px; a tile is one click into step 2.</li>
 <li>The sixteen: OpenAI (ChatGPT sign-in, with the API key beside it), Anthropic (API key only), Google Gemini, xAI, DeepSeek, OpenRouter, Kimi / Moonshot (with Kimi Coding and the China endpoint), Z.ai (with its coding plan and Zhipu), Mistral, Alibaba, MiniMax, Groq, Together AI, Fireworks AI, Perplexity, Amazon Bedrock.</li>
 <li>Every tile is the same height on a bordered card, its logo on the vendor's own white or black plate. A tile that offers several ways bears the company's name, and any one of them connected puts a green dot in its corner.</li>
 <li><strong>On this machine</strong>: Ollama, LM Studio, vLLM and llama.cpp when one answers <code translate="no">GET /models</code> on its loopback address within half a second, without a key. Custom is the dashed last tile of this grid. Opening the model picker, Providers or Add provider probes again, showing the kept answer meanwhile; other reads reuse a probe up to 30 seconds old.</li>
@@ -284,6 +284,5 @@
 <tr><th scope="row">Region or plan refusal</th><td>Recognised only from a 403 whose body says so</td></tr>
 <tr><th scope="row">Key and billing pages</th><td>Listed for 15 providers; the others get no link</td></tr>
 <tr><th scope="row">Balances</th><td>Read only where a verified quota reader exists (OpenRouter today); see <a href="provider-quota.html">Provider quota</a></td></tr>
-<tr><th scope="row">Switch line</th><td>Drawn from the live stream only; a reply read back after a reload does not show it</td></tr>
 </tbody>
 </table>

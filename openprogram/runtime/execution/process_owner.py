@@ -61,6 +61,6 @@ def process_owner_may_be_alive(lease):
     pid, started = owner.get("pid"), owner.get("started")
     if not isinstance(pid, int) or not started or pid == os.getpid():
         return False
-    from openprogram.host._platform.processes import process_start_token
+    from openprogram.host._platform.processes import process_started_as
 
-    return process_start_token(pid) == started
+    return process_started_as(pid, started) is not False

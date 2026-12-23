@@ -844,6 +844,40 @@ def test_an_inbound_turn_uploads_only_what_it_recorded(
     assert "/home/me/.ssh/x" not in (reply or "")
 
 
+@pytest.mark.parametrize(("exit_path", "final_text", "expected"), [
+    ("placeholder", "file", "文件已发送。"), ("plain", "file", None), ("block_stream", "file", None),
+    ("placeholder", "", "(empty reply)"), ("plain", "", "(empty reply)"),
+])
+def test_a_reply_that_only_sends_a_file_is_not_reported_as_empty(
+    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch, wire,
+    exit_path: str, final_text: str, expected: str | None,
+) -> None:
+    from types import SimpleNamespace
+
+    from openprogram.interfaces.channels.delivery._transport import SendResult
+    from openprogram.state.messages.attachment_markers import format_marker
+
+    wire["patch_result"] = SendResult.success("m1")
+    monkeypatch.setattr("openprogram.interfaces.channels.delivery._transport.post_file",
+                        lambda *a, **k: SendResult.success("m"))
+    text = format_marker("report.pdf", "/w/report.pdf", 2048) if final_text else ""
+    monkeypatch.setattr(D, "process_user_turn", lambda req, on_event=None: SimpleNamespace(
+        final_text=text, user_msg_id="u", assistant_msg_id="a",
+        attached_files=["/w/report.pdf"] if final_text else []))
+    reply = C.dispatch_inbound(
+        channel="telegram", account_id="a", peer_kind="direct", peer_id="dan",
+        user_text="send it", user_display="Dan", speaker_id="dan",
+        progress_stream=exit_path == "placeholder", block_stream=exit_path == "block_stream",
+    )
+    if exit_path == "placeholder":
+        assert reply is None
+        assert wire["patch"][-1] == expected
+        assert len(wire["post"]) == 1
+    else:
+        assert reply == expected
+        assert wire["post"] == []
+
+
 # ---------------------------------------------------------------------------
 # The conversation's run slot, shared with turns typed in the App
 # ---------------------------------------------------------------------------
@@ -1120,3 +1154,27 @@ def test_an_ambient_event_skips_a_conversation_another_channel_turn_holds(
     assert busy == ["busy"]
     assert run_slot_port.reserve_calls == 0
     held.release()
+
+
+def test_a_message_already_admitted_is_not_run_again(
+    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch, wire,
+) -> None:
+    """The worker stopped after the admission and before the saved message
+    was removed: the admitted execution continues, no second turn starts."""
+    from types import SimpleNamespace
+
+    order: list[str] = []
+    monkeypatch.setattr(D, "process_user_turn", lambda req, on_event=None: order.append("turn") or SimpleNamespace(
+        final_text="done", user_msg_id="u", assistant_msg_id="a", attached_files=[]))
+
+    def send():
+        return C.dispatch_inbound(
+            channel="telegram", account_id="a", peer_kind="direct", peer_id="dan",
+            user_text="hi", speaker_id="dan", request_id="channel-1",
+            on_admitted=lambda: order.append("admitted"))
+
+    assert send() == "done"
+    assert order == ["admitted", "turn"]
+    assert send() is None
+    assert order == ["admitted", "turn"]
+    assert wire["post"] == []

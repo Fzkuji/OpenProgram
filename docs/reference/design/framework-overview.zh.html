@@ -56,7 +56,7 @@
 <dt>入口</dt><dd><code translate="no">ChatAgent().run_turn</code>（生产路径），最终进入 <code translate="no">runtime/conversation/turn_runtime/__init__.py</code> 的 <code translate="no">_process_turn_once</code>。<code translate="no">process_user_turn</code> 是兼容入口。同步，便于渠道 worker 线程直接调用；内部起 asyncio loop，返回 <code translate="no">TurnResult</code></dd>
 <dt>用户消息</dt><dd><code translate="no">caller=ROOT</code> 的 DAG Call 节点，运行前写入，崩溃也留痕。发 <code translate="no">chat_ack</code>、<code translate="no">user_message</code> 给 UI</dd>
 <dt>绑定本轮</dt><dd><code translate="no">TurnBindings</code> 设置 <code translate="no">_current_turn_id</code>，本轮所有协程（工具、Agent 方法、<code translate="no">send_message</code>）都读它，用来归属文件备份和子分支锚点；以及 <code translate="no">_store</code>，指向同一 DAG 的 <code translate="no">SessionNodeWriter</code>。助手 id 是 <code translate="no">user_msg_id + "_reply"</code>。成功、异常、提前返回都会 reset</dd>
-<dt>结束</dt><dd>发 <code translate="no">chat_response</code>，返回 <code translate="no">TurnResult</code></dd>
+<dt>结束</dt><dd>返回 <code translate="no">TurnResult</code>。<code translate="no">chat_response</code> 由本轮的<a href="#finalize">关闭函数</a>发送</dd>
 </dl>
 
 <h3 id="history">历史与分支</h3>
@@ -85,7 +85,7 @@
 <li>取出 <code translate="no">ToolCall</code>，<code translate="no">_execute_tool_calls</code> 执行，结果追加回 context。</li>
 <li>push <code translate="no">AgentEventTurnEnd</code>。没有工具、steering 和 follow-up 时停止。</li>
 </ol>
-<p class="note">聊天轮次没有迭代上限。<code translate="no">runtime.exec</code> 传 <code translate="no">max_iterations=20</code>。</p>
+<p class="note">默认情况下，聊天轮次没有固定的迭代上限。<code translate="no">runtime.exec</code> 传 <code translate="no">max_iterations=20</code>。工具调用反复执行却没有进展时，循环仍可停止。新的用户输入会重置这项检查，系统生成的说明不会。</p>
 
 <h3 id="tool-execution">每次工具调用</h3>
 <table class="stack fixed">
@@ -95,7 +95,7 @@
 <tr><th scope="row">门</th><td>同一个 <code translate="no">tool.before</code> 事件服务旁观和门。任一 deny 即拦，理由合并；抛错的 gate 按放行，<code translate="no">fail_closed</code> 的除外</td></tr>
 <tr><th scope="row">被拒</th><td>模型收到理由，作为错误结果</td></tr>
 <tr><th scope="row">子 agent</th><td>同样生效：它在 <code translate="no">permission_mode</code> 包装之外，<code translate="no">bypass</code> 关不掉</td></tr>
-<tr><th scope="row">执行</th><td><code translate="no">tool.execute(...)</code>：先审批，再运行工具。文件工具为改动的文件做 checkpoint</td></tr>
+<tr><th scope="row">执行</th><td><code translate="no">tool.execute(...)</code> 在所需审批通过后执行。本地文件工具可并发读取，涉及写入的冲突操作按顺序等待。文件工具为改动的文件做 checkpoint</td></tr>
 <tr><th scope="row">结束</th><td>push <code translate="no">AgentEventToolEnd</code>，发 <code translate="no">tool.after</code></td></tr>
 <tr><th scope="row">回灌</th><td><code translate="no">ToolResultMessage</code>。整轮调用都结束后才读取 steering</td></tr>
 </tbody>
@@ -105,7 +105,8 @@
 <h3 id="finalize">收尾</h3>
 <dl class="pairs">
 <dt>失败</dt><dd>错误折进占位行或独立错误节点，<code translate="no">head_id</code> 移到失败的一轮</dd>
-<dt>成功</dt><dd><code translate="no">persist_assistant_message</code>，然后 <code translate="no">finalize_turn</code>：更新 head 和 token；回填 ContextCommit 输出；<code translate="no">after_turn</code> 回灌 provider 用量；影子 Git 按轮提交和项目自动提交（<code translate="no">commit_turn_changes</code>）；自动标题、用量、快照淘汰；会话状态</dd>
+<dt>成功</dt><dd><code translate="no">persist_assistant_message</code>，然后 <code translate="no">finalize_turn</code>：更新 head 和 token；回填 ContextCommit 输出；<code translate="no">after_turn</code> 回灌 provider 用量；影子 Git 按轮提交和项目自动提交（<code translate="no">commit_turn_changes</code>）；自动标题、用量、快照淘汰</dd>
+<dt>关闭</dt><dd>驱动记下 execution 的结束之后运行，没有 execution 的一轮则立即运行：对话状态、槽位标为收尾中、一个结果或错误 <code translate="no">chat_response</code>、投递排队的消息（<a href="runtime/execution/dispatcher-split.zh.html#completion">顺序</a>）</dd>
 <dt>DAG</dt><dd>用户节点、助手占位、工具结果和 Agent 方法节点都进同一个 <code translate="no">SessionNodeWriter</code>。节点和会话字段写入时即落盘：只追加，没有可变镜像文件，并发 agent 不会冲突</dd>
 </dl>
 
@@ -125,7 +126,7 @@
 <tr><th scope="row"><code translate="no">context.compacted</code></th><td><code translate="no">context/engine.py</code></td><td>UI、旁观</td><td>已压缩</td></tr>
 <tr><th scope="row"><code translate="no">file.changed</code></th><td>functions watcher and others</td><td>旁观</td><td>文件变更</td></tr>
 <tr><th scope="row"><code translate="no">channel.message_inbound</code></th><td>channels</td><td>旁观</td><td>入站消息</td></tr>
-<tr><th scope="row"><code translate="no">reminder.fired</code></th><td>scheduler worker</td><td>scheduler/reminders.py</td><td>展示并唤醒 agent</td></tr>
+<tr><th scope="row"><code translate="no">reminder.fired</code></th><td>scheduler worker</td><td>scheduler/reminders.py</td><td>送达提醒。请求唤醒 agent 时用户输入优先。若创建提醒的执行已停止，则只送达提醒</td></tr>
 <tr><th scope="row"><code translate="no">memory.ingest_started / .ended</code></th><td>memory</td><td>旁观</td><td>记忆摄入</td></tr>
 <tr><th scope="row"><code translate="no">skills.changed, plugins.update_available, sessions.listed, branches.listed</code></th><td>various</td><td>UI、旁观</td><td>列表与可用更新</td></tr>
 <tr><th scope="row"><code translate="no">ws.frame</code></th><td><code translate="no">emit_ws_frame</code></td><td>interfaces/server/server.py</td><td>透传；来源不直接碰 _broadcast</td></tr>

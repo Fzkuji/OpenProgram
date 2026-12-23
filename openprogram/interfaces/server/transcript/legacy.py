@@ -1,13 +1,12 @@
 """Every old record shape a read still meets, as a named case."""
 from __future__ import annotations
 
-import json
 import logging
 import math
 import re
-from contextlib import contextmanager
-from contextvars import ContextVar
-from typing import Any, Iterator
+from typing import Any
+
+from openprogram.state.store.session.reading.parts import attach_of, fact_of
 
 _log = logging.getLogger(__name__)
 
@@ -26,67 +25,9 @@ _EXTERNAL_RECEIPT = re.compile(
 _HANDOFF = re.compile(r"^(?:📨 Message from|↩️ Reply from) “[^”\n]*” \(([^()\s]+)\)[^\n]*:\n")
 
 
-# The ``extra`` strings already parsed inside :func:`parsed_once`, by the
-# string object: ``id(text) -> (text, parsed)``. The entry keeps the string
-# alive, so its id names no other string while the entry stands.
-_parsed: ContextVar[dict[int, tuple[str, Any]] | None] = ContextVar("parsed_extras", default=None)
-
-
-@contextmanager
-def parsed_once() -> Iterator[None]:
-    """Parse each ``extra`` string once for as long as the block runs.
-
-    A turn's projection reads one row's ``extra`` in several places, and a
-    reply's holds every tool result of the turn, so parsing it is most of
-    what the projection costs. Inside the block :func:`parsed_extra` hands
-    every reader of one string the same dict: readers must not change it.
-    """
-    if _parsed.get() is not None:
-        yield
-        return
-    token = _parsed.set({})
-    try:
-        yield
-    finally:
-        _parsed.reset(token)
-
-
-def parsed_extra(row: dict) -> dict | None:
-    """``extra`` as a dict, from an object or a JSON string."""
-    extra = row.get("extra")
-    if isinstance(extra, str) and extra:
-        seen = _parsed.get()
-        known = seen.get(id(extra)) if seen is not None else None
-        if known is not None and known[0] is extra:
-            extra = known[1]
-        else:
-            text = extra
-            try:
-                extra = json.loads(text)
-            except (TypeError, ValueError):
-                extra = None
-            if seen is not None:
-                seen[id(text)] = (text, extra)
-    return extra if isinstance(extra, dict) else None
-
-
-def provider_call_id(row: dict) -> str | None:
-    """The id the model gave the call a tool row records."""
-    return ((parsed_extra(row) or {}).get("tool_use") or {}).get("tool_call_id")
-
-
-def read_attach(row: dict) -> dict | None:
-    """An attach row's facts, hoisted to the row or left inside ``extra``."""
-    attach = row.get("attach")
-    if isinstance(attach, dict):
-        return attach
-    nested = (parsed_extra(row) or {}).get("attach")
-    return nested if isinstance(nested, dict) else None
-
-
 def attach_with_call(row: dict) -> dict | None:
     """An attach row's facts, with the tool call its row names."""
-    attach = read_attach(row)
+    attach = attach_of(row)
     call_id = row.get("tool_call_id")
     if attach is not None and call_id and not attach.get("tool_call_id"):
         return {**attach, "tool_call_id": call_id}
@@ -130,10 +71,8 @@ def read_notice(raw: Any) -> list[dict] | None:
 
 
 def read_pasted_elements(row: dict) -> list[dict]:
-    """Pasted spans of a user row; the store flattens ``extra`` onto the row."""
-    raw = row.get("text_elements")
-    if raw is None:
-        raw = (parsed_extra(row) or {}).get("text_elements")
+    """Pasted spans of a user row."""
+    raw = fact_of(row, "text_elements")
     if not isinstance(raw, list):
         return []
     out = []

@@ -224,6 +224,38 @@ def process_command_line(pid: int) -> str:
         return ""
 
 
+def process_table() -> list[tuple[int, int, str]]:
+    """``(pid, parent pid, command line)`` of every process that can be read."""
+    if _sys.platform.startswith("linux"):
+        rows = []
+        for name in _os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as stream:
+                    parent = int(stream.read().rsplit(")", 1)[-1].split()[1])
+            except (OSError, IndexError, ValueError):
+                continue  # it ended since the listing
+            rows.append((int(name), parent, process_command_line(int(name))))
+        return rows
+    if _sys.platform == "win32":
+        output = _windows_powershell(
+            'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)" }',
+            timeout=20)
+    else:
+        try:
+            output = _subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], check=False,
+                                     capture_output=True, encoding="utf-8", errors="replace", timeout=10).stdout
+        except (OSError, _subprocess.SubprocessError):
+            return []
+    rows = []
+    for line in output.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) > 1 and fields[0].isdigit() and fields[1].isdigit():
+            rows.append((int(fields[0]), int(fields[1]), fields[2] if len(fields) > 2 else ""))
+    return rows
+
+
 def pids_on_port(port: int) -> list[int]:
     """Return PIDs listening on one TCP port, or an empty list on error."""
 
@@ -348,7 +380,13 @@ def _linux_proc_pids_on_port(
 
 
 def process_start_token(pid: int) -> str | None:
-    """Return a creation-time identity, independent of executable spelling."""
+    """Return a creation-time identity, independent of executable spelling.
+
+    It is the kernel's own number, so it reads the same under every time zone
+    and language. Compare a recorded one with :func:`same_start`, which also
+    knows the forms earlier versions recorded. ``None``: the process is gone,
+    or its start cannot be read; :func:`process_started_as` tells the two apart.
+    """
     if pid <= 0:
         return None
     if _sys.platform == "win32":
@@ -381,6 +419,13 @@ def process_start_token(pid: int) -> str | None:
             return f"proc:{fields[19]}"
         except (OSError, IndexError, UnicodeError):
             return None
+    if _sys.platform == "darwin":
+        record = _darwin_process(pid)
+        # Its first member, extern_proc, begins with p_starttime: a 64-bit
+        # count of seconds and a 32-bit one of microseconds.
+        if record is None or not (seconds := int.from_bytes(record[:8], "little")):
+            return None
+        return f"darwin:{seconds}.{int.from_bytes(record[8:12], 'little'):06d}"
     try:
         result = _subprocess.run(["ps", "-p", str(pid), "-o", "lstart="],
                                  capture_output=True, text=True, timeout=1, check=False)
@@ -388,6 +433,172 @@ def process_start_token(pid: int) -> str | None:
         return f"ps:{value}" if result.returncode == 0 and value else None
     except (OSError, _subprocess.SubprocessError):
         return None
+
+
+_PS_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _token_seconds(token: str) -> int | None:
+    """The start a token names, in whole seconds since the epoch."""
+    kind, _, value = token.partition(":")
+    try:
+        if kind == "darwin":
+            return int(value.split(".")[0])
+        if kind == "proc":
+            with open("/proc/stat", encoding="ascii") as lines:
+                boot = next(int(line.split()[1]) for line in lines if line.startswith("btime "))
+            return boot + int(value.split(":")[0]) // _os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, StopIteration):
+        pass
+    return None
+
+
+def _ps_text_names(text: str, seconds: int) -> bool:
+    """Whether ``text``, the start ``ps -o lstart=`` printed, can be ``seconds``.
+
+    The time zone and the language it was printed in are not known. Zones
+    differ from UTC by whole quarters of an hour, from 12 hours behind to 14
+    ahead; another process agrees with that about once in 300 times.
+    """
+    import calendar
+    import re
+
+    clock = re.search(r"(\d{1,2}):(\d\d):(\d\d)", text)
+    if clock is None:
+        return False
+    of_day = [int(part) for part in clock.groups()]
+    date = re.search(rf"({'|'.join(_PS_MONTHS)}) +(\d+) .* (\d{{4}})$", text)
+    if date is not None:
+        month, day, year = _PS_MONTHS.index(date[1]) + 1, int(date[2]), int(date[3])
+        offset = calendar.timegm((year, month, day, *of_day)) - seconds
+        if not -12 * 3600 - 1 <= offset <= 14 * 3600 + 1:
+            return False
+    else:
+        offset = of_day[0] * 3600 + of_day[1] * 60 + of_day[2] - seconds
+    # One second of room: Linux derived the text from a boot time it adjusts.
+    return (offset + 1) % 900 <= 2
+
+
+def same_start(recorded: str | None, current: str | None) -> bool:
+    """Whether a recorded start token and one read now name the same start.
+
+    macOS tokens were once ``ps:`` and the text ``ps`` printed, and a command's
+    supervisor was recorded by that text alone on macOS and Linux.
+    """
+    if not recorded or not current:
+        return False
+    if recorded == current:
+        return True
+    if is_start_token(recorded):
+        return False
+    seconds = _token_seconds(current)
+    return seconds is not None and _ps_text_names(recorded.removeprefix("ps:"), seconds)
+
+
+def is_start_token(recorded: str | None) -> bool:
+    """Whether ``recorded`` is the kernel's number, so that another one is another process."""
+    return bool(recorded) and recorded.startswith(("win:", "proc:", "darwin:"))
+
+
+def process_started_as(pid: int, recorded: str | None, identify=None) -> bool | None:
+    """Whether process ``pid`` is the one ``recorded`` names.
+
+    ``None`` when that cannot be read now: it is no sign that the process
+    ended, except where Windows refuses it (:func:`_refused`). ``identify``
+    reads the token where it is not the default one.
+    """
+    try:
+        current = (identify or process_start_token)(pid)
+    except Exception:  # noqa: BLE001 - unreadable, whatever the reason
+        current = None
+    if current is None:
+        return None if process_alive(pid) and not _refused(pid) else False
+    return same_start(recorded, current)
+
+
+def _refused(pid: int) -> bool:
+    """Whether Windows refuses this account even the start of ``pid``.
+
+    It never does for a process of the same account, and only those are
+    recorded: a service took over the PID, and it can run until the next
+    start of the computer.
+    """
+    if _sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if handle:
+        kernel.CloseHandle(handle)
+        return False
+    return ctypes.get_last_error() == 5
+
+
+def resident_bytes(pid: int | None = None) -> int | None:
+    """Physical memory process ``pid`` (this one by default) has now; None when it cannot be read.
+
+    One system call or one read of /proc, so a loop may ask often.
+    """
+    pid = _os.getpid() if pid is None else pid
+    if pid <= 0:
+        return None
+    try:
+        if _sys.platform == "win32":
+            return _windows_resident_bytes(pid)
+        if _sys.platform.startswith("linux"):
+            with open(f"/proc/{pid}/statm", encoding="ascii") as stream:
+                return int(stream.read().split()[1]) * _os.sysconf("SC_PAGE_SIZE")
+        import ctypes
+
+        # proc_pidinfo(pid, PROC_PIDTASKINFO) fills a proc_taskinfo, 96 bytes
+        # that begin with the virtual and the resident size.
+        record = (ctypes.c_uint64 * 12)()
+        size = ctypes.sizeof(record)
+        filled = ctypes.CDLL(None).proc_pidinfo(
+            ctypes.c_int(pid), ctypes.c_int(4), ctypes.c_uint64(0), record, ctypes.c_int(size))
+        return int(record[1]) if filled == size else None
+    except (OSError, AttributeError, IndexError, ValueError):
+        return None
+
+
+def _windows_resident_bytes(pid: int) -> int | None:
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.K32GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD]
+    kernel.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        counters = ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        if not kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        return int(counters.WorkingSetSize)
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def computer_started_at() -> float | None:
@@ -417,20 +628,25 @@ def computer_started_at() -> float | None:
         return None
 
 
-def _darwin_zombie(pid: int) -> bool:
-    """Whether ``pid`` ended and only waits for its parent to read how."""
+def _darwin_process(pid: int) -> bytes | None:
+    """The kernel's ``kinfo_proc`` of ``pid``; ``None`` when there is none or it cannot be read."""
     import ctypes
 
-    # sysctl(CTL_KERN, KERN_PROC, KERN_PROC_PID, pid) fills a kinfo_proc; its
-    # first member, extern_proc, has p_stat at byte 36, where SZOMB is 5.
+    # sysctl(CTL_KERN, KERN_PROC, KERN_PROC_PID, pid)
     mib = (ctypes.c_int * 4)(1, 14, 1, pid)
     record = ctypes.create_string_buffer(1024)
     size = ctypes.c_size_t(len(record))
     try:
         failed = ctypes.CDLL(None).sysctl(mib, 4, record, ctypes.byref(size), None, ctypes.c_size_t(0))
     except (OSError, AttributeError):
-        return False
-    return failed == 0 and size.value > 36 and record.raw[36] == 5
+        return None
+    return record.raw[:size.value] if failed == 0 and size.value > 40 else None
+
+
+def _darwin_zombie(pid: int) -> bool:
+    """Whether ``pid`` ended and only waits for its parent to read how."""
+    record = _darwin_process(pid)
+    return record is not None and record[36] == 5  # p_stat, where SZOMB is 5
 
 
 def process_alive(pid: int) -> bool:

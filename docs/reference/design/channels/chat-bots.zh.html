@@ -130,8 +130,23 @@
 <li>Discord thread 有自己的 chat id，回退到父频道的列表。</li>
 <li>白名单适用于所有群，所以把已绑定联系人列为 <code translate="no">chat</code> 会被拒绝，绑定某人会把他从 chat 列表移除。</li>
 <li>列表只能从本地 CLI 和设置页修改。CLI 和 worker 都写 <code translate="no">rooms.json</code>，使用与 <code translate="no">access.json</code> 相同的跨进程文件锁。</li>
-<li><code translate="no">runtime.ask</code> 的问题属于发起回合的人；群里回合运行时，其他人的 <code translate="no">/answer</code> 和 <code translate="no">/decline</code> 被拒绝。</li>
+<li>提问和审批属于发起回合的人；在群里，无论回合正在运行还是已暂停，其他人的 <code translate="no">/answer</code> 和 <code translate="no">/decline</code> 都被拒绝。</li>
+<li>停在审批或提问上的回合会让出线程。占位消息改成已经写出的文字，加一行说明正在等待。答复后回合继续，<code translate="no">bound_reply</code> 把余下的回复发到同一个聊天和话题，位置保存在 <code translate="no">TurnRequest.channel_origin</code>。房间事件的回复在暂停之后同样不发进群。</li>
+<li>对审批用 <code translate="no">/answer</code> 只允许这一次调用；选 2 或用文字拒绝等于拒绝。表单用 JSON 回答；一次多个问题时每题一个答案，用分号隔开。对不上的回答不会结束问题，会再提示怎么答。</li>
 </ul>
+<h2 id="messages-across-a-restart">重启前后的消息</h2>
+<p>平台每条消息只发一次。<code translate="no">handle_inbound</code> 先把消息存好，适配器再向平台确认（微信游标、Telegram offset、Slack 回执），因此排在长回合后面的消息在停止或崩溃后不会丢。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">删除</th><td>回合准入时，或不开启回合就结束时：被拦下、忙、内容为空</td></tr>
+<tr><th scope="row">worker 停止期间</th><td>排着队的消息不再开始，因为它的回合会被拒绝；文件留给下次启动。</td></tr>
+<tr><th scope="row">下次启动</th><td>先按到达顺序处理，再收新消息。重启还在决定或正在接着跑的回合先跑完，否则这条消息会取代它。保存的 id 就是准入时的 <code translate="no">client_request_id</code>，停止前刚准入的消息不会再开一轮。</td></tr>
+<tr><th scope="row">改为通知</th><td>超过 24 小时、排在最新 50 条之外，或已经试过三次：每个聊天通知一次</td></tr>
+<tr><th scope="row">不保存</th><td>命令，以及本身不开启回合的群消息</td></tr>
+<tr><th scope="row">文件</th><td>只有主人可读；不含附件凭据，处理时再补上</td></tr>
+</tbody>
+</table>
 <h2 id="loops-and-floods">循环与洪泛</h2>
 <p>机器人消息被丢弃。一个房间滑动一分钟内最多开始 10 个回合，超出的消息进入待处理历史。同一消息被投递两次（Slack <code translate="no">message</code> 和 <code translate="no">app_mention</code>）只开始一个回合。</p>
 <h2 id="wechat">微信</h2>

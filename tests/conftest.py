@@ -31,6 +31,11 @@ from tests.support import patched_imports as _patched_imports  # noqa: E402
 
 _patched_imports.install()
 
+# The tests start commands the way the Worker and the CLI do.
+from openprogram.host._platform import process_launcher as _process_launcher  # noqa: E402
+
+_process_launcher.install()
+
 
 @pytest.fixture(autouse=True)
 def _real_repository_and_state_untouched(request):
@@ -67,6 +72,26 @@ def _real_repository_unchanged_by_this_run():
     problems += _HOST_GUARD.take()
     if problems:
         pytest.fail("test isolation broken during this run:\n  " + "\n  ".join(problems), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _other_computers_stay_in_their_test():
+    """The computers and conversations a test adds to the shared home are in no later test's lists.
+
+    Before every fixture that uses ``monkeypatch``, so that it ends after the
+    attributes are back: one can put a store of the ended test back."""
+    import sys
+
+    from openprogram.state.paths import get_state_dir
+
+    database = get_state_dir() / "agents" / "mesh_federation.db"
+    before = database.exists()
+    yield
+    mesh = sys.modules.get("openprogram.state.mesh_state")
+    if mesh is not None and not before and database.exists():
+        mesh.reset_mesh_state_store()
+        for name in ("", "-wal", "-shm"):
+            database.with_name(database.name + name).unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True)
@@ -166,23 +191,30 @@ def _no_provider_keys_from_the_shell(monkeypatch):
 
 @contextmanager
 def _configuration_kept():
-    """Every test of a process reads one ``config.json`` unless it points the
-    state elsewhere. What a test leaves there (the model used last, the
-    default permission) would decide what a later test's new conversation
-    starts with."""
+    """Every test of a process reads one ``config.json`` and one default
+    project unless it points the state elsewhere. What a test leaves there
+    (the model used last, the default permission) would decide what a later
+    test's new conversation starts with."""
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.store.project import project_store
     from openprogram.state.user import config
 
-    path = config.get_config_path()
-    before = path.read_bytes() if path.exists() else None
+    def content(path):
+        return path.read_bytes() if path.exists() else None
+
+    project = get_state_dir() / "projects" / project_store.DEFAULT_PROJECT_ID / "settings.json"
+    before = {path: content(path) for path in (config.get_config_path(), project)}
     yield
-    if (path.read_bytes() if path.exists() else None) == before:
-        return
-    if before is None:
-        path.unlink()
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(before)
-    config.clear_config_cache()
+    left = [path for path in before if content(path) != before[path]]
+    for path in left:
+        if before[path] is None:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(before[path])
+    if left:
+        config.clear_config_cache()
+        project_store.clear_project_settings_cache()
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -252,10 +284,22 @@ if os.environ.get("OPENPROGRAM_TEST_LIVE") != "1":
     ):
         os.environ.pop(_var, None)
 
+    # The Utility host's jobs run in the test's own process, where what a test
+    # replaced is seen; tests of the process itself start their own host
+    # (tests/component/worker/test_utility_host.py).
+    os.environ["OPENPROGRAM_UTILITY_HOST"] = "off"
+
     # The Codex adapter speaks the ChatGPT backend's WebSocket before HTTP;
     # the tests' fakes of the backend speak HTTP, and a test never reaches
     # the network. The socket's own tests turn it back on.
     os.environ["OPENPROGRAM_CODEX_WEBSOCKET"] = "0"
+
+    # What a request keeps of the one before it (message counts, wire items,
+    # digests) is worked out again and compared: a message altered in place,
+    # or a wire item that is not what a fresh conversion gives, fails the test
+    # that caused it (models/providers/shared/list_values.py). A test of cost
+    # turns it off for itself.
+    os.environ["OPENPROGRAM_CHECK_KEPT_REQUESTS"] = "1"
 
     # Pin urllib's OS-settings fallback (macOS System Preferences / Windows
     # registry) to env-only, both for httpx's already-imported copy and for
@@ -650,6 +694,18 @@ def _worker_drain_latch_stays_in_its_test():
     reset()
     yield
     reset()
+
+
+@pytest.fixture(autouse=True)
+def _connected_clients_stay_in_their_test():
+    """A fake client a test adds to the server's list is not counted, or sent to, by the next one."""
+    import sys
+
+    yield
+    server = sys.modules.get("openprogram.interfaces.server.server")
+    if server is not None:
+        with server._ws_lock:
+            server._ws_connections.clear()
 
 
 @pytest.fixture(autouse=True)

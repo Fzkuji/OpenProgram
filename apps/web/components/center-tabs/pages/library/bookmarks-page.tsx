@@ -9,6 +9,8 @@ import { TabFavicon } from "../../strip/tab-favicon";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { Button } from "@/components/ui/button";
+import { confirmAction } from "@/components/ui/confirm-dialog";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { BOOKMARKS_ROOT_ID, createFolder, deleteNode, findNode, moveNode, readBookmarkTree, renameNode, subscribeBookmarks, type BookmarkFolder, type BookmarkNode } from "@/lib/tabs/browser/bookmarks";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -39,7 +41,7 @@ function bookmarkSearchResults(folder: BookmarkFolder, needle: string): Bookmark
 
 function BookmarkFavicon({ node }: { node: BookmarkNode }) {
   return node.kind === "folder"
-    ? <Folder size={16} aria-hidden="true" />
+    ? <Folder size={16} className="shrink-0 text-(--folder-color)" aria-hidden="true" />
     : <TabFavicon {...bookmarkFaviconSources(node)} />;
 }
 
@@ -140,11 +142,29 @@ export function BookmarksPage() {
   const cancelLabel = text("Cancel editing", "取消编辑");
   const editLabel = text("Edit bookmark title", "编辑书签标题");
   const deleteLabel = text("Delete bookmark", "删除书签");
+  const deleteFolderLabel = text("Delete folder", "删除文件夹");
   const newFolderLabel = text("New folder", "新建文件夹");
+  const untitledFolderLabel = text("Untitled folder", "未命名文件夹");
   const expandLabel = text("Expand folder", "展开文件夹");
   const collapseLabel = text("Collapse folder", "折叠文件夹");
   const pageActionsLabel = text("Bookmark actions", "书签操作");
   const allBookmarksLabel = text("All bookmarks", "全部书签");
+
+  async function handleDeleteNode(node: BookmarkNode) {
+    if (node.kind === "folder" && node.children.length > 0) {
+      const folderName = node.title || untitledFolderLabel;
+      if (!(await confirmAction({
+        title: text(`Delete "${folderName}"?`, `删除“${folderName}”？`),
+        description: text(
+          "This folder and all bookmarks inside it will be permanently deleted.",
+          "此文件夹及其中的所有书签将被永久删除。",
+        ),
+        confirmLabel: deleteFolderLabel,
+        destructive: true,
+      }))) return;
+    }
+    deleteNode(node.id);
+  }
 
   function renderFolder(folder: BookmarkFolder, depth: number): React.ReactNode {
     const childFolders = folder.children.filter(
@@ -152,7 +172,7 @@ export function BookmarksPage() {
     );
     const open = folder.id === BOOKMARKS_ROOT_ID || !collapsed.has(folder.id) || Boolean(needle);
     const selected = selectedFolder.id === folder.id;
-    const label = folder.id === BOOKMARKS_ROOT_ID ? allBookmarksLabel : folder.title;
+    const label = folder.id === BOOKMARKS_ROOT_ID ? allBookmarksLabel : (folder.title || untitledFolderLabel);
     return (
       <div key={folder.id}>
         <div
@@ -185,7 +205,7 @@ export function BookmarksPage() {
           ) : (
             <span className={styles.bookmarkFolderTwisty} />
           )}
-          <Folder size={16} aria-hidden="true" />
+          <Folder size={16} className="shrink-0 text-(--folder-color)" aria-hidden="true" />
           <button
             type="button"
             className={styles.bookmarkFolderTitle}
@@ -209,13 +229,15 @@ export function BookmarksPage() {
     }
   }
 
-  function renderContentNode(node: BookmarkNode): React.ReactNode {
+  function renderContentNode(node: BookmarkNode, isLast: boolean): React.ReactNode {
     const editing = editingId === node.id;
     const isFolder = node.kind === "folder";
+    const displayTitle = node.title || (isFolder ? untitledFolderLabel : node.url);
     return (
       <div
         key={node.id}
         className={styles.bookmarkContentRow}
+        data-last={isLast ? "true" : undefined}
         data-drop-target={dropId === node.id ? "true" : undefined}
         draggable={!editing && !needle}
         onDragStart={(event) => {
@@ -239,8 +261,8 @@ export function BookmarksPage() {
           <BookmarkFavicon node={node} />
         </span>
         {editing ? (
-          <input
-            className={styles.bookmarkContentTitleInput}
+          <Input
+            className="h-(--ui-button-h-sm) flex-1 min-w-0 text-fs-sm"
             value={draftTitle}
             onChange={(event) => setDraftTitle(event.target.value)}
             onKeyDown={(event) => {
@@ -255,9 +277,9 @@ export function BookmarksPage() {
             type="button"
             className={styles.bookmarkContentTitle}
             onClick={() => openNode(node)}
-            title={node.title}
+            title={displayTitle}
           >
-            {node.title || (node.kind === "bookmark" ? node.url : newFolderLabel)}
+            {displayTitle}
           </button>
         )}
         {editing ? (
@@ -276,8 +298,8 @@ export function BookmarksPage() {
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                title={`${pageActionsLabel}: ${node.title}`}
-                aria-label={`${pageActionsLabel}: ${node.title}`}
+                title={`${pageActionsLabel}: ${displayTitle}`}
+                aria-label={`${pageActionsLabel}: ${displayTitle}`}
               >
                 <MoreVertical className="size-4" aria-hidden="true" />
               </Button>
@@ -293,8 +315,11 @@ export function BookmarksPage() {
                 <MenuRow glyph="pen" label={editLabel} />
               </DropdownMenuItem>
               <DropdownMenuSeparator className={MENU_SEPARATOR} />
-              <DropdownMenuItem className={cn(itemCls(false, true), MENU_ITEM_STATES, "data-[highlighted]:bg-[color-mix(in_srgb,var(--accent-red)_15%,transparent)] data-[highlighted]:text-accent-red")} onSelect={() => deleteNode(node.id)}>
-                <MenuRow glyph="trash-bin-trash" label={deleteLabel} danger />
+              <DropdownMenuItem
+                className={cn(itemCls(false, true), MENU_ITEM_STATES, "data-[highlighted]:bg-[color-mix(in_srgb,var(--accent-red)_15%,transparent)] data-[highlighted]:text-accent-red")}
+                onSelect={() => void handleDeleteNode(node)}
+              >
+                <MenuRow glyph="trash-bin-trash" label={isFolder ? deleteFolderLabel : deleteLabel} danger />
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -312,7 +337,7 @@ export function BookmarksPage() {
         </div>,
       );
     }
-    contentRows.push(renderContentNode(node));
+    contentRows.push(renderContentNode(node, index === visibleNodes.length - 1));
   });
   if (!needle && visibleNodes.length > 0) {
     contentRows.push(
@@ -341,11 +366,11 @@ export function BookmarksPage() {
             <Button
               type="button"
               variant="ghost"
-              size="icon-sm"
+              size="icon"
               title={pageActionsLabel}
               aria-label={pageActionsLabel}
             >
-              <MoreVertical className="size-5" aria-hidden="true" />
+              <MoreVertical className="size-4" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className={MENU_PANEL + " min-w-[180px]"}>

@@ -53,6 +53,8 @@ type AgentField = {
   kept?: boolean;
   multi?: boolean;
   withCatalog?: boolean;
+  /** The user's permission to use macOS' keychain for this agent: its row says what for before it is given. */
+  keychain?: boolean;
   /** `note`: what picking it does, shown before it is picked (magpie Option.Note). */
   options?: (SimpleSelectOption & { note?: string })[];
 };
@@ -199,6 +201,11 @@ export function HarnessModels() {
           const drift = row.config.applied && (row.config.drift.length > 0 || !!row.config.error);
           // off the gateway only the agent's own settings (kept fields) are left to pick
           const tiers = row.fields.filter((f) => f.quiet && (row.model || row.follow_cli_enabled || f.kept));
+          const keychainUse = row.id === "zed"
+            ? text("Zed reads its API key from the macOS keychain only. On, OpenProgram saves its own gateway key there as you connect Zed, and macOS may ask you to allow it. Off or disconnected, the key is taken out.",
+              "Zed 只从 macOS 钥匙串读取 API 密钥。开启后，OpenProgram 会在你接入 Zed 时把自己的网关密钥存进去，macOS 可能会请你允许。关闭或断开 Zed 时，会把这个密钥取出。")
+            : text("agy keeps its Google sign-in in the macOS keychain only. On, OpenProgram reads it as you turn this on and as you pick an account, and writes the account you pick; macOS may ask you to allow it. Off, the keychain isn't used.",
+              "agy 的 Google 登录只保存在 macOS 钥匙串里。开启后，OpenProgram 只在你打开此项或选择账号时读取它，并写入你选的账号，macOS 可能会请你允许。关闭后不再使用钥匙串。");
           const tierRows = tiers.map((tier) => tier.multi ? (
             <SettingsRow key={tier.key} label={tier.label}>
               <MultiPick
@@ -214,7 +221,7 @@ export function HarnessModels() {
               />
             </SettingsRow>
           ) : (
-            <SettingsRow key={tier.key} label={tier.label}>
+            <SettingsRow key={tier.key} label={tier.label} description={tier.keychain ? keychainUse : undefined}>
               {tier.options ? (
                 <OptionPick field={tier} value={row.tiers?.[tier.key] ?? ""} empty={text("Default", "默认")}
                   onChange={(value) => void save(row, { tiers: { ...(row.tiers ?? {}), [tier.key]: value } })} />

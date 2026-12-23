@@ -23,14 +23,10 @@ a UI is an application, installed with ``openprogram programs install``.
 from __future__ import annotations
 
 import json
+import tomllib
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any
-
-try:
-    import tomllib  # py311+
-except ModuleNotFoundError:  # pragma: no cover
-    import tomli as tomllib  # type: ignore
 
 
 @dataclass

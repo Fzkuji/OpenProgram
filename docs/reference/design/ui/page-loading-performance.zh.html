@@ -23,7 +23,7 @@
 <tr><th scope="row">首屏导入</th><td>侧边栏先于应用外壳渲染，它经静态导入能到达的模块都进首屏。这些模块只导入单个文件，不导入汇总入口或渲染器：<code translate="no">escHtml</code> 来自 <code translate="no">dom/esc-html</code>，不是 Markdown 渲染器（marked 和 KaTeX，gzip 约 93 KB）；<code translate="no">Avatar</code> 来自 <code translate="no">avatar/avatar</code>，不是带选择器的头像汇总入口；桌面桥接的取值来自 <code translate="no">bridge/bridge-api</code>，不是整个桥接。其余随应用外壳加载。</td></tr>
 <tr><th scope="row">SVG 缓存</th><td>模块级重用，有上限（128 项，51.2 万字符）。上传和字母模式不生成 DiceBear SVG。</td></tr>
 <tr><th scope="row">Provider 行</th><td><a href="https://react.dev/reference/react/memo">React memo</a> 配稳定回调；选择变化不重新生成未变的图标。</td></tr>
-<tr><th scope="row">目录</th><td>每次请求一份快照（<code translate="no">credential_status_snapshot</code>）：哪些 Provider 有凭据、目录里的 Provider 归哪家公司、配置文件的路径，各算一次，不再每个 Provider 算一次。没有任何凭据行、也没有设置密钥变量的 Provider 直接算未配置，不再解析密钥。配置文件每次读取仍会检查。快照不跨请求，也不作为认证判断缓存。</td></tr>
+<tr><th scope="row">目录</th><td>每次请求一份快照（<code translate="no">credential_status_snapshot</code>）：哪些 Provider 有凭据、目录里的 Provider 归哪家公司、配置里哪些 Provider 是本机的、配置文件的路径，各算一次，不再每个 Provider 算一次。没有任何凭据行、也没有设置密钥变量的 Provider 直接算未配置，不再解析密钥。配置文件每次读取仍会检查。同时到达的 Provider 列表请求共用一次计算，这次计算在它们提出请求之后才开始。除此之外没有内容跨请求，也不作为认证判断缓存。</td></tr>
 <tr><th scope="row">变更通知</th><td>查询客户端对每个 Worker 主题只订阅一次，供所有读者共用（收件箱也在内），同一时刻的通知合并处理：连接建立时会通知所有主题再通知全部，屏幕上的每个查询只读一次，不会为了再发同一个请求而取消正在进行的请求。</td></tr>
 <tr><th scope="row">设置读取</th><td>成功的读取只在有效期内初始化 Provider 目录的首屏；配置操作使其失效。</td></tr>
 <tr><th scope="row">打开设置</th><td>当前标签页立即读取；其他标签页的读取在短暂稳定窗口后以受限并发执行（<code translate="no">runPrefetchQueue</code>，最多 2 个并发，系统权限检查最后）。原先打开设置的那一个任务里有约二十次 <code translate="no">fetch</code> 调用，在 4&times; CPU 降速下把首帧推迟了 21 ms，并占满浏览器的 6 连接上限。</td></tr>

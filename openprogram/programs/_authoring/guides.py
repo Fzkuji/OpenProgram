@@ -25,11 +25,10 @@ Design: docs/reference/design/function/tool-guides.html
 """
 from __future__ import annotations
 
-import json
-
 import contextvars
 from dataclasses import dataclass, field
 import inspect
+import re
 from typing import Any, Callable, Iterable, Literal, Optional
 
 Mode = Literal["open", "included", "lookup", "on_error"]
@@ -155,7 +154,8 @@ def _owner(guide: Guide) -> str:
 
 @dataclass
 class _View:
-    text: str = ""
+    # The request's messages, as ``message_history`` keeps them.
+    messages: Any = None
     delivered: set[str] = field(default_factory=set)
     # Tools delivered autoload=True guides activate, waiting to be recorded
     # as loaded on the next non-error result that passes ``attach``.
@@ -181,7 +181,9 @@ def observe_request(messages: Iterable[Any]) -> None:
     view = _view.get()
     if view is None:
         return
-    view.text = "\n".join(_texts(messages))
+    from openprogram.models.providers.shared.message_history import history
+
+    view.messages = history(messages)
     view.delivered.clear()
     view.recorded.clear()
 
@@ -210,6 +212,18 @@ def _texts(messages: Iterable[Any]) -> Iterable[str]:
                 yield text
 
 
+#: A marker as rendered, or inside a JSON envelope, where its quotes are
+#: escaped: a prompt from another speaker (an agent starting this one)
+#: reaches the model that way.
+_MARKER = re.compile(r'<guide name=\\?"([^"\\]+)\\?">')
+
+
+def _guides_in(message: Any) -> frozenset[str]:
+    """The guides whose marked text a message carries."""
+    return frozenset(name for text in _texts([message]) if "<guide name=" in text
+                     for name in _MARKER.findall(text))
+
+
 def tracking() -> bool:
     return _view.get() is not None
 
@@ -218,10 +232,9 @@ def known(name: str) -> bool:
     view = _view.get()
     if view is None:
         return True
-    tag = marker(name)
-    # A prompt from another speaker (an agent starting this one) reaches the
-    # model inside a JSON envelope, where the marker's quotes are escaped.
-    return name in view.delivered or tag in view.text or json.dumps(tag)[1:-1] in view.text
+    if name in view.delivered:
+        return True
+    return view.messages is not None and any(name in found for found in view.messages.where(_guides_in)[1])
 
 
 def _mark_delivered(guides: Iterable[Guide]) -> None:

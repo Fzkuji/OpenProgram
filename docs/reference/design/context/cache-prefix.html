@@ -87,7 +87,8 @@
 <tr><th scope="row">A side call, or a call outside any session</th><td>None. A permission check, memory writing, a summary, a title, a prediction or a tool's own call sends a prompt of its own each time: it gets a prefix hash but is not compared</td></tr>
 </tbody>
 </table>
-<p>Each lane's last answered request is kept in memory and in <code translate="no">prefix_baselines</code> in the usage database, written when the reply settles. The database is read only for a lane's first request in a process, so the first request after a Worker restart is compared with the last one before it. A lane not written to for 30 days is dropped.</p>
+<p>Each lane's last answered request is kept in memory and in the usage database, written when the reply settles. Its settings are in <code translate="no">prefix_baselines</code>, its history units, 128 to a row, in <code translate="no">prefix_baseline_units</code>; only the rows that changed are written.</p>
+<p>The database is read only for a lane's first request in a process, so the first request after a Worker restart is compared with the last one before it. A lane not written to for 30 days is dropped.</p>
 
 <h2 id="expected">Breaks made on purpose</h2>
 <p>The runtime announces a break it makes with <code translate="no">expect_break(session, cause)</code>. With a session, every lane of that session is told; with none, only the lane of the call being prepared, as compaction rewrites the request about to go out.</p>
@@ -95,7 +96,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Cause</th><th scope="col">Announced by</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">compaction</code></th><td><code translate="no">engine.compact</code> after it stores a summary; <code translate="no">compaction/request.py</code> when a request summarizes part of its own history</td></tr>
+<tr><th scope="row"><code translate="no">compaction</code></th><td><code translate="no">engine.compact</code> after it stores a summary; <code translate="no">compaction/request.py</code> when a request summarizes or leaves out part of its own history</td></tr>
 <tr><th scope="row"><code translate="no">rewind</code></th><td><code translate="no">rewind_marks.take_rewind_note</code>, when the note is taken onto the next turn's message</td></tr>
 <tr><th scope="row"><code translate="no">model_switch</code></th><td><code translate="no">session_model.write_session_chat_model</code>, when the pinned model changes</td></tr>
 <tr><th scope="row"><code translate="no">branch</code></th><td>The check itself, for a new branch's first request</td></tr>
@@ -135,10 +136,35 @@
 <tr><th scope="row">One replay rule</th><td>Every render takes an explicit <code translate="no">audience</code>. Only the conversation's own request shows section notes; a call with a prompt of its own shows none. Whether a request recalls memory and whether it is told the date are the loop's own settings (<code translate="no">AgentLoopConfig.recall</code>, <code translate="no">dated</code>), not context variables</td></tr>
 <tr><th scope="row">The branch record is the prompt's authority</th><td>A checkpoint of the conversation's own turn keeps the hash of the prompt recorded on its branch (<code translate="no">system_prompt_sha256</code>), not its text; a resume reads the text from the record and is refused when the record no longer matches. A checkpoint with the text (older ones, turns with a prompt of their own) resumes from it</td></tr>
 <tr><th scope="row">Hash against hash</th><td>Two contracts that both name the prompt by hash, such as a checkpoint checked against itself when it is loaded, compare by that hash (<code translate="no">runtime_contract.validate_runtime_contract</code>). A turn is kept by hash only when its branch held a record before it began; the first turn's record sits at its own reply, so its checkpoint keeps the text</td></tr>
+<tr><th scope="row">Resume with matching tool results</th><td>A tool result in the journal must identify a tool call in the current decision. Its <code translate="no">result.tool_call_id</code> must match the entry’s <code translate="no">tool_call_id</code>. A missing or mismatched ID stops replay before the journal position advances.</td></tr>
 <tr><th scope="row">A runtime note is not the turn's message</th><td>The note of the current permission mode goes after everything else in each request and is never stored (<code translate="no">message_context.RuntimeNote</code>). Recall searches with the person's own words, and the date and recalled memory go in front of their message, as later turns render it</td></tr>
 <tr><th scope="row">One key for one-off calls</th><td>A call that names no conversation is keyed by its provider, model, instructions and tool names (<code translate="no">providers.shared.cache_key</code>), whether it goes through a Runtime or straight to an adapter</td></tr>
 </tbody>
 </table>
+
+<h2 id="program-calls">What a Program's calls share</h2>
+<p>A Program asks a model many times. Its requests differ in the prompt; what stands in front of it is the same, whichever Runtime makes the call.</p>
+<pre translate="no"><code>tools · instructions · docstring · named content | prompt
+read from the cache by the next call             | new</code></pre>
+<table class="stack">
+<thead><tr><th scope="col">Condition for a read</th><th scope="col">How it is met</th></tr></thead>
+<tbody>
+<tr><th scope="row">The same bytes from the start</th><td>The docstring and the content set on the <code translate="no">Context</code> go before the prompt. No date, id or recalled memory is added to a Program role's request</td></tr>
+<tr><th scope="row">The same cache key</th><td><code translate="no">prefix_cache_key</code>: provider, model, instructions and tool names, not the Runtime's own id</td></tr>
+<tr><th scope="row">A breakpoint where the shared part ends</th><td>On Anthropic and Bedrock wires only a marked prefix is stored. <code translate="no">cache_boundary</code> marks the end of the named content; a mark on the prompt alone stores the content only together with that prompt</td></tr>
+<tr><th scope="row">A shared part long enough</th><td>Providers store nothing below about 1,024 tokens. This is the Program's to meet: content written into the prompt, after text that varies, is never shared</td></tr>
+</tbody>
+</table>
+<p>So the rate a Program can reach is the shared part divided by the whole input, from the second call within the cache lifetime. Measured on the development ledger, every request that repeated an earlier one of 1,024 tokens or more was read from the cache:</p>
+<table class="stack">
+<thead><tr><th scope="col">Provider</th><th scope="col">Repeated requests read</th><th scope="col">Tokens read of one</th><th scope="col">Rate over all calls, and what limits it</th></tr></thead>
+<tbody>
+<tr><th scope="row">openai-codex</th><td>6 of 6</td><td>26,700 of 26,703</td><td>14%. 566 calls, 468 different requests, 414 calls shorter than 1,024 tokens. As an estimate: were each call's shared part as long as the shortest call with the same instructions, it would be 32% (37% with an hour's lifetime)</td></tr>
+<tr><th scope="row">deepseek</th><td>41 of 41</td><td>1,152 to 1,664 of 1,369 to 1,861</td><td>79%, of at most 88%</td></tr>
+<tr><th scope="row">minimax</th><td>none repeated</td><td></td><td>15%. 95 calls, 83 different requests; most of what was read is the marked instructions</td></tr>
+</tbody>
+</table>
+<p><code translate="no">tests/component/runtime/test_program_prompt_prefix.py</code> sends a Program's calls through every adapter: up to the prompt they are equal, with equal settings and cache key, and the breakpoint stands at the end of the named content.</p>
 
 <h2 id="why">Why this design</h2>
 <p>Anthropic's preserved-thinking models check the request: a rebuilt system prompt is <code translate="no">system_rerendered</code>, a tool added or removed is <code translate="no">tool_set_changed</code>, and either is refused or drops the model's reasoning. Every other provider re-reads everything after the first changed byte. So what changes during a conversation goes beside a message, and the system prompt and the tools stay as they were.</p>

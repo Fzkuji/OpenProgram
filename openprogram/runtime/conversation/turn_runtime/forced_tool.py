@@ -117,20 +117,6 @@ def dispatch_forced_tool_call(
         except ValueError:
             _log.debug("call-id contextvar reset in foreign context",
                        exc_info=True)
-        # Subprocess wrote every nested Call directly to the per-session
-        # git history via its OWN SessionStore. Parent worker's cached
-        # SessionMemoryIndex never observed those writes — drop the
-        # cache so handle_load_session / build_branches_payload read
-        # the on-disk truth instead of the pre-subprocess snapshot
-        # (which contains only the user msg + runtime placeholder).
-        try:
-            from openprogram.runtime.context.session_database import default_db as _ddb
-            _ddb().invalidate_cache(session_id)
-        except Exception:
-            # A stale cache shows the pre-subprocess snapshot until the next
-            # write; recoverable, but worth a breadcrumb.
-            _log.debug("session cache invalidation failed for %s",
-                       session_id, exc_info=True)
         # fn-form / direct-run is a standalone call — the user msg + the
         # top-level code node ARE the main branch. Without advancing
         # head_id to that code node, HEAD stays pinned to the user msg

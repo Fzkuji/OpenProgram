@@ -17,7 +17,7 @@ import logging
 import os
 import re
 import time
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Optional
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable, Optional
 from urllib.parse import urlsplit
 
 _log = logging.getLogger(__name__)
@@ -60,19 +60,24 @@ from ...types import (
 )
 from ...streams.cancelable_stream import iter_until_cancelled
 from ...streams.json_parse import parse_streaming_json
+from ...streams.stream_retry import ReportedStreamError, StreamTruncated
 from ...request_hygiene.sanitize_unicode import sanitize_surrogates
 from ...shared.transform_messages import (
     sanitize_tool_call_id as _sanitize_tool_call_id,
-    transform_messages as _transform_messages,
+    transform_segment as _transform_segment,
 )
 from ...shared.media_budget import IMAGE_OMITTED
+from ...shared.message_history import history
+from ...shared.request_body import prebuilt
 from ...shared.simple_options import (
     apply_on_payload,
     claude_sampling_refused,
     claude_supports_adaptive_thinking,
+    claude_supports_threshold_compaction,
 )
 from ...shared.tool_attachments import AttachmentMessage
 from ...shared.validate_modalities import validate_input_modalities
+from ...shared.wire_history import WireForm, items_where, model_key, of_messages, wire_items
 
 
 def _sdk():
@@ -188,7 +193,7 @@ def _sanitize_surrogates(text: str) -> str:
     Mirrors sanitizeSurrogates() in TypeScript.
     """
     # Replace lone surrogates (U+D800–U+DFFF) with U+FFFD
-    return re.sub(r"[\ud800-\udfff]", "\ufffd", text)
+    return text if text.isascii() else re.sub(r"[\ud800-\udfff]", "\ufffd", text)
 
 
 
@@ -198,11 +203,40 @@ _STOP_REASON_MAP = {
     "max_tokens": "length",
     "model_context_window_exceeded": "length",
     "tool_use": "toolUse",
-    "pause_turn": "stop",
+    # Seen here only when the turn was not continued (:class:`_ReplyStream`):
+    # the answer is unfinished.
+    "pause_turn": "length",
     "sensitive": "error",
     "refusal": "error",
     "stop_sequence": "stop",
 }
+
+
+# The status the API documents for each error type. An ``error`` event inside
+# an open stream carries the type alone; the response's status is 200.
+_ERROR_TYPE_STATUS = {
+    "invalid_request_error": 400,
+    "authentication_error": 401,
+    "billing_error": 402,
+    "permission_error": 403,
+    "not_found_error": 404,
+    "request_too_large": 413,
+    "rate_limit_error": 429,
+    "api_error": 500,
+    "timeout_error": 504,
+    "overloaded_error": 529,
+}
+
+
+def _reported_error(exc: Exception, provider: str) -> Exception:
+    """``exc``, or for an ``error`` event of an open stream the failure with its real status."""
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int) or status >= 400:
+        return exc
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    known = _ERROR_TYPE_STATUS.get(str(error.get("type") or "")) if isinstance(error, dict) else None
+    return exc if known is None else ReportedStreamError(str(exc), known, provider=provider)
 
 
 def _normalize_tool_call_id(id_: str, model: Model, source: AssistantMessage) -> str:
@@ -216,17 +250,8 @@ def _supports_adaptive_thinking(model_id: str) -> bool:
 
 
 def _supports_server_compaction(model_id: str) -> bool:
-    """Return True for Claude 4+ models supporting Anthropic compact-2026-01-12."""
-    mid = (model_id or "").lower()
-    return any(
-        tok in mid
-        for tok in (
-            "claude-4", "claude-opus-4", "claude-sonnet-4", "claude-haiku-4",
-            "claude-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5",
-            "claude-fable-5", "claude-mythos-5",
-        )
-    )
-
+    """Check if model accepts the threshold compaction edit (compact-2026-01-12)."""
+    return claude_supports_threshold_compaction(model_id)
 
 
 def _get_cache_control(base_url: str | None, cache_retention: str | None = None) -> dict | None:
@@ -389,6 +414,11 @@ def _tool_search_beta(base_url: str | None) -> str:
     return _BETA_TOOL_SEARCH
 
 
+def _compacted(message: Any) -> bool:
+    return isinstance(message, AssistantMessage) and any(
+        isinstance(block, CompactionContent) for block in message.content or ())
+
+
 def _uses_references(model: Model, context: Context) -> bool:
     """Whether this request loads searched tools by ``tool_reference``: the
     model takes the "anthropic-reference" form and the request offers the
@@ -410,8 +440,23 @@ def _reference_records(msg: Any) -> list[dict[str, Any]]:
     return load_records(msg.details)
 
 
-def _deferred_tools(context: Context) -> Context:
+def _loads_noted(messages: list[Any]) -> list[tuple[str, dict[str, Any] | None]]:
+    """The tools ``messages`` load, in order: ``(name, definition)`` for one a
+    ``tool_search`` result references, ``(name, None)`` for one a compaction
+    summary carries."""
+    from openprogram.models.providers.shared.tool_loads import carried_records
+
+    noted: list[tuple[str, dict[str, Any] | None]] = []
+    for msg in messages:
+        if getattr(msg, "role", None) in ("user", "assistant"):
+            noted.extend((entry["name"], None) for entry in carried_records(msg))
+        noted.extend((entry["name"], entry["definition"]) for entry in _reference_records(msg))
+    return noted
+
+
+def _deferred_tools(context: Context, loads: list[list[tuple[str, dict[str, Any] | None]]]) -> Context:
     """``context`` with the tools its searches loaded sent as deferred items.
+    ``loads`` is what :func:`_loads_noted` says of the conversation's parts.
 
     Each tool a ``tool_search`` result references is appended after the
     others with ``defer_loading``, in the order the history first loaded
@@ -420,16 +465,15 @@ def _deferred_tools(context: Context) -> Context:
     summary carries stays an ordinary item (the first request after a
     summary is where the array may take a new shape).
     """
-    from openprogram.models.providers.shared.tool_loads import carried_records
     from openprogram.models.providers.types import Tool as _Tool
 
     referenced: dict[str, dict[str, Any]] = {}
     carried: set[str] = set()
-    for msg in context.messages:
-        if getattr(msg, "role", None) in ("user", "assistant"):
-            carried.update(entry["name"] for entry in carried_records(msg))
-        for entry in _reference_records(msg):
-            referenced.setdefault(entry["name"], entry["definition"])
+    for name, definition in (load for part in loads for load in part):
+        if definition is None:
+            carried.add(name)
+        else:
+            referenced.setdefault(name, definition)
     deferred = {name: definition for name, definition in referenced.items() if name not in carried}
     if not deferred:
         return context
@@ -441,17 +485,11 @@ def _deferred_tools(context: Context) -> Context:
 
 
 def _shared_http_client(base_url: str | None = None):
-    """A per-event-loop shared httpx client for the Anthropic SDK.
+    """The shared httpx client the Anthropic SDK sends through.
 
-    Without this, ``AsyncAnthropic`` builds its OWN httpx client bound to
-    whatever loop is current. The worker runs each turn in a SHORT-LIVED
-    event loop (dispatcher creates one, runs the turn, then ``loop.close()``);
-    a freshly-built SDK client's connection gets torn down when that loop
-    closes — mid-stream — surfacing as "Task was destroyed but it is
-    pending" + RuntimeError('Event loop is closed'), a half-sent request,
-    and Anthropic 400ing it. ``get_shared_async_client`` caches per
-    (name, loop), so the client's lifecycle matches the turn's loop exactly
-    — the same fix that keeps openai-codex working under the worker.
+    ``AsyncAnthropic`` would otherwise make one of its own, whose connections
+    belong to the event loop of one turn and are lost with it. This one's
+    belong to the process (``http_transport/connections.py``).
     Policy and construction failures propagate so the SDK cannot fall back to
     its unmanaged default transport.
     """
@@ -719,6 +757,53 @@ def _build_messages(
     return result
 
 
+def _request_messages(
+    model: Model,
+    context: Context,
+    *,
+    is_oauth: bool,
+    cache_control: dict | None,
+    references: bool,
+    compact: bool,
+) -> tuple[list[dict[str, Any]], Context]:
+    """The request's messages, and ``context`` with the tools as they are sent.
+
+    The messages before the open step are the ones earlier requests were
+    given (``shared.wire_history``). The breakpoints go on afterwards: they
+    move with every step.
+    """
+    from openprogram.models.providers.settings.cache_policy import apply_cache_policy
+
+    form = WireForm(
+        key=("anthropic", model_key(model), is_oauth, references, compact),
+        transform=lambda messages: _transform_segment(messages, model, _normalize_tool_call_id),
+        convert=lambda messages, _before: _build_messages(
+            of_messages(messages), is_oauth=is_oauth, references=references, compact=compact,
+            accepts_image="image" in (getattr(model, "input", None) or ["text"])),
+        opens=lambda message: message["role"] == "assistant",
+        note=_loads_noted if references else None,
+    )
+    # Same lifetime as the system and final breakpoints: a 1h marker after a
+    # 5m one is rejected, and only some endpoints take 1h.
+    ttl_seconds = 3600 if (cache_control or {}).get("ttl") == "1h" else None
+
+    def marked(messages: list[Any]) -> list[Any]:
+        return apply_cache_policy(of_messages(messages), "anthropic", ttl_seconds=ttl_seconds).messages
+
+    messages = wire_items(context.messages, form, mark=marked if cache_control is not None else None)
+    context = Context(system_prompt=context.system_prompt, messages=[], tools=context.tools)
+    if references:
+        context = _deferred_tools(context, messages.notes)
+    if cache_control is not None:
+        # Auto cache-breakpoint policy (opencode port): mark the last tool and
+        # the latest user message, preserving any caller-placed markers, within
+        # the 4-breakpoint budget. cache_control still covers the system block
+        # and the request's last block.
+        context = apply_cache_policy(context, "anthropic", ttl_seconds=ttl_seconds)
+    _mark_final_message(messages, cache_control)
+    return messages, context
+
+
 def _merge_adjacent_user_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One user message for two that follow each other with no reply between.
 
@@ -770,6 +855,10 @@ def _mark_final_message(messages: list[dict[str, Any]], cache_control: dict | No
         content[-1] = {**last, "cache_control": cache_control}
 
 
+def _has_breakpoint(message: dict[str, Any]) -> bool:
+    return any(isinstance(b, dict) and "cache_control" in b for b in message.get("content") or [])
+
+
 def _cap_breakpoints(system: list[dict[str, Any]] | None, tools: list[dict[str, Any]] | None,
                      messages: list[dict[str, Any]]) -> None:
     """Make the breakpoints a request Anthropic accepts, whoever placed them.
@@ -780,8 +869,13 @@ def _cap_breakpoints(system: list[dict[str, Any]] | None, tools: list[dict[str, 
     (which covers the most) stays. A 1h breakpoint may not follow a 5m one."""
     marked_tools = [b for b in (tools or []) if "cache_control" in b]
     marked_system = [b for b in (system or []) if "cache_control" in b]
-    in_messages = [b for m in messages for b in m.get("content") or []
-                   if isinstance(b, dict) and "cache_control" in b]
+    in_messages: list[dict[str, Any]] = []
+    for at, _ in items_where(messages, _has_breakpoint):
+        # The item may be kept for the next request: the copy is changed.
+        content = [dict(b) if isinstance(b, dict) and "cache_control" in b else b
+                   for b in messages[at]["content"]]
+        messages[at] = {**messages[at], "content": content}
+        in_messages.extend(b for b in content if isinstance(b, dict) and "cache_control" in b)
     excess = len(marked_tools) + len(marked_system) + len(in_messages) - _MAX_BREAKPOINTS
     if excess > 0:
         for block in in_messages[:-1]:
@@ -884,6 +978,91 @@ def _build_system(
     return blocks if blocks else None
 
 
+#: How often one reply may resume a paused turn. The API pauses after ten
+#: calls of its own tools, so this allows about sixty of them.
+MAX_PAUSE_CONTINUATIONS = 5
+
+
+class _ReplyStream:
+    """One reply, as the events of every response it takes.
+
+    When the API's own tools (web search, code execution) run for long it ends
+    the response with ``pause_turn`` and goes on once the conversation is sent
+    again with that response's content, unchanged, as its last message. A
+    ``server_tool_use`` whose result is still to come is in there, which the
+    stored reply cannot replay, so the turn is resumed here. ``resume`` is
+    called before each further request; ``False`` ends the reply as it is.
+    """
+
+    def __init__(self, client: Any, params: dict[str, Any], resume: Callable[[dict[str, Any]], bool]) -> None:
+        self._client = client
+        self._params = params
+        self._resume = resume
+        self._manager: Any = None
+        self._stream: Any = None
+        self._earlier: list[Any] = []
+
+    @property
+    def response(self) -> Any:
+        return getattr(self._stream, "response", None)
+
+    async def __aenter__(self) -> "_ReplyStream":
+        await self._open()
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        manager, self._manager = self._manager, None
+        if manager is not None:
+            await manager.__aexit__(*exc)
+
+    async def _open(self) -> None:
+        manager = self._client.messages.stream(**prebuilt(self._params))
+        self._stream = await manager.__aenter__()
+        self._manager = manager
+
+    async def __aiter__(self) -> AsyncGenerator[Any, None]:
+        while True:
+            paused = False
+            async for event in self._stream:
+                if getattr(event, "type", "") == "message_delta":
+                    paused = getattr(getattr(event, "delta", None), "stop_reason", None) == "pause_turn"
+                yield event
+            if not paused or len(self._earlier) >= MAX_PAUSE_CONTINUATIONS:
+                return
+            message = await self._stream.get_final_message()
+            content = [
+                {key: value for key, value in _block_dict(block).items()
+                 # The SDK's own additions to a block it accumulated.
+                 if key != "parsed_output" and not key.startswith("_")}
+                for block in message.content
+            ]
+            params = {**self._params, "messages": [
+                *self._params["messages"], {"role": "assistant", "content": content}]}
+            container = _block_dict(getattr(message, "container", None) or {}).get("id")
+            if container:
+                params["extra_body"] = {**(params.get("extra_body") or {}), "container": container}
+            if not content or not self._resume(params):
+                return
+            self._earlier.append(message.usage)
+            self._params = params
+            await self.__aexit__(None, None, None)
+            await self._open()
+
+    async def get_final_message(self) -> Any:
+        return await self._stream.get_final_message()
+
+    def with_earlier(self, usage: Usage) -> Usage:
+        """``usage`` of the last response with that of the ones before it."""
+        for spent in self._earlier:
+            for name, field in (("input", "input_tokens"), ("output", "output_tokens"),
+                                ("cache_read", "cache_read_input_tokens"),
+                                ("cache_write", "cache_creation_input_tokens")):
+                more = getattr(spent, field, 0) or 0
+                setattr(usage, name, getattr(usage, name) + more)
+                usage.total_tokens += more
+        return usage
+
+
 async def stream_simple(
     model: Model,
     context: Context,
@@ -961,12 +1140,7 @@ async def stream_simple(
             _mcp_servers.append(dict(entry))
     _files_raw = opts.get("file_ids") if opts.get("file_ids") is not None else opts.get("files")
     _files_api_on = (not is_oauth) and _first_party and bool(isinstance(_files_raw, (list, tuple)) and _files_raw)
-    _has_compaction = any(
-        isinstance(b, CompactionContent)
-        for m in context.messages
-        if isinstance(m, AssistantMessage)
-        for b in (getattr(m, "content", None) or ())
-    )
+    _has_compaction = bool(history(context.messages).where(_compacted)[0])
     _compact_on = (
         (not is_oauth)
         and _first_party
@@ -993,32 +1167,9 @@ async def stream_simple(
         base_url_override=base_url,
     )
 
-    # Transform messages for cross-provider compatibility
-    transformed_msgs = _transform_messages(context.messages, model, _normalize_tool_call_id)
-    transformed_context = Context(
-        system_prompt=context.system_prompt,
-        messages=transformed_msgs,
-        tools=context.tools,
-    )
-    if _references:
-        transformed_context = _deferred_tools(transformed_context)
-
-    # Auto cache-breakpoint policy (opencode port): mark the last tool + latest
-    # user message, preserving any caller-placed markers, within the 4-breakpoint
-    # budget. cache_control above still covers the system block + last-block
-    # default inside _build_messages/_build_system.
-    if cache_control is not None:
-        from openprogram.models.providers.settings.cache_policy import apply_cache_policy
-        transformed_context = apply_cache_policy(
-            transformed_context, "anthropic",
-            # Same lifetime as the system and final breakpoints: a 1h marker
-            # after a 5m one is rejected, and only some endpoints take 1h.
-            ttl_seconds=3600 if cache_control.get("ttl") == "1h" else None,
-        )
-
-    accepts_image = "image" in (getattr(model, "input", None) or ["text"])
-    messages = _build_messages(transformed_context, is_oauth=is_oauth, cache_control=cache_control,
-                               references=_references, compact=_compact_on, accepts_image=accepts_image)
+    messages, transformed_context = _request_messages(
+        model, context, is_oauth=is_oauth, cache_control=cache_control,
+        references=_references, compact=_compact_on)
     if _files_api_on:
         _attach_anthropic_files(messages, _files_raw)
     tools = _build_tools(
@@ -1135,6 +1286,9 @@ async def stream_simple(
     block_index_map: dict[int, int] = {}  # anthropic index → content_blocks index
     tool_arg_buffers: dict[int, str] = {}
     server_arg_buffers: dict[int, str] = {}
+    # Whether the reply said it was over: ``message_stop``, or a stop reason
+    # for a compatible server that never sends one.
+    ended = False
 
     _signal = getattr(opts, "signal", None)
 
@@ -1149,10 +1303,18 @@ async def stream_simple(
     from ...recording.capture import ANTHROPIC, capture_request
     capture_request(model, params, wire=ANTHROPIC)
 
+    def _resume(next_params: dict[str, Any]) -> bool:
+        from ...streaming.budget import provider_retry_attempts
+        # A governed reservation pays for one request.
+        if _cancelled() or provider_retry_attempts(2) == 1:
+            return False
+        capture_request(model, next_params, wire=ANTHROPIC)
+        return True
+
     yield EventStart(type="start", partial=partial)
 
     try:
-        async with client.messages.stream(**params) as ant_stream:
+        async with _ReplyStream(client, params, _resume) as ant_stream:
             _observe_api_key_limits(model, ant_stream, is_oauth=is_oauth, base_url=base_url,
                                     account=_conn.credential_id if _conn else None, api_key=api_key)
             # <=250ms cancel poll — do not wait for the next token.
@@ -1170,6 +1332,7 @@ async def stream_simple(
                 event_type = getattr(event, "type", "") or ""
 
                 if event_type == "message_start":
+                    ended = False
                     # Capture initial token counts and container metadata from message_start
                     usage_data = getattr(event, "message", {})
                     updates: dict[str, Any] = {}
@@ -1423,6 +1586,7 @@ async def stream_simple(
                     if delta:
                         stop_reason_raw = getattr(delta, "stop_reason", None)
                         if stop_reason_raw:
+                            ended = True
                             stop_reason = _STOP_REASON_MAP.get(stop_reason_raw, "stop")
                             partial = partial.model_copy(update={"stop_reason": stop_reason})
                         delta_container = getattr(delta, "container", None)
@@ -1459,6 +1623,9 @@ async def stream_simple(
                             )
                         })
 
+                elif event_type == "message_stop":
+                    ended = True
+
             # Get final message from stream. Skipped when cancelled —
             # get_final_message() would drain the rest of the stream,
             # defeating the mid-stream break above.
@@ -1483,6 +1650,7 @@ async def stream_simple(
                             and getattr(u, "output_tokens", None) is not None
                         ),
                     )
+                    ended = ended or bool(final_msg.stop_reason)
                     stop_reason = _STOP_REASON_MAP.get(final_msg.stop_reason or "end_turn", "stop")
                     if not container_id:
                         fc = getattr(final_msg, "container", None)
@@ -1497,7 +1665,10 @@ async def stream_simple(
             # Check cancellation
             if _cancelled():
                 stop_reason = "aborted"
+            elif not ended:
+                raise StreamTruncated("Anthropic stream ended before message_stop", provider=model.provider)
 
+            usage = ant_stream.with_earlier(usage)
             from ...catalog.models import calculate_cost
             usage.requested_service_tier = "priority" if _fast else None
             calculate_cost(model, usage)
@@ -1527,6 +1698,9 @@ async def stream_simple(
             # EventError here made agent_loop treat the failure as a normal
             # terminal message — the error was never classified, so
             # retry/failover could never trigger.
+            failure = _reported_error(e, model.provider)
+            if failure is not e:
+                raise failure from e
             raise
         # User cancel that surfaced as an exception (e.g. the connection
         # torn down mid-read) — finalize as "aborted", not an error.

@@ -40,8 +40,9 @@ def _owner(message):
 
 
 def _visible_args(node):
-    from openprogram.state.store.session.reading.transcript import _format_args
-    return _format_args(node) if node.get('role') == 'tool' else ''
+    from openprogram.state.store.session.reading.parts import call_of
+    from openprogram.state.store.session.reading.transcript import shown_arguments
+    return shown_arguments(call_of(node)) if node.get('role') == 'tool' else ''
 
 
 def _text(result):

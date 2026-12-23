@@ -1,6 +1,10 @@
-import type { BackendClient, WsEnvelope } from '../ws/client.js';
-import type { HarnessRow, PickerKind, ProjectRow } from '../screens/repl/types.js';
+import { currentView, requestControl, viewReady, type ControlContext } from './controlRequests.js';
+import { branchDeletedOutcome } from '../screens/repl/wsHandlers/branchDeleted.js';
+import type { BranchRow, HarnessRow, PickerKind, ProjectRow } from '../screens/repl/types.js';
 import { backendBase, backendFetch } from '../utils/backend.js';
+import {
+  gatewayQuotas, gatewayStatus, httpError, modelRows, remoteStatus, taskChange, taskRows, voiceStatus,
+} from './workerResponses.js';
 
 /** Slash commands safe or needed mid-turn so they run immediately instead of waiting in the queue. */
 export const URGENT_SLASH_COMMANDS: ReadonlySet<string> = new Set([
@@ -26,6 +30,8 @@ export const URGENT_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   'models',
   'help',
   'clear',
+  'exit',
+  'quit',
 ]);
 
 export function isUrgentSlashCommand(text: string): boolean {
@@ -35,11 +41,15 @@ export function isUrgentSlashCommand(text: string): boolean {
   return URGENT_SLASH_COMMANDS.has(cmd);
 }
 
-export interface DomainSlashContext {
-  client: BackendClient;
-  pushSystem: (text: string) => void;
+export interface SessionPickerContext extends ControlContext {
+  startCheckout?: () => void;
+  finishCheckout?: (result: 'switched' | 'unchanged' | 'refused' | 'unconfirmed', branch?: string) => void;
+}
+
+export interface DomainSlashContext extends SessionPickerContext {
+  submitGoal: (command: string, startsTurn: boolean) => void;
   openPicker: (kind: Exclude<PickerKind, null>) => void;
-  currentConversation?: string;
+  setBranchesList?: (items: BranchRow[]) => void;
   setConversationTitle?: (title: string | undefined) => void;
   resetConversation?: () => void;
   setHarnessesList?: (items: HarnessRow[]) => void;
@@ -49,41 +59,41 @@ export interface DomainSlashContext {
 async function fetchJson<T>(
   path: string,
   init?: RequestInit,
-): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
+): Promise<{ ok: true; data: T } | { ok: false; error: string; uncertain: boolean }> {
+  // The gateway can spend up to 12 seconds waiting for its quota fallback.
+  const signal = init?.signal ?? AbortSignal.timeout(20_000);
   try {
-    const resp = await backendFetch(`${backendBase()}${path}`, init);
-    const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    const resp = await backendFetch(`${backendBase()}${path}`, { ...init, signal });
+    const body: unknown = await resp.json().catch(() => undefined);
+    signal.throwIfAborted();
     if (!resp.ok) {
-      const msg = (typeof body.error === 'string' && body.error)
-        || (typeof body.detail === 'string' && body.detail)
-        || `HTTP ${resp.status}`;
-      return { ok: false, error: msg };
+      const rejected = resp.status >= 400 && resp.status < 500 && resp.status !== 408;
+      return { ok: false, error: httpError(resp.status, body), uncertain: !rejected };
+    }
+    if (resp.status !== 200 || !body || typeof body !== 'object'
+      || ('error' in body && body.error) || ('ok' in body && body.ok === false)) {
+      return { ok: false, error: 'invalid Worker response', uncertain: true };
     }
     return { ok: true, data: body as T };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } catch {
+    return { ok: false, error: signal.aborted ? 'request timed out' : 'connection failed', uncertain: true };
   }
 }
 
-function waitOnce(
-  client: BackendClient,
-  types: string[],
-  handler: (ev: WsEnvelope) => void,
-  onTimeout: () => void,
-  timeoutMs = 5000,
+function requestStatus(
+  ctx: DomainSlashContext, command: string, path: string, project: (data: unknown) => string | null,
+  change?: { method: 'PATCH' | 'PUT'; body: Record<string, boolean>; check: string },
 ): void {
-  const wanted = new Set(types);
-  let unsub: (() => void) | null = null;
-  const timer = setTimeout(() => {
-    unsub?.();
-    onTimeout();
-  }, timeoutMs);
-  (timer as { unref?: () => void }).unref?.();
-  unsub = client.on((ev) => {
-    if (!wanted.has(ev.type)) return;
-    clearTimeout(timer);
-    unsub?.();
-    handler(ev);
+  const init = change && {
+    method: change.method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change.body),
+  };
+  void fetchJson<unknown>(path, init).then(res => {
+    const text = res.ok ? project(res.data) : null;
+    if (text !== null) { ctx.pushSystem(text); return; }
+    const reason = res.ok ? 'invalid Worker response' : res.error;
+    if (!change) ctx.pushSystem(`${command} failed (${reason}).`);
+    else if (!res.ok && !res.uncertain) ctx.pushSystem(`${command} rejected (${reason}).`);
+    else ctx.pushSystem(`${command} unconfirmed (${reason}). Check ${change.check} before retrying.`);
   });
 }
 
@@ -98,26 +108,79 @@ function formatTableLines(rows: string[][]): string[] {
   );
 }
 
-function requireSession(ctx: DomainSlashContext, cmd: string): string | null {
+function requireSession(ctx: ControlContext, cmd: string): string | null {
   if (ctx.currentConversation) return ctx.currentConversation;
   ctx.pushSystem(`/${cmd} needs an active conversation.`);
   return null;
 }
 
-function parseBudgetArgs(tokens: string[]): Record<string, number> {
-  const patch: Record<string, number> = {};
-  for (const tok of tokens) {
-    const eq = tok.indexOf('=');
-    if (eq <= 0) continue;
-    const key = tok.slice(0, eq).toLowerCase();
-    const val = Number(tok.slice(eq + 1));
-    if (!Number.isFinite(val) || val <= 0) continue;
-    if (key === 'tokens' || key === 'max_tokens') patch.max_tokens = Math.floor(val);
-    if (key === 'elapsed' || key === 'max_elapsed_s') patch.max_elapsed_s = val;
-    if (key === 'cost' || key === 'max_cost_usd') patch.max_cost_usd = val;
-  }
-  return patch;
+function moveProject(ctx: SessionPickerContext, sid: string, projectId: string): void {
+  requestControl(ctx, '/project move', {
+    action: 'move_session_to_project', session_id: sid, project_id: projectId,
+  }, data => {
+    if (data.ok !== true) { ctx.pushSystem('/project move unconfirmed.'); return; }
+    ctx.pushSystem(`Moved session ${sid} -> project ${projectId}.`);
+  });
 }
+
+function switchHarness(ctx: SessionPickerContext, sid: string, harness: string): void {
+  if (!currentView(ctx)) return;
+  void fetchJson<{
+    session_id?: string; branch_id?: string; switched?: boolean; unchanged?: boolean; chat?: { harness?: string | null };
+  }>(`/api/sessions/${encodeURIComponent(sid)}/harness`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ harness, branch_id: ctx.branchId || undefined }),
+  }).then(res => {
+    if (!currentView(ctx)) return;
+    if (!res.ok) ctx.pushSystem(`/harness failed: ${res.error}`);
+    else {
+      const data = res.data;
+      const confirmed = data?.unchanged === true || (data?.switched === true
+        && (!ctx.branchId || data.branch_id === ctx.branchId)
+        && !!data.chat && (data.chat.harness ?? 'openprogram') === harness);
+      if (data?.session_id !== sid || !confirmed) ctx.pushSystem('/harness unconfirmed. Check the session settings.');
+      else ctx.pushSystem(`Harness set to ${harness}.`);
+    }
+  });
+}
+
+function checkoutBranch(ctx: SessionPickerContext, sid: string, head: string): void {
+  const sent = requestControl(ctx, '/branch checkout', {
+    action: 'checkout_branch', session_id: sid, head_msg_id: head,
+  }, data => {
+    if (data.ok !== true) ctx.finishCheckout?.('unconfirmed');
+    else ctx.finishCheckout?.('switched', data.active_branch_id);
+  }, cause => ctx.finishCheckout?.(cause));
+  if (sent) {
+    ctx.startCheckout?.();
+    ctx.pushSystem(`Checking out ${head}…`);
+  }
+}
+
+export function applySessionChoice(
+  ctx: SessionPickerContext, kind: 'branch' | 'harness' | 'project', value: string,
+): void {
+  if (!viewReady(ctx, `/${kind}`)) return;
+  const sid = requireSession(ctx, kind);
+  if (!sid || !value) return;
+  if (kind === 'branch') checkoutBranch(ctx, sid, value);
+  else if (kind === 'project') moveProject(ctx, sid, value);
+  else switchHarness(ctx, sid, value);
+}
+
+function usagePrice(value: unknown, unknown: boolean): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'unknown';
+  const price = `$${value.toFixed(4)}`;
+  if (!unknown) return price;
+  return value > 0 ? `unknown (priced subtotal ${price})` : 'unknown';
+}
+
+// The Worker accepts free-text objectives. Ink previously accepted only
+// controls, so an unknown verb here must never silently start a Goal.
+const goalControls = new Set(['status', 'help', 'pause', 'resume', 'wake', 'verify', 'cancel', 'clear', 'off', 'stop']);
+const goalWithArgs = new Set(['edit', 'budget', 'deadline', 'persistent', 'set', '--set']);
+const goalUsage = 'Use /goal set <objective> to start a Goal or /goal help for controls.';
 
 /**
  * Handle wave-B/C domain & CRUD slash commands before legacy handler.ts.
@@ -134,13 +197,16 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
   switch (cmd) {
     case 'harness':
     case 'harnesses': {
+      if (!viewReady(ctx, '/harness')) return true;
       const sub = (rest[0] ?? '').toLowerCase();
       if (!sub || sub === 'list') {
-        void fetchJson<{ harnesses?: HarnessRow[] }>('/api/harnesses').then((res) => {
+        void fetchJson<{ harnesses?: HarnessRow[] }>('/api/harnesses', { signal: ctx.viewSignal }).then((res) => {
+          if (!currentView(ctx)) return;
           if (!res.ok) { ctx.pushSystem(`/harness failed: ${res.error}`); return; }
-          const items = res.data.harnesses ?? [];
+          const items = res.data?.harnesses;
+          if (!Array.isArray(items)) { ctx.pushSystem('Harness list unavailable.'); return; }
           ctx.setHarnessesList?.(items);
-          if (!sub && items.length > 0 && ctx.currentConversation) {
+          if (!sub && ctx.currentConversation) {
             ctx.openPicker('harness');
             return;
           }
@@ -158,15 +224,8 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
       }
       const sid = requireSession(ctx, cmd);
       if (!sid) return true;
-      const targetHarness = sub === 'openprogram' || sub === 'default' || sub === 'native' ? '' : rest[0]!;
-      void fetchJson(`/api/sessions/${encodeURIComponent(sid)}/harness`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ harness: targetHarness }),
-      }).then((res) => {
-        if (!res.ok) ctx.pushSystem(`/harness failed: ${res.error}`);
-        else ctx.pushSystem(`Harness set to ${targetHarness || 'openprogram'}.`);
-      });
+      const targetHarness = ['openprogram', 'default', 'native'].includes(sub) ? 'openprogram' : rest[0]!;
+      switchHarness(ctx, sid, targetHarness);
       return true;
     }
 
@@ -174,68 +233,72 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
     case 'projects': {
       const sub = (rest[0] ?? '').toLowerCase();
       if (!sub || sub === 'list') {
-        waitOnce(
-          ctx.client,
-          ['projects_list'],
-          (ev) => {
-            if (ev.type !== 'projects_list') return;
-            const rows = (ev.data.projects ?? []) as ProjectRow[];
-            ctx.setProjectsList?.(rows);
-            if (!sub) {
-              ctx.openPicker('project');
-              return;
-            }
-            const visible = rows.filter((p) => !p.hidden);
-            if (!visible.length) { ctx.pushSystem('No projects.'); return; }
-            const lines = formatTableLines(
-              visible.map((p) => [
-                p.id === ev.data.current_project_id ? `* ${p.id}` : `  ${p.id}`,
-                p.name,
-                p.path ?? '-',
-              ]),
-            );
-            ctx.pushSystem(['Projects:', ...lines].join('\n'));
-          },
-          () => ctx.pushSystem('Timed out loading projects.'),
-        );
-        ctx.client.send({ action: 'list_projects', session_id: ctx.currentConversation });
+        requestControl(ctx, '/project list', {
+          action: 'list_projects', session_id: ctx.currentConversation,
+        }, data => {
+          if (data.status !== 'ready' || !Array.isArray(data.projects)) {
+            ctx.pushSystem('/project failed: project list unavailable.');
+            return;
+          }
+          const rows = data.projects as ProjectRow[];
+          ctx.setProjectsList?.(rows);
+          const visible = rows.filter(p => !p.hidden);
+          if (!visible.length) { ctx.pushSystem('No projects.'); return; }
+          if (!sub && ctx.currentConversation) { ctx.openPicker('project'); return; }
+          const lines = formatTableLines(visible.map(p => [
+            p.id === data.current_project_id ? `* ${p.id}` : `  ${p.id}`, p.name, p.path ?? '-',
+          ]));
+          ctx.pushSystem(['Projects:', ...lines].join('\n'));
+        });
         return true;
       }
       const sid = requireSession(ctx, cmd);
       if (!sid) return true;
-      const targetId = sub === 'move' ? (rest[1] ?? '') : (rest[0] ?? '');
+      const targetId = sub === 'move' ? rest[1] : rest[0];
       if (!targetId) { ctx.pushSystem('Usage: /project move <project_id>'); return true; }
-      ctx.client.send({ action: 'move_session_to_project', session_id: sid, project_id: targetId });
-      ctx.pushSystem(`Moving session ${sid} -> project ${targetId}.`);
+      moveProject(ctx, sid, targetId);
       return true;
     }
 
+    case 'branch':
     case 'branches': {
       const sid = requireSession(ctx, cmd);
       if (!sid) return true;
       const sub = (rest[0] ?? '').toLowerCase();
       if (!sub || sub === 'list') {
-        ctx.client.send({ action: 'list_branches', session_id: sid });
-        ctx.openPicker('branch');
+        requestControl(ctx, '/branch list', {
+          action: 'list_branches', session_id: sid, include_graph: false,
+        }, data => {
+          if (!Array.isArray(data.branches)) { ctx.pushSystem('Branch list unavailable.'); return; }
+          if (!data.branches.length) { ctx.pushSystem('No branches.'); return; }
+          ctx.setBranchesList?.(data.branches as BranchRow[]);
+          ctx.openPicker('branch');
+        });
         return true;
       }
       if (sub === 'checkout' && rest[1]) {
-        ctx.client.send({ action: 'checkout_branch', session_id: sid, head_msg_id: rest[1] });
-        ctx.pushSystem(`Checking out ${rest[1]}…`);
+        checkoutBranch(ctx, sid, rest[1]);
         return true;
       }
       if (sub === 'rename') {
         const name = rest.slice(1).join(' ').trim();
-        if (!name) { ctx.pushSystem('Usage: /branches rename <name>'); return true; }
-        ctx.client.send({ action: 'rename_branch', session_id: sid, name });
+        if (!name && cmd === 'branches') { ctx.pushSystem('Usage: /branches rename <name>'); return true; }
+        requestControl(ctx, '/branch rename', name
+          ? { action: 'rename_branch', session_id: sid, name }
+          : { action: 'auto_name_branch', session_id: sid },
+        data => ctx.pushSystem(data.ok === true && data.name
+          ? `Renamed current branch → ${data.name}` : '/branch rename unconfirmed.'));
         return true;
       }
       if (sub === 'delete') {
-        ctx.client.send({
-          action: 'delete_branch',
-          session_id: sid,
-          ...(rest[1] ? { head_msg_id: rest[1] } : {}),
-        });
+        const sent = requestControl(ctx, '/branch delete', {
+          action: 'delete_branch', session_id: sid, head_msg_id: rest[1],
+        }, data => {
+          const outcome = branchDeletedOutcome(data);
+          ctx.pushSystem(outcome.text);
+          ctx.finishCheckout?.(outcome.reload ? 'switched' : 'unchanged');
+        }, cause => ctx.finishCheckout?.(cause));
+        if (sent) ctx.startCheckout?.();
         return true;
       }
       ctx.pushSystem('Usage: /branches [list | checkout <msg_id> | rename <name> | delete [head_msg_id]]');
@@ -246,47 +309,27 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
     case 'worktrees': {
       const sub = (rest[0] ?? '').toLowerCase();
       if (!sub || sub === 'list') {
-        waitOnce(
-          ctx.client,
-          ['worktrees_list'],
-          (ev) => {
-            if (ev.type !== 'worktrees_list') return;
-            const items = (ev.data.worktrees ?? []) as Array<Record<string, unknown>>;
-            if (!items.length) { ctx.pushSystem('No worktrees.'); return; }
-            const lines = formatTableLines(
-              items.map((w) => [
-                String(w.id ?? '?'),
-                String(w.status ?? '?'),
-                String(w.branch_name ?? '-'),
-                String(w.worktree_path ?? '-'),
-              ]),
-            );
-            ctx.pushSystem(['Worktrees:', ...lines].join('\n'));
-          },
-          () => ctx.pushSystem('Timed out loading worktrees.'),
-        );
-        ctx.client.send({ action: 'list_worktrees', session_id: ctx.currentConversation ?? null });
+        requestControl(ctx, '/worktree list', {
+          action: 'list_worktrees', session_id: ctx.currentConversation ?? null,
+        }, data => {
+          if (!Array.isArray(data.worktrees)) { ctx.pushSystem('Worktree list unavailable.'); return; }
+          const items = data.worktrees as Array<Record<string, unknown>>;
+          if (!items.length) { ctx.pushSystem('No worktrees.'); return; }
+          const lines = formatTableLines(items.map(w => [
+            String(w.id ?? '?'), String(w.status ?? '?'), String(w.branch_name ?? '-'), String(w.worktree_path ?? '-'),
+          ]));
+          ctx.pushSystem(['Worktrees:', ...lines].join('\n'));
+        });
         return true;
       }
-      const targetId = rest[1] ?? '';
-      if (!targetId) {
-        ctx.pushSystem('Usage: /worktree [list | keep <id> | discard <id> | merge <id>]');
-        return true;
-      }
-      if (sub === 'keep' || sub === 'discard' || sub === 'merge') {
-        const action = `${sub}_worktree` as 'keep_worktree' | 'discard_worktree' | 'merge_worktree';
-        const resultType = `${action}_result`;
-        waitOnce(
-          ctx.client,
-          [resultType],
-          (ev) => {
-            const d = (ev as { data?: Record<string, unknown> }).data ?? {};
-            if (d.error) ctx.pushSystem(`/worktree ${sub} failed: ${String(d.error)}`);
-            else ctx.pushSystem(`Worktree ${String(d.worktree_id ?? targetId)}: ${String(d.status ?? sub)}.`);
-          },
-          () => ctx.pushSystem(`/worktree ${sub} timed out.`),
-        );
-        ctx.client.send({ action, worktree_id: targetId });
+      const targetId = rest[1];
+      if (targetId && (sub === 'keep' || sub === 'discard' || sub === 'merge')) {
+        const action = `${sub}_worktree` as const;
+        requestControl(ctx, `/worktree ${sub}`, { action, worktree_id: targetId }, data => {
+          const expected = { keep: 'kept', discard: 'discarded', merge: 'merged' }[sub];
+          ctx.pushSystem(data.status === expected ? `Worktree ${targetId}: ${data.status}.`
+            : `/worktree ${sub} unconfirmed: ${data.status ?? 'missing status'}.`);
+        });
         return true;
       }
       ctx.pushSystem('Usage: /worktree [list | keep <id> | discard <id> | merge <id>]');
@@ -294,49 +337,21 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
     }
 
     case 'goal': {
-      const sid = requireSession(ctx, cmd);
-      if (!sid) return true;
-      const sub = (rest[0] ?? '').toLowerCase();
-      if (!sub || sub === 'status') {
-        void fetchJson<Record<string, unknown>>(`/api/sessions/${encodeURIComponent(sid)}/goal`).then((res) => {
-          if (!res.ok) { ctx.pushSystem(`/goal: ${res.error}`); return; }
-          const g = res.data;
-          const b = (g.budget as Record<string, unknown> | undefined) ?? {};
-          ctx.pushSystem([
-            `Goal: ${String(g.text ?? '-')}`,
-            `Status: ${String(g.status ?? '-')} (${String(g.phase ?? '-')})`,
-            `Budget: tokens=${String(b.max_tokens ?? '∞')}  elapsed=${String(b.max_elapsed_s ?? '∞')}s  cost=$${String(b.max_cost_usd ?? '∞')}`,
-          ].join('\n'));
-        });
+      const verb = rest[0]?.toLowerCase() ?? 'status';
+      const value = trimmed.slice(cmd.length + 1).trim().slice(rest[0]?.length ?? 0).trim();
+      if (!(value ? goalWithArgs : goalControls).has(verb)) {
+        ctx.pushSystem(goalUsage);
         return true;
       }
-      let payload: Record<string, unknown> | null = null;
-      if (['pause', 'resume', 'stop', 'cancel', 'clear'].includes(sub)) {
-        payload = { action: sub };
-      } else if (sub === 'edit') {
-        const prompt = rest.slice(1).join(' ').trim();
-        if (!prompt) { ctx.pushSystem('Usage: /goal edit <objective>'); return true; }
-        payload = { action: 'edit', prompt };
-      } else if (sub === 'budget') {
-        const budgetPatch = parseBudgetArgs(rest.slice(1));
-        if (!Object.keys(budgetPatch).length) {
-          ctx.pushSystem('Usage: /goal budget tokens=<n> elapsed=<sec> cost=<usd>');
-          return true;
-        }
-        payload = { action: 'budget', ...budgetPatch };
-      }
-      if (!payload) {
-        ctx.pushSystem('Usage: /goal [status | pause | resume | stop | cancel | clear | edit <text> | budget ...]');
+      const action = verb === 'set' ? '--set' : verb;
+      const objective = action === '--set' || action === 'persistent';
+      if (!ctx.currentConversation && !objective) {
+        ctx.pushSystem(verb === 'help'
+          ? '/goal set <objective> or /goal persistent [24h] <objective> starts a Goal. Open a conversation to use /goal status, pause, resume, stop, cancel, edit, budget, deadline, wake or verify.'
+          : 'No goal set. /goal set <objective> to set one.');
         return true;
       }
-      void fetchJson<Record<string, unknown>>(`/api/sessions/${encodeURIComponent(sid)}/goal`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).then((res) => {
-        if (!res.ok) ctx.pushSystem(`/goal ${sub} failed: ${res.error}`);
-        else ctx.pushSystem(`Goal ${sub}: status=${String(res.data.status ?? '-')}`);
-      });
+      ctx.submitGoal(`/goal ${action}${value ? ' ' + value : ''}`, objective || verb === 'resume');
       return true;
     }
 
@@ -344,18 +359,22 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
       const sid = requireSession(ctx, cmd);
       if (!sid) return true;
       if (!arg) { ctx.pushSystem('Usage: /rename <title>'); return true; }
-      ctx.client.send({ action: 'rename_session', session_id: sid, title: arg });
-      ctx.setConversationTitle?.(arg);
-      ctx.pushSystem(`Renamed session -> "${arg}".`);
+      requestControl(ctx, '/rename', { action: 'rename_session', session_id: sid, title: arg }, data => {
+        if (data.status !== 'ok' || !data.title) { ctx.pushSystem(`/rename failed: ${data.status || 'missing title'}`); return; }
+        ctx.setConversationTitle?.(data.title);
+        ctx.pushSystem(`Renamed session -> "${data.title}".`);
+      });
       return true;
     }
 
     case 'delete': {
       const target = rest[0] || ctx.currentConversation;
       if (!target) { ctx.pushSystem('Usage: /delete [session_id]'); return true; }
-      ctx.client.send({ action: 'delete_session', session_id: target });
-      if (target === ctx.currentConversation) ctx.resetConversation?.();
-      ctx.pushSystem(`Deleted session ${target}.`);
+      requestControl(ctx, '/delete', { action: 'delete_session', session_id: target }, data => {
+        if (data.status !== 'deleted') { ctx.pushSystem(`/delete failed for session ${target}.`); return; }
+        if (target === ctx.currentConversation) ctx.resetConversation?.();
+        ctx.pushSystem(`Deleted session ${target}.`);
+      });
       return true;
     }
 
@@ -367,11 +386,17 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
         : '';
       void fetchJson<Record<string, unknown>>(`/api/usage/summary${qs}`).then((res) => {
         if (!res.ok) { ctx.pushSystem(`/${cmd} failed: ${res.error}`); return; }
-        const totals = (res.data.totals as Record<string, unknown> | undefined) ?? {};
-        const models = ((res.data.by_model as Array<Record<string, unknown>> | undefined) ?? []).slice(0, 5);
+        if (!res.data?.totals || !Array.isArray(res.data.by_model)) { ctx.pushSystem('Usage summary unavailable.'); return; }
+        const totals = res.data.totals as Record<string, unknown>;
+        const models = (res.data.by_model as Array<Record<string, unknown>>).slice(0, 5);
+        const unpriced = Number(totals.unpriced_events ?? 0);
+        const unknown = Number(totals.unknown_cost_events ?? 0);
+        const incomplete = totals.cost_known === false && totals.unpriced_events == null;
+        const billed = usagePrice(totals.billed_cost, unpriced > 0 || incomplete);
+        const included = usagePrice(totals.included_cost, unknown > unpriced || incomplete);
         const lines = [
           `Usage${days ? ` (last ${days}d)` : ''}: ${Number(totals.total_tokens ?? 0).toLocaleString('en-US')} tokens (${String(totals.events ?? 0)} calls)`,
-          `Billed: $${Number(totals.billed_cost ?? 0).toFixed(4)}  Included list: $${Number(totals.included_cost ?? 0).toFixed(4)}`,
+          `Billed: ${billed}  Included list: ${included}`,
         ];
         if (models.length) {
           lines.push(
@@ -379,7 +404,7 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
               models.map((m) => [
                 `${String(m.provider ?? '')}/${String(m.model ?? '')}`,
                 `${Number(m.total_tokens ?? 0).toLocaleString('en-US')} tok`,
-                m.included ? 'Included' : `$${Number(m.cost ?? 0).toFixed(4)}`,
+                m.included ? 'Included' : usagePrice(m.cost, Number(m.unpriced_events ?? 0) > 0),
               ]),
             ),
           );
@@ -396,128 +421,77 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
         return true;
       }
       const filter = (rest[0] ?? '').toLowerCase();
-      void fetchJson<{ models?: Array<Record<string, unknown>> }>('/api/models/enabled').then((res) => {
-        if (!res.ok) { ctx.pushSystem(`/models failed: ${res.error}`); return; }
-        let items = res.data.models ?? [];
-        if (filter) {
-          items = items.filter((m) => String(m.provider ?? '').toLowerCase().includes(filter));
-        }
-        if (!items.length) { ctx.pushSystem('No enabled models matched.'); return; }
-        const lines = formatTableLines(
-          items.map((m) => [
-            `${String(m.provider ?? '')}/${String(m.id ?? '')}`,
-            String(m.name ?? '-'),
-            m.default ? 'default' : '',
-          ]),
-        );
-        ctx.pushSystem(['Enabled models:', ...lines].join('\n'));
+      requestStatus(ctx, '/models', '/api/models/enabled', data => {
+        const rows = modelRows(data, filter);
+        if (!rows) return null;
+        return rows.length ? ['Enabled models:', ...formatTableLines(rows)].join('\n') : 'No enabled models matched.';
       });
       return true;
     }
 
     case 'scheduler': {
       const sub = (rest[0] ?? '').toLowerCase();
-      if ((sub === 'enable' || sub === 'disable') && rest[1]) {
+      if (sub === 'enable' || sub === 'disable') {
+        const id = rest[1];
+        if (rest.length !== 2 || !id || !/^[a-z0-9_-]+$/i.test(id)) {
+          ctx.pushSystem('Usage: /scheduler enable|disable <id>');
+          return true;
+        }
         const enabled = sub === 'enable';
-        void fetchJson(`/api/scheduler/tasks/${encodeURIComponent(rest[1])}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled }),
-        }).then((res) => {
-          if (!res.ok) ctx.pushSystem(`/scheduler ${sub} failed: ${res.error}`);
-          else ctx.pushSystem(`Scheduled task ${rest[1]} ${enabled ? 'enabled' : 'disabled'}.`);
-        });
+        requestStatus(ctx, '/scheduler ' + sub, '/api/scheduler/tasks/' + encodeURIComponent(id),
+          data => taskChange(data, id, enabled), { method: 'PATCH', body: { enabled }, check: '/scheduler list' });
         return true;
       }
-      void fetchJson<{ tasks?: Array<Record<string, unknown>> }>('/api/scheduler/tasks').then((res) => {
-        if (!res.ok) { ctx.pushSystem(`/scheduler failed: ${res.error}`); return; }
-        const tasks = res.data.tasks ?? [];
-        if (!tasks.length) { ctx.pushSystem('No scheduled tasks.'); return; }
-        const lines = formatTableLines(
-          tasks.map((t) => [
-            String(t.id ?? '?'),
-            t.enabled ? 'on' : 'off',
-            String(t.type ?? '-'),
-            String(t.cron ?? t.run_at ?? '-'),
-            String(t.title ?? '-'),
-          ]),
-        );
-        ctx.pushSystem(['Scheduled tasks:', ...lines].join('\n'));
+      requestStatus(ctx, '/scheduler', '/api/scheduler/tasks', data => {
+        const rows = taskRows(data);
+        if (!rows) return null;
+        return rows.length ? ['Scheduled tasks:', ...formatTableLines(rows)].join('\n') : 'No scheduled tasks.';
       });
       return true;
     }
 
     case 'gateway': {
-      const sub = (rest[0] ?? '').toLowerCase();
-      const path = sub === 'quotas'
-        ? '/gateway/openai/v1/openprogram/quotas'
-        : '/gateway/openai/v1/openprogram/statusline';
-      void fetchJson<Record<string, unknown>>(path).then((res) => {
-        if (!res.ok) { ctx.pushSystem(`/gateway failed: ${res.error}`); return; }
-        const entries = Object.entries(res.data).map(([k, v]) => `${k}: ${JSON.stringify(v)}`);
-        ctx.pushSystem(entries.length ? entries.join('\n') : 'Gateway: no data.');
-      });
+      const quotas = rest[0]?.toLowerCase() === 'quotas';
+      const route = quotas ? 'quotas' : 'statusline?format=json';
+      requestStatus(ctx, '/gateway', '/gateway/openai/v1/openprogram/' + route, quotas ? gatewayQuotas : gatewayStatus);
       return true;
     }
 
     case 'remote-access': {
-      const sub = (rest[0] ?? '').toLowerCase();
-      if ((sub === 'lan' || sub === 'anywhere') && (rest[1] === 'on' || rest[1] === 'off')) {
-        void fetchJson<Record<string, unknown>>('/api/auth/remote-access', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ [sub]: rest[1] === 'on' }),
-        }).then((res) => {
-          if (!res.ok) ctx.pushSystem(`/remote-access failed: ${res.error}`);
-          else ctx.pushSystem(`Remote access updated: ${JSON.stringify(res.data)}`);
-        });
-        return true;
+      const target = rest[0]?.toLowerCase();
+      if (target === 'lan' || target === 'anywhere') {
+        if (rest.length !== 2 || !['on', 'off'].includes(rest[1]!)) {
+          ctx.pushSystem('Usage: /remote-access lan|anywhere on|off');
+          return true;
+        }
+        const on = rest[1] === 'on';
+        requestStatus(ctx, '/remote-access ' + target, '/api/auth/remote-access',
+          data => remoteStatus(data, { target, on }), { method: 'PUT', body: { [target]: on }, check: '/remote-access status' });
+      } else {
+        requestStatus(ctx, '/remote-access', '/api/auth/remote-access', remoteStatus);
       }
-      void fetchJson<Record<string, unknown>>('/api/auth/remote-access').then((res) => {
-        if (!res.ok) { ctx.pushSystem(`/remote-access failed: ${res.error}`); return; }
-        const lan = (res.data.lan as Record<string, unknown> | undefined) ?? {};
-        const anyw = (res.data.anywhere as Record<string, unknown> | undefined) ?? {};
-        ctx.pushSystem([
-          `LAN (Same Wi-Fi): ${lan.on ? 'on' : 'off'} (${String(lan.address ?? '-')})`,
-          `Anywhere: state=${String(anyw.state ?? 'off')} (${String(anyw.address ?? '-')})`,
-        ].join('\n'));
-      });
       return true;
     }
 
     case 'voice': {
-      void fetchJson<Record<string, unknown>>('/api/voice/status').then((res) => {
-        if (!res.ok) { ctx.pushSystem(`/voice failed: ${res.error}`); return; }
-        ctx.pushSystem([
-          `Voice engine: ${String(res.data.engine ?? 'auto')} (resolved: ${String(res.data.resolved_engine ?? '-')})`,
-          `Language: ${String(res.data.language ?? 'auto')}  Model: ${String(res.data.model ?? '-')}`,
-        ].join('\n'));
-      });
+      requestStatus(ctx, '/voice', '/api/voice/status', voiceStatus);
       return true;
     }
 
     case 'machines': {
-      waitOnce(
-        ctx.client,
-        ['machines'],
-        (ev) => {
-          if (ev.type !== 'machines') return;
-          const items = (ev.data.items ?? []).filter((m) => m.id !== 'local');
-          if (!items.length) { ctx.pushSystem('No remote machines configured (local only).'); return; }
-          const lines = formatTableLines(
-            items.map((m) => [
-              String(m.id ?? '?'),
-              String(m.name ?? '-'),
-              m.enabled === false ? 'disabled' : 'enabled',
-              String((m.connection as { kind?: string } | undefined)?.kind ?? '-'),
-              String((m.status as { state?: string } | undefined)?.state ?? '-'),
-            ]),
-          );
-          ctx.pushSystem(['Machines:', ...lines].join('\n'));
-        },
-        () => ctx.pushSystem('Timed out loading machines.'),
-      );
-      ctx.client.send({ action: 'list_machines' });
+      requestControl(ctx, '/machines', { action: 'list_machines' }, data => {
+        if (!Array.isArray(data.items)) { ctx.pushSystem('Machine list unavailable.'); return; }
+        const items = data.items.filter(m => m.id !== 'local');
+        if (!items.length) { ctx.pushSystem('No remote machines configured (local only).'); return; }
+        const lines = formatTableLines(items.map(m => [
+          String(m.id ?? '?'),
+          String(m.name ?? '-'),
+          m.enabled === false ? 'disabled' : 'enabled',
+          String((m.connection as { kind?: string } | undefined)?.kind ?? '-'),
+          String((m.status as { state?: string } | undefined)?.state ?? '-'),
+        ]));
+        ctx.pushSystem(['Machines:', ...lines].join('\n'));
+      });
       return true;
     }
 
@@ -525,15 +499,20 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
       const sid = requireSession(ctx, cmd);
       if (!sid) return true;
       const sub = (rest[0] ?? '').toLowerCase();
-      const body: { action: 'set_sandbox'; session_id: string; sandbox_enabled?: boolean | null } = {
-        action: 'set_sandbox',
-        session_id: sid,
-      };
-      if (sub === 'on') body.sandbox_enabled = true;
-      else if (sub === 'off') body.sandbox_enabled = false;
-      else if (sub === 'reset') body.sandbox_enabled = null;
-      ctx.client.send(body);
-      ctx.pushSystem(sub ? `Updated sandbox (${sub}).` : 'Requested sandbox status.');
+      if (rest.length > 1 || !['', 'on', 'off', 'reset'].includes(sub)) {
+        ctx.pushSystem('Usage: /sandbox [on | off | reset]');
+        return true;
+      }
+      requestControl(ctx, '/sandbox', {
+        action: 'set_sandbox', session_id: sid, branch_id: ctx.branchId || undefined,
+        ...(sub ? { sandbox_enabled: sub === 'reset' ? null : sub === 'on' } : {}),
+      }, data => {
+        if (typeof data.sandbox !== 'boolean') { ctx.pushSystem('/sandbox unconfirmed.'); return; }
+        const source = data.sandbox_source ? ` (${data.sandbox_source})` : '';
+        const unavailable = data.sandbox_available === false ?
+          ` — unavailable: ${data.sandbox_unavailable_reason || 'no runtime'}` : '';
+        ctx.pushSystem(`Sandbox: ${data.sandbox ? 'on' : 'off'}${source}${unavailable}`);
+      });
       return true;
     }
 

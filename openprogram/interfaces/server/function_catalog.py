@@ -16,13 +16,17 @@ import os
 import re
 import threading
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
+from openprogram.host import runtime_facts
 from openprogram.runtime.agent.runtime import Runtime
 
 
 # Base of the openprogram package.
 import openprogram as _op_pkg
+
+if TYPE_CHECKING:
+    import ast
 
 _log = logging.getLogger(__name__)
 _PKG_BASE = os.path.dirname(os.path.abspath(_op_pkg.__file__))
@@ -70,6 +74,7 @@ def _discover_functions() -> list[dict]:
     Agent instance aliases and PROGRAM_ENTRIES in their entry file.
     """
     global _discover_cache
+    runtime_facts.load_programs()
     from openprogram.programs._host.registry import TOOL_PROGRAMS, iter_program_files
 
     sig = _discover_cache_signature(iter_program_files)

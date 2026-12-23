@@ -116,7 +116,8 @@ class FakeModel:
                     }]}))
                     frames.append(chunk({}, "tool_calls", True))
                 else:
-                    frames.append(chunk({"content": message.get("content") or ""}))
+                    for piece in message.get("pieces") or [message.get("content") or ""]:
+                        frames.append(chunk({"content": piece}))
                     frames.append(chunk({}, "stop", True))
                 frames.append(b"data: [DONE]\n\n")
                 self.send_response(200)
@@ -126,6 +127,8 @@ class FakeModel:
                 for frame in frames:
                     self.wfile.write(frame)
                     self.wfile.flush()
+                    if message.get("pause"):
+                        time.sleep(message["pause"])
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True

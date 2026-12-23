@@ -80,7 +80,7 @@ function installDom() {
   window.location = { pathname: '/settings', search: '', hash: '', href: 'http://localhost/settings', origin: 'http://localhost' };
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   Object.assign(globalThis, {
-    window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements,
+    window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements, CustomEvent: window.CustomEvent,
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     requestAnimationFrame: (fn) => setTimeout(fn, 0), IS_REACT_ACT_ENVIRONMENT: true,
@@ -145,4 +145,280 @@ test('the fixed links redraw only when the active link changes', async () => {
   await go('/tasks');
   assert.ok(renders.count > drawn, 'entering Tasks marks its link');
   await act(async () => root.unmount());
+});
+
+const offline = {
+  '@/lib/nav/use-app-router': 'export const useAppRouter=()=>({push(){},replace(){}});',
+  '@/lib/net/ws/ws-request': 'export const wsRequest=(...args)=>globalThis.sidebarWs(...args), wsFire=()=>{}, wsListen=()=>()=>{};',
+};
+
+async function view(t) {
+  const { act, createElement, Profiler } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    delete globalThis.sidebarWs;
+  });
+  let commits = 0;
+  return {
+    act, createElement, host, count: () => commits,
+    mount: element => act(async () => root.render(createElement(Profiler, { id: 'sidebar', onRender: () => commits++ }, element))),
+  };
+}
+
+test('pinned navigation ignores unrelated catalogues and does no project work on a conversation switch', async t => {
+  installDom();
+  const reads = [];
+  globalThis.sidebarWs = async (action, payload) => {
+    if (action === 'list_projects') reads.push(payload.session_id);
+    return { projects: [], session_id: payload?.session_id };
+  };
+  const { FavoritesList, useFunctions, useSessionStore } = await bundle('sidebar-pinned-cost', [
+    "export {FavoritesList} from './components/sidebar/sessions/favorites-list';",
+    "export {useFunctions} from './lib/abilities/functions-store';",
+    "export {useSessionStore} from './lib/session-store';",
+  ].join('\n'), offline);
+  const { act, createElement, count, mount, host } = await view(t);
+  await mount(createElement(FavoritesList));
+  const initial = count();
+  await act(async () => useFunctions.getState().setFunctions([{ name: 'daily_report' }]));
+  await act(async () => useFunctions.getState().setMeta({ favorites: [], folders: {} }));
+  const catalogueCommits = count() - initial;
+  await act(async () => useFunctions.getState().setMeta({ favorites: ['daily_report'], folders: {} }));
+  assert.match(host.textContent, /Daily Report/);
+  const pinned = count();
+  for (const id of ['a', 'b', null, 'b']) {
+    await act(async () => useSessionStore.getState().setCurrentConv(id));
+  }
+  assert.deepEqual({ catalogueCommits, switchCommits: count() - pinned, reads },
+    { catalogueCommits: 0, switchCommits: 0, reads: [] }, 'idle pinned navigation ignores unrelated projects and programs');
+  await act(async () => useFunctions.getState().setFunctions([]));
+  assert.equal(host.textContent, '', 'removing the pinned function removes its row');
+});
+
+test('the narrow rail and a field that still fits do not redraw as capacity changes', async t => {
+  installDom();
+  const { useSearchField, useListColumns } = await bundle('sidebar-line-cost',
+    "export {useSearchField,useListColumns} from './components/sidebar/use-wide-list';", {});
+  const { act, createElement, count, mount, host } = await view(t);
+  const box = document.createElement('div');
+  box.id = 'convSection';
+  document.body.append(box);
+  let resize;
+  globalThis.ResizeObserver = class {
+    constructor(fn) { resize = width => fn([{ contentRect: { width } }]); }
+    observe(node) { assert.equal(node, box); }
+    disconnect() {}
+  };
+  t.after(() => { box.remove(); delete globalThis.ResizeObserver; });
+  function Line() {
+    const columns = useListColumns();
+    const field = useSearchField(4);
+    return columns && field ? 'field' : 'icon';
+  }
+  await mount(createElement(Line));
+  const narrow = count();
+  for (const width of [280, 315, 335]) await act(() => resize(width));
+  assert.equal(count(), narrow, 'search is always an icon on a narrow rail');
+  await act(() => resize(470));
+  assert.equal(host.textContent, 'field');
+  const wide = count();
+  await act(() => resize(515));
+  assert.equal(count(), wide, 'same number of columns and search still fits');
+  await act(() => resize(420));
+  assert.equal(host.textContent, 'icon');
+});
+
+test('clicking a conversation changes its visible selection once, even when previous opens arrive late', async t => {
+  installDom();
+  globalThis.sidebarWs = async () => ({ projects: [] });
+  const { SessionsList, useSessionStore } = await bundle('sidebar-list-picks', [
+    "export {SessionsList} from './components/sidebar/sessions/sessions-list';",
+    "export {useSessionStore} from './lib/session-store';",
+  ].join('\n'), {
+    ...offline,
+    'next/navigation': 'export const usePathname=()=>"/s/a"; export const useRouter=()=>({push(){},replace(){}});',
+    '@/lib/nav/after-paint': 'export const afterNextPaint=() => () => {};',
+  });
+  const { act, createElement, count, mount, host } = await view(t);
+  const now = Math.floor(Date.now() / 1000);
+  useSessionStore.getState().setConversations(['a', 'b', 'c', 'd'].map(id => ({
+    id, title: 'Chat ' + id, updated_at: now, created_at: now,
+  })));
+  useSessionStore.setState({ currentSessionId: 'a', lastSessionId: 'a' });
+  await mount(createElement('div', { id: 'convList' }, createElement(SessionsList, { onNewChat: () => 'draft' })));
+  const selected = () => host.querySelector('[data-conv-row][aria-current]')?.dataset.convRow;
+  const click = id => act(() => host.querySelector('[data-conv-row="' + id + '"]').click());
+  const arrive = id => act(() => useSessionStore.getState().setCurrentConv(id));
+  assert.equal(selected(), 'a');
+  await click('b');
+  assert.equal(selected(), 'b', 'the pick paints before navigation');
+  assert.equal(useSessionStore.getState().currentSessionId, 'a');
+  await click('c');
+  assert.equal(selected(), 'c');
+  const picked = count();
+  await arrive('b');
+  assert.equal(selected(), 'c', 'the old open cannot take selection back');
+  await arrive('c');
+  assert.equal(selected(), 'c');
+  assert.equal(count(), picked, 'an older open and the matching route both leave the displayed selection alone');
+  await arrive('a');
+  assert.equal(selected(), 'a', 'Back works after the pick is acknowledged');
+  await click('b');
+  await arrive('d');
+  assert.equal(selected(), 'd', 'an independent navigation replaces the pick');
+  await arrive('a');
+  assert.equal(selected(), 'a');
+});
+
+test('the click selects details in the row commit, while hover still waits and touch does not point', async t => {
+  installDom();
+  window.matchMedia = q => ({ matches: q === '(hover: hover)', addEventListener() {}, removeEventListener() {} });
+  globalThis.sidebarWs = async action => action === 'get_session_glance' ? new Promise(() => {}) : { items: [] };
+  const { SessionDetail, useSessionStore } = await bundle('sidebar-detail-cost', [
+    "export {SessionDetail} from './components/sidebar/sessions/session-detail';",
+    "export {useSessionStore} from './lib/session-store';",
+  ].join('\n'), offline);
+  const { act, createElement, count, mount, host } = await view(t);
+  const { useState } = await import('react');
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } });
+  t.after(() => client.clear());
+  useSessionStore.setState({ currentSessionId: 'a', conversations: { a: { id: 'a', title: 'First' }, b: { id: 'b', title: 'Next' } } });
+  const detailClickRef = { current: null };
+  function List() {
+    const [picked, setPicked] = useState('a');
+    return createElement('div', { id: 'convList', 'data-picked': picked, onClick: event => detailClickRef.current?.(event.nativeEvent) },
+      ...['a', 'b'].map(id => createElement('div', { key: id, 'data-conv-row': id, onClick: () => setPicked(id) }, id)));
+  }
+  await mount(createElement(QueryClientProvider, { client }, createElement(List), createElement(SessionDetail, { detailClickRef })));
+  const detail = () => host.querySelector('[data-session-detail]')?.dataset.sessionDetail;
+  const row = id => host.querySelector('[data-conv-row="' + id + '"]');
+  const over = (id, pointerType = 'mouse') => row(id).dispatchEvent(Object.assign(
+    new window.Event('pointerover', { bubbles: true }), { pointerType }));
+  const settlePoint = () => act(() => new Promise(resolve => setTimeout(resolve, 100)));
+  assert.equal(detail(), 'a');
+  // The browser may drain React's pending discrete update between a native
+  // #convList listener and the delegated click at the React root.
+  const { flushSync } = await import('react-dom');
+  host.querySelector('#convList').addEventListener('click', () => flushSync(() => {}));
+  const initial = count();
+  await act(() => {
+    over('b');
+    const event = new window.Event('click', { bubbles: true });
+    window.event = event;
+    try { row('b').dispatchEvent(event); } finally { delete window.event; }
+  });
+  assert.equal(host.querySelector('#convList').dataset.picked, 'b');
+  assert.equal(detail(), 'b', 'the picked row and the details change together');
+  await settlePoint();
+  await act(() => useSessionStore.getState().setCurrentConv('b'));
+  assert.equal(count(), initial + 1, 'neither an old hover timer nor catching up to the click needs another commit');
+  await act(() => over('a', 'touch'));
+  await settlePoint();
+  assert.equal(detail(), 'b');
+  await act(() => over('a'));
+  assert.equal(detail(), 'b', 'crossing rows does not immediately change the details');
+  await settlePoint();
+  assert.equal(detail(), 'a');
+  await act(() => host.querySelector('#convList').dispatchEvent(new window.Event('pointerleave')));
+  await act(() => new Promise(resolve => setTimeout(resolve, 270)));
+  assert.equal(detail(), 'b', 'leaving restores the current conversation');
+});
+
+test('a pinned project application uses one click owner through lookup and selection, and fails closed on read errors', async t => {
+  installDom();
+  const { act, createElement, mount, host } = await view(t);
+  const errors = [];
+  const toast = e => errors.push(e.detail.message);
+  window.addEventListener('op:toast', toast);
+  t.after(() => window.removeEventListener('op:toast', toast));
+  const { useApplicationLauncher, useSessionStore, useCenterTabs } = await bundle('sidebar-launch', [
+    "export {useApplicationLauncher} from './components/applications/use-application-launcher';",
+    "export {useSessionStore} from './lib/session-store';",
+    "export {useCenterTabs} from './lib/tabs/center-tabs-store';",
+  ].join('\n'), {
+    ...offline,
+    '@/lib/net/applications': 'export const applicationRequest=(...args)=>globalThis.sidebarRequest(...args);',
+    '@/components/ui/dialog': 'const D=({children})=>children;export const Dialog=({open,children})=>open?children:null; export {D as DialogContent,D as DialogDescription,D as DialogFooter,D as DialogHeader,D as DialogTitle};',
+    '@/components/ui/select': 'export const SimpleSelect=()=>null;',
+  });
+  const app = { id: 'editor', title: 'Editor', scope: 'project' };
+  const projects = ['a', 'b'].map(id => ({ id, name: id, path: '/' + id }));
+  const session = id => useSessionStore.getState().setCurrentConv(id);
+  const reads = [], opened = [], tabs = [];
+  const context = Promise.withResolvers();
+  let reply = context.promise;
+  useCenterTabs.setState({ openApplicationTab: (...args) => tabs.push(args) });
+  globalThis.sidebarWs = async (action, { session_id }) => {
+    if (action !== 'list_projects') return null;
+    reads.push(session_id);
+    if (session_id === 'unavailable') return null;
+    if (session_id === 'empty') return { projects: [], session_id };
+    if (session_id === 'failed') throw new Error('read failed');
+    return { projects, current_project_id: session_id, session_id: session_id || null };
+  };
+  globalThis.sidebarRequest = async (url, method, payload) => {
+    if (url.endsWith('/launch-context')) return reply;
+    assert.equal(method, 'POST');
+    opened.push(payload);
+    return { instance_id: 'instance' };
+  };
+  t.after(() => { delete globalThis.sidebarRequest; });
+  let launch;
+  function Launcher() {
+    const ui = useApplicationLauncher();
+    launch = ui.launch;
+    return ui.dialog;
+  }
+  session('a');
+  await mount(createElement(Launcher));
+  let pending;
+  await act(() => { pending = Promise.all([launch(app), launch(app)]); });
+  await act(() => session('b'));
+  await act(async () => { context.resolve({ projects, bindings: ['b'] }); await pending; });
+  assert.deepEqual(opened, [{ session_id: 'a', project_id: 'a' }]);
+  assert.equal(tabs[0][3], 'a');
+  assert.deepEqual(reads, ['a']);
+  reply = { projects, bindings: ['b', 'a'] };
+  await act(() => session('remote'));
+  await act(() => launch(app));
+  assert.equal(opened.length, 1, 'the unbound conversation asks for a project');
+  await act(() => session('b'));
+  await act(async () => host.querySelector('button:last-child').click());
+  assert.deepEqual(opened[1], { session_id: 'remote', project_id: 'b' });
+  assert.equal(tabs[1][3], 'remote');
+  reply = { projects, bindings: ['b'] };
+  await act(() => session('empty'));
+  await act(() => launch(app));
+  assert.deepEqual(opened.at(-1), { session_id: 'empty', project_id: 'b' }, 'a successful empty read preserves the sole local binding');
+  const beforeDraft = opened.length;
+  await act(() => {
+    useSessionStore.getState().setCurrentDraft('draft');
+    useSessionStore.getState().setPendingProject('draft', 'a');
+  });
+  await act(() => launch(app));
+  assert.equal(opened.length, beforeDraft + 1);
+  assert.equal(opened.at(-1).project_id, 'a', 'the selected draft folder wins over the saved binding');
+  const beforeGlobal = reads.length;
+  await act(() => session('without-project'));
+  await act(() => launch({ ...app, id: 'clock', scope: 'global' }));
+  assert.equal(reads.length, beforeGlobal, 'global applications need no project');
+  assert.deepEqual(opened.at(-1), { session_id: 'without-project', project_id: '' });
+  const beforeFailure = opened.length;
+  for (const id of ['unavailable', 'failed']) {
+    await act(() => session(id));
+    await act(() => launch(app));
+  }
+  assert.equal(opened.length, beforeFailure, 'a failed project read cannot fall back to a previous folder');
+  assert.equal(errors.length, 2);
+  await act(() => session('a'));
+  globalThis.sidebarRequest = async () => { throw new Error('denied'); };
+  await act(() => launch(app));
+  assert.equal(tabs.length, beforeFailure, 'a rejected launch cannot open a tab');
+  assert.match(errors.at(-1), /denied/);
 });

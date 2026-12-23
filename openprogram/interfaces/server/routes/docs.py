@@ -5,8 +5,10 @@ as static files so every page, asset, and the search index are served from the
 same single port as the rest of the web UI.
 
 Auto-rebuild: after the Worker serves its first page, compare the newest mtime
-under ``docs/`` (sources) against ``docs/_site/`` (output) and start one
-background rebuild when needed. HTTP reads never scan or rebuild the tree.
+under ``docs/`` (sources) against ``docs/_site/`` (output) and have the
+Utility host rebuild once when needed: a build is ten or more seconds of
+processor time, which in the Worker every open page would wait beside.
+HTTP reads never scan or rebuild the tree.
 """
 from __future__ import annotations
 
@@ -65,38 +67,32 @@ def _newest_mtime(root: Path, *, skip: set[str]) -> float:
     return newest
 
 
-def _rebuild() -> None:
-    # Reload the build modules from disk each time so edits to the build
-    # scripts take effect without restarting the worker (otherwise the worker
-    # keeps running — and re-emitting — the code it imported at startup, which
-    # would overwrite freshly hand-built output with stale logic).
+def build_site() -> dict:
+    """Build the site: the Utility host's ``docs.build`` job.
+
+    The build modules are read from disk each time: where the job runs in the
+    Worker, a build with the code of the one before would write what an edited
+    build script no longer means.
+    """
     import importlib
+    import sys
+
+    root = str(_repo_root())
+    if root not in sys.path:  # ``scripts`` is a package at the checkout's root
+        sys.path.insert(0, root)
     from scripts.docs_site import nav, search, template, build as _build
     for m in (nav, search, template, _build):
         importlib.reload(m)
     _build.build()
+    return {}
 
 
 # Debounce: don't re-scan the tree on every single asset request in a burst.
 _LAST_CHECK = 0.0
 _CHECK_INTERVAL = 2.0  # seconds
-# A full build takes ~10s; it must never run on the event loop (it would
-# freeze every route, not just /docs). Rebuild in a background thread and keep
-# serving the previous _site — build() swaps the new tree in atomically.
+# One look at the sources and one build at a time; the previous _site is
+# served until build() swaps the new tree in.
 _REBUILD_LOCK = threading.Lock()
-
-
-def _rebuild_in_background() -> None:
-    if not _REBUILD_LOCK.acquire(blocking=False):
-        return  # a rebuild is already running
-    def run() -> None:
-        try:
-            _rebuild()
-        except Exception as e:  # never let a build error 500 the whole route
-            _log.warning("auto-rebuild failed: %s", e, exc_info=True)
-        finally:
-            _REBUILD_LOCK.release()
-    threading.Thread(target=run, name="docs-rebuild", daemon=True).start()
 
 
 def _maybe_rebuild() -> None:
@@ -123,7 +119,13 @@ def _maybe_rebuild() -> None:
             except OSError:
                 out_mtime = 0.0
             if src_mtime > out_mtime:
-                _rebuild()
+                from openprogram.operations.utility_host.service import UtilityHost
+
+                host = UtilityHost("docs")
+                try:
+                    host.call("docs.build")
+                finally:
+                    host.stop()
         except Exception as e:  # never let a build error 500 the whole route
             _log.warning("auto-rebuild failed: %s", e, exc_info=True)
         finally:

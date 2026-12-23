@@ -30,12 +30,14 @@
 <pre translate="no" tabindex="0">POST /api/function/{name}
 {"session_id": "...", "project_id": "...", "kwargs": {"task": "..."}}
 
-{"session_id": "...", "msg_id": "..."}</pre>
+{"session_id": "...", "msg_id": "...", "execution_id": "...", "node_id": "..."}</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">字段</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">session_id</code></th><td>可选。省略时服务端创建会话。</td></tr>
+<tr><th scope="row"><code translate="no">session_id</code></th><td>本机所有者可以省略。受限调用方启动目标时必须指定已获授权的会话。</td></tr>
+<tr><th scope="row"><code translate="no">/api/function/goal</code></th><td>把 <code translate="no">prompt</code> 和可选的 <code translate="no">max_tokens</code>、<code translate="no">max_elapsed_s</code>、<code translate="no">max_cost_usd</code> 一起放进 <code translate="no">kwargs</code>。启动成功还会返回 <code translate="no">execution_id</code>。混用嵌套参数和顶层参数会被拒绝。</td></tr>
 <tr><th scope="row"><code translate="no">project_id</code></th><td>已有会话可选；待定的 Project 选择需要在首次调用前绑定时必填。执行使用所选 Project 目录，否则用配置的默认 Project。</td></tr>
+<tr><th scope="row"><code translate="no">client_request_id</code></th><td>可选。没收到响应时用同一个 id 重发，不会再启动一次：返回 409 <code translate="no">request_admitted</code> 和首次运行的 <code translate="no">execution_id</code>。会话已删除时返回 410 <code translate="no">session_deleted</code>。规则与<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html">聊天发送</a>相同。</td></tr>
 <tr><th scope="row">扁平参数</th><td>旧调用方可能把函数参数放在顶层。服务端把它们移入 <code translate="no">kwargs</code>，并忽略 <code translate="no">session_id</code>、<code translate="no">project_id</code> 这类控制键。</td></tr>
 </tbody>
 </table>

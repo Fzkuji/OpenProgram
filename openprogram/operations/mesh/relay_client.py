@@ -452,6 +452,8 @@ class OutboundMeshRelayClient:
     ):
         from websockets.asyncio.client import connect
 
+        from openprogram.host.security.websocket_proxy import client_connection
+
         kw: dict[str, Any] = {}
         if front_sni and ws_url.lower().startswith("wss://"):
             import ssl
@@ -470,6 +472,7 @@ class OutboundMeshRelayClient:
             ping_interval=15.0,
             ping_timeout=15.0,
             proxy=proxy,
+            create_connection=client_connection(),
             **kw,
         )
 
@@ -876,6 +879,8 @@ class FederatedRelayBridgeClient:
     async def _run_loop(self) -> None:
         import websockets  # local import keeps lightweight CLI import fast
 
+        from openprogram.host.security.websocket_proxy import client_connection
+
         backoff = 1.0
         while not self._stop:
             q = None
@@ -887,6 +892,7 @@ class FederatedRelayBridgeClient:
                     additional_headers=headers,
                     open_timeout=10.0,
                     close_timeout=5.0,
+                    create_connection=client_connection(),
                 ) as raw_ws:
                     ws = _WebSocketAdapter(raw_ws)
                     backoff = 1.0

@@ -6,6 +6,7 @@ import pytest
 from openprogram.runtime.conversation.event_parsing import extract_usage
 from openprogram.models.providers.adapters.anthropic import anthropic
 from openprogram.models.providers.types import Model, Context, SimpleStreamOptions
+from tests.support.request_wire import sdk_body
 
 
 @pytest.mark.parametrize('tier', ['priority', 'default'])
@@ -29,7 +30,7 @@ def test_fast_request_without_reported_tier_is_unconfirmed(monkeypatch, tier):
     params = {}
 
     def stream(**kwargs):
-        params.update(kwargs)
+        params.update(sdk_body(kwargs))
         return Stream()
 
     monkeypatch.setattr(anthropic, '_build_client', lambda *args, **kwargs: (NS(messages=NS(stream=stream)), False))
@@ -40,8 +41,8 @@ def test_fast_request_without_reported_tier_is_unconfirmed(monkeypatch, tier):
 
     final = asyncio.run(run())[-1].message
     if tier == 'priority':
-        assert params['extra_body'] == {'speed': 'fast'}
+        assert params['speed'] == 'fast'
         assert extract_usage(final)['service_tiers'] == ['unreported']
     else:
-        assert 'extra_body' not in params
+        assert 'speed' not in params
         assert 'service_tiers' not in extract_usage(final)

@@ -10,7 +10,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
-  closeSubAgentView,
+  retainSubAgentView,
   readSubAgentTranscript,
   subAgentChatKey,
 } from "@/lib/chat/transcript/sub-agent-transcripts";
@@ -57,6 +57,7 @@ export function SubAgentTranscript({ card, sessionId, onTip }: {
 
   useEffect(() => {
     if (!online) return;
+    const release = retainSubAgentView(sessionId, key);
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Rows read before stay on screen from the store; this read refreshes
@@ -75,7 +76,7 @@ export function SubAgentTranscript({ card, sessionId, onTip }: {
     return () => {
       live = false;
       if (timer) clearTimeout(timer);
-      closeSubAgentView(sessionId, key);
+      release();
     };
   }, [sessionId, key, jobId, headId, online]);
 

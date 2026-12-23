@@ -490,6 +490,15 @@ class SessionDirtyFiles:
             return list(self._sessions.pop(session_id, ()))
 
 
+_FILE_CHANGES: Callable[[str, Any], list[Any] | None] | None = None
+
+
+def register_file_changes(reader: Callable[[str, Any], list[Any] | None] | None) -> None:
+    """Register what a call does to each file, as its tool reads it, via ``lower_layers``."""
+    global _FILE_CHANGES
+    _FILE_CHANGES = reader
+
+
 def extract_edited_paths(tool_name: str, arguments: Any, result: Any = None) -> list[str]:
     """Extract edited local or ``mesh://`` file paths for edit/write/apply_patch calls."""
     if tool_name not in _EDIT_TOOLS:
@@ -502,24 +511,12 @@ def extract_edited_paths(tool_name: str, arguments: Any, result: Any = None) -> 
         if isinstance(raw, str) and raw.strip():
             paths = [str(raw)]
     else:
-        patch = arguments.get("patch")
-        if isinstance(patch, str):
-            for line in patch.splitlines():
-                if line.startswith("*** Move to: "):
-                    dest = line[len("*** Move to: "):].strip()
-                    if dest:
-                        if paths:
-                            paths[-1] = dest
-                        else:
-                            paths.append(dest)
-                    continue
-                for prefix in ("*** Update File: ", "*** Add File: "):
-                    if line.startswith(prefix):
-                        target = line[len(prefix):].strip()
-                        if target:
-                            paths.append(target)
-                        break
-            paths = list(dict.fromkeys(paths))
+        changes = _FILE_CHANGES(tool_name, arguments) if _FILE_CHANGES is not None else None
+        paths = list(dict.fromkeys(
+            change.moved_to or change.path
+            for change in changes or ()
+            if change.kind != "delete" and change.path
+        ))
     details = getattr(result, "details", None)
     if isinstance(details, dict) and details.get("remote"):
         return [p for p in paths if _is_mesh_uri(p)]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import shlex
 import time
@@ -89,13 +90,96 @@ def test_find_and_git_shims_start_python_only_when_they_delete():
     assert "case" not in rd._shell_shim("rm")
 
 
+# -- what rm and rmdir refuse ---------------------------------------------------
+
+@pytest.fixture
+def work(tmp_path, monkeypatch):
+    """The working folder ``work``, with its trash beside it."""
+    folder = tmp_path / "work"
+    (folder / "kept").mkdir(parents=True)
+    monkeypatch.chdir(folder)
+    monkeypatch.setenv(rd.TRASH_ENV, str(tmp_path / "trash"))
+    return folder
+
+
+@pytest.fixture
+def moved(work, monkeypatch):
+    """What would go to the trash; nothing is moved."""
+    seen: list[str] = []
+    monkeypatch.setattr(rd, "_move", lambda source, *_args: seen.append(os.path.relpath(source, work)))
+    return seen
+
+
+@pytest.mark.parametrize("operand", ["/", "//", ".", "./", "..", "../", "kept/..", "kept/../", "/tmp/.", "/tmp/.."])
+def test_the_root_and_dot_folders_are_refused(moved, work, capsys, operand):
+    # Made absolute, ".." is an ordinary folder: the parent of the working one.
+    (work / "kept" / ".hidden").write_text("x")
+    assert rd._shell_rm(["-rf", operand, "kept/.hidden"]) == 1
+    assert moved == ["kept/.hidden"]
+    assert f"rm: {operand}: refusing to remove" in capsys.readouterr().err
+    assert rd._shell_rmdir([operand]) == 1
+    # shutil.rmtree, os.rmdir and Node's fs come here without a shim's operands
+    for expect in ("tree", "empty_directory", "any"):
+        with pytest.raises(OSError, match="refusing to remove"):
+            rd.move_to_trash(operand, expect=expect, missing_ok=True)
+    assert moved == ["kept/.hidden"]
+
+
+@pytest.mark.parametrize("operand", ["C:/", "D:\\", "D:", "\\\\server\\share\\", "//server/share", "C:\\a\\..", "C:/a/.\\"])
+def test_a_windows_drive_or_share_is_a_root(monkeypatch, operand):
+    monkeypatch.setattr(rd, "os", types.SimpleNamespace(name="nt", path=ntpath))
+    assert rd._refusal(operand)
+    assert rd._refusal(operand.replace("..", "").rstrip("/\\.") + "\\a\\b") is None
+
+
+def test_a_drive_named_by_msys_is_refused_after_its_conversion(monkeypatch, capsys):
+    monkeypatch.setattr(rd, "os", types.SimpleNamespace(name="nt", path=ntpath))
+    monkeypatch.setattr(rd, "_msys_mounts", lambda: {"/": "C:/Git", "/tmp": "C:/Temp", "/d": "D:"})
+    targets, left_out = rd._native_operands("rm", ["/d/", "/tmp/..", "/tmp/x"])
+    assert (targets, left_out) == (["D:/", "C:/Temp/x"], True)
+    assert "rm: /tmp/..: refusing to remove '.' or '..'" in capsys.readouterr().err
+    assert rd._refusal("D:/") == "refusing to remove /"
+
+
+def test_rmdir_parents_stops_at_the_current_folder(work, capsys):
+    (work / "a" / "b").mkdir(parents=True)
+    assert rd._shell_rmdir(["-p", "./a/b"]) == 1
+    assert "rmdir: .: refusing" in capsys.readouterr().err
+    assert work.is_dir() and not (work / "a").exists()
+    (work / "-a" / "b").mkdir(parents=True)
+    assert rd._shell_rmdir(["-p", "--", "-a/b"]) == 0
+    assert os.listdir(work) == ["kept"]
+
+
+def test_an_empty_path_is_missing_and_not_the_current_folder(work, capsys):
+    assert rd._shell_rm(["-r", ""]) == 1 and "No such file" in capsys.readouterr().err
+    assert rd._shell_rm(["-rf", ""]) == 0
+    with pytest.raises(FileNotFoundError):
+        rd.move_to_trash("", expect="tree")
+    assert (work / "kept").is_dir()
+
+
 # -- the commands that delete without rm ---------------------------------------
+
+@pytest.mark.parametrize("platform, status, started", [("linux", 1, 0), ("win32", 1, 0), ("darwin", 0, 1)])
+def test_find_refuses_prune_with_delete_where_gnu_find_does(monkeypatch, capsys, platform, status, started):
+    ran: list[list[str]] = []
+    monkeypatch.setattr(rd, "_run_real", lambda name, args: ran.append(args) or 0)
+    monkeypatch.setattr(rd.sys, "platform", platform)
+    pruned = [".", "-path", "./keep", "-prune", "-o", "-delete"]
+    assert rd._shell_find(pruned) == status and len(ran) == started
+    assert ("-prune does nothing" in capsys.readouterr().err) == bool(status)
+    # -depth typed out says that the loss is known
+    assert rd._shell_find([*pruned, "-depth"]) == 0 and len(ran) == started + 1
+
 
 def test_find_delete_becomes_the_trash_rm_after_depth():
     rm = "/shims/rm"
     assert rd.find_delete_arguments(["-L", ".", "src", "-name", "*.o", "-delete"], rm) == [
-        "-L", ".", "src", "-depth", "-name", "*.o", "-exec", rm, "-d", "--", "{}", "+"]
-    assert rd.find_delete_arguments(["-delete"], rm) == ["-depth", "-exec", rm, "-d", "--", "{}", "+"]
+        "-L", ".", "src", "-depth", "-name", "*.o",
+        "(", "-path", ".", "-o", "-exec", rm, "-d", "--", "{}", "+", ")"]
+    assert rd.find_delete_arguments(["-delete"], rm) == [
+        "-depth", "(", "-path", ".", "-o", "-exec", rm, "-d", "--", "{}", "+", ")"]
     assert rd.find_delete_arguments([".", "-name", "x", "-print"], rm) is None
 
 

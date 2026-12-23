@@ -192,6 +192,22 @@ def question_frame_data(wait: WaitRecord, *, session_id: str | None,
     }
 
 
+def announce_question(data: Mapping[str, Any], publish: Callable[[dict], None] | None = None) -> None:
+    """Tell everyone who can answer that a question or approval is open.
+
+    The connected clients draw the ``question.asked`` frame, sent through
+    ``publish`` (the turn's own event sink) or the shared stream. A chat app
+    has no such client: the channels' bridge posts the question there, and it
+    listens to the ``question.asked`` event, not to frames.
+    """
+    from openprogram.runtime.events import emit_safe, emit_ws_frame
+
+    try:
+        (publish or emit_ws_frame)({"type": "question.asked", "data": data})
+    finally:
+        emit_safe("question.asked", "agent", dict(data), {"session": data.get("session_id") or ""})
+
+
 def resolve_wait_workspace_id(wait_rec: Any, exec_rec: Any = None, *, fallback: str = "default") -> str:
     """Resolve canonical workspace_id for *wait_rec*: ``wait.request['workspace_id']`` -> exec -> session project."""
     req = getattr(wait_rec, "request", None) if wait_rec is not None else None

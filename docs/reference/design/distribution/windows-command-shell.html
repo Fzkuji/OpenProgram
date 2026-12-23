@@ -66,6 +66,11 @@
 
 <h2 id="msys">Delete shims under MSYS</h2>
 <p>The bash puts the delete shims first on PATH again after MSYS prepends <code translate="no">/usr/bin</code>. <code translate="no">cygpath</code> spells their folder for the bash it sits beside (<code translate="no">/c/x</code> for Git Bash and MSYS2, <code translate="no">/cygdrive/c/x</code> for Cygwin); a bash without it gets the MSYS spelling made in Python.</p>
+<p>Arguments reach each command as written:</p>
+<ul>
+<li>MSYS expands wildcards that a native program passes it, so <code translate="no">! -name '*.py'</code> would become one file's name. The helper starts the real <code translate="no">find</code> through the bash beside it, with the arguments in the environment.</li>
+<li>MSYS converts only some POSIX paths for a native program. The <code translate="no">find</code> and <code translate="no">rm</code> shims turn that off with <code translate="no">MSYS2_ARG_CONV_EXCL</code>, and the helper converts the operands of <code translate="no">rm</code> itself, by the roots <code translate="no">mount</code> lists. One whose root is unknown is an error, not a guess.</li>
+</ul>
 
 <h2 id="hook-shell">Which shell runs a hook</h2>
 <table class="stack fixed" id="hook-shells">

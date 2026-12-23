@@ -878,6 +878,18 @@ _BYTE_BOUNDED_APIS = frozenset({
 })
 
 
+def _has_media(message) -> bool:
+    return any(getattr(block, "type", None) in {"image", "video", "audio"}
+               for block in getattr(message, "content", None) or [])
+
+
+def _message_json_bytes(message) -> int:
+    import json
+
+    payload = message.model_dump(mode="json") if callable(getattr(message, "model_dump", None)) else message
+    return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
 def estimate_input_upper_bound(context, options, model=None, *, media_within_window: bool = False) -> int:
     """Return a tokenizer-independent byte upper bound for supported adapters.
 
@@ -897,19 +909,20 @@ def estimate_input_upper_bound(context, options, model=None, *, media_within_win
             "quota.accounting_unavailable",
             "provider adapter has no audited safe input token bound",
         )
-    for message in getattr(context, "messages", None) or []:
-        for block in getattr(message, "content", None) or []:
-            if getattr(block, "type", None) in {"image", "video", "audio"}:
-                if media_within_window:
-                    return window
-                raise QuotaExceeded(
-                    "quota.accounting_unavailable",
-                    "multimodal input has no audited provider token upper bound",
-                )
+    from openprogram.models.providers.shared.message_history import history
+
+    messages = history(getattr(context, "messages", None))
+    if messages.where(_has_media)[0]:
+        if media_within_window:
+            return window
+        raise QuotaExceeded(
+            "quota.accounting_unavailable",
+            "multimodal input has no audited provider token upper bound",
+        )
     import json
 
     context_payload = (
-        context.model_dump(mode="json")
+        context.model_dump(mode="json", exclude={"messages"})
         if callable(getattr(context, "model_dump", None))
         else context
     )
@@ -930,6 +943,8 @@ def estimate_input_upper_bound(context, options, model=None, *, media_within_win
             {"context": context_payload, "options": option_payload},
             ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")
+        # Each message with the comma after it, and the field that holds them.
+        message_bytes = messages.total(_message_json_bytes) + len(messages) + len('"messages":[],')
     except Exception as exc:
         raise QuotaExceeded(
             "quota.accounting_unavailable", "request cannot be safely counted",
@@ -938,10 +953,10 @@ def estimate_input_upper_bound(context, options, model=None, *, media_within_win
     # tokenizer; therefore token count cannot exceed serialized UTF-8 bytes.
     # The fixed per-item allowance covers adapter-added role/request framing.
     wrapper = 1024 + 64 * (
-        len(getattr(context, "messages", None) or [])
+        len(messages)
         + len(getattr(context, "tools", None) or [])
     )
-    return min(window, len(encoded) + wrapper)
+    return min(window, len(encoded) + message_bytes + wrapper)
 
 
 def reasoning_budget(options, model) -> int:
@@ -1142,6 +1157,21 @@ class BudgetedRequest:
         if isinstance(current, int) and not isinstance(current, bool) and 0 < current <= cap:
             return options
         return options.model_copy(update={"max_tokens": cap})
+
+    def check_startable(self) -> None:
+        """Reject a stale reservation before constructing an eager adapter.
+
+        Keep the atomic check in start() after construction. A constructor
+        that refuses the options before I/O can still release its reservation.
+        """
+        try:
+            ledger = self._governor.ledger
+            ledger.check_reservation_startable(ledger.run_tables().handle, self.reservation.reservation_id)
+        except Exception as exc:
+            raise QuotaExceeded(
+                "quota.accounting_unavailable",
+                f"could not validate resource reservation: {exc}",
+            ) from exc
 
     def start(self) -> None:
         """Mark the reservation started immediately before provider I/O."""

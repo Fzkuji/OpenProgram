@@ -27,7 +27,7 @@ from __future__ import annotations
 import os
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 
 DEFAULT_TRANSPORT_RECOVERIES = max(
@@ -122,6 +122,15 @@ class RecoveryState:
 
 current_recovery: ContextVar[RecoveryState | None] = ContextVar(
     "provider_recovery", default=None
+)
+
+
+#: Raises when the code that makes the current request was stopped. Set by a
+#: Program's model call, whose request carries no signal of that stop, and
+#: asked wherever the request waits. A turn's request has the turn's signal,
+#: which leaves a provider time to answer the stop, so a turn does not set it.
+raise_if_run_stopped: ContextVar[Callable[[], None] | None] = ContextVar(
+    "provider_run_stop", default=None
 )
 
 

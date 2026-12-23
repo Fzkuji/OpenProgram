@@ -1,0 +1,353 @@
+"""The one way to read what a message holds: its parts, its calls and its facts.
+
+A reply is an ordered list of parts. :func:`parts_of` and :func:`calls_of`
+name them the way the conversation's record does
+(``openprogram/state/store/record/``), and every reader of a reply asks here:
+how a reply is stored is known to this file and to what writes it. The stored
+form is ``metadata.extra`` with ``blocks`` and ``tool_calls``, or the same two
+keys on the metadata itself for a reply that was appended whole.
+
+Each function takes a node (``Call``) or the message row made from one.
+
+docs/reference/design/runtime/session/conversation-record.html
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Any
+
+from openprogram.state.store.session.files.node_index import UnreadDict
+from openprogram.state.store.session.nodes import MODEL_CALL, ROLE_CODE, call_as_read
+
+
+@dataclass(slots=True)
+class CallView:
+    """One call of a tool.
+
+    ``input`` and ``output`` are the tool's own: what it ran with and what it
+    returned. ``seen_input`` and ``seen_output`` are what the model sent and
+    what it read, which is also what the chat shows. They differ for a Program
+    a model called; a reply records only what was seen.
+    """
+
+    id: str | None                # the id the model gave it
+    name: str | None              # the tool, as the model named it
+    input: Any
+    output: Any                   # nothing while it runs
+    seen_input: Any
+    seen_output: Any
+    status: str                   # running (not over: also a paused one), done, failed, stopped or interrupted
+    error: bool                   # what the model read was an error
+
+
+@dataclass(slots=True)
+class Part:
+    """One piece of a reply, in its order.
+
+    Types: ``text``, ``thinking``, ``call``, ``steer`` (a message that arrived
+    during the turn) and ``round`` (one response of the model ends here). An
+    unknown type is kept with its text and attributes.
+    """
+
+    type: str
+    text: str | None = None
+    call: CallView | None = None
+    attrs: dict[str, Any] = field(default_factory=dict)
+
+
+# Reading ``extra``
+
+# The ``extra`` strings already parsed inside :func:`parsed_once`, by the
+# string object: ``id(text) -> (text, parsed)``. The entry keeps the string
+# alive, so its id names no other string while the entry stands.
+_parsed: ContextVar[dict[int, tuple[str, Any]] | None] = ContextVar("parsed_extras", default=None)
+
+
+@contextmanager
+def parsed_once() -> Iterator[None]:
+    """Parse each ``extra`` string once for as long as the block runs.
+
+    A turn's projection asks for one reply's parts and facts in several places,
+    and a reply's ``extra`` holds every tool result of the turn, so parsing it
+    is most of what the projection costs. Inside the block every reader of one
+    string gets values of the same parse: readers must not change them.
+    """
+    if _parsed.get() is not None:
+        yield
+        return
+    token = _parsed.set({})
+    try:
+        yield
+    finally:
+        _parsed.reset(token)
+
+
+def _holder(node: Any) -> Mapping[str, Any]:
+    """Where the node or row keeps ``extra`` and the facts beside it."""
+    return node if isinstance(node, Mapping) else (getattr(node, "metadata", None) or {})
+
+
+def extra_of(node: Any) -> dict[str, Any]:
+    """All ``extra`` holds, for the code that writes or moves it; empty when it
+    has none or cannot be parsed. A reader asks the functions below instead."""
+    extra = _holder(node).get("extra")
+    if isinstance(extra, str) and extra:
+        seen = _parsed.get()
+        known = seen.get(id(extra)) if seen is not None else None
+        if known is not None and known[0] is extra:
+            extra = known[1]
+        else:
+            text = extra
+            try:
+                extra = json.loads(text)
+            except (TypeError, ValueError):
+                extra = None
+            if seen is not None:
+                seen[id(text)] = (text, extra)
+    return extra if isinstance(extra, dict) else {}
+
+
+def extra_text(held: dict[str, Any]) -> str:
+    """``extra`` as the text that is stored, for a writer that changed what :func:`extra_of` gave."""
+    return json.dumps(held, ensure_ascii=False, default=str)
+
+
+def _names(node: Any, key: str) -> bool:
+    """Whether ``extra`` can hold ``key`` at all. A reply's ``extra`` is megabytes
+    in a long turn: asked for something it does not hold, it is not parsed."""
+    extra = _holder(node).get("extra")
+    if not isinstance(extra, str):
+        return bool(extra)
+    seen = _parsed.get()
+    return bool(seen and id(extra) in seen) or f'"{key}"' in extra
+
+
+def _stored(node: Any, key: str) -> list[Any]:
+    """``blocks`` or ``tool_calls``. What ``extra`` holds is the newer one: a
+    reply appended whole that is written again gets an ``extra``."""
+    value = extra_of(node).get(key) or _holder(node).get(key)
+    return value if isinstance(value, list) else []
+
+
+# Parts
+
+#: What a stored block says of its call; every other key is an attribute of the part.
+_CALL_KEYS = frozenset({"type", "tool", "tool_call_id", "input", "result", "is_error", "round_start"})
+_TEXT_KEYS = frozenset({"type", "text", "round_start"})
+
+
+def parts_of(node: Any) -> list[Part]:
+    """The parts of a reply in order; empty for one that recorded only its text.
+
+    A reply that marked where each response of the model began has a ``round``
+    part where each ended. What the user said between two responses comes
+    after the ``round`` of the first.
+    """
+    blocks = blocks_of(node)
+    marked = bool(blocks and blocks[0].get("round_start"))
+    parts: list[Part] = []
+    for at, block in enumerate(blocks):
+        if marked and at and block.get("round_start"):
+            _end_round(parts)
+        parts.append(_part(block))
+    if marked:
+        _end_round(parts)
+    return parts
+
+
+def _part(block: Mapping[str, Any]) -> Part:
+    kind = block.get("type")
+    if kind == "tool":
+        return Part("call", None, _recorded_call(block), {key: value for key, value in block.items() if key not in _CALL_KEYS})
+    return Part("steer" if kind == "steering" else kind, block.get("text"), None,
+                {key: value for key, value in block.items() if key not in _TEXT_KEYS})
+
+
+def _end_round(parts: list[Part]) -> None:
+    at = len(parts)
+    while at and parts[at - 1].type == "steer":
+        at -= 1
+    parts.insert(at, Part("round"))
+
+
+def responses_of(node: Any) -> list[list[Part]] | None:
+    """The parts of each response of the model, or None for a reply that did
+    not record where they began."""
+    if not _names(node, "round_start") and not _holder(node).get("blocks"):
+        return None     # asked of every reply for every request
+    responses: list[list[Part]] = [[]]
+    ended = False
+    for part in parts_of(node):
+        if part.type == "round":
+            ended = True
+            if part.attrs.get("failed"):
+                # It was asked again: no request holds it. What the user said
+                # before it belongs to the next one.
+                responses[-1] = [part for part in responses[-1] if part.type == "steer"]
+            else:
+                responses.append([])
+        else:
+            responses[-1].append(part)
+    if not ended:
+        return None
+    if all(part.type == "steer" for part in responses[-1]):
+        responses.pop()
+    return responses
+
+
+def block_of(part: Part) -> dict[str, Any]:
+    """A part as the clients' frames carry it, without the mark of a response's start."""
+    if (call := part.call) is not None:
+        return {"type": "tool", "tool": call.name, "tool_call_id": call.id, "input": call.seen_input,
+                "result": call.seen_output, "is_error": call.error, **part.attrs}
+    text = {} if part.text is None else {"text": part.text}
+    if part.type == "steer":
+        named = {"message_id": part.attrs["message_id"]} if "message_id" in part.attrs else {}
+        return {"type": "steering", **named, **text, **part.attrs}
+    return {**({} if part.type is None else {"type": part.type}), **text, **part.attrs}
+
+
+def blocks_of(node: Any) -> list[dict[str, Any]]:
+    """The parts of a reply as the clients' frames carry them (``blocks``). They
+    are the stored ones, which have that form: a reader must not change them."""
+    return [block for block in _stored(node, "blocks") if isinstance(block, dict)]
+
+
+def written_form(row: Mapping[str, Any]) -> dict[str, Any]:
+    """What a message records beside its text, as it is written. A finished Goal
+    keeps a digest of it, which still has to match years later, and the mesh
+    copies the list of calls."""
+    return {"extra": row.get("extra"), "tool_calls": row.get("tool_calls")}
+
+
+def run_blocks_of(node: Any) -> list[dict[str, Any]] | None:
+    """:func:`blocks_of` a reply a Program's run recorded, which its call tree
+    shows. None for a reply of the chat: its parts travel with the transcript."""
+    return _holder(node).get("blocks") if isinstance(_holder(node).get("blocks"), list) else None
+
+
+# Calls
+
+_STATUS = {**dict.fromkeys(("queued", "pending", "running", "streaming", "pausing", "paused", "cancelling",
+                            "reconciliation_required"), "running"),
+           "completed": "done", "done": "done",
+           "failed": "failed", "error": "failed", "cancelled": "stopped", "stopped": "stopped",
+           "interrupted": "interrupted"}
+_OUTCOME = {"cancelled": "stopped", "not_started": "stopped", "interrupted": "interrupted", "unknown": "interrupted"}
+
+
+def _recorded_call(block: Mapping[str, Any]) -> CallView:
+    """A call as its reply recorded it, which is what the model saw of it."""
+    sent, read, error = block.get("input"), block.get("result"), bool(block.get("is_error"))
+    outcome = block.get("outcome")
+    status = _OUTCOME.get(outcome) if isinstance(outcome, str) else None
+    if status is None:
+        # A search the provider ran can come back with no result of its own.
+        at_work = read is None and outcome is None and block.get("provider_executed") is not True
+        status = "failed" if error else "running" if at_work else "done"
+    return CallView(block.get("tool_call_id"), block.get("tool"), sent, read, sent, read, status, error)
+
+
+def _is_call(node: Any) -> bool:
+    return node.get("role") == "tool" if isinstance(node, Mapping) else getattr(node, "role", None) == ROLE_CODE
+
+
+def calls_of(node: Any) -> list[CallView]:
+    """The calls of a reply in order, or the one call a call's own node records."""
+    if not _is_call(node):
+        calls = [part.call for part in parts_of(node) if part.call is not None]
+        return calls or [_recorded_call(call) for call in _stored(node, "tool_calls") if isinstance(call, Mapping)]
+    facts = _holder(node)
+    error = bool(facts.get("is_error"))
+    status = _STATUS.get(facts.get("status") or "") or ("failed" if error else "done")
+    if isinstance(node, Mapping):
+        # The row is the call as the model made it and read it.
+        use = _tool_use(node)
+        sent, read = use.get("arguments"), node.get("content")
+        return [CallView(use.get("tool_call_id") or node.get("tool_call_id"), use.get("name") or node.get("function"), sent, read, sent, read,
+                         status, error)]
+    name, sent, read = node.name, node.input, node.output
+    seen = facts.get(MODEL_CALL)
+    if isinstance(seen, Mapping):
+        name, sent, read = seen.get("name") or name, seen.get("input", sent), None
+    if (as_read := call_as_read(node)) is not None:
+        name, sent, read = as_read
+    return [CallView(facts.get("tool_call_id"), name, node.input, node.output, sent, read, status, error)]
+
+
+def _tool_use(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    use = extra_of(row).get("tool_use")
+    return use if isinstance(use, Mapping) else {}
+
+
+def call_of(node: Any) -> CallView:
+    """The call a call's own node or row records."""
+    return calls_of(node)[0]
+
+
+def call_id_of(node: Any) -> str | None:
+    """The id the model gave the call a node or row records; None for any other."""
+    return call_of(node).id if _is_call(node) else None
+
+
+def caller_of(row: Mapping[str, Any]) -> str | None:
+    """What a row was called from; an old call's row names it only inside ``extra``."""
+    caller = row.get("caller")
+    if caller or not _is_call(row):
+        return caller or None
+    if isinstance(row, UnreadDict) and row.unread("extra") and not row.source.extra_names_caller():
+        return None
+    return _tool_use(row).get("caller") or None
+
+
+def arguments_of(sent: Any) -> dict[str, Any]:
+    """A call's input as the arguments the model named; empty when it is no object.
+
+    A tool's node keeps the JSON text the turn sent. Parsing it gives back the
+    same keys in the same order, so they serialize to the same bytes.
+    """
+    if isinstance(sent, str) and sent.strip():
+        try:
+            sent = json.loads(sent)
+        except (TypeError, ValueError):
+            return {}
+    return sent if isinstance(sent, dict) else {}
+
+
+def input_text(sent: Any) -> str:
+    """A call's input as one text, for a card or a line; empty when it had none."""
+    if sent is None or isinstance(sent, str):
+        return sent or ""
+    try:
+        return json.dumps(sent, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(sent)
+
+
+# Facts
+
+def fact_of(node: Any, key: str) -> Any:
+    """What a message records beside its content (``stream_seq``,
+    ``attachments``, ``text_elements``, ...), whichever place keeps it."""
+    value = extra_of(node).get(key) if _names(node, key) else None
+    return value if value is not None else _holder(node).get(key)
+
+
+def attach_of(node: Any) -> dict[str, Any] | None:
+    """The facts of a sub-agent's card, or None for a node that has none. The
+    node's own ``attach`` is the record; an old card has it inside ``extra``."""
+    attach = _holder(node).get("attach")
+    if not isinstance(attach, dict) and _names(node, "attach"):
+        attach = extra_of(node).get("attach")
+    return attach if isinstance(attach, dict) else None
+
+
+__all__ = [
+    "CallView", "Part", "arguments_of", "attach_of", "block_of", "blocks_of", "call_id_of", "call_of", "caller_of", "calls_of",
+    "extra_of", "extra_text", "fact_of", "input_text", "parsed_once", "parts_of", "responses_of", "run_blocks_of",
+    "written_form",
+]

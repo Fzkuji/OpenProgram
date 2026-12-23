@@ -21,6 +21,19 @@ test("file changes or skipped files open the dialog", () => {
   assert.match(logic.skippedLine(skipped.preview.skipped, text), /a\.py.*another conversation/);
 });
 
+test("files changed while a command ran open the dialog and say why one cannot be selected", () => {
+  const outcome = logic.planOutcome({ status: "ready", has_changes: false, observed: [{ path: "/w/a.py", action: "restore" }] }, 10, text);
+  assert.equal(outcome.preview.kind, "files");
+  const labels = logic.observedLabels([
+    { path: "/w/a.py", action: "restore" }, { path: "/w/b.bin", action: "skip", reason: "no_backup" },
+    { path: "/w/one/index.ts", action: "restore" }, { path: "/w/two/index.ts", action: "restore" },
+  ], text);
+  assert.deepEqual([...labels.values()], ["a.py", "b.bin: no saved copy exists", "one/index.ts", "two/index.ts"]);
+  assert.equal(logic.shellGapLine([], text), "");
+  assert.match(logic.shellGapLine(["scan_limit"], text), /too many files/);
+  assert.match(logic.shellGapLine(["background", "scan_limit"], text), /background/);
+});
+
 test("a point without saved copies offers the conversation only", () => {
   const outcome = logic.planOutcome({ status: "unavailable", code_unavailable_reason: "evicted" }, 10, text);
   assert.deepEqual(outcome, { kind: "dialog", preview: { kind: "no_code", reason: "evicted" } });

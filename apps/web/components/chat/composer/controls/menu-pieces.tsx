@@ -160,7 +160,7 @@ export const PlusMenuRow = forwardRef<ElementRef<typeof DropdownMenuItem>, PlusM
         {/* Active toggles show the unified green status dot; inactive rows
             reserve CHECK_SLOT_PAD so right-side metadata stays aligned. */}
         {active ? (
-          <span className={styles.menuActiveDotSlot} aria-hidden="true">
+          <span className={CHECK_SLOT_PAD + " inline-flex items-center justify-center"} aria-hidden="true">
             <span className={styles.menuActiveDot} />
           </span>
         ) : (

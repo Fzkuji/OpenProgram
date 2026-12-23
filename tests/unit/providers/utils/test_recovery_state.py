@@ -315,3 +315,46 @@ def test_disabled_recovery_never_waits_for_the_network(monkeypatch, limit, max_a
     finally:
         current_recovery.reset(token)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("case", ["committed", "quota", "unauthorized", "invalid_request"])
+def test_replay_boundary_vetoes_unsafe_explicit_retries(case, monkeypatch):
+    from openprogram.models.providers.streams import stream_retry
+
+    monkeypatch.setattr(stream_retry, "_BACKOFF_BASE_S", 0)
+    statuses = {"quota": 429, "unauthorized": 401, "invalid_request": 400}
+    calls = []
+
+    async def attempt():
+        calls.append(1)
+        raise ProviderStreamError(
+            "ReadError: connection lost", retryable=True, http_status=statuses.get(case),
+            error_text="usage_limit_reached" if case == "quota" else "",
+        )
+
+    with pytest.raises(ProviderStreamError) as failure:
+        asyncio.run(retry_stream(attempt, is_committed_fn=lambda: case == "committed", max_attempts=3))
+    assert calls == [1]
+    assert not failure.value.retryable
+
+
+@pytest.mark.parametrize("when", ["before_dispatch", "after_notice"])
+def test_replay_boundary_cancel_vetoes_dispatch_even_without_backoff(when, monkeypatch):
+    from openprogram.models.providers.streams import stream_retry
+
+    monkeypatch.setattr(stream_retry, "_BACKOFF_BASE_S", 0)
+    attempts = []
+    signal = asyncio.Event()
+    if when == "before_dispatch":
+        signal.set()
+
+    async def attempt():
+        attempts.append(1)
+        raise ProviderStreamError("ReadError: reset", retryable=True)
+
+    with pytest.raises(ExecInterrupt):
+        asyncio.run(retry_stream(
+            attempt, is_committed_fn=lambda: False, max_attempts=3,
+            abort_check=signal.is_set, on_retry=lambda _notice: signal.set(),
+        ))
+    assert len(attempts) == (0 if when == "before_dispatch" else 1)

@@ -44,6 +44,7 @@ import { IDLE, RECORD_CHORD_WAIT_MS, recorderStep, type RecordMode, type Recorde
 import { suspendShortcuts } from "@/lib/keybindings/registry";
 import { resetKeybindings, saveKeybindings } from "@/lib/keybindings/store";
 import { useKeybindings } from "@/lib/keybindings/use-keybindings";
+import { showToast } from "@/lib/format-utils/toast";
 import { cn } from "@/lib/utils";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
 import { matchesShortcutQuery } from "./keyboard-search";
@@ -85,7 +86,15 @@ export function KeyboardSettings() {
 
   // A write the Worker refuses leaves the file, and so the row, as it was.
   function write(changes: Record<string, string | string[] | null>) {
-    saveKeybindings(changes).catch((error: Error) => console.warn("[keybindings] save failed", error));
+    saveKeybindings(changes).catch((error: Error) => {
+      console.warn("[keybindings] save failed", error);
+      showToast(
+        error.message
+          ? text(`Could not save shortcut: ${error.message}`, `无法保存快捷键：${error.message}`)
+          : text("Could not save shortcut.", "无法保存快捷键。"),
+        { tone: "error" },
+      );
+    });
   }
 
   function assign(id: string, mode: RecordMode, sequence: KeySequence) {
@@ -129,18 +138,29 @@ export function KeyboardSettings() {
         </>
       )}
       actions={(
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <SearchInput
             value={query}
             onChange={setQuery}
             placeholder={text("Search shortcuts", "搜索快捷键")}
             aria-label={text("Search shortcuts", "搜索快捷键")}
-            className="w-56"
+            className="min-w-0 flex-1 sm:w-56 sm:flex-none"
           />
           <Button
             variant="elevated"
             disabled={changed.length === 0}
-            onClick={() => { setEditing(null); resetKeybindings(changed).catch((error: Error) => console.warn("[keybindings] reset failed", error)); }}
+            onClick={() => {
+              setEditing(null);
+              resetKeybindings(changed).catch((error: Error) => {
+                console.warn("[keybindings] reset failed", error);
+                showToast(
+                  error.message
+                    ? text(`Could not reset shortcuts: ${error.message}`, `无法恢复默认快捷键：${error.message}`)
+                    : text("Could not reset shortcuts.", "无法恢复默认快捷键。"),
+                  { tone: "error" },
+                );
+              });
+            }}
           >
             {text("Reset all", "全部恢复默认")}
           </Button>
@@ -257,7 +277,10 @@ function ShortcutControl({
         <Button
           variant="elevated"
           size="sm"
-          className="min-w-32 justify-center"
+          className={cn(
+            "min-w-24 justify-center sm:min-w-32",
+            recording && "border-primary/60 ring-2 ring-primary/35",
+          )}
           aria-pressed={recording}
           aria-invalid={invalid || undefined}
           aria-label={recording ? text("Recording a shortcut. Press keys, or Esc to cancel.", "正在录制快捷键，按下按键，或按 Esc 取消。") : text("Change shortcut", "修改快捷键")}
@@ -265,9 +288,9 @@ function ShortcutControl({
         >
           {recording ? (
             pendingFirst ? (
-              <span className="inline-flex items-center gap-1"><Kbd className="bg-transparent px-0 text-text-primary">{label([pendingFirst])}</Kbd><span className="text-text-muted">…</span></span>
+              <span className="inline-flex items-center gap-1"><Kbd className="bg-transparent px-0 text-text-primary">{label([pendingFirst])}</Kbd><span className="text-primary">…</span></span>
             ) : (
-              <span className="text-text-muted">{text("Press keys…", "按下快捷键…")}</span>
+              <span className="font-medium text-primary">{text("Press keys…", "按下快捷键…")}</span>
             )
           ) : shownKeys.length ? (
             <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
@@ -316,7 +339,7 @@ function ShortcutControl({
             {text(`Used by ${clashTitles.join(", ")}`, `已被「${clashTitles.join("」「")}」使用`)}
           </span>
           <Button size="xs" variant="destructive" onClick={onReplace}>{text("Replace", "替换")}</Button>
-          <Button size="xs" variant="ghost" onClick={onCancel}>{text("Cancel", "取消")}</Button>
+          <Button size="xs" variant="elevated" onClick={onCancel}>{text("Cancel", "取消")}</Button>
         </div>
       ) : conflictWith.length ? (
         <span className="max-w-80 text-right text-fs-xs text-destructive">

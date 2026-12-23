@@ -5,8 +5,9 @@ After yetone/magpie ``internal/agent/zed_credential_other.go`` and
 ``zed_credential_windows.go`` (MIT License, Copyright (c) yetone):
 
 * macOS: an Internet Password whose server is the URL and whose account is
-  ``Bearer`` (``security add-internet-password -U``), the app's bundle and
-  ``/usr/bin/security`` trusted so it can be updated on later picks;
+  ``Bearer`` in the keychain, the app's bundle and ``/usr/bin/security``
+  trusted so it can be updated on later picks. It is written only with the
+  person's permission and by an act of theirs (``host/_platform/keychain.py``);
 * Linux: an item in the Secret Service's default collection with the
   attributes ``url`` and ``username`` and the label GPUI finds it by
   (``secret-tool store``);
@@ -35,16 +36,17 @@ def _testing() -> bool:
 
 
 def save_url_password(url: str, account: str, secret: str, *, label: str = "",
-                      trusted: Sequence[str] = (), windows_target: str = "") -> None:
-    """Save ``secret`` for ``account`` at ``url``; :class:`CredentialError` when it can't be."""
+                      trusted: Sequence[str] = (), windows_target: str = "", permitted: bool = False) -> None:
+    """Save ``secret`` for ``account`` at ``url``; :class:`CredentialError` when it can't be.
+    ``permitted``: the person lets OpenProgram use macOS' keychain for it."""
     if _testing():
         return
     if sys.platform == "darwin":
-        args = ["security", "add-internet-password", "-U"]
-        for app in trusted:
-            args += ["-T", app]
-        args += ["-s", url, "-a", account, "-w", secret]
-        _run(args)
+        from openprogram.host._platform import keychain
+        try:
+            keychain.write_url_password("zed", url, account, secret, trusted=trusted, permitted=permitted)
+        except keychain.KeychainError as exc:
+            raise CredentialError(str(exc)) from exc
     elif sys.platform == "win32":
         _cred_write(windows_target or url, account, secret)
     elif sys.platform.startswith(("linux", "freebsd")):
@@ -52,6 +54,17 @@ def save_url_password(url: str, account: str, secret: str, *, label: str = "",
         _run(args, stdin=secret)
     else:
         raise CredentialError(f"unsupported system credential store on {sys.platform}")
+
+
+def remove_url_password(url: str, account: str) -> None:
+    """Take out of macOS' keychain what :func:`save_url_password` put there."""
+    if _testing():
+        return
+    from openprogram.host._platform import keychain
+    try:
+        keychain.remove_url_password("zed", url, account)
+    except keychain.KeychainError as exc:
+        raise CredentialError(str(exc)) from exc
 
 
 def _run(args: list[str], stdin: str | None = None) -> None:

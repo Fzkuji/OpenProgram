@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { motion, useReducedMotion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import { AGENTS_KEY, readAgents, useAgents } from "@/lib/agents/agents-query";
-import { BotIcon, CheckIcon, MessageCircleIcon, PlusIcon, SearchIcon, SettingsIcon } from "@/components/animated-icons";
+import { BotIcon, CheckIcon, MessageCircleIcon, PlusIcon, RocketIcon, SearchIcon, SettingsIcon } from "@/components/animated-icons";
 import { DelayedLoading, SkeletonBlock } from "@/components/ui/delayed-skeleton";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MANAGE_HEADER_SEARCH, ManageEmptyState, ManagePageHeader, managePageStyles } from "@/components/ui/manage-page";
@@ -76,6 +76,7 @@ export function AgentsPage() {
   const [dialogError, setDialogError] = useState("");
   const mounted = useRef(true);
   const menuTrigger = useRef<HTMLButtonElement>(null);
+  const tabBarRef = useRef<HTMLDivElement>(null);
   const dialogOpener = useRef<HTMLElement | null>(null);
   const busyRef = useRef(false);
   const models = useAgentModels();
@@ -119,6 +120,26 @@ export function AgentsPage() {
   useLayoutEffect(() => {
     tabRef.current = tab;
   }, [tab]);
+  // Center the active editor section tab inside its horizontal scroller when narrow.
+  useEffect(() => {
+    if (view !== "editor") return;
+    const bar = tabBarRef.current;
+    if (!bar) return;
+    const centerActive = () => {
+      if (bar.scrollWidth <= bar.clientWidth) return;
+      const active = bar.querySelector<HTMLElement>('[role="tab"][aria-selected="true"], [role="tab"][data-state="active"]');
+      if (!active) return;
+      const b = active.getBoundingClientRect();
+      const s = bar.getBoundingClientRect();
+      const maxScroll = bar.scrollWidth - bar.clientWidth;
+      const target = bar.scrollLeft + (b.left - s.left) - (s.width - b.width) / 2;
+      bar.scrollLeft = Math.max(0, Math.min(maxScroll, target));
+    };
+    centerActive();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(centerActive);
+    observer?.observe(bar);
+    return () => observer?.disconnect();
+  }, [tab, view]);
   const applyAgent = useCallback((raw: Agent, restore = false, keepTab = false) => {
     const saved = normalizeAgent(clone(raw));
     const cached = restore ? cachedDrafts.get(saved.id) : undefined;
@@ -356,7 +377,7 @@ export function AgentsPage() {
         onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented && event.currentTarget.contains(event.target as Node)) showGrid(); }}>
       <motion.div layout={settingsFrame ? true : undefined} transition={SETTINGS_FRAME_MOTION} initial={settingsFrame ? { opacity: 0 } : false} animate={{ opacity: 1 }} className={`${settingsStyles.page} ${styles.editorPage}`}>
         <div className={styles.agentPageHeader}><div className={styles.agentHeaderRow}><span className="grid size-[40px] flex-none place-items-center overflow-hidden max-[680px]:size-[28px]"><AgentAvatar agent={draft} size={compactAvatar ? 28 : 40} /></span><div className={styles.agentHeading}><h2 className={settingsStyles.pageTitle}>{activeName}</h2><p className={settingsStyles.pageMeta}>{draft.id}{draft.default ? ` · ${text("Default Agent", "默认 Agent")}` : ""}</p></div>
-        <div className={`${styles.conversationActions} flex items-center gap-[6px] flex-none min-w-0`}><AgentButton variant="elevated" icon={MessageCircleIcon} disabled={busy || !canStart || Boolean(formError)} aria-label={text("Try in new conversation", "在新对话试运行")} title={text("Start a new conversation with the draft; memory is read only or off.", "使用草稿开始新对话；记忆只读或关闭。")} onClick={() => void start(true)}>{text("Try draft", "试运行草稿")}</AgentButton><AgentButton variant="default" icon={MessageCircleIcon} disabled={busy} onClick={() => guard((saved) => start(false, saved))}>{text("New conversation", "新对话")}</AgentButton>
+        <div className={`${styles.conversationActions} flex items-center gap-[6px] flex-none min-w-0`}><AgentButton variant="elevated" icon={RocketIcon} disabled={busy || !canStart || Boolean(formError)} aria-label={text("Try in new conversation", "在新对话试运行")} title={text("Start a new conversation with the draft; memory is read only or off.", "使用草稿开始新对话；记忆只读或关闭。")} onClick={() => void start(true)}>{text("Try draft", "试运行草稿")}</AgentButton><AgentButton variant="default" icon={MessageCircleIcon} disabled={busy} onClick={() => guard((saved) => start(false, saved))}>{text("New conversation", "新对话")}</AgentButton>
           <DropdownMenu key={draft.id}>
             <HoverTip label={text("Agent actions", "Agent 操作")}><DropdownMenuTrigger asChild><Button ref={menuTrigger} variant="ghost" size="icon" className={styles.moreMenu} aria-label={text("Agent actions", "Agent 操作")}><SettingsIcon size={16} aria-hidden /></Button></DropdownMenuTrigger></HoverTip>
             <DropdownMenuContent align="end" sideOffset={4} className={cn(MENU_PANEL, "min-w-[190px] text-text-primary")}>
@@ -368,7 +389,7 @@ export function AgentsPage() {
           </DropdownMenu></div></div>
           <AgentChips draft={draft} catalog={models} text={text} onTab={setTab} />
         </div>
-        <Tabs orientation="horizontal" className={styles.configTabs} value={tab} onValueChange={(value) => setTab(value as TabId)}><div data-section-bar="" className={SECTION_BAR}><TabsList variant="section" aria-label={text("Agent configuration", "Agent 配置")}>{TABS.map((item) => <TabsTrigger value={item.id} key={item.id}>{text(item.en, item.zh)}</TabsTrigger>)}</TabsList></div>
+        <Tabs orientation="horizontal" className={styles.configTabs} value={tab} onValueChange={(value) => setTab(value as TabId)}><div ref={tabBarRef} data-section-bar="" className={SECTION_BAR}><TabsList variant="section" aria-label={text("Agent configuration", "Agent 配置")}>{TABS.map((item) => <TabsTrigger value={item.id} key={item.id}>{text(item.en, item.zh)}</TabsTrigger>)}</TabsList></div>
           <div className={`${settingsStyles.pageBody} ${styles.editorBody}`}><fieldset className={styles.editorFields} disabled={busy}>
             <TabsContent className={styles.tabPanel} value="overview"><OverviewPanel draft={draft} update={updateDraft} text={text} catalog={models} dirty={dirty} /></TabsContent>
             {(["programs", "skills", "mcp"] as const).map((kind) => <TabsContent className={styles.tabPanel} value={kind} key={kind}><CapabilityPanel kind={kind} draft={draft} update={updateDraft} text={text} /></TabsContent>)}
@@ -378,15 +399,15 @@ export function AgentsPage() {
             <TabsContent className={styles.tabPanel} value="advanced"><AdvancedPanel draft={draft} update={updateDraft} text={text} /></TabsContent>
           </fieldset></div>
         </Tabs>
-        <div className={styles.saveBar}>{formError ? <span role="alert" className={styles.inlineError}>{formError}</span> : <span>{dirty ? text("Changes apply after saving.", "保存后生效。") : text("All changes saved", "修改已保存")}</span>}<AgentButton variant="ghost" disabled={!dirty || busy} onClick={discard}>{text("Discard changes", "放弃修改")}</AgentButton><AgentButton icon={CheckIcon} disabled={!dirty || busy || Boolean(formError)} onClick={() => void save()}>{busy ? text("Working…", "处理中…") : text("Save changes", "保存修改")}</AgentButton></div>
+        <div className={styles.saveBar}>{formError ? <span role="alert" className={styles.inlineError}>{formError}</span> : <span>{dirty ? text("Changes apply after saving.", "保存后生效。") : text("All changes saved", "修改已保存")}</span>}<AgentButton variant="elevated" disabled={!dirty || busy} onClick={discard}>{text("Discard changes", "放弃修改")}</AgentButton><AgentButton icon={CheckIcon} disabled={!dirty || busy || Boolean(formError)} onClick={() => void save()}>{busy ? text("Working…", "处理中…") : text("Save changes", "保存修改")}</AgentButton></div>
       </motion.div></motion.main>
     </RailSplit></div>}
-    <Dialog open={pending !== null} onOpenChange={(open) => { if (!open && !busy) setPending(null); }}><DialogContent onCloseAutoFocus={restoreDialogFocus}><DialogHeader><DialogTitle>{text("Unsaved changes", "未保存的修改")}</DialogTitle><DialogDescription>{text("Save or discard your changes before continuing.", "继续前保存或放弃修改。")}</DialogDescription></DialogHeader><DialogFooter><AgentButton variant="elevated" disabled={busy} onClick={() => setPending(null)}>{text("Cancel", "取消")}</AgentButton><AgentButton variant="elevated" disabled={busy} onClick={() => void resolveLeave("discard")}>{text("Discard", "放弃")}</AgentButton><AgentButton disabled={busy || Boolean(formError)} onClick={() => void resolveLeave("save")}>{text("Save and continue", "保存并继续")}</AgentButton></DialogFooter></DialogContent></Dialog>
+    <Dialog open={pending !== null} onOpenChange={(open) => { if (!open && !busy) setPending(null); }}><DialogContent className="sm:max-w-[440px]" onCloseAutoFocus={restoreDialogFocus}><DialogHeader><DialogTitle>{text("Unsaved changes", "未保存的修改")}</DialogTitle><DialogDescription>{text("Save or discard your changes before continuing.", "继续前保存或放弃修改。")}</DialogDescription></DialogHeader><DialogFooter><AgentButton variant="destructive" className="sm:mr-auto" disabled={busy} onClick={() => void resolveLeave("discard")}>{text("Discard", "放弃")}</AgentButton><AgentButton variant="elevated" disabled={busy} onClick={() => setPending(null)}>{text("Cancel", "取消")}</AgentButton><AgentButton disabled={busy || Boolean(formError)} onClick={() => void resolveLeave("save")}>{text("Save and continue", "保存并继续")}</AgentButton></DialogFooter></DialogContent></Dialog>
     <Dialog open={conflict !== null} onOpenChange={(open) => { if (!open) setConflict(null); }}><DialogContent className={styles.conflictDialog} onCloseAutoFocus={restoreDialogFocus}><DialogHeader><DialogTitle>{text("Configuration changed on the server", "服务端配置已更新")}</DialogTitle><DialogDescription>{text("Your draft has been kept. Compare the values before replacing either version.", "你的草稿已保留。比较字段后明确选择保留哪份配置。")}</DialogDescription></DialogHeader>
       {conflict && draft ? <div className={`${styles.conflictBody} max-h-[52vh] overflow-auto`}><div className={styles.conflictLabels}><strong>{text("Your draft", "你的草稿")}</strong><strong>{text("Server configuration", "服务端配置")}</strong></div>{Object.entries(configuration(draft)).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(configuration(conflict)[key as keyof ReturnType<typeof configuration>])).map(([key, value]) => <section key={key}><h4>{key}</h4><div className={styles.conflictValues}><pre>{typeof value === "string" ? value || "—" : JSON.stringify(value, null, 2)}</pre><pre>{typeof configuration(conflict)[key as keyof ReturnType<typeof configuration>] === "string" ? String(configuration(conflict)[key as keyof ReturnType<typeof configuration>]) || "—" : JSON.stringify(configuration(conflict)[key as keyof ReturnType<typeof configuration>], null, 2)}</pre></div></section>)}</div> : null}
       <DialogFooter><AgentButton variant="elevated" onClick={() => setConflict(null)}>{text("Cancel", "取消")}</AgentButton><AgentButton variant="elevated" onClick={() => { if (conflict) { applyAgent(conflict); setTab(tab); } }}>{text("Load server version", "加载服务端版本")}</AgentButton><AgentButton onClick={keepDraft}>{text("Keep my draft", "保留我的草稿")}</AgentButton></DialogFooter>
     </DialogContent></Dialog>
-    <Dialog open={dialog === "create" || dialog === "duplicate"} onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}><DialogContent className="sm:max-w-[460px]" onCloseAutoFocus={restoreDialogFocus}><form className={styles.dialogForm} onSubmit={(event) => { event.preventDefault(); void submitName(); }}><DialogHeader><DialogTitle>{dialog === "duplicate" ? text("Duplicate Agent", "复制 Agent") : text("New Agent", "新建 Agent")}</DialogTitle><DialogDescription>{dialog === "duplicate" ? text("Copy saved configuration. Conversations and memory records are not copied.", "复制已保存配置，不复制对话和记忆记录。") : text("Give your Agent a name and choose its model.", "为 Agent 命名并选择模型。")}</DialogDescription></DialogHeader><label className={styles.dialogField}>{text("Agent name", "Agent 名称")}<Input autoFocus value={newName} maxLength={80} disabled={busy} onChange={(event) => setNewName(event.target.value)} /></label>{dialog === "create" ? <fieldset className={styles.creationFields} disabled={busy}>
+    <Dialog open={dialog === "create" || dialog === "duplicate"} onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}><DialogContent className={cn("sm:max-w-[460px]", styles.createDialog)} onCloseAutoFocus={restoreDialogFocus}><form className={styles.dialogForm} onSubmit={(event) => { event.preventDefault(); void submitName(); }}><DialogHeader><DialogTitle>{dialog === "duplicate" ? text("Duplicate Agent", "复制 Agent") : text("New Agent", "新建 Agent")}</DialogTitle><DialogDescription>{dialog === "duplicate" ? text("Copy saved configuration. Conversations and memory records are not copied.", "复制已保存配置，不复制对话和记忆记录。") : text("Give your Agent a name and choose its model.", "为 Agent 命名并选择模型。")}</DialogDescription></DialogHeader><label className={styles.dialogField}>{text("Agent name", "Agent 名称")}<Input autoFocus value={newName} maxLength={80} disabled={busy} onChange={(event) => setNewName(event.target.value)} /></label>{dialog === "create" ? <fieldset className={styles.creationFields} disabled={busy}>
         <ModelPicker draft={newModel} update={(patch) => setNewModel((current) => ({ ...current, ...patch }))} catalog={models} text={text} idPrefix="new-agent" />
       </fieldset> : null}{dialogError ? <p className={styles.dialogError} role="alert">{dialogError}</p> : null}<DialogFooter><AgentButton type="button" variant="elevated" disabled={busy} onClick={() => setDialog(null)}>{text("Cancel", "取消")}</AgentButton><AgentButton type="submit" disabled={busy || !newName.trim() || (dialog === "create" && creationEffortInvalid)}>{dialog === "duplicate" ? text("Duplicate", "复制") : text("Create", "创建")}</AgentButton></DialogFooter></form></DialogContent></Dialog>
     <Dialog open={dialog === "delete"} onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}><DialogContent onCloseAutoFocus={restoreDialogFocus}><DialogHeader><DialogTitle>{text("Delete Agent", "删除 Agent")}</DialogTitle><DialogDescription>{text("This removes the Agent configuration and sessions. Shared Programs, Skills and MCP services are kept.", "这会删除此 Agent 的配置和会话。共享的程序、技能与 MCP 服务保留。")}</DialogDescription></DialogHeader><label className={styles.dialogField}>{text(`Type ${baseline?.id || ""} to confirm`, `输入 ${baseline?.id || ""} 以确认`)}<Input value={deleteId} disabled={busy} onChange={(event) => setDeleteId(event.target.value)} /></label>{dialogError ? <p className={styles.dialogError} role="alert">{dialogError}</p> : null}<DialogFooter><AgentButton variant="elevated" disabled={busy} onClick={() => setDialog(null)}>{text("Cancel", "取消")}</AgentButton><AgentButton variant="destructive" disabled={busy || deleteId !== baseline?.id} onClick={() => void remove()}>{text("Delete Agent", "删除 Agent")}</AgentButton></DialogFooter></DialogContent></Dialog>

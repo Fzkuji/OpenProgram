@@ -6,7 +6,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">打开</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram</code></th><td>终端聊天</td></tr>
+<tr><th scope="row"><code translate="no">openprogram</code></th><td>在交互式终端中选择终端聊天或 Web 界面</td></tr>
 <tr><th scope="row"><code translate="no">openprogram web</code></th><td>浏览器 <code translate="no">http://localhost:18100</code>，已登录</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --print "…"</code></th><td>一问一答后退出</td></tr>
 <tr><th scope="row"><code translate="no">openprogram status</code>、<code translate="no">restart</code>、<code translate="no">stop</code></th><td>后台服务：状态、代码或配置改动后重启、停止</td></tr>
@@ -18,7 +18,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram sessions list</code></th><td>所有 agent 的所有会话</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions list</code></th><td>终端默认列出最近 10 个未归档会话。加上 <code translate="no">--all</code> 可列出所有会话，包括已归档会话。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram sessions overview</code></th><td>按电脑和项目列出会话及其状态；<code translate="no">--watch</code> 持续刷新</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --resume &lt;session_id&gt;</code></th><td>在终端继续</td></tr>
 <tr><th scope="row"><code translate="no">openprogram sessions resume</code></th><td>回答正在等待输入的会话</td></tr>
@@ -51,7 +51,7 @@
 <tr><th scope="row">右侧栏</th><td>DAG：用户消息、LLM 调用、函数调用。随聊天滚动；点节点滚动到对应消息</td></tr>
 </tbody>
 </table>
-<p class="note">涉及文件的分支在隔离的 git worktree 中运行，并行分支不会争抢同一份源码树。</p>
+<p class="note">对话分支可能共用同一个工作目录。要独立编辑文件，请为各分支分别创建 Git 工作树。</p>
 
 <p class="next"><a href="features.zh.html">功能详解</a> · <a href="faq.zh.html">常见问题</a></p>
 

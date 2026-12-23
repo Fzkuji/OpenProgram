@@ -6,6 +6,12 @@ const { spawn } = require("node:child_process");
 const MAX_HISTORY_IMPORT = 5000;
 const MAX_BOOKMARK_IMPORT = 10000;
 const CDP_TIMEOUT_MS = 12000;
+// macOS can ask the person for a password before the browser answers.
+const PASSWORD_TIMEOUT_MS = 120000;
+
+function browserAnswerTimeout(platform = process.platform) {
+  return platform === "darwin" ? PASSWORD_TIMEOUT_MS : CDP_TIMEOUT_MS;
+}
 
 function importError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -439,6 +445,10 @@ async function terminateChild(child, timeoutMs = 1_500) {
   }
 }
 
+// The one browser OpenProgram starts with the person's real key: the cookies are
+// encrypted with it, so it gets none of the switches of own_browser.py. It runs
+// only when the person asks to import cookies, after the dialog has said that
+// macOS can ask for the password (browser-home-page.tsx).
 async function readCookies(source, signal) {
   throwIfCancelled(signal);
   const cookieSource = cookieFileForProfile(source.profilePath);
@@ -471,7 +481,7 @@ async function readCookies(source, signal) {
       "about:blank",
     ], { stdio: "ignore" });
     const activePort = path.join(root, "DevToolsActivePort");
-    await waitForFile(activePort, child, CDP_TIMEOUT_MS, signal);
+    await waitForFile(activePort, child, browserAnswerTimeout(), signal);
     throwIfCancelled(signal);
     const [port, browserPath] = fs.readFileSync(activePort, "utf8").trim().split(/\r?\n/);
     if (!/^\d+$/.test(port) || !browserPath?.startsWith("/")) {
@@ -481,7 +491,7 @@ async function readCookies(source, signal) {
       `ws://127.0.0.1:${port}${browserPath}`,
       "Storage.getCookies",
       {},
-      CDP_TIMEOUT_MS,
+      browserAnswerTimeout(),
       signal,
     );
     throwIfCancelled(signal);
@@ -592,6 +602,7 @@ module.exports = {
   MAX_HISTORY_IMPORT,
   MAX_BOOKMARK_IMPORT,
   MAC_BROWSERS,
+  browserAnswerTimeout,
   browserDefinitions,
   listBrowserSources,
   readHistory,

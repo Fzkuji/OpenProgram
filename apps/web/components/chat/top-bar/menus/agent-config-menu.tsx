@@ -14,6 +14,7 @@
 import { useEffect, useState } from "react";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
+import { warmShapes } from "@/components/avatar";
 import type { Agent } from "@/components/agents/agent-types";
 import {
   DropdownMenu,
@@ -24,6 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { buttonVariants } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
+import { agentAvatarConfig, agentCharacterShape } from "@/lib/agents/agent-avatar";
 import { setDraftAgent } from "@/lib/agents/start-conversation";
 import { switchSessionAgent } from "@/lib/agents/session-agent";
 import { conversationAgentId } from "@/lib/agents/settle-agent-invocation";
@@ -37,9 +39,8 @@ import { cn } from "@/lib/utils";
 
 import { useBoundChat } from "../bound-chat";
 import { HarnessAgentBadge, useHarness } from "./harness-menu";
-import { MenuCheck } from "@/components/ui/menu/menu-check";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
 import {
-  CHECK_SLOT_PAD,
   GROUP_LABEL,
   MENU_ITEM_STATES,
   MENU_NOTE,
@@ -160,9 +161,11 @@ export function ChatAgentMenuRows({ chat }: { chat: ReturnType<typeof useChatAge
         }}
         className={cn(itemCls(false), MENU_ITEM_STATES)}
       >
-        <AgentAvatar agent={agent} size={16} fit="mark" className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{agent.name || agent.id}</span>
-        {agent.id === currentId ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
+        <MenuRow
+          icon={<AgentAvatar agent={agent} size={16} fit="mark" className="shrink-0" />}
+          label={agent.name || agent.id}
+          checked={agent.id === currentId}
+        />
       </DropdownMenuItem>
     );
   };
@@ -191,8 +194,7 @@ export function ChatAgentMenuRows({ chat }: { chat: ReturnType<typeof useChatAge
         onSelect={() => navigate("/agents")}
         className={cn(itemCls(false), MENU_ITEM_STATES)}
       >
-        <span className="min-w-0 flex-1 truncate">{text("Manage Agents", "管理 Agents")}</span>
-        <span className={CHECK_SLOT_PAD} />
+        <MenuRow label={text("Manage Agents", "管理 Agents")} checked={false} />
       </DropdownMenuItem>
     </>
   );
@@ -202,7 +204,7 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
   const { text } = useTranslation();
   const chat = useChatAgent(() => setOpen(false));
-  const { label, current, cachedCurrent, currentId, invocation, alwaysOn, running, setError, refetch } = chat;
+  const { label, current, cachedCurrent, currentId, invocation, alwaysOn, running, setError, agents, refetch } = chat;
 
   // One top-bar dropdown open at a time (same event as the model chip).
   useEffect(() => {
@@ -210,6 +212,11 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
     window.addEventListener("topbar-close-menus", close);
     return () => window.removeEventListener("topbar-close-menus", close);
   }, []);
+
+  // The menu shows every Agent's character: their shapes are prepared as the
+  // user goes for it, and not on a page where nobody does.
+  const warmMenu = () => warmShapes((agents ?? [])
+    .filter((agent) => agentAvatarConfig(agent).kind === "bot").map(agentCharacterShape));
 
   function onOpenChange(next: boolean) {
     if (next) {
@@ -243,6 +250,8 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
             type="button"
             id={id}
             data-control="agent"
+            onPointerEnter={warmMenu}
+            onFocus={warmMenu}
             className={cn(
               buttonVariants({ variant: "elevated", size: "sm" }),
               "runtime-badge agent-badge",

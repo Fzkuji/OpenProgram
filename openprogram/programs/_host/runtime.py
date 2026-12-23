@@ -869,6 +869,8 @@ def function(
         register_globally=register_globally,
     )
     setattr(agent_tool, "_source_module", fn.__module__)
+    # The scheduler and sandbox use the same explicit read/write declarations.
+    setattr(agent_tool, "_path_params", dict(path_params) if path_params is not None else None)
     return agent_tool
 
 

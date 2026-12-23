@@ -127,7 +127,7 @@ def test_workflow_engine_compensated_retry_atomic_dlq_replay_and_factory_error(t
                 name="reserve",
                 fn=s1,
                 compensate=comp1,
-                classification=EffectClassification.COMPENSATABLE,
+                classification=EffectClassification.IDEMPOTENT,
             ),
             StepDefinition(name="charge", fn=s2),
         ]
@@ -144,6 +144,7 @@ def test_workflow_engine_compensated_retry_atomic_dlq_replay_and_factory_error(t
         res = await engine.start("comp-retry", {})
         assert res.status == "completed"
         assert attempts["compensated"] == 1
+        assert attempts["count"] == 2 and res.retry_count == 1
         assert res.outputs["charge"]["final"] == 42
 
         # steps_factory exception transitions run cleanly to dead_lettered with session_id preserved.
@@ -164,6 +165,33 @@ def test_workflow_engine_compensated_retry_atomic_dlq_replay_and_factory_error(t
         assert len(successes) == 1 and len(errors) == 1
 
     asyncio.run(_run())
+
+
+def test_compensation_alone_does_not_authorize_another_reservation(tmp_path):
+    registry = WorkflowRegistry()
+    calls = []
+
+    def reserve(_):
+        calls.append("reserve")
+        return "confirmed"
+
+    def charge(_):
+        calls.append("charge")
+        raise RuntimeError("charge failed")
+
+    registry.register(WorkflowDefinition(
+        name="reserve-once", max_retries=1,
+        steps_factory=lambda _: [
+            StepDefinition("reserve", reserve, compensate=lambda *_: calls.append("undo"),
+                           classification=EffectClassification.COMPENSATABLE),
+            StepDefinition("charge", charge),
+        ],
+    ))
+    engine = WorkflowEngine(registry=registry, state_store=WorkflowStateStore(tmp_path / "wf.sqlite"),
+                            execution_store=ExecutionStore(tmp_path / "exec.sqlite"))
+    result = asyncio.run(engine.start("reserve-once", {}))
+    assert result.status == "dead_lettered" and result.retry_count == 0
+    assert calls == ["reserve", "charge", "undo"]
 
 
 def test_workflow_engine_atomic_resume_claim(tmp_path):
@@ -197,7 +225,7 @@ def test_workflow_engine_atomic_resume_claim(tmp_path):
 
 
 def test_scheduler_workflow_spec_creation(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("OPENPROGRAM_SCHEDULER_PATH", raising=False)
     auth = local_owner_authority()
     entry = sched_service.create_task(
@@ -254,7 +282,7 @@ def test_team_coordinator_hydrates_newest_messages_and_live_count(tmp_path):
 
 
 def test_eval_scorer_weight_zero_nan_and_route_409_400(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     reset_eval_store()
     try:
         bundle = TrajectoryBundle(

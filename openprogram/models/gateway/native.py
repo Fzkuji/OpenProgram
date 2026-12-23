@@ -424,13 +424,17 @@ class Reply:
             await close()
 
 
-def _client(url: str):
+def client_options(timeout: float) -> dict[str, Any]:
+    """What puts a managed client for a vendor on the process's provider connections."""
     import httpx
 
-    from openprogram.host.security.safe_http import safe_async_client
-    from openprogram.host.security.url_policy import normalize_origin
-    return safe_async_client(CONSUMER, configured_origin=normalize_origin(url),
-                             timeout=httpx.Timeout(TIMEOUT, connect=30.0), overall_timeout=TIMEOUT)
+    from openprogram.models.providers.http_transport.http_client import connection_options
+    return {"timeout": httpx.Timeout(timeout, connect=30.0), "overall_timeout": timeout, **connection_options()}
+
+
+def _client(url: str):
+    from openprogram.host.security.safe_http import configured_safe_async_client
+    return configured_safe_async_client(CONSUMER, url, **client_options(TIMEOUT))
 
 
 async def _send(provider: str, method: str, url: str, headers: dict[str, str], body: bytes,

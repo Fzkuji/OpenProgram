@@ -1,15 +1,36 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useState } from "react";
 
 import { SolarIcon } from "@/components/solar-icons";
 import { Button } from "@/components/ui/button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useTranslation } from "@/lib/i18n";
+import { noticeForPrompt } from "@/lib/live-control/confirmations";
 import { remainingConfirmSeconds } from "@/lib/live-control/live-control-application";
-import { useLiveControlStore } from "@/lib/live-control/live-control-store";
+import { canShowLiveControlDecision, useLiveControlStore, watchDecisionDeadline } from "@/lib/live-control/live-control-store";
 
 import styles from "./live-control-strip.module.css";
+
+function ConfirmationCountdown({ deadline }: { deadline: number }) {
+  const { text } = useTranslation();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, []);
+  const secs = remainingConfirmSeconds({ deadline_at: deadline }, now);
+  return text(`${secs}s left`, `剩余 ${secs} 秒`);
+}
+
+// MotionDrawer unmounts at the end of the fade. Keep the last committed
+// content until then, without reading or mutating refs during render.
+const DecisionBody = memo(function DecisionBody({ tone, children }: {
+  tone: "risk" | "neutral";
+  children: React.ReactNode;
+}) {
+  return <div className={styles.decisionCard} data-tone={tone} role="alert">{children}</div>;
+}, (_, next) => next.children === null);
 
 /**
  * In-chat Live Control decision card docked in `.decisionColumn` above
@@ -21,45 +42,31 @@ import styles from "./live-control-strip.module.css";
  */
 export function LiveControlDecision() {
   const { text } = useTranslation();
-  const active = useLiveControlStore((s) => s.active);
-  const floatingSurface = useLiveControlStore((s) => s.floatingSurface);
-  const floatingRemote = useLiveControlStore((s) => s.floatingRemote);
-  const floatingRevealed = useLiveControlStore((s) => s.floatingRevealed);
+  const surfaceAllowsDecision = useLiveControlStore(canShowLiveControlDecision);
   const snapshot = useLiveControlStore((s) => s.snapshot);
   const missingPermission = useLiveControlStore((s) => s.missingPermission);
   const needsDrive = useLiveControlStore((s) => s.needsDrive);
-  const confirmNotice = useLiveControlStore((s) => s.confirmNotice);
+  const confirmNotice = useLiveControlStore((s) => noticeForPrompt(s.snapshot, s.confirmNotice));
   const errorMsg = useLiveControlStore((s) => s.errorMsg);
-  const answerConfirm = useLiveControlStore((s) => s.answerConfirm);
+  const respondToConfirmation = useLiveControlStore((s) => s.respondToConfirmation);
   const approveForegroundClick = useLiveControlStore((s) => s.approveForegroundClick);
   const dismissNeedsDrive = useLiveControlStore((s) => s.dismissNeedsDrive);
   const openSystemSettings = useLiveControlStore((s) => s.openSystemSettings);
   const clearError = useLiveControlStore((s) => s.clearError);
   const stop = useLiveControlStore((s) => s.stop);
 
+  useEffect(() => watchDecisionDeadline(snapshot), [snapshot]);
+
   const pendingConfirm = snapshot?.pending_confirmations?.[0] ?? null;
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!pendingConfirm) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [pendingConfirm]);
-
   const effectiveError = errorMsg || (snapshot?.error ? String(snapshot.error) : "");
-  const surfaceAllowsDecision = !floatingRemote && (!floatingSurface || floatingRevealed);
-  const visible =
-    active
-    && surfaceAllowsDecision
+  const visible = surfaceAllowsDecision
     && Boolean(pendingConfirm || missingPermission || needsDrive || effectiveError);
 
   let tone: "risk" | "neutral" = "neutral";
   let content: React.ReactNode = null;
 
-  if (pendingConfirm) {
+  if (snapshot && pendingConfirm) {
     tone = "risk";
-    const secs = remainingConfirmSeconds(pendingConfirm, nowMs);
     content = (
       <>
         <div className={styles.decisionIcon}>
@@ -70,9 +77,11 @@ export function LiveControlDecision() {
             {pendingConfirm.reason || text("Confirm sensitive desktop action", "确认高危桌面操作")}
           </div>
           <div className={styles.decisionSub}>
-            {pendingConfirm.command} · {text(`${secs}s left`, `剩余 ${secs} 秒`)}
+            {pendingConfirm.command} · <ConfirmationCountdown
+              key={snapshot.id + "/" + pendingConfirm.id} deadline={pendingConfirm.deadline_at}
+            />
           </div>
-          {confirmNotice && confirmNotice.confirmId === pendingConfirm.id ? (
+          {confirmNotice?.text ? (
             <div className={styles.decisionNotice}>{confirmNotice.text}</div>
           ) : null}
         </div>
@@ -81,7 +90,8 @@ export function LiveControlDecision() {
             type="button"
             variant="elevated"
             size="sm"
-            onClick={() => void answerConfirm(pendingConfirm.id, false)}
+            disabled={confirmNotice?.pending}
+            onClick={() => void respondToConfirmation(snapshot.id, pendingConfirm.id, false)}
           >
             {text("Cancel", "取消")}
           </Button>
@@ -89,7 +99,8 @@ export function LiveControlDecision() {
             type="button"
             variant="destructive"
             size="sm"
-            onClick={() => void answerConfirm(pendingConfirm.id, true)}
+            disabled={confirmNotice?.pending}
+            onClick={() => void respondToConfirmation(snapshot.id, pendingConfirm.id, true)}
           >
             {text("Allow", "允许执行")}
           </Button>
@@ -168,21 +179,10 @@ export function LiveControlDecision() {
     );
   }
 
-  // Preserve the last rendered decision content while MotionDrawer animates
-  // closed so dismissing/confirming never flashes an empty card shell.
-  const lastRenderedRef = useRef<{ tone: "risk" | "neutral"; content: React.ReactNode } | null>(null);
-  if (visible && content) {
-    lastRenderedRef.current = { tone, content };
-  }
-  const activeTone = visible && content ? tone : (lastRenderedRef.current?.tone ?? tone);
-  const activeContent = visible && content ? content : (lastRenderedRef.current?.content ?? null);
-
   return (
     <MotionDrawer open={visible} slidePx={6}>
-      <div className="mx-auto mb-2.5 max-w-[var(--chat-column-max)]" data-live-control-decision="">
-        <div className={styles.decisionCard} data-tone={activeTone} role="alert">
-          {activeContent}
-        </div>
+      <div className="mx-auto mb-2.5 max-w-[var(--chat-column-max)]" data-live-control-decision="" inert={!visible}>
+        <DecisionBody tone={tone}>{visible ? content : null}</DecisionBody>
       </div>
     </MotionDrawer>
   );

@@ -4,11 +4,11 @@ from __future__ import annotations
 from collections import OrderedDict
 import contextlib
 import contextvars
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import math
 import threading
 import time
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 READ_ONLY_DENIED_TOOLS: frozenset[str] = frozenset({
     "bash",
@@ -130,6 +130,10 @@ class SubagentBudgetEnvelope:
     denied_tools: tuple[str, ...] = ()
     read_only: bool = False
 
+    def restricted_fields(self) -> tuple[str, ...]:
+        """Name explicit restrictions, including an allowed list containing no tools."""
+        return tuple(field.name for field in fields(self) if getattr(self, field.name) != field.default)
+
     @classmethod
     def from_dict(cls, raw: Any) -> "SubagentBudgetEnvelope":
         if not isinstance(raw, dict):
@@ -204,12 +208,15 @@ class SubagentEnvelopeTracker:
         workspace_id: str | None = None,
         clock: Any = time.monotonic,
     ) -> None:
-        self.envelope = envelope
+        self.envelope = narrow_envelope(parent.envelope, envelope) if parent else envelope
         self.execution_id = str(execution_id or "").strip() or None
         self.parent = parent
         self.workspace_id = str(workspace_id).strip() if isinstance(workspace_id, str) and workspace_id.strip() else None
         self._clock = clock
-        self._lock = threading.Lock()
+        # Every mutation of the hierarchy is one check-and-charge operation.
+        # Unrelated executions have independent locks.
+        self._lock = parent._lock if parent else threading.Lock()
+        self._ancestors = (parent, *parent._ancestors) if parent else ()
         self.started_at = float(clock())
         self.turns_used = 0
         self.tool_calls_used = 0
@@ -217,10 +224,28 @@ class SubagentEnvelopeTracker:
         self.cost_usd_used = 0.0
         self.exhausted_reason: str | None = None
         self.finished = False
+        self.lease_generation: int | None = None
+        self._authorize: Callable[[str], str | None] | None = None
+        self._wall_deadline: float | None = None
+
+    def bind_claim(
+        self, *, envelope: SubagentBudgetEnvelope, lease_generation: int,
+        authorize: Callable[[str], str | None], turns_used: int,
+        tool_calls_used: int, wall_deadline: float | None,
+    ) -> None:
+        """Attach the durable Job authority to this attempt's local tracker."""
+        with self._lock:
+            self.envelope = narrow_envelope(self.envelope, envelope)
+            self.lease_generation = lease_generation
+            self._authorize = authorize
+            self.turns_used = max(self.turns_used, turns_used)
+            self.tool_calls_used = max(self.tool_calls_used, tool_calls_used)
+            self._wall_deadline = wall_deadline
 
     def mark_finished(self) -> None:
         with self._lock:
             self.finished = True
+            self._authorize = None
 
     def check_tool_allowed(
         self,
@@ -269,14 +294,16 @@ class SubagentEnvelopeTracker:
             )
         return None
 
-    def _check_budget_locked(self, ts: float) -> str | None:
+    def _check_budget_locked(self, ts: float, operation: str | None) -> str | None:
         env = self.envelope
         reason: str | None = None
-        if env.max_wall_seconds is not None and (ts - self.started_at) >= env.max_wall_seconds:
+        if self._wall_deadline is not None and time.time() >= self._wall_deadline:
+            reason = "max_wall_seconds exceeded"
+        elif env.max_wall_seconds is not None and (ts - self.started_at) >= env.max_wall_seconds:
             reason = f"max_wall_seconds ({env.max_wall_seconds:g}s) exceeded"
-        elif env.max_turns is not None and self.turns_used >= env.max_turns:
+        elif operation != "tool" and env.max_turns is not None and self.turns_used >= env.max_turns:
             reason = f"max_turns ({env.max_turns}) reached"
-        elif env.max_tool_calls is not None and self.tool_calls_used >= env.max_tool_calls:
+        elif operation != "turn" and env.max_tool_calls is not None and self.tool_calls_used >= env.max_tool_calls:
             reason = f"max_tool_calls ({env.max_tool_calls}) reached"
         elif env.max_tokens is not None and self.tokens_used >= env.max_tokens:
             reason = f"max_tokens ({env.max_tokens}) exceeded"
@@ -287,68 +314,69 @@ class SubagentEnvelopeTracker:
             return reason
         return None
 
-    def check_budget(self, now: float | None = None) -> str | None:
-        """Return exhaustion reason if any limit is reached on this or any parent envelope."""
-        ts = float(self._clock()) if now is None else float(now)
+    def _consume(self, operation: str | None, now: float | None) -> str | None:
         with self._lock:
-            reason = self._check_budget_locked(ts)
-            if reason is not None:
-                return reason
-        if self.parent is not None:
-            return self.parent.check_budget(ts)
+            if self.finished:
+                return "Subagent execution has ended"
+            chain = (self, *self._ancestors)
+            for tracker in chain:
+                ts = float(tracker._clock()) if now is None else float(now)
+                reason = tracker._check_budget_locked(ts, operation)
+                if reason is not None:
+                    return reason
+            if self._authorize is not None and operation is not None:
+                reason = self._authorize(operation)
+                if reason is not None:
+                    self.exhausted_reason = reason
+                    return reason
+            for tracker in chain:
+                if operation == "turn":
+                    tracker.turns_used += 1
+                elif operation == "tool":
+                    tracker.tool_calls_used += 1
         return None
+
+    def check_budget(self, now: float | None = None) -> str | None:
+        """Return the first exhausted limit without consuming capacity."""
+        return self._consume(None, now)
+
+    def remaining_wall_seconds(self) -> float | None:
+        """Time still available across the entire chain, including queue time."""
+        with self._lock:
+            remaining = []
+            for tracker in (self, *self._ancestors):
+                if tracker.envelope.max_wall_seconds is not None:
+                    elapsed = float(tracker._clock()) - tracker.started_at
+                    remaining.append(max(0.0, tracker.envelope.max_wall_seconds - elapsed))
+                if tracker._wall_deadline is not None:
+                    remaining.append(max(0.0, tracker._wall_deadline - time.time()))
+            return min(remaining, default=None)
 
     def try_consume_turn(self, now: float | None = None) -> str | None:
-        """Atomically verify budgets and reserve one turn; returns exhaustion reason or ``None``."""
-        ts = float(self._clock()) if now is None else float(now)
-        with self._lock:
-            reason = self._check_budget_locked(ts)
-            if reason is not None:
-                return reason
-            self.turns_used += 1
-        if self.parent is not None:
-            parent_reason = self.parent.check_budget(ts)
-            if parent_reason is not None:
-                with self._lock:
-                    self.turns_used = max(0, self.turns_used - 1)
-                return parent_reason
-        return None
+        """A final text response can still run when no tool operations remain."""
+        return self._consume("turn", now)
 
     def try_consume_tool_call(self, tool_name: str = "", now: float | None = None) -> str | None:
-        """Atomically verify budgets and reserve one tool call across child and parent hierarchy."""
-        ts = float(self._clock()) if now is None else float(now)
-        with self._lock:
-            reason = self._check_budget_locked(ts)
-            if reason is not None:
-                return reason
-            self.tool_calls_used += 1
-        if self.parent is not None:
-            parent_err = self.parent.try_consume_tool_call(tool_name, now=ts)
-            if parent_err is not None:
-                with self._lock:
-                    self.tool_calls_used = max(0, self.tool_calls_used - 1)
-                return parent_err
-        return None
+        """Allow a tool selected by the final permitted model turn."""
+        return self._consume("tool", now)
 
     def record_turn(self) -> None:
         with self._lock:
-            self.turns_used += 1
+            for tracker in (self, *self._ancestors):
+                tracker.turns_used += 1
 
     def record_tool_call(self, tool_name: str = "") -> None:
-        _ = tool_name
         with self._lock:
-            self.tool_calls_used += 1
-        if self.parent is not None:
-            self.parent.record_tool_call(tool_name)
+            for tracker in (self, *self._ancestors):
+                tracker.tool_calls_used += 1
 
     def record_usage(self, *, tokens: int = 0, cost_usd: float = 0.0) -> None:
         add_tok = max(0, int(tokens or 0))
         add_cost = max(0.0, float(cost_usd or 0.0))
         with self._lock:
-            self.tokens_used += add_tok
-            self.cost_usd_used += add_cost
-        if self.parent is not None:
-            self.parent.record_usage(tokens=add_tok, cost_usd=add_cost)
+            for tracker in (self, *self._ancestors):
+                tracker.tokens_used += add_tok
+                tracker.cost_usd_used += add_cost
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -399,17 +427,13 @@ def register_envelope_tracker(
         _TRACKERS[clean_id] = tracker
         _TRACKERS.move_to_end(clean_id)
         if len(_TRACKERS) > _MAX_TRACKERS:
+            # The retention target only applies to diagnostics. Evicting
+            # an active tracker would silently disable the execution's limits.
             finished_keys = [k for k, v in _TRACKERS.items() if k != clean_id and v.finished]
             for fk in finished_keys:
                 if len(_TRACKERS) <= _MAX_TRACKERS:
                     break
                 _TRACKERS.pop(fk, None)
-            while len(_TRACKERS) > _MAX_TRACKERS:
-                oldest_k = next(iter(_TRACKERS))
-                if oldest_k == clean_id and len(_TRACKERS) > 1:
-                    _TRACKERS.move_to_end(oldest_k)
-                    continue
-                _TRACKERS.pop(oldest_k, None)
 
 
 def get_envelope_tracker(execution_id: str) -> SubagentEnvelopeTracker | None:

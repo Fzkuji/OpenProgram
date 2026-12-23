@@ -1,6 +1,7 @@
 """Live Control routes — real-time voice and continuous screen control.
 
 Endpoints:
+  GET  /api/live-control/supported                     whether this computer can run a session
   GET  /api/live-control/status                        availability, active session, models, voice
   POST /api/live-control/stop                          stop active session if running
   POST /api/live-control/sessions                      start a live-control session
@@ -178,6 +179,16 @@ def _missing() -> JSONResponse:
 
 
 def register(app):
+    @app.get("/api/live-control/supported")
+    async def api_live_control_supported(request: Request):
+        """What a menu's row needs: no access check, no frameworks loaded."""
+        if (svc := await _async_service()) is None:
+            return JSONResponse(NOT_ENABLED, status_code=404)
+        if (refused := _local_owner(request)) is not None:
+            return refused
+        support = await asyncio.to_thread(svc.support)
+        return JSONResponse({"supported": bool(support["available"])}, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/live-control/status")
     async def api_live_control_status(request: Request):
         if (svc := await _async_service()) is None:
@@ -413,7 +424,7 @@ def register(app):
             body = {}
         approved = isinstance(body, dict) and body.get("approved") is True
         try:
-            found = sess.resolve_confirmation(confirm_id, approved)
+            found = await sess.resolve_confirmation_async(confirm_id, approved)
         except svc.LiveControlError as exc:
             return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
         if not found:
@@ -554,6 +565,23 @@ def register(app):
                 if event["type"] == "session.stopped":
                     return
 
+        from openprogram.host._platform.asyncio import run_in_background
+
+        checks: set[asyncio.Task] = set()
+
+        async def respond_to_confirmation(confirm_id: str, approved: bool) -> None:
+            try:
+                found = await sess.resolve_confirmation_async(confirm_id, approved)
+            except svc.LiveControlError as exc:
+                await websocket.send_json({"type": "error", "error": exc.message, "code": exc.code})
+                return
+            if not found:
+                await websocket.send_json({
+                    "type": "error",
+                    "error": "Unknown or expired confirmation.",
+                    "code": "confirmation_not_found",
+                })
+
         send_task = asyncio.create_task(sender())
         try:
             while True:
@@ -610,16 +638,18 @@ def register(app):
                             )
                         sess.set_mode(str(data.get("mode") or ""), drive_consent=drive_consent)
                     elif kind == "confirm":
-                        found = sess.resolve_confirmation(
-                            str(data.get("id") or ""),
-                            data.get("approved") is True,
-                        )
-                        if not found:
-                            await websocket.send_json({
-                                "type": "error",
-                                "error": "Unknown or expired confirmation.",
-                                "code": "confirmation_not_found",
-                            })
+                        confirm_id = str(data.get("id") or "")
+                        if data.get("approved") is True:
+                            # Receive denials, pause and stop on this same socket
+                            # while the system verifies the physical input.
+                            check = run_in_background(
+                                respond_to_confirmation(confirm_id, True),
+                                what="verifying Live Control confirmation",
+                            )
+                            checks.add(check)
+                            check.add_done_callback(checks.discard)
+                        else:
+                            await respond_to_confirmation(confirm_id, False)
                     elif kind == "pause":
                         sess.pause("user")
                     elif kind == "resume":
@@ -633,7 +663,9 @@ def register(app):
             pass
         finally:
             send_task.cancel()
-            await asyncio.gather(send_task, return_exceptions=True)
+            for check in checks:
+                check.cancel()
+            await asyncio.gather(send_task, *checks, return_exceptions=True)
             sess.unsubscribe(sub)
 
     def _handoff_mod(svc):

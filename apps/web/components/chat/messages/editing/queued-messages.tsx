@@ -20,13 +20,15 @@ import { useEffect, useRef, useState } from "react";
 import { Reorder, useDragControls } from "framer-motion";
 import { useTranslation } from "@/lib/i18n";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
-import { steeringIntoTurn, useSendQueue, type QueuedMessage } from "@/lib/chat/send/send-queue";
-import { queuedHasAttachments, snapshotQueuedAttachments } from "@/lib/chat/send/queued-attachments";
+import { ownsSendBranch, sendBranch, steeringIntoTurn, useSendQueue, type QueuedMessage } from "@/lib/chat/send/send-queue";
+import { queuedFilesReady, queuedHasAttachments, snapshotQueuedAttachments } from "@/lib/chat/send/queued-attachments";
+import { mayBeRunning } from "@/lib/chat/send/returned-sends";
 import { steerQueuedMessage, takeBackQueuedSteer } from "@/lib/chat/send/steer-message";
 import { showToast } from "@/lib/format-utils/toast";
-import { CornerDownRight, Pencil, X, Paperclip, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
+import { CornerDownRight, Pencil, X, Paperclip, ChevronRight, RotateCcw } from "lucide-react";
 import { HoverTip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { AttachmentStrip } from "../../composer/attach/strip/attachment-strip";
 import { useComposerAttachments } from "../../composer/attach/use-composer-attachments";
 import { attachmentsBlockSend } from "../../composer/attach/attachment-session-cache";
@@ -54,9 +56,22 @@ function rowState(row: QueuedMessage, text: Text, connected = true): { tone: Ton
   const hasFiles = queuedHasAttachments(row);
   const next = text("Next turn", "下一轮");
   const notSent = text("Not sent", "未发送");
+  if (!locked && row.storedAttachmentIds && row.deliveryReason !== "request_conflict") {
+    if (row.attachmentsPending) {
+      const status = text("Loading attachments…", "正在读取附件…");
+      return { tone: "wait", tag: status, status };
+    }
+    const note = text("Couldn't load attachments. Edit to attach the files again.", "无法读取附件。可编辑消息并重新添加附件。");
+    const tag = row.deliveryReason === "unconfirmed" ? text("Delivery unconfirmed", "发送结果待确认") : notSent;
+    return { tone: "error", tag, note, status: note };
+  }
   if (row.steerError === "cancelled" && locked) {
     const note = text("Checking delivery after Stop…", "正在确认停止前的发送结果…");
     return { tone: "wait", tag: text("Checking", "确认中"), note, status: note };
+  }
+  if (row.steerError === "withdrawn") {
+    const note = text("Withdrawn · edit or retry", "已撤回，可编辑或重试");
+    return { tone: "wait", tag: notSent, note, status: note };
   }
   if (row.steerError === "ended") {
     const note = text("The original turn ended", "原来的轮次已结束");
@@ -65,6 +80,14 @@ function rowState(row: QueuedMessage, text: Text, connected = true): { tone: Ton
   if (row.steerError === "cancelled") {
     const note = text("The turn was stopped", "当前轮已停止");
     return { tone: "error", tag: notSent, note, status: text("Not sent · turn stopped", "未发送，当前轮已停止") };
+  }
+  if (row.deliveryReason === "request_conflict") {
+    const note = text("This request ID was used for a different message. Edit to send.", "此请求 ID 已用于另一条消息，请编辑后发送。");
+    return { tone: "error", tag: notSent, note, status: note };
+  }
+  if (row.deliveryReason === "unconfirmed") {
+    const note = text("Delivery unconfirmed", "发送结果待确认");
+    return { tone: "error", tag: note, note: "", status: note };
   }
   if (row.deliveryError) {
     const note = text("Retry or edit", "可重试或编辑");
@@ -98,6 +121,8 @@ function rowState(row: QueuedMessage, text: Text, connected = true): { tone: Ton
 function QueueEditor({ row, sessionId }: { row: QueuedMessage; sessionId: string }) {
   const { text } = useTranslation();
   const [value, setValue] = useState(row.text);
+  const branch = useSessionStore(s => sendBranch(s.composerSettingsBySession?.[sessionId]));
+  const unowned = row.branchId === undefined || (row.branchId === null && !!branch);
   const [initial] = useState(() => snapshotQueuedAttachments(row));
   const files = useComposerAttachments(`queue:${sessionId}:${row.id}`, initial);
   const mounted = useRef(false);
@@ -113,13 +138,15 @@ function QueueEditor({ row, sessionId }: { row: QueuedMessage; sessionId: string
       });
     };
   }, [sessionId, row.id]);
-  const blocked = Boolean(attachmentsBlockSend(files.pendingImages, files.pendingDocs))
-    || (!value.trim() && !files.pendingImages.length && !files.pendingDocs.length);
+  const needsFiles = Boolean(row.storedAttachmentIds) && !queuedFilesReady({ images: files.pendingImages, docs: files.pendingDocs });
+  const blocked = needsFiles || (unowned && !branch) || Boolean(attachmentsBlockSend(files.pendingImages, files.pendingDocs))
+    || (!value.trim() && !files.pendingImages.length && !files.pendingDocs.length && !row.recording);
   const cancel = () => useSendQueue.getState().endEdit(sessionId, row.id);
   const save = () => {
     if (blocked) return;
     useSendQueue.getState().updateDraft(sessionId, row.id, {
       text: value.trim(), images: files.pendingImages, docs: files.pendingDocs,
+      ...(unowned && branch ? { assignBranch: branch } : {}),
     });
   };
   return <div className={styles.editor} ref={files.composerRootRef} data-file-drop=""
@@ -127,6 +154,10 @@ function QueueEditor({ row, sessionId }: { row: QueuedMessage; sessionId: string
     <AttachmentStrip sessionId={sessionId} pendingImages={files.pendingImages} pendingDocs={files.pendingDocs}
       imageError={files.imageError} fileInputRef={files.fileInputRef} onFileInputChange={files.onFileInputChange}
       onRemoveImage={files.removeImage} onRemoveDoc={files.removeDoc} onDismissError={() => files.setImageError(null)} />
+    {row.recording && <span>{text("Recording attached", "已附加录制")}</span>}
+    {needsFiles && <div role="status" className={styles.note} data-tone="error">
+      {text("Attach the files again before saving.", "请重新添加附件后再保存。")}
+    </div>}
     <textarea autoFocus aria-label={text("Edit queued message", "编辑排队消息")}
       value={value} rows={3} onChange={event => setValue(event.target.value)}
       onPaste={event => {
@@ -136,13 +167,15 @@ function QueueEditor({ row, sessionId }: { row: QueuedMessage; sessionId: string
       }}
       onKeyDown={event => {
         if (event.key === "Escape") { event.preventDefault(); cancel(); }
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); save(); }
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); if (!unowned) save(); }
       }} />
     <div className="flex items-center gap-[6px] px-[8px] pb-[8px]">
       <Button type="button" variant="elevated" size="sm" onClick={files.onPickImages}><Paperclip size={14} />{text("Add attachment", "添加附件")}</Button>
       <span className="flex-1" />
       <Button type="button" variant="elevated" size="sm" onClick={cancel}>{text("Cancel", "取消")}</Button>
-      <Button type="button" size="sm" onClick={save} disabled={blocked}>{text("Save", "保存")}</Button>
+      <Button type="button" size="sm" onClick={save} disabled={blocked}>
+        {unowned ? text("Queue on this branch", "在当前分支排队") : text("Save", "保存")}
+      </Button>
     </div>
   </div>;
 }
@@ -172,7 +205,14 @@ function QueueRow({ row, sessionId, movable, onMove }: {
   // Display only: the queued text still sends with its secrets intact.
   const parsed = parseAttachments(maskSecrets(row.text));
   const connected = useSessionStore((s) => s.wsStatus === "open");
-  const state = rowState(row, text, connected);
+  const branch = useSessionStore(s => sendBranch(s.composerSettingsBySession?.[sessionId]));
+  const onBranch = ownsSendBranch(row, branch);
+  const heldNote = row.branchId == null && branch !== null
+    ? text("Branch unknown. Edit to queue on this branch.", "原分支未知。编辑后可在当前分支排队。")
+    : branch === undefined ? text("Loading branch settings…", "正在加载分支设置…")
+    : text("Switch back to the original branch to send.", "切回原分支后可发送。");
+  const state = onBranch || locked ? rowState(row, text, connected)
+    : { tone: "wait", tag: text("On hold", "已暂停"), note: heldNote, status: heldNote };
   const firstLine = parsed.text.split("\n").find(line => line.trim()) ?? "";
   // The steer request itself is being prepared; once its command exists the
   // message can still be taken back until a safe point takes it.
@@ -184,8 +224,11 @@ function QueueRow({ row, sessionId, movable, onMove }: {
       showToast(text("Already being added to this turn", "已在插入当前轮，无法撤回"));
     }
   };
-  const canRetry = !locked && (row.deliveryError || ["cancelled", "ended"].includes(row.steerError ?? ""));
-  const canSteer = Boolean(row.steerCommand) || !["cancelled", "ended"].includes(row.steerError ?? "");
+  const held = ["cancelled", "ended", "withdrawn"].includes(row.steerError ?? "");
+  const canRetry = onBranch && !locked && !row.attachmentsPending && row.deliveryReason !== "request_conflict" && (row.deliveryError || held);
+  const canSteer = Boolean(row.steerCommand) || (
+    onBranch && !row.recording && !row.attachmentsPending && !row.deliveryError && !held && !mayBeRunning(row.request)
+  );
   const steerLabel = row.steerCommand
     ? text("Retry delivery confirmation", "重试确认发送结果")
     : text("Add to this turn", "插入当前轮");
@@ -222,7 +265,9 @@ function QueueRow({ row, sessionId, movable, onMove }: {
           event.preventDefault();
           onMove(event.key === "ArrowUp" ? -1 : 1);
         }}>
-        {firstLine || text("Attachments", "附件")}
+        {row.recording && text("Recording attached", "已附加录制")}
+        {row.recording && firstLine && " · "}
+        {firstLine || (!row.recording && text("Attachments", "附件"))}
       </button>
       <div className={styles.actions}>
         <span className="message-timestamp">
@@ -231,9 +276,9 @@ function QueueRow({ row, sessionId, movable, onMove }: {
         {canSteer && <RowAction label={steerLabel}
           disabled={row.injecting || (!!row.steerCommand && !row.steerError)}
           onClick={() => void steerQueuedMessage(sessionId, row.id)}><CornerDownRight size={14} /></RowAction>}
-        {canRetry && <RowAction label={text("Retry send", "重试发送")}
+        {canRetry && <RowAction label={row.storedAttachmentIds ? text("Retry with attachments", "重试读取附件并发送") : text("Retry send", "重试发送")}
           onClick={() => useSendQueue.getState().retryDraft(sessionId, row.id)}><RotateCcw size={14} /></RowAction>}
-        <RowAction label={text("Edit queued message", "编辑排队消息")} disabled={preparing}
+        <RowAction label={text("Edit queued message", "编辑排队消息")} disabled={preparing || row.attachmentsPending}
           onClick={() => void whenTakenBack(() => useSendQueue.getState().beginEdit(sessionId, row.id))}><Pencil size={14} /></RowAction>
         <RowAction label={text("Remove from queue", "从队列移除")} disabled={preparing}
           onClick={() => void whenTakenBack(() => useSendQueue.getState().removeDraft(sessionId, row.id))}><X size={14} /></RowAction>
@@ -241,13 +286,15 @@ function QueueRow({ row, sessionId, movable, onMove }: {
     </div>
     {state.note && <div className={styles.note} data-tone={state.tone}>{state.note}</div>}
     <span role="status" className={styles.srOnly}>{state.status}</span>
-    {expanded && <div className="flex flex-col gap-[6px] p-[0_14px_10px]">
-      {hasFiles && <AttachmentStrip sessionId={sessionId} readOnly pendingImages={row.images ?? []} pendingDocs={row.docs ?? []}
-        imageError={null} fileInputRef={inputRef} onFileInputChange={() => {}}
-        onRemoveImage={() => {}} onRemoveDoc={() => {}} onDismissError={() => {}} />}
-      <AttachmentChips sessionId={sessionId} items={parsed.attachments} />
-      {parsed.text && <div className={styles.content}>{parsed.text}</div>}
-    </div>}
+    <MotionDrawer open={expanded}>
+      <div className="flex flex-col gap-[6px] p-[0_14px_10px]">
+        {hasFiles && <AttachmentStrip sessionId={sessionId} readOnly pendingImages={row.images ?? []} pendingDocs={row.docs ?? []}
+          imageError={null} fileInputRef={inputRef} onFileInputChange={() => {}}
+          onRemoveImage={() => {}} onRemoveDoc={() => {}} onDismissError={() => {}} />}
+        <AttachmentChips sessionId={sessionId} items={parsed.attachments} />
+        {parsed.text && <div className={styles.content}>{parsed.text}</div>}
+      </div>
+    </MotionDrawer>
   </Reorder.Item>;
 }
 
@@ -259,7 +306,9 @@ export function QueuedMessages({ sessionId }: { sessionId: string | null }) {
   const [collapsed, setCollapsed] = useState(false);
   // A message going into the running turn shows in the transcript at once
   // (PendingSteers); only one that waits or failed stays in this card.
-  const rows = queued.filter(row => !steeringIntoTurn(row));
+  const branch = useSessionStore(s => queued.length && sessionId
+    ? sendBranch(s.composerSettingsBySession?.[sessionId]) : undefined);
+  const rows = queued.filter(row => !steeringIntoTurn(row) || !ownsSendBranch(row, branch));
   if (!sessionId || !rows.length) return null;
   const adding = rows.filter(addingToTurn).length;
   const editing = rows.some(row => row.editing);
@@ -275,7 +324,7 @@ export function QueuedMessages({ sessionId }: { sessionId: string | null }) {
       </span>}
       <span className="flex-1" />
       <span className={styles.chevron} aria-hidden="true">
-        {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+        <ChevronRight size={14} className={cn("op-disclosure-chev", !collapsed && "rotate-90")} />
       </span>
     </button>
     <MotionDrawer open={!collapsed}>

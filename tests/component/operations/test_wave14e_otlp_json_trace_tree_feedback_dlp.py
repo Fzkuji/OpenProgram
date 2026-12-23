@@ -56,7 +56,6 @@ class _FakeTurnRun:
 
 def _setup_state_env(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "state"))
     (tmp_path / "state").mkdir(parents=True, exist_ok=True)
     return tmp_path / "state"
 

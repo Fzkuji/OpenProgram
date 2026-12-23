@@ -31,8 +31,7 @@ export const EnvironmentRow = memo(function EnvironmentRow({ sessionId }: Enviro
       {/* Checkout or the branch's own worktree (Codex's Local / Worktree). */}
       <WorktreeChip />
       <ChannelChip />
-      <ProjectBadge />
-      <WorkingDirChips />
+      <WorkingDirChips mainFolder={ProjectBadge} />
       <GoalChip />
       {/* Web tab access; restores the floating preview: right-aligned (CSS). */}
       <WebSurfaceChip sessionId={sessionId} />

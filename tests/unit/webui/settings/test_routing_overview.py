@@ -217,3 +217,40 @@ def test_the_overview_names_when_time_alone_changes_it(store: SessionStore, ledg
     assert quiet is None, "nothing waits on the clock"
     cooling = routing._recheck_in(now, {}, [], {"x": [{"until_ms": int((now + 12) * 1000)}]})
     assert cooling == pytest.approx(12, abs=0.01)
+
+
+def test_harness_sessions_without_provider_resolve_to_harness_provider(
+        store: SessionStore, ledger: UsageLedger) -> None:
+    cases = [
+        ("s_ag", "Search Bar", "antigravity", "gemini-4-neon", "antigravity-harness"),
+        ("s_cx", "PMLR Guide", "codex", "gpt-6.3-astra", "codex-harness"),
+        ("s_cc", "Full Opt", "claude-code", "claude-opus-5-6", "claude-code-harness"),
+    ]
+    for sid, title, harness, model, _expected in cases:
+        store.create_session(sid, "main", title=title, source=harness)
+        store.update_session(sid, harness=harness)
+        _turn(store, sid, f"u_{sid}", f"a_{sid}", None, "", model)
+
+    # Also cover underscore alias via node metadata alone (no session.harness/source).
+    store.create_session("s_alias", "Alias", source="cli")
+    store.append_message("s_alias", {"id": "ua", "role": "user", "content": "hi", "predecessor": None})
+    store.append_message(
+        "s_alias",
+        {"id": "aa", "role": "assistant", "content": "ok", "predecessor": "ua",
+         "provider": "", "model": "claude-sonnet-4", "harness": "claude_code"},
+    )
+
+    # Plain unknown session without harness stays empty provider.
+    store.create_session("s_plain", "Plain", source="web")
+    _turn(store, "s_plain", "up", "ap", None, "", "mystery-model")
+
+    data = routing.build_overview(1800)
+    providers_by_id = {s["id"]: s["lanes"][0]["provider"] for s in data["sessions"]}
+    assert providers_by_id["s_ag"] == "antigravity-harness"
+    assert providers_by_id["s_cx"] == "codex-harness"
+    assert providers_by_id["s_cc"] == "claude-code-harness"
+    assert providers_by_id["s_alias"] == "claude-code-harness"
+    assert providers_by_id["s_plain"] == ""
+    assert data["accounts"]["antigravity-harness"] == []
+    assert data["accounts"]["codex-harness"] == []
+    assert data["accounts"]["claude-code-harness"] == []

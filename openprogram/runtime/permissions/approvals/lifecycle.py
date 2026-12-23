@@ -7,7 +7,7 @@ import dataclasses
 import os
 
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.runtime.permissions.state import permission_state
+from openprogram.runtime.permissions.state import one_reading, permission_state
 from openprogram.state.worktree.context import current_worktree_path
 
 
@@ -40,7 +40,16 @@ def _merge_helper_rules(base_rules, *live_sets, own_allow=None):
 
 
 def current_permission_request(request):
-    """Snapshot the live override only for its authenticated local owner."""
+    """Snapshot the live override only for its authenticated local owner.
+
+    Asked again at every operation, and read again each time: a mode or rule
+    changed meanwhile, here or by another process, decides the next one.
+    """
+    with one_reading():
+        return _current_permission_request(request)
+
+
+def _current_permission_request(request):
     from openprogram.runtime.permissions.policy import asks_through_caller
     from openprogram.runtime.permissions.rule import load_merged_rules
 

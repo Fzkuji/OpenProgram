@@ -11,6 +11,10 @@
 <p class="note">The breakdown is computed once per API response. Rereading the dynamic tool registry within it would let the categories and <code translate="no">estimated</code> describe different moments.</p>
 
 <h2 id="categories">Mutually exclusive categories</h2>
+<p>The raw estimate includes <code translate="no">history_by_role</code>. Its user, assistant, tool result and other counts sum to the local history estimate. They use the same tokenizer pass and contain no text. The user share includes the input blocks the model sees. A summary rendered as a user message counts there too.</p>
+<p><code translate="no">history_by_turn</code> partitions the same total at the latest rendered user message. It counts the earlier prefix, that user's input, then assistant messages, tool results and other input. This exposes how much the latest request and its evidence cost. Neither view infers intent from user text.</p>
+<p>The display scales these estimates to the calibrated history cost. Growth in an unfinished turn that has no recorded role yet counts under other.</p>
+<p><code translate="no">output_reserve</code> describes space reserved for an answer. Actual output usage comes from provider reports. Neither the reserve nor the nested estimates add to the input total.</p>
 <table class="stack">
 <thead><tr><th scope="col">Category</th><th scope="col">Source</th><th scope="col">Boundary</th></tr></thead>
 <tbody>

@@ -9,7 +9,10 @@ import time
 import uuid
 from collections.abc import MutableMapping
 
+from openprogram.host import runtime_facts
+
 from .. import server as state
+from ..websocket_actions import interface
 from . import first_page
 from .slow_replies import note_ws_action
 
@@ -23,7 +26,8 @@ SLOW_ACTION_SECONDS = 2.0
 #: a later ``chat`` or ``stop``. Every other action keeps the connection's
 #: order: it starts only after the frames before it finish. A read still
 #: sees every ordered action sent before it (it starts after them), and two
-#: frames of the same read action answer in the order sent.
+#: frames of the same read action answer in the order sent (a folder's Git
+#: reads excepted, see ``_side_lane_key``).
 #: ``list_projects`` stays ordered: the web matches ``projects_list`` by
 #: type, so a listing begun before a ``create_project`` and answered after
 #: it would be taken as the reply to the re-list that follows the create.
@@ -37,9 +41,12 @@ SLOW_ACTION_SECONDS = 2.0
 CONCURRENT_ACTIONS = frozenset({
     "load_session",
     "mark_session_read",
+    # A page's first frame. It loads the Programs, and nothing answers it.
+    "framework_interface_register",
     "list_branches",
     "session_worktrees",
     "git_folder_status",
+    "git_folder_pull_request",
     "predict_next_prompt",
     "turn_history_state",
     "review_scope",
@@ -108,7 +115,13 @@ def _side_lane_key(action: str, cmd: dict) -> object:
         sid = cmd.get("session_id")
         if isinstance(sid, str) and sid:
             return (action, sid)
-    if action == "git_folder_status":
+    if action in ("git_folder_status", "git_folder_pull_request"):
+        # A reply matched by its request id needs no order. Waiting here for
+        # the read before would keep requests from sharing the next one
+        # (``git_reads.shared_git_read``): each would run in turn.
+        request_id = cmd.get("request_id")
+        if isinstance(request_id, str) and request_id:
+            return (action, request_id)
         path = cmd.get("path")
         if isinstance(path, str) and path:
             return (action, path)
@@ -125,12 +138,16 @@ async def _send_operation_error(
     severity: str = "error",
     exc=None,
 ) -> None:
-    """Persist one safe command failure before enqueueing its wire frame."""
+    """Persist one safe command failure before enqueueing its wire frame.
+
+    The stored notices are the owner's: a caller signed in as someone else is
+    told on the wire and nothing is kept."""
     from starlette.websockets import WebSocketDisconnect
     from openprogram.interfaces.server.ws_errors import (
         operation_error_frame,
         persist_operation_error_frame,
     )
+    from openprogram.state.authority import is_scoped_principal
 
     frame = operation_error_frame(
         cmd,
@@ -162,7 +179,10 @@ async def _send_operation_error(
             exc_info=(type(exc), exc, exc.__traceback__),
         )
     try:
-        persist_operation_error_frame(ws, frame)
+        connection = getattr(ws, "scope", None)
+        caller = (connection.get("state") or {}).get("authority") if isinstance(connection, dict) else None
+        if not is_scoped_principal(caller):
+            persist_operation_error_frame(ws, frame)
     except Exception as store_exc:
         logger.critical(
             "[ws] user error persistence failed correlation_id=%s "
@@ -194,6 +214,7 @@ async def _run_command(ws, cmd: dict) -> None:
     """Run one frame's action and answer its failure on the wire."""
     from starlette.websockets import WebSocketDisconnect
     from openprogram.interfaces.server.rbac import authorize_ws_action
+    from openprogram.interfaces.server.remote_machines.forward import refusal
     from openprogram.interfaces.server.ws_errors import OperationError
 
     action = str(cmd.get("action") or "")
@@ -203,13 +224,23 @@ async def _run_command(ws, cmd: dict) -> None:
         action,
         cmd=cmd,
     )
+    if allowed:
+        reason = await refusal(ws, cmd)
+        allowed = reason is None
     if not allowed:
-        await ws.send_text(state.json.dumps({
+        denied = {
             "type": "error",
             "error": "forbidden",
             "action": action,
             "detail": reason or "forbidden",
-        }))
+        }
+        # Without the id of its transmission a client could not tell whether
+        # the answer is to this command or to an earlier one like it.
+        named = _refused_command_identity(cmd)
+        if named.get("request_id", "").strip():
+            denied.update((name, named[name]) for name in ("request_id", "session_id", "client_request_id")
+                          if name in named)
+        await ws.send_text(state.json.dumps(denied))
         return
 
     try:
@@ -251,6 +282,92 @@ async def _run_side_command(ws, cmd: dict, previous) -> None:
         _log.debug("side websocket action %r failed", cmd.get("action"), exc_info=True)
 
 
+async def _publish_focus_change(ws, previous: str | None) -> None:
+    """Tell the other Workers of a cluster which conversation this connection watches now."""
+    focus = getattr(ws, "_focused_session_id", None)
+    if focus == previous:
+        return
+    from .run_slots import _cluster_slot_sync_enabled, publish_ws_observer
+
+    if not _cluster_slot_sync_enabled():
+        return
+    if focus:
+        await state.asyncio.to_thread(publish_ws_observer, focus, True)
+    if previous:
+        with state._ws_lock:
+            still_local = any(
+                getattr(c, "_focused_session_id", None) == previous
+                for c in state._ws_connections
+            )
+        if not still_local:
+            await state.asyncio.to_thread(publish_ws_observer, previous, False)
+
+
+def _must_be_held(action: object, held) -> bool:
+    """Whether an ordered frame waits beside the connection instead of in its receive loop.
+
+    Until the services a Worker starts after its port are up, an action that
+    needs them waits, and the frames after it are the page's own: its
+    conversation list and the open conversation. Those go on. The frames that
+    wait keep their order, and once the services are up everything new joins
+    them until none is left.
+    """
+    from openprogram.operations.worker import services_ready
+
+    if services_ready.is_ready():
+        return held is not None and not held.done()
+    return action not in first_page.BEFORE_SERVICES
+
+
+async def _run_held_command(ws, cmd: dict, previous, ordered) -> None:
+    """An ordered frame that needs the services, after the held frames before it.
+
+    ``ordered`` is held while it runs, so it never runs beside a frame of the
+    receive loop: a listing begun before a ``create_project`` is answered
+    before it.
+    """
+    from openprogram.operations.worker import services_ready
+    from starlette.websockets import WebSocketDisconnect
+
+    if previous is not None:
+        await state.asyncio.wait([previous])
+    await services_ready.ready(timeout=first_page.SERVICES_WAIT_SECONDS)
+    try:
+        async with ordered:
+            focus = getattr(ws, "_focused_session_id", None)
+            await _run_command(ws, cmd)
+            await _publish_focus_change(ws, focus)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        # Answering the failure itself failed; the frame has nowhere to go.
+        _log.debug("held websocket action %r failed", cmd.get("action"), exc_info=True)
+
+
+async def _greet(ws) -> None:
+    """What a new connection is told without asking: the export this Worker
+    serves (a page of another one reloads), the provider and, once the first
+    page of this start has its conversations, the function list."""
+    from starlette.websockets import WebSocketDisconnect
+    from openprogram.interfaces.server.frontend import export_id
+
+    try:
+        build = await state.asyncio.to_thread(export_id)
+        await ws.send_text(state.json.dumps({"type": "frontend_build", "data": {"id": build}}))
+        provider = await state.asyncio.to_thread(state._get_provider_info)
+        await ws.send_text(state.json.dumps({"type": "provider_info", "data": provider}, default=str))
+        deadline = time.monotonic() + first_page.UNOPENED_SECONDS
+        while not first_page.served() and time.monotonic() < deadline:  # noqa: ASYNC110 - a threading.Event set from any thread
+            await state.asyncio.sleep(0.1)
+        functions = await state.asyncio.to_thread(state._discover_functions)
+        await ws.send_text(state.json.dumps({"type": "functions_list", "data": functions}, default=str))
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        # The connection answers what it is asked without them.
+        _log.warning("a new connection was not told the provider or the functions", exc_info=True)
+
+
 async def _websocket_handler(ws):
     """WebSocket endpoint for real-time chat streaming."""
     from starlette.websockets import WebSocketDisconnect
@@ -262,38 +379,24 @@ async def _websocket_handler(ws):
     ws = QueuedWebSocket(ws, state.asyncio.get_running_loop())
     ws.start()
 
-    with state._ws_lock:
-        state._ws_connections.append(ws)
-    from openprogram.interfaces.server.server_runtime.broadcasts import get_broadcast_topic_index
-
-    get_broadcast_topic_index().register(ws, getattr(ws, "subscribed_sessions", None))
     # Read-only actions in flight beside the ordered lane: the last task per
     # action (the next frame of that action waits for it) and all of them
     # (cancelled when the connection ends).
     side_lanes: dict = {}
     side_tasks: set = set()
+    # Ordered frames run one at a time; the latest of those waiting for the
+    # Worker's services, and through it the ones before (``_must_be_held``).
+    ordered = state.asyncio.Lock()
+    held = None
+    greeting = None
     try:
-        # Off the event loop and concurrent: a connecting page must not pay
-        # function discovery + provider probe serially before the handshake.
-        functions, provider_info = await state.asyncio.gather(
-            state.asyncio.to_thread(state._discover_functions),
-            state.asyncio.to_thread(state._get_provider_info),
-        )
-        await ws.send_text(state.json.dumps(
-            {"type": "functions_list", "data": functions}, default=str
-        ))
-        await ws.send_text(state.json.dumps(
-            {"type": "provider_info", "data": provider_info}, default=str
-        ))
-        # A page reconnecting to a worker that serves another export reloads.
-        from openprogram.interfaces.server.frontend import export_id
-        await ws.send_text(state.json.dumps(
-            {"type": "frontend_build", "data": {"id": export_id()}}
-        ))
         # What a client may rely on this Worker for (a stop that is never
         # refused as stale, a stop that names a send); a client keeps its
         # fallbacks for a Worker that does not say so. ``server`` says who
-        # the Worker is and every capability it has (``handshake``).
+        # the Worker is and every capability it has (``handshake``). It goes out
+        # before the socket is registered, so no broadcast comes first: a client
+        # would take that Worker for one that announces nothing and repeat a send
+        # under a new id.
         from openprogram.interfaces.server.handshake import server_identity
         from openprogram.runtime.execution.control.submission import CONTROL_CAPABILITIES
         await ws.send_text(state.json.dumps(
@@ -302,6 +405,14 @@ async def _websocket_handler(ws):
              "server": server_identity()}
         ))
 
+        with state._ws_lock:
+            state._ws_connections.append(ws)
+        from openprogram.interfaces.server.server_runtime.broadcasts import get_broadcast_topic_index
+
+        get_broadcast_topic_index().register(ws, getattr(ws, "subscribed_sessions", None))
+        # Beside the receive loop: the first function list of a start imports
+        # every Program, and the page's own frames do not wait for that.
+        greeting = state.asyncio.create_task(_greet(ws))
         # Keep alive — receive pings/messages
         while True:
             try:
@@ -346,21 +457,7 @@ async def _websocket_handler(ws):
                         _note_search(ws, cmd)
                     if action == "mark_session_read":
                         ws._focused_session_id = cmd.get("session_id") or None
-                        new_focus = getattr(ws, "_focused_session_id", None)
-                        if new_focus != prev_focus:
-                            from .run_slots import _cluster_slot_sync_enabled, publish_ws_observer
-
-                            if _cluster_slot_sync_enabled():
-                                if new_focus:
-                                    await state.asyncio.to_thread(publish_ws_observer, new_focus, True)
-                                if prev_focus:
-                                    with state._ws_lock:
-                                        still_local = any(
-                                            getattr(c, "_focused_session_id", None) == prev_focus
-                                            for c in state._ws_connections
-                                        )
-                                    if not still_local:
-                                        await state.asyncio.to_thread(publish_ws_observer, prev_focus, False)
+                        await _publish_focus_change(ws, prev_focus)
                     # Chained behind the previous frame of the same lane
                     # only; the receive loop goes on to the next frame.
                     while len(side_tasks) >= MAX_SIDE_TASKS:
@@ -378,22 +475,12 @@ async def _websocket_handler(ws):
                             side_lanes.pop(_key, None)
                     task.add_done_callback(_finish)
                     continue
-                await _run_command(ws, cmd)
-                new_focus = getattr(ws, "_focused_session_id", None)
-                if new_focus != prev_focus:
-                    from .run_slots import _cluster_slot_sync_enabled, publish_ws_observer
-
-                    if _cluster_slot_sync_enabled():
-                        if new_focus:
-                            await state.asyncio.to_thread(publish_ws_observer, new_focus, True)
-                        if prev_focus:
-                            with state._ws_lock:
-                                still_local = any(
-                                    getattr(c, "_focused_session_id", None) == prev_focus
-                                    for c in state._ws_connections
-                                )
-                            if not still_local:
-                                await state.asyncio.to_thread(publish_ws_observer, prev_focus, False)
+                if _must_be_held(action, held):
+                    held = state.asyncio.create_task(_run_held_command(ws, cmd, held, ordered))
+                    continue
+                async with ordered:
+                    await _run_command(ws, cmd)
+                    await _publish_focus_change(ws, prev_focus)
 
     except WebSocketDisconnect as e:
         # Normal client departure (refresh/close, codes 1000/1001/1005) —
@@ -404,15 +491,27 @@ async def _websocket_handler(ws):
         # structured + carries the traceback; never dumps a raw trace to stdout
         logging.getLogger("openprogram.interfaces.server").exception("[ws] connection error")
     finally:
+        if held is not None and not held.done():
+            # A send that arrived before the services were up still runs, as
+            # one the receive loop had taken would.
+            try:
+                await state.asyncio.wait([held])
+            except state.asyncio.CancelledError:
+                held.cancel()
+                raise
+        if greeting is not None:
+            side_tasks.add(greeting)
         for task in list(side_tasks):
             task.cancel()
         if side_tasks:
             await state.asyncio.gather(*side_tasks, return_exceptions=True)
+        runtime_facts.load_programs()
         from openprogram.programs._host.framework.interface import release
         release(ws)
         from openprogram.interfaces.server.websocket_actions.webtab import release_connection
 
         release_connection(ws)
+        await interface.application_windows(ws, {})
         from openprogram.interfaces.server.websocket_actions import embedded_window
 
         await state.asyncio.to_thread(embedded_window.release_ws, ws)
@@ -611,18 +710,29 @@ def _validate_file_request(cmd: dict, action: str) -> None:
             raise OperationError("invalid_request", scope="system")
 
 
+def _refused_command_identity(cmd: dict) -> dict[str, str]:
+    """Expose only bounded identifiers to the socket whose command was refused."""
+    from openprogram.interfaces.server.ws_errors import safe_operation_metadata
+
+    if not isinstance(cmd, dict):
+        return {}
+    return {name: value for name in ("action", "session_id", "request_id", "client_request_id", "command_id")
+            if (value := safe_operation_metadata(cmd.get(name))) is not None}
+
+
 async def _handle_ws_command(ws, cmd: dict):
     """Handle a WebSocket command from the client."""
     if state._server_stopping.is_set():
         await ws.send_text(state.json.dumps({"type": "action_error", "data": {
             "code": "worker_stopping", "message": "OpenProgram is restarting. Reconnect before continuing.",
+            **_refused_command_identity(cmd),
         }}))
         return
     from openprogram.operations.self_update.verification.ui_checks import permits_ws_command
     if not permits_ws_command(ws, cmd):
         await ws.send_text(state.json.dumps({
             "type": "action_error",
-            "data": {"code": "ui_verification_active"},
+            "data": {"code": "ui_verification_active", **_refused_command_identity(cmd)},
         }))
         return
     from openprogram.interfaces.server.ws_errors import safe_operation_metadata

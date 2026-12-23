@@ -4,7 +4,7 @@ import { sessionHistory } from "../../tabs/navigation/session-history";
 import { webTabId } from "@/lib/tabs/center-tab-ids";
 import { findCenterTabGroup } from "@/lib/tabs/center-tab-groups";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import { clampPipRectAspect, placePipRect, type PipPlacement } from "./web-tab-pip-geometry";
+import { clampPipRectAspect, placePipRect, type PipBox, type PipPlacement } from "./web-tab-pip-geometry";
 
 export { startWebTabCaptureLoop } from "./web-tab-capture-loop";
 export {
@@ -16,7 +16,7 @@ export {
   placePipRect,
   resizePipRect,
 } from "./web-tab-pip-geometry";
-export type { PipPlacement, PipResizeDir } from "./web-tab-pip-geometry";
+export type { PipBox, PipPlacement, PipResizeDir } from "./web-tab-pip-geometry";
 
 /** Ephemeral picture-in-picture host for an agent-opened WebTab.
  *  Not persisted — closing the preview or expanding to split/fullscreen
@@ -78,7 +78,7 @@ export const useWebTabPip = create<{
    *  changes. */
   rect: WebTabPipRect | null;
   /** The pane box last reported to followPipBox. */
-  rectBox: WebTabPipRect | null;
+  rectBox: PipBox | null;
   /** The user's placement `rect` is derived from, and the rect it was last
    *  derived as (`shown`). A `rect` other than `shown` is a new placement. */
   placement: PipPlacementState | null;
@@ -88,8 +88,8 @@ export const useWebTabPip = create<{
   docked: boolean;
   /** A free drag is close enough to the column to drop into it. */
   dockHover: boolean;
-  /** The column's slot for the preview, while the owner's graph shows it. */
-  dockSlot: HTMLElement | null;
+  /** The slot and conversation bound by one React commit, in chat or graph. */
+  dockSlot: { element: HTMLElement; sessionId: string } | null;
   /** Folding into the composer's web page chip before it closes, or
    *  unfolding out of it as it opens (web-tab-pip-motion.ts). */
   closing: { branchId: string | null; targetId: string | null } | null;
@@ -352,7 +352,7 @@ export function pipPresentationSize(
 export function pipChatRect(
   rect: WebTabPipRect | null,
   expanded: boolean,
-  box: WebTabPipRect,
+  box: PipBox,
   expandedSize: { width: number; height: number } | null = null,
 ): WebTabPipRect {
   const size = pipPresentationSize(rect, expanded, expandedSize);
@@ -360,23 +360,24 @@ export function pipChatRect(
     ? { x: rect.x, y: rect.y }
     : {
       x: box.x + Math.max(0, box.width - size.width - 12),
-      // Under the pane's top-right controls (16px + a 66px strip) with
-      // a 16px gap (chat/center-pane.css .chat-view-controls): 98px from
-      // the pane's top, and `box` already starts containerBox's 22px in.
-      y: box.y + 76,
+      // Under the pane's own controls; where none are shown, where they would end.
+      y: box.y + (box.corner?.height ?? 76),
     };
   return clampPipRect({ ...origin, ...size }, box);
 }
 
 export function clampPipRect(
   rect: WebTabPipRect,
-  box: WebTabPipRect,
+  box: PipBox,
 ): WebTabPipRect {
   return clampPipRectAspect(rect, box, PIP_MIN_WIDTH, PIP_MIN_HEIGHT);
 }
 
 const sameRect = (a: WebTabPipRect, b: WebTabPipRect) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+export const samePipBox = (a: PipBox, b: PipBox) =>
+  sameRect(a, b) && a.corner?.width === b.corner?.width && a.corner?.height === b.corner?.height;
 
 const PIP_FIT = { minWidth: PIP_MIN_WIDTH, minHeight: PIP_MIN_HEIGHT };
 
@@ -391,9 +392,9 @@ const PIP_FIT = { minWidth: PIP_MIN_WIDTH, minHeight: PIP_MIN_HEIGHT };
  *  placement; it was placed in the box last reported (`rectBox`), or in
  *  `box` when this is the first measurement. With `hold` (a drag owns the
  *  place) only the box and the placement are remembered. */
-export function followPipBox(box: WebTabPipRect, clamp: boolean, hold = false): void {
+export function followPipBox(box: PipBox, clamp: boolean, hold = false): void {
   const { rect, rectBox, placement } = useWebTabPip.getState();
-  const boxChanged = !rectBox || !sameRect(rectBox, box);
+  const boxChanged = !rectBox || !samePipBox(rectBox, box);
   if (!rect) {
     if (boxChanged || placement) useWebTabPip.setState({ rectBox: box, placement: null });
     return;

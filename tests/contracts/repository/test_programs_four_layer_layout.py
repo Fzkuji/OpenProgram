@@ -36,7 +36,7 @@ HOST = {
 HOST_UI = {
     "__init__.py", "audio.py", "bindings.py", "catalog.py", "catalog_store.py", "driver.py", "export.py",
     "host_calls.py", "loader.py", "resource_provider.py", "runner.py", "scaffold.py", "service.py",
-    "state.py",
+    "state.py", "windows.py",
 }
 
 

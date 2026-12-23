@@ -73,6 +73,7 @@ from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
 from .conversion import REF_PREFIX, GatewayError
+from .native import client_options
 
 #: The kinds of model ``/v1/models`` lists (magpie ``listKind``).
 KINDS = ("chat", "image", "video", "embedding", "rerank")
@@ -546,10 +547,8 @@ async def _send(method: str, url: str, *, headers: dict[str, str], json_body: An
     """One call to a vendor: ``(status, body, content type)``."""
     import httpx
 
-    from openprogram.host.security.safe_http import safe_async_client
-    from openprogram.host.security.url_policy import normalize_origin
-    async with safe_async_client("provider.configured_api", configured_origin=normalize_origin(url),
-                                 timeout=httpx.Timeout(timeout, connect=30.0), overall_timeout=timeout) as client:
+    from openprogram.host.security.safe_http import configured_safe_async_client
+    async with configured_safe_async_client("provider.configured_api", url, **client_options(timeout)) as client:
         try:
             reply = await client.request(method, url, headers=headers, json=json_body, data=data, files=files,
                                          params=params)

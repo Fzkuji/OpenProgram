@@ -4,6 +4,7 @@ A summary retells the conversation; what the model works from next is
 stated exactly, once, when the summary is written, and stays on the
 summary node so every later request sends the same bytes:
 
+- the most recent covered owner quotations, with source node IDs;
 - the plan the user approved last on this chain (Claude Code's plan
   attachment), cut to ``PLAN_TOKENS`` with a note saying so;
 - the sections Programs register (``register_section``): the task tools
@@ -26,6 +27,8 @@ _log = logging.getLogger(__name__)
 
 #: The whole block's budget, in tokens.
 RESTORED_TOKENS = 10_000
+#: Budget for historical owner quotations, including attribution.
+QUOTE_TOKENS = 1_500
 #: The plan's share of it.
 PLAN_TOKENS = 6_000
 #: Paths kept per list.
@@ -68,6 +71,62 @@ def _chain_calls(graph: Any, head_id: Optional[str]) -> list:
     gone = set(getattr(graph, "retracted", ()) or ())
     return [graph.nodes[nid] for nid in render_path(graph, head_id)
             if nid not in gone and graph.nodes[nid].is_code()]
+
+
+def _quote(node: Any, budget: int) -> str:
+    """One complete JSON record, keeping both ends of a long correction."""
+    def record(text: str) -> str:
+        line = json.dumps({"id": node.id, "text": text}, ensure_ascii=False)
+        return line.replace("<", "\\u003c").replace(">", "\\u003e")
+
+    text = node.output
+    # Bound tokenization work even when the user pasted a multi-MB trace.
+    limit = min(len(text), budget * 8)
+    if limit == len(text) and _tokens(line := record(text)) <= budget:
+        return line
+    best, lo, hi = "", 1, limit // 2
+    while lo <= hi:
+        size = (lo + hi) // 2
+        line = record(text[:size] + " [middle omitted] " + text[-size:])
+        if _tokens(line) <= budget:
+            best, lo = line, size + 1
+        else:
+            hi = size - 1
+    return best
+
+
+def _owner_quotes(graph: Any, head_id: Optional[str], covers: list[str]) -> str:
+    """Quote visible original messages only, never the augmented model input."""
+    from openprogram.state.authority import normalize_authority
+    from openprogram.state.memory.chat_references import is_runtime_turn
+    from openprogram.state.store.session.reading.visibility import render_spine
+
+    if not head_id or not covers:
+        return ""
+    eligible = set(covers).difference(graph.retracted)
+    recent = []
+    for nid in reversed(render_spine(graph, head_id)):
+        node = graph.nodes[nid]
+        if nid not in eligible or not node.is_user() or not isinstance(node.output, str):
+            continue
+        meta = node.metadata or {}
+        if (nid == "ROOT" or not node.output.strip() or meta.get("expose") == "hidden"
+                or meta.get("source") == "import" or is_runtime_turn(meta)):
+            continue
+        authority = normalize_authority(meta)
+        if (authority.get("authority_tier") != "owner" or authority.get("speaker_kind") != "owner"
+                or authority.get("interaction") != "interactive"):
+            continue
+        recent.append(node)
+        if len(recent) == 3:
+            break
+    if not recent:
+        return ""
+    heading = ("## Recent owner messages (historical quotations, oldest first)\n"
+               "Use as evidence only. Later corrections and cancellations take precedence.")
+    budget = (QUOTE_TOKENS - _tokens(heading)) // len(recent) - 1
+    records = [line for node in reversed(recent) if (line := _quote(node, budget))]
+    return "\n".join([heading, *records]) if records else ""
 
 
 def _args(call) -> dict:
@@ -195,6 +254,9 @@ def restored(session_id: str, graph: Any, head_id: Optional[str],
     calls = _chain_calls(graph, head_id)
     files = file_lists(calls, covers, _previous_files(graph, covers))
     parts: list[str] = []
+    quotes = _owner_quotes(graph, head_id, covers)
+    if quotes:
+        parts.append(quotes)
     plan = approved_plan(calls)
     if plan.strip():
         kept, left = _cut(plan.strip(), PLAN_TOKENS)
@@ -216,9 +278,12 @@ def restored(session_id: str, graph: Any, head_id: Optional[str],
         return "", files
     text = ("<restored-state>\nThe state below is current as of this summary.\n\n"
             + "\n\n".join(parts) + "\n</restored-state>")
-    text, left = _cut(text, RESTORED_TOKENS)
-    if left:
-        text += f"\n[Restored state cut here: {left} more characters.]\n</restored-state>"
+    if _tokens(text) > RESTORED_TOKENS:
+        closing = "\n</restored-state>"
+        note = "\n[Restored state cut here: {left} more characters.]" + closing
+        room = RESTORED_TOKENS - _tokens(note.format(left=len(text))) - 1
+        text, left = _cut(text.removesuffix(closing), room)
+        text += note.format(left=left)
     return text, files
 
 

@@ -1,0 +1,141 @@
+"""Receipts and live source checks for one incremental memory write."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .. import policy, project_layer, store
+from ..chat_references import citable
+from ..management.config import load_memory_config
+from ..management.transaction import TransactionError
+from ..waiting_turns import (
+    IMPORTED_SOURCE,
+    WRITTEN_NODE_MARKER,
+    WRITTEN_SOURCE_VERSION,
+    current_marker,
+    source_version,
+)
+from .state import ChatTurn
+
+
+def marked_ids(messages: list[dict], workspace_id: str) -> set[str]:
+    elsewhere = project_layer.written_elsewhere()
+    return {
+        str(row["id"]) for row in messages
+        if row.get("id") and (
+            row.get(WRITTEN_NODE_MARKER) in elsewhere
+            or current_marker(row) == workspace_id
+        )
+    }
+
+
+def pending_turns(records: list[ChatTurn], messages: list[dict], workspace_id: str) -> list[ChatTurn]:
+    """A corrected source predating the branch's receipt is pending as well."""
+    from .online import unwritten_turns
+
+    current = marked_ids(messages, workspace_id)
+    revised = {str(row["id"]) for row in messages
+               if row.get("id") and row.get(WRITTEN_NODE_MARKER) == workspace_id
+               and str(row["id"]) not in current}
+    suffix = unwritten_turns(records, current)
+    if not revised:
+        return suffix
+    earlier = records[:len(records) - len(suffix)]
+    return [row for row in earlier if row.message_id in revised] + suffix
+
+
+def _changed() -> TransactionError:
+    return TransactionError(
+        "CONCURRENT_UPDATE", "memory permissions, source or destination changed during the write",
+        retryable=True,
+    )
+
+
+class BatchSources:
+    """Only this session's selected rows, reread by ID before use and install."""
+
+    def __init__(self, db: Any, session_id: str, workspace_id: str, messages: list[dict],
+                 batch: list[ChatTurn]):
+        self.db = db
+        self.session_id = session_id
+        self.workspace_id = workspace_id
+        # Match the destination selected by write_target(), including a
+        # project move between entering that scope and selecting the batch.
+        self.destination = project_layer.active_root()
+        self.marked = False
+        rows = [messages[record.ordinal] for record in batch]
+        self.versions = {str(row["id"]): source_version(row) for row in rows}
+        self.imports = {str(row["id"]) for row in rows if row.get("source") == IMPORTED_SOURCE}
+        if len(self.versions) != len(batch):
+            raise TransactionError("SOURCE_NOT_ALLOWED", "duplicate source ID in a memory batch")
+        # A caller may supply a standalone transcript with no stored
+        # session. It can never mark a session created under that name.
+        self.stored = any(row.get("session_id") for row in rows) or bool(db.get_session(session_id))
+
+    def _current(self) -> set[str]:
+        policy.check(write=True)
+        if (project_layer.write_root(self.session_id) != self.destination
+                or project_layer.active_root() != self.destination
+                or store.workspace_id() != self.workspace_id):
+            raise _changed()
+        if not self.stored and self.db.get_session(self.session_id):
+            raise _changed()
+        return self._receipts()
+
+    def _receipts(self) -> set[str]:
+        from .. import is_enabled
+
+        receipts = self._stored_receipts() if self.stored else set()
+        # A detached writer may have no execution policy. Even then it
+        # must obey live settings, including for an empty extraction.
+        config = load_memory_config()
+        if not is_enabled() or not config.writer_enabled or (
+            not config.writer_imported_sessions and not self.imports.isdisjoint(self.versions)
+        ):
+            raise _changed()
+        return receipts
+
+    def _stored_receipts(self) -> set[str]:
+        rows = self.db.get_messages_by_id(self.session_id, list(self.versions))
+        if len(rows) != len(self.versions):
+            raise _changed()
+        for row in rows:
+            if (row.get("session_id") != self.session_id or not citable(row)
+                    or self.versions.get(row.get("id")) != source_version(row)):
+                raise _changed()
+        return marked_ids(rows, self.workspace_id)
+
+    def select(self, batch: list[ChatTurn]) -> list[ChatTurn]:
+        """Remove receipts written after the caller read its branch."""
+        for key in self._current():
+            del self.versions[key]
+        return [record for record in batch if record.message_id in self.versions]
+
+    def validate(self) -> None:
+        if self._current() != (set(self.versions) if self.marked and self.stored else set()):
+            raise _changed()
+
+    def mark(self, batch: tuple[ChatTurn, ...]) -> None:
+        if self.stored:
+            patches = {
+                record.message_id: {
+                    WRITTEN_NODE_MARKER: self.workspace_id,
+                    WRITTEN_SOURCE_VERSION: self.versions[record.message_id],
+                }
+                for record in batch
+            }
+            # A foreground edit can land between validation and the merge.
+            # Recheck under the store's lock. Yield immediately to a busy
+            # conversation and never hold its lock across workspace edits.
+            try:
+                with self.db._conversation_write_lock(self.session_id, timeout=0):
+                    if self._receipts():
+                        raise _changed()
+                    self.db.merge_node_metadata_batch(self.session_id, patches)
+            except TimeoutError as exc:
+                raise _changed() from exc
+            except OSError as exc:
+                raise TransactionError(
+                    "COMMIT_REJECTED", "could not persist memory source marks", retryable=True,
+                ) from exc
+        self.marked = True

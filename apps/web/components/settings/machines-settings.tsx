@@ -15,7 +15,7 @@
  * open composers refresh their picker.
  */
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronRight, MoreHorizontal, Smartphone } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -65,6 +65,39 @@ export function summary(machine: MachineInfo, kinds: ReturnType<typeof useMachin
       : text("Another OpenProgram · its projects are in your sidebar", "另一台 OpenProgram · 它的项目在侧边栏里");
   }
   return machine.connection ? connectionSummary(machine.connection, kinds, locale) : "";
+}
+
+/** Build per-device summary lines, appending a short ID suffix whenever two
+ *  devices share the exact same display name and base summary. */
+export function machineSummaries(
+  items: readonly MachineInfo[],
+  kinds: ReturnType<typeof useMachines.getState>["kinds"],
+  locale: string,
+  text: Text,
+): Map<string, string> {
+  const baseById = new Map<string, string>();
+  const keyCounts = new Map<string, number>();
+  for (const machine of items) {
+    const base = summary(machine, kinds, locale, text);
+    baseById.set(machine.id, base);
+    if (machine.id !== LOCAL_ID) {
+      const key = `${machine.name.trim().toLowerCase()}|${base.trim().toLowerCase()}`;
+      keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1);
+    }
+  }
+  const result = new Map<string, string>();
+  for (const machine of items) {
+    const base = baseById.get(machine.id) ?? "";
+    if (machine.id === LOCAL_ID) {
+      result.set(machine.id, base);
+      continue;
+    }
+    const key = `${machine.name.trim().toLowerCase()}|${base.trim().toLowerCase()}`;
+    const duplicate = (keyCounts.get(key) ?? 0) > 1;
+    const shortId = machine.id.slice(0, 8);
+    result.set(machine.id, duplicate && shortId ? (base ? `${base} · #${shortId}` : `#${shortId}`) : base);
+  }
+  return result;
 }
 
 function stateText(machine: MachineInfo, text: Text): string {
@@ -188,6 +221,7 @@ export function MachinesSettings() {
 
   const ready = permissionsReady(access.data?.capabilities);
   const missing = switchable(access.data?.capabilities ?? []).filter((row) => row.status !== "granted").length;
+  const summaries = useMemo(() => machineSummaries(items, kinds, locale, text), [items, kinds, locale, text]);
 
   return (
     <SettingsPage
@@ -215,7 +249,7 @@ export function MachinesSettings() {
                   {local ? text("This computer", "这台电脑") : machine.name}
                 </span>
                 <span className="truncate text-fs-sm text-text-muted">
-                  {summary(machine, kinds, locale, text)}
+                  {summaries.get(machine.id) ?? summary(machine, kinds, locale, text)}
                 </span>
                 {st ? (
                   <span className={cn("text-fs-xs [overflow-wrap:anywhere]", st.ok ? "text-accent-green" : "text-danger-soft")}>

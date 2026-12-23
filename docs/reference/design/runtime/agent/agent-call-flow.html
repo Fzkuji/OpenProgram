@@ -72,6 +72,15 @@
 </table>
 </details>
 
+<h2>Tool identity and recovery</h2>
+<p>Each tool call needs a unique, nonempty ID within its decision. The dispatcher checks all IDs before running a batch. The journal rejects a receipt for a different call and any attempt to overwrite a completed result.</p>
+<p>The execution layer owns the call ID check shared by dispatch and journal replay. The permissions layer owns file reservations so a tool that passes approval shares the same reservation and write counter as other calls. The Worker loads the step cache and subagent budget tracker only when an operation needs them.</p>
+<p>An interrupted file edit can run again only if the target and any staged source are unchanged. The journal checks the resolved paths, file identities, timestamps and content digests. Missing or unreliable evidence leaves the outcome unknown.</p>
+<p>A durable workflow binds its step key to the action, effect classification and input digest. Dispatch precedes invocation. A committed receipt supplies the result. The runtime verifies the parent, child, workflow and input before accepting a child result.</p>
+<p>In a workflow DAG, <code translate="no">deps</code> contains direct dependencies. Both <code translate="no">outputs</code> and the condition predicate receive only the step's declared ancestors, in declaration order. Completing an independent branch earlier during recovery leaves the step's input and digest unchanged.</p>
+<p>Only pure and idempotent steps permit automatic retries or cross-execution caching. For other steps, losing a receipt requires explicit resolution. The same rule applies to compensation.</p>
+<p>Compensating an operation does not make it repeatable. The workflow persists its compensation epoch with the retry count. Only an allowed retry after compensation changes the epoch. Step receipts and signals share that epoch across suspension and restart.</p>
+
 <h2>Implementation status</h2>
 <p>Done: paired llm-node write, callable path, <code translate="no">stream_fn</code>, <code translate="no">usage</code>, <code translate="no">blocks</code> and <code translate="no">status</code> on close. The record is written by two pairs of the same shape; one primitive is designed, not adopted by the dispatcher.</p>
 <table class="stack">

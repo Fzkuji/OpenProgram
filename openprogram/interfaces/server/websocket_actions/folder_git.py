@@ -1,11 +1,22 @@
 """Folder Git WS actions — the composer's per-folder git pills.
 
-Wire format (every reply echoes ``path`` so concurrent pills each
-pick up their own answer)::
+Wire format (every reply echoes ``path``; the two reads also echo
+``request_id`` and ``action``, by which the web matches them)::
 
     in   {"action": "git_folder_status", "path": "/abs",
           "include_branches"?: bool, "include_pr"?: bool}
     out  {"type": "git_folder_status", "data": {"path", "status"}}
+
+Without ``include_branches`` the status is the pill's summary: no
+worktrees, default branch, remote or ``gh``. ``include_pr`` adds a network
+request to it; only a page from before ``git_folder_pull_request`` asks so.
+
+    in   {"action": "git_folder_pull_request", "path": "/abs", "branch": "name", "asked"?: true}
+    out  {"type": "git_folder_pull_request",
+          "data": {"path", "branch", "pr": {...} | null, "asks_keychain"?: true}}
+
+``asked`` says that the person asked for it. Without it nothing is looked up
+where ``gh`` would take its token from macOS' keychain (``asks_keychain``).
 
     in   {"action": "git_switch_branch", "path": "/abs",
           "branch": "name", "create"?: bool, "carry"?: bool}
@@ -24,14 +35,15 @@ every refusal frame may carry them.
           "data": {"path", "ok", "url"?, "number"?, "existing"?, "error"?}}
 
 The logic lives in :mod:`openprogram.state.worktree.folder_git`; this module
-only moves it off the event loop and frames the replies.
+only moves it off the event loop (:mod:`.git_reads`) and frames the replies.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from typing import Any
+
+from .git_reads import run_git, shared_git_read
 
 
 async def _reply(ws, frame_type: str, data: dict[str, Any]) -> None:
@@ -42,21 +54,45 @@ async def handle_git_folder_status(ws, cmd: dict) -> None:
     from openprogram.state.worktree import folder_git
 
     path = cmd.get("path")
-    status = await asyncio.to_thread(
-        folder_git.folder_status,
-        path,
-        include_branches=bool(cmd.get("include_branches")),
-        include_pr=bool(cmd.get("include_pr")),
-    )
-    await _reply(ws, "git_folder_status", {"path": path, "status": status})
+    branches = bool(cmd.get("include_branches"))
+    pr = bool(cmd.get("include_pr"))
+    status = await shared_git_read(("status", str(path), branches, pr), str(path), lambda: folder_git.folder_status(
+        path, include_branches=branches, include_pr=pr and not folder_git.gh_asks_keychain(), summary=not (branches or pr),
+    ))
+    await _reply(ws, "git_folder_status", {"path": path, "status": status, **_echo(cmd)})
 
 
-async def _mutation(ws, cmd: dict, frame_type: str, call) -> None:
+async def handle_git_folder_pull_request(ws, cmd: dict) -> None:
+    from openprogram.state.worktree import folder_git
+
+    path, branch = cmd.get("path"), cmd.get("branch")
+    asked = cmd.get("asked") is True
+
+    def read() -> dict[str, Any]:
+        # A menu that opened is not the person asking for what gh keeps in their keychain.
+        if not asked and folder_git.gh_asks_keychain():
+            return {"pr": None, "asks_keychain": True}
+        try:
+            return {"pr": folder_git.open_pull_request(path, branch)}
+        except folder_git.FolderGitError:
+            return {"pr": None}
+
+    found = await shared_git_read(("pull_request", str(path), str(branch), asked), f"{path}\x00github", read)
+    await _reply(ws, "git_folder_pull_request", {"path": path, "branch": branch, **found, **_echo(cmd)})
+
+
+def _echo(cmd: dict) -> dict[str, Any]:
+    return {"request_id": cmd.get("request_id"), "action": cmd.get("action")}
+
+
+async def _mutation(ws, cmd: dict, frame_type: str, call, *, network: bool = False) -> None:
     from openprogram.state.worktree.folder_git import FolderGitError
 
     path = cmd.get("path")
     try:
-        result = await asyncio.to_thread(call)
+        # A lane of its own: a switch does not wait for the folder's status
+        # reads, nor either of them for a push.
+        result = await run_git(f"{path}\x00{'github' if network else 'change'}", call)
     except FolderGitError as exc:
         await _reply(ws, frame_type, {"path": path, "ok": False, **exc.as_dict()})
         return
@@ -129,7 +165,7 @@ async def handle_git_create_pr(ws, cmd: dict) -> None:
         worktree_id = cmd.get("worktree_id")
         if isinstance(worktree_id, str) and worktree_id.strip():
             mgr = get_manager()
-            wt = await asyncio.to_thread(mgr.get_worktree, worktree_id.strip())
+            wt = await run_git(f"{path}\x00github", mgr.get_worktree, worktree_id.strip())
             if wt is not None and not _worktree_allowed_for_authority(wt, _ws_authority(ws)):
                 await _reply(
                     ws,
@@ -143,7 +179,8 @@ async def handle_git_create_pr(ws, cmd: dict) -> None:
                 )
                 return
             try:
-                res = await asyncio.to_thread(
+                res = await run_git(
+                    f"{path}\x00github",
                     open_verified_worktree_pr,
                     mgr,
                     worktree_id.strip(),
@@ -192,11 +229,12 @@ async def handle_git_create_pr(ws, cmd: dict) -> None:
 
         if isinstance(path, str) and path.strip():
             try:
-                repo_root = await asyncio.to_thread(folder_git._require_repo, path)
+                repo_root = await run_git(f"{path}\x00github", folder_git._require_repo, path)
             except FolderGitError as exc:
                 await _reply(ws, "git_pr_created", {"path": path, "ok": False, **exc.as_dict()})
                 return
-            preflight = await asyncio.to_thread(
+            preflight = await run_git(
+                f"{path}\x00github",
                 verify_repo_for_pr,
                 repo_root,
                 base_branch=cmd.get("base") if isinstance(cmd.get("base"), str) else None,
@@ -217,16 +255,17 @@ async def handle_git_create_pr(ws, cmd: dict) -> None:
             await _mutation(ws, cmd, "git_pr_created", lambda: {
                 **folder_git.create_pull_request(cmd.get("path"), base=cmd.get("base")),
                 "verification": preflight,
-            })
+            }, network=True)
             return
 
     await _mutation(ws, cmd, "git_pr_created", lambda: folder_git.create_pull_request(
         cmd.get("path"), base=cmd.get("base"),
-    ))
+    ), network=True)
 
 
 ACTIONS = {
     "git_folder_status": handle_git_folder_status,
+    "git_folder_pull_request": handle_git_folder_pull_request,
     "git_switch_branch": handle_git_switch_branch,
     "git_create_worktree": handle_git_create_worktree,
     "git_create_pr": handle_git_create_pr,

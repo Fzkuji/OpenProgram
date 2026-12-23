@@ -2,7 +2,11 @@
 from __future__ import annotations
 import time
 
+from openprogram.host._platform import background_passes
 from openprogram.runtime.jobs.runner import shared
+
+#: How often the conversation registry is compared with the logs.
+_REGISTRY_SWEEP_SECS = 60.0
 
 
 class RecoveryOperations:
@@ -125,7 +129,25 @@ class RecoveryOperations:
                 )
 
 
-    def _reconcile_resources(self) -> None:
+    def _reconcile_legacy_jobs(self) -> None:
+        """End the Jobs from before admissions that a previous process left
+        running, and the cards that show them: one walk over the Job records."""
+        try:
+            legacy_orphans: list[shared.Job] = []
+            shared._store_reconcile(
+                legacy_only=True,
+                on_reconciled=legacy_orphans.append,
+            )
+            for orphan in legacy_orphans:
+                self._broadcast_job_status(orphan)
+                self._update_attach_card(orphan, error_text=orphan.error)
+        except Exception:
+            # Orphans stay as they were until the next start.
+            shared._log.warning("legacy orphan jobs not reconciled", exc_info=True)
+
+
+    def _reconcile_resources(self, *, open_only: bool = False) -> None:
+        """One repair pass; ``open_only`` leaves ended Jobs to the next whole pass."""
         self._reconcile_execution_waits()
         # Canonical terminal state may have committed immediately before a
         # projection write failed.  Retry it before admission reconciliation;
@@ -137,7 +159,7 @@ class RecoveryOperations:
             shared._log.exception("failed to reconcile execution resource intents")
         self._repair_paused_canonical_resources()
         self._reconcile_terminal_dispatch_barriers()
-        projected_pending = self._project_existing_canonical_terminals()
+        projected_pending = self._project_existing_canonical_terminals(open_only=open_only)
         for job_id, session_id in projected_pending:
             job = shared._store_load(session_id, job_id)
             if job is not None and shared.is_terminal(job.status):
@@ -445,6 +467,19 @@ class RecoveryOperations:
             else:
                 shared._log.exception("self-update restart reconciliation failed")
 
+    def _report_recovered_runs(self) -> None:
+        """Tell the clients about the runs startup recovery found cut off.
+
+        The port answers loads before recovery, and those name such a run as
+        running; recovery itself announces nothing.
+        """
+        from openprogram.runtime.execution.recovery.restart import report_recovered
+
+        try:
+            report_recovered(self, self.__dict__.pop("_recovered_sessions", ()))
+        except Exception:
+            shared._log.exception("recovered runs were not reported")
+
     def _reconcile_loop(self) -> None:
         """Repair passes, woken by changes instead of every few seconds.
 
@@ -454,8 +489,14 @@ class RecoveryOperations:
         are at least ``_RECONCILE_SECS`` apart, which is how often they ran
         before whether anything had changed or not.
         """
+        self._report_recovered_runs()
         if self._shutdown_event.wait(shared._RECONCILE_SECS):
             return
+        if self._stored_jobs_later:
+            try:
+                self._migrate_orphan_job_projections(self.list_jobs())
+            except Exception:
+                shared._log.exception("stored Job records were not reconciled")
         while not self._shutdown_event.is_set():
             started = time.monotonic()
             self._reconcile_wake.clear()
@@ -468,10 +509,33 @@ class RecoveryOperations:
                 due = None
             if due is not None:
                 timeout = min(timeout, max(0.0, due - time.time()))
-            self._reconcile_wake.wait(timeout)
+            changed = background_passes.wait(self._reconcile_wake, timeout)
             rest = shared._RECONCILE_SECS - (time.monotonic() - started)
-            if rest > 0 and self._shutdown_event.wait(rest):
-                return
+            if rest > 0:
+                background_passes.rest()
+                if self._shutdown_event.wait(rest):
+                    return
+                background_passes.woke("signal" if changed else "interval")
+
+    def _sweep_registry(self) -> None:
+        """Compare the conversation registry with the logs, at most once a minute.
+
+        The first time waits until a client has its conversation list, or for
+        a minute when none asks, so it takes no time from that list.
+        """
+        from openprogram.state.store.session import default_store
+        from openprogram.state.store.session.session_store.index import first_list_served
+
+        now = time.monotonic()
+        since = self.__dict__.setdefault("_registry_swept_at", now)
+        waits = self.__dict__.get("_registry_swept") or not first_list_served.is_set()
+        if waits and now - since < _REGISTRY_SWEEP_SECS:
+            return
+        self._registry_swept, self._registry_swept_at = True, now
+        try:
+            default_store().reconcile_index()
+        except Exception:
+            shared._log.exception("the conversation registry was not compared with the logs")
 
     def _reconcile_pass(self) -> None:
         self._reconcile_resources()
@@ -486,5 +550,6 @@ class RecoveryOperations:
             release_idle_run_rows(shared._IDLE_RUN_ROWS_MEMORY_SECS)
         except Exception:
             shared._log.exception("idle sessions were not released from memory")
+        self._sweep_registry()
         self._reconcile_self_updates()
 

@@ -28,7 +28,9 @@ class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){const req
  window.requests++;window.pending++;window.maxPending=Math.max(window.maxPending,window.pending);
  const index=v=>Number(v.slice(1));
  const start=req.history_before?Math.max(0,index(req.history_before)-50):req.history_after?index(req.history_after)+1:req.history_around?Math.max(0,index(req.history_around)-25):total-50;
- setTimeout(()=>{window.pending--;this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session_history_page',data:{id:'large',action:'load_session',request_id:req.request_id,...asWire(result(start))}})}));},120);
+ const reply=()=>{window.pending--;this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session_history_page',data:{id:'large',action:'load_session',request_id:req.request_id,...asWire(result(start))}})}));};
+ if(window.holdOlder&&req.history_before){window.holdOlder=false;window.releaseOlder=reply;}
+ else setTimeout(reply,120);
 }}
 window.WebSocket=Socket;window.latestRequests=0;window.requests=0;window.pending=0;window.maxPending=0;setSocket(new Socket());
 runtimeState.currentSessionId='large';const initial=result(total-50);runtimeState.conversations.large={id:'large',messages:initial.messages};
@@ -57,14 +59,21 @@ let root=createRoot(document.getElementById('messages-mount'));root.render(<Quer
                 page.evaluate("document.getElementById('chatArea').scrollTop=0")
                 page.wait_for_function('(previous)=>window.stats().start<previous',arg=previous)
             assert page.evaluate('window.stats().after') is None
-            page.evaluate("document.getElementById('chatArea').scrollTop=0")
-            page.wait_for_function('window.pending===1 || window.stats().after')
-            latest_before=page.evaluate('window.latestRequests')
-            needed_latest=page.evaluate('!!(window.stats().after || window.stats().loading || window.pending)')
+            # Keep the seventh page in flight through Jump. It must neither
+            # block a local jump nor evict the newest page when it lands.
+            page.evaluate("window.holdOlder=true;document.getElementById('chatArea').scrollTop=0")
+            page.wait_for_function("window.pending===1 && window.stats().loadingDirection==='older' && !!window.releaseOlder")
+            latest_before = page.evaluate('window.latestRequests')
             page.get_by_role('button',name='Jump to latest',exact=True).click()
-            page.wait_for_function('window.stats().end===300000 && window.pending===0')
-            if needed_latest:
-                assert page.evaluate('window.latestRequests')>latest_before
+            at_end = "()=>{const a=document.getElementById('chatArea');return Math.abs(a.scrollHeight-a.scrollTop-a.clientHeight)<3}"
+            page.wait_for_function(at_end)
+            assert page.evaluate("window.pending") == 1
+            assert page.evaluate("window.latestRequests") == latest_before
+            page.evaluate("window.releaseOlder()")
+            page.wait_for_function('window.stats().end===300000 && window.pending===0 && !window.stats().loading')
+            page.wait_for_function(at_end)
+            assert page.evaluate("window.latestRequests") == latest_before
+            assert page.evaluate('window.stats().after') is None
             expect(page.locator('[data-msg-slot="m299999"] .message')).to_be_attached()
             expect(page.get_by_role('button',name='Jump to latest',exact=True)).to_have_count(0)
             page.evaluate("window.seek('m150000')")
@@ -99,11 +108,16 @@ let root=createRoot(document.getElementById('messages-mount'));root.render(<Quer
             page.wait_for_function('(id)=>!!document.querySelector(`[data-msg-slot="${id}"] .message`)',arg=anchor['id'])
             offset=page.locator(f'[data-msg-slot="{anchor["id"]}"]').evaluate('(e)=>e.getBoundingClientRect().top-document.getElementById("chatArea").getBoundingClientRect().top')
             assert abs(offset-anchor['offset'])<3
-            # A user-visible jump fetches latest directly rather than traversing all intermediate pages.
+            # With the newest page absent, Jump must request it directly, once.
+            assert page.evaluate("!!window.stats().after")
+            latest_before = page.evaluate("window.latestRequests")
             page.evaluate("document.getElementById('chatArea').scrollTop=0")
             page.wait_for_function('window.pending===1')
             page.get_by_role('button',name='Jump to latest',exact=True).click()
-            page.wait_for_function('window.stats().end===300000')
+            page.wait_for_function('window.stats().end===300000 && window.pending===0')
+            page.wait_for_function(at_end)
+            assert page.evaluate("window.latestRequests") == latest_before + 1
+            assert page.evaluate("window.maxPending") == 1
             expect(page.locator('[data-msg-slot="m299999"] .message')).to_be_attached()
             print(page.evaluate('({sourceMessages:300000,...window.stats(),maxPending:window.maxPending,requests:window.requests})'))
         finally:

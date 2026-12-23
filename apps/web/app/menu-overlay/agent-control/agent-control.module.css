@@ -25,6 +25,12 @@
   overflow: visible;
 }
 
+.htmlLayer {
+  position: relative;
+  overflow: hidden;
+  pointer-events: none;
+}
+
 /* Inside the window: a glow that fades inward from the edge, breathing
    while the Agent works. */
 .breathe {
@@ -73,8 +79,11 @@
 .stage[data-reduced-motion="true"],
 .stage[data-reduced-motion="true"] .breathe,
 .stage[data-reduced-motion="true"] .lightPulse,
-.stage[data-reduced-motion="true"] .annotationPulse {
+.stage[data-reduced-motion="true"] .annotationPulse,
+.stage[data-reduced-motion="true"] .overlayText,
+.stage[data-reduced-motion="true"] .overlayCard {
   animation: none;
+  transition: none;
 }
 
 .annotationBox {
@@ -102,20 +111,24 @@
   transition: opacity 200ms ease, stroke 200ms ease;
 }
 
+/* Unbacked on-screen text sits over arbitrary third-party windows (often dark
+   terminals, IDEs, or video). Use theme-independent --ink-on-fill with
+   a dark halo so Light theme never paints black-on-dark. */
 .overlayText {
   position: absolute;
   transform: translate(-50%, -50%);
-  color: var(--text-bright);
+  color: var(--ink-on-fill);
   font-family: var(--font-sans);
   line-height: 1.08;
   letter-spacing: -0.02em;
   text-align: center;
   white-space: pre-wrap;
-  max-width: 90vw;
+  max-width: min(90vw, 100%);
   pointer-events: none;
   text-shadow:
-    0 4px 24px var(--scrim-attachment-preview),
-    0 1px 4px var(--agent-cursor-shadow);
+    0 2px 16px var(--scrim-attachment-preview),
+    0 1px 4px var(--scrim-attachment-preview),
+    0 0 2px var(--agent-cursor-shadow);
   transition:
     left 260ms var(--ease-standard),
     top 260ms var(--ease-standard),
@@ -130,25 +143,25 @@
   padding: 0.2em 0.45em;
   border-radius: var(--radius-2xl);
   text-shadow: none;
-  box-shadow: var(--composer-shadow-focus);
+  box-shadow: var(--popover-shadow);
 }
 
-.overlayTextGlass {
-  background: color-mix(in srgb, var(--bg-input) 84%, transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+/* Solid opaque popover pill backing (no glass blur). */
+.overlayTextSurface {
+  background: var(--popover);
+  color: var(--text-bright);
+  border: 1px solid var(--border-light);
+  box-shadow: var(--popover-shadow), 0 0 0 1px var(--popover-ring);
 }
 
+/* Solid opaque popover card surface (no glass blur). */
 .overlayCard {
   position: absolute;
   padding: 16px 20px;
   border-radius: var(--radius-2xl);
-  background: color-mix(in srgb, var(--bg-input) 88%, transparent);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  box-shadow: var(--composer-shadow-focus);
+  background: var(--popover);
+  border: 1px solid var(--border-light);
+  box-shadow: var(--popover-shadow), 0 0 0 1px var(--popover-ring);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--fs-base);
@@ -183,7 +196,7 @@
 
 .annotationPin {
   fill: var(--agent-accent);
-  stroke: var(--text-bright);
+  stroke: var(--ink-on-fill);
   stroke-width: 1.5;
 }
 
@@ -197,12 +210,12 @@
 
 .annotationLabel {
   position: absolute;
-  transform: translateX(-50%);
   padding: 2px 8px;
   border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--bg-primary) 92%, transparent);
-  color: var(--text-primary);
-  border: 1px solid color-mix(in srgb, var(--agent-accent) 55%, transparent);
+  background: var(--popover);
+  color: var(--text-bright);
+  border: 1px solid color-mix(in srgb, var(--agent-accent) 65%, var(--border-light));
+  box-shadow: var(--popover-shadow);
   font-size: var(--fs-2xs);
   font-weight: 500;
   line-height: 1.4;
@@ -230,7 +243,10 @@
   .stage,
   .breathe,
   .lightPulse,
-  .annotationPulse {
+  .annotationPulse,
+  .overlayText,
+  .overlayCard {
     animation: none;
+    transition: none;
   }
 }

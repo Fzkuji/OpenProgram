@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { History, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 import { ChromeIcon } from "@/components/animated-icons";
 import { desktopBridge, type DesktopHistoryEntry } from "@/lib/desktop/desktop-bridge";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -119,6 +120,22 @@ export function HistoryPage() {
   const dateLocale = locale === "zh" ? "zh-CN" : "en-US";
   const groups = groupHistoryByLocalDate(entries ?? []);
 
+  async function handleClearAll() {
+    if (!history) return;
+    if (!(await confirmAction({
+      title: text("Clear browsing history?", "清空浏览历史？"),
+      description: text(
+        "All recorded browsing history will be permanently removed.",
+        "所有已记录的浏览历史将被永久清除。",
+      ),
+      confirmLabel: text("Clear all", "全部清空"),
+      destructive: true,
+    }))) return;
+    await history.clear();
+    setEntries([]);
+    setSelected(new Set());
+  }
+
   return (
     <PageFrame
       icon={<History size={20} aria-hidden="true" />}
@@ -130,7 +147,7 @@ export function HistoryPage() {
         entries && entries.length > 0 ? (
           <div className={styles.builtinHeaderActions}>
             {selectedCount > 0 && (
-              <Button type="button" variant="destructive" onClick={() => {
+              <Button type="button" variant="destructive" size="sm" onClick={() => {
                   const targets = entries.filter((entry) => selected.has(`${entry.url}:${entry.visitedAt}`));
                   void Promise.all(targets.map((entry) => history.remove(entry.url, entry.visitedAt))).then(() => {
                     setSelected(new Set());
@@ -142,13 +159,8 @@ export function HistoryPage() {
                 <span>{text(`Delete ${selectedCount}`, `删除 ${selectedCount} 项`)}</span>
               </Button>
             )}
-            <Button type="button" variant="elevated"
-              onClick={() => {
-                void history.clear().then(() => {
-                  setEntries([]);
-                  setSelected(new Set());
-                });
-              }}
+            <Button type="button" variant="destructive" size="sm"
+              onClick={() => void handleClearAll()}
               title={clearLabel}
               aria-label={clearLabel}
             >

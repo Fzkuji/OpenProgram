@@ -2,11 +2,12 @@
    utility names for the design tokens. Imported right after tailwindcss
    (app/globals.css), so its @theme overrides Tailwind's defaults. */
 
-/* v4 auto-detects sources from the CSS file's location, but this app is a
-   sub-package of a larger monorepo, so scope the scan explicitly to the
-   web/ source dirs (was `content: [...]` in tailwind.config.ts). */
+/* The folders classes are looked for in. Tailwind's own search is off
+   (source(none) in app/globals.css): it reads every file Git does not
+   ignore, so a test or a README could change the style sheet. */
 @source "../..";
 @source "../../../components";
+@source "../../../lib";
 
 /* `dark:` follows the app theme: theme-bootstrap sets data-theme-mode on
    <html>, and the :root defaults are the dark palette, so anything not

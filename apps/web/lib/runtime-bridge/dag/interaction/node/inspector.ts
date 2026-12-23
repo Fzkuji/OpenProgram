@@ -1,5 +1,5 @@
-import { adoptCheckedOutBranch, pendingBranchSettings } from "@/lib/agents/branch-settings";
-import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
+import { pendingBranchSettings } from "@/lib/agents/branch-settings";
+import { followCheckout } from "@/lib/runtime-bridge/session/session-load";
 /**
  * Renderer: the node verbs (and the raw-JSON layer they open).
  *
@@ -31,8 +31,9 @@ import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
  
 
 import type { GNode } from "../../types";
-import { getSocket, runtimeState } from "../../../state";
+import { runtimeState } from "../../../state";
 import { useSessionStore } from "../../../../session-store";
+import { copyText } from "@/lib/clipboard";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -51,8 +52,8 @@ export function _roleLabel(node: GNode, el?: Element): string {
       && !node.predecessor) {
     const nm = (el?.getAttribute("data-spawn-name") || "").trim();
     return nm
-      ? translateText(`sub-agent · ${nm}`, `子 agent · ${nm}`)
-      : translateText("sub-agent", "子 agent");
+      ? translateText(`sub-agent · ${nm}`, `子 Agent · ${nm}`)
+      : translateText("sub-agent", "子 Agent");
   }
   if (node.message_from) {
     return translateText(`message · from ${node.message_from}`,
@@ -81,14 +82,16 @@ function _openLayer(el: HTMLElement, rect: DOMRect): void {
   _closeLayer();
   el.style.position = "fixed";
   el.style.visibility = "hidden";
+  el.style.maxHeight = `${Math.max(160, window.innerHeight - 16)}px`;
+  el.style.overflowY = "auto";
   document.body.appendChild(el);
   _layer = el;
   const w = el.offsetWidth;
   const h = el.offsetHeight;
   let left = rect.right + 12;
-  if (left + w > window.innerWidth - 8) left = Math.max(8, rect.left - 12 - w);
-  let top = rect.top - 8;
-  if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - 8 - h);
+  if (left + w > window.innerWidth - 8) left = rect.left - 12 - w;
+  left = Math.max(8, Math.min(left, window.innerWidth - 8 - w));
+  const top = Math.max(8, Math.min(rect.top - 8, window.innerHeight - 8 - h));
   el.style.left = `${left}px`;
   el.style.top = `${top}px`;
   el.style.visibility = "visible";
@@ -102,12 +105,12 @@ export function closeNodeLayers(): void {
 // ── actions ────────────────────────────────────────────────────────
 
 function _copy(text: string, toast: string): void {
-  const done = () => showToast(toast);
-  if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(text).then(done, done);
-  } else {
-    done();
-  }
+  void copyText(text).then((ok) => {
+    showToast(
+      ok ? toast : translateText("Could not copy", "未能复制"),
+      ok ? undefined : { tone: "error" },
+    );
+  });
 }
 
 /** A checkout/fork target is a CHAIN-level turn. On disk those carry
@@ -141,16 +144,13 @@ async function _checkoutTo(id: string): Promise<boolean> {
         { tone: "error" });
       return false;
     }
-    adoptCheckedOutBranch(sid, await r.json().catch(() => null));
+    const reply: unknown = await r.json().catch(() => null);
+    runtimeState._postCheckoutScrollTo = id;
+    followCheckout(sid, reply);
   } catch {
     showToast(translateText("Checkout failed", "checkout 失败"),
       { tone: "error" });
     return false;
-  }
-  runtimeState._postCheckoutScrollTo = id;
-  const sock = getSocket();
-  if (sock && sock.readyState === WebSocket.OPEN) {
-    requestSessionLoad({ action: "load_session", session_id: sid }, true);
   }
   return true;
 }
@@ -280,8 +280,8 @@ export function showNodeMenu(node: GNode, el: Element): void {
     sep.className = "dag-menu-sep";
     menu.appendChild(sep);
   }
-  menu.appendChild(_menuItem(translateText("Copy node id", "复制节点 id"), () => {
-    _copy(id, translateText("Node id copied", "已复制节点 id"));
+  menu.appendChild(_menuItem(translateText("Copy node ID", "复制节点 ID"), () => {
+    _copy(id, translateText("Node ID copied", "已复制节点 ID"));
   }, true));
   menu.appendChild(_menuItem(translateText("View raw JSON", "查看原始 JSON"), () => {
     _showRawJson(node, el.getBoundingClientRect());

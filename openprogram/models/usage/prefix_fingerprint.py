@@ -53,6 +53,8 @@ import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
+from openprogram.models.providers.shared.list_values import equal_start
+
 from .context import UsageContext, current_usage_context
 from .event import CALL_KIND_CHAT, CALL_KIND_EXEC, CALL_KIND_SUBAGENT
 
@@ -95,8 +97,8 @@ class PrefixCheck:
     #: The announced causes this request answers, cleared when it settles.
     seen_expected: Optional[str] = None
     fingerprint: dict = field(default_factory=dict, repr=False, compare=False)
-    #: The units' text, kept in memory for :func:`_log_break` only.
-    texts: tuple = field(default=(), repr=False, compare=False)
+    #: The request, kept in memory for :func:`_log_break` only.
+    request: Any = field(default=None, repr=False, compare=False)
 
     def event_fields(self) -> dict[str, Any]:
         return {"prefix_hash": self.prefix_hash, "break_at": self.break_at,
@@ -107,19 +109,16 @@ def fingerprint(request: Any) -> dict[str, Any]:
     """The request's units as ``[digest, label]`` pairs (a system text adds
     its sections as ``[name, end, digest]``), its settings, and a hash of
     both."""
-    raw_units = list(request.units())
-    units = []
-    for idx, unit in enumerate(raw_units):
-        label = unit.label
-        if (
-            idx == len(raw_units) - 1
-            and label.startswith("history:user")
-            and _RUNTIME_PERMISSION_NOTE_MARKER in (unit.text or "")
-        ):
-            label = _EPHEMERAL_TAIL_LABEL
-        sections = getattr(unit, "sections", ())
-        units.append([unit.digest, label, [list(row) for row in sections]] if sections
-                     else [unit.digest, label])
+    # A history item's row is the same object in every request that holds the
+    # item, so two requests compare without reading what they share.
+    head, history = request.head_units(), request.history_units()
+    units = [[unit.digest, unit.label, [list(row) for row in unit.sections]] if unit.sections
+             else [unit.digest, unit.label] for unit in head]
+    units.extend([getattr(unit, "row", None) or [unit.digest, unit.label] for unit in history])
+    if history:
+        last = history[-1]
+        if last.label.startswith("history:user") and _RUNTIME_PERMISSION_NOTE_MARKER in last.text:
+            units[-1] = [last.digest, _EPHEMERAL_TAIL_LABEL]
     settings = request.settings()
     whole = json.dumps([settings, [entry[0] for entry in units]], sort_keys=True)
     return {"units": units, "settings": settings,
@@ -136,7 +135,8 @@ def first_break(previous: dict, current: dict) -> tuple[Optional[int], Optional[
     old, new = previous.get("units") or [], current.get("units") or []
     if old and old[-1][1] == _EPHEMERAL_TAIL_LABEL and len(new) >= len(old):
         old = old[:-1]
-    for index, (was, unit) in enumerate(zip(old, new)):
+    same = equal_start(old, new)
+    for index, (was, unit) in enumerate(zip(old[same:], new[same:]), same):
         if was[0] == unit[0]:
             continue
         if was[1] == unit[1] == "system":
@@ -219,8 +219,44 @@ def _announced(lg: Any) -> Optional[set[str]]:
         return None
 
 
-def _row(row: Any) -> dict:
-    return {"ts": float(row["ts"]), "fingerprint": json.loads(row["fingerprint_json"]),
+#: Units written together. A reply rewrites the part its request changed, so
+#: what it writes does not grow with the conversation.
+UNITS_PER_PART = 128
+
+
+def _write_units(conn: Any, lane_: str, before: dict, now: dict) -> dict:
+    """Write ``now``'s units over those of ``before``, the baseline this
+    process knows; what the lane's own row keeps."""
+    units = now["units"]
+    row = conn.execute("SELECT fingerprint_json FROM prefix_baselines WHERE lane = ?", (lane_,)).fetchone()
+    stored = json.loads(row["fingerprint_json"]) if row is not None else {}
+    # The parts stand only when they are this baseline's: another process may
+    # have answered on the lane, and an older version kept the units inline.
+    same = (equal_start(before["units"], units)
+            if "parts" in stored and before and stored.get("hash") == before.get("hash") else 0)
+    parts = -(-len(units) // UNITS_PER_PART)
+    conn.execute("DELETE FROM prefix_baseline_units WHERE lane = ? AND part >= ?",
+                 (lane_, same // UNITS_PER_PART))
+    for part in range(same // UNITS_PER_PART, parts):
+        conn.execute("INSERT INTO prefix_baseline_units (lane, part, units_json) VALUES (?, ?, ?)", (
+            lane_, part,
+            json.dumps(units[part * UNITS_PER_PART:(part + 1) * UNITS_PER_PART], separators=(",", ":"))))
+    return {"settings": now["settings"], "hash": now["hash"], "parts": parts}
+
+
+def _stored(conn: Any, where: str, value: str) -> Optional[dict]:
+    """The baseline ``where`` names, with its units. One statement reads both:
+    between two, another process may answer on the lane."""
+    rows = conn.execute(
+        "SELECT b.*, u.units_json FROM prefix_baselines b LEFT JOIN prefix_baseline_units u ON u.lane = b.lane "
+        f"WHERE b.lane = {where} ORDER BY u.part", (value,)).fetchall()
+    if not rows:
+        return None
+    row = rows[0]
+    fingerprint_ = json.loads(row["fingerprint_json"])
+    if "units" not in fingerprint_:
+        fingerprint_["units"] = [unit for part in rows if part["units_json"] for unit in json.loads(part["units_json"])]
+    return {"ts": float(row["ts"]), "fingerprint": fingerprint_,
             "cache_read": row["cache_read"], "expected": row["expected"],
             "session_id": row["session_id"], "family": row["family"]}
 
@@ -233,14 +269,13 @@ def _baseline(lg: Any, key: str) -> Optional[dict]:
         return known[key]
     try:
         with lg.read() as conn:
-            row = conn.execute("SELECT * FROM prefix_baselines WHERE lane = ?", (key,)).fetchone()
+            found = _stored(conn, "?", key)
     except Exception:
         _log.warning("prefix baseline not read for lane %s", key, exc_info=True)
         return None
-    if row is None:
-        return None
-    known[key] = _row(row)
-    return known[key]
+    if found is not None:
+        known[key] = found
+    return found
 
 
 def _family_baseline(lg: Any, family: str) -> Optional[dict]:
@@ -248,12 +283,11 @@ def _family_baseline(lg: Any, family: str) -> Optional[dict]:
     branch left from."""
     try:
         with lg.read() as conn:
-            row = conn.execute("SELECT * FROM prefix_baselines WHERE family = ? ORDER BY ts DESC LIMIT 1",
-                               (family,)).fetchone()
+            return _stored(conn, "(SELECT lane FROM prefix_baselines WHERE family = ? ORDER BY ts DESC LIMIT 1)",
+                           family)
     except Exception:
         _log.warning("prefix baseline not read for %s", family, exc_info=True)
         return None
-    return None if row is None else _row(row)
 
 
 def check_request(request: Any, *, context: Optional[UsageContext] = None,
@@ -266,7 +300,7 @@ def check_request(request: Any, *, context: Optional[UsageContext] = None,
     check = PrefixCheck(prefix_hash=current["hash"], lane=key, units=len(current["units"]),
                         ttl_s=_ttl_seconds(current["settings"]), sent_at=now, family=family,
                         session_id=ctx.session_id, fingerprint=current,
-                        texts=_unit_texts(request) if key is not None else ())
+                        request=request if key is not None else None)
     if key is None:
         return check
     lg = _ledger(ledger)
@@ -281,7 +315,7 @@ def check_request(request: Any, *, context: Optional[UsageContext] = None,
         return check
     at, cause = first_break(previous["fingerprint"], current)
     if cause is not None and not announced:
-        _log_break(key, at, cause, check.texts)
+        _log_break(key, at, cause, request)
     return replace(check, break_at=at, break_cause=cause,
                    expected=announced or None if cause is not None else None,
                    seen_expected=announced or None,
@@ -305,31 +339,31 @@ def settle_check(check: Optional[PrefixCheck], usage: Any, *, ledger: Any = None
     return check
 
 
-#: The last answered request's unit texts per lane, in this worker only:
-#: what an unannounced break is compared against in the log.
-_texts: dict[str, tuple[float, tuple]] = {}
-#: Lanes whose texts are kept, the most recently answered first.
+#: The last answered request per lane, in this worker only: what an
+#: unannounced break is compared against in the log.
+_texts: dict[str, tuple[float, Any]] = {}
+#: Lanes whose request is kept, the most recently answered first.
 TEXTS_KEPT = 16
 #: Characters shown on each side of where two units first differ.
 _SNIPPET = 240
 
 
-def _unit_texts(request: Any) -> tuple:
+def _unit_text(request: Any, at: int) -> str:
     try:
-        return tuple(unit.text for unit in request.units())
+        units = request.units()
+        return units[at].text if at < len(units) else ""
     except Exception:  # noqa: BLE001 - the log is a convenience
-        return ()
+        return ""
 
 
-def _log_break(key: str, at: Optional[int], cause: str, texts: tuple) -> None:
+def _log_break(key: str, at: Optional[int], cause: str, request: Any) -> None:
     """Write where an unannounced break differs to the log: the request's
     unit and the one the lane's last answered request sent there, from the
     first character they differ at."""
-    was = (_texts.get(key) or (0.0, ()))[1]
-    if at is None or not texts:
+    was = (_texts.get(key) or (0.0, None))[1]
+    if at is None:
         return
-    before = was[at] if at < len(was) else ""
-    after = texts[at] if at < len(texts) else ""
+    before, after = _unit_text(was, at), _unit_text(request, at)
     start = next((i for i, (a, b) in enumerate(zip(before, after)) if a != b),
                  min(len(before), len(after)))
     lo = max(0, start - _SNIPPET)
@@ -339,12 +373,13 @@ def _log_break(key: str, at: Optional[int], cause: str, texts: tuple) -> None:
 
 
 def _keep(lg: Any, check: PrefixCheck, cache_read: Optional[int]) -> None:
-    if check.texts:
-        _texts[check.lane] = (check.sent_at, check.texts)
+    if check.request is not None:
+        _texts[check.lane] = (check.sent_at, check.request)
         for stale in sorted(_texts, key=lambda lane: _texts[lane][0], reverse=True)[TEXTS_KEPT:]:
             _texts.pop(stale, None)
     known = _known(lg)
-    pending = (known.get(check.lane) or {}).get("expected")
+    before = known.get(check.lane) or {}
+    pending = before.get("expected")
     # A cause announced while this request was out is still owed.
     left = ",".join(cause for cause in (pending or "").split(",")
                     if cause and cause not in (check.seen_expected or "").split(",")) or None
@@ -358,6 +393,9 @@ def _keep(lg: Any, check: PrefixCheck, cache_read: Optional[int]) -> None:
         with lg.immediate() as conn:
             if check.previous_cache_read is None and check.gap_s is None:
                 conn.execute("DELETE FROM prefix_baselines WHERE ts < ?", (check.sent_at - BASELINE_KEPT_S,))
+                conn.execute("DELETE FROM prefix_baseline_units WHERE lane NOT IN "
+                             "(SELECT lane FROM prefix_baselines)")
+            stored = _write_units(conn, check.lane, before.get("fingerprint") or {}, check.fingerprint)
             conn.execute(
                 "INSERT INTO prefix_baselines (lane, family, session_id, ts, fingerprint_json, cache_read, expected) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(lane) DO UPDATE SET family = excluded.family, "
@@ -365,7 +403,7 @@ def _keep(lg: Any, check: PrefixCheck, cache_read: Optional[int]) -> None:
                 "fingerprint_json = excluded.fingerprint_json, cache_read = excluded.cache_read, "
                 "expected = excluded.expected",
                 (check.lane, check.family, check.session_id, check.sent_at,
-                 json.dumps(check.fingerprint, separators=(",", ":")), cache_read, left))
+                 json.dumps(stored, separators=(",", ":")), cache_read, left))
     except Exception:
         _log.warning("prefix baseline not kept for lane %s", check.lane, exc_info=True)
 

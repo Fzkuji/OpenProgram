@@ -16,6 +16,7 @@ from openprogram.runtime.conversation.turn_runtime.stream_tap import (
     utf16_length,
 )
 from openprogram.state.store import SessionNodeWriter
+from openprogram.state.store.session.files.session_log import SessionLog
 from openprogram.state.store.session.memory_index import SessionMemoryIndex
 from openprogram.state.store.session.nodes import Call
 from openprogram.state.store.session.session_store import SessionStore
@@ -278,9 +279,13 @@ def test_a_failed_write_still_emits(store, monkeypatch):
 
 
 def test_text_is_written_without_fsync_and_tools_with_it(store, monkeypatch):
+    # The tap writes in the caller's thread; a thread an earlier test left
+    # running may sync a file of its own meanwhile.
     calls = []
     real = os.fsync
-    monkeypatch.setattr(os, "fsync", lambda fd: (calls.append(fd), real(fd)))
+    writer = threading.get_ident()
+    monkeypatch.setattr(os, "fsync", lambda fd: (
+        calls.append(fd) if threading.get_ident() == writer else None, real(fd)))
     tap = _tap(store, lambda _env: None)
 
     tap(_frame({"type": "text", "text": "x"}))
@@ -378,6 +383,18 @@ def test_a_web_user_row_names_its_send_and_is_a_person(monkeypatch):
     monkeypatch.setattr(turn, "_skill_model_text", lambda _req: None)
     row = turn._build_user_msg(_chat_request({"client_request_id": "req-1"}), "m", {"action": "chat"}, {})
     assert (row["client_request_id"], row["origin"]) == ("req-1", "person")
+
+
+def test_what_a_user_row_records_is_on_the_row(monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.chat import turn
+
+    monkeypatch.setattr(turn, "_skill_model_text", lambda _req: None)
+    request = _chat_request({})
+    request.user_attachments = [{"type": "image", "media_type": "image/png", "data": "QUJD"}]
+    request.recording_meta = {"seconds": 3}
+    row = turn._build_user_msg(request, "m", {"action": "chat"}, {})
+    assert row["attachments"] == [{"type": "image", "media_type": "image/png", "size_b64": 4}]
+    assert row["recording"] == {"seconds": 3} and "extra" not in row
 
 
 def test_an_invalid_send_id_is_not_stored(monkeypatch):
@@ -544,3 +561,70 @@ def test_a_reply_cut_off_keeps_each_finished_passage_on_one_log_line(store):
     reopened = _reopened_reply(store)
     assert (reopened.output, json.loads(reopened.metadata["extra"])) == (
         live.output, json.loads(live.metadata["extra"]))
+
+
+# ---- the cost of one piece of text -----------------------------------
+
+def _as_reloaded(store):
+    """The reply as a store that has only the files reads it."""
+    return SessionStore(store.root_path).get_node("s", "u_reply")
+
+
+def test_a_streamed_piece_writes_the_reply_out_only_when_somebody_reads_it(store, monkeypatch):
+    tap = _tap(store, lambda _env: None)
+    tap(_frame({"type": "tool_use", "tool": "read", "tool_call_id": "t1", "input": "{}"}))
+    tap(_frame({"type": "tool_result", "tool": "read", "tool_call_id": "t1", "result": "r" * 50_000}))
+    tap(_frame({"type": "text", "text": "0 "}))
+    dumps, sizes = json.dumps, []
+    monkeypatch.setattr(json, "dumps", lambda *a, **k: sizes.append(len(text := dumps(*a, **k))) or text)
+    for index in range(1, 600):
+        tap(_frame({"type": "text", "text": f"{index} "}))
+    # A long reply nobody reads is worked out now and then, not for each piece.
+    assert sum(size > 50_000 for size in sizes) <= 3
+    assert _stored_blocks(store)[-1]["text"] == "".join(f"{index} " for index in range(600))
+    assert _stored_text(store) == "".join(f"{index} " for index in range(600))
+
+
+def test_the_reply_in_memory_is_the_one_in_the_log_after_every_event(store):
+    tap = _tap(store, lambda _env: None)
+    events = [
+        {"type": "text", "text": "a"}, {"type": "text", "text": "b [c"}, {"type": "text", "text": "d]"},
+        {"type": "thinking", "text": "hm"}, {"type": "thinking", "text": " so"},
+        {"type": "tool_use", "tool": "read", "tool_call_id": "t1", "input": "{}"},
+        {"type": "text", "text": "meanwhile"},
+        {"type": "tool_result", "tool": "read", "tool_call_id": "t1", "result": "ok"},
+        {"type": "text", "text": "x"}, {"type": "text", "text": "y"},
+        {"type": "text_end", "citations": [{"url": "u"}]},
+        {"type": "retry", "attempt": 2, "reason": "transport", "restart": True},
+        {"type": "text", "text": "again"}, {"type": "text", "text": " and more"},
+    ]
+    for step, event in enumerate(events):
+        tap(_frame(event))
+        if step % 3 == 2:
+            continue  # Several changes are then worked out at once.
+        live, stored = store.get_node("s", "u_reply"), _as_reloaded(store)
+        assert live.output == stored.output
+        assert json.loads(live.metadata["extra"]) == json.loads(stored.metadata["extra"])
+        assert json.loads(live.metadata["extra"])["blocks"] == json.loads(json.dumps(tap.blocks))
+
+
+def test_a_piece_of_text_after_a_whole_write_of_the_trace_follows_it(store):
+    tap = _tap(store, lambda _env: None)
+    tap(_frame({"type": "text", "text": "one"}))
+    tap(_frame({"type": "text", "text": " two"}))
+    store.update_node("s", "u_reply", metadata={"extra": json.dumps({"blocks": [{"type": "text", "text": "whole"}]})})
+    store.update_stream_progress("s", "u_reply", change={"text": [0, " tail"], "stream_seq": 9}, output="whole tail")
+    for node in (store.get_node("s", "u_reply"), _as_reloaded(store)):
+        assert json.loads(node.metadata["extra"])["blocks"] == [{"type": "text", "text": "whole tail"}]
+
+
+def test_a_piece_that_could_not_be_written_is_added_once(store, monkeypatch):
+    tap = _tap(store, lambda _env: None)
+    tap(_frame({"type": "text", "text": "one"}))
+    append = SessionLog.append_records
+    monkeypatch.setattr(SessionLog, "append_records", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk")))
+    tap(_frame({"type": "text", "text": " two"}))
+    monkeypatch.setattr(SessionLog, "append_records", append)
+    tap(_frame({"type": "text", "text": " three"}))
+    assert _stored_blocks(store)[-1]["text"] == "one two three"
+    assert _as_reloaded(store).output == "one two three"

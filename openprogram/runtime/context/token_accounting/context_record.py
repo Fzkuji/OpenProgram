@@ -14,8 +14,9 @@ longer gap) is not counted on a read: the writer's next count, or a backfill
 
 The fields are those the conversation's index row carries
 (``context_head_id``, ``context_tokens``, ``context_window``, and the
-breakdown the ``/context`` panel shows), kept in ``context-count.json`` beside
-the log until that index exists. The file is replaced whole, never appended.
+breakdown the ``/context`` panel shows, without ``_context_rev``, which counts
+graph changes in one server process), kept in ``context-count.json`` beside the
+log until that index exists. The file is replaced whole, never appended.
 """
 from __future__ import annotations
 
@@ -54,7 +55,7 @@ def write(session_id: str, head_id: Optional[str], breakdown: dict, *, db=None) 
         "context_head_id": head_id,
         "context_tokens": int(breakdown.get("input_used") or 0),
         "context_window": breakdown.get("context_window"),
-        "breakdown": breakdown,
+        "breakdown": {key: value for key, value in breakdown.items() if key != "_context_rev"},
     }
     from openprogram.state.store.session.files.atomic_file import atomic_write_text
 
@@ -62,6 +63,17 @@ def write(session_id: str, head_id: Optional[str], breakdown: dict, *, db=None) 
         atomic_write_text(folder / FILE_NAME, json.dumps(record, ensure_ascii=False, default=str))
     except OSError:
         _log.debug("context count of %s not stored", session_id, exc_info=True)
+
+
+def forget(session_id: str, *, db=None) -> None:
+    """Drop the stored count: the graph changes under the head it is keyed by."""
+    folder = _session_dir(session_id, db)
+    if folder is None:
+        return
+    try:
+        (folder / FILE_NAME).unlink(missing_ok=True)
+    except OSError:
+        _log.debug("context count of %s not dropped", session_id, exc_info=True)
 
 
 def read(session_id: str, *, db=None) -> Optional[dict]:
@@ -98,6 +110,7 @@ def at_head(session_id: str, head_id: Optional[str], *, db=None) -> Optional[dic
     if record is None:
         return None
     breakdown = dict(record["breakdown"])
+    breakdown.pop("_context_rev", None)  # files written before it was left out
     stored_head = record["context_head_id"]
     if stored_head == head_id:
         breakdown["head_id"] = head_id
@@ -112,9 +125,18 @@ def at_head(session_id: str, head_id: Optional[str], *, db=None) -> Optional[dic
         return None
     if added is None:
         return None
-    from openprogram.runtime.context.token_accounting.tokens import estimate_message_tokens
+    from openprogram.runtime.context.token_accounting.tokens import HistoryCosts, estimate_history_tokens
 
-    tokens = sum(estimate_message_tokens(message) for message in added)
+    roles, turns = breakdown.get("history_by_role"), breakdown.get("history_by_turn")
+    costs = None
+    if isinstance(roles, dict) and isinstance(turns, dict):
+        costs = HistoryCosts()
+        costs.by_role.update(roles)
+        costs.by_turn.update(turns)
+    tokens = estimate_history_tokens(added, costs=costs)
+    if costs is not None:
+        breakdown["history_by_role"] = costs.by_role
+        breakdown["history_by_turn"] = costs.by_turn
     window = int(breakdown.get("context_window") or 0)
     used = int(breakdown.get("input_used") or 0) + tokens
     breakdown.update({

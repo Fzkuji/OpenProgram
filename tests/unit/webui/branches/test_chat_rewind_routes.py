@@ -28,8 +28,10 @@ def test_rewind_plan_reports_rows_and_skips_recovery_during_a_run(monkeypatch):
             "plan_hash": "sha256:p", "idempotency_key": "k",
         }
     monkeypatch.setattr(rewind, "plan_rewind", plan)
-    response = asyncio.run(routes.post_chat_rewind_plan({"session_id": "s", "msg_id": "u", "mode": "code"}))
-    assert seen == {"mode": "code", "recover": False}
+    response = asyncio.run(routes.post_chat_rewind_plan({
+        "session_id": "s", "msg_id": "u", "mode": "code", "restore_observed": ["/w/b.py"],
+    }))
+    assert seen == {"mode": "code", "recover": False, "restore_observed": ["/w/b.py"]}
     body = _body(response)
     assert body["files"][0]["action"] == "restore"
     assert body["plan_hash"] == "sha256:p"
@@ -38,6 +40,12 @@ def test_rewind_plan_reports_rows_and_skips_recovery_during_a_run(monkeypatch):
 def test_rewind_plan_rejects_an_unknown_mode():
     response = asyncio.run(routes.post_chat_rewind_plan({"session_id": "s", "msg_id": "u", "mode": "x"}))
     assert response.status_code == 400
+
+
+def test_a_rewind_rejects_a_malformed_choice_of_files():
+    body = {"session_id": "s", "msg_id": "u", "plan_hash": "p", "idempotency_key": "k", "restore_observed": "/w"}
+    for post in (routes.post_chat_rewind_plan, routes.post_chat_rewind):
+        assert asyncio.run(post(body)).status_code == 400
 
 
 def _reserve(monkeypatch, order, allowed=True, scopes=None):
@@ -68,6 +76,7 @@ def test_rewind_applies_the_confirmed_plan_and_moves_head(monkeypatch):
     })
     response = asyncio.run(routes.post_chat_rewind({
         "session_id": "s", "msg_id": "u", "plan_hash": "sha256:p", "idempotency_key": "k",
+        "restore_observed": ["/w/b.py"],
     }))
     assert response.status_code == 200
     body = _body(response)
@@ -75,7 +84,10 @@ def test_rewind_applies_the_confirmed_plan_and_moves_head(monkeypatch):
     assert body["user_text"] == "make notes" and body["mode"] == "code_and_conversation"
     assert order == [
         "reserve",
-        ("rewind", "u", {"idempotency_key": "k", "expected_plan_hash": "sha256:p", "mode": "code_and_conversation"}),
+        ("rewind", "u", {
+            "idempotency_key": "k", "expected_plan_hash": "sha256:p", "mode": "code_and_conversation",
+            "restore_observed": ["/w/b.py"],
+        }),
         ("head", "before-u"),
         "release",
     ]

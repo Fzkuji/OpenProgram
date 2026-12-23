@@ -18,6 +18,7 @@ await build({
     contents: [
       'export { TurnFilesChips } from "./components/chat/messages/turn-files/turn-files-chips.tsx";',
       'export { selectRow, useSessionStore } from "./lib/session-store/index.ts";',
+      'export { isWsRequestPending } from "./lib/net/ws/ws-request.ts";',
       'export { setSocket } from "./lib/runtime-bridge/state.ts";',
       'export { useCenterTabs } from "./lib/tabs/center-tabs-store.ts";',
     ].join("\n"),
@@ -92,7 +93,7 @@ class FakeSocket {
 
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { TurnFilesChips, setSocket, useCenterTabs, useSessionStore, selectRow } = await import(pathToFileURL(bundlePath));
+const { TurnFilesChips, isWsRequestPending, setSocket, useCenterTabs, useSessionStore, selectRow } = await import(pathToFileURL(bundlePath));
 
 async function flush() {
   await act(async () => {
@@ -142,17 +143,21 @@ test("legacy file cards hide empty results, retry errors, and ignore stale respo
   await act(async () => { root.render(createElement(TurnFilesChips, props("error"))); });
   await flush();
   const errorRequest = latestReviewRequest(socket);
-  await act(async () => {
-    socket.emit({
-      type: "operation_error",
-      data: {
-        action: "review_scope",
-        request_id: errorRequest.request_id,
-        code: "temporary",
-        message: "temporary failure",
-      },
-    });
+  assert.equal(errorRequest.session_id, "session-1");
+  const failReview = (sessionId) => socket.emit({
+    type: "operation_error",
+    data: {
+      action: "review_scope",
+      session_id: sessionId,
+      request_id: errorRequest.request_id,
+      code: "temporary",
+      message: "temporary failure",
+    },
   });
+  await act(async () => { failReview("other-session"); });
+  assert.equal(isWsRequestPending(errorRequest.request_id, "review_scope"), true);
+  await act(async () => { failReview(errorRequest.session_id); });
+  assert.equal(isWsRequestPending(errorRequest.request_id, "review_scope"), false);
   // A failed background read shows nothing and is asked again by itself.
   assert.doesNotMatch(host.textContent, /Could not load file changes|Retry/);
   assert.equal(host.querySelector(".turn-files-review"), null);

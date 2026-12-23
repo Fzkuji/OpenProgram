@@ -28,7 +28,7 @@
 </table>
 
 <h2 id="handover">Replacing a running Worker</h2>
-<p>Most of a start is importing. When a running Worker is replaced (an update, <code translate="no">openprogram restart</code>), the next one does that while the running one still serves (<code translate="no">operations/worker/handover.py</code>).</p>
+<p>Most of a start is importing. When a running Worker is replaced (an update, <code translate="no">openprogram restart</code>, a <a href="../../distribution/dev-instance.html#what-a-deploy-restarts">development deploy</a>), the next one does that while the running one still serves (<code translate="no">operations/worker/handover.py</code>).</p>
 <ol class="flow fig-narrow">
   <li><strong>Request</strong><small><code translate="no">worker.handover</code> names the running Worker</small></li>
   <li class="via">it goes on serving</li>
@@ -44,7 +44,7 @@
 <tr><th scope="row">Interrupted runs</th><td>Closed after the lock is taken, for everything that began before that moment (<code translate="no">lock.claimed_at</code>), not before the process started: the old Worker ran turns while its successor was already up</td></tr>
 <tr><th scope="row">A request</th><td>Names one Worker and lasts ten minutes. A process that finds the lock held by another Worker, or no request, exits as any second Worker does</td></tr>
 <tr><th scope="row">Stopping</th><td><code translate="no">worker stop</code> withdraws the request first, so no successor follows a stopped Worker</td></tr>
-<tr><th scope="row">A successor that fails</th><td>Nothing was stopped yet. The caller stops the Worker and starts the next one after it</td></tr>
+<tr><th scope="row">A successor that fails</th><td>Nothing was stopped yet. The caller stops the Worker and starts the next one after it. A development deploy waits up to 480 s for the successor instead, and leaves the running Worker when it fails</td></tr>
 <tr><th scope="row">Service managers</th><td>launchd runs the successor as a <a href="../self-update.html#launcher">second job</a>. A systemd unit and a Windows task run one process, so there the manager restarts it</td></tr>
 </tbody>
 </table>
@@ -65,24 +65,81 @@
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">What it loads</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">provider_sdks</code></th><td>The SDK of each model in use: the default conversation model and every Agent's pinned model, mapped by API (<code translate="no">openai</code>, <code translate="no">anthropic</code>, <code translate="no">google.genai</code>) with their resource modules. SDKs of providers no one uses stay unloaded</td></tr>
-<tr><th scope="row"><code translate="no">turn_modules</code></th><td>The turn runtime and the computer-use provider registry</td></tr>
+<tr><th scope="row"><code translate="no">turn_modules</code></th><td>The turn runtime, the computer-use provider registry, and what a turn imports inside functions (<code translate="no">prewarm._TURN_MODULES</code>): taking the message in, building the context, the loop and its requests. Left to the first message, that was 154 modules, 75 of them on the event loop; now it is 36 and one. The counted work of <code translate="no">first_send</code> shows a module that is missing in the list</td></tr>
 <tr><th scope="row"><code translate="no">computer_use_frameworks</code></th><td>The macOS accessibility and capture frameworks, only where computer use reports itself available</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Choice</th></tr></thead>
 <tbody>
-<tr><th scope="row">With the first answer</th><td>What an open page or another device needs: closing interrupted runs, the function list, the mesh, the LAN and WSL listeners, links to other machines</td></tr>
+<tr><th scope="row">With the first answer</th><td>What an open page or another device needs: closing interrupted runs</td></tr>
+<tr><th scope="row">Once the first page has its list or a conversation</th><td>The mesh, only on a computer that <a href="idle-work.html#mesh">uses it</a>: about 130 modules, loaded in threads. After three seconds when nobody opens the page. The LAN and WSL listeners and the links to other machines: two seconds after the page, or after three without one. Half a second after the page, or after 1.5 s without one, the Job runner. The requests of the page itself, the folder's Git line among them, need neither (<code translate="no">first_page.BEFORE_SERVICES</code>). The function list, which imports every Program, is sent then too</td></tr>
 <tr><th scope="row">Two seconds after the first page</th><td>The Worker's own loops, one after another: notices, project discovery, following other Agents' conversations, the search index, built-in Agent updates. After three seconds when nobody opens it. All at once with the first answer, they delayed it by 0.2 to 0.7 s</td></tr>
-<tr><th scope="row">Four seconds after the first page</th><td>The warm-up above, the update checks and the harness scan. After twenty seconds when nobody opens it. The times are in <code translate="no">interfaces/server/server_runtime/first_page.py</code></td></tr>
+<tr><th scope="row">Four seconds after the first page</th><td>The warm-up above, the update checks, the harness scan and, in a source checkout with changed pages, the documentation build. The last two run in the Utility host. After twenty seconds when nobody opens it. The times are in <code translate="no">interfaces/server/server_runtime/first_page.py</code></td></tr>
 <tr><th scope="row">Thread switch interval</th><td>0.5 ms in the Worker. Its one event-loop thread waited about an interval behind each busy thread on every wake-up: 68 ms at the median with eight busy threads at Python's 5 ms, 8 ms at 0.5 ms</td></tr>
 <tr><th scope="row">A new base's libraries: compiling</th><td>A product runtime ships Python source only and runs with <code translate="no">-B</code>, so each start would compile the standard library and every SDK again. They are compiled once per base. Downloads carry no bytecode; the sealed <code translate="no">openprogram</code> package is left as built</td></tr>
 <tr><th scope="row">A new base's libraries: first load</th><td>The operating system checks a native library the first time any process loads it: over ten seconds on macOS for the frameworks and SDKs of a new base, spent holding the interpreter. Another process loads them all once</td></tr>
-<tr><th scope="row">Who does both</th><td><code translate="no">operations/worker/library_readiness.py</code>, in separate low-priority processes, recorded in the base: while a version is <a href="../self-update.html#build">built</a> on this computer, or by the Worker after the first page when no build prepared the base, as on a first installation</td></tr>
-<tr><th scope="row">Harness scan</th><td>The first scan of other agents' session files runs in its own low-priority process (<code translate="no">python -m openprogram.models.usage.harnesses</code>); later ones read only what changed and run in the Worker</td></tr>
+<tr><th scope="row">Who does both</th><td><code translate="no">operations/worker/library_readiness.py</code>, in separate low-priority processes, recorded in the base: while a version is <a href="../self-update.html#build">built</a> on this computer, or by the Worker after the first page when no build prepared the base, as on a first installation. The record names the installed distributions other than <code translate="no">openprogram</code>, so a deployment that changes no library repeats neither. A development deploy prepares them when the dependencies changed</td></tr>
+<tr><th scope="row">Harness scan</th><td>Other agents' session files are read in the <a href="worker-processes.html#utility-host">Utility host</a>, a low-priority process: once after the first page, in steps of about 2 s, then what changed whenever the usage page asks</td></tr>
 </tbody>
 </table>
 <p>The PDF tool's availability check uses <code translate="no">importlib.util.find_spec</code> instead of importing pypdf, so tool listing no longer loads it at all.</p>
+
+<h2 id="first-seconds">The first seconds after the port answers</h2>
+<p>One event loop answers every request, and all threads share one interpreter. Work a start does at that moment is either not on the loop, or not done again, or after the page.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Work</th><th scope="col">Before</th><th scope="col">Now</th></tr></thead>
+<tbody>
+<tr><th scope="row">Finding the Office service</th><td>Looked up for every request, and the first lookup imported every Program on the event loop</td><td>Looked up only for a request whose Host names an Office host, in a thread (<code translate="no">OwnerAuthMiddleware</code>)</td></tr>
+<tr><th scope="row">Jobs that ended before the start</th><td>Each was closed again, and every conversation's Jobs were listed four times before the dispatcher started</td><td>A Job whose admission and claim are released is left alone. Before the dispatcher, one walk ends Jobs an old Worker left running without an admission, and Jobs with an open admission are settled; the others are left to the reconciler, five seconds later (<code translate="no">JobRunner(stored_jobs_later=True)</code>)</td></tr>
+<tr><th scope="row">The run tables' lock</th><td>Held almost without a break while the conversations with Jobs were read, and the conversation list waited for it on the event loop</td><td>Free for a moment after each conversation; the list reads the open questions in a thread</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">Measured, medians of 6 pairs</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+<tbody>
+<tr><th scope="row">Process start to the port</th><td>2.4 s</td><td>2.4 s</td></tr>
+<tr><th scope="row">Port to the conversation list</th><td>1.9 s</td><td>1.4 s</td></tr>
+<tr><th scope="row">Port to the first conversation</th><td>2.4 s</td><td>2.0 s</td></tr>
+<tr><th scope="row">The first <code translate="no">load_session</code> alone</th><td>0.7 s</td><td>1.6 s</td></tr>
+<tr><th scope="row">Port to the folder's Git line</th><td>11.1 s</td><td>1.9 s</td></tr>
+<tr><th scope="row">Port to the harness list</th><td>10.5 s</td><td>5.7 s</td></tr>
+<tr><th scope="row">Port to all services running</th><td>10.6 s</td><td>3.3 s</td></tr>
+<tr><th scope="row">Longest stall of the event loop</th><td>1.34 s (1.0 to 1.6)</td><td>0.07 s (0 to 0.1)</td></tr>
+</tbody>
+</table>
+<p class="note">Trial Workers in alternating order on an Apple silicon Mac: 500 synthetic conversations of 20 messages, 375 ended Jobs in 125 of them, compiled bytecode present. The load average was 35 to 51, so these are not the times of an idle computer.</p>
+<p class="note">Six more pairs with the walk over Jobs without an admission, on 14 cores while the load average moved between 13 and 56: port to the conversation list 1.1 and 1.0 s, to the first conversation 1.3 and 1.4 s, to the folder's Git line 4.3 and 1.3 s, to all services 4.0 and 2.6 s.</p>
+<p class="note">The first <code translate="no">load_session</code> alone took 1.2 s instead of 0.4 s, and the longest stall was 0.06 s (at most 0.14 s) instead of 0.63 s.</p>
+<p>The first conversation request alone takes longer because it now loads modules that the stall used to load before it. The conversation itself arrives at about the same time or up to half a second sooner.</p>
+
+<h3 id="first-requests">What the first page asks for</h3>
+<p>A page sends about forty requests as it opens. They share one interpreter, so each one answered before the conversation list delayed it. Three rules follow: what the screen does not show is asked for afterwards, what an earlier Worker worked out is stored with the state of its sources, and nothing is asked twice.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Request</th><th scope="col">What it cost</th><th scope="col">Now</th></tr></thead>
+<tbody>
+<tr><th scope="row">The socket's first frames</th><td>The first one imported every Program, and frames that wait for the Job runner held the ones after them, the conversation list included</td><td>Answered without the Programs. A frame that needs the services waits beside the connection (<a href="../../ui/turn-lifecycle/websocket-command-lifecycle.html">WebSocket commands</a>)</td></tr>
+<tr><th scope="row"><code translate="no">/api/live-control/status</code></th><td>The access check loads the capture frameworks</td><td>A page asks <code translate="no">/api/live-control/supported</code>, which loads none</td></tr>
+<tr><th scope="row"><code translate="no">/api/commands</code>, <code translate="no">/api/skills</code>, <code translate="no">/resources</code>, <code translate="no">/native-window</code>, <code translate="no">/api/chat/rewind_marks</code></th><td>Read as the page opened, some up to three times</td><td>Read once the list and the open conversation have arrived (<a href="../../ui/performance-architecture.html#loading">order in the web client</a>); the marks and the window once</td></tr>
+<tr><th scope="row"><code translate="no">/api/programs/logic</code>, <code translate="no">/api/programs/explorer</code></th><td>1.6 s and 0.3 s of processor time to analyse the sources again</td><td>Taken from the stored answer while no source changed (<a href="../../ui/programs/programs-explorer-template.html">Programs explorer</a>)</td></tr>
+<tr><th scope="row"><code translate="no">/api/mcp/servers</code></th><td>Imported the MCP SDK to list no server</td><td>Answers without it until a server is in use</td></tr>
+<tr><th scope="row">Every topic once more</th><td>A page opened while its Worker started was told that the Worker could not say what it had missed</td><td><code translate="no">changes_since</code> counts from the Worker's own answer to the page</td></tr>
+<tr><th scope="row">Scripts and styles</th><td>Each was compared with about 600 API routes on the event loop</td><td>Answered behind the owner check, before the routes (<a href="../reliability/web-runtime-reliability.html#answering">answering a request</a>)</td></tr>
+<tr><th scope="row"><code translate="no">/healthz</code> and the first page</th><td>The first one loaded the HTTP client library and the gateway agents, 0.3 s on the event loop</td><td>Answered without them</td></tr>
+</tbody>
+</table>
+<p>Behind these requests, each start read the records of every conversation to find Jobs, notices and changed registry rows. The names of each conversation's state files and what each registry row was made from are now <a href="../session/storage.html">stored beside the registry</a> and compared with the logs. The run rows of ended Jobs are read once instead of twice.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Measured, medians of 8 pairs</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+<tbody>
+<tr><th scope="row">Worker processor time, 10 s from the port</th><td>6.9 s</td><td>4.2 s</td></tr>
+<tr><th scope="row">Worker processor time, 20 s from the port</th><td>8.0 s</td><td>4.4 s</td></tr>
+<tr><th scope="row">Conversation list, from its request</th><td>6.7 s</td><td>0.24 s</td></tr>
+<tr><th scope="row">Open conversation, from its request</th><td>7.2 s</td><td>1.4 s</td></tr>
+</tbody>
+</table>
+<p class="note">Trial Workers in alternating order with a real page, on 14 cores, load average 7 to 52: 500 synthetic conversations, 125 of them with Jobs, and imported ones. After ten seconds the earlier version often still had work left, so its first row is too low. These are not the times of an idle computer.</p>
+<p class="note">The first start of a new version makes the stored answers and rows again, once: about 2 s of processor time, most of it after the first page.</p>
 
 <h2 id="copied">A copied profile</h2>
 <p>A conversation's checkpoint says how far its logs were read.</p>
@@ -120,5 +177,5 @@
 </table>
 
 <h2 id="status">Implementation status</h2>
-<p>The second launchd job is tested against a stand-in for <code translate="no">launchctl</code>; a handover between two real jobs is not yet observed. Reading the Jobs of every conversation grows with their number. A start with no Worker running takes as long as before.</p>
+<p>The second launchd job is tested against a stand-in for <code translate="no">launchctl</code>; a handover between two real jobs is not yet observed. The logs of all conversations that ran a Job are still read before the dispatcher starts, which grows with their number. A start with no Worker running takes as long as before.</p>
 <p>Not changed: in a development checkout the Worker's start also runs <code translate="no">git rev-parse</code> for the revision and scans the docs tree for its newest file; an installed runtime does neither. Node and Ink start-up inside the TUI was not profiled.</p>

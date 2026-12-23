@@ -12,7 +12,7 @@
 <tr><th scope="row">工具结果</th><td>更新对应的块</td></tr>
 <tr><th scope="row">成功</th><td>最终持久化仍然权威</td></tr>
 <tr><th scope="row">出错</th><td>元数据与已存进度合并；块保留，并附加错误提示</td></tr>
-<tr><th scope="row">During a read</th><td>该会话的 <code translate="no">stream_event</code> 和 <code translate="no">transcript_update</code> 帧排在读取回复之后按序到达，所以先前捕获的读取不会撤销错误。错误作为 transcript 更新到达那一行；终态 <code translate="no">chat_response</code> 只结束运行</td></tr>
+<tr><th scope="row">读取期间</th><td>连接按序暂存本会话的 <code translate="no">stream_event</code> 和 <code translate="no">transcript_update</code> 帧，直到本会话的最后一次读取结束。若超过单个会话的帧数上限或该连接的暂存字节上限，服务端只丢弃本会话的暂存帧，读取结束后发送一次 <code translate="no">transcript_gap</code>。客户端从服务端重新读取受影响的视图。错误由会话记录写入对应行。终态 <code translate="no">chat_response</code> 只结束运行。</td></tr>
 <tr><th scope="row">Reasoning</th><td>只包含已实时显示的思考事件</td></tr>
 </tbody>
 </table>

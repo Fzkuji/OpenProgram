@@ -4,7 +4,8 @@
 conversation's transcript in ``FAKE_AGY_HOME/brain/<id>/`` step by step, as agy does, then
 prints the envelope and exits. Each run takes the next turn of ``FAKE_AGY_SCENARIO`` (a JSON
 list): ``steps`` to write after the person's message, ``envelope`` fields (``null`` prints
-none), ``exit``, ``sleep`` before ending, ``stderr``. Every run is logged to ``FAKE_AGY_LOG``.
+none), ``exit``, ``sleep`` before ending, ``stderr``, ``unread`` (ends without writing the
+message). Every run is logged to ``FAKE_AGY_LOG``.
 ``agy models`` lists two models.
 """
 from __future__ import annotations
@@ -56,7 +57,9 @@ def main(argv: list[str]) -> int:
         with open(path, "a") as fh:
             fh.write(json.dumps(step) + "\n")
 
-    write({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>"})
+    if not script.get("unread"):
+        write({"source": "USER_EXPLICIT", "type": "USER_INPUT",
+               "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>"})
     for step in script.get("steps") or []:
         time.sleep(0.05)
         write(step)

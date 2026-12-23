@@ -86,7 +86,7 @@
 <details>
 <summary>What a live change touches</summary>
 <ul>
-<li>The selection is sent at once when the interface knows the confirmed session version, and shown as effective only after confirmation. The change holds even while the model reasons, streams or generates arguments.</li>
+<li>The interface sends your selection once it knows the current branch's permission version. It shows the new mode as active after the server confirms the change. The change holds even while the model reasons, streams or generates arguments.</li>
 <li>The new mode enters later model requests; text being generated is not rewritten. A tool already authorized keeps its authorization. Switching into Plan stops pending writes from being authorized.</li>
 <li>An ordinary approval no longer required resolves through the execution's durable wait and the task continues. Explicit ask rules, questions, forms and Sandbox escalation are not answered by a mode change. Repeated answers, cancellation, timeout and recovery cannot run a completed call again.</li>
 <li>Branch-specific. Other windows on that branch receive the confirmed mode; stale branch or version updates are rejected. A failed or disconnected update stays unconfirmed: reconnect, review the mode, then retry. An unsent draft stores its mode locally and sends it with the first message.</li>
@@ -212,6 +212,14 @@ Restored 3f2a… to /work/app/build</code></pre>
 <tr><th scope="row"><strong>Settings → Devices → This computer</strong></th><td>Lists the permissions that can be switched on, each On or <strong>Turn on</strong>; it needs the local owner's click. Screen recording and Accessibility open their System Settings page with a small window to drag OpenProgram into the list; it closes once the switch is on.</td></tr>
 <tr><th scope="row">Never prompts</th><td>Reconnects, polling, history replay, model output, startup checks, ordinary retries</td></tr>
 <tr><th scope="row">Missing capability</th><td>Pauses only the operation that declares it; browser, other machines, headless and ordinary chat do not inherit it</td></tr>
+</tbody></table>
+<h3 id="password-prompts">When macOS asks for a keychain password</h3>
+<table class="stack">
+<thead><tr><th scope="col">The prompt names</th><th scope="col">Password</th><th scope="col">What to do</th></tr></thead>
+<tbody>
+<tr><th scope="row">the <strong>login</strong> keychain, right after you import cookies</th><td>The one you log in to this Mac with</td><td>Enter it to import the cookies. OpenProgram does not see it. Cancel, and history and bookmarks can still be imported without it</td></tr>
+<tr><th scope="row">the <strong>login</strong> keychain, at any other time</th><td>The same</td><td>Cancel, unless you just asked an application for something that needs a saved password</td></tr>
+<tr><th scope="row"><strong>signing</strong> or <strong>developer-id</strong></th><td>One nobody knows; your Mac's password does not open it</td><td>Cancel. An older OpenProgram left a signing keychain on the search list; it is removed the next time OpenProgram signs with it</td></tr>
 </tbody></table>
 <details>
 <summary>macOS asks for access again after an update</summary>

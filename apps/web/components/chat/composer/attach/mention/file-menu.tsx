@@ -11,13 +11,15 @@
  * the page's CSS variables).
  */
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "@/lib/i18n";
 import { FileTypeIcon } from "@/components/files/file-type-icon";
 import { SolarIcon } from "@/components/solar-icons";
 import { TabFavicon } from "@/components/center-tabs/strip/tab-favicon";
 import { FillIcon } from "@/components/ui/fill-icon";
+import { GROUP_LABEL, itemCls, MENU_NOTE, MENU_PANEL } from "@/components/ui/menu/menu-styles";
+import { cn } from "@/lib/utils";
 import { windowIcons } from "@/lib/desktop/embedded-window/embedded-window";
 
 import { mentionHost, mentionKey, type Mention } from "./mention-sources";
@@ -26,6 +28,15 @@ export type FileMatch = Mention;
 
 function kindOf(item: Mention): "tab" | "window" | "app" | "file" {
   return item.kind ?? "file";
+}
+
+const VIEWPORT_MARGIN = 8;
+
+/** Clamp menu `left` inside `[margin, viewportWidth - menuWidth - margin]`. */
+export function clampMenuLeft(rawLeft: number, menuWidth: number, viewportWidth: number, margin = VIEWPORT_MARGIN): number {
+  if (viewportWidth <= 0) return Math.max(margin, rawLeft);
+  const maxLeft = Math.max(margin, viewportWidth - menuWidth - margin);
+  return Math.min(Math.max(margin, rawLeft), maxLeft);
 }
 
 interface FileMenuProps {
@@ -42,40 +53,61 @@ export function FileMenu({
   items, selectedIndex, position, onHover, onPick, loading, query,
 }: FileMenuProps) {
   const { text } = useTranslation();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const [box, setBox] = useState<{ width: number; vw: number } | null>(null);
+
+  useEffect(() => {
+    if (!position || typeof window === "undefined") return;
+    const panel = panelRef.current;
+    const measure = () => {
+      const width = panel?.getBoundingClientRect().width
+        ?? Math.min(260, Math.max(160, window.innerWidth - VIEWPORT_MARGIN * 2));
+      setBox({ width, vw: window.innerWidth });
+    };
+    const raf = typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame(measure)
+      : null;
+    window.addEventListener("resize", measure);
+    const ro = panel && typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (panel && ro) ro.observe(panel);
+    return () => {
+      if (raf !== null) window.cancelAnimationFrame?.(raf);
+      window.removeEventListener("resize", measure);
+      ro?.disconnect();
+    };
+  }, [position, items.length, loading, query]);
+
+  useEffect(() => {
+    itemRefs.current[selectedIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedIndex, items.length]);
+
   if (!position || typeof document === "undefined") return null;
+
+  const vw = box?.vw ?? window.innerWidth;
+  const width = box?.width ?? Math.min(260, Math.max(160, vw - VIEWPORT_MARGIN * 2));
+  const left = clampMenuLeft(position.left, width, vw);
   const content = (
     <div
+      ref={panelRef}
       role="listbox"
       onMouseDown={(e) => e.preventDefault()}
+      className={cn(
+        MENU_PANEL,
+        "fixed z-(--z-popover) min-w-[min(260px,calc(100vw-16px))] max-w-[min(480px,calc(100vw-16px))] max-h-[min(320px,calc(100vh-24px))] overflow-y-auto text-fs-xs leading-[19px]",
+      )}
       style={{
-        position: "fixed",
-        left: position.left,
+        left,
         // `bottom` anchors the menu above the field so it grows upward.
         ...(position.bottom !== undefined ? { bottom: position.bottom } : { top: position.top }),
-        zIndex: 9999,
-        minWidth: 260,
-        maxWidth: 480,
-        maxHeight: 320,
-        overflowY: "auto",
-        // Shared menu frame (ui/menu/menu-styles.ts MENU_PANEL): 4px padding.
-        padding: 4,
-        // Glass popover recipe (app/styles/themes/fallback.css --glass-*).
-        background: "var(--glass-surface)",
-        WebkitBackdropFilter: "var(--glass-backdrop)",
-        backdropFilter: "var(--glass-backdrop)",
-        border: "0.5px solid var(--glass-ring)",
-        borderRadius: "var(--glass-radius)",
-        boxShadow: "var(--glass-shadow)",
-        fontSize: "var(--fs-xs)",
-        lineHeight: "19px",
       }}
     >
       {loading && items.length === 0 ? (
-        <div style={{ padding: "2.5px 8px", color: "var(--text-muted)" }}>
+        <div className={MENU_NOTE}>
           {text("Searching...", "搜索中...")}
         </div>
       ) : items.length === 0 ? (
-        <div style={{ padding: "2.5px 8px", color: "var(--text-muted)" }}>
+        <div className={MENU_NOTE}>
           {query
             ? text(`Nothing matches "${query}"`, `没有匹配“${query}”的内容`)
             : text("Type to search files", "输入以搜索文件")}
@@ -94,73 +126,45 @@ export function FileMenu({
             {grouped && heading && (
               <div
                 role="presentation"
-                style={{
-                  padding: i === 0 ? "2px 8px" : "6px 8px 2px",
-                  color: "var(--text-muted)",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: "var(--fs-2xs)",
-                  lineHeight: "16px",
-                }}
+                className={cn(GROUP_LABEL, i === 0 && "pt-0.5")}
               >
                 {heading}
               </div>
             )}
             <div
+              ref={(node) => { itemRefs.current[i] = node; }}
               role="option"
               aria-selected={selected}
               onMouseEnter={() => onHover(i)}
               onClick={() => onPick(item)}
-              // Shared menu row (itemCls): 24px, 2.5px 8px, 6px radius,
-              // the keyboard pick tinted like hover.
-              style={{
-                minHeight: 24,
-                padding: "2.5px 8px",
-                borderRadius: "var(--radius-sm)",
-                cursor: "pointer",
-                background: selected ? "var(--bg-hover)" : "transparent",
-                color: selected ? "var(--text-bright)" : "var(--text-primary)",
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-              }}
+              className={cn(itemCls(selected), "whitespace-nowrap")}
             >
               <span
                 aria-hidden
-                style={{
-                  width: 16,
-                  justifyContent: "center",
-                  display: "inline-flex",
-                  flexShrink: 0,
-                  color: "var(--text-muted)",
-                }}
+                className="inline-flex w-[16px] shrink-0 items-center justify-center text-text-muted"
               >
                 {item.kind === "tab"
                   ? <FillIcon><TabFavicon url={item.faviconUrl} /></FillIcon>
                   : item.kind === "window"
                     ? windowIcons.get(item.windowId)
-                      ? <FillIcon><img src={windowIcons.get(item.windowId)} alt="" width={16} height={16} style={{ display: "block" }} /></FillIcon>
+                      ? <FillIcon><img src={windowIcons.get(item.windowId)} alt="" width={16} height={16} className="block" /></FillIcon>
                       : <SolarIcon name="monitor" size={16} fit="fill" />
                   : item.kind === "app"
                     ? item.icon
-                      ? <FillIcon><img src={item.icon} alt="" width={16} height={16} style={{ display: "block" }} /></FillIcon>
+                      ? <FillIcon><img src={item.icon} alt="" width={16} height={16} className="block" /></FillIcon>
                       : <SolarIcon name="monitor" size={16} fit="fill" />
                     : item.is_dir ? <SolarIcon name="folder-with-files" size={16} fit="fill" /> : <FillIcon><FileTypeIcon name={item.path} /></FillIcon>}
               </span>
               <span
-                style={{
-                  flex: 1,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  ...(item.kind === "tab" || item.kind === "app" || item.kind === "window" ? { fontFamily: "var(--font-sans)" } : {}),
-                }}
+                className={cn(
+                  "min-w-0 flex-1 truncate",
+                  (item.kind === "tab" || item.kind === "app" || item.kind === "window") && "font-sans",
+                )}
               >
                 {item.kind === "tab" || item.kind === "window" ? item.title : item.kind === "app" ? item.name : `${item.path}${item.is_dir ? "/" : ""}`}
               </span>
               {(item.kind === "tab" || item.kind === "app" || item.kind === "window") && (
-                <span style={{ flexShrink: 0, maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", color: "var(--text-muted)" }}>
+                <span className="max-w-[180px] shrink-0 truncate text-text-muted">
                   {item.kind === "tab" ? mentionHost(item.url) : item.kind === "window" ? item.app : item.bundle_id}
                 </span>
               )}

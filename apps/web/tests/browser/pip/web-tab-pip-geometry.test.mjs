@@ -404,3 +404,49 @@ test("without a fit the place is carried but not clamped", () => {
   assert.equal(placed.width, 320);
   assert.equal(placed.x, 1500 + 300 - 1838);
 });
+
+// Fixed controls stand in the pane's top-right corner (.chat-view-controls).
+const CONTROLS = { x: 0, y: 0, width: 900, height: 600, corner: { width: 60, height: 120 } };
+const overControls = (rect, box) =>
+  right(rect) > box.x + box.width - box.corner.width && rect.y < box.y + box.corner.height;
+
+test("a window put over the corner's controls goes the shorter way beside or under them", () => {
+  const size = { width: 300, height: 198.75 };
+  assert.deepEqual(clamp({ x: 600, y: 0, ...size }, CONTROLS), { x: 540, y: 0, ...size });
+  assert.deepEqual(clamp({ x: 600, y: 100, ...size }, CONTROLS), { x: 600, y: 120, ...size });
+  // Away from the controls the corner takes nothing from the box.
+  assert.deepEqual(clamp({ x: 600, y: 401.25, ...size }, CONTROLS), { x: 600, y: 401.25, ...size });
+  assert.deepEqual(clamp({ x: 540, y: 0, ...size }, CONTROLS), { x: 540, y: 0, ...size });
+});
+
+test("no size, place or box leaves a window over the corner's controls or outside the box", () => {
+  // The graph view's zoom column can make the corner taller than a low pane.
+  for (const width of [120, 260, 340, 900]) for (const height of [150, 260, 600]) for (const tall of [120, 390]) {
+    const box = { x: 10, y: 20, width, height, corner: { width: 60, height: tall } };
+    for (const x of [-50, 10, 200, 900]) for (const y of [-50, 20, 90, 200, 700]) {
+      for (const w of [240, 400, 720]) {
+        const placed = clamp({ x, y, width: w, height: w / PIP_CONTENT_ASPECT + HEADER }, box);
+        assertInside(placed, box);
+        assertRatio(placed);
+        assert.equal(overControls(placed, box), false, JSON.stringify({ box, placed }));
+      }
+    }
+  }
+});
+
+test("a resize stops at the corner's controls and keeps the opposite anchor", () => {
+  for (const origin of [
+    { x: 200, y: 20, width: 300, height: 198.75 },
+    { x: 500, y: 300, width: 300, height: 198.75 },
+    { x: 200, y: 300, width: 300, height: 198.75 },
+  ]) for (const dir of PIP_RESIZE_DIRS) for (const by of [40, 200, 900]) {
+    const dx = dir.includes("w") ? -by : by;
+    const dy = dir.includes("n") ? -by : by;
+    const next = resize(origin, dx, dy, CONTROLS, dir);
+    assertInside(next, CONTROLS);
+    assertOpposite(origin, next, dir);
+    assertRatio(next);
+    assert.equal(overControls(next, CONTROLS), false, JSON.stringify({ origin, dir, by, next }));
+    assert.ok(next.width >= origin.width - 1e-9, `${dir} still grows or holds`);
+  }
+});

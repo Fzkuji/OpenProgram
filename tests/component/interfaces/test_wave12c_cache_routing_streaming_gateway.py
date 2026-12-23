@@ -65,7 +65,6 @@ class _PlanModel(BaseModel):
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     reset_adaptive_model_router()
     get_circuit_breaker().reset()
     yield
@@ -182,6 +181,8 @@ def test_gateway_responses_and_messages_thinking_tool_use_and_cache_tokens(
 
     monkeypatch.setattr(conv_work_mod, "run_for_conversation", _direct_call)
 
+    pause_notifications = []
+
     def _fake_start(
         session_id,
         agent_id,
@@ -197,7 +198,8 @@ def test_gateway_responses_and_messages_thinking_tool_use_and_cache_tokens(
         on_event=None,
         notify_on_pause=False,
     ):
-        assert notify_on_pause  # an HTTP caller is answered when the turn pauses
+        pause_notifications.append(notify_on_pause)
+        assert notify_on_pause is True
         del agent_id, text, name, reason_code, source, authority, unattended
         if on_event is not None:
             on_event({
@@ -261,6 +263,9 @@ def test_gateway_responses_and_messages_thinking_tool_use_and_cache_tokens(
     hdrs = {"Authorization": f"Bearer {state.token}"}
 
     with TestClient(OwnerAuthMiddleware(app, auth_state=state), base_url=BASE) as client:
+        invalid = client.post("/v1/responses", headers=hdrs, json={"model": "main", "input": []})
+        assert invalid.status_code == 400 and not pause_notifications
+
         # /v1/responses SSE
         with client.stream(
             "POST",
@@ -309,6 +314,7 @@ def test_gateway_responses_and_messages_thinking_tool_use_and_cache_tokens(
         assert "input_json_delta" in ant_sse
         assert "text_delta" in ant_sse
         assert '"cache_read_input_tokens": 120' in ant_sse
+        assert pause_notifications == [True, True, True]
 
 
 def test_partial_object_stream_parser_and_sdk_stream_object() -> None:

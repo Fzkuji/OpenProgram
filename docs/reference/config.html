@@ -85,6 +85,7 @@ openprogram config set ui.web_port 8101</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WEB_PORT</code></th><td>Single worker port (default 18100); below flags, above the stored preference</td><td><code translate="no">openprogram/operations/worker/lifecycle.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_WEB</code></th><td><code translate="no">1</code>: worker skips the frontend build gate and serves no web UI</td><td><code translate="no">openprogram/operations/worker/runner.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_UTILITY_HOST</code></th><td><code translate="no">off</code>: the jobs of the <a href="design/runtime/operations/worker-processes.html#utility-host">Utility host</a> run in the Worker instead of a process of their own</td><td><code translate="no">openprogram/operations/utility_host/service.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_BASE</code></th><td>Docs mount path (default <code translate="no">/docs/</code>; must start and end with <code translate="no">/</code>). The publishing workflow sets it to the path of the site address</td><td><code translate="no">scripts/docs_site/build.py</code></td></tr>
 </tbody>
 </table>
@@ -96,6 +97,7 @@ openprogram config set ui.web_port 8101</code></pre>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_SLEEP</code></th><td><code translate="no">1</code>: no memory sleep-consolidation scheduler</td><td><code translate="no">openprogram/state/memory/scheduler.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_PROGRAMS_WATCH</code></th><td><code translate="no">1</code>: no file watcher on the programs directory</td><td><code translate="no">openprogram/programs/_host/watcher.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_PROJECT_AUTOCOMMIT</code></th><td><code translate="no">0</code>: no project auto-commit</td><td><code translate="no">openprogram/state/project_commit.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_PROACTIVE_CODE_PREFETCH</code></th><td><code translate="no">0</code>: a message that names code gets <a href="design/context/composition.html#code-references">no definitions from the code index</a></td><td><code translate="no">openprogram/runtime/conversation/turn_runtime/preparation.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WEBSEARCH_DISABLE</code></th><td>Disables a search provider by name, e.g. <code translate="no">ollama</code></td><td><code translate="no">openprogram/programs/tools/web/web_search/providers/ollama.py</code></td></tr>
 </tbody>
 </table>

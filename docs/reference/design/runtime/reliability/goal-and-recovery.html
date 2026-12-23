@@ -18,6 +18,7 @@
 <tr><th scope="row">Accept</th><td>Independent read-only turn confirms every condition; otherwise back to work</td></tr>
 </tbody>
 </table>
+<p>On creation and manual Resume, the Worker checks the session and preserves the caller’s identity and scope for automatic turns. Scoped callers need a session and an enforceable tier. A scoped owner credential cannot grant unrestricted host access. A paired device without owner access retains its restricted tier.</p>
 <p class="note">No default round cap: round count is diagnostic. <code translate="no">create_goal</code>, <code translate="no">get_goal</code> and <code translate="no">update_goal</code> only read and write objectives. They are deferred tools; the Goal note ends with the line that loads <code translate="no">update_goal</code> through <code translate="no">tool_search</code>.</p>
 <p>In the chat, <code translate="no">/goal &lt;objective&gt;</code> leaves one message: the objective, with a Goal label (target icon, “Goal” in the accent ink, medium weight) opening its first line.</p>
 <ul>
@@ -94,7 +95,7 @@
 <tr><th scope="row">Ownership</th><td>One host per work item; single-host recovery never becomes cross-host takeover</td></tr>
 <tr><th scope="row">Repair</th><td>Resume from a complete safe checkpoint; otherwise a new turn with the same <code translate="no">work_id</code>, without re-appending user input</td></tr>
 <tr><th scope="row">Decide</th><td>Runnable becomes queued; dependency waits become waiting; faults expose retryable reasons. All persisted in one control service.</td></tr>
-<tr><th scope="row">Admit</th><td>Key from <code translate="no">work_id</code>, control version and predecessor commit. No duplication window between admission and consuming intent; cross-database steps converge through a retryable outbox.</td></tr>
+<tr><th scope="row">Admit</th><td>Key from <code translate="no">work_id</code>, control version and predecessor commit. No duplication window between admission and consuming intent; a step in another database is applied again until it succeeds (<a href="#projection-claim-identity">below</a>).</td></tr>
 <tr><th scope="row">Interface</th><td>Shows recovering, queued, working, waiting or failure; never a second control implementation</td></tr>
 </tbody>
 </table>
@@ -234,6 +235,7 @@
 <tr><th scope="row">Active time</th><td>From durable start and stop records, excluding pauses and downtime. A lost executor keeps its last heartbeat and shows a lower bound with an unknown interval. Late usage restarts no timer. An unverifiable explicit time limit stops admission.</td></tr>
 <tr><th scope="row">Budgets</th><td>Unlimited by default. With a hard cost budget, unknown prices or usage pause paid admission with a reason. Maximum amount reserved when calculable; otherwise no promise against overspend. Rechecked after ledger reload, before recovery and acceptance.</td></tr>
 <tr><th scope="row">Background Jobs</th><td>Goal identity saved at the real caller's admission, restored at start. Cross-session calls keep caller provenance without a cross-session parent. Goal and Job share start and settlement transactions in <code translate="no">usage.db</code>; receipts save the Job reservation, so metering rebuilds after restart. Unknown tokens and costs reserve separately; partial data records lower bounds. Expired unstarted reservations cannot dispatch; started requests are not released. Hard budgets accept only audited limits, explicit prices and service tiers.</td></tr>
+<tr><th scope="row">External engines</th><td>The Goal identity bound to the turn or child Job selects the budget. A token, cost or elapsed limit prevents <a href="../../integrations/harness-engines.html#capabilities">external dispatch</a>. Without these limits the Goal retains native subtotals and marks total usage unknown. Adding a token or cost limit later prevents new requests while past usage remains unknown.</td></tr>
 <tr><th scope="row">A turn that paused</th><td>A reply that paused for an answer or an approval and went on is one reply. Its row counts every provider request and token of the turn, before the pause and after. Cost and the Goal's total come from each request's ledger receipt, written when that request ended, so nothing is charged twice.</td></tr>
 </tbody>
 </table>
@@ -302,20 +304,20 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Holds</th></tr></thead>
 <tbody>
-<tr><th scope="row">Consumers</th><td>DAG, job, workflow and UI consumers get derived events from a durable outbox.</td></tr>
-<tr><th scope="row">Order</th><td>Before each consumer, the dispatcher validates persisted owner, lease and claim attempt; acknowledgement and failure use the same attempt.</td></tr>
-<tr><th scope="row">Owner</th><td>A reused owner id cannot settle a newer claim. Expired work stays recoverable.</td></tr>
+<tr><th scope="row">Mark</th><td>The commit that ends an execution also marks its ending as owed (<code translate="no">ending_owed</code>).</td></tr>
+<tr><th scope="row">Order</th><td><code translate="no">settle_ending</code> applies it to the reply row, the conversation status and Goal accounting, in that order, one thread at a time per execution. It then clears the mark, only if the version is still the same (<a href="../execution/control.html#owed-endings">details</a>).</td></tr>
+<tr><th scope="row">Failure</th><td>The ending stays owed and is applied again after 1 second, then at doubling intervals up to 5 minutes, and by the next Worker when it starts.</td></tr>
 </tbody>
 </table>
-<p class="note">No exactly-once external effects, and a callback already running at lease expiry is not stopped: consumers stay idempotent and version-aware.</p>
+<p class="note">No exactly-once external effects: each part checks what is already there, so applying an ending again changes nothing.</p>
 
 <h2 id="restart-inventory">Where recovery lives</h2>
 <table class="stack">
 <thead><tr><th scope="col">Under <code translate="no">openprogram/</code></th><th scope="col">Behaviour</th><th scope="col">Boundary</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">runtime/execution/recovery/startup.py</code>, <code translate="no">control/recovery.py</code></th><td>Owner checks, canonical and wait-receipt recovery, projection redelivery</td><td>Unconfirmed effects can put an execution in <code translate="no">reconciliation_required</code>; operation reconciliation is separate from whether the session continues</td></tr>
-<tr><th scope="row"><code translate="no">runtime/execution/recovery/restart.py</code></th><td>Pause intent, deduplicated commands, resource admission. Only a live turn of the same conversation holds continuation back. A later turn supersedes it, except a scheduled task's run, which is on its own branch: intent settles <code translate="no">superseded</code>, execution stays paused for explicit Continue.</td><td>No expiry does not authorize replaying unresolved effects</td></tr>
-<tr><th scope="row"><code translate="no">programs/tools/planning/goal/chat.py</code>, <code translate="no">runtime/execution/projections/dag.py</code></th><td>Goals do not pause for downtime or projection repair. Completion notifications persist before execution finishes.</td><td>Old records without provenance keep explicit Resume</td></tr>
+<tr><th scope="row"><code translate="no">runtime/execution/recovery/startup.py</code>, <code translate="no">control/recovery.py</code></th><td>Owner checks, canonical and wait-receipt recovery, owed endings applied</td><td>Unconfirmed effects can put an execution in <code translate="no">reconciliation_required</code>; operation reconciliation is separate from whether the session continues</td></tr>
+<tr><th scope="row"><code translate="no">runtime/execution/recovery/restart.py</code></th><td>Pause intent, deduplicated commands, resource admission. Only a live turn of the same conversation holds continuation back. A later turn supersedes it, except a scheduled task's run, which is on its own branch: intent settles <code translate="no">superseded</code>, execution stays paused for explicit Continue. Clients keep their queue <a href="../../ui/turn-lifecycle/send-queue-reliability.html#restart-undecided">until it has decided</a>.</td><td>No expiry does not authorize replaying unresolved effects</td></tr>
+<tr><th scope="row"><code translate="no">programs/tools/planning/goal/chat.py</code>, <code translate="no">runtime/execution/projections/dag.py</code></th><td>Goals do not pause for downtime or projection repair. An ending stays owed until it has been applied.</td><td>Old records without provenance keep explicit Resume</td></tr>
 <tr><th scope="row"><code translate="no">runtime/jobs/runner/recovery.py</code>, <code translate="no">execution/control/waits.py</code></th><td>Job recovery, deferred inbox, durable answers, deduplicated continue</td><td>A saved Job is not a recovered child agent; some chat restart paths exclude spawn and merge</td></tr>
 <tr><th scope="row"><code translate="no">runtime/execution/waits.py</code></th><td>Durable waits; live waits cancel when their producer disappears</td><td>Expired questions are kept and reconfirmed</td></tr>
 <tr><th scope="row"><code translate="no">models/usage/context.py</code>, <code translate="no">event.py</code></th><td>Attribution and ledger</td><td>Attribution and keys fixed before requests; missing is not zero</td></tr>
@@ -490,7 +492,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Status</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td>Chat Goal continuation; no default round or recovery-expiry limit; history pairing; unknown-effect approval; deduplicated new turns; restricted Resume; incompatible-checkpoint handling; Job continuation with original authorization; independent acceptance; request attribution; late and partly unknown usage; hard-budget reservations; joint settlement; backend action conditions; explicit Verify; automatic continuation after a transient failed turn; crash-time lower bounds; projection claim validation; transcript row; nested-scope correction</td></tr>
+<tr><th scope="row">Implemented</th><td>Chat Goal continuation; no default round or recovery-expiry limit; history pairing; unknown-effect approval; deduplicated new turns; restricted Resume; incompatible-checkpoint handling; Job continuation with original authorization; independent acceptance; request attribution; late and partly unknown usage; hard-budget reservations; joint settlement; backend action conditions; explicit Verify; automatic continuation after a transient failed turn; crash-time lower bounds; owed endings; transcript row; nested-scope correction</td></tr>
 <tr><th scope="row">Process evidence</th><td>Interruption matrices for chat and Goals; macOS live-background-process reconnection</td></tr>
 <tr><th scope="row">Not established</th><td>Windows process survival, OS restart, cross-host takeover, general external-event scheduling. Skipped tests prove no capability.</td></tr>
 <tr><th scope="row">Outside this design</th><td>Cross-host leases, a general workflow engine, an independent audit repository, bulk rewrite of historical costs or effects, exactly-once external operations, a judge on every turn</td></tr>

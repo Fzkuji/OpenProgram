@@ -20,10 +20,10 @@
 <thead><tr><th scope="col">层</th><th scope="col">约束</th><th scope="col">重试</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">Runtime.exec</code></th><td>在 ContextVar（<code translate="no">http_transport/deadline.py</code>）里设一个绝对期限；每次尝试和等待前检查</td><td><code translate="no">max_retries</code> 3（<code translate="no">OPENPROGRAM_MAX_RETRIES</code>），<code translate="no">1.5·2^n</code> 秒，±25%</td></tr>
-<tr><th scope="row"><code translate="no">Runtime._call</code> → <code translate="no">_run_async</code></th><td>无运行中的循环：在当前线程 <code translate="no">asyncio.run</code>。有循环（Web、worker）：放到线程池，转发期限</td><td>无</td></tr>
+<tr><th scope="row"><code translate="no">Runtime._call</code> → <code translate="no">_run_async</code></th><td>无运行中的循环：在当前线程 <code translate="no">asyncio.run</code>。有循环（Web、worker）：放到线程池，转发期限。两种情况下连接都属于进程（<a href="../requests/request-build.zh.html#provider-loop">提供方循环</a>）</td><td>无</td></tr>
 <tr><th scope="row"><code translate="no">AgentSession._run_with_retry</code></th><td>消耗本次调用的传输额度</td><td>2、4、8 秒</td></tr>
 <tr><th scope="row"><code translate="no">retry_stream</code>（Codex）、重试循环（completions）</th><td>每次尝试和等待前读期限</td><td>5 次，基数 2 秒，上限 30 秒</td></tr>
-<tr><th scope="row">共享 httpx 客户端</th><td>连接、写、连接池 30 秒；keepalive 约 60 秒；强制 IPv4；代理</td><td>无</td></tr>
+<tr><th scope="row">共享 httpx 客户端</th><td>连接、写、连接池 30 秒；失效连接 20 至 60 秒；强制 IPv4；代理</td><td>无</td></tr>
 <tr><th scope="row"><code translate="no">_parse_sse_stream</code>、Codex WebSocket</th><td><code translate="no">wait = min(idle, stall, total, deadline)</code></td><td>无</td></tr>
 <tr><th scope="row"><code translate="no">streaming/stream._delivered</code></th><td>所有提供商的流都经过这里。消耗本次调用的传输额度；在 Goal 或作业预留之下只发一次</td><td><a href="#resend">重发</a>传输失败的请求：5 次，基数 2 秒，上限 30 秒</td></tr>
 <tr><th scope="row"><code translate="no">streaming/stream._metered</code></th><td>给没有自带空闲上限的提供商加<a href="#idle-bound">空闲上限</a></td><td>无</td></tr>
@@ -35,7 +35,8 @@
 <thead><tr><th scope="col">预算</th><th scope="col">默认</th><th scope="col">覆盖</th></tr></thead>
 <tbody>
 <tr><th scope="row">连接、写、连接池</th><td>30 秒</td><td><code translate="no">OPENPROGRAM_HTTPX_{CONNECT,WRITE,POOL}_TIMEOUT_S</code></td></tr>
-<tr><th scope="row">TCP 死连接检测</th><td>约 60 秒（30 + 10 × 3）</td><td><code translate="no">OPENPROGRAM_TCP_KEEPALIVE</code></td></tr>
+<tr><th scope="row">TCP 死连接检测</th><td>没有流量时约 60 秒（30 + 10 × 3）</td><td><code translate="no">OPENPROGRAM_TCP_KEEPALIVE</code></td></tr>
+<tr><th scope="row">已发送但未被确认的数据</th><td>20 秒</td><td><code translate="no">OPENPROGRAM_TCP_GIVE_UP_S</code>（0 表示由系统决定）</td></tr>
 <tr><th scope="row">没有事件（<a href="#idle-bound">空闲上限</a>）</th><td>300 秒</td><td><code translate="no">OPENPROGRAM_STREAM_IDLE_TIMEOUT_S</code>（0 关闭）；Codex 另有 <code translate="no">OPENPROGRAM_SSE_DATA_STALL_TIMEOUT_S</code></td></tr>
 <tr><th scope="row">完全没有字节</th><td>600 秒</td><td><code translate="no">OPENPROGRAM_SSE_IDLE_TIMEOUT_S</code></td></tr>
 <tr><th scope="row">单条流总时长</th><td>无（0）</td><td><code translate="no">OPENPROGRAM_SSE_TOTAL_TIMEOUT_S</code></td></tr>
@@ -50,7 +51,7 @@
 <ul>
 <li>keepalive ping 和注释行不算事件。</li>
 <li>等待响应头也算静默。</li>
-<li>抛出错误前先关闭卡住的流。</li>
+<li>每解析出一个事件，就重新计时。</li>
 <li>停止会立刻结束等待。</li>
 </ul>
 <table class="stack">
@@ -67,22 +68,32 @@
 <ul>
 <li>请求和每次事件流读取都在那里进行；每个事件交给事件循环，卡住时不会让其他会话停顿。</li>
 <li>关闭流会关掉它的套接字。每个请求都走托管传输，它的读超时作用于每次读取（<code translate="no">managed_client.py</code>）。</li>
+<li>Bedrock 复用客户端时会检查服务级和全局端点设置，以及端点选择选项。目标地址变化后使用独立客户端，正在运行的请求仍在原连接上完成。</li>
 </ul>
 <p>服务器要求的等待超过 <code translate="no">OPENPROGRAM_RETRY_AFTER_CAP_S</code> 时不会睡过去：Gemini 订阅立刻以限流错误失败，与 <code translate="no">retry_stream</code> 一致。</p>
 <h2 id="resend">重发失败的回复</h2>
-<p>回复卡住，或者连接在最终事件之前断开，说明不了请求本身有问题，所以 <code translate="no">stream._delivered</code> 把同一个请求再发一次。对话轮次路径、<code translate="no">AgentSession</code> 和一次性调用都走这里。</p>
+<p>对话轮次、<code translate="no">AgentSession</code> 和一次性调用共用 <code translate="no">stream._delivered</code>。连接中断或流停滞时，能否重发取决于本次请求已经产生的结果。</p>
 <table class="stack">
 <thead><tr><th scope="col">情况</th><th scope="col">处理</th></tr></thead>
 <tbody>
 <tr><th scope="row">还没有任何内容就失败</th><td>先发一个 <code translate="no">retry</code> 事件，再重发。Codex 和 Chat Completions 先在自己的循环里重发；它们用尽次数的失败带着标记到达，不再重发</td></tr>
-<tr><th scope="row">已有推理、文字或工具调用后失败</th><td>整个请求重发，已收到的部分作废，与 Codex CLI 和 Claude Code 一致。<code translate="no">retry</code> 事件带 <code translate="no">restart</code>；回复所在的行和循环里的部分消息都去掉失败那次的文字和推理，等待期间到达的引导不会把它提交进去。Codex 则保留部分回复（<code translate="no">stop_reason="length"</code>），本轮从它接着走</td></tr>
-<tr><th scope="row">工具</th><td>不会执行两次：工具只在一次回复的最终事件之后执行，失败的回复没有最终事件</td></tr>
+<tr><th scope="row">可撤回的部分回复</th><td>重发前，<code translate="no">retry</code> 事件的 <code translate="no">restart</code> 通知使用方丢弃尚未提交的文字、推理和宿主工具调用草稿。宿主在最终事件之后才执行工具。Codex 可保留部分文字并以 <code translate="no">stop_reason="length"</code> 结束。</td></tr>
+<tr><th scope="row">服务端工具与结构化结果</th><td>提供商报告工具已开始、已结束，或已交付结构化结果时，停止自动重发、模型切换和草稿升级。后续的 <code translate="no">restart</code> 不能撤销服务端操作。遇到中断，调用方应先核对执行结果。提供商未报告的操作无法据此判断。</td></tr>
+<tr><th scope="row">连接在最终事件之前正常关闭</th><td>和其他传输失败一样处理（<code translate="no">StreamTruncated</code>），不当作完整的回答：每个适配器都要求收到其协议结束回复的标志。Anthropic：<code translate="no">message_stop</code> 或停止原因；Responses：终止事件；Gemini：结束原因或拦截原因；Bedrock：<code translate="no">messageStop</code>。Chat Completions 没有结束原因时以 <code translate="no">stop_reason="length"</code> 结束</td></tr>
+<tr><th scope="row">提供商在已打开的流里报告失败</th><td>Anthropic 的 <code translate="no">error</code> 事件、Responses 的 <code translate="no">error</code> 和 <code translate="no">response.failed</code> 事件随 200 响应到达。适配器给它们补上提供商拒绝请求时使用的状态码（<code translate="no">ReportedStreamError</code>），之后按该状态码处理。只有草稿仍可撤回时，服务器错误或过载才允许重发。最多重试两次，凭据层已经重试的次数也计入上限。Codex 在自己的循环里重试内容之前的这类失败</td></tr>
 <tr><th scope="row">正发往频道的回复</th><td>已发出的段落收不回来。失败那次还没发的文字丢弃；重发的回复开头与已发内容逐字相同时跳过这段。重发的回复措辞不同时，在已发内容之后整段发出</td></tr>
-<tr><th scope="row">不重发</th><td>限流、过载、认证失败或请求有误（由 SDK 重试和故障切换处理）；Goal 或作业预留之下的请求；停止之后的任何请求</td></tr>
+<tr><th scope="row">不重发</th><td>限流、认证失败或请求有误，以及还没有任何内容时的服务器错误或过载（由凭据层和故障切换处理）；Goal 或作业预留之下的请求；停止之后的任何请求</td></tr>
 <tr><th scope="row">额度用尽</th><td>失败被标记为 <code translate="no">transport_exhausted</code>，<code translate="no">AgentSession</code> 和 exec 都不再重试</td></tr>
 <tr><th scope="row">用量</th><td>已到达提供商、没有最终消息就结束的那次尝试会记入用量：有上报的 token 就记 token，没有就记为一次费用未知的请求。到达的依据是已流出内容、已上报 token，或静默满空闲上限；适配器的 <code translate="no">start</code> 事件不算。被拒绝的请求和在任何内容之前就断开的连接不记</td></tr>
 </tbody>
 </table>
+<h3 id="attempt-boundaries">请求的执行边界</h3>
+<ul>
+<li>构造提供商请求之前检查取消信号、期限和作业预留。开始读取时再原子确认预留。启动失败的请求释放未使用的预留。</li>
+<li>静默等待期间仍响应停止和调用方期限。退避和切换提供商前再次检查。已确认提交输出的适配器不再重试该请求。</li>
+<li>记录第一个最终事件。中断前的部分用量既可来自类型化消息，也可来自序列化消息。用量未知与实际零用量分别处理。</li>
+<li>如果生产任务退出时没有最终事件，迭代器和 <code translate="no">result()</code> 会立即收到同一个错误。保留提供商抛出的原始异常，正常退出却没有返回结果时报告协议错误。</li>
+</ul>
 <p>无论尝试了几次，调用方只看到这个请求的一个 <code translate="no">start</code>。脱敏和故障切换两个包装层各自持有生产任务，所以停止能传到它们之下的提供商请求。</p>
 <table class="stack">
 <thead><tr><th scope="col">为什么是 300 秒</th><th scope="col"></th></tr></thead>
@@ -101,8 +112,11 @@
 <tr><th scope="row"><code translate="no">transport_exhausted</code></th><td><code translate="no">retry_stream</code> 标记预算用尽；exec 不再重启，原因和可重试标记如实保留</td></tr>
 <tr><th scope="row"><code translate="no">ExecInterrupt(BaseException)</code></th><td>穿过所有 <code translate="no">except Exception</code> 重试层。只有最外层所有者抛出。</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_EXEC_TIMEOUT_S</code></th><td><code translate="no">exec</code> 的进程级默认；0 为无限。不依赖信号，Python 只把信号送到主线程。</td></tr>
-<tr><th scope="row">回复流式输出中停止</th><td>轮次直接结束，不等 provider 关闭：正在进行的读取被取消，交给轮次的事件循环（<code translate="no">event_stream.leave_unwinding</code>）。限时关闭超时后同样交出，并继续运行：取消它会让 provider 被第二次取消，打断它的 socket 关闭。</td></tr>
-<tr><th scope="row">轮次的事件循环关闭</th><td>在单独线程里按 <code translate="no">asyncio.run</code> 的顺序：停止交出的读取和关闭有 2 秒自行结束（socket 关闭是一次往返），超过后被取消；接着关闭 provider 客户端，取消轮次留下的任务，关闭异步生成器，最后关闭循环</td></tr>
+<tr><th scope="row">Agent 启动前停止</th><td>如果在生成任务开始前收到明确的停止信号，Agent 事件流结束，不产生事件，返回空消息列表。没有停止信号时，事件读取方和等待结果的调用方都会收到取消异常。</td></tr>
+<tr><th scope="row">回复流式输出中停止</th><td>轮次立即释放会话。事件循环通过 <code translate="no">event_stream.leave_unwinding</code> 完成尚未结束的读取和关闭操作。若明确的停止信号和模型服务的停止回执同时到达，且尚未达到截止时间，流可以用 <code translate="no">aborted</code> 结束并记录已报告的用量。这条回复仅保留已交付的文本和思考内容。停止后不再接收新内容、工具调用或成功结果。</td></tr>
+<tr><th scope="row">程序调用期间停止</th><td>程序的请求没有自己的停止信号。<code translate="no">_check_abort</code> 通过 <code translate="no">recovery.raise_if_run_stopped</code> 询问运行是否已被停止，回复流式输出或等待重试时每 50 毫秒一次，并抛出运行记录的中断。</td></tr>
+<tr><th scope="row">模型服务连接清理</th><td>适配器在等待时每 100 毫秒检查一次明确的停止信号。停止后 150 毫秒仍未结束的读取会被取消，例如还在等待响应头的读取。因此服务器在 250 毫秒内看到连接关闭（<code translate="no">test_stop_reaches_server.py</code>）。读取结束后，由流的所有者关闭迭代器。到达截止时间或未收到停止信号的取消会立即中断读取。空闲超时也会立即中断读取，并在请求截止时间内最多等待 1 秒完成清理。</td></tr>
+<tr><th scope="row">轮次的事件循环关闭</th><td>在单独线程里按 <code translate="no">asyncio.run</code> 的顺序：停止交出的读取和关闭有 2 秒自行结束，超过后被取消；接着取消轮次留下的任务，关闭异步生成器，最后关闭循环</td></tr>
 <tr><th scope="row">关闭过程中出现的任务</th><td>被弃用的流生成器的关闭、被取消的任务留下的 socket 关闭，都运行到结束。没有任务时才关闭异步生成器，重复到不再出现新任务为止。这一段共 1 秒；到时仍在运行的被取消并写进一条警告。</td></tr>
 <tr><th scope="row">回复在块中间结束</th><td>最终消息里的文本和思考是内容块，而不是适配器的工作字典，在 <code translate="no">stream._extract_final</code> 处完成。未写完的工具调用保持适配器留下的样子。</td></tr>
 </tbody>
@@ -119,7 +133,7 @@
 <table class="stack">
 <thead><tr><th scope="col">顺序</th><th scope="col">依据</th><th scope="col">原因</th><th scope="col">可重试</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>HTTP 429</td><td><code translate="no">RATE_LIMIT</code>；额度用尽时 <code translate="no">AUTHORIZATION</code></td><td>是；否</td></tr>
+<tr><th scope="row">1</th><td>HTTP 429</td><td><code translate="no">RATE_LIMIT</code>；额度用尽时 <code translate="no">AUTHORIZATION</code>。Google 的 429 对两者用同一句话，由 <code translate="no">quotaId</code> 和 <code translate="no">retryDelay</code> 区分每分钟的限制和每天的限制</td><td>是；否</td></tr>
 <tr><th scope="row">1</th><td>HTTP 500、502、503、504</td><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td></tr>
 <tr><th scope="row">1</th><td>HTTP 401、402、403</td><td>正文说额度已用完（<code translate="no">BILLING_MARKERS</code>）时为 <code translate="no">AUTHORIZATION</code>；否则 <code translate="no">AUTHENTICATION</code>、<code translate="no">AUTHORIZATION</code></td><td>否</td></tr>
 <tr><th scope="row">1</th><td>HTTP 403 且响应体是网页而不是 API 的 JSON：模型服务前面的网络层拒绝了调用方的地址。报错只保留网页里的文字，不带标记</td><td><code translate="no">NETWORK_BLOCK</code></td><td>否</td></tr>

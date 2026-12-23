@@ -60,38 +60,32 @@ class BorrowedOperations:
         ):
             raise RuntimeError(f"borrowed job {job.id!r} lost its parent fence")
         started_monotonic = self._monotonic()
-        time_limits = self._borrowed_time_limits(job, started_monotonic)
-        cancel_ev = shared.threading.Event()
-        done_ev = shared.threading.Event()
-        activated = self._activate_canonical_execution(job.id, cancel_ev)
-        if activated is None:
-            self._governor.release_borrowed_job(
-                job.id,
-                parent_job_id=parent_job_id,
-                owner_instance_id=owner_instance_id,
-                lease_generation=lease_generation,
-                reason_code="error.activation_failed",
+        done = None
+        failure = "error.accounting_unavailable"
+        try:
+            time_limits = self._claim_time_limits(job.id, lease_generation, started_monotonic)
+            if time_limits is None:
+                failure = "budget.runtime_exhausted"
+                return
+            entry, done = self._register_claim(
+                job.id, session_id, lease_generation, started_monotonic, time_limits,
+                borrowed_parent_job_id=parent_job_id,
             )
-            raise RuntimeError(f"borrowed job {job.id!r} could not activate")
-        attempt, _running, binding = activated
-        with self._lock:
-            self._jobs[job.id] = {
-                "event": cancel_ev,
-                "future": None,
-                "session_id": session_id,
-                "context": shared.contextvars.copy_context(),
-                "started_monotonic": started_monotonic,
-                "last_activity_monotonic": started_monotonic,
-                "time_limits": time_limits,
-                "lease_generation": lease_generation,
-                "budget_cancelled": False,
-                "borrowed_parent_job_id": parent_job_id,
-                "attempt_id": attempt.attempt_id,
-                "attempt_generation": attempt.generation,
-                "driver": binding.driver,
-            }
-            self._budget_wake.set()
-            self._done_events[job.id] = done_ev
+            failure = "error.activation_failed"
+            activated = self._activate_canonical_execution(job.id, entry["event"])
+            if activated is None:
+                raise RuntimeError(f"borrowed job {job.id!r} could not activate")
+            attempt, _running, binding = activated
+            self._register_attempt(entry, attempt, binding)
+            failure = None
+        finally:
+            if failure:
+                self._governor.release_borrowed_job(
+                    job.id, parent_job_id=parent_job_id, owner_instance_id=owner_instance_id,
+                    lease_generation=lease_generation, reason_code=failure,
+                )
+                if done is not None:
+                    self._retire_claim(job.id, done)
         result = None
         try:
             result = binding.handle.done.result()
@@ -126,38 +120,73 @@ class BorrowedOperations:
                     lease_generation=lease_generation,
                     reason_code="error.borrowed_owner_lost",
                 )
-            self._wake_done(job.id)
-            with self._lock:
-                self._jobs.pop(job.id, None)
-                self._done_events.pop(job.id, None)
+            self._retire_claim(job.id, done)
 
 
-    def _borrowed_time_limits(
-        self, job: shared.Job, started_monotonic: float,
-    ) -> tuple[float | None, float | None]:
-        """Apply configured child ceilings and ancestors' remaining runtime."""
-        runtime_limit, idle_limit = self._governor.job_time_limits(job.id)
-        current_id = job.parent_job_id
-        seen: set[str] = set()
-        while current_id and current_id not in seen:
-            seen.add(current_id)
-            with self._lock:
-                ancestor = self._jobs.get(current_id)
-                snapshot = dict(ancestor) if ancestor is not None else None
-            if snapshot is not None and snapshot.get("started_monotonic") is not None:
-                ancestor_runtime = snapshot.get("time_limits", (None, None))[0]
-                if ancestor_runtime is not None:
-                    remaining = max(
-                        0.0,
-                        float(ancestor_runtime) - (
-                            started_monotonic - snapshot["started_monotonic"]
-                        ),
-                    )
-                    runtime_limit = (
-                        remaining if runtime_limit is None
-                        else min(float(runtime_limit), remaining)
-                    )
-            current = self.get_job(current_id)
-            current_id = current.parent_job_id if current is not None else None
-        return runtime_limit, idle_limit
+    def _claim_time_limits(
+        self, job_id: str, lease_generation: int, started_monotonic: float,
+    ) -> tuple[float | None, float | None] | None:
+        """Apply identical time and permission checks to both dispatch paths."""
+        budget = self._governor.activate_job_budget(job_id, lease_generation)
+        runtime = budget.runtime_seconds
+        with self._lock:
+            for ancestor_id in budget.ancestors:
+                ancestor = self._jobs.get(ancestor_id)
+                if ancestor is None or ancestor.get("started_monotonic") is None:
+                    continue
+                limit = ancestor.get("time_limits", (None, None))[0]
+                if limit is not None:
+                    remaining = ancestor["started_monotonic"] + float(limit) - started_monotonic
+                    runtime = remaining if runtime is None else min(runtime, remaining)
+        if runtime is not None and self._monotonic() - started_monotonic >= runtime:
+            self._cancel_cascade(
+                job_id, reason="runtime budget expired before dispatch",
+                root_reason_code="budget.runtime_exhausted",
+            )
+            return None
+        return runtime, budget.idle_seconds
 
+
+    def _register_claim(
+        self, job_id: str, session_id: str, lease_generation: int, started: float,
+        time_limits: tuple[float | None, float | None], *, borrowed_parent_job_id: str | None = None,
+    ):
+        """A driver can issue its first operation before activation returns."""
+        with self._lock:
+            entry = self._jobs.get(job_id)
+            if entry is not None and entry.get("lease_generation") not in (None, lease_generation):
+                # A prior attempt can still be finishing its projection.
+                # Its completion must not wake or remove the replacement.
+                self._done_events.pop(job_id, None)
+                entry = None
+            if entry is None:
+                entry = {
+                    "event": shared.threading.Event(), "future": None,
+                    "session_id": session_id, "context": shared.contextvars.copy_context(),
+                }
+                self._jobs[job_id] = entry
+            done = self._done_events.setdefault(job_id, shared.threading.Event())
+            entry.update(
+                started_monotonic=started, last_activity_monotonic=started,
+                time_limits=time_limits, lease_generation=lease_generation,
+                budget_cancelled=False, borrowed_parent_job_id=borrowed_parent_job_id,
+            )
+            entry.pop("budget_retry", None)
+            self._budget_wake.set()
+            return entry, done
+
+
+    def _register_attempt(self, entry, attempt, binding) -> None:
+        with self._lock:
+            entry.update(
+                attempt_id=attempt.attempt_id, attempt_generation=attempt.generation,
+                driver=binding.driver,
+            )
+            self._budget_wake.set()
+
+    def _retire_claim(self, job_id: str, done: shared.threading.Event) -> None:
+        with self._lock:
+            if self._done_events.get(job_id) is done:
+                self._jobs.pop(job_id, None)
+                self._done_events.pop(job_id, None)
+        done.set()

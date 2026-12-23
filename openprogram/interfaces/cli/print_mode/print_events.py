@@ -66,6 +66,8 @@ import json
 import logging
 from typing import Any
 
+from openprogram.state.store.session.reading.parts import CallView, Part, block_of, call_id_of, call_of, parts_of
+
 _log = logging.getLogger(__name__)
 
 #: The version of this schema; a change a reader must know of raises it.
@@ -109,7 +111,7 @@ def run_events(run: Any, *, store: Any = None) -> list[dict[str, Any]]:
     executions, anchors, parents = scope["executions"], scope["anchors"], scope["parents"]
     stored = store.get_messages(session_id)
     messages = [m for m in stored if m.get("id") in anchors]
-    tool_rows = {_tool_call_id(m): m for m in stored if m.get("role") == "tool"}
+    tool_rows = {str(call_id_of(m) or ""): m for m in stored if m.get("role") == "tool"}
     journaled = _journaled_results(store, session_id, executions)
     denials = _journaled_denials(store, session_id, executions)
     requests = _request_rows(run, executions)
@@ -177,51 +179,50 @@ def run_events(run: Any, *, store: Any = None) -> list[dict[str, Any]]:
         elif role == "assistant":
             for switch in _credential_switches(message):
                 events.add("credential_switch", execution_id, switch)
-            blocks = _json_field(message.get("extra")).get("blocks") or []
-            for index, block in enumerate(blocks):
-                kind = block.get("type")
-                if kind == "tool":
-                    row = tool_rows.get(block.get("tool_call_id") or "")
+            parts = [part for part in parts_of(message) if part.type != "round"]
+            for index, part in enumerate(parts):
+                kind, call = part.type, part.call
+                if call is not None:
+                    row = tool_rows.get(call.id or "")
                     flush(float((row or {}).get("timestamp") or 0)
-                          or _next_tool_time(blocks[index + 1:], tool_rows), execution_id)
+                          or _next_tool_time(parts[index + 1:], tool_rows), execution_id)
                     events.add("tool_call", execution_id, {
-                        "tool_call_id": block.get("tool_call_id"),
-                        "name": block.get("tool"),
-                        "arguments": _arguments(row or {}, block),
+                        "tool_call_id": call.id,
+                        "name": call.name,
+                        "arguments": _arguments(row, call),
                     })
-                    call_id = str(block.get("tool_call_id") or "")
+                    call_id = str(call.id or "")
                     whole = journaled.get(call_id)
                     if whole is None and row is not None:
                         whole = row.get("content")
-                    # Without a stored result, what the reply's block shows
+                    # Without a stored result, what the reply shows
                     # (the live preview), if anything.
-                    content = whole if whole is not None else block.get("result")
+                    content = whole if whole is not None else call.seen_output
                     events.add("tool_result", execution_id, {
-                        "tool_call_id": block.get("tool_call_id"),
+                        "tool_call_id": call.id,
                         "time": _iso((row or {}).get("timestamp")),
-                        "is_error": bool((row or {}).get("is_error", block.get("is_error"))),
+                        "is_error": bool((row or {}).get("is_error", call.error)),
                         "content": content,
                         "complete": whole is not None,
                     })
                     denial = denials.get(call_id)
                     if denial is not None:
                         events.add("permission_denied", execution_id, {
-                            "tool_call_id": block.get("tool_call_id"),
-                            "tool": block.get("tool"), **denial,
-                            "arguments": _arguments(row or {}, block),
+                            "tool_call_id": call.id, "tool": call.name, **denial,
+                            "arguments": _arguments(row, call),
                         })
                     if whole is None:
                         events.add("gap", execution_id, {
-                            "what": "tool_result", "tool_call_id": block.get("tool_call_id")})
+                            "what": "tool_result", "tool_call_id": call.id})
                     continue
-                if kind == "thinking" and not block.get("text"):
+                if kind == "thinking" and not part.text:
                     continue  # reasoning with no summary: only its signature, for the model
-                flush(_next_tool_time(blocks[index + 1:], tool_rows), execution_id)
+                flush(_next_tool_time(parts[index + 1:], tool_rows), execution_id)
                 if kind in ("text", "thinking"):
                     events.add("assistant_text" if kind == "text" else "reasoning",
-                               execution_id, {"text": block.get("text") or ""})
+                               execution_id, {"text": part.text or ""})
                 else:
-                    events.add("block", execution_id, {"block": block})
+                    events.add("block", execution_id, {"block": block_of(part)})
             flush(float("inf"), execution_id)
             events.add("reply", execution_id, {
                 "time": _iso(message.get("completed_at") or message.get("finished_at")),
@@ -362,6 +363,7 @@ def init_data(run: Any) -> dict[str, Any]:
                   if fact.get("call_kind") in (None, "chat")), None)
     return {
         "transport": run.transport, "worker_version": run.worker_version,
+        **({"client_request_id": run.client_request_id} if getattr(run, "client_request_id", None) else {}),
         "model": run.model, "effort": run.effort, "permission_mode": run.permission_mode,
         "session_id": run.session_id, "execution_id": run.execution_id,
         "tools": first.get("tools") if first else None,
@@ -620,41 +622,28 @@ def _credential_switches(message: dict[str, Any]) -> list[dict[str, Any]]:
             for n in stored if isinstance(n, dict) and n.get("to")]
 
 
-def _next_tool_time(blocks: list[dict[str, Any]], tool_rows: dict[str, dict]) -> float:
-    """When the next stored tool result in ``blocks`` landed; a call with
+def _next_tool_time(parts: list[Part], tool_rows: dict[str, dict]) -> float:
+    """When the next stored tool result in ``parts`` landed; a call with
     no stored result is passed over."""
-    for block in blocks:
-        if block.get("type") == "tool":
-            row = tool_rows.get(block.get("tool_call_id") or "") or {}
+    for part in parts:
+        if part.call is not None:
+            row = tool_rows.get(part.call.id or "") or {}
             stored = float(row.get("timestamp") or 0)
             if stored:
                 return stored
     return float("inf")
 
 
-def _tool_call_id(message: dict[str, Any]) -> str:
-    return str(_json_field(message.get("extra")).get("tool_use", {}).get("tool_call_id") or "")
-
-
-def _arguments(row: dict[str, Any], block: dict[str, Any]) -> Any:
-    value = _json_field(row.get("extra")).get("tool_use", {}).get("arguments")
+def _arguments(row: dict[str, Any] | None, call: CallView) -> Any:
+    value = call_of(row).seen_input if row else None
     if value in (None, "", {}):
-        value = block.get("input")
+        value = call.seen_input
     if isinstance(value, str):
         try:
             return json.loads(value)
         except ValueError:
             return value
     return value
-
-
-def _json_field(value: Any) -> dict[str, Any]:
-    if isinstance(value, str) and value:
-        try:
-            value = json.loads(value)
-        except ValueError:
-            return {}
-    return value if isinstance(value, dict) else {}
 
 
 def _iso(value: Any) -> str | None:

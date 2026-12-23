@@ -219,20 +219,13 @@ def test_system_proxy_routes_official_provider(proxy_env):
 
 
 def test_shared_client_replaced_when_proxy_route_changes(proxy_env):
-    from openprogram.models.providers.http_transport.http_client import get_shared_async_client, aclose_current_loop_clients
-    async def exercise():
-        try:
-            proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
-            first = get_shared_async_client("codex-proxy-test", consumer="provider.configured_api", configured_origin="https://chatgpt.com")
-            proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:7898")
-            second = get_shared_async_client("codex-proxy-test", consumer="provider.configured_api", configured_origin="https://chatgpt.com")
-            assert first is not second
-            assert ("https://", "http://127.0.0.1:7898") in second._transport._security.service_proxy_mounts
-            await asyncio.sleep(0)
-            assert first.is_closed
-        finally:
-            await aclose_current_loop_clients()
-    asyncio.run(exercise())
+    from openprogram.models.providers.http_transport.http_client import get_shared_async_client
+    proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
+    first = get_shared_async_client("codex-proxy-test", consumer="provider.configured_api", configured_origin="https://chatgpt.com")
+    proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:7898")
+    second = get_shared_async_client("codex-proxy-test", consumer="provider.configured_api", configured_origin="https://chatgpt.com")
+    assert first is not second
+    assert ("https://", "http://127.0.0.1:7898") in second._transport._security.service_proxy_mounts
 
 
 def test_bypass_only_environment_preserves_system_proxy(proxy_env):

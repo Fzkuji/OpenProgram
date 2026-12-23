@@ -242,10 +242,13 @@ class ConversationLock:
         if self._flock_depth:
             self._flock_depth += 1
             return
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         asked = time.monotonic()
         while True:
-            handle = open(self.path, "a+", encoding="utf-8")
+            try:
+                handle = open(self.path, "a+", encoding="utf-8")
+            except FileNotFoundError:
+                Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+                handle = open(self.path, "a+", encoding="utf-8")
             try:
                 while True:
                     try:

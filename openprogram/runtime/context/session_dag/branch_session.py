@@ -36,7 +36,6 @@ still readable in its own session; otherwise it is dropped.
 from __future__ import annotations
 
 import copy
-import json
 import logging
 import shutil
 import time
@@ -45,6 +44,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from openprogram.state.store.session.nodes import Call, ROLE_USER, is_spawn_branch_root
+from openprogram.state.store.session.reading.parts import attach_of, extra_of, extra_text
 
 
 _log = logging.getLogger(__name__)
@@ -99,26 +99,6 @@ def _is_chain_turn(node: Call) -> bool:
     return getattr(node, "caller", None) in (None, "", ROOT_ID)
 
 
-def _attach_info(node: Call) -> tuple[Optional[dict], bool]:
-    """``(attach dict, lives_in_extra)`` for an attach-pointer row, else ``(None, False)``."""
-    meta = node.metadata or {}
-    if meta.get("function") != "attach":
-        return None, False
-    if isinstance(meta.get("attach"), dict):
-        return meta["attach"], False
-    extra = meta.get("extra")
-    if isinstance(extra, str):
-        try:
-            decoded = json.loads(extra)
-        except (TypeError, ValueError):
-            decoded = None
-        if isinstance(decoded, dict) and isinstance(decoded.get("attach"), dict):
-            return decoded["attach"], True
-    elif isinstance(extra, dict) and isinstance(extra.get("attach"), dict):
-        return extra["attach"], True
-    return {}, False
-
-
 def _remap_value(value: Any, id_map: dict[str, str]) -> Any:
     """Replace every string equal to a copied node id with its new id."""
     if isinstance(value, str):
@@ -132,14 +112,8 @@ def _remap_value(value: Any, id_map: dict[str, str]) -> Any:
 
 def _remap_metadata(meta: dict, id_map: dict[str, str], copied: set[str]) -> dict:
     out = _remap_value(copy.deepcopy(meta), id_map)
-    extra = out.get("extra")
-    if isinstance(extra, str) and extra:
-        try:
-            decoded = json.loads(extra)
-        except (TypeError, ValueError):
-            decoded = None
-        if isinstance(decoded, (dict, list)):
-            out["extra"] = json.dumps(_remap_value(decoded, id_map), ensure_ascii=False, default=str)
+    if isinstance(out.get("extra"), str) and extra_of(out):
+        out["extra"] = extra_text(_remap_value(extra_of(out), id_map))
     # Lineage breadcrumbs that point at a sibling that was not copied.
     for key in ("forked_from", "edit_of"):
         if isinstance(meta.get(key), str) and meta[key] not in copied:
@@ -415,9 +389,9 @@ def branch_session(
     # or still readable where it lives.
     dropped: set[str] = set()
     for nid in sorted(selected):
-        info, _in_extra = _attach_info(by_id[nid])
-        if info is None:
+        if (by_id[nid].metadata or {}).get("function") != "attach":
             continue
+        info = attach_of(by_id[nid]) or {}
         ref_session = info.get("session_id") or session_id
         ref_head = info.get("head_id") or ""
         if ref_session == session_id and ref_head in selected:
@@ -528,7 +502,7 @@ def branch_session(
                 meta.pop("source", None)
         new_caller = id_map.get(caller, "") if caller else ""
         new_pred = id_map.get(predecessor) if predecessor else None
-        info, in_extra = _attach_info(node)
+        info = attach_of(node) if meta.get("function") == "attach" else None
         if info:
             ref_session = info.get("session_id") or session_id
             ref_head = info.get("head_id") or ""
@@ -537,15 +511,10 @@ def branch_session(
                 patched.pop("source_commit_id", None)  # a commit of the SOURCE session
             else:
                 patched = {**info, "session_id": ref_session}
-            if in_extra:
-                try:
-                    decoded = json.loads(meta["extra"]) if isinstance(meta.get("extra"), str) else dict(meta.get("extra") or {})
-                except (TypeError, ValueError):
-                    decoded = {}
-                decoded["attach"] = patched
-                meta["extra"] = json.dumps(decoded, ensure_ascii=False, default=str)
-            else:
+            if isinstance(meta.get("attach"), dict):
                 meta["attach"] = patched
+            else:
+                meta["extra"] = extra_text({**extra_of(meta), "attach": patched})
         writer.append(Call(
             id=id_map[node.id],
             created_at=node.created_at,

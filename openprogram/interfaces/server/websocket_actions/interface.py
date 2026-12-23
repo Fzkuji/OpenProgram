@@ -1,7 +1,29 @@
-"""Authenticated interface presence and request-scoped operation receipts."""
+"""Authenticated interface presence and request-scoped operation receipts.
+
+The first two frames of every page are answered here, one of them before its
+conversation list. The module is therefore imported without the Programs,
+which take the first seconds of a start; only the window's registration and
+its receipts, which belong to them, load them.
+"""
+import asyncio
 import json
 
-from openprogram.programs._host.framework.interface import register_window, result
+from openprogram.host import runtime_facts
+
+
+async def _windows():
+    await asyncio.to_thread(runtime_facts.load_programs)
+    from openprogram.programs._host.framework import interface
+
+    return interface
+
+
+async def register_window(ws, cmd: dict):
+    await (await _windows()).register_window(ws, cmd)
+
+
+async def result(ws, cmd: dict):
+    await (await _windows()).result(ws, cmd)
 
 
 async def changes_since(ws, cmd: dict):
@@ -14,10 +36,10 @@ async def changes_since(ws, cmd: dict):
     from openprogram.host._platform import changes
 
     try:
-        seconds = float(cmd.get("seconds") or 0)
+        seconds, margin = float(cmd.get("seconds") or 0), float(cmd.get("margin") or 0)
     except (TypeError, ValueError):
-        seconds = float("inf")
-    missed = changes.changed_since(seconds) if seconds != float("inf") else None
+        seconds = margin = float("inf")
+    missed = changes.changed_since(seconds, margin=min(margin, seconds)) if seconds != float("inf") else None
     await ws.send_text(json.dumps({"type": "changes_since", "data": {
         "complete": missed is not None, "changes": missed or []}}))
 
@@ -29,7 +51,26 @@ async def reminder_shown(ws, cmd: dict):
     reminders.shown(str(cmd.get("id") or ""))
 
 
+def _ready_windows():
+    runtime_facts.load_programs()
+    from openprogram.programs._host.ui import windows
+
+    return windows
+
+
+async def application_windows(ws, cmd: dict):
+    """The applications this window shows now, all of them; sent on each change and each connection."""
+    asked = cmd.get("applications")
+    named = [each for each in asked if isinstance(each, str)][:256] if isinstance(asked, list) else []
+    windows = await asyncio.to_thread(_ready_windows)
+    app = getattr(ws, "app", None)
+    service = getattr(app.state, "applications", None) if app is not None else None
+    # Before the service is up nothing is kept ready; it asks who shows what.
+    (service.shown_by if service is not None else windows.show)(ws, named)
+
+
 ACTIONS = {
+    'application_windows': application_windows,
     'changes_since': changes_since,
     'framework_interface_register': register_window,
     'framework_interface_result': result,

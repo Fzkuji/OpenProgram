@@ -58,7 +58,10 @@ def _apply(
     journal = CheckpointStore(store._session_dir(session_id))
     owned_turn_ids: list[str] = []
     ownership = {"status": "ready", "blockers": [], "linked": []}
-    from openprogram.runtime.conversation.rewinds.history_ownership import owned_change_set_closure
+    from openprogram.runtime.conversation.rewinds.history_ownership import (
+        owned_change_set_closure,
+        unattributed_records,
+    )
 
     ownership = owned_change_set_closure(session_id, [assistant_msg_id])
     if ownership["status"] != "ready":
@@ -70,6 +73,9 @@ def _apply(
             "linked_impacts": ownership["linked"],
         }
     owned_turn_ids = ownership["owned_turn_ids"]
+    journal.unattributed = unattributed_records(
+        store._open(session_id)[1], journal, owned_turn_ids + [assistant_msg_id],
+    )
     # One critical section from the plan to the outcome: a second request
     # with the same key waits for the first and then replays its intent,
     # instead of planning against the files the first one restored or
@@ -94,6 +100,11 @@ def _apply(
     payload = {**base, **result}
     if result.get("status") != "committed":
         return payload
+    # Files left as they are, which the user is told about.
+    payload["observed"] = sorted({
+        row["path"] for turn_id in owned_turn_ids + [assistant_msg_id]
+        for row in journal.list_mutations(turn_id) if row.get("recoverability") == "observed"
+    })
     payload["metadata_stamped"] = _persist_status(
         store, session_id, assistant_msg_id, reverted=direction == "revert", result=result,
     )
