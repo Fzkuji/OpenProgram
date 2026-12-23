@@ -1966,7 +1966,7 @@ class SafeClient(httpx.Client):
         request: httpx.Request,
         *,
         stream: bool = False,
-        auth: Any = None,
+        auth: Any = httpx.USE_CLIENT_DEFAULT,
         follow_redirects: Any = None,
     ) -> httpx.Response:
         spec = CONSUMER_REGISTRY[self._transport._consumer]
@@ -2112,7 +2112,7 @@ class SafeAsyncClient(httpx.AsyncClient):
         request: httpx.Request,
         *,
         stream: bool = False,
-        auth: Any = None,
+        auth: Any = httpx.USE_CLIENT_DEFAULT,
         follow_redirects: Any = None,
     ) -> httpx.Response:
         spec = CONSUMER_REGISTRY[self._transport._consumer]

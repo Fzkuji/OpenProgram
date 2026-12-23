@@ -439,3 +439,9 @@ def test_owner_auth_lets_a_browser_here_into_an_artifact_alone() -> None:
     assert not let(_scope("/gateway/artifacts/abc/", x_forwarded_for="1.2.3.4"))
     assert not let(_scope("/gateway/openai/v1/models"))
     assert not let(_scope("/gateway/artifacts/abc/", method="DELETE"))
+
+
+def test_an_agent_saves_to_memory_more_than_once(client) -> None:
+    for text in ("The user prefers short names #style", "The user works in Berlin #place"):
+        saved = _call(client, "memory", "memory_save", {"text": text})
+        assert not saved.get("isError"), _text(saved)

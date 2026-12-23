@@ -598,8 +598,9 @@ def _said(c: Caller, text: str) -> str:
         "speaker_kind": "agent", "speaker_id": f"gateway/{agent}", "speaker_display": agent,
         "principal_id": "owner/local", "authority_tier": "owner", "interaction": "non-interactive",
     })
-    if hasattr(store, "append_message"):
-        store.append_message(session, message)
+    if hasattr(store, "append_after_head"):
+        # After the agent's earlier saves: only a session's first message needs no predecessor.
+        store.append_after_head(session, message)
     else:
         store.say(session, message_id, message["content"], **{k: v for k, v in message.items()
                                                                if k not in ("id", "role", "content")})
