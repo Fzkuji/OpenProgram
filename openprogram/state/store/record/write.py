@@ -46,6 +46,11 @@ class Write(Transaction):
         for node in self._touched - self._stamped:
             self._change("node", {}, "n=?", (node,))
 
+    def newest(self) -> int:
+        """The stamp the record has with what was written so far: that of an earlier write when nothing got a stamp here."""
+        return self.stamp if self._touched else self._db.execute(
+            "SELECT max(coalesce((SELECT max(changed) FROM node), 0), coalesce((SELECT max(changed) FROM item), 0))").fetchone()[0]
+
     # -- nodes -----------------------------------------------------------------
 
     def node(self, id: str, role: str, *, predecessor: int | None = None, caller: int | None = None,

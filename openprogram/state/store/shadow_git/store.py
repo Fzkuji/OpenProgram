@@ -20,8 +20,10 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote
 
-from openprogram.host._platform.filesystem import deep_directory, filesystem_path, remove_file, remove_tree
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, move_folder, remove_file, remove_tree)
 from openprogram.host._platform.locking import KeyedLocks, advisory_lock
 from openprogram.host._platform.process_ownership import run_with_deadline
 
@@ -90,17 +92,33 @@ def _repo_dir_for(project_path: str) -> Path:
 
 
 #: Inside a shadow repository's ``.git``: one empty file per conversation
-#: that committed into it, named by the conversation id. Made with the
-#: repository, so every conversation that ever wrote into it is listed.
+#: that committed into it, named by the conversation id (:func:`_owner_name`).
+#: Made with the repository, so every conversation that ever wrote into it is listed.
 OWNERS_DIR = "openprogram-sessions"
+
+
+def _owner_name(session_id: str) -> str:
+    """The name of the file that lists a conversation: its id.
+
+    Windows refuses some characters in a file name, reads a colon as a stream
+    of another file and drops a period or a space at the end. There these are
+    written as ``%xx``, so that the list gives back the id a delete asks for.
+    """
+    if os.name != "nt":
+        return session_id
+    last = len(session_id) - 1
+    return "".join(
+        f"%{ord(mark):02x}" if mark in '<>:"|?*%' or mark < " " or (at == last and mark in ". ") else mark
+        for at, mark in enumerate(session_id))
 
 
 def _owners(repo: Path) -> Optional[set[str]]:
     """The conversations listed in ``repo``, or None when it keeps no list."""
     try:
-        return set(os.listdir(repo / ".git" / OWNERS_DIR))
+        names = os.listdir(repo / ".git" / OWNERS_DIR)
     except OSError:
         return None
+    return {unquote(name) for name in names} if os.name == "nt" else set(names)
 
 
 #: A repository on its way out is renamed to this suffix first, so its path
@@ -115,7 +133,9 @@ def _release(repo: Path, gone: set[str]) -> bool:
     Removing the emptied list directory is what claims the repository: it
     fails while any conversation is listed, so one that lists itself at the
     same moment (:meth:`ShadowGitStore.note_session`) either keeps the
-    repository or finds the list gone and starts a new one.
+    repository or finds the list gone and starts a new one. A repository
+    that cannot be removed now, because Windows moves no folder with an open
+    file, is listed again, so that the next start removes it.
     """
     with _lock_for_repo(repo):
         owners = _owners(repo)
@@ -123,7 +143,7 @@ def _release(repo: Path, gone: set[str]) -> bool:
             return False
         for session_id in owners & gone:
             try:
-                os.unlink(repo / ".git" / OWNERS_DIR / session_id)
+                os.unlink(repo / ".git" / OWNERS_DIR / _owner_name(session_id))
             except OSError:
                 return False
         try:
@@ -131,6 +151,13 @@ def _release(repo: Path, gone: set[str]) -> bool:
         except OSError:
             return False
         removed = _remove_repo(repo)
+        if not removed:
+            try:
+                (repo / ".git" / OWNERS_DIR).mkdir()
+                for session_id in owners & gone:
+                    (repo / ".git" / OWNERS_DIR / _owner_name(session_id)).touch()
+            except OSError:
+                logger.warning("the file history in %s stays without its list", repo, exc_info=True)
     if removed:
         try:
             repo.with_name(repo.name + ".lock").unlink(missing_ok=True)
@@ -143,7 +170,7 @@ def _remove_repo(repo: Path) -> bool:
     removed = repo.with_name(repo.name + _REMOVED_SUFFIX)
     remove_tree(removed, ignore_errors=True)
     try:
-        os.rename(repo, removed)
+        move_folder(repo, removed, seconds=1.0)
     except OSError:
         return False
     remove_tree(removed, ignore_errors=True)
@@ -296,7 +323,7 @@ class ShadowGitStore:
         with self._repo_lock():
             if not self._ensure_init():
                 return
-            owner = self.repo_path / ".git" / OWNERS_DIR / session_id
+            owner = self.repo_path / ".git" / OWNERS_DIR / _owner_name(session_id)
             try:
                 owner.touch()
                 return

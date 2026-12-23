@@ -144,7 +144,7 @@
 <h2 id="copies">Copies and restores</h2>
 <ul>
 <li><strong><code translate="no">copy(record, target)</code></strong> writes the record to one file, as it is at one moment. It holds a read and not the lock, so writers go on. With <code translate="no">files=True</code> it also links every file the record names beside the copy, in the same read. A purge that takes one meanwhile makes it begin again, so a copy never names a file it lacks.</li>
-<li><strong><code translate="no">put_in_place(copy, path)</code></strong> restores one. Inside the lock it removes the journal of the record that was there and then replaces the record, because SQLite would play an old journal into the new file. A process that has the conversation open reads the restored one from its next read on.</li>
+<li><strong><code translate="no">put_in_place(copy, path)</code></strong> restores one. Inside the lock it removes the journal of the record that was there and then replaces the record, because SQLite would play an old journal into the new file. A process that has it open reads the restored one from then on; on Windows the restore fails instead and changes nothing.</li>
 <li><strong><code translate="no">openprogram backup</code></strong> uses both.</li>
 </ul>
 

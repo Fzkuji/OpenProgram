@@ -25,7 +25,7 @@
 <tbody>
 <tr><th scope="row">文档发布</th><td>打开时按设备和 inode 绑定文件身份，并在描述符和路径两套 stat API 内分别比较元数据稳定性，因为 Windows 的时间戳表示可能不同。任一 API 内发生变化或内容版本不匹配，都拒绝发布并保留原始字节。</td></tr>
 <tr><th scope="row">文档路由 fixture</th><td>隔离 <code translate="no">HOME</code> 和 <code translate="no">USERPROFILE</code>，用原始路径函数解析状态，使惰性导入跟随当前环境</td></tr>
-<tr><th scope="row">历史归属 fixture</th><td>构造后立即注册 <code translate="no">SessionStore.close</code>；关闭时在生产线程收尾守卫运行前取消并合并延迟的索引写入线程</td></tr>
+<tr><th scope="row">历史归属 fixture</th><td>构造后立即注册 <code translate="no">SessionStore.close</code>；在 Windows 上它关闭打开的记录，临时文件夹才能删除</td></tr>
 <tr><th scope="row">跟踪派发 fixture</th><td>保留 <code translate="no">JobRunner</code>，获取后立即注册清理；先请求不等待的单例关闭，再合并 dispatcher、reconciler 和 budget 线程，最后关闭 <code translate="no">SessionStore</code></td></tr>
 <tr><th scope="row">子进程事件清理</th><td>断言回调阻塞时结果已返回，然后释放并合并回调线程；准备和主机调度时间不算延迟</td></tr>
 </tbody>

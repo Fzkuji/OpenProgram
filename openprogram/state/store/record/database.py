@@ -445,7 +445,8 @@ class Database:
 
     def _flush_journal(self) -> None:
         try:
-            descriptor = os.open(self._journal, os.O_RDWR | O_BINARY)
+            # Not to read: Windows scans a changed file that is opened for reading, which takes longer than the flush.
+            descriptor = os.open(self._journal, os.O_WRONLY | O_BINARY)
         except FileNotFoundError:
             return  # folded into the file meanwhile; the fold flushed it
         try:

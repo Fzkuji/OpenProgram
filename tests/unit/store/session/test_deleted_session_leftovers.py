@@ -3,11 +3,14 @@
 A delete keeps one thing: the delete mark in ``.deleted/``, which is what
 stops the id from coming back. Its lock files and the file history only it
 wrote go with it, and the first look at the conversations after a start
-removes the lock files of ids there is no conversation for.
+removes the lock files of ids there is no conversation for. Windows removes no
+file that is open: there the lock file the delete holds, which is empty, stays
+until that first look.
 """
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -44,6 +47,10 @@ def test_delete_removes_the_lock_files_and_keeps_the_mark(tmp_path: Path) -> Non
     store.delete_session("gone")
 
     names = _lock_names(root)
+    if os.name == "nt" and "gone.lock" in names:
+        assert (root / ".locks" / "gone.lock").stat().st_size == 0
+        SessionStore(root).reconcile_index()
+        names = _lock_names(root)
     assert "gone.lock" not in names and ".operations-gone.lock" not in names
     assert "kept.lock" in names
     assert not goal.exists()
@@ -57,6 +64,10 @@ def test_a_removed_lock_file_is_not_the_one_a_waiter_holds(tmp_path: Path) -> No
     path = tmp_path / "a.lock"
     with open(path, "a+", encoding="utf-8") as waiter:
         assert session_lock.lock_file_current(waiter, path)
+        if os.name == "nt":  # a file somebody has open stays, and is the only one
+            assert not session_lock.remove_lock_file(path)
+            assert session_lock.lock_file_current(waiter, path)
+            return
         assert session_lock.remove_lock_file(path)
         assert not session_lock.lock_file_current(waiter, path)
         path.touch()
@@ -78,6 +89,9 @@ def test_a_conversation_lock_taken_after_its_file_was_removed_is_on_the_path(
         tmp_path: Path) -> None:
     root = tmp_path / "sessions"
     with session_lock.session_interprocess_lock("s1", root=root):
+        if os.name != "nt":
+            (root / ".locks" / "s1.lock").unlink()
+    if os.name == "nt":  # not while it is held
         (root / ".locks" / "s1.lock").unlink()
     with session_lock.session_interprocess_lock("s1", root=root):
         lock = session_lock.conversation_lock("s1", root)
@@ -159,7 +173,9 @@ def test_deleting_a_conversation_releases_its_file_history(shadow_root, monkeypa
     store.delete_session("gone")
 
     assert not own.exists()
-    assert not (shadow_root.parent / "projects" / ".locks" / "gone.lock").exists()
+    assert not (shadow_root.parent / "conversations" / "gone").exists()
+    if os.name != "nt":
+        assert not (shadow_root.parent / "projects" / ".locks" / "gone.lock").exists()
 
 
 def test_the_first_look_releases_history_a_stopped_delete_left(shadow_root, monkeypatch) -> None:

@@ -239,7 +239,7 @@
 <li>普通文件快照在读取前后比较描述符元数据，在打开前和读取后比较路径元数据。</li>
 <li>设备号和 inode 必须一致；来自不同操作系统 API 的元数据绝不当作同类比较。任何变化都中止发布。</li>
 <li>存储的模式取自路径观测。</li>
-<li>Windows 上的旧版迁移在刷新前以可写方式打开暂存文件，并保留源文件直到发布成功。</li>
+<li><a href="../session/conversation-record.zh.html#conversion">转换</a>旧版对话时，在 Windows 上先以可写方式打开复制的文件再刷新，旧文件夹最后移动。</li>
 </ul>
 <p>旧清单和 <code translate="no">blob_ref</code> 无需批量重写即可读取。丢失的历史不重建。系统崩溃和无视锁的外部程序可能需要手动恢复：保留证据，拒绝不确定的覆盖。</p>
 </details>
@@ -345,6 +345,7 @@
 <tr><th scope="row">Worker 里保留</th><td>stat、文件夹条目、内容和一份 index：所有工作区共 64 MiB，最久未用的先丢弃；每条命令也会丢弃 30 分钟没有用过的</td></tr>
 <tr><th scope="row">重新读取</th><td>stat 变了的文件，或在写入的同一个时钟刻度内读到的文件；时间变了的文件夹，或时间精度很低（如 FAT）的文件夹</td></tr>
 <tr><th scope="row">Git</th><td>只用读取命令：不加锁，不运行 hook、文件监视程序和 filter，不下载</td></tr>
+<tr><th scope="row">Windows</th><td>Git 在这里不记录 inode，变更时间的含义也不同，所以按修改时间和大小判断 index 是否一致。目录联接和链接一样不进入。内容只存在线上的文件（OneDrive）不读取，它的改动列为没有保存内容</td></tr>
 </tbody>
 </table>
 <p class="note">一条命令之后的扫描不当作下一条命令的起点：否则用户或其他轮次在两者之间写入的内容会算到下一条命令上。也没有命令按名称免扫描：权限规则不把 Shell 命令归为只读，猜错会丢失命令之前的内容。</p>

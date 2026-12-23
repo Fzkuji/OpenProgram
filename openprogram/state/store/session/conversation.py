@@ -652,6 +652,7 @@ class Conversation:
             self.foreign = foreign = before is not None and self.stamp() > before
             try:
                 yield w
+                newest = w.newest()     # that of the write before when this one changed nothing
             except BaseException:
                 self._taken_back()
                 raise
@@ -659,7 +660,7 @@ class Conversation:
                 _writes().pop(self.record.path, None)
                 self._write = None
                 self.forget()
-        _known[self.record.path] = w.stamp
+        _known[self.record.path] = newest
         self._kept = None       # who opens it next lets go of what this changed
 
         def follow() -> None:

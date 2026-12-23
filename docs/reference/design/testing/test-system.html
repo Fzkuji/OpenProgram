@@ -80,7 +80,7 @@
 <li>Structural contracts detect direct and aliased resource imports, direct sleep imports and thread-class replacement.</li>
 <li>Autouse runtime guards intercept thread creation, pool construction and fixed waits in test code.</li>
 <li>Only module-qualified <code translate="no">asyncio.sleep(0)</code>, positional or keyword, is allowed as a scheduling yield.</li>
-<li>Merge-turn tests own their temporary SessionStore. The fixture registers close right after construction, so every outcome drains index writes and joins timers before the guard runs.</li>
+<li>Merge-turn tests own their temporary SessionStore. The fixture registers close right after construction: on Windows it closes the open records, so the temporary folder can be removed after every outcome.</li>
 <li>History-page objects use the local name <code translate="no">historyWindow</code>, keeping source checks for browser <code translate="no">window</code> unambiguous.</li>
 </ul>
 </details>

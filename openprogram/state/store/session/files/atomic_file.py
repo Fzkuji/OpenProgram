@@ -6,7 +6,7 @@ import os
 import uuid
 from pathlib import Path
 
-from openprogram.host._platform.filesystem import filesystem_path, retry_sharing_violation, sync_directory
+from openprogram.host._platform.filesystem import filesystem_path, replace_file, retry_sharing_violation, sync_directory
 
 
 def read_text_with_retry(fpath: Path) -> str:
@@ -54,9 +54,7 @@ def atomic_write_text(fpath: Path, text: str) -> Path:
             os.fsync(handle.fileno())
         from openprogram.host._platform.filesystem import restrict_to_user
         restrict_to_user(native_tmp)
-        retry_sharing_violation(
-            lambda: os.replace(native_tmp, native_target)
-        )
+        replace_file(native_tmp, native_target)
         sync_directory(fpath.parent)
     finally:
         # No-op after a successful replace; cleans up when write_text

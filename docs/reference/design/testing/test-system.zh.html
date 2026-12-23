@@ -80,7 +80,7 @@
 <li>结构契约检测直接和别名的资源导入、直接的 sleep 导入和线程类替换。</li>
 <li>Autouse 运行时守卫拦截测试代码里的线程创建、线程池构造和固定等待。</li>
 <li>只允许模块限定的 <code translate="no">asyncio.sleep(0)</code>（位置或关键字参数）作为调度让出。</li>
-<li>合并轮次测试自有临时 SessionStore。fixture 构造后立即注册关闭，任何结果都会在守卫运行前排空索引写入并 join 定时器。</li>
+<li>合并轮次测试自有临时 SessionStore。fixture 构造后立即注册关闭：在 Windows 上它关闭打开的记录，所以无论测试结果如何，临时文件夹都能删除。</li>
 <li>历史页对象用本地名 <code translate="no">historyWindow</code>，让浏览器 <code translate="no">window</code> 的源码检查不产生歧义。</li>
 </ul>
 </details>

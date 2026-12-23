@@ -439,6 +439,48 @@ def test_a_deleted_conversation_leaves_no_copy(store: ShadowGitStore, project_di
     assert _left_below(root) == [] and list(root.iterdir()) == []
 
 
+@pytest.mark.parametrize("session_id", ["app:Draw it", "app:50%3a", "trigger:x."])
+def test_a_conversation_with_any_id_takes_its_copies_along(
+        store: ShadowGitStore, project_dir: Path, session_id: str):
+    (project_dir / "a.txt").write_text("secret\n")
+    store.note_session(session_id)
+    store.note_session("app:other")
+    assert store.commit_turn("t1", [str(project_dir / "a.txt")])
+    root = store.repo_path.parent
+    assert shadow._owners(store.repo_path) == {session_id, "app:other"}
+    asked = []
+    assert shadow.sweep_released(lambda owner: asked.append(owner) or owner == session_id, root) == 0
+    assert set(asked) == {session_id, "app:other"} and shadow._owners(store.repo_path) == {"app:other"}
+    assert shadow.sweep_released(lambda owner: owner == "app:other", root) == 1
+    assert _left_below(root) == []
+
+
+def test_a_repository_that_cannot_be_removed_now_is_removed_at_the_next_look(
+        store: ShadowGitStore, project_dir: Path, monkeypatch):
+    (project_dir / "a.txt").write_text("secret\n")
+    store.note_session("gone")
+    assert store.commit_turn("t1", [str(project_dir / "a.txt")])
+    root = store.repo_path.parent
+    with monkeypatch.context() as in_use:
+        in_use.setattr(shadow, "move_folder", lambda *_paths, **_more: (_ for _ in ()).throw(PermissionError(13, "in use")))
+        assert shadow.sweep_released(lambda owner: owner == "gone", root) == 0
+    assert shadow._owners(store.repo_path) == {"gone"}
+    assert shadow.sweep_released(lambda owner: owner == "gone", root) == 1
+    assert _left_below(root) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses it")
+def test_a_repository_with_an_open_file_stays_listed(store: ShadowGitStore, project_dir: Path):
+    (project_dir / "a.txt").write_text("secret\n")
+    store.note_session("gone")
+    assert store.commit_turn("t1", [str(project_dir / "a.txt")])
+    root = store.repo_path.parent
+    with open(store.repo_path / "a.txt", "rb"):
+        assert shadow.sweep_released(lambda owner: owner == "gone", root) == 0
+    assert shadow.sweep_released(lambda owner: owner == "gone", root) == 1
+    assert _left_below(root) == []
+
+
 def test_a_removal_that_stopped_is_finished(store: ShadowGitStore, project_dir: Path):
     (project_dir / "a.txt").write_text("secret\n")
     assert store.commit_turn("t1", [str(project_dir / "a.txt")])

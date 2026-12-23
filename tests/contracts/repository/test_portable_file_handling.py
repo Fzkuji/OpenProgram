@@ -104,8 +104,6 @@ KNOWN_BARE_REPLACE = {
     # Each entry is a rename that is not a publish through the seam, and why.
     # The seam itself: a file, and a finished folder.
     "openprogram/host/_platform/filesystem.py": 2,
-    # Inside the seam's retry, with extended-length paths on both sides.
-    "openprogram/state/store/session/files/atomic_file.py": 1,
     # The POSIX branch; Windows moves the pointer with MoveFileExW and retries.
     "openprogram/operations/self_update/versions/pointer.py": 1,
     # A discard into trash: a tree a running version holds waits for the next pass.
