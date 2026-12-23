@@ -79,12 +79,20 @@ def start(command, cwd=None, *, store=None, tty=False, run_command=None):
     if not isinstance(command, str) or not command.strip():
         raise ValueError("start requires a shell command")
     backend = get_active_backend()
-    if tty and (os.name != "posix" or backend.backend_id != "local"):
-        raise ValueError("tty needs the local backend on macOS or Linux")
+    if tty and backend.backend_id != "local":
+        raise ValueError("tty needs the local backend")
+    if tty and os.name == "nt":
+        from openprogram.host._platform.terminal import interactive_pty_available
+        if not interactive_pty_available():
+            raise ValueError("tty needs a pseudo console, which Windows has since version 10 1809")
     # Resolve sandbox policy before leaving the trusted caller context.
     launch = backend.spawn_spec(run_command or command, cwd=cwd)
     if tty:
         launch["_tty"] = True
+        if os.name == "nt":
+            # PowerShell's own prompts (Read-Host) refuse to ask with this
+            # switch. The command itself is not in the argument list.
+            launch["args"] = [arg for arg in launch["args"] if arg != "-NonInteractive"]
     if launch.get("cwd") is None:
         # The supervisor runs in this package's folder, not in the caller's.
         launch["cwd"] = os.getcwd()
@@ -171,7 +179,7 @@ def control(store, process_id, kind, text=None, *, wait=True):
 
 
 def resize(store, process_id: str, rows: int, cols: int, *, wait: bool = True):
-    """Resize the PTY attached to ``process_id`` and deliver SIGWINCH."""
+    """Resize the terminal of ``process_id``; a POSIX command also gets SIGWINCH."""
     if type(rows) is not int or type(cols) is not int or not (1 <= rows <= 500 and 1 <= cols <= 1000):
         raise ValueError("rows must be 1..500 and cols 1..1000")
     return control(store, process_id, "resize", json.dumps({"rows": rows, "cols": cols}), wait=wait)

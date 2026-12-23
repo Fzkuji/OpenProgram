@@ -47,6 +47,24 @@ def process_identity(pid: int | None) -> str | None:
     return token
 
 
+def _use_wal(db: sqlite3.Connection) -> None:
+    """Turn on the write-ahead log, which opens its shared memory.
+
+    Where a process was ended by force, Windows gives up its locks a moment
+    before its mapped memory. SQLite then makes that file anew and fails.
+    """
+    end = time.monotonic() + 1.0
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            if (sys.platform != "win32" or error.sqlite_errorcode != sqlite3.SQLITE_IOERR_TRUNCATE
+                    or time.monotonic() >= end):
+                raise
+        time.sleep(0.01)
+
+
 #: A command's output, by its position in what the command printed
 #: (``output.py``). ``processes.output`` holds the output of commands that a
 #: supervisor of an earlier version still writes; it reads as the first row.
@@ -186,7 +204,7 @@ class ProcessStore:
         db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA journal_mode=WAL")
+            _use_wal(db)
             db.execute("PRAGMA synchronous=NORMAL")
             db.execute("PRAGMA busy_timeout=15000")
             with db:
@@ -208,6 +226,9 @@ class ProcessStore:
                       supervisor_identity=None, supervisor_start=None, pid_identity=None, lost_at=None,
                       tty=bool(tty), sandboxed=bool(sandboxed), background=False,
                       reported=False, last_used=time.time(),
+                      # Processes that ran apart from the command and went on
+                      # after it ended (Windows; ``supervisor.py``).
+                      detached=0,
                       # The supervisor's doorbell (``channel.py``); private,
                       # never in ``public_record``.
                       notify_port=None, notify_token=None)
@@ -411,10 +432,20 @@ class ProcessStore:
         return output.decode("utf-8", errors="replace")
 
     def take(self, process_id):
-        """Output the agent has not read yet, and how many bytes of it were not kept."""
+        """Output the agent has not read yet, and how many bytes of it were not kept.
+
+        While the command runs, a UTF-8 character of which only the first
+        bytes have arrived stays unread, so the next read has all of it.
+        """
+        from .progress import unfinished_character
+
         with self.connect() as db:
             self._begin_immediate(db)
             output, end, missing, read = self._output_from(db, process_id, -1)
+            if held := unfinished_character(output):
+                row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
+                if json.loads(row[0])["status"] in LIVE:
+                    output, end = output[:-held], end - held
             if end != read:
                 db.execute("UPDATE processes SET poll_offset=? WHERE id=?", (end, process_id))
         return output, missing

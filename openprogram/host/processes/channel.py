@@ -29,6 +29,8 @@ import selectors
 import socket
 import threading
 
+from .store import TERMINAL
+
 #: What a supervisor writes on its inherited stdout once its record runs
 #: (and the doorbell's address is in it), for the starter waiting on it.
 READY_LINE = b"ready\n"
@@ -224,7 +226,9 @@ class Watch:
     that waits for its acknowledgement connects after inserting its row.
     ``ended`` turns true once the supervisor is gone: its connection
     closed, or a recorded port refused the connection. A connection that only
-    took too long says it ended when its process did.
+    took too long says it ended when its process did. A record that says its
+    command ended is not connected to: nobody listens on its port, and Windows
+    takes two seconds to refuse a connection.
     """
 
     def __init__(self, record: dict | None) -> None:
@@ -235,6 +239,9 @@ class Watch:
         self.ended = False
         port, token = _address(record)
         if port is None:
+            return
+        if record.get("status") in TERMINAL:
+            self.ended = True
             return
         try:
             conn = socket.create_connection((_HOST, port), timeout=2)

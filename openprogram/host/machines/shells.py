@@ -35,7 +35,7 @@ def _check_ssh(machine) -> tuple[bool, str]:
 def _check_docker(machine) -> tuple[bool, str]:
     try:
         proc = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"],
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
     except FileNotFoundError:
         return False, "Docker is not installed (docker CLI not on PATH)"
     except subprocess.TimeoutExpired:

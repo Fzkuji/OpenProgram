@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import abc
 import contextlib
+import os
 import subprocess
 import threading
 import time
@@ -29,6 +30,54 @@ def decode_maybe(x) -> str:
     if isinstance(x, bytes):
         return x.decode(errors="replace")
     return x
+
+
+#: A longer command goes to the client's stdin on Windows.
+_WINDOWS_ARGUMENT_BYTES = 4000
+
+
+def long_command(argv: list[str]) -> tuple[list[str], bytes | None]:
+    """``(argv, script)`` for a client whose last argument is a command for a
+    remote POSIX shell: how to start it, and what to write to its stdin first.
+
+    Windows starts no process whose command line is longer than 32,767
+    characters, and the ``ssh`` that comes with Git cuts an argument after
+    about 8,000. A long command is therefore written to the client's stdin
+    there, and the argument has the remote shell read exactly that many bytes
+    and run them, so whatever follows is still the command's own input.
+    Elsewhere the command is the argument.
+    """
+    if os.name != "nt":
+        return argv, None
+    script = argv[-1].encode("utf-8")
+    if len(script) <= _WINDOWS_ARGUMENT_BYTES:
+        return argv, None
+    return [*argv[:-1], f'eval "$(dd bs=1 count={len(script)} 2>/dev/null)"'], script
+
+
+def run_client(argv: list[str], script: bytes | None, **options) -> subprocess.CompletedProcess[str]:
+    """Run a remote client to its end and return its output as UTF-8 text;
+    ``script`` is what :func:`long_command` puts on its stdin."""
+    if script is None:
+        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", **options)
+    # Text mode would write each line end as CRLF, and the count is of bytes.
+    proc = subprocess.run(argv, input=script, capture_output=True, **options)
+    out, err = (stream.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+                for stream in (proc.stdout, proc.stderr))
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def write_script(proc: subprocess.Popen, script: str | None) -> subprocess.Popen:
+    """Write a spawned client's ``_stdin`` before its caller writes to it."""
+    if script is not None:
+        try:
+            # Past the text layer, which would write each line end as CRLF.
+            proc.stdin.buffer.write(script.encode("utf-8"))
+            proc.stdin.buffer.flush()
+        except OSError:
+            pass  # the client ended first; its exit says why
+    return proc
 
 
 # Commands running now, per machine id, so a machine switched off or removed lets them finish before its
@@ -93,6 +142,13 @@ class Backend(abc.ABC):
     backend_id: str = ""
     # The machine commands run on, when it is not this computer: they are counted while they run.
     machine_id: str = ""
+    # The longest command ``run`` lets finish, in seconds, where the machine itself sets a limit.
+    max_run_seconds: float | None = None
+
+    @property
+    def spawns(self) -> bool:
+        """Whether a command can outlive the call that started it; without that only ``run`` works."""
+        return type(self).spawn_spec is not Backend.spawn_spec
 
     @abc.abstractmethod
     def run(self, command: str, timeout: float,
@@ -112,7 +168,8 @@ class Backend(abc.ABC):
         """Resolve a launch in the caller's backend and sandbox context.
 
         The serializable Popen arguments can be handed to a durable supervisor.
-        They are not persisted, especially the environment.
+        They are not persisted, especially the environment. ``_stdin``, where
+        present, is text for the process's stdin (:func:`long_command`).
         """
         raise NotImplementedError(f"backend {self.backend_id!r} does not support durable spawn")
 

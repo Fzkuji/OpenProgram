@@ -11,10 +11,12 @@ The control loop sleeps until something wakes it, never on a tick:
   last member of its process group (``group_guard``), and with a terminal
   ``SIGCHLD`` from the group's leader, written to the loop's wake socket by
   ``signal.set_wakeup_fd``; on Windows the job's I/O completion port,
-  followed by one thread (``ProcessTreeOwner.watch_members``);
+  followed by one thread (``ProcessTreeOwner.watch_members``), its shell's
+  exit and the end of its output;
 * a stop, interrupt or stdin row: its writer connects to this supervisor's
   doorbell (``channel.Doorbell``) after inserting it;
-* a blocked stdin write: the pipe becoming writable (POSIX);
+* a blocked stdin write: the pipe becoming writable (POSIX), or the console
+  having taken it (Windows, ``TerminalProcess``);
 * the end of a stop's five-second grace, the one deadline.
 
 A supervisor that wakes and finds its record deleted stops its command:
@@ -28,7 +30,16 @@ A command without a terminal reads its stdin as closed: the null device. An
 open pipe nobody writes to would hold every program that reads to the end of
 its input (``cat``, ``sort``, ``rg`` without a path). Its shell leads the
 group itself, so no second interpreter is started for it; only a command with
-a terminal has ``group_guard`` as its leader.
+a terminal has ``group_guard`` as its leader. On Windows a backend that sends
+its script through stdin (``backend.base.long_command``) has it written there
+and the pipe closed, and a command with a terminal has a pseudo console held
+here (``TerminalProcess``).
+
+A Windows command ends with its shell and the processes attached to its
+console, as a POSIX one ends with its process group. A process that runs
+apart from it (``ProcessTreeOwner.console_members``) does not keep it running:
+it is counted in the record's ``detached`` and goes on when the command has
+ended. A stop before that ends every process the command started.
 """
 from __future__ import annotations
 
@@ -156,11 +167,23 @@ def _announce_ready() -> None:
     os.close(devnull)
 
 
+def _feed(stream, data: bytes) -> None:
+    """Write a command's whole stdin and close it; the command may end first."""
+    try:
+        with stream:
+            view = memoryview(data)
+            while view:
+                view = view[stream.write(view):]
+    except OSError:
+        pass
+
+
 def main():
     store = ProcessStore(sys.argv[1])
     process_id = sys.argv[2]
     proc = None
     tree = None
+    terminal = None
     group = None
     pump = None
     stop_members = None
@@ -168,6 +191,16 @@ def main():
     ctl_w = None
     wake = _Wake()
     bell = Doorbell()
+    if os.name == "nt":
+        # Windows deletes no folder that is a process's working directory, and
+        # this process started in the package's (``processes.start``), which an
+        # update removes while commands of the version before still run.
+        os.chdir(os.environ.get("SystemRoot") or os.path.abspath(os.sep))
+
+    def blocked_read():
+        """Whether a detached Windows program still holds the output pipe."""
+        return os.name != "posix" and pump is not None and pump.reading()
+
     if os.name == "posix":
         # A child's exit interrupts nothing; it writes a byte to the wake
         # socket, which the loop selects on.
@@ -214,11 +247,27 @@ def main():
             proc.stdin.flush()
         else:
             from openprogram.host._platform.process_ownership import ProcessTreeOwner
-            launch.pop("_tty", None)
+            from openprogram.host._platform.command_shell import environment_without_terminal
             tree = ProcessTreeOwner()
-            proc = tree.popen(**launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, bufsize=0)
+            if launch.pop("_tty", None):
+                from openprogram.host._platform.terminal_process import TerminalProcess
+                env = dict(launch.get("env") or os.environ)
+                env.setdefault("TERM", "xterm-256color")
+                # Its console closes below, once no process is attached to it.
+                proc = terminal = TerminalProcess(launch["args"], env, cwd=launch.get("cwd"), tree=tree,
+                                                  ends_with_program=False)
+            else:
+                script = launch.pop("_stdin", None)
+                launch["env"] = environment_without_terminal(launch.get("env"))
+                proc = tree.popen(**launch, stdin=subprocess.DEVNULL if script is None else subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+                if script is not None:
+                    stream, proc.stdin = proc.stdin, None
+                    threading.Thread(target=_feed, args=(stream, script.encode("utf-8")), daemon=True).start()
             stop_members = tree.watch_members(wake)
+            # The job tells of a member's end; whether the shell is the one
+            # that ended is read from its handle, which is signalled apart.
+            threading.Thread(target=lambda: (proc.wait(), wake()), daemon=True).start()
         store.update(process_id, status="running", pid=proc.pid,
                      pid_identity=process_identity(proc.pid), supervisor_pid=os.getpid(),
                      supervisor_start=process_identity(os.getpid()),
@@ -230,10 +279,14 @@ def main():
                 wake()  # the record is gone: the control loop decides
             bell.ring()
 
-        pump = OutputPump(lambda size: os.read(proc.stdout.fileno(), size), keep)
+        # Only a Windows command's end depends on its output (``console_members``).
+        pump = OutputPump((lambda size: terminal.read()) if terminal is not None
+                          else (lambda size: os.read(proc.stdout.fileno(), size)), keep,
+                          wake if tree is not None else None)
         stopping_at = None
         killed = False
         write_offsets = {}
+        handed, taken = set(), set()  # stdin commands given to the terminal, and taken by it
         if proc.stdin is not None:
             os.set_blocking(proc.stdin.fileno(), False)
 
@@ -245,10 +298,27 @@ def main():
                 tree.terminate_members()
             stopping_at = time.monotonic()
 
+        detached = 0
+        look_again = None
+
         def members_alive():
+            """Whether the command still runs. On Windows this also sets how
+            many processes run apart from it and when to look again."""
+            nonlocal detached, look_again
             if group is not None:
                 return group.running()
-            return tree.active_process_count() > 0 if tree is not None else proc.poll() is None
+            if tree is None:
+                return proc.poll() is None
+            detached, look_again = 0, None
+            if tree.active_process_count() == 0:
+                return False
+            if stopping_at is not None or proc.poll() is None:
+                return True
+            # A pseudo console's output is open until it is closed below; a
+            # process with another console does not write there.
+            attached, detached, look_again = tree.console_members(
+                proc, output_open=terminal is None and pump.reading())
+            return attached > 0
 
         def apply_commands():
             """Carry out every pending command; whether any was settled or
@@ -271,17 +341,29 @@ def main():
                             else:
                                 tree.terminate_members()
                     elif command["kind"] == "resize":
-                        if ctl_w is None:
+                        if ctl_w is None and terminal is None:
                             raise RuntimeError("managed process is not attached to a terminal")
                         payload = json.loads(command["input"] or "{}")
                         rows = int(payload.get("rows", 0))
                         cols = int(payload.get("cols", 0))
                         if not (1 <= rows <= 500 and 1 <= cols <= 1000):
                             raise ValueError("rows must be 1..500 and cols 1..1000")
-                        os.write(
-                            ctl_w,
-                            (json.dumps({"op": "resize", "rows": rows, "cols": cols}) + "\n").encode("utf-8"),
-                        )
+                        if terminal is not None:
+                            terminal.resize(cols, rows)
+                        else:
+                            os.write(
+                                ctl_w,
+                                (json.dumps({"op": "resize", "rows": rows, "cols": cols}) + "\n").encode("utf-8"),
+                            )
+                    elif terminal is not None:
+                        if stopping_at is not None:
+                            raise RuntimeError("process is stopping")
+                        if command["id"] not in handed:
+                            handed.add(command["id"])
+                            terminal.write(command["input"] or "",
+                                           done=lambda key=command["id"]: (taken.add(key), wake()))
+                        if command["id"] not in taken:
+                            continue
                     else:
                         if proc.stdin is None:
                             raise RuntimeError("stdin is closed")
@@ -336,7 +418,8 @@ def main():
                 else:
                     selector.unregister(proc.stdin)
                 watching_stdin = write_blocked
-            for key, _events in selector.select(wait_timeout(stopping_at, killed, time.monotonic())):
+            timeout = wait_timeout(stopping_at, killed, time.monotonic())
+            for key, _events in selector.select(look_again if timeout is None else timeout):
                 if key.fileobj is wake.read:
                     wake.drain()
                 elif bell.owns(key.fileobj):
@@ -344,14 +427,16 @@ def main():
                 # A writable stdin needs nothing here: the next pass writes.
         code = proc.wait() if group is None else group.wait()
         if tree is not None:
-            tree.release()  # ActiveProcesses reached zero; no descendants are detached.
+            tree.release()  # What is left runs apart from the command and goes on.
             tree = None
+        if terminal is not None:
+            terminal.close()
         # A descendant retaining the pipe must not prevent terminal state;
         # truncation explicitly distinguishes this from complete output.
         if not pump.finish(2):
             write_end(store, process_id, truncated=True)
         write_end(store, process_id, status="stopped" if stopping_at is not None else "exited",
-                  exit_code=code, ended_at=time.time())
+                  exit_code=code, ended_at=time.time(), detached=detached)
         for command in store.commands(process_id):
             store.acknowledge(command["id"], None if command["kind"] == "stop" else "process exited")
         bell.ring()
@@ -388,7 +473,10 @@ def main():
             except subprocess.TimeoutExpired:
                 pass
             confirmed_exit = proc.poll() is not None
-        store.append_output(process_id, f"\n[supervisor failed: {type(exc).__name__}]\n".encode())
+        # The system's own words name no path, so nothing private is stored.
+        reason = getattr(exc, "strerror", None)
+        store.append_output(process_id, (f"\n[supervisor failed: {type(exc).__name__}"
+                                         f"{f': {reason}' if reason else ''}]\n").encode("utf-8"))
         write_end(store, process_id, status="failed" if confirmed_exit else "unknown",
                   ended_at=time.time() if confirmed_exit else None,
                   lost_at=None if confirmed_exit else time.time(),
@@ -397,6 +485,8 @@ def main():
     finally:
         if stop_members is not None:
             stop_members()
+        if terminal is not None:
+            terminal.close()
         if ctl_w is not None:
             try:
                 os.close(ctl_w)
@@ -410,7 +500,8 @@ def main():
         if proc is not None:
             if proc.stdin:
                 proc.stdin.close()
-            if proc.stdout:
+            # Closing a pipe waits on Windows for the thread that reads it.
+            if proc.stdout and not blocked_read():
                 proc.stdout.close()
         if os.name == "posix":
             try:
@@ -420,6 +511,9 @@ def main():
         # Waiters read the connection's end as the supervisor's.
         bell.close()
         wake.close()
+        if blocked_read():
+            # So does the interpreter's own exit; the record is complete.
+            os._exit(0)
 
 
 if __name__ == "__main__":

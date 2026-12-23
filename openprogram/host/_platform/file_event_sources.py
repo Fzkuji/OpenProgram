@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
-from .filesystem import folder_identity, under
+from .filesystem import PRIVATE_DIRECTORY_MODE, folder_identity, under
 from .processes import process_alive
 
 _log = logging.getLogger(__name__)
@@ -115,7 +115,7 @@ class Source:
 
     def probe(self, number: int) -> None:
         """Change a file of our own; the notice of it says that notices arrive, and how late."""
-        os.makedirs(self.probes, mode=0o700, exist_ok=True)
+        os.makedirs(self.probes, mode=PRIVATE_DIRECTORY_MODE, exist_ok=True)
         with open(os.path.join(self.probes, str(number)), "wb"):
             pass
         try:
@@ -363,7 +363,7 @@ class Watchfiles(Source):
         self._kept = Batch()
 
     def place(self, flat: set[str], trees: set[str], exact: bool) -> Placed:
-        os.makedirs(self.probes, mode=0o700, exist_ok=True)
+        os.makedirs(self.probes, mode=PRIVATE_DIRECTORY_MODE, exist_ok=True)
         wanted_trees = {tree: folder_identity(tree) for tree in smallest(filter(os.path.isdir, trees))}
         asked = flat | (trees - wanted_trees.keys()) | {self.probes}
         self._awaited = {folder: nearest(folder) for folder in asked if not os.path.isdir(folder)}

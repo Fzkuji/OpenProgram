@@ -16,14 +16,17 @@ from __future__ import annotations
 
 import contextvars
 import errno
+import functools
 import json
 import os
 import posixpath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -31,7 +34,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import deep_directory, filesystem_path, replace_file
+from openprogram.host.sandbox import windows_entries
 
 
 TRASH_ENV = "OPENPROGRAM_RECOVERABLE_TRASH"
@@ -54,6 +58,7 @@ _SAFE_RMTREE_SUPPORTED = (
     and os.rmdir in os.supports_dir_fd
 )
 _manifest_lock = threading.Lock()
+_shims_lock = threading.Lock()
 
 
 class _SourceCleanupFailed(Exception):
@@ -63,7 +68,32 @@ class _SourceCleanupFailed(Exception):
 
 
 def _exists(path: str) -> bool:
-    return os.path.lexists(path)
+    # An empty path is nothing, and not the current folder it is absolute as.
+    return bool(path) and os.path.lexists(filesystem_path(path))
+
+
+def _tree_path(path: str) -> str:
+    """``path`` spelled so that everything below it opens (:func:`deep_directory`)."""
+    if os.name != "nt" or path.startswith("\\\\?\\"):
+        return path
+    return os.fspath(deep_directory(path))
+
+
+def _absolute(path: str) -> str:
+    # Of a path with the extended-length prefix os.path.abspath too drops a
+    # last name's dots and spaces, which the prefix is there to keep.
+    return path if os.name == "nt" and path.startswith("\\\\?\\") else os.path.abspath(path)
+
+
+def _comparable(path: str) -> str:
+    """``path`` without Windows' extended-length prefix, to compare with others.
+
+    Not for opening: without the prefix Windows drops a name's trailing dots
+    and spaces, which names another file.
+    """
+    if os.name != "nt" or not path.startswith("\\\\?\\"):
+        return path
+    return "\\\\" + path[8:] if path[4:8].upper() == "UNC\\" else path[4:]
 
 
 def _safe_segment(value: str | None, fallback: str) -> str:
@@ -215,12 +245,54 @@ def _empty_directory_fd(fd: int) -> None:
             _rmdir(entry.name, dir_fd=fd)
 
 
+def _windows_remove(operation: Callable[[str], None], path: str) -> None:
+    """``operation`` on ``path``, also where it is marked read-only.
+
+    Windows refuses to delete a read-only file (every Git object is one) or
+    folder; POSIX asks the folder it is in.
+    """
+    try:
+        operation(path)
+    except PermissionError:
+        if not os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+            raise
+        os.chmod(path, stat.S_IWRITE)
+        operation(path)
+
+
+def _windows_rmtree(path: str) -> None:
+    # Not shutil.rmtree: it calls os.unlink and os.rmdir by name, and inside
+    # an agent's Python those are the shims, which would move every entry of
+    # a tree that is already in the trash into the trash again.
+    if os.path.islink(path) or windows_entries.is_junction(path):
+        _windows_remove(_unlink, path)
+        return
+    with os.scandir(path) as entries:
+        children = [(entry.path, entry.is_dir(follow_symlinks=False)) for entry in entries]
+    for child, is_dir in children:
+        if is_dir:
+            _windows_rmtree(child)
+        else:
+            _windows_remove(_unlink, child)
+    _windows_remove(_rmdir, path)
+
+
+def _physical_unlink(path: str) -> None:
+    if os.name == "nt":
+        _windows_remove(_unlink, filesystem_path(path))
+    else:
+        _unlink(path)
+
+
 def _physical_rmtree(path: str) -> None:
-    if not _safe_rmtree_supported():
+    if os.name == "nt":
         # Windows has no dir_fd/O_NOFOLLOW equivalent in Python. Recoverable
         # deletion is an interception convenience rather than a sandbox
         # boundary, so keep directory recovery functional there and retain
         # the fd-relative, symlink-race-resistant implementation on POSIX.
+        _windows_rmtree(_tree_path(path))
+        return
+    if not _safe_rmtree_supported():
         if os.path.islink(path):
             _unlink(path)
         else:
@@ -234,6 +306,24 @@ def _physical_rmtree(path: str) -> None:
     _rmdir(path)
 
 
+def _copy_tree(source: str, destination: str) -> None:
+    source, destination = _tree_path(source), _tree_path(destination)
+    if os.name != "nt":
+        shutil.copytree(source, destination, symlinks=True)
+        return
+    # copytree knows no junction: it would copy what one points to.
+    junctions: list[str] = []
+
+    def leave_out(folder: str, names: list[str]) -> list[str]:
+        found = [name for name in names if windows_entries.is_junction(os.path.join(folder, name))]
+        junctions.extend(os.path.join(folder, name) for name in found)
+        return found
+
+    shutil.copytree(source, destination, symlinks=True, ignore=leave_out)
+    for path in junctions:
+        windows_entries.copy_junction(path, destination + path[len(source):])
+
+
 def _copy_then_delete(
     source: str,
     destination: str,
@@ -243,38 +333,42 @@ def _copy_then_delete(
     partial = destination + ".partial-" + uuid.uuid4().hex
     try:
         if kind == "symlink":
-            os.symlink(os.readlink(source), partial)
+            os.symlink(os.readlink(filesystem_path(source)), filesystem_path(partial))
         elif kind == "directory":
-            shutil.copytree(source, partial, symlinks=True)
+            _copy_tree(source, partial)
+        elif kind == "junction":
+            windows_entries.copy_junction(filesystem_path(source), filesystem_path(partial))
         else:
-            shutil.copy2(source, partial, follow_symlinks=False)
-        _rename(partial, destination)
+            shutil.copy2(filesystem_path(source), filesystem_path(partial), follow_symlinks=False)
+        _rename(filesystem_path(partial), filesystem_path(destination))
     except Exception:
         if _exists(partial):
-            _physical_rmtree(partial) if os.path.isdir(partial) and not os.path.islink(partial) else _unlink(partial)
+            _physical_rmtree(partial) if _kind(partial) == "directory" else _physical_unlink(partial)
         raise
 
+    name = os.path.basename(source)
+    if os.name == "nt":
+        name = name[:180]  # with what is added, a name has at most 255 characters
     quarantine = os.path.join(
-        os.path.dirname(source),
-        f".{os.path.basename(source)}.openprogram-delete-{uuid.uuid4().hex}",
+        os.path.dirname(source), f".{name}.openprogram-delete-{uuid.uuid4().hex}",
     )
     try:
-        _rename(source, quarantine)
+        _rename(filesystem_path(source), filesystem_path(quarantine))
         if before_cleanup is not None:
             before_cleanup(quarantine)
     except Exception:
         if _exists(quarantine) and not _exists(source):
-            _rename(quarantine, source)
+            _rename(filesystem_path(quarantine), filesystem_path(source))
         if kind == "directory":
             _physical_rmtree(destination)
         else:
-            _unlink(destination)
+            _physical_unlink(destination)
         raise
     try:
         if kind == "directory":
             _physical_rmtree(quarantine)
         else:
-            _unlink(quarantine)
+            _physical_unlink(quarantine)
     except Exception as exc:
         raise _SourceCleanupFailed(quarantine, exc) from exc
 
@@ -286,7 +380,7 @@ def _move(
     before_cleanup: Callable[[str], None] | None = None,
 ) -> None:
     try:
-        _rename(source, destination)
+        _rename(filesystem_path(source), filesystem_path(destination))
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
@@ -294,8 +388,11 @@ def _move(
 
 
 def _kind(source: str) -> str:
+    source = filesystem_path(source)
     if os.path.islink(source):
         return "symlink"
+    if windows_entries.is_junction(source):
+        return "junction"
     if os.path.isdir(source):
         return "directory"
     return "file"
@@ -304,11 +401,13 @@ def _kind(source: str) -> str:
 def _validate_kind(source: str, kind: str, expect: str) -> None:
     if expect == "file" and kind == "directory":
         raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), source)
+    if expect == "empty_directory" and kind == "junction":
+        return  # os.rmdir, and Node's, remove the junction
     if expect in {"directory", "empty_directory", "tree"} and kind != "directory":
         raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), source)
     if expect == "empty_directory":
         try:
-            next(os.scandir(source))
+            next(os.scandir(filesystem_path(source)))
         except StopIteration:
             return
         raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), source)
@@ -337,7 +436,7 @@ def _lock_manifest_file(fd: int) -> Callable[[], None] | None:
 def _append_manifest(root: Path, entry: dict[str, Any]) -> None:
     line = (json.dumps(entry, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
     with _manifest_lock:
-        fd = os.open(root / "manifest.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
+        fd = os.open(filesystem_path(root / "manifest.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
         unlock = None
         start = None
         try:
@@ -361,7 +460,7 @@ def _append_manifest(root: Path, entry: dict[str, Any]) -> None:
 def _unlink_quietly(path: Path) -> None:
     """Drop a sidecar marker whose record now lives in the manifest."""
     try:
-        _unlink(path)
+        _unlink(filesystem_path(path))
     except OSError:
         pass
 
@@ -402,7 +501,7 @@ def move_to_trash(
     reason = _refusal(given)
     if reason is not None:
         raise OSError(errno.EINVAL, reason, given)
-    source = os.path.abspath(given)
+    source = _absolute(given)
     # An empty path names nothing; made absolute it is the current folder.
     if not given or not _exists(source):
         if missing_ok:
@@ -419,16 +518,16 @@ def move_to_trash(
         (source_location, root_location),
     ):
         try:
-            common = os.path.commonpath((source_candidate, root_candidate))
+            common = os.path.commonpath((_comparable(source_candidate), _comparable(root_candidate)))
         except ValueError:  # different Windows volumes
             continue
-        if common in {source_candidate, root_candidate}:
+        if common in {_comparable(source_candidate), _comparable(root_candidate)}:
             raise OSError(errno.EINVAL, "cannot delete a path containing its own trash", source)
 
     kind = _kind(source)
     _validate_kind(source, kind, expect)
     items = root / "items"
-    items.mkdir(parents=True, exist_ok=True)
+    Path(filesystem_path(items)).mkdir(parents=True, exist_ok=True)
     entry_id = uuid.uuid4().hex
     basename = _safe_segment(os.path.basename(source), "item")
     destination = items / f"{entry_id}-{basename}"
@@ -451,7 +550,7 @@ def move_to_trash(
         # raises EXDEV — and a manifest that carries two lines per deletion
         # there but one per deletion on macOS is a record format that
         # depends on the platform.
-        pending.parent.mkdir(parents=True, exist_ok=True)
+        Path(filesystem_path(pending.parent)).mkdir(parents=True, exist_ok=True)
         _atomic_write(
             pending,
             json.dumps({**entry, "source_cleanup_path": cleanup_path,
@@ -588,17 +687,21 @@ def list_deleted(
 
 def _validate_restore_paths(root: Path, source: str, destination: str) -> None:
     """Validate that restore source lives inside ``root/items`` and destination is not protected."""
-    items_root = os.path.realpath(root / "items")
-    real_source = os.path.realpath(source)
+    items_root = _comparable(os.path.realpath(_tree_path(os.fspath(root / "items"))))
+    real_source = _comparable(os.path.realpath(_tree_path(source)))
+    if _kind(source) == "junction":
+        # Where it is counts, not where it points: restoring moves the junction.
+        parent, name = os.path.split(_tree_path(source))
+        real_source = os.path.join(_comparable(os.path.realpath(parent)), name)
     if real_source == items_root or not real_source.startswith(items_root + os.sep):
         raise ValueError(f"trash restore source escapes items root: {source!r}")
-    if os.path.islink(source):
+    if _kind(source) == "symlink":
         raise ValueError(f"trash restore source must not be a symlink: {source!r}")
 
     from openprogram.host.sandbox import _glob_to_regex, _regex_path, protected_writes
     from openprogram.state.sandbox.settings import DEFAULT_DENY_READ
 
-    real_dest = os.path.realpath(destination)
+    real_dest = _comparable(os.path.realpath(_tree_path(destination)))
     dest_dir = os.path.dirname(real_dest) or real_dest
     reason = protected_writes.denial(real_dest, cwd=dest_dir, roots=[])
     if reason:
@@ -632,8 +735,8 @@ def restore_deleted(
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), destination)
     if not _exists(source):
         raise FileNotFoundError(errno.ENOENT, "trash item is no longer available", source)
-    Path(destination).parent.mkdir(parents=True, exist_ok=True)
-    _move(source, destination, str(entry["kind"]))
+    Path(filesystem_path(Path(destination).parent)).mkdir(parents=True, exist_ok=True)
+    _move(source, destination, _kind(source))
     _append_manifest(root, {
         **entry,
         "restore_status": "complete",
@@ -671,12 +774,12 @@ def restore_deleted_anywhere(
 _local_trash_base = trash_base
 
 
-def _atomic_write(path: Path, content: str, mode: int) -> None:
-    temporary = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}")
+def _atomic_write(path: Path, content: str | bytes, mode: int) -> None:
+    temporary = filesystem_path(path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}"))
     fd = None
     try:
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), mode)
-        _write_all(fd, content.encode("utf-8"))
+        _write_all(fd, content.encode("utf-8") if isinstance(content, str) else content)
         os.fsync(fd)
         os.close(fd)
         fd = None
@@ -685,7 +788,8 @@ def _atomic_write(path: Path, content: str, mode: int) -> None:
     finally:
         if fd is not None:
             os.close(fd)
-        if _exists(str(temporary)):
+        if _exists(temporary):
+            os.chmod(temporary, 0o600)  # Windows removes no read-only file.
             _unlink(temporary)
 
 
@@ -696,12 +800,14 @@ _SHELL_FILTERS = {
     "git": '*" clean "*',
 }
 
-# The first command of that name on PATH past the shims' own folder.
+# The first command of that name on PATH past the shims' own folder. MSYS
+# spells the folders of PATH its own way and leaves the variable as Windows
+# does, so there the two are compared as files.
 _SHELL_REAL = (
     'real() {\n'
     '  _op_ifs=$IFS; IFS=:; set -f\n'
     '  for _op_d in $PATH; do\n'
-    '    [ "$_op_d" = "$OPENPROGRAM_DELETE_SHIMS" ] && continue\n'
+    f'    [ "$_op_d" {"-ef" if os.name == "nt" else "="} "$OPENPROGRAM_DELETE_SHIMS" ] && continue\n'
     '    [ "$_op_d/$1" -ef "$0" ] && continue\n'
     '    if [ -f "$_op_d/$1" ] && [ -x "$_op_d/$1" ]; then IFS=$_op_ifs; set +f; printf "%s\\n" "$_op_d/$1"; return 0; fi\n'
     '  done\n'
@@ -739,15 +845,69 @@ def _shell_shim(name: str) -> str:
     )
 
 
+#: The first 76 bytes of a shortcut MSYS and Cygwin read as a symbolic link:
+#: the shell link class, a description and a relative path, no target list.
+_MSYS_LINK_HEADER = (
+    (0x4C).to_bytes(4, "little") + bytes.fromhex("0114020000000000c000000000000046")
+    + (0x04 | 0x08).to_bytes(4, "little") + bytes(36) + (1).to_bytes(4, "little") + bytes(12)
+)
+
+
+def _msys_link(target: str) -> bytes:
+    """The content of ``<name>.lnk`` that MSYS programs read as a symbolic link ``<name>`` to ``target``."""
+    text = target.encode("ascii")
+    return _MSYS_LINK_HEADER + (len(text).to_bytes(2, "little") + text) * 2
+
+
 def _write_shell_shims(root: Path) -> Path:
+    """Write the shims and return the folder that goes on PATH.
+
+    Windows: native programs that a command starts inherit that PATH.
+    PowerShell takes a file named ``git`` without an extension for the
+    command and opens it as a document, which shows the "Open with" window
+    and runs nothing. The scripts are therefore in ``shims/commands``, and
+    the folder on PATH holds links only the MSYS shells follow.
+    """
     bin_dir = root / "shims" / "bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    for name in SHIMMED_COMMANDS:
-        path = bin_dir / name
-        content = _shell_shim(name)
-        if not path.exists() or path.read_text(encoding="utf-8") != content:
-            _atomic_write(path, content, 0o755)
+    scripts = root / "shims" / "commands" if os.name == "nt" else bin_dir
+    # The first commands of a run can start together, and each writes these files.
+    with _shims_lock:
+        for folder in {bin_dir, scripts}:
+            folder.mkdir(parents=True, exist_ok=True)
+        for name in SHIMMED_COMMANDS:
+            path = scripts / name
+            content = _shell_shim(name)
+            if not path.exists() or path.read_text(encoding="utf-8") != content:
+                _atomic_write(path, content, 0o755)
+            if os.name == "nt":
+                _write_msys_link(bin_dir, name)
     return bin_dir
+
+
+def _write_msys_link(bin_dir: Path, name: str) -> None:
+    link = bin_dir / f"{name}.lnk"
+    content = _msys_link(f"../commands/{name}")
+    if not _holds(link, content):
+        try:
+            if link.exists():
+                os.chmod(link, 0o666)
+            # MSYS reads a shortcut as a link only when the file is read-only.
+            _atomic_write(link, content, 0o444)
+        except PermissionError:
+            # Windows replaces no read-only file: another process has written the link.
+            if not _holds(link, content):
+                raise
+    # A run that another version started has the script itself on PATH.
+    plain = bin_dir / name
+    if plain.is_file():
+        _unlink_quietly(plain)
+
+
+def _holds(path: Path, content: bytes) -> bool:
+    try:
+        return path.read_bytes() == content
+    except OSError:
+        return False
 
 
 def prepare_child_env(base: dict[str, str] | None = None) -> dict[str, str] | None:
@@ -769,6 +929,10 @@ def prepare_child_env(base: dict[str, str] | None = None) -> dict[str, str] | No
     env[SHIMS_ENV] = str(bin_dir)
     env["OPENPROGRAM_DELETE_PYTHON"] = sys.executable
     env["PATH"] = os.pathsep.join((str(bin_dir), env.get("PATH", "")))
+    if os.name == "nt" and ".LNK" in env.get("PATHEXT", "").upper():
+        # Where the user runs shortcuts by name, native programs would open the links too.
+        env["PATHEXT"] = os.pathsep.join(
+            ext for ext in env["PATHEXT"].split(os.pathsep) if ext.strip().upper() != ".LNK")
     env["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(shim_dir), str(package_root), env.get("PYTHONPATH", "")) if part
     )
@@ -836,6 +1000,7 @@ def install_python_shims() -> None:
     pathlib.Path.rmdir = path_rmdir
 
 
+@functools.lru_cache(maxsize=1)
 def _msys_mounts() -> dict[str, str]:
     """Where MSYS mounts each POSIX root, from its own ``mount``; {} when
     that can't be read."""
@@ -873,8 +1038,8 @@ def _native_path(path: str, mounts: dict[str, str]) -> str | None:
 
 
 def _native_operands(command: str, targets: list[str]) -> tuple[list[str], bool]:
-    """The operands of a shim with MSYS's POSIX paths as Windows ones, and
-    whether one had to be left out.
+    """The operands of a shim as the Windows paths of what MSYS calls that,
+    and whether one had to be left out.
 
     One that can't be converted is reported and left out: Windows would take
     ``/tmp/x`` for ``x`` in a folder ``tmp`` of the current drive. So is one
@@ -889,20 +1054,88 @@ def _native_operands(command: str, targets: list[str]) -> tuple[list[str], bool]
     out = []
     refused = False
     for target, convert in zip(targets, posix):
-        if not convert:
-            out.append(target)
-            continue
         reason = _refusal(target)
-        native = _native_path(target, mounts) if reason is None else None
+        native = None if reason else _native_path(target, mounts) if convert else target
         if native is None:
             refused = True
             print(f"{command}: {target}: {reason or 'no Windows path found for it'}", file=sys.stderr)  # noqa: T201 - command output
         else:
-            out.append(native)
+            out.append(windows_entries.on_disk(native))
     return out, refused
 
 
+def _operand_is_directory(target: str) -> bool:
+    """Whether ``rm`` was given a folder, also one past Windows' 260 characters."""
+    if not os.path.lexists(target):
+        native = filesystem_path(target)
+        # Only the name as written counts. Made absolute, an empty operand (an
+        # unset variable in ``rm -rf "$DIR"``) is the current folder, and so
+        # is a blank one unless the extended-length prefix keeps the blank.
+        if (not native.startswith("\\\\?\\")
+                or os.path.basename(native) != os.path.basename(os.path.normpath(target))):
+            return False
+        target = native
+    return os.path.isdir(target) and not os.path.islink(target) and not windows_entries.is_junction(target)
+
+
+def _file_key(path: str) -> str:
+    return os.path.normcase(_comparable(_absolute(path)))
+
+
+def _deleted_in_this_run() -> set[str]:
+    try:
+        entries = _latest_manifest_entries(_trash_root() / "manifest.jsonl")
+    except OSError:
+        return set()
+    return {_file_key(str(entry["original_path"])) for entry in entries if entry.get("original_path")}
+
+
+def _is_or_was_in(path: str, moved: set[str]) -> bool:
+    current = _file_key(path)
+    while current not in moved:
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+    return True
+
+
+def _delete_found(found: list[str]) -> bool:
+    """What ``find -delete`` does with the paths it matched; whether all are gone.
+
+    ``find`` leaves the folder it runs in, and starting points that overlap
+    (``find a a/b``) name one file twice.
+    """
+    named = [path for path in found if path != "."]
+    refused = [path for path in named if _refusal(path)]
+    for path in refused:
+        print(f"find: cannot delete {path!r}: {_refusal(path)}", file=sys.stderr)  # noqa: T201 - command output
+    paths, unknown = _native_operands("find", [path for path in named if path not in refused])
+    done = not refused and not unknown
+    moved: set[str] = set()
+    before: set[str] | None = None
+    for path in paths:
+        try:
+            move_to_trash(path, expect="empty_directory" if _operand_is_directory(path) else "file")
+            moved.add(_file_key(path))
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError):
+                if before is None:
+                    before = _deleted_in_this_run()
+                if _is_or_was_in(path, moved) or _is_or_was_in(path, before):
+                    continue
+            done = False
+            print(f"find: cannot delete {windows_entries.shown(path)!r}: {exc.strerror or exc}", file=sys.stderr)  # noqa: T201 - command output
+    return done
+
+
+#: The option of the ``rm`` shim that ``find -delete`` is rewritten to.
+_FOUND_OPTION = "--openprogram-found"
+
+
 def _shell_rm(args: list[str]) -> int:
+    if args[:2] == [_FOUND_OPTION, "--"]:
+        return int(not _delete_found(args[2:]))
     force = recursive = allow_dir = False
     targets: list[str] = []
     options = True
@@ -936,12 +1169,12 @@ def _shell_rm(args: list[str]) -> int:
     targets, failed = _native_operands("rm", targets)
     for target in targets:
         try:
-            is_dir = os.path.isdir(target) and not os.path.islink(target)
+            is_dir = _operand_is_directory(target)
             expect = "tree" if is_dir and recursive else "empty_directory" if is_dir and allow_dir else "file"
             move_to_trash(target, expect=expect, missing_ok=force)
         except OSError as exc:
             failed = True
-            print(f"rm: {target}: {exc.strerror or exc}", file=sys.stderr)  # noqa: T201 - command output
+            print(f"rm: {windows_entries.shown(target)}: {exc.strerror or exc}", file=sys.stderr)  # noqa: T201 - command output
     return int(failed)
 
 
@@ -970,10 +1203,12 @@ def _shell_rmdir(args: list[str]) -> int:
         current = target.rstrip("/") or target
         while True:
             try:
+                if windows_entries.is_junction(filesystem_path(current)):
+                    raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), current)
                 move_to_trash(current, expect="empty_directory")
             except OSError as exc:
                 failed = True
-                print(f"rmdir: {current}: {exc.strerror or exc}", file=sys.stderr)  # noqa: T201 - command output
+                print(f"rmdir: {windows_entries.shown(current)}: {exc.strerror or exc}", file=sys.stderr)  # noqa: T201 - command output
                 break
             if not parents:
                 break
@@ -1011,8 +1246,10 @@ def _real_command(name: str) -> str | None:
     return None
 
 
-def _msys_invocation(real: str, args: list[str], env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
-    """How to start the MSYS program ``real`` with exactly ``args``.
+def _msys_invocation(real: str, args: list[str], env: dict[str, str],
+                     streams: str = "") -> tuple[list[str], dict[str, str]]:
+    """How to start the MSYS program ``real`` with exactly ``args``, and with
+    the redirections ``streams``.
 
     Started by a native program, MSYS expands wildcards in its command line
     against the current folder, so ``-name *.py`` became the one file that
@@ -1026,7 +1263,7 @@ def _msys_invocation(real: str, args: list[str], env: dict[str, str]) -> tuple[l
                   if os.path.isfile(path)), None)
     if shell is None:
         return [real, *args], env
-    source = shlex.join([real.replace("\\", "/"), *args])
+    source = f"{shlex.join([real.replace(chr(92), '/'), *args])} {streams}".rstrip()
     # The command's own bash already read BASH_ENV. Read again here it could
     # change the folder a relative start is taken from.
     env = dict(env)
@@ -1036,32 +1273,41 @@ def _msys_invocation(real: str, args: list[str], env: dict[str, str]) -> tuple[l
     return git_bash_invocation(shell, source, env)
 
 
-def _run_real(name: str, args: list[str]) -> int:
-    real = _real_command(name)
-    if real is None:
-        print(f"{name}: command not found", file=sys.stderr)  # noqa: T201 - command output
-        return 127
+def _real_environment() -> dict[str, str]:
     env = {key: value for key, value in os.environ.items()
            if key not in {"OPENPROGRAM_DELETE_HELPER", _MSYS_KEPT_BEFORE}}
     if _MSYS_KEPT_BEFORE in os.environ:
         env.pop(_MSYS_KEEP_ARGUMENTS, None)
         if os.environ[_MSYS_KEPT_BEFORE]:
             env[_MSYS_KEEP_ARGUMENTS] = os.environ[_MSYS_KEPT_BEFORE]
+    return env
+
+
+def _run_real(name: str, args: list[str]) -> int:
+    real = _real_command(name)
+    if real is None:
+        print(f"{name}: command not found", file=sys.stderr)  # noqa: T201 - command output
+        return 127
+    env = _real_environment()
     command = [real, *args]
     if os.name == "nt" and name == "find":
         command, env = _msys_invocation(real, args, env)
     return subprocess.run(command, env=env).returncode
 
 
-def find_delete_arguments(args: list[str], rm: str) -> list[str] | None:
-    """``find`` arguments with each ``-delete`` replaced by the trash's ``rm -d``.
+#: ``find``'s tests and actions that take the next argument, GNU's and BSD's.
+_FIND_WITH_ARGUMENT = frozenset("""
+    -amin -anewer -atime -Bmin -Bnewer -Btime -cmin -cnewer -context -ctime -files0-from -flags -fls -fprint
+    -fprint0 -fstype -gid -group -ilname -iname -inum -ipath -iregex -iwholename -links -lname -maxdepth
+    -mindepth -mmin -mnewer -mtime -name -newer -path -perm -printf -regex -regextype -samefile -size -type
+    -uid -used -user -wholename -xattrname -xtype
+""".split())
+_FIND_COMMANDS = {"-exec", "-execdir", "-ok", "-okdir"}
 
-    ``-delete`` implies ``-depth`` (children before their folder), so that
-    is added after the starting points, and it passes over the starting point
-    ``.``, which ``rm`` refuses. None when nothing is deleted.
-    """
-    if "-delete" not in args:
-        return None
+
+def _find_expression(args: list[str]) -> tuple[int, list[list[str]]]:
+    """Where the expression of a ``find`` call starts, and its parts, each
+    test or action with its own arguments: ``-name -delete`` is one part."""
     index = 0
     while index < len(args):
         if args[index] in {"-H", "-L", "-P"} or (args[index].startswith("-O") and len(args[index]) > 2):
@@ -1070,22 +1316,128 @@ def find_delete_arguments(args: list[str], rm: str) -> list[str] | None:
             index += 2
         else:
             break
+    index += args[index:index + 1] == ["--"]
     while index < len(args) and not (args[index].startswith("-") or args[index] in {"(", "!", ")", ","}):
         index += 1
-    out = [*args[:index], "-depth"]
-    for arg in args[index:]:
-        out += ["(", "-path", ".", "-o", "-exec", rm, "-d", "--", "{}", "+", ")"] if arg == "-delete" else [arg]
+    start, parts = min(index, len(args)), []
+    while index < len(args):
+        name, end = args[index], index + 1
+        if name in _FIND_COMMANDS:
+            while end < len(args) and args[end] != ";" and args[end - 1:end + 1] != ["{}", "+"]:
+                end += 1
+            end += 1
+        elif name == "-fprintf":
+            end += 2
+        elif name in _FIND_WITH_ARGUMENT or re.fullmatch(r"-newer[aBcm][aBcmt]", name):
+            end += 1
+        parts.append(args[index:end])
+        index = end
+    return start, parts
+
+
+def find_delete_arguments(args: list[str], delete: list[str]) -> list[str] | None:
+    """``find`` arguments with each ``-delete`` replaced by ``delete``.
+
+    ``-delete`` implies ``-depth`` (children before their folder), so that
+    is added after the starting points. None when nothing is deleted.
+    """
+    start, parts = _find_expression(args)
+    if ["-delete"] not in parts:
+        return None
+    out = [*args[:start], "-depth"]
+    for part in parts:
+        out += delete if part == ["-delete"] else part
     return out
 
 
+def _find_asks_about_folders_left(parts: list[list[str]]) -> bool:
+    """Whether what ``find`` matches depends on what it deleted before.
+
+    ``-empty`` is true of a folder once its last entry is gone. Of a file it
+    is not: with ``-type f`` and nothing that joins alternatives, only files
+    are deleted.
+    """
+    if ["-empty"] not in parts:
+        return False
+    alternatives = {"-o", "-or", ",", "!", "-not", "("}
+    return ["-type", "f"] not in parts or any(part[0] in alternatives for part in parts)
+
+
+#: Set for the ``find`` of :func:`_find_one_by_one`: the file its questions go to.
+_FIND_ASKS = "OPENPROGRAM_FIND_ASKS"
+#: Hands one path over and waits for the answer, which comes on descriptor 3.
+_FIND_ASK = f'printf "%s\\0" "$1" >>"${_FIND_ASKS}" && IFS= read -r answer <&3 && [ "$answer" = y ]'
+
+
+def _find_one_by_one(args: list[str]) -> int:
+    """Run ``find`` with every ``-delete`` done before it goes on, as its own is.
+
+    A batch, or a Python started per path, would be too late or too slow: a
+    shell per path asks this process, which deletes and answers.
+    """
+    real = _real_command("find")
+    if real is None:
+        print("find: command not found", file=sys.stderr)  # noqa: T201 - command output
+        return 127
+    rewritten = find_delete_arguments(args, ["-exec", "sh", "-c", _FIND_ASK, "find", "{}", ";"])
+    root = _trash_root()
+    Path(filesystem_path(root)).mkdir(parents=True, exist_ok=True)
+    descriptor, asks = tempfile.mkstemp(prefix="find-", dir=filesystem_path(root))
+    os.close(descriptor)
+    env = {**_real_environment(), _FIND_ASKS: asks.replace("\\", "/") if os.name == "nt" else asks}
+    # The answers come in on stdin; what find starts reads an empty one.
+    streams = "3<&0 0</dev/null"
+    if os.name == "nt":
+        command, env = _msys_invocation(real, rewritten, env, streams)
+    else:
+        command = ["sh", "-c", f'exec "$@" {streams}', "find", real, *rewritten]
+    done = True
+    try:
+        with open(asks, "rb", buffering=0) as questions:
+            process = subprocess.Popen(command, env=env, stdin=subprocess.PIPE)
+            pending, idle = b"", 0
+            while True:
+                ended = process.poll() is not None
+                data = questions.read()
+                if not data:
+                    if ended:
+                        break
+                    idle += 1
+                    time.sleep(0.001 if idle < 200 else 0.01)
+                    continue
+                idle = 0
+                *paths, pending = (pending + data).split(b"\0")
+                for path in paths:
+                    deleted = _delete_found([path.decode("utf-8", "surrogateescape") if os.name == "nt"
+                                             else os.fsdecode(path)])
+                    done = done and deleted
+                    try:
+                        process.stdin.write(b"y\n" if deleted else b"n\n")
+                        process.stdin.flush()
+                    except OSError:
+                        pass  # find was stopped
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+    finally:
+        _unlink_quietly(Path(asks))
+    return process.returncode or int(not done)
+
+
 def _shell_find(args: list[str]) -> int:
+    _start, parts = _find_expression(args)
+    names = {part[0] for part in parts}
     # GNU find refuses this pair: -delete works depth first, where -prune
     # keeps nothing out. Rewritten, it would delete what the user left out.
-    if sys.platform != "darwin" and "-prune" in args and "-delete" in args and not {"-depth", "-d"} & set(args):
+    if sys.platform != "darwin" and {"-prune", "-delete"} <= names and not {"-depth", "-d"} & names:
         print("find: The -delete action automatically turns on -depth, but -prune does nothing when -depth is in "  # noqa: T201 - command output
               "effect.  If you want to carry on anyway, just explicitly use the -depth option.", file=sys.stderr)
         return 1
-    rewritten = find_delete_arguments(args, os.path.join(os.environ.get(SHIMS_ENV, ""), "rm"))
+    if "-delete" in names and _find_asks_about_folders_left(parts):
+        return _find_one_by_one(args)
+    rm = os.path.join(os.environ.get(SHIMS_ENV, ""), "rm")
+    rewritten = find_delete_arguments(args, ["-exec", rm, _FOUND_OPTION, "--", "{}", "+"])
     return _run_real("find", rewritten if rewritten is not None else args)
 
 
@@ -1210,7 +1562,8 @@ def _shell_git(args: list[str]) -> int:
         shown = line[len("Would remove "):]
         path = _c_unquote(shown) if shown.startswith('"') and shown.endswith('"') else shown
         try:
-            move_to_trash(os.path.join(cwd, path.rstrip("/")), expect="any", missing_ok=True)
+            move_to_trash(windows_entries.named_literally(os.path.join(cwd, path.rstrip("/"))),
+                          expect="any", missing_ok=True)
         except OSError as exc:
             failed = True
             print(f"warning: failed to remove {shown}: {exc.strerror or exc}", file=sys.stderr)  # noqa: T201 - command output

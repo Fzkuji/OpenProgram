@@ -10,6 +10,10 @@ full handshake. ``workdir`` is where commands start when the caller
 gives no cwd: the machine's remote folder. Windows' OpenSSH client
 has no connection sharing, so there every call opens its own connection.
 
+On Windows a long command is written to the client's stdin
+(``base.long_command``): the recoverable-delete prelude alone is longer than
+the argument Git's ``ssh`` passes on whole.
+
 The remote side speaks UTF-8 whatever this machine's code page is, and the
 client never opens a console window of its own.
 """
@@ -19,7 +23,10 @@ import os
 import shlex
 import subprocess
 
-from openprogram.host.backend.base import Backend, RunResult, decode_maybe, running_on, spawned_on
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+from openprogram.host.backend.base import (
+    Backend, RunResult, decode_maybe, long_command, run_client, running_on, spawned_on, write_script,
+)
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 
 
@@ -27,7 +34,7 @@ def _control_dir() -> str | None:
     try:
         from openprogram.state.paths import get_state_dir
         path = os.path.join(str(get_state_dir()), "ssh")
-        os.makedirs(path, mode=0o700, exist_ok=True)
+        os.makedirs(path, mode=PRIVATE_DIRECTORY_MODE, exist_ok=True)
         return path
     except Exception:
         return None
@@ -86,12 +93,8 @@ class SshBackend(Backend):
 
     def _run(self, command: str, timeout: float, cwd: str | None) -> RunResult:
         try:
-            proc = subprocess.run(
-                self._ssh_argv(command, cwd),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+            proc = run_client(
+                *long_command(self._ssh_argv(command, cwd)),
                 timeout=timeout,
                 creationflags=no_window_creation_flags(),
             )
@@ -123,10 +126,11 @@ class SshBackend(Backend):
             return self._run_bytes(command, data, timeout)
 
     def _run_bytes(self, command: str, data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+        argv, script = long_command(["ssh", *self._options(), self.target, command])
         try:
             proc = subprocess.run(
-                ["ssh", *self._options(), self.target, command],
-                input=data if data is not None else b"",
+                argv,
+                input=(script or b"") + (data or b""),
                 capture_output=True,
                 timeout=timeout,
                 creationflags=no_window_creation_flags(),
@@ -138,17 +142,22 @@ class SshBackend(Backend):
             return 127, b"", b"ssh CLI not on PATH"
 
     def spawn_spec(self, command: str, cwd: str | None = None) -> dict:
-        return {"args": ["ssh", "-T", *self._options(), self.target,
-                         self._agent_command(command, cwd)],
-                "creationflags": no_window_creation_flags()}
+        argv, script = long_command(["ssh", "-T", *self._options(), self.target,
+                                     self._agent_command(command, cwd)])
+        spec = {"args": argv, "creationflags": no_window_creation_flags()}
+        if script is not None:
+            spec["_stdin"] = script.decode("utf-8")
+        return spec
 
     def spawn(self, command: str,
               cwd: str | None = None) -> subprocess.Popen:
         # -T disables pseudo-tty allocation so our PIPEs stay clean
         # line streams. Process output is captured via the remote ssh
         # client streaming stdout back over the same socket.
-        return spawned_on(self.machine_id, subprocess.Popen(
-            **self.spawn_spec(command, cwd=cwd),
+        spec = self.spawn_spec(command, cwd=cwd)
+        script = spec.pop("_stdin", None)
+        return write_script(spawned_on(self.machine_id, subprocess.Popen(
+            **spec,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -156,4 +165,4 @@ class SshBackend(Backend):
             encoding="utf-8",
             errors="replace",
             bufsize=1,
-        ))
+        )), script)

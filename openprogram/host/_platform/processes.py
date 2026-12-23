@@ -130,6 +130,58 @@ def kill_process_tree(pid: int) -> bool:
         return False
 
 
+def windows_processes(*names: str) -> list[tuple[int, int, str]]:
+    """``(pid, parent pid, executable name)`` of the processes named one of
+    ``names``, case aside; of every process when none is given.
+
+    Read from a Toolhelp snapshot, whose names are Unicode: the text tasklist
+    and Windows PowerShell print is in the console's code page, which cannot
+    hold every user's paths. Raises ``OSError`` when the processes cannot be
+    listed, so an empty list means that none runs.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260),
+        ]
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    except AttributeError:
+        raise OSError("the process list is read from the Windows API") from None
+    kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for read in (kernel.Process32FirstW, kernel.Process32NextW):
+        read.argtypes = [wintypes.HANDLE, ctypes.POINTER(_Entry)]
+        read.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    wanted = {name.lower() for name in names}
+    snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    found = []
+    try:
+        entry = _Entry()
+        entry.dwSize = ctypes.sizeof(entry)
+        if not kernel.Process32FirstW(snapshot, ctypes.byref(entry)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        more = True
+        while more:
+            pid = int(entry.th32ProcessID)
+            if pid and (not wanted or entry.szExeFile.lower() in wanted):  # 0 is the idle process
+                found.append((pid, int(entry.th32ParentProcessID), entry.szExeFile))
+            more = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel.CloseHandle(snapshot)
+    return found
+
+
 def _windows_command_line(pid: int) -> str | None:
     """Read a process's command line through the kernel, or None.
 
@@ -256,33 +308,61 @@ def process_table() -> list[tuple[int, int, str]]:
     return rows
 
 
+def _windows_listeners() -> list[tuple[int, int]]:
+    """``(port, pid)`` of every TCP port that takes IPv4 connections on this Windows computer."""
+    try:
+        result = _subprocess.run(
+            ["netstat", "-ano", "-p", "TCP"],
+            check=False,
+            capture_output=True,
+            timeout=3,
+            creationflags=process_ownership.no_window_creation_flags(),
+        )
+    except (OSError, _subprocess.TimeoutExpired):
+        return []
+    found = []
+    for line in console_text(result.stdout).splitlines():
+        parts = line.split()
+        # A listening socket has no foreign address. Windows translates the
+        # word in the state column.
+        if len(parts) < 5 or parts[2] not in ("0.0.0.0:0", "[::]:0"):
+            continue
+        port = parts[1].rpartition(":")[2]
+        if port.isdigit() and parts[-1].isdigit():
+            found.append((int(port), int(parts[-1])))
+    return found
+
+
+def windows_listening_programs() -> list[tuple[int, str]]:
+    """``(port, program name)`` of the TCP ports programs of the signed-in users listen on.
+
+    Windows' own services run in session 0. Their ports are left out, as
+    ``lsof`` leaves out those of other users. ``OSError`` when the processes
+    cannot be listed.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    listeners = _windows_listeners()
+    names = {pid: name for pid, _parent, name in windows_processes()} if listeners else {}
+    session_of = ctypes.WinDLL("kernel32").ProcessIdToSessionId
+    session_of.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    session_of.restype = wintypes.BOOL
+
+    def session(pid: int) -> int:
+        number = wintypes.DWORD()
+        return number.value if session_of(pid, ctypes.byref(number)) else 0
+
+    services_too = session(_os.getpid()) == 0  # started by a service itself, such as an SSH server
+    return [(port, _os.path.splitext(names[pid])[0]) for port, pid in listeners
+            if pid in names and (services_too or session(pid) != 0)]
+
+
 def pids_on_port(port: int) -> list[int]:
     """Return PIDs listening on one TCP port, or an empty list on error."""
 
     if _sys.platform == "win32":
-        try:
-            result = _subprocess.run(
-                ["netstat", "-ano", "-p", "TCP"],
-                check=False,
-                capture_output=True,
-                timeout=3,
-                creationflags=process_ownership.no_window_creation_flags(),
-            )
-        except (OSError, _subprocess.TimeoutExpired):
-            return []
-        pids: list[int] = []
-        needle = f":{port}"
-        for line in console_text(result.stdout).splitlines():
-            parts = line.split()
-            if len(parts) < 5 or parts[3].upper() != "LISTENING":
-                continue
-            if not parts[1].endswith(needle):
-                continue
-            try:
-                pids.append(int(parts[4]))
-            except ValueError:
-                pass
-        return pids
+        return [pid for listening, pid in _windows_listeners() if listening == port]
 
     try:
         result = _subprocess.run(
@@ -386,6 +466,8 @@ def process_start_token(pid: int) -> str | None:
     and language. Compare a recorded one with :func:`same_start`, which also
     knows the forms earlier versions recorded. ``None``: the process is gone,
     or its start cannot be read; :func:`process_started_as` tells the two apart.
+    A process that ended has none on Windows, where its PID stays readable
+    while any program still holds a handle to it.
     """
     if pid <= 0:
         return None
@@ -398,12 +480,17 @@ def process_start_token(pid: int) -> str | None:
         kernel.OpenProcess.restype = wintypes.HANDLE
         kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
         kernel.GetProcessTimes.restype = wintypes.BOOL
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.GetExitCodeProcess.restype = wintypes.BOOL
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel.CloseHandle.restype = wintypes.BOOL
         handle = kernel.OpenProcess(0x1000, False, pid)
         if not handle:
             return None
         try:
+            code = wintypes.DWORD()
+            if kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:
+                return None  # 259 is STILL_ACTIVE
             times = [wintypes.FILETIME() for _ in range(4)]
             if not kernel.GetProcessTimes(handle, *(ctypes.byref(value) for value in times)):
                 return None
@@ -647,6 +734,23 @@ def _darwin_zombie(pid: int) -> bool:
     """Whether ``pid`` ended and only waits for its parent to read how."""
     record = _darwin_process(pid)
     return record is not None and record[36] == 5  # p_stat, where SZOMB is 5
+
+
+def parent_ended(parent_pid: int) -> bool:
+    """Whether the process that started this one has ended.
+
+    ``parent_pid`` is what ``os.getppid()`` answered while it ran. Another
+    process adopts an orphan on POSIX, so the answer changes; Windows keeps
+    answering the PID of a process that is gone.
+    """
+    if _sys.platform != "win32":
+        return _os.getppid() != parent_pid
+    import multiprocessing
+
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        return not parent.is_alive()  # By the handle it was given: a PID can be reused.
+    return not process_alive(parent_pid)
 
 
 def process_alive(pid: int) -> bool:

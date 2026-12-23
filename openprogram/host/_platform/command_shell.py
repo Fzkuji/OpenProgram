@@ -37,10 +37,12 @@ from __future__ import annotations
 
 import ntpath
 import os
+import re
+import shlex
 import shutil
 import sys
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 SUPPORTED = "supported"
 PARTIAL = "partial"
@@ -112,8 +114,36 @@ _SYNTAX = {
         "so chain with ; and test with if ($?) { ... }; do not add 2>&1 to native programs; "
         "write files with the edit tools or Set-Content -Encoding utf8; " + _POWERSHELL_SAFETY
     ),
-    ("git-bash", ""): "write bash syntax; Windows paths need quotes or forward slashes",
+    ("git-bash", ""): (
+        "write bash syntax; Windows paths need quotes or forward slashes; "
+        "/tmp/x is the same file for commands and file tools, but the code of Python and other Windows "
+        "programs opens \\tmp\\x on the current drive for it, so give them the path `cygpath -w /tmp/x` prints"
+    ),
 }
+
+
+def _batch_file_rule() -> str:
+    """What the model is told about batch files on Windows.
+
+    ``cmd.exe`` reads a batch file in the console's code page, and a command's
+    console has UTF-8. A file saved in the system's own code page, as many
+    existing ones are, has its non-ASCII paths misread until the page is set
+    back. The rule is empty where that page is UTF-8 too.
+    """
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+    page = ctypes.WinDLL("kernel32").GetOEMCP()
+    if page == 65001:
+        return ""
+    return (f"; .bat and .cmd files are read as UTF-8, so run chcp.com {page} in the same command "
+            "before one that holds non-ASCII text in the system code page")
+
+
+def powershell_quoted(text: str) -> str:
+    """``text`` as a PowerShell string literal. PowerShell reads the
+    typographic apostrophes as quotes too, so they are doubled as well."""
+    return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", text) + "'"
 
 
 @dataclass(frozen=True)
@@ -146,11 +176,25 @@ class ShellProfile:
 
     @property
     def syntax(self) -> str:
-        return _SYNTAX.get((self.kind, self.edition), "")
+        syntax = _SYNTAX.get((self.kind, self.edition), "")
+        return syntax + _batch_file_rule() if syntax else ""
 
     @property
     def is_powershell(self) -> bool:
         return self.kind in _POWERSHELL_KINDS
+
+    def program_line(self, argv: Sequence[str]) -> str:
+        """Source in this shell's syntax that runs ``argv`` as a program."""
+        if not self.is_powershell:
+            return shlex.join(argv)
+        # A quoted string is a value to PowerShell until & calls it.
+        return "& " + " ".join(powershell_quoted(argument) for argument in argv)
+
+    def interactive_argv(self) -> list[str]:
+        """The argv that opens this Windows shell in a pseudo console."""
+        if not self.is_powershell:
+            return [self.path, "-i"]
+        return [self.path, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass"]
 
     @property
     def promises(self) -> dict[str, str]:
@@ -367,6 +411,38 @@ def host_shell(platform: str | None = None) -> ShellProfile:
     return profile
 
 
+_GIT_BASH_TEMP: dict[tuple[str, str], str | None] = {}
+
+
+def git_bash_temp_folder() -> str | None:
+    """The Windows folder ``/tmp`` is in the host shell, or None when that is not Git Bash.
+
+    Git for Windows mounts ``/tmp`` on the user's temporary folder. All MSYS
+    programs of a user share one mount table, made when the first of them
+    starts, so this process's ``TMP`` does not say which folder that is: the
+    bash is asked, once per bash and ``TMP``.
+    """
+    if sys.platform != "win32":
+        return None
+    profile = host_shell()
+    if profile.kind != "git-bash":
+        return None
+    key = (profile.path, os.environ.get("TMP", ""))
+    if key not in _GIT_BASH_TEMP:
+        import subprocess
+        from openprogram.host._platform.process_ownership import run_with_deadline
+
+        env = {name: value for name, value in os.environ.items() if name.upper() != "BASH_ENV"}
+        try:
+            done = run_with_deadline([profile.path, "-c", "/usr/bin/cygpath -w /tmp"], timeout=10,
+                                     env={**env, "LC_ALL": "C.UTF-8"})
+        except (OSError, subprocess.TimeoutExpired):
+            return None  # Asked again next time: the computer may only have been busy.
+        folder = done.stdout.decode("utf-8", "replace").strip().rstrip("\\")
+        _GIT_BASH_TEMP[key] = folder if done.returncode == 0 and ntpath.isabs(folder) else None
+    return _GIT_BASH_TEMP[key]
+
+
 def _sandbox_in_force(policy: Any = None) -> bool:
     from openprogram.host._platform import host_facts
     return host_facts.sandbox_in_force(policy)
@@ -400,6 +476,31 @@ def resolve_shell(environment: Any = None, *, sandboxed: bool | None = None,
     return ShellProfile("bash", "/bin/bash", "sandbox", sandboxed=True, host=host)
 
 
+#: Run by Git through its own ``sh``, with the file to edit as an argument.
+_NO_EDITOR = ("echo 'No terminal: an editor cannot open here. Pass the text on the command line, "
+              "for example with -m or -F, or set GIT_EDITOR or GIT_SEQUENCE_EDITOR.' >&2; false")
+
+
+def environment_without_terminal(env: Mapping[str, str] | None = None,
+                                 platform: str | None = None) -> dict[str, str] | None:
+    """The environment of a command that has no terminal to open an editor in.
+
+    Vim, the editor Git for Windows falls back to, does not end when its input
+    is closed: a ``git commit`` without ``-m`` would wait for ever. ``EDITOR``
+    is the last place Git looks, after ``GIT_EDITOR``, ``core.editor`` and
+    ``VISUAL``, so any editor the user chose is still used and only the
+    fallback is replaced, by one that fails and says why. On POSIX, where the
+    editor ends by itself, ``env`` is returned unchanged.
+    """
+    if (platform or sys.platform) != "win32":
+        return env  # type: ignore[return-value]
+    child = dict(os.environ if env is None else env)
+    names = {name.upper() for name, value in child.items() if value}
+    if not names & {"EDITOR", "VISUAL", "GIT_EDITOR"}:
+        child["EDITOR"] = _NO_EDITOR
+    return child
+
+
 def msys_path(path: str) -> str:
     """A Windows path as Git Bash and MSYS2 spell it, without ``cygpath``.
 
@@ -422,6 +523,8 @@ def msys_path(path: str) -> str:
 
 __all__ = [
     "PARTIAL", "PROMISES", "SUPPORTED", "UNSUPPORTED", "ShellProfile",
-    "bash_override", "bundled_git_bash", "host_shell", "msys_path", "resolve_shell",
+    "bash_override", "bundled_git_bash", "environment_without_terminal", "git_bash_temp_folder", "host_shell",
+    "msys_path",
+    "powershell_quoted", "resolve_shell",
     "windows_powershell",
 ]

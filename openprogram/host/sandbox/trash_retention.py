@@ -15,14 +15,15 @@ SSH prunes its own trash by age in the command prelude
 from __future__ import annotations
 
 import os
-import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from openprogram.host._platform.filesystem import deep_directory, remove_tree
+from openprogram.host.sandbox.windows_entries import is_junction
+
 STAMP = ".pruned"
 INTERVAL_SECONDS = 3600.0
-_rmtree = shutil.rmtree
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,9 @@ def _last_written(run: Path) -> float:
 
 def _size(run: Path) -> int:
     total = 0
-    for folder, _dirs, files in os.walk(run):
+    for folder, dirs, files in os.walk(deep_directory(run)):
+        # os.walk would go on where a junction points, which is not in the trash.
+        dirs[:] = [name for name in dirs if not is_junction(os.path.join(folder, name))]
         for name in files:
             try:
                 total += os.lstat(os.path.join(folder, name)).st_size
@@ -86,15 +89,16 @@ def prune(base: Path, policy: Policy, *, keep: Path | None = None,
           now: float | None = None) -> list[Path]:
     """Remove the run folders the policy no longer keeps; return them."""
     now = time.time() if now is None else now
-    keep_path = os.path.abspath(keep) if keep is not None else None
-    runs = [(run, _last_written(run)) for run in _runs(base)
+    root = deep_directory(base)
+    keep_path = os.path.abspath(deep_directory(keep)) if keep is not None else None
+    runs = [(run, _last_written(run)) for run in _runs(root)
             if os.path.abspath(run) != keep_path]
     removed: list[Path] = []
 
     def remove(run: Path) -> None:
         # A container's run may hold files its root user wrote; what cannot
         # be removed from here stays for the next pass.
-        _rmtree(run, ignore_errors=True)
+        remove_tree(run, ignore_errors=True)
         if not run.exists():
             removed.append(run)
 
@@ -114,7 +118,7 @@ def prune(base: Path, policy: Policy, *, keep: Path | None = None,
             remove(run)
             if run in removed:
                 total -= sizes[run]
-    return removed
+    return [base / run.relative_to(root) for run in removed]
 
 
 def prune_if_due(base: Path, *, keep: Path | None = None) -> None:

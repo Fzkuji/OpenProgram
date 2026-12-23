@@ -22,13 +22,19 @@ def prepare_command(
     Remote paths are interpreted by the remote shell, not the host filesystem.
     """
     from openprogram.host import sandbox
+    from openprogram.host._platform.filesystem import drive_path
 
     if workdir is None:
+        if backend_id == "mesh" and worktree:
+            # A peer starts a command in its own project folder and takes no absolute one.
+            return _in_remote_folder(command, worktree), None, worktree
         reported = worktree or (os.getcwd() if backend_id == "local" else None)
         return command, worktree, reported
     if not isinstance(workdir, str) or not workdir.strip() or "\x00" in workdir:
         raise ValueError("workdir must be a non-empty path without NUL characters")
 
+    if backend_id == "local":
+        workdir = drive_path(workdir)
     drive, _ = ntpath.splitdrive(workdir)
     if backend_id == "local":
         # Reject drive-relative/root-relative Windows paths: their base depends
@@ -49,12 +55,18 @@ def prepare_command(
             raise sandbox.SandboxPathDenied(violation)
         if not stat.S_ISDIR(os.stat(target).st_mode):
             raise NotADirectoryError(f"workdir is not a directory: {target}")
-        if sandbox.resolve_policy() is not None:
+        policy = sandbox.resolve_policy()
+        if policy is not None:
             # The sandbox grants its starting cwd. Launch under the ORIGINAL
             # root and change directory INSIDE it, so even a symlink swap after
             # validation cannot turn the requested workdir into a new grant.
             reason = sandbox.unavailable_reason()
             if reason is not None:
+                if sandbox.runs_without_a_sandbox(policy):
+                    # The command runs in the host shell with or without a
+                    # workdir (host.backend.local), so there is no grant to
+                    # guard; its result says that no sandbox held it.
+                    return command, target, target
                 raise sandbox.SandboxPathDenied(f"an explicit workdir needs the sandbox, which is unavailable here: {reason}")
             shell_target = target
             if os.name == "nt":
@@ -63,7 +75,7 @@ def prepare_command(
             return f"cd {shlex.quote(shell_target)} || exit\n{command}", base, target
         return command, target, target
 
-    if backend_id not in {"ssh", "docker"}:
+    if backend_id not in {"ssh", "docker", "mesh"}:
         raise ValueError(f"backend {backend_id!r} does not support explicit workdir")
     # A host policy cannot authorize paths in another filesystem. Do not use
     # host realpath/stat, or silently disable sandboxing for a remote override.
@@ -79,8 +91,12 @@ def prepare_command(
     else:
         raise ValueError("relative remote workdir requires an absolute POSIX worktree binding")
     # Run from the backend default and explicitly cd inside its filesystem.
-    # This avoids Docker -w creating a missing directory. A failed cd stops ALL
-    # user commands, even a list such as 'first; second'. Quote only the path;
-    # the original command remains a shell command, not a path or host probe.
-    guarded = f"cd {shlex.quote(target)} || exit\n{command}"
-    return guarded, None, target
+    # This avoids Docker -w creating a missing directory.
+    return _in_remote_folder(command, target), None, target
+
+
+def _in_remote_folder(command: str, folder: str) -> str:
+    # A failed cd stops ALL user commands, even a list such as 'first; second'.
+    # Quote only the path; the original command remains a shell command, not a
+    # path or host probe.
+    return f"cd {shlex.quote(folder)} || exit\n{command}"

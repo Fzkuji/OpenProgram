@@ -19,6 +19,13 @@ system. One thread per process, the hub, does the rest:
 * One notice can be lost while the others are on time, so each time its own
   file says that notices arrive the hub also looks for what was changed and not
   told; after a costly look not before ``CHECK_REST`` times that cost.
+* On Windows a watch holds its folder open, and the folders above it can then be
+  neither renamed nor moved. A folder of the user's own, or one inside a folder
+  that OpenProgram moves itself, is registered as ``movable``: there the system
+  is not asked for it, and the hub looks at it as at a folder the system tells
+  nothing of. It compares the state of each file with that of the last look,
+  because a copied file can have times older than the copy, and ``os.stat``
+  names no other time there.
 * A watcher that has told nothing at all for ``LOST_SECONDS`` is replaced, at
   most every ``RENEW_SECONDS``: the system's part may have been started again.
 
@@ -38,7 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable
 
 from . import background_passes
-from .filesystem import folder_identity, under
+from .filesystem import filesystem_path, folder_identity, under
 
 if TYPE_CHECKING:
     from .file_event_sources import Batch, Source
@@ -63,6 +70,12 @@ LOOK_SECONDS, LOOK_REST = 2.0, 50.0
 CHECK_REST = 1000.0
 #: A tree with more files is not gone through: its topic is told that anything may have changed.
 LOOK_FILES = 20_000
+#: The same for a ``movable`` tree, which is always looked at and rests as long as that costs.
+MOVABLE_FILES = 200_000
+#: Whether a watch keeps the folders above it from being renamed.
+_WATCH_HOLDS_FOLDERS = os.name == "nt"
+#: Not looked at in a ``movable`` tree without a ``skip`` of its own: tools write them by the thousand.
+_TOOL_FOLDERS = frozenset({".git", ".venv", "__pycache__", "node_modules"})
 #: As many changed keys are told one by one; more count as everything.
 KEYS_LIMIT = 5_000
 #: Some file systems stamp a change with the time of the last clock tick.
@@ -74,7 +87,7 @@ def file_state(path: str | os.PathLike) -> tuple[int, int] | None:
     """The file's time and size; None when there is none. An empty SQLite write-ahead log is
     none: one is made and taken away each time a database nobody holds is only read."""
     try:
-        found = os.stat(path)
+        found = os.stat(filesystem_path(path))
     except OSError:
         return None
     if not found.st_size and str(path).endswith("-wal"):
@@ -85,6 +98,15 @@ def file_state(path: str | os.PathLike) -> tuple[int, int] | None:
 def _changed_at(found: os.stat_result) -> float:
     # Windows has the time a file was made there, which a copy sets and its content's time does not.
     return max(found.st_mtime, found.st_ctime) if os.name == "nt" else found.st_ctime
+
+
+def _state(found: os.stat_result) -> int:
+    """One number for what tells one state of a file from another; a movable tree keeps one per file."""
+    return hash((found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns))
+
+
+def _in_tool_folder(root: str) -> Callable[[str], bool]:
+    return lambda path: not _TOOL_FOLDERS.isdisjoint(path[len(root):].split(os.sep))
 
 
 @dataclass(eq=False)
@@ -100,6 +122,8 @@ class Watched:
     contents: tuple[Path, ...] = ()
     skip: Callable[[str], bool] | None = None
     gather: float = GATHER_SECONDS
+    #: The system is never asked for it; each look compares its files with the last one.
+    compared: bool = False
     #: What changed after this moment (``time.time()``) may not have been told.
     since: float = field(default_factory=time.time)
     #: When to look (``time.monotonic()``).
@@ -120,6 +144,8 @@ class Watched:
 
     def __post_init__(self) -> None:
         self.state: object = None
+        #: The files a look found (:func:`_state`) and the folders (0), of one that is ``compared``.
+        self.seen: dict[str, int] | None = None
         self.moved()
         self.folder = folder_identity(self.path)
         self.present = self._present()
@@ -137,10 +163,13 @@ class Watched:
 
     def knows(self, path: str) -> bool:
         """Whether the change of ``path`` that a look found was told already: whoever was told
-        of its key later than that has read it."""
+        of its key later than that has read it. Compared files are told of once anyway, and a
+        time they were given by a copy says nothing."""
+        if self.compared:
+            return False
         told = max(self.told.get("", 0.0), self.told.get(self.key_of(path), 0.0))
         try:
-            return bool(told) and _changed_at(os.stat(path)) <= told
+            return bool(told) and _changed_at(os.stat(filesystem_path(path))) <= told
         except OSError:  # gone: no time says when
             return False
 
@@ -168,7 +197,8 @@ class Watched:
     def _present(self) -> frozenset[str]:
         if self.names is None or self.recursive:
             return frozenset()
-        return frozenset(name for name in self.names if os.path.lexists(os.path.join(self.path, name)))
+        return frozenset(name for name in self.names
+                         if os.path.lexists(filesystem_path(os.path.join(self.path, name))))
 
     def wants(self, path: str) -> bool:
         """Whether a change of ``path``, which lies at a depth that is watched, is told."""
@@ -179,47 +209,72 @@ class Watched:
     def look(self, since: float, below: str | None = None) -> list[str] | None:
         """What changed after ``since`` (under ``below`` alone when given), None when it cannot be told."""
         since -= _CLOCK_SLACK_SECONDS
+        if self.compared:
+            return self._compare(since)
+        return self._look(since, below, None)
+
+    def _compare(self, since: float) -> list[str] | None:
+        """What differs from the last look; the first one goes by the files' times."""
+        if self.folder is None:
+            return []  # moved away or removed: that says nothing about the files in it
+        before, seen = self.seen, {}
+        changed = self._look(since, None, seen)
+        self.seen = None if changed is None else seen
+        if before is None or changed is None:
+            return changed
+        return sorted(path for path in before.keys() | seen.keys() if before.get(path) != seen.get(path))
+
+    def _look(self, since: float, below: str | None, seen: dict[str, int] | None) -> list[str] | None:
+        """What changed after ``since``; ``seen`` takes the state of everything found."""
         if self.names is not None and not self.recursive:
             changed = []
             present = set()
             for name in self.names:
                 path = os.path.join(self.path, name)
                 try:
-                    found = os.stat(path)
+                    found = os.stat(filesystem_path(path))
                 except OSError:
                     if name in self.present:
                         changed.append(path)
                     continue
                 present.add(name)
+                if seen is not None:
+                    seen[path] = _state(found)
                 if _changed_at(found) >= since:
                     changed.append(path)
             self.present = frozenset(present)
             return changed
         start = below if below is not None and under(below, self.path) else self.path
-        return self._look_through(start, since)
+        return self._look_through(start, since, seen)
 
-    def _look_through(self, start: str, since: float) -> list[str] | None:
+    def _look_through(self, start: str, since: float, seen: dict[str, int] | None) -> list[str] | None:
         changed: list[str] = []
-        waiting, left = [start], LOOK_FILES
+        waiting, left = [start], LOOK_FILES if seen is None else MOVABLE_FILES
         while waiting:
             folder, named = waiting.pop(), False
+            spelled = filesystem_path(folder)
             try:
-                moved = os.stat(folder).st_mtime >= since
-                with os.scandir(folder) as entries:
+                moved = os.stat(spelled).st_mtime >= since
+                with os.scandir(spelled) as entries:
                     for entry in entries:
                         left -= 1
                         if left < 0:
                             return None
-                        if self.skip is not None and self.skip(entry.path):
+                        path = entry.path if spelled == folder else os.path.join(folder, entry.name)
+                        if self.skip is not None and self.skip(path):
                             continue
                         found = entry.stat(follow_symlinks=False)
                         if stat.S_ISDIR(found.st_mode):
-                            if self.recursive:
-                                waiting.append(entry.path)
+                            if seen is not None and self.names is None:
+                                seen[path] = 0
+                            if self.recursive and not entry.is_junction():
+                                waiting.append(path)
                         elif self.names is None or entry.name in self.names:
                             named = True
+                            if seen is not None:
+                                seen[path] = _state(found)
                             if _changed_at(found) >= since:
-                                changed.append(entry.path)
+                                changed.append(path)
             except OSError:  # removed meanwhile; the folder above has changed then
                 continue
             # A folder changes when something in it is made or removed; a removed file has no time left.
@@ -395,10 +450,10 @@ class Hub:
         if shrink or unsettled:
             self._shrink_at = float("inf")
         entries = self._sorted or ()
-        flat = {entry.path for entry in entries if not entry.recursive}
-        trees = {entry.path for entry in entries if entry.recursive}
+        flat = {entry.path for entry in entries if not (entry.recursive or entry.compared)}
+        trees = {entry.path for entry in entries if entry.recursive and not entry.compared}
         placed = self.source.place(flat, trees, shrink)
-        if entries and placed.refused >= flat | trees:
+        if flat | trees and placed.refused >= flat | trees:
             self._shrink_at = now + SHRINK_SECONDS  # it may be a passing failure: asked again
         if not (flat | trees) - placed.refused:
             self._asked, self._probe_at, self.late = None, float("inf"), False
@@ -408,7 +463,7 @@ class Hub:
                     self._hit(entry, None, now)
         for entry in entries:
             fresh, entry.placed = not entry.placed, True
-            refused = entry.path in placed.refused
+            refused = entry.compared or entry.path in placed.refused
             if refused or self.late:
                 entry.look_at = min(entry.look_at, now)
             elif entry.refused or (fresh and not placed.replaced):
@@ -606,7 +661,7 @@ def watch(path: str | os.PathLike, topic: str, *, recursive: bool = False,
           key: Callable[[Path], str | None] | None = None,
           contents: Iterable[str | os.PathLike] = (),
           skip: Callable[[str], bool] | None = None,
-          gather: float = GATHER_SECONDS) -> Watched:
+          gather: float = GATHER_SECONDS, movable: bool = False) -> Watched:
     """Signal ``topic`` when something under ``path`` changes.
 
     ``path`` is a directory, which need not exist yet: its entries are watched,
@@ -617,12 +672,18 @@ def watch(path: str | os.PathLike, topic: str, *, recursive: bool = False,
     with the topic; a signal without keys means that anything may have changed.
     With ``contents``, a notice signals only when the state of those files moved
     (:func:`watch_database`). ``gather`` is how long changes are collected.
+    ``movable`` is for a folder of the user's own, or one inside a folder that is
+    moved while it is watched: on Windows the hub looks at it itself, so that the
+    folders above it can be renamed.
     The answer's ``close`` ends this registration; the same one made twice ends with the second.
     """
     # Notices name real paths (/private/var on macOS, not /var).
-    entry = Watched(_real(Path(path)), topic, recursive,
+    real, compared = _real(Path(path)), movable and _WATCH_HOLDS_FOLDERS
+    if compared and skip is None:
+        skip = _in_tool_folder(real)
+    entry = Watched(real, topic, recursive,
                     frozenset(names) if names is not None else None, key,
-                    contents=tuple(Path(each) for each in contents), skip=skip, gather=gather)
+                    contents=tuple(Path(each) for each in contents), skip=skip, gather=gather, compared=compared)
     with _lock:
         for known in _watched:
             if known.same(entry):

@@ -5,8 +5,9 @@ and never import it. What they need from it arrives through ports they
 own, filled in here:
 
 * ``host._platform.host_facts`` — a setting's stored value (read through
-  ``state.settings``, which the platform layer sits below too), and whether
-  the sandbox is in force and can run here;
+  ``state.settings``, which the platform layer sits below too), whether
+  the sandbox is in force and can run here, and the folder Git Bash calls
+  ``/tmp``;
 * ``state.host_facts`` — machines and their folders, what the sandbox
   refuses to read and running a command in the sandbox where there is one;
 * ``state.setting_rules`` — the checks of the settings the host owns: the
@@ -45,6 +46,12 @@ def _sandbox_unavailable_reason() -> str | None:
     from openprogram.host import sandbox
 
     return sandbox.unavailable_reason()
+
+
+def _git_bash_temp_folder() -> str | None:
+    from openprogram.host._platform import command_shell
+
+    return command_shell.git_bash_temp_folder()
 
 
 def _machine(machine_id: str):
@@ -123,6 +130,7 @@ def register() -> None:
         setting_value=_setting_value,
         sandbox_in_force=_sandbox_in_force,
         sandbox_unavailable_reason=_sandbox_unavailable_reason,
+        git_bash_temp_folder=_git_bash_temp_folder,
     )
     state_facts.register(
         machine=_machine,

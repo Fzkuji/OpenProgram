@@ -13,7 +13,6 @@ from pathlib import Path
 import platform
 import queue
 import selectors
-import shutil
 import signal
 import struct
 import subprocess
@@ -22,8 +21,10 @@ import time
 from typing import Any
 import uuid
 
-from openprogram.host._platform.filesystem import replace_file
-from openprogram.host._platform.process_ownership import no_window_creation_flags
+from openprogram.host._platform.filesystem import copy_tree, remove_tree, replace_file
+from openprogram.host._platform.process_ownership import ProcessTreeOwner, no_window_creation_flags
+from openprogram.host._platform.terminal import interactive_pty_available
+from openprogram.host._platform.terminal_process import TerminalProcess
 from openprogram.state.object_store import (
     ObjectStore,
     open_object_store,
@@ -350,7 +351,8 @@ class LocalCowSandboxDriver:
         self._system = (system_name or platform.system()).lower()
 
     @staticmethod
-    def _clone_tree(src: Path, dst: Path, *, system_name: str) -> str:
+    def _clone_tree(src: Path, dst: Path, *, system_name: str, moved_to: Path | None = None) -> str:
+        """Copy ``src`` to ``dst``, which the caller may rename to ``moved_to`` afterwards."""
         resolved_src = src.resolve()
         resolved_dst = dst.resolve()
         if not resolved_src.is_dir():
@@ -372,7 +374,7 @@ class LocalCowSandboxDriver:
             if proc.returncode == 0:
                 return "apfs_clone"
             if dst.exists():
-                shutil.rmtree(dst, ignore_errors=True)
+                remove_tree(dst, ignore_errors=True)
         elif system_name == "linux":
             proc = subprocess.run(
                 ["cp", "--reflink=auto", "-a", str(resolved_src), str(dst)],
@@ -384,8 +386,9 @@ class LocalCowSandboxDriver:
             if proc.returncode == 0:
                 return "reflink"
             if dst.exists():
-                shutil.rmtree(dst, ignore_errors=True)
-        shutil.copytree(resolved_src, dst, symlinks=True, ignore_dangling_symlinks=True)
+                remove_tree(dst, ignore_errors=True)
+        # A command in the sandbox can write through a junction, so none leads out of the copy.
+        copy_tree(resolved_src, dst, moved_to=moved_to, independent=True)
         return "copytree"
 
     def snapshot(
@@ -432,9 +435,9 @@ class LocalCowSandboxDriver:
         staging = dst.parent / f".restore_tmp_{dst.name}_{suffix}"
         backup = dst.parent / f".restore_bak_{dst.name}_{suffix}"
         try:
-            mode = self._clone_tree(src, staging, system_name=self._system)
+            mode = self._clone_tree(src, staging, system_name=self._system, moved_to=dst)
         except Exception:
-            shutil.rmtree(staging, ignore_errors=True)
+            remove_tree(staging, ignore_errors=True)
             raise
         had_dst = dst.exists()
         try:
@@ -447,10 +450,10 @@ class LocalCowSandboxDriver:
                     replace_file(backup, dst)
                 except OSError:
                     pass
-            shutil.rmtree(staging, ignore_errors=True)
+            remove_tree(staging, ignore_errors=True)
             raise
         if had_dst and backup.exists():
-            shutil.rmtree(backup, ignore_errors=True)
+            remove_tree(backup, ignore_errors=True)
         return mode
 
     def fork(
@@ -543,7 +546,7 @@ class CowWarmForkPool:
                     created += 1
                     keep = True
             if not keep:
-                shutil.rmtree(fork_dir, ignore_errors=True)
+                remove_tree(fork_dir, ignore_errors=True)
         return created
 
     def acquire(self) -> Path:
@@ -564,7 +567,7 @@ class CowWarmForkPool:
         with self._lock:
             self._checked_out.discard(resolved)
         if resolved != self.staging_root and resolved.is_relative_to(self.staging_root):
-            shutil.rmtree(resolved, ignore_errors=True)
+            remove_tree(resolved, ignore_errors=True)
         if refill:
             with self._lock:
                 is_closed = self._closed
@@ -579,9 +582,9 @@ class CowWarmForkPool:
             self._checked_out.clear()
         for p in pending:
             if p != self.staging_root and p.is_relative_to(self.staging_root):
-                shutil.rmtree(p, ignore_errors=True)
+                remove_tree(p, ignore_errors=True)
         if self._owns_root:
-            shutil.rmtree(self.staging_root, ignore_errors=True)
+            remove_tree(self.staging_root, ignore_errors=True)
 
     async def awarm(self) -> int:
         return await asyncio.to_thread(self.warm)
@@ -618,7 +621,10 @@ class PtySessionStream:
         self.cols = max(10, int(cols))
         self.rows = max(4, int(rows))
         self._master_fd: int | None = None
-        self._proc: subprocess.Popen[bytes] | None = None
+        self._proc: subprocess.Popen[bytes] | TerminalProcess | None = None
+        #: ``_proc`` in a Windows pseudo console.
+        self._terminal: TerminalProcess | None = None
+        self._tree: ProcessTreeOwner | None = None
         self._pipe_queue: queue.Queue[bytes | None] | None = None
         self._pipe_buf = bytearray()
         self._pipe_reader_thread: threading.Thread | None = None
@@ -670,16 +676,27 @@ class PtySessionStream:
             os.close(slave_fd)
             self._master_fd = master_fd
         except (ImportError, OSError):
-            self._proc = subprocess.Popen(
-                list(self.argv),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                cwd=self.cwd,
-                env=sub_env,
-                close_fds=True,
-                creationflags=no_window_creation_flags(),
-            )
+            popen = subprocess.Popen
+            if os.name == "nt":
+                # Git's bash.exe starts the real shell as a child, and every
+                # process of the session holds the output pipe.
+                self._tree = ProcessTreeOwner()
+                popen = self._tree.popen
+            if self._tree is not None and interactive_pty_available():
+                self._proc = self._terminal = TerminalProcess(
+                    self.argv, sub_env, cwd=self.cwd, cols=self.cols, rows=self.rows, tree=self._tree)
+            else:
+                self._proc = popen(
+                    list(self.argv),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    cwd=self.cwd,
+                    env=sub_env,
+                    close_fds=True,
+                    creationflags=no_window_creation_flags(),
+                )
+            terminal = self._terminal
             self._master_fd = None
             pq: queue.Queue[bytes | None] = queue.Queue(maxsize=128)
             self._pipe_queue = pq
@@ -687,13 +704,12 @@ class PtySessionStream:
             def _pump_pipe_stdout() -> None:
                 proc = self._proc
                 stdout = proc.stdout if proc is not None else None
-                if stdout is None:
+                if stdout is None and terminal is None:
                     pq.put(None)
                     return
                 try:
-                    fd = stdout.fileno()
                     while not self._closed:
-                        chunk = os.read(fd, 4096)
+                        chunk = terminal.read() if terminal is not None else os.read(stdout.fileno(), 4096)
                         if not chunk:
                             break
                         while not self._closed:
@@ -702,6 +718,8 @@ class PtySessionStream:
                                 break
                             except queue.Full:
                                 continue
+                    while terminal is not None and terminal.read():
+                        pass  # The console ends once its output is taken.
                 except (OSError, ValueError):
                     _log.debug("PTY pipe reader stopped", exc_info=True)
                 finally:
@@ -721,6 +739,9 @@ class PtySessionStream:
     def _resize_sync(self, cols: int, rows: int) -> bool:
         self.cols = max(10, int(cols))
         self.rows = max(4, int(rows))
+        if self._terminal is not None and not self._closed:
+            self._terminal.resize(self.cols, self.rows)
+            return True
         if self._master_fd is None or self._closed:
             return False
         return self._apply_winsize(self._master_fd, self.cols, self.rows)
@@ -734,6 +755,9 @@ class PtySessionStream:
                 return 0
             if self._master_fd is not None:
                 return os.write(self._master_fd, raw)
+            if self._terminal is not None:
+                self._terminal.write(raw)
+                return len(raw)
             if self._proc.stdin is not None:
                 written = self._proc.stdin.write(raw)
                 self._proc.stdin.flush()
@@ -807,6 +831,9 @@ class PtySessionStream:
         return await asyncio.to_thread(self._read_chunk_sync, max_bytes, timeout_s)
 
     def _is_running_sync(self) -> bool:
+        if self._terminal is not None:
+            # The console writes out its last output after the program ended.
+            return self._pipe_reader_thread is not None and self._pipe_reader_thread.is_alive()
         return self._proc is not None and self._proc.poll() is None
 
     async def stream_chunks(self, *, max_bytes: int = 4096, poll_timeout_s: float = 0.1) -> AsyncIterator[bytes]:
@@ -817,12 +844,13 @@ class PtySessionStream:
                 continue
             running = await asyncio.to_thread(self._is_running_sync)
             if not running:
-                tail = await self.read_chunk(max_bytes=max_bytes, timeout_s=0.01)
-                if tail:
+                while tail := await self.read_chunk(max_bytes=max_bytes, timeout_s=0.01):
                     yield tail
                 break
 
     def _terminate_proc_group(self, proc: subprocess.Popen[bytes]) -> None:
+        if self._tree is not None:
+            self._tree.terminate()
         if os.name == "posix" and hasattr(os, "killpg"):
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -849,7 +877,9 @@ class PtySessionStream:
         with self._io_lock:
             self._closed = True
             proc = self._proc
-        if proc is not None and proc.poll() is None:
+        # On Windows a background process of a shell that already exited still
+        # holds the output pipe, so its tree is ended as well.
+        if proc is not None and (proc.poll() is None or self._tree is not None):
             self._terminate_proc_group(proc)
         with self._io_lock:
             deadline = time.monotonic() + 2.0
@@ -865,6 +895,8 @@ class PtySessionStream:
                 os.close(master_fd)
             except OSError:
                 _log.debug("PTY master fd close failed", exc_info=True)
+        elif self._terminal is not None:
+            self._terminal.close()
         elif proc is not None:
             for stream in (proc.stdin, proc.stdout):
                 if stream is not None:
