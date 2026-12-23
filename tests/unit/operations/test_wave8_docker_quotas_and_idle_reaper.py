@@ -126,3 +126,16 @@ def test_gc_abandoned_worktrees_and_idle_resource_reaper(tmp_path, monkeypatch):
     r = start_idle_reaper(interval_s=3600.0)
     assert r._thread is not None and r._thread.is_alive()
     stop_idle_reaper(timeout_s=1.0)
+
+
+def test_an_idle_mcp_server_stays_connected():
+    """Nothing starts one again when its tools are next needed."""
+    asked = []
+    reaper = IdleResourceReaper(
+        lsp_reaper=lambda _idle: [], mcp_reaper=lambda idle: asked.append(idle),
+        docker_reaper=lambda *, idle_seconds: [], worktree_reaper=lambda *, max_age_seconds: [],
+        retention_reaper=lambda: None, approval_escalator=lambda: None,
+        mcp_token_refresher=lambda: None, sandbox_reaper=lambda: None,
+    )
+    assert reaper.run_once().mcp_disconnected == 0
+    assert asked == []

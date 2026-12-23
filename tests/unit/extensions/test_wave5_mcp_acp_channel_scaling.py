@@ -6,6 +6,8 @@ import io
 import json
 import threading
 import time
+
+import pytest
 from types import SimpleNamespace
 
 from openprogram.extensions.mcp import client as mcp_client
@@ -273,3 +275,25 @@ def test_channel_bounded_executor_and_condition_slot_wakeup(monkeypatch):
     elapsed = time.monotonic() - started
     assert state["calls"] == 2
     assert elapsed < 0.3
+
+
+def test_restart_starts_a_configured_server_that_is_not_loaded(monkeypatch):
+    cfg = MCPServerConfig(name="lost-srv", type=LOCAL, command="echo", enabled=False)
+    monkeypatch.setattr(mcp_registry, "load_configs", lambda **_kw: [cfg])
+    monkeypatch.setattr(mcp_registry, "signal", lambda *_args: None)
+
+    async def _scenario() -> None:
+        async def _no_prompts() -> None:
+            return None
+
+        monkeypatch.setattr(mcp_registry, "_sync_prompts", _no_prompts)
+        try:
+            assert (await mcp_registry.restart_server("lost-srv"))["name"] == "lost-srv"
+            assert "lost-srv" in mcp_registry._clients
+            with pytest.raises(KeyError):
+                await mcp_registry.restart_server("never-configured")
+        finally:
+            mcp_registry._clients.pop("lost-srv", None)
+            mcp_registry._registered_tool_names.pop("lost-srv", None)
+
+    asyncio.run(_scenario())

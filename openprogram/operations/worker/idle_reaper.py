@@ -1,4 +1,8 @@
-"""Background reaper sweeping idle LSP servers, MCP clients, Docker containers, and worktrees."""
+"""Background reaper sweeping idle LSP servers, Docker containers, and worktrees.
+
+Connected MCP servers are left alone: nothing starts one again when a
+conversation next needs its tools, so a stopped one is lost to the user.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -34,7 +38,7 @@ class IdleResourceReaper:
         *,
         interval_s: float = 300.0,
         lsp_idle_seconds: float = 900.0,
-        mcp_idle_seconds: float = 900.0,
+        mcp_idle_seconds: float | None = None,
         docker_idle_seconds: float = 1800.0,
         worktree_max_age_seconds: float = 86400.0,
         lsp_reaper: Callable[[float], Any] | None = None,
@@ -48,7 +52,8 @@ class IdleResourceReaper:
     ) -> None:
         self.interval_s = max(1.0, float(interval_s))
         self.lsp_idle_seconds = max(0.0, float(lsp_idle_seconds))
-        self.mcp_idle_seconds = max(0.0, float(mcp_idle_seconds))
+        #: None: MCP servers stay connected.
+        self.mcp_idle_seconds = None if mcp_idle_seconds is None else max(0.0, float(mcp_idle_seconds))
         self.docker_idle_seconds = max(0.0, float(docker_idle_seconds))
         self.worktree_max_age_seconds = max(0.0, float(worktree_max_age_seconds))
         self._lsp_reaper = lsp_reaper
@@ -88,7 +93,7 @@ class IdleResourceReaper:
                 from openprogram.extensions.mcp.registry import disconnect_idle_servers
 
                 mcp_fn = disconnect_idle_servers
-            res = mcp_fn(self.mcp_idle_seconds)
+            res = None if self.mcp_idle_seconds is None else mcp_fn(self.mcp_idle_seconds)
             if asyncio.iscoroutine(res):
                 try:
                     asyncio.get_running_loop()
