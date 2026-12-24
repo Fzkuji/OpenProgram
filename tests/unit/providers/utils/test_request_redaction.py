@@ -302,6 +302,20 @@ def test_the_provider_sees_placeholders_and_the_reply_gets_real_values() -> None
     asyncio.run(run())
 
 
+def test_a_reply_cut_off_without_an_end_reads_as_it_does_without_secrets() -> None:
+    async def run() -> None:
+        async def provider(model, context, options):
+            yield EventStart(partial=_message([]))
+
+        context = Context(messages=[UserMessage(content=f"call it with {KEY}", timestamp=1)])
+        stream = redacting_stream_fn(provider)(object(), context, None)
+        assert [event.type async for event in stream] == ["start"]
+        with pytest.raises(RuntimeError, match="without a final message"):
+            await stream.result()
+
+    asyncio.run(run())
+
+
 def test_a_bracket_at_the_end_of_the_reply_is_not_lost() -> None:
     async def run() -> None:
         def provider(model, context, options):

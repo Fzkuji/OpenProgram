@@ -825,7 +825,7 @@ def restoring_stream(inner: Any, vault: Vault) -> Any:
                 if getattr(ev, "type", None) in ("done", "error"):
                     await close_stream(inner, timeout=0.5)
                     return
-            out.fail(RuntimeError("stream ended without a final message"))
+            out.exhaust()  # The loop knows a reply that was cut off by its missing end.
         except BaseException as exc:  # noqa: BLE001
             out.fail(exc)
             if isinstance(exc, asyncio.CancelledError):

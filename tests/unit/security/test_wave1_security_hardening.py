@@ -83,6 +83,9 @@ def test_execute_code_validates_cwd_under_sandbox_and_defaults_remote_python(tmp
     class _FakeRemoteBackend:
         backend_id = "docker"
 
+        def host_folder(self, folder):
+            return None
+
         def spawn(self, cmd):
             seen_remote["cmd"] = cmd
             return _FakeRemoteProc()
