@@ -25,12 +25,13 @@ FirewallAction = Literal["allow", "ask", "deny"]
 _MAX_LEAF_CHARS = 16_384
 _MAX_ARG_STRINGS = 64
 _HIGH_SIGNAL_KEYS = ("url", "command", "cmd", "body", "text", "query", "content", "headers", "data")
-# Matched with ``/`` between folders. ``profile.ps1`` ends the name of every PowerShell profile.
+# Files something runs or trusts later, matched with ``/`` between folders; ``profile.ps1`` ends the
+# name of every PowerShell profile. Fewer than ``file_safety.dangerous_path`` names, because a match
+# is refused and not asked about: a secret belongs in ``.env``, and an edit of it must stay possible.
 _SENSITIVE_WRITE_HINTS = (".git/", ".ssh/", ".bashrc", ".zshrc", ".profile", "profile.ps1", "/etc/")
 _NETWORK_TOOLS = frozenset({"web_fetch", "web_search", "fetch_url", "http_request"})
 _SHELL_TOOLS = frozenset({"bash", "execute_code", "ptc_execute", "terminal_use", "write_stdin"})
 _EXTERNAL_WRITE_TOOLS = frozenset({"send_file", "chat_send", "send_message"})
-_FILE_WRITE_TOOLS = frozenset({"write", "edit", "multi_edit", "apply_patch"})
 _CREDENTIAL_TOOLS = frozenset({"secret_read", "get_secret", "env_get", "credential_use"})
 
 _EXFIL_SHELL_RE = re.compile(
@@ -97,10 +98,10 @@ def classify_sink(
         return "a2a_send"
     if name in _EXTERNAL_WRITE_TOOLS:
         return "file_write_external"
-    if name in _FILE_WRITE_TOOLS and isinstance(args, Mapping):
-        target_p = str(args.get("file_path") or args.get("path") or "").lower().replace("\\", "/")
-        if target_p and any(hint in target_p for hint in _SENSITIVE_WRITE_HINTS):
-            return "file_write_external"
+    from openprogram.runtime.permissions.file_safety import written_targets
+    targets = [path.lower().replace("\\", "/") for path in written_targets(name, args)]
+    if any(hint in path for path in targets for hint in _SENSITIVE_WRITE_HINTS):
+        return "file_write_external"
     if name.startswith("mcp__"):
         sends = bool(getattr(agent_tool, "_sends_on_behalf", False))
         annotations = getattr(agent_tool, "_mcp_annotations", None) or getattr(agent_tool, "annotations", None)
@@ -364,8 +365,8 @@ def evaluate_dataflow_firewall(
     # 1b. Writing sensitive VCS/SSH/shell/system files under untrusted/secret/suspicious session -> DENY
     # unless workspace policy explicitly sets file_write_external='allow'.
     elif (
-        str(tool_name or "").strip().lower() in _FILE_WRITE_TOOLS
-        and sink == "file_write_external"
+        sink == "file_write_external"
+        and str(tool_name or "").strip().lower() not in _EXTERNAL_WRITE_TOOLS
         and TIER_RANK.get(tier, 0) >= TIER_RANK["untrusted_external"]
         and policy.action_for("file_write_external") != "allow"
     ):

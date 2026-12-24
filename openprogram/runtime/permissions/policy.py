@@ -381,8 +381,8 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -
             return _allow("mode", "AUTO_LOW_RISK")
         if auto_review_by_model():
             return Decision("auto", "AUTO_CLASSIFY", "mode")
-        # Rules alone, no model call. A known-dangerous call asks; an edit asks
-        # when its target is outside the working directories; the rest runs
+        # Rules alone, no model call. A known-dangerous call asks; a call asks when
+        # a file it writes is protected or outside the working directories; the rest runs
         # (Sandbox, when on, still holds it to the workspace and off the network).
         if (getattr(agent_tool, "_openprogram_mcp_standalone", False)
                 and not getattr(agent_tool, "_openprogram_caller_trusted", False)):
@@ -393,7 +393,7 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -
             return _ask_or_nobody(agent_tool, req, args, "AUTO_UNTRUSTED_MCP", "mode")
         if assessment.tier == "high":
             return _ask_or_nobody(agent_tool, req, args, "AUTO_HIGH_RISK", "mode")
-        if getattr(agent_tool, "_accept_edits_safe", False) and not identity.path_is_safe(name, args, req):
+        if not identity.path_is_safe(name, args, req):
             return _ask_or_nobody(agent_tool, req, args, "AUTO_OUTSIDE_WORKSPACE", "mode")
         return _allow("mode", "AUTO_RULES")
     return _ask_or_nobody(agent_tool, req, args, "MODE_APPROVAL", "mode")

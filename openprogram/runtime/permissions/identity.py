@@ -23,7 +23,6 @@ RISKY_TOOLS = {"bash", "exec", "shell", "execute_code", "ptc_execute", "write_st
 WORKTREE_TOOLS = {
     "worktree_create", "worktree_merge", "worktree_discard", "worktree_keep",
 }
-WRITE_TOOLS = {"write", "write_file", "edit", "edit_file"}
 SCHEDULED_MEMORY_TOOLS = {"memory_search", "memory_get", "memory_update"}
 # The speaker of an always-on check-in's turn, and the tools it reads paths with.
 CHECK_IN_SPEAKER = "runtime/always_on"
@@ -176,22 +175,20 @@ def page_script(name: str, args: dict | None) -> bool:
 
 
 def path_is_safe(tool_name: str, args: dict, req: Any) -> bool:
-    """Whether a write target stays in the working directories and off the
-    dangerous files and directories; the full rules are in file_safety."""
+    """Whether every file a call writes stays in the working directories and off
+    the dangerous files and directories; the full rules are in file_safety."""
     from openprogram.runtime.permissions.rule import parse_command
-    from openprogram.runtime.permissions.file_safety import check_path_safety
+    from openprogram.runtime.permissions.file_safety import check_path_safety, written_targets
     from openprogram.state.worktree.context import current_worktree_path
-    path = parse_command(tool_name, args)
-    if not path:
-        return True  # 无路径参数（如 glob/grep）视为安全
     # 围栏基准与 system prompt 的 cwd 同源（_model_tools 同一 ContextVar）：
     # dispatcher 每 turn 把真实 cwd（worktree / 项目路径）绑进
     # current_worktree_path，进程 getcwd 只是无绑定时的回落。
     worktree = current_worktree_path() or os.getcwd()
     from openprogram.state.directory_references import writable_roots
     work_dirs = [worktree, *getattr(req, "additional_working_dirs", []), *writable_roots()]
-    target = path if os.path.isabs(path) else os.path.join(worktree, path)
-    return check_path_safety(target, work_dirs)["safe"]
+    # Every tool's targets are read as the rules read the path of an edit.
+    targets = (parse_command("write", {"path": raw}) for raw in written_targets(tool_name, args))
+    return all(check_path_safety(os.path.join(worktree, target), work_dirs)["safe"] for target in targets)
 
 
 def audit_path(req: Any, tool_name: str, reason: str) -> None:
@@ -223,30 +220,13 @@ def scope_violation(tool_name: str, args: dict, req: Any) -> str | None:
         return "run the Memory lifecycle"
     if tool_name in WORKTREE_TOOLS or tool_name in RISKY_TOOLS:
         return f"execute {tool_name}"
-    if tool_name in WRITE_TOOLS:
-        raw = (args.get("path") or args.get("file_path")) if isinstance(args, dict) else None
-        if not isinstance(raw, str) or not raw.strip():
-            audit_path(req, tool_name, "missing write target")
-            return f"call {tool_name} without an explicit target path"
-        if not path_is_safe(tool_name, args, req):
-            audit_path(req, tool_name, "unsafe write target")
-            return "write outside its working directories"
-        return None
-    if tool_name != "apply_patch":
-        return None
-
-    changes = tool_profiles.file_changes(tool_name, args)
-    if changes is None:
-        audit_path(req, "apply_patch", "unreadable patch")
-        return "apply a patch whose target paths cannot be read"
-    targets = [path for change in changes for path in (change.path, change.moved_to) if path is not None]
-    for path in targets:
-        if not path:
-            audit_path(req, "apply_patch", "empty patch target")
-            return "apply a patch with an empty target path"
-        if not path_is_safe("write", {"file_path": path}, req):
-            audit_path(req, "apply_patch", "unsafe patch target")
-            return "apply a patch outside its working directories"
+    from openprogram.runtime.permissions.file_safety import names_written_files, written_targets
+    if names_written_files(tool_name) and not written_targets(tool_name, args):
+        audit_path(req, tool_name, "missing write target")
+        return f"call {tool_name} without a target path that can be read"
+    if not path_is_safe(tool_name, args, req):
+        audit_path(req, tool_name, "unsafe write target")
+        return "write outside its working directories"
     return None
 
 
@@ -279,5 +259,5 @@ def _denied(item: refusal.Refusal, authority: object | None = None) -> Decision:
 
 __all__ = [
     "AUTOMATIC_GOAL_ORIGINS", "CHECK_IN_SPEAKER", "FROM_AUTOMATIC_GOAL", "FROM_EVENT", "SCHEDULER_SPEAKER", "automatic_goal_origin", "destructive_delete", "detached_from_window", "ends_with_its_run", "in_handoff_chain", "inherited_automation", "outside_text", "READ_PATH_TOOLS", "RISKY_TOOLS", "SCHEDULED_MEMORY_TOOLS",
-    "WORKTREE_TOOLS", "WRITE_TOOLS", "audit_path", "check_in", "check_in_read_refusal", "decide", "page_script", "path_is_safe", "scope_violation", "unattended",
+    "WORKTREE_TOOLS", "audit_path", "check_in", "check_in_read_refusal", "decide", "page_script", "path_is_safe", "scope_violation", "unattended",
 ]

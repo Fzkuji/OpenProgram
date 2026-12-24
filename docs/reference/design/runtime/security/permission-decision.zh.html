@@ -23,7 +23,7 @@
 <tr><th scope="row">8. Bypass permissions</th><td>allow：<code translate="no">MODE_UNRESTRICTED</code></td></tr>
 <tr><th scope="row">9. Plan，工具是 <code translate="no">exit_plan_mode</code></th><td>ask：<code translate="no">PLAN_EXIT</code></td></tr>
 <tr><th scope="row">10. 无需判定的调用</th><td>allow：<code translate="no">SURFACE_GRANT</code>、<code translate="no">SESSION_POLL</code>、<code translate="no">APP_GRANT_FREE</code>、<code translate="no">SCHEDULED_MEMORY</code>、<code translate="no">SAFE_TOOL</code>（读取、计划，以及回复本轮自己的对话；<code translate="no">send_file</code> 属于这一类，在这里附上文件就是回复，所以 Auto 不送它去审查；见<a href="../../ui/chat/chat-attachments.zh.html#approval">聊天附件</a>）</td></tr>
-<tr><th scope="row">11. Accept edits，工作目录内的安全编辑</th><td>allow：<code translate="no">SAFE_EDIT</code></td></tr>
+<tr><th scope="row">11. Accept edits，文件工具，写入的每个文件都安全（<a href="#written-files">见下</a>）</th><td>allow：<code translate="no">SAFE_EDIT</code></td></tr>
 <tr><th scope="row">12. Auto</th><td>之前的审查已覆盖同一屏幕时 allow：<code translate="no">AUTO_APP_GRANT</code>；否则模型审查：<code translate="no">AUTO_CLASSIFY</code></td></tr>
 <tr><th scope="row">13. 其余</th><td>ask：<code translate="no">MODE_APPROVAL</code></td></tr>
 </tbody>
@@ -41,6 +41,12 @@
 <li><strong>预设与审计：</strong><code translate="no">permissions/presets.py</code> 提供内置安全预设（<code translate="no">standard</code>、<code translate="no">strict</code>、<code translate="no">readonly</code>），设置 &gt; 通用提供全局规则与规则沙盘测试；每次拒绝通过 <code translate="no">permissions/audit.py</code> 记录仅含元数据的 <code translate="no">security.permission_denied</code> 事件。</li>
 </ul>
 <p>模式和规则在每次操作时重新读取（提供调用、审查、开始执行、给模型的说明），所以任何进程做的改动都决定下一次操作。一次读取只取一次对话的字段：模式和规则属于同一时刻（<code translate="no">state.one_reading</code>）。</p>
+<p id="written-files">文件工具按一次调用写入的文件判断：</p>
+<ul>
+<li><strong>哪些文件</strong>（<code translate="no">file_safety.written_targets</code>）：<code translate="no">edit</code> 和 <code translate="no">write</code> 的路径参数，<code translate="no">apply_patch</code> 和 <code translate="no">translate_document</code> 的工具 profile 列出的文件，包括被删除的文件和移动的两端。</li>
+<li><strong>安全</strong>（<code translate="no">identity.path_is_safe</code>）：每个文件都在某个工作目录内，既不是受保护文件，也不在该目录之下的受保护文件夹里。Auto、Accept edits 和别人发起的工作的范围限制都用这一个结果。</li>
+<li><strong>污点防火墙：</strong>读取同样的文件，但保留一份更短的列表（<code translate="no">.git</code>、<code translate="no">.ssh</code>、shell 启动文件、<code translate="no">/etc</code>），因为它直接拒绝而不询问。如果把 <code translate="no">.env</code> 列进去，读过 <code translate="no">.env</code> 的对话就再也不能编辑它。</li>
+</ul>
 <p>所有 ask 都经过 <code translate="no">_ask_or_nobody</code>：<code translate="no">can_approve(req)</code> 为假时结果是 <code translate="no">deny</code>，代码 <code translate="no">NO_ONE_TO_APPROVE</code>；由其他 Agent 启动的助手则是 <code translate="no">HELPER_CANNOT_ASK</code>。不会为执行时必被拒绝的轮次发布卡片；<code translate="no">APPROVAL_LOCAL_OWNER_REQUIRED</code> 仍是恢复时的防御性断言。</p>
 <p>对询问的回答就是持久等待的状态：resolved 是同意，declined 是拒绝。无论由哪个客户端提交，<code translate="no">execution/waits.py</code> 只接受明确的同意（<code translate="no">APPROVAL_ANSWERS</code>）和卡片提供的范围。等待的 <code translate="no">expires_at</code> 是唯一的截止时间，零表示没有。<code translate="no">approvals/escalation.py</code> 提醒还没有人回答的审批，不会结束它。</p>
 <p>程序在自己的进程里运行。模型调用程序时，判定包在这个进程外面：被拒绝或被用户否决的调用不会启动进程。</p>
@@ -80,7 +86,7 @@
 <thead><tr><th scope="col">存储值</th><th scope="col">显示名</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">bypass</code></th><td>Bypass permissions</td><td>格式正确的调用都运行。污染防火墙本来要询问的也直接运行；它拒绝的仍然拒绝。</td></tr>
-<tr><th scope="row"><code translate="no">auto</code></th><td>Auto</td><td>免判定调用运行。<code translate="no">tools.auto_mode_review</code> = <code translate="no">rules</code>（默认）不调用模型：高风险调用询问（<code translate="no">AUTO_HIGH_RISK</code>），工作目录外的编辑询问（<code translate="no">AUTO_OUTSIDE_WORKSPACE</code>），其余运行（<code translate="no">AUTO_RULES</code>）。<code translate="no">model</code>：其余交模型审查。审查出错按拒绝处理；连续 3 次或累计 20 次拦截后，有人能批准时回退到卡片。读到可疑内容后，抓取网页或只是抓取的 shell 命令交给审查；往外发送东西的 shell 命令和代人发出的消息会询问。</td></tr>
+<tr><th scope="row"><code translate="no">auto</code></th><td>Auto</td><td>免判定调用运行。<code translate="no">tools.auto_mode_review</code> = <code translate="no">rules</code>（默认）不调用模型：高风险调用询问（<code translate="no">AUTO_HIGH_RISK</code>），写入的文件有不安全的则询问（<code translate="no">AUTO_OUTSIDE_WORKSPACE</code>），其余运行（<code translate="no">AUTO_RULES</code>）。<code translate="no">model</code>：其余交模型审查。审查出错按拒绝处理；连续 3 次或累计 20 次拦截后，有人能批准时回退到卡片。读到可疑内容后，抓取网页或只是抓取的 shell 命令交给审查；往外发送东西的 shell 命令和代人发出的消息会询问。</td></tr>
 <tr><th scope="row"><code translate="no">ask</code></th><td>Manual</td><td>免判定调用运行，其余询问。应用访问在首次触碰时询问，可为对话放行。</td></tr>
 <tr><th scope="row"><code translate="no">plan</code></th><td>Plan</td><td>同 Manual，且标记 <code translate="no">unsafe_in</code> plan 的工具被拒绝并隐藏</td></tr>
 <tr><th scope="row"><code translate="no">acceptEdits</code></th><td>Accept edits</td><td>未使用的选项，保留合法值以兼容已存对话</td></tr>

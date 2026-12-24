@@ -147,7 +147,7 @@ def is_edit_acp_call(tool: str, kind: str = "") -> bool:
     return raw in _EDIT_NAMES or normalize_acp_tool_name(tool, kind) in {"edit", "write"}
 
 
-def _edit_paths_are_safe(norm_tool: str, args: dict[str, Any], req: Any) -> bool:
+def _edit_paths_are_safe(args: dict[str, Any], req: Any) -> bool:
     """Check whether all target file paths in ``args`` stay inside safe writable dirs."""
     paths = args.get("paths")
     if isinstance(paths, list) and paths:
@@ -155,15 +155,15 @@ def _edit_paths_are_safe(norm_tool: str, args: dict[str, Any], req: Any) -> bool
         for entry in paths:
             if isinstance(entry, str) and entry.strip():
                 checked = True
-                if not identity.path_is_safe(norm_tool, {"path": entry}, req):
+                if not identity.path_is_safe("edit", {"path": entry}, req):
                     return False
         if checked:
             return True
     for key in _PATH_KEYS:
         val = args.get(key)
         if isinstance(val, str) and val.strip():
-            return identity.path_is_safe(norm_tool, {"path": val}, req)
-    return identity.path_is_safe(norm_tool, args, req)
+            return identity.path_is_safe("edit", {"path": val}, req)
+    return True
 
 
 def _match_rules_across_names(
@@ -243,7 +243,7 @@ def evaluate_harness_permission(
     if mode == "acceptEdits":
         if is_read_only_acp_call(tool, kind):
             return "allow", "SAFE_READ"
-        if is_edit_acp_call(tool, kind) and _edit_paths_are_safe(norm, args, req):
+        if is_edit_acp_call(tool, kind) and _edit_paths_are_safe(args, req):
             return "allow", "SAFE_EDIT"
         return "ask", "MODE_APPROVAL"
     if mode == "auto":
