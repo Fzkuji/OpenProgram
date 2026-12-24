@@ -1,9 +1,10 @@
 /** The content of an Office file as `/api/documents/office-preview` gives it, and a sheet laid out as a table. */
 
 export type OfficeBlock =
-  | { type: "heading"; level?: number; text: string }
-  | { type: "paragraph"; text: string; indent?: number; label?: string }
-  | { type: "table"; rows: string[][] }
+  /** `place` says where in the file it stands, as the office-files skill writes it (document-places.ts). */
+  | { type: "heading"; level?: number; text: string; place?: string }
+  | { type: "paragraph"; text: string; indent?: number; label?: string; place?: string }
+  | { type: "table"; rows: string[][]; places?: string[][] }
   | { type: "chart"; chart: OfficeChart };
 
 /** The values of a chart: each row is a point's label, then its value in every series. */
@@ -23,10 +24,15 @@ export interface OfficeSheet {
   charts: (string | OfficeChart)[];
 }
 
-export type OfficePreviewPayload = { truncated: boolean } & (
-  | { kind: "docx"; blocks: OfficeBlock[]; notes: string[] }
+/** `changeable`: the file is in a format whose places can be changed (.docx, .xlsx, .pptx). */
+export type OfficePreviewPayload = {
+  truncated: boolean; changeable?: boolean;
+  /** A code of the look of each paragraph (`p12`) and cell (`Sheet 1!2:3`), when it was asked for. */
+  looks?: Record<string, string>;
+} & (
+  | { kind: "docx"; blocks: OfficeBlock[]; notes: string[]; note_places?: string[] }
   | { kind: "xlsx"; sheets: OfficeSheet[] }
-  | { kind: "pptx"; slides: { index: number; title: string; hidden: boolean; notes: string; blocks: OfficeBlock[] }[] }
+  | { kind: "pptx"; slides: { index: number; title: string; title_place?: string; hidden: boolean; notes: string; notes_place?: string; blocks: OfficeBlock[] }[] }
 );
 
 export interface GridCell { column: number; text: string; formula?: string; rows?: number; columns?: number }

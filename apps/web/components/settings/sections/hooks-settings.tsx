@@ -135,6 +135,14 @@ export function HooksSettings() {
           </SettingsSection>
         );
       })}
+      <SettingsSection
+        title={text("Tasks that start on events", "由事件启动的任务")}
+        description={text(
+          "New mail, a chat message, a calendar entry, a new file, a changed web page or something new in a repository can start a task by itself. Such tasks and their mailboxes, calendars and tokens are in Tasks.",
+          "新邮件、聊天消息、日程、新文件、网页变化或仓库的新动态都可以自动启动任务。这些任务及其邮箱、日历和令牌位于“任务”页面。",
+        )}
+        action={<Button variant="elevated" onClick={() => pushPath("/tasks?tab=scheduled")}>{text("Open scheduled tasks", "打开定时任务")}</Button>}
+      >{null}</SettingsSection>
       {open !== undefined ? <HookDialog hook={open} onSave={(hook) => change(open, hook)} onClose={() => setOpen(undefined)} /> : null}
     </SettingsPage>
   );

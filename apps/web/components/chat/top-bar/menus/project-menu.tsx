@@ -39,6 +39,7 @@ import {
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { machineNamePrefixes } from "@/lib/projects/duplicate-names";
@@ -493,6 +494,8 @@ export function ProjectBadge({
   onAddFolder: (path: string) => void;
 }) {
   const { text } = useTranslation();
+  // The simple view reads no Git state for the folder.
+  const simple = useSimpleView();
   const [open, setOpen] = useState(false);
   const setPendingProject = useSessionStore((s) => s.setPendingProject);
   const { openOn, pickFolder, dialogs, dialogOpen } = useOpenFolderOn();
@@ -596,7 +599,7 @@ export function ProjectBadge({
     </Popover>
     <GitChip
       // Git runs where the folder is: here, or on the machine that keeps it.
-      path={folderHere || gitMachine ? gitPath : null}
+      path={!simple && (folderHere || gitMachine) ? gitPath : null}
       machineId={gitMachine}
       order={0}
       onUseFolder={moveOntoWorktree}

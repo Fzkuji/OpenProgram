@@ -1,0 +1,5 @@
+/* The simple view (lib/interface-view/store.ts): what is only of use to
+   somebody who reads code carries data-technical and is not drawn. It stays
+   in the document, so switching the view loses no state. A control whose
+   option is on, and everything that asks or stops, never carries it. */
+html[data-simple-view] [data-technical] { display: none !important; }

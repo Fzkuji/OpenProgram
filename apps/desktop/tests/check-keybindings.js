@@ -46,12 +46,16 @@ const globalShortcut = {
   register: (accelerator, run) => (held.has(accelerator) ? false : Boolean(held.set(accelerator, run))),
   unregister: (accelerator) => { held.delete(accelerator); },
 };
+const refused = [];
 const windowsDir = path.join(__dirname, "..", "main", "windows");
 const parts = { app: { on() {} }, ipcMain: { handle() {}, on() {} }, globalShortcut, path, screen: { on() {} } };
 const system = {
   screenshots: require(path.join(windowsDir, "screenshot.js")).createScreenshot(parts),
   quickEntry: require(path.join(windowsDir, "quick-entry.js")).createQuickEntry(parts),
   dictation: require(path.join(windowsDir, "dictation.js")).createDictation(parts),
+  liveControl: require(path.join(windowsDir, "live-control-bar.js")).createLiveControlBar({
+    ...parts, platform: "win32", onShortcutRefused: (accelerator) => refused.push(accelerator),
+  }),
 };
 const own = createKeybindings({ platform: "win32" });
 const use = (accelerators) => {
@@ -66,5 +70,9 @@ assert.deepEqual(use({ "app.dictate": null, "app.quickEntry": "F9" }), ["CmdOrCt
 const screenshotKey = held.get("CmdOrCtrl+Shift+2");
 assert.deepEqual(use({ "app.dictate": "CmdOrCtrl+Shift+2", "app.screenshot": null }), ["Alt+Shift+Space", "CmdOrCtrl+Shift+2"]);
 assert.notEqual(held.get("CmdOrCtrl+Shift+2"), screenshotKey, "dictation takes the screenshot's key");
+assert.deepEqual(use({ "app.screenshot": null, "app.quickEntry": null, "app.liveControl": "F8" }), ["F8"]);
+assert.deepEqual(use({ "app.screenshot": "F7", "app.quickEntry": null, "app.liveControl": "F7" }), ["F7"]);
+use({ "app.screenshot": "F7", "app.quickEntry": "F6", "app.liveControl": "F7" });
+assert.deepEqual(refused, ["F7"], "a key that is taken is reported once");
 assert.deepEqual(use({ "app.screenshot": null, "app.quickEntry": null }), []);
 console.log("keybindings: ok");

@@ -36,6 +36,8 @@ HANDOFF_MESSAGE = "handoff_message"
 HANDOFF_TURNS = ("handoff", HANDOFF_MESSAGE)
 # ``TurnRequest.automation`` of work an automatic Goal's turn started for itself.
 FROM_AUTOMATIC_GOAL = "automatic_goal"
+# ``TurnRequest.automation`` of a scheduled task's run that an event started: new mail, a file, a changed page.
+FROM_EVENT = "event"
 # A guard against mistakes on the command text, not a security boundary.
 _DESTRUCTIVE_COMMAND = re.compile(
     r"(?:^|[\s;&|(`/\\])(?:rm|rmdir|unlink|shred)(?:\.exe)?(?:\s|$)"
@@ -114,9 +116,9 @@ def automatic_goal_origin(req) -> str:
 
 def outside_text(req) -> bool:
     """The turn carries the owner's full power but works from text the owner
-    did not write: a handoff chain, or the turns of an automatic Goal. A person
-    typing in that conversation is not this."""
-    if in_handoff_chain(req) or getattr(req, "automation", None) == FROM_AUTOMATIC_GOAL:
+    did not write: a handoff chain, the turns of an automatic Goal, or a run
+    that an event started. A person typing in that conversation is not this."""
+    if in_handoff_chain(req) or getattr(req, "automation", None) in (FROM_AUTOMATIC_GOAL, FROM_EVENT):
         return True
     if not getattr(req, "goal_trigger", False):
         return False
@@ -276,6 +278,6 @@ def _denied(item: refusal.Refusal, authority: object | None = None) -> Decision:
 
 
 __all__ = [
-    "AUTOMATIC_GOAL_ORIGINS", "CHECK_IN_SPEAKER", "FROM_AUTOMATIC_GOAL", "SCHEDULER_SPEAKER", "automatic_goal_origin", "destructive_delete", "detached_from_window", "ends_with_its_run", "in_handoff_chain", "inherited_automation", "outside_text", "READ_PATH_TOOLS", "RISKY_TOOLS", "SCHEDULED_MEMORY_TOOLS",
+    "AUTOMATIC_GOAL_ORIGINS", "CHECK_IN_SPEAKER", "FROM_AUTOMATIC_GOAL", "FROM_EVENT", "SCHEDULER_SPEAKER", "automatic_goal_origin", "destructive_delete", "detached_from_window", "ends_with_its_run", "in_handoff_chain", "inherited_automation", "outside_text", "READ_PATH_TOOLS", "RISKY_TOOLS", "SCHEDULED_MEMORY_TOOLS",
     "WORKTREE_TOOLS", "WRITE_TOOLS", "audit_path", "check_in", "check_in_read_refusal", "decide", "page_script", "path_is_safe", "scope_violation", "unattended",
 ]

@@ -10,6 +10,8 @@ export interface ClosedTabEntry {
   tab: CenterTab;
   /** Position in the tab list when it closed; reopening goes back there. */
   index: number;
+  /** When it closed, to compare with the last closed window (desktop App). */
+  closedAt: number;
 }
 
 /** Drafts, new-tab pages, application windows (their instance is gone) and
@@ -24,11 +26,12 @@ export function rememberClosedTab(
   stack: readonly ClosedTabEntry[],
   tab: CenterTab,
   index: number,
+  closedAt = Date.now(),
 ): ClosedTabEntry[] {
   if (!reopenableTab(tab)) return stack as ClosedTabEntry[];
   // Per-visit state does not come back with the tab.
   const { dirty: _dirty, dagView: _dagView, scrollToLine: _line, scrollSequence: _sequence, highlightLines: _lines, ...kept } = tab;
-  return [...stack, { tab: kept, index }].slice(-MAX_CLOSED_TABS);
+  return [...stack, { tab: kept, index, closedAt }].slice(-MAX_CLOSED_TABS);
 }
 
 /** Every session a closed tab can navigate to (its back/forward entries too). */

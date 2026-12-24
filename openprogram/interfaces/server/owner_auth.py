@@ -62,6 +62,7 @@ _PUBLIC_FRONTEND_ROUTES = frozenset(
         "/chats",
         "/functions",
         "/history",
+        "/knowledge",
         "/mcp",
         "/memory",
         "/pending",
@@ -69,6 +70,7 @@ _PUBLIC_FRONTEND_ROUTES = frozenset(
         "/programs",
         "/applications",
         "/projects",
+        "/research",
         "/scheduler",
         "/settings",
         "/skills",
@@ -1218,6 +1220,12 @@ def _names_office_host(scope: dict[str, Any]) -> bool:
                for name, value in scope.get("headers") or ())
 
 
+def _shared_link(scope, headers: dict[str, list[str]]):
+    """What answers a request for a shared link here, or None (``share_app.py``)."""
+    from openprogram.interfaces.server.share_app import tailnet_request
+    return tailnet_request(scope, headers)
+
+
 class OwnerAuthMiddleware:
     """Authenticate HTTP, SSE, and WebSocket before route dispatch."""
 
@@ -1245,6 +1253,12 @@ class OwnerAuthMiddleware:
             await office.serve_asset(scope, receive, send, self.auth_state.port, frame_ancestors)
             return
         headers = _headers(scope)
+        if str(scope.get("path") or "").startswith("/share/"):
+            # A shared link opened from the owner's tailnet through the built-in Tailscale. It gets the
+            # links' own application, which knows no sign-in; anything else goes on as for any path.
+            if (shared := await asyncio.to_thread(_shared_link, scope, headers)) is not None:
+                await shared(scope, receive, send)
+                return
         app_bearer = _app_socket_bearer(scope, headers)
         if app_bearer is not None:
             # From here on the app socket is a native bearer client: no

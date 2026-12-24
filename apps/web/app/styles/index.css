@@ -7,6 +7,8 @@
 /* ── 文档与外壳（app/、components/layout/、components/sidebar/） ── */
 @import "./base/document.css";
 @import "./base/focus.css";
+@import "./base/personal.css";
+@import "./base/simple-view.css";
 @import "./base/list-row.css";
 @import "./base/layout.css";
 @import "./base/scrollbar.css";

@@ -41,6 +41,8 @@ _NOT_TYPED_INTO = (win32._NOT_TEXT_ROLES - {"text"}) | {"list", "tree", "tab"}
 # Browsers build their UI Automation tree when it is first asked for. Until then the focus is the bare window,
 # which does not say whether a password field has the caret.
 _BROWSER_CLASSES = frozenset({"Chrome_WidgetWin_1", "MozillaWindowClass"})
+# A console runs what is pasted with a line break.
+_TERMINAL_CLASSES = frozenset({"CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass"})
 _MODIFIERS = (0x10, 0x11, 0x12, 0x5B, 0x5C)  # Shift, Ctrl, Alt, both Windows keys
 
 # Clipboard formats that are GDI handles or belong to their owner, not memory that can be copied.
@@ -128,6 +130,12 @@ def target() -> dict[str, Any]:
     too_long = len(selected) > front_window.MAX_SELECTION_CHARS
     return {"window": hwnd, "app": front_window.app_name(hwnd), "selection": "" if too_long else selected,
             "selection_too_long": too_long, "refused": refused}
+
+
+def selection_boxes() -> list[tuple[float, ...]]:
+    """Where the selection in the window in front is on the screen; empty when the program does not say."""
+    hwnd = _front()
+    return front_window.within(TARGET_SECONDS, lambda: front_window.selection_boxes(hwnd)) or []
 
 
 _NAMED_KEYS = {"space": 0x20, "tab": 0x09, "enter": 0x0D, "return": 0x0D, "backspace": 0x08, "delete": 0x2E,
@@ -246,7 +254,8 @@ def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = Fal
 
     ``window`` is the window the text belongs to; it is brought forward when
     another one is in front. ``selection`` is what must still be selected
-    there, since the text replaces it.
+    there, since the text replaces it. Text selected in a terminal cannot be
+    replaced: the new text would go to its prompt, where a line break runs it.
     """
     from openprogram.host._platform import front
 
@@ -273,6 +282,8 @@ def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = Fal
         if selection and front_window.within(
                 FOCUS_SECONDS, lambda: front_window.selected_text(hwnd)) != selection:
             return refused("selection-changed")
+        if selection and "\n" in text and win32._class(hwnd) in _TERMINAL_CLASSES:
+            return refused("not-pasted")
         if _front() != hwnd:
             return refused("no-window")
         try:
@@ -286,4 +297,4 @@ def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = Fal
     return {"inserted": True, "reason": ""}
 
 
-__all__ = ["insert", "key_state", "refusal", "target"]
+__all__ = ["insert", "key_state", "refusal", "selection_boxes", "target"]

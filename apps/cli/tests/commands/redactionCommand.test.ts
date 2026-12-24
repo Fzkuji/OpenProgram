@@ -47,7 +47,7 @@ describe('/redaction', () => {
     redactionCommand(undefined, [], push);
     redactionCommand('chat', ['hide', 'x'], push);
     await settle();
-    expect(said).toEqual([REDACTION_USAGE, '/redaction needs an active conversation.',
+    expect(said).toEqual([REDACTION_USAGE(), '/redaction needs an active conversation.',
       "/redaction failed: No hidden value 'x'."]);
     expect(describeSecrets(view([]))).toMatch(/Nothing had to be hidden[^]*openprogram redaction add NAME/);
     expect(describeSecrets({ ...view(), enabled: false })).toMatch(/is off/);

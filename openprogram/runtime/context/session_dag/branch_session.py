@@ -76,6 +76,7 @@ RUN_CONFIG_FIELDS = (
     "harness",
     "harness_agent",
     "harness_return",
+    "knowledge",
 )
 
 # A reply still being produced cannot be the tip of a new conversation:

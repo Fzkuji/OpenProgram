@@ -288,9 +288,9 @@
 </table>
 
 <h2 id="host-tools">OpenProgram's tools in a third-party agent</h2>
-<p>An agent uses its own tools for files, commands and the web. The one that acts on this conversation in the App, <code translate="no">project_preview</code>, is given to it as the MCP server <code translate="no">openprogram_conversation</code> (<code translate="no">runtime/harnesses/host_tools.py</code>).</p>
+<p>An agent uses its own tools for files, commands and the web. It gets <code translate="no">project_preview</code>, which acts on this conversation in the App, and <code translate="no">search_knowledge</code> when the conversation uses a <a href="../../../capabilities/knowledge.html">knowledge collection</a>, as the MCP server <code translate="no">openprogram_conversation</code> (<code translate="no">runtime/harnesses/host_tools.py</code>).</p>
 <table class="stack fixed">
-<thead><tr><th scope="col">Harness</th><th scope="col">How it gets the tool</th></tr></thead>
+<thead><tr><th scope="col">Harness</th><th scope="col">How it gets the tools</th></tr></thead>
 <tbody>
 <tr><th scope="row">Codex</th><td>The Worker's MCP address as launch arguments, its key in the environment</td></tr>
 <tr><th scope="row">Claude Code</th><td>A server the engine answers over Claude Code's own stdio (<code translate="no">mcp_message</code>)</td></tr>

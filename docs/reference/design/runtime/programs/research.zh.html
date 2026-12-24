@@ -1,0 +1,68 @@
+<title>深度研究</title>
+<meta name="description" content="/research 如何制定计划、统计实际阅读的内容、执行上限、检查报告的引用，并把一切保存在对话中。">
+<h1>深度研究</h1>
+<p>一项研究是对话中的一条记录。它的各个阶段都是普通的轮次；无论由哪个模型或 Agent 运行，都由程序统计工具调用读到的内容，并据此检查报告。使用方法见<a href="../../../../capabilities/research.zh.html">深度研究</a>。</p>
+<ol class="flow">
+  <li><strong>planning</strong><small>一个轮次：反问、<code translate="no">research_plan</code></small></li>
+  <li><strong>planned</strong><small>等待用户</small></li>
+  <li><strong>researching</strong><small>一个轮次：搜索和阅读，计入统计</small></li>
+  <li><strong>writing</strong><small>不再搜索</small></li>
+  <li class="flow-end"><strong>done</strong><small>报告已检查并保存</small></li>
+</ol>
+<h2 id="states">状态</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">状态</th><th scope="col">进入条件和后续</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">writing</code></th><td>达到上限，或用户要求写报告时进入。此后 <code translate="no">tool.before</code> 上的门禁拒绝搜索和阅读的调用，正在运行的轮次会收到一条引导消息。</td></tr>
+<tr><th scope="row"><code translate="no">stopped</code></th><td>轮次结束时没有得到该阶段的结果：被用户停止、失败、随先前的进程丢失、以提问结束或没有报告。<code translate="no">reason</code> 写明是哪一种。继续时回到离开的阶段。</td></tr>
+<tr><th scope="row"><code translate="no">cancelled</code></th><td>用户结束研究且不写报告，来源会保留。</td></tr>
+</tbody>
+</table>
+<p>没有进程监视研究。工作中的状态记录了轮次的 execution；读取记录时与 execution 存储比较，如果该 execution 已结束，就记录停止（<code translate="no">state.settled</code>）。因此重启后启动时不需要任何处理。</p>
+<p>正在写回复时，会开始轮次的命令被拒绝。如果它的消息在途中丢失，再次执行同一命令会发送同一条消息。尚未制定计划、也没有阅读任何内容就停止的研究，会让位给下一项研究。</p>
+<p>研究属于对话的一个分支。重试或编辑消息会开始另一个分支：该消息位于研究的第一条消息（<code translate="no">first</code>）之后时，研究随之转到新分支；编辑研究问题则以同样的上限开始一项新的研究。</p>
+<h2 id="turns">轮次</h2>
+<p>只有消息才能开始一个轮次，所以每个客户端的路径相同：<code translate="no">/research start</code> 经过输入框、终端界面、渠道或 <code translate="no">openprogram -p</code>，使用那里选择的模型、工具和权限。HTTP 路由负责读取，以及不需要轮次的修改：计划、上限、结束搜索、取消、删除。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">轮次钩子</th><th scope="col">用途</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">turn_scope</code></th><td>把轮次或辅助 Agent 的轮次绑定到正在进行的研究，并计算其时间。辅助 Agent 为研究阅读，但不提交计划和报告。</td></tr>
+<tr><th scope="row"><code translate="no">turn_notes</code>、<code translate="no">outside_notes</code></th><td>告诉 Agent 当前阶段、计划、上限、引用规则和缺少的工具</td></tr>
+<tr><th scope="row"><code translate="no">tool.result</code></th><td>用于程序自己的工具：记录读到的内容，并在结果中加上来源编号</td></tr>
+<tr><th scope="row"><code translate="no">turn_events</code></th><td>用于外部 Agent 的调用和服务商搜索的引用，它们不经过事件总线</td></tr>
+<tr><th scope="row"><code translate="no">reply_ended</code></th><td>没有工具提交时，从回复中读取计划或报告</td></tr>
+<tr><th scope="row"><code translate="no">execution_terminal</code></th><td>记录停止</td></tr>
+</tbody>
+</table>
+<p>监听器只在研究轮次运行期间存在。Goal 的检查、定时检查和更新步骤不绑定到研究。</p>
+<h2 id="sources">什么算作来源</h2>
+<p>来源由程序编号，不由模型编号。同一网页无论从哪个链接打开都是一个来源：片段标识、跟踪参数和末尾的斜杠不计入。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">类型</th><th scope="col">依据</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">page</code>、<code translate="no">file</code></th><td>正文交给了模型并保存，最多 200,000 个字符</td></tr>
+<tr><th scope="row"><code translate="no">excerpt</code></th><td>由服务商的搜索阅读并引用，保存被引用的文字</td></tr>
+<tr><th scope="row"><code translate="no">opened</code></th><td>外部 Agent 打开过，但没有说明读到了什么</td></tr>
+<tr><th scope="row">不算来源</th><td>搜索结果、失败的读取、浏览器或屏幕工具看到的页面</td></tr>
+</tbody>
+</table>
+<h2 id="check">报告的检查</h2>
+<ol>
+<li>解析 Markdown；每个作出陈述的句子、列表项和表格行是一条陈述。</li>
+<li><code translate="no">[S3]</code> 或指向来源地址的链接是一次引用。从未阅读过的编号会被移除，该陈述计为无来源。</li>
+<li>在被引用的正文中查找陈述里的数字，兼容不同写法（<code translate="no">1.5 million</code>、<code translate="no">1,500,000</code>、<code translate="no">12 %</code>）。</li>
+<li>检查结果返回给 Agent 一次，供其更正；剩余的问题为读者标出。</li>
+<li>来源按首次引用的顺序得到最终编号。来源列表由程序生成。</li>
+</ol>
+<p class="note">比较数字既不能证明句子正确，也不能证明它错误。没有采用第二个模型来判断：费用与写报告相当，而且结论本身也不确定。</p>
+<h2 id="storage">存储和客户端</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">对话的文档</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">research.json</code></th><td>最多 50 项研究：状态、带修订号的计划、上限、用量、来源列表、最近 200 次搜索</td></tr>
+<tr><th scope="row"><code translate="no">research/&lt;id&gt;/source-N.txt</code></th><td>来源 N 被阅读时的正文</td></tr>
+<tr><th scope="row"><code translate="no">research/&lt;id&gt;/report-V.json</code></th><td>报告的第 V 个版本及其检查结果，最多 20 个版本</td></tr>
+</tbody>
+</table>
+<p>它们是对话的文档，随对话一起备份、移入回收站和删除。每次修改写入一次，并广播 <code translate="no">research_update</code>，其中是不含来源的摘要；报告页面在需要时读取其余内容。运行中的多次修改会短暂收集后一起写入。</p>
+<p>Word 文件由 <code translate="no">office-files</code> 技能的脚本写出，PDF 由已安装的浏览器打印网页得到，Markdown 和网页由解析后的报告生成。代码：<a href="https://github.com/Fzkuji/OpenProgram/tree/main/openprogram/programs/tools/knowledge/research"><code translate="no">programs/tools/knowledge/research/</code></a>。</p>

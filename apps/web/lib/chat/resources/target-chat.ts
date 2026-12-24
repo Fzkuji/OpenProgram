@@ -24,6 +24,19 @@ export function targetChat(fromTabId?: string): { key: string; title?: string } 
   return chatTarget(fromTabId, (focused, owner, last) => [focused, owner, last]);
 }
 
+/** The conversation a request about a document goes to: the one the file was opened from, else the one in focus,
+ *  else the one the user was last in. */
+export function documentChat(openedFrom?: string): { key: string; title?: string } | null {
+  return chatTarget(undefined, (focused, _owner, last) => [openedFrom, focused, last]);
+}
+
+/** The same, kept up with the open tabs. */
+export function useDocumentChat(openedFrom?: string): { key: string; title?: string } | null {
+  useSessionStore((store) => store.activeChatKey ?? store.currentSessionId);
+  useCenterTabs((store) => store.tabs);
+  return documentChat(openedFrom);
+}
+
 /** The conversation a page's notes are sent to: the one whose agent opened
  *  the page, else the one in focus, else the one the user was last in. The
  *  notes are a message, not a draft, so the page's own conversation wins. */

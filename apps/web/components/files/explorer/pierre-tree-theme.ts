@@ -46,6 +46,8 @@ export const pierreTreeCSS = `
 [data-item-section="decoration"] > span > span:first-child { text-align: right; padding-left: var(--op-files-size-start, 12px); padding-right: var(--op-files-size-end, 10px); }
 [data-item-section="decoration"] { flex: none; font-size: var(--right-panel-meta-size, var(--fs-2xs)); line-height: var(--right-panel-line-height, normal); color: var(--text-secondary); white-space: nowrap; }
 [data-item-section="decoration"] span[style*="--op-size-scanning"] { animation: folder-size-pulse 1.8s ease-in-out infinite; }
+/* As styles/base/personal.css, whose rule does not reach into this shadow root. */
+::highlight(personal) { color: transparent; background-color: var(--text-muted); text-shadow: none; }
 @keyframes folder-size-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { [data-item-section="decoration"] span[style*="--op-size-scanning"] { animation: none; } }
 `;

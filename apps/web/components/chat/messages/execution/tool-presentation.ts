@@ -266,6 +266,8 @@ export function presentTool(
       return { icon: "pen-2", tone: "edit", title: text("Edited", "修改"), target: path };
     case "write":
       return { icon: "pen-2", tone: "edit", title: text("Wrote", "写入"), target: path };
+    case "translate_document":
+      return { icon: "global", tone: "edit", title: text("Translated", "翻译"), target: [path, pick(args, "language")].filter(Boolean).join(" → ") || undefined };
     case "apply_patch":
       return { icon: "pen-2", tone: "edit", title: text("Patched", "应用补丁"), target: path };
     case "read":
@@ -291,6 +293,17 @@ export function presentTool(
     case "web_search":
       return { icon: "global", tone: "web", title: text("Searched the web", "网页搜索"),
         target: pick(args, "query", "q") };
+    case "search_knowledge":
+      return { icon: "book-2", tone: "search", title: pick(args, "query") ? text("Searched knowledge", "搜索知识库") : text("Listed documents", "列出文档"),
+        target: pick(args, "query", "collection") };
+    case "research_plan":
+      return { icon: "book-2", tone: "plan", title: args.start === true ? text("Started the research", "开始研究") : text("Planned the research", "制定研究计划"),
+        target: pick(args, "title") };
+    case "research_sources":
+      return { icon: "book-2", tone: "read", title: text("Read sources again", "重新阅读来源"),
+        target: args.number ? `[S${String(args.number)}]` : pick(args, "find") };
+    case "research_report":
+      return { icon: "book-2", tone: "plan", title: text("Wrote the research report", "写出研究报告"), target: pick(args, "title") };
     case "web_fetch":
       return { icon: "global", tone: "web", title: text("Fetched", "抓取网页"), target: pick(args, "url") };
     case "playwright_browser":
@@ -331,6 +344,9 @@ export function presentTool(
       return { icon: "chat-round-question-mark", tone: "plan", title: text("Asked", "提问"),
         // Claude Code's question tool asks a list: its first question names the card.
         target: firstLine(pick(args, "question", "prompt") ?? firstQuestion(args)) };
+    case "request_secure_input":
+      return { icon: "key-minimalistic", tone: "plan", title: text("Asked for protected input", "请求受保护的输入"),
+        target: firstLine(pick(args, "reason")) };
     case "enter_plan_mode":
     case "exit_plan_mode":
       return { icon: "map", tone: "plan", title: name === "enter_plan_mode" ? text("Planning", "进入规划") : text("Plan ready", "规划完成") };
@@ -349,6 +365,8 @@ export function presentTool(
     case "skill":
       return { icon: "stars", tone: "function", title: text("Used skill", "使用技能"),
         target: pick(args, "name", "skill") };
+    case "save_routine":
+      return { icon: "restart", tone: "function", title: text("Saved routine", "保存 routine"), target: pick(args, "name") };
     case "resource":
       return { icon: "database", tone: "read", title: text("Resource", "资源"), target: genericTarget(args) };
   }

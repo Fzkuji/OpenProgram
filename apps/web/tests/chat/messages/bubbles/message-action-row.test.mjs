@@ -123,14 +123,14 @@ test('a reply has Copy and Regenerate, and Pin as chapter once its turn is known
   const view = await mount({msg: reply});
   try {
     const all = [...view.host.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
-    assert.deepEqual(all, ['Copy', 'Read aloud', 'Regenerate']);
+    assert.deepEqual(all, ['Copy', 'Read aloud', 'Regenerate', 'Share up to here', 'Add to a collection']);
   } finally { await view.close(); }
   reset();
   seedTurn();
   const turn = await mount({msg: reply});
   try {
     const all = [...turn.host.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
-    assert.deepEqual(all, ['Copy', 'Read aloud', 'Regenerate', 'Pin as chapter']);
+    assert.deepEqual(all, ['Copy', 'Read aloud', 'Regenerate', 'Pin as chapter', 'Share up to here', 'Add to a collection']);
   } finally { await turn.close(); }
 });
 

@@ -224,7 +224,7 @@ it('/pr reads the folder of the project, shows one pull request and starts its r
     await view.settle();
     expect(messages('git_pull_request')[0]).toMatchObject({ path: '/work', machine_id: 'box', number: 7 });
     const pull = {
-      number: 7, title: 'Fix it', url: 'https://github.com/a/b/pull/7', branch: 'fix', base: 'main', head: 'h', state: 'OPEN', is_draft: false,
+      number: 7, title: 'Fix it', url: 'https://github.com/a/b/pull/7', branch: 'fix', base: 'main', head: 'h', state: 'OPEN', is_draft: false, own: true,
       files: 1, additions: 2, deletions: 1, review_decision: null, checks: [{ name: 'test', outcome: 'failed', url: null }], threads: [],
       merge_methods: ['squash'], merge_state: 'BLOCKED', mergeable: 'MERGEABLE', auto_merge: false, can_merge: true, can_edit: true, can_close: true, queue: null,
     };
@@ -245,6 +245,47 @@ it('/pr reads the folder of the project, shows one pull request and starts its r
     await view.settle();
     expect(screen(view)).toMatch(/Reopen/);
     expect(screen(view)).not.toMatch(/Repair failed checks|Close without merging/);
+  } finally { view.unmount(); }
+});
+
+it('/pr on a GitLab server has its words, and says how to sign in there', async () => {
+  workerRoutes({});
+  const { view, sendText, messages, emit } = interactive();
+  const host = { kind: 'gitlab', name: 'GitLab', host: 'git.example.com', address: 'https://git.example.com', url: '' };
+  const answer = (action: string, data: object) => emit({ type: action, data: { ok: true, action, request_id: messages(action).at(-1)!.request_id, ...data } });
+  try {
+    await sendText('/pr !12');
+    emit({ type: 'projects_list', data: {
+      request_id: messages('list_projects').at(-1)!.request_id, projects: [{ id: 'p', path: '/work' }], current_project_id: 'p',
+    } });
+    await view.settle();
+    expect(messages('git_pull_request')[0]).toMatchObject({ path: '/work', number: 12 });
+    answer('git_pull_request', { repair: { on: false, status: 'off', attempts: 0, max_attempts: 3 }, pull: {
+      number: 12, title: 'Fix it', url: 'https://git.example.com/a/b/-/merge_requests/12', branch: 'fix', base: 'main', head: 'h', state: 'OPEN', is_draft: false,
+      files: 1, additions: null, deletions: null, review_decision: null, checks: [], threads: [], merge_methods: ['merge', 'squash'], merge_style: 'ff',
+      merge_state: 'CLEAN', mergeable: 'MERGEABLE', blocker: 'mergeable', auto_merge: false, auto_merge_allowed: true, can_merge: true, can_edit: true,
+      can_close: true, can_update_branch: true, queue: null, host,
+    } });
+    await view.settle();
+    expect(screen(view)).toMatch(/!12 Fix it.*Open on GitLab/);
+    expect(screen(view)).not.toMatch(/null/);
+    // Approving asks first, and names the commit that is shown.
+    for (const key of [KEYS.down, KEYS.down, KEYS.down]) await view.type(key);
+    await view.type(KEYS.enter);
+    expect(screen(view)).toMatch(/Approve !12 at the commit h\?/);
+    expect(messages('git_pull_request_review')).toEqual([]);
+    await view.type(KEYS.escape);
+    await view.settle();
+    for (const key of [KEYS.down, KEYS.down, KEYS.down, KEYS.down, KEYS.down, KEYS.down]) await view.type(key);
+    expect(screen(view)).toMatch(/Rebase the branch onto main/);
+    await view.type(KEYS.escape);
+    await view.settle();
+    await sendText('/pr');
+    emit({ type: 'projects_list', data: { request_id: messages('list_projects').at(-1)!.request_id, projects: [], current_project_id: null } });
+    await view.settle();
+    answer('git_pull_requests', { ok: false, error: '401', code: 'gl_signed_out', host });
+    await view.settle();
+    expect(screen(view)).toMatch(/Sign in to git\.example\.com.*openprogram gitlab sign-in https:\/\/git\.example\.com/);
   } finally { view.unmount(); }
 });
 

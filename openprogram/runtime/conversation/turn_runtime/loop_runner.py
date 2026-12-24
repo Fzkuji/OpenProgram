@@ -251,6 +251,10 @@ def turn_availability(req, tools) -> dict[str, str]:
     from openprogram.runtime.execution.projections.foreground import CHANNEL_SOURCES
     if "chat_send" in names and req.source not in CHANNEL_SOURCES:
         out["chat_send"] = "this message did not come from a chat channel"
+    # The tool is listed while there is a collection; this conversation may use none.
+    from openprogram.runtime.conversation.session_settings import knowledge as _knowledge
+    if _knowledge.TOOL in names and not _knowledge.used_by(req):
+        out[_knowledge.TOOL] = _knowledge.NONE_USED
     # A question waits for a person. With none behind the turn it would wait
     # out its time and fail the run, so the turn goes on with what it has.
     from openprogram.runtime.permissions.attended import ASK_TOOLS
@@ -369,6 +373,10 @@ def resolve_agent_runtime(
     # Other turns (a verification, a check-in, a self-update step) have their
     # own prompt and lane and drop such tools.
     pinned = pins_tools(req)
+    if pinned:
+        # An Agent with a list of tools of its own gets this one with the collections it is given.
+        from openprogram.runtime.conversation.session_settings import knowledge as _knowledge
+        tools = _knowledge.with_tool(tools, req, agent_profile, program_host.host())
     # Always-on tools belong to conversations whose Agent is always-on: that
     # holds for the whole conversation, so they leave the array.
     always_on_only = {"always_on_report", "always_on_schedule", "always_on_preference"}
@@ -569,6 +577,10 @@ def resolve_agent_runtime(
         from openprogram.runtime.context.prompt_assembly.turn_context import TOOL_AVAILABILITY, Section, availability_text
         sections["pages"] = Section(current=surface_prompt or "", in_prompt="")
         sections[TOOL_AVAILABILITY] = Section(current=availability_text(unavailable), in_prompt="")
+        from openprogram.runtime.conversation.session_settings import knowledge as _knowledge
+        offered = any(tool.name == _knowledge.TOOL for tool in tools or []) and _knowledge.TOOL not in unavailable
+        sections["knowledge"] = Section(
+            current=_knowledge.section(_knowledge.used_by(req)) if offered else "", in_prompt="")
     elif surface_prompt and saved_system_prompt is None:
         parts.append(("pages", f"\n\n{surface_prompt}"))
     req._sections = sections
@@ -1370,6 +1382,7 @@ def _agent_loop_config(req, *, agent_profile, model, transform_context,
     return AgentLoopConfig(
         model=model,
         backup_models=auto_backups(req, model),
+        only_this_model=bool(getattr(req, "compare", None)),
         max_iterations=turn_options.get('max_iterations'),
         tool_choice=turn_options.get('tool_choice'),
         parallel_tool_calls=turn_options.get('parallel_tool_calls'),

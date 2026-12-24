@@ -2,6 +2,8 @@
 
 import { useLayoutEffect, type RefObject } from "react";
 
+import { subscribeInterfaceView } from "@/lib/interface-view/store";
+
 const COMPACT_HYSTERESIS = 12;
 
 /** Progressive collapse tiers for the composer bottom controls row:
@@ -251,7 +253,10 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
     void fonts?.ready?.then(measure);
 
     measure();
+    // The simple view leaves chips out by style alone.
+    const stopFollowingView = subscribeInterfaceView(measure);
     return () => {
+      stopFollowingView();
       cancelAnimationFrame(frame);
       window.clearTimeout(settle);
       resizeObserver?.disconnect();

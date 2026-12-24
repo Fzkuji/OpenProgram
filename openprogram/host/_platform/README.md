@@ -40,6 +40,7 @@ and ``asyncio``.
 - **`clipboard.py`** — Putting text on the system clipboard with the tool each platform ships
 - **`command_shell.py`** — Which shell a command runs in, decided in one place
 - **`dev_releases.py`** — The releases of the development runtime (``~/.openprogram-dev/runtime``)
+- **`disk_space.py`** — How much space a disk has, what a folder takes on it, and which errors mean that it is full
 - **`environment.py`** — Platform environment
 - **`file_event_sources.py`** — How each platform tells of changed files: what :mod:`file_events` asks for its notices
 - **`file_events.py`** — Changes other processes make to files, told to a topic of :mod:`changes`

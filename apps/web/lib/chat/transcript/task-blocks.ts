@@ -6,7 +6,7 @@
 // docs/reference/design/ui/chat/task-blocks.html.
 
 import { create } from "zustand";
-import type { AssistantBlock, ChatMsg } from "@/lib/session-store";
+import type { AssistantBlock, ChatMsg } from "./model/rows.ts";
 import { isAgentRunning, isOpen } from "./model/row-status.ts";
 
 export type TaskStepStatus = "pending" | "in_progress" | "completed" | "dropped";

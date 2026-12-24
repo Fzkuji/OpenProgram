@@ -116,6 +116,7 @@ def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
         "source": _string(row.get("source")), "notice": read_notice(row.get("notice")),
         "trigger": row.get("trigger") if row.get("trigger") in ("restart", "limit_reset") else None,
         "startsGoal": True if row.get("starts_goal") is True else None,
+        "compare": _comparison(row.get("compare")),
         "speaker": read_speaker(row), "steering": row.get("steering") is True,
         "calledBy": _string(row.get("predecessor")), "pastedElements": read_pasted_elements(row),
         "spawnedFrom": _present({
@@ -136,6 +137,19 @@ def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
     if request:
         drawn["clientRequestId"] = request
     return drawn
+
+
+def _comparison(compare: Any) -> dict | None:
+    """Which comparison a message belongs to; its first message names the columns
+    and the one taken over (``runtime/conversation/comparison.py``)."""
+    if not isinstance(compare, dict) or not isinstance(compare.get("id"), str):
+        return None
+    columns = compare.get("columns")
+    return _present({
+        "id": compare["id"], "taken": compare.get("taken"),
+        "columns": [_present({"model": entry.get("model"), "effort": entry.get("effort")})
+                    for entry in columns if isinstance(entry, dict)] if isinstance(columns, list) else None,
+    })
 
 
 def _runtime_child(row: dict, row_id: str, timestamp: Any, called_by: str, running: bool) -> dict:

@@ -219,5 +219,9 @@ def dispatch_projects(args, parser) -> int:
             set_pairs=list(getattr(args, "set_pairs", None) or []),
             as_json=as_json,
         )
+    if verb in ("commands", "run", "prepare", "trust"):
+        from openprogram.interfaces.cli.commands.conversations.project_folder import dispatch
+
+        return dispatch(verb, args)
     parser.print_commands()
     return 2

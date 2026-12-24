@@ -143,6 +143,24 @@ def claim_scheduler_lease(
         return row is not None
 
 
+def _to_file(entry: dict[str, Any]) -> dict[str, Any]:
+    """An entry as it is kept. An event task's interval is under ``look_cron``.
+
+    A version from before event tasks runs whatever has a ``cron`` at every match of it, so after a return to
+    such a version the task would run each minute with no event. Without ``cron`` it rests there."""
+    if entry.get("type") != "event" or "cron" not in entry:
+        return entry
+    kept = dict(entry)
+    kept["look_cron"] = kept.pop("cron")
+    return kept
+
+
+def _from_file(entry: dict[str, Any]) -> dict[str, Any]:
+    if entry.get("type") == "event" and "look_cron" in entry:
+        entry["cron"] = entry.pop("look_cron")
+    return entry
+
+
 def _load_file_only(path: str) -> list[dict[str, Any]]:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -152,9 +170,9 @@ def _load_file_only(path: str) -> list[dict[str, Any]]:
     except json.JSONDecodeError:
         return []
     if isinstance(data, list):
-        return [e for e in data if isinstance(e, dict)]
+        return [_from_file(e) for e in data if isinstance(e, dict)]
     if isinstance(data, dict) and isinstance(data.get("entries"), list):
-        return [e for e in data["entries"] if isinstance(e, dict)]
+        return [_from_file(e) for e in data["entries"] if isinstance(e, dict)]
     return []
 
 
@@ -178,7 +196,7 @@ def _load(path: str) -> list[dict[str, Any]]:
                                 VALUES (?, ?, ?)
                                 ON CONFLICT (task_id) DO NOTHING
                                 """,
-                                (eid, json.dumps(entry, ensure_ascii=False), now_ts),
+                                (eid, json.dumps(_to_file(entry), ensure_ascii=False), now_ts),
                             )
                     return legacy
                 return []
@@ -187,7 +205,7 @@ def _load(path: str) -> list[dict[str, Any]]:
                 with contextlib.suppress(ValueError):
                     parsed = json.loads(str(r["entry_json"]))
                     if isinstance(parsed, dict):
-                        out.append(parsed)
+                        out.append(_from_file(parsed))
             return out
     return _load_file_only(path)
 
@@ -198,7 +216,7 @@ def _write_entries_file(path: str, entries: list[dict[str, Any]]) -> None:
     descriptor, temporary = tempfile.mkstemp(prefix="schedule-", dir=directory)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump({"entries": entries}, handle, indent=2, ensure_ascii=False)
+            json.dump({"entries": [_to_file(entry) for entry in entries]}, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -228,7 +246,7 @@ def upsert_task_entry(path: str, entries: list[dict[str, Any]], entry: dict[str,
                         entry_json = excluded.entry_json,
                         updated_at = excluded.updated_at
                     """,
-                    (eid, json.dumps(entry, ensure_ascii=False), now_ts),
+                    (eid, json.dumps(_to_file(entry), ensure_ascii=False), now_ts),
                 )
     _write_entries_file(path, entries)
 
@@ -268,7 +286,7 @@ def _save(path: str, entries: list[dict[str, Any]]) -> None:
                             entry_json = excluded.entry_json,
                             updated_at = excluded.updated_at
                         """,
-                        (eid, json.dumps(entry, ensure_ascii=False), now_ts),
+                        (eid, json.dumps(_to_file(entry), ensure_ascii=False), now_ts),
                     )
     _write_entries_file(path, entries)
 
@@ -426,6 +444,7 @@ def _build_execution_spec(
     origin_execution_id: str | None = None,
     watch: str | None = None,
     input_data: dict[str, Any] | None = None,
+    event: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     spec: dict[str, Any] = {
         "version": 2,
@@ -437,6 +456,9 @@ def _build_execution_spec(
     if watch:
         # The check command is code that runs on every tick: signed like the body.
         spec["watch"] = watch
+    if event:
+        # Where the task looks and with whose account, on every check: signed for the same reason.
+        spec["event"] = event
     if kind == "workflow" and input_data:
         spec["input_data"] = dict(input_data)
     job_authority: dict[str, Any] = {
@@ -516,6 +538,8 @@ def _verify_execution_spec(
         return None, "workflow execution spec input_data must be a mapping"
     if "watch" in value and not (isinstance(value["watch"], str) and value["watch"].strip()):
         return None, "execution spec watch is empty"
+    if "event" in value and not (isinstance(value["event"], dict) and value["event"].get("kind")):
+        return None, "execution spec event names no kind"
     cwd = value.get("cwd")
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         return None, "execution spec cwd must be absolute"

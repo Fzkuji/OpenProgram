@@ -25,6 +25,8 @@ export interface QueuedMessage {
   delivery?: 'conflict' | 'unconfirmed' | 'refused' | 'unassigned';
   /** Memory only. An unchanged explicit retry must keep the original ID. */
   retry?: ChatCommand;
+  /** The models the message goes to, when it goes to several. */
+  compare?: ChatCommand['compare'];
 }
 
 let counter = 0;

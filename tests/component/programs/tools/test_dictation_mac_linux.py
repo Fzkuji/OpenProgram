@@ -109,6 +109,30 @@ def test_a_mac_selection_is_read_and_must_still_be_there(macbook):
     assert mac.target()["refused"] == "no-access"
 
 
+def test_a_mac_terminal_never_gets_lines_for_a_selection(macbook, monkeypatch):
+    driver = mac_screen.backend()
+    monkeypatch.setattr(type(driver), "front", lambda self: mac_screen.Owner(7, "com.apple.Terminal", "Terminal"))
+    macbook.field["AXSelectedText"] = "old"
+    assert mac.insert("a\nb", window=7, selection="old", paste=True)["reason"] == "not-pasted"
+    assert macbook.done == []
+
+
+def test_a_mac_says_where_the_selection_is(macbook, monkeypatch):
+    box = types.SimpleNamespace(origin=types.SimpleNamespace(x=10, y=20), size=types.SimpleNamespace(width=30, height=40))
+    asked = []
+
+    def bounds(_self, element, name, chosen, _):
+        asked.append((element, name, chosen))
+        return 0, "value"
+    monkeypatch.setattr(Accessibility, "AXUIElementCopyParameterizedAttributeValue", bounds, raising=False)
+    monkeypatch.setattr(Accessibility, "AXValueGetValue", lambda _self, value, kind, _: (True, box), raising=False)
+    monkeypatch.setattr(Accessibility, "kAXValueCGRectType", 3, raising=False)
+    assert mac.selection_boxes() == [(10, 20, 30, 40)]
+    assert asked == [("field", "AXBoundsForRange", "{3, 0}")]
+    macbook.trusted = False
+    assert mac.selection_boxes() == []
+
+
 def test_a_key_is_watched_on_a_mac(macbook):
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos import keyboard
     with pytest.MonkeyPatch.context() as patch:
@@ -206,6 +230,18 @@ def test_a_linux_selection_is_read_and_replaced_only_where_it_is(x11_desktop):
     assert linux.insert("new", window=42, selection="else", paste=True)["reason"] == "selection-changed"
     x11_desktop.pastes = False
     assert linux.insert("new", window=42, selection="old", paste=True)["reason"] == "not-pasted"
+
+
+def test_linux_says_where_the_selection_is(x11_desktop):
+    atspi = linux.x11._atspi()
+    atspi.CoordType = types.SimpleNamespace(SCREEN="screen")
+    atspi.Text.get_range_extents = lambda _field, start, end, kind: types.SimpleNamespace(
+        x=start, y=5, width=end, height={"screen": 9}[kind])
+    assert linux.selection_boxes() == []
+    x11_desktop.field.selected = "old"
+    assert linux.selection_boxes() == [(0, 5, 3, 9)]
+    x11_desktop.field = None
+    assert linux.selection_boxes() == []
 
 
 def test_only_a_system_that_can_write_is_asked(monkeypatch):

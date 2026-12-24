@@ -202,6 +202,20 @@ async function checkFocusedRoutingAndCleanup() {
 
   testContext.hooks.buildMenu();
   const fileMenu = testContext.menuTemplate.find((entry) => entry.label === "File");
+  // The menu in Chinese says the same: nothing it holds is left in English.
+  const { menuInLanguage } = require("../../../main/menu-language");
+  const chinese = (items) => items.flatMap((item) => [item, ...(item.submenu ? chinese(item.submenu) : [])]);
+  const update = ["Cancel Scheduled Update to 1.2", "Restart to Update to 1.2", "Update to 1.2 Now", "Update to 1.2",
+    "About OpenProgram", "Hide OpenProgram", "Quit OpenProgram"].map((label) => ({ label }));
+  for (const mac of [true, false]) {
+    const items = chinese(menuInLanguage([...testContext.menuTemplate, ...update], { chinese: true, mac }));
+    for (const item of items.filter(({ type }) => type !== "separator")) {
+      testContext.assert.match(String(item.label), /[\u4e00-\u9fff]/, `${item.label ?? item.role} has a Chinese label`);
+    }
+    const reopen = items.find((item) => item.label === "重新打开关闭的标签页或窗口");
+    testContext.assert.equal(typeof reopen.click, "function");
+  }
+  testContext.assert.equal(menuInLanguage(testContext.menuTemplate, { chinese: false }), testContext.menuTemplate);
   const newTab = fileMenu.submenu.find((entry) => entry.label === "New Tab");
   const closeTab = fileMenu.submenu.find((entry) => entry.label === "Close Tab");
   testContext.focusedWindow = winA;

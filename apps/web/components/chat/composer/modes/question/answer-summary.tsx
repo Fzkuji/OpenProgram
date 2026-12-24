@@ -28,6 +28,12 @@ export function AnswerSummary({ decision, answer }: { decision: PendingDecision;
     items = Object.entries(decision.schema ?? {}).map(([key, field]) => ({
       prompt: field.title || key, value: values[key],
     }));
+  } else if (decision.kind === "secure_input") {
+    // Which fields were asked for; nothing else about them is known here.
+    const form = decision.secureForm;
+    intro = decision.prompt;
+    items = [{ prompt: form?.target === "command" ? form.command ?? "" : form?.address ?? "",
+      value: (form?.fields ?? []).map((field) => field.label).filter(Boolean).join(", ") }];
   } else {
     const approval = decision.kind === "approval" && values.answer === "approve"
       ? values.scope === "once" ? text("Allow once", "允许一次")

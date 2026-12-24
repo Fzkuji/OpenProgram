@@ -153,7 +153,7 @@ def _cmd_sessions(*, as_json: bool = False) -> None:
 
 
 def _cmd_sessions_export(session_id, export_format="md", output=None):
-    """Write a session out as a shareable Markdown or HTML file."""
+    """Write a session out as a shareable Markdown, HTML or PDF file."""
     from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.reading.export import export_session
 
@@ -166,10 +166,27 @@ def _cmd_sessions_export(session_id, export_format="md", output=None):
         print("[error] a private chat is not exported.", file=sys.stderr)
         sys.exit(1)
 
-    document = export_session(session_id, export_format, store=store)
     target = Path(output) if output else Path(f"{session_id}.{export_format}")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(document, encoding="utf-8")
+    if target.is_dir():
+        target = target / f"{session_id}.{export_format}"
+    from openprogram.interfaces.cli.commands.conversations.shares import own_language
+    from openprogram.operations.sharing.conversation_files import EmbeddedPictures
+
+    page = {"store": store, "language": own_language(), "file_address": EmbeddedPictures(session_id)}
+    if export_format == "pdf":
+        from openprogram.host.resources.page_pdf import print_pdf
+
+        try:
+            document = print_pdf(export_session(session_id, "html", opened=True, **page))
+        except (OSError, RuntimeError) as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            sys.exit(1)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(document)
+    else:
+        document = export_session(session_id, export_format, **page)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(document, encoding="utf-8")
     print(f"Exported session {session_id} → {target}")
 
 

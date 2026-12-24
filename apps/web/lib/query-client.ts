@@ -36,7 +36,9 @@ export const QUERY_TOPICS: Readonly<Record<string, readonly QueryKey[]>> = {
   agents: [["agents"]],
   applications: [["applications"]],
   // Reports waiting for the user (lib/agents/pending-inbox.ts).
-  inbox: [["always-on-pending"]],
+  inbox: [["always-on-pending"], ["project-board"]],
+  // A task of a project's board (lib/projects/project-board.ts); a question of its agent comes with `inbox`.
+  project_board: [["project-board"]],
 };
 
 /** Topics whose frames name conversations: the answers under `[query, id]`

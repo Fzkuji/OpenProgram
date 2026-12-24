@@ -66,7 +66,8 @@ export function projectHolding<T extends OpenedProject>(projects: readonly T[], 
   return found;
 }
 
-function connected(): Promise<void> {
+/** Settles once the page is connected to the Worker. */
+export function connected(): Promise<void> {
   if (getSocket()?.readyState === WebSocket.OPEN) return Promise.resolve();
   return new Promise((resolve) => {
     const onConnection = (event: Event) => {

@@ -1,0 +1,88 @@
+<title>Routines</title>
+<meta name="description" content="Save a piece of work as a routine with inputs, steps and checks, then run it with other inputs, schedule it or share it.">
+<h1>Routines</h1>
+<p>A routine is work done once and written down so that the agent can repeat it: what differs from run to run, the steps, how to see that it worked, and your corrections.</p>
+<h2 id="save">Save one</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">From</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">A conversation</th><td><strong>Save as routine</strong> in the conversation's menu, <code translate="no">/routine save</code>, or say "save this as a routine". During a run it waits for the end.</td></tr>
+<tr><th scope="row">A demonstration</th><td><strong>Skills → Routines → Show a task once</strong>: do it in the App's browser. <a href="#show-once">Show a task once</a></td></tr>
+<tr><th scope="row">A file</th><td><strong>Import a routine</strong>. It is shown whole before you save it, since the agent does what it says. Characters you cannot see are taken out, and lines that fit no part of a routine are named.</td></tr>
+</tbody></table>
+<p>The agent writes the routine with its <code translate="no">save_routine</code> tool and asks about anything that would change it. A card under the reply opens or runs it.</p>
+<h2 id="run">Run, change, schedule, share</h2>
+<p>All on the <strong>Skills</strong> page, tab <strong>Routines</strong>, on the desktop, in the browser and on the phone.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Action</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>Run</strong></th><td>Asks for the inputs and starts a new conversation. An empty field takes the default; one without a default is required. Stop it like any other run.</td></tr>
+<tr><th scope="row"><strong>Edit</strong></th><td>As fields, or as the text of the file. If the routine changed after you opened it, nothing is overwritten and the dialog offers the current version. <strong>Take the last change back</strong> undoes the last change, also one by the agent; again, and it returns.</td></tr>
+<tr><th scope="row"><strong>Schedule</strong></th><td>Every day, weekday, week or month, or a cron expression, with the inputs of these runs. Each run is a new conversation. Pause or remove it here, or on <strong>Tasks → Scheduled</strong>.</td></tr>
+<tr><th scope="row"><strong>Download to share</strong></th><td>One file, <code translate="no">&lt;name&gt;.routine.md</code>, without your schedule. A warning names anything in it that looks like a key or a password.</td></tr>
+<tr><th scope="row"><strong>Delete</strong></th><td>Deletes the routine and its schedule, after a question. It cannot be undone.</td></tr>
+</tbody></table>
+<h3 id="corrections">Corrections</h3>
+<p>Say "leave out the bot accounts next time" during a run or after. The agent saves it with the routine, where corrections win over the steps. Earlier corrections, inputs, checks and the schedule stay.</p>
+<h3 id="schedule-in-words">A schedule in words</h3>
+<p>"Do this every Monday at 9" also schedules. A schedule made in a conversation continues in that conversation; one made on the page starts a new one each time. OpenProgram has to be running at that time.</p>
+<h2 id="show-once">Show a task once</h2>
+<p>In the desktop App, on any system. Do the task in the App's browser while it is recorded; the agent turns the recording into a routine.</p>
+<ol>
+<li>Give the page to start on, or leave it empty for a web tab you have open.</li>
+<li>Do the task. A bar with a red dot stays above the window while recording: time, steps, microphone, <strong>Discard recording</strong> and <strong>Stop recording</strong>. Say what will change next time.</li>
+<li><strong>Stop recording</strong>, on the bar, on the Routines tab or in the command palette. The recording waits in a new conversation. Add a sentence and send it, or remove it there to delete it.</li>
+</ol>
+<table class="stack fixed">
+<thead><tr><th scope="col">Recorded</th><th scope="col">Not recorded</th></tr></thead>
+<tbody>
+<tr><td>Pages you open, controls you press, what you enter or choose, in the web tab you look at</td><td>Tabs in the background, such as those an agent works in, and other programs</td></tr>
+<tr><td>Controls by role and name, as in <em>button "Save"</em>, never by position</td><td>What you type into fields for passwords, one-time codes and card numbers; only that you did. A field that gives no sign of holding a secret is recorded</td></tr>
+<tr><td>A picture of the page at a click</td><td>A picture while a password is shown as text, or after you worked in a page inside the page</td></tr>
+<tr><td>Which page inside the page you used (a payment form, for example)</td><td>The steps inside it</td></tr>
+</tbody></table>
+<p class="note">Sign-in data in an address and anything shaped like a key is taken out. The recording is kept in <code translate="no">~/.openprogram/recordings/</code>; the model gets its steps and at most 12 pictures when you send it. A recording ends after ten minutes. If the App ends meanwhile, <strong>Show a task once</strong> first offers what was recorded, until those ten minutes are over.</p>
+<p class="note">The recorder is the application <strong>Workflow Recording</strong>; switched off on <strong>Applications</strong>, the button is gone. A phone or an ordinary browser has no button, because only the App's own web tabs can be recorded. To record other programs, on macOS, see <a href="workflows/recording.html">Record a workflow</a>.</p>
+<h3 id="step-no-longer-fits">When a page has changed</h3>
+<p>The agent repeats the recorded steps in the browser and checks what each one led to. At the first step that no longer fits:</p>
+<ol>
+<li>The sequence stops. The agent sees which steps are done, which one failed and the page as it is.</li>
+<li>It reaches the same result another way and goes on, or asks you when it cannot tell which control is meant.</li>
+<li>At the end it says which step has changed, so that the routine can be corrected.</li>
+</ol>
+<h2 id="commands">Commands</h2>
+<p>In a conversation of any client, including the terminal and chat channels:</p>
+<pre translate="no" tabindex="0"><code>/routine                          the saved routines
+/routine save [notes]             save the work of this conversation
+/routine run weekly-report client="Ada Co"
+/routine show weekly-report
+/routine schedule weekly-report "0 9 * * 1" client="Ada Co"
+/routine schedule weekly-report off
+/routine undo weekly-report       take the last change back
+/routine export weekly-report [FILE]
+/routine import FILE [--save]     show a shared routine; --save keeps it
+/routine remove weekly-report</code></pre>
+<p>The command line has the same as <code translate="no">openprogram routines</code>, except saving a conversation: <a href="../interfaces/cli.html">command line</a>.</p>
+<h2 id="the-file">The file</h2>
+<p>A routine is a <a href="skills.html">skill</a> at <code translate="no">~/.openprogram/skills/routines/&lt;name&gt;/SKILL.md</code>, so the agent recognizes a request it fits, backups contain it, and you can edit it anywhere:</p>
+<pre translate="no" tabindex="0"><code>---
+name: weekly-report
+description: Saved routine. Writes the weekly report of a client.
+---
+
+# Weekly report
+
+## Inputs
+- `client`: whose numbers
+- `week` (default `last`): which week
+
+## Steps
+1. Open the orders of {client} for {week}.
+2. Write the totals to report-{client}.md.
+
+## Checks
+- The file has one row for each day.
+
+## Corrections from the user
+- Leave out test orders.</code></pre>
+<p class="note">Lines the form cannot show are kept, and the routine is then edited as text. Only the owner, or an agent working for the owner, can schedule one.</p>

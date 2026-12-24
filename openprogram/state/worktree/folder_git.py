@@ -10,8 +10,9 @@ the things its menu can do:
   lines) and, unless a ``summary`` is asked for, the repository's
   worktrees, default branch, remote and (on request) local branches.
   Three git commands for a summary, none of them on the network.
-* :func:`open_pull_request` — a branch's pull request on GitHub with a
-  summary of its CI checks. Asks GitHub, so it is a request of its own.
+* :func:`open_pull_request` — a branch's pull request on GitHub, or its
+  merge request on GitLab, with a summary of its CI checks. Asks the
+  service that hosts the repository, so it is a request of its own.
   Where ``gh`` would take its token from macOS' keychain
   (:func:`gh_asks_keychain`), it runs only as the person asks for it.
 * :func:`switch_branch` — ``git switch`` (optionally ``-c``) in place.
@@ -22,7 +23,8 @@ the things its menu can do:
   source checkout's files. A folder inside the repository opens as
   that folder of the new worktree.
 * :func:`create_pull_request` — push the current branch and open a PR
-  with ``gh pr create``. Requires the GitHub CLI, signed in.
+  with ``gh pr create``, which requires the GitHub CLI, signed in; for a
+  repository on GitLab a merge request (:mod:`.merge_requests`).
 
 Everything git answers is read on demand; nothing of it is cached or
 polled: a file can change without the index, HEAD or a ref changing, so
@@ -40,6 +42,7 @@ Git settings and its sign-in to GitHub. ``remote`` in such a status says so.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import re
 import shlex
@@ -50,11 +53,12 @@ import threading
 import time
 from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterator, NamedTuple, Optional
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional
 
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 from openprogram.state.worktree.github_problems import problem_of, refusal_text
+from openprogram.state.worktree.include_sync import sync_include_files
 
 _GIT_TIMEOUT = 10
 #: The commands that compare every tracked file, on a busy machine.
@@ -77,7 +81,7 @@ _GH_PLACES = tuple(
 
 def _which_gh() -> Optional[str]:
     if _machine_shell.get() is not None:
-        return _gh_there()
+        return _program_there("gh")
     global _gh_cache
     fn = shutil.which
     now = time.monotonic()
@@ -92,21 +96,21 @@ def _which_gh() -> Optional[str]:
     return found
 
 
-#: The shell command that prints where a machine has ``gh``; a command over SSH has no login ``PATH``.
-_FIND_GH = ('PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/snap/bin:$HOME/.local/bin"; '
-            "command -v gh")
+#: The shell command that prints where a machine has a program; a command over SSH has no login ``PATH``.
+_FIND = ('PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/snap/bin:$HOME/.local/bin"; '
+         "command -v ")
 _gh_on_machines: dict[str, tuple[float, str]] = {}
 
 
-def _gh_there() -> Optional[str]:
-    """``gh`` on the machine of :func:`on_machine`."""
-    shell, key = _machine_shell.get(), _place_key("")
+def _program_there(name: str) -> Optional[str]:
+    """``gh`` or ``glab`` on the machine of :func:`on_machine`."""
+    shell, key = _machine_shell.get(), _place_key(name)
     assert shell is not None
     kept = _gh_on_machines.get(key)
     if kept is not None and time.monotonic() < kept[0]:
         return kept[1]
     try:
-        code, out, _err = shell(_FIND_GH, None, _GIT_TIMEOUT)
+        code, out, _err = shell(_FIND + name, None, _GIT_TIMEOUT)
     except ConnectionError as exc:
         raise _GitTimeout() from exc
     found = out.decode("utf-8", "replace").strip()
@@ -138,6 +142,15 @@ def gh_asks_keychain() -> bool:
     return not in_file or not all(in_file.values())
 
 
+def asks_keychain(place: Any) -> bool:
+    """Whether a request to the service ``place`` (:class:`.git_hosts.GitHost`) would open macOS' keychain."""
+    if place.kind == "gitlab":
+        from openprogram.state.worktree import gitlab_api
+
+        return gitlab_api.asks_keychain(place.server)
+    return gh_asks_keychain()
+
+
 def _invalidate_pr_cache(root: str, branch: str) -> None:
     with _cache_lock:
         _pr_cache.pop((_place_key(root), branch), None)
@@ -150,8 +163,10 @@ class FolderGitError(ValueError):
     the switch would clobber uncommitted changes, ``files`` lists them;
     ``"stash_conflict"``: carried changes did not apply cleanly and stay
     in the stash; the codes of :mod:`.github_problems` for what ``gh`` or
-    GitHub refused). ``detail`` is git's own output for the fine print, and
-    ``command`` what the person can type in a terminal to allow it.
+    GitHub refused, or :mod:`.gitlab_api` for GitLab). ``detail`` is git's own
+    output for the fine print, ``command`` what the person can type in a
+    terminal to allow it, and ``host`` the service that refused
+    (:meth:`.git_hosts.GitHost.view`), where it is not GitHub.
     """
 
     def __init__(
@@ -162,9 +177,11 @@ class FolderGitError(ValueError):
         files: list[str] | None = None,
         detail: str | None = None,
         command: str | None = None,
+        host: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.command = command
+        self.host = host
         self.code = code
         self.files = files or []
         self.detail = detail
@@ -179,6 +196,8 @@ class FolderGitError(ValueError):
             out["detail"] = self.detail
         if self.command:
             out["command"] = self.command
+        if self.host:
+            out["host"] = self.host
         return out
 
 
@@ -231,8 +250,8 @@ def _allow_command(said: str) -> Optional[str]:
     return f"{command} {folder}"
 
 
-def _env() -> dict[str, str]:
-    env = dict(os.environ)
+def _env(more: Mapping[str, str] | None = None) -> dict[str, str]:
+    env = {**os.environ, **(more or {})}
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
     # What git refuses is recognised by its English words, whatever language the person has set.
@@ -286,14 +305,14 @@ def _run_there(
 
 
 def _run(argv: list[str], timeout: float, cwd: str | None = None,
-         data: str | None = None) -> subprocess.CompletedProcess[str]:
+         data: str | None = None, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """``argv`` where the folder is, with ``data`` as its standard input."""
     shell = _machine_shell.get()
     if shell is not None:
         return _run_there(shell, argv, timeout, cwd, data)
     return run_with_deadline(
         argv, cwd=cwd, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, env=_env(), **({} if data is None else {"input": data}),
+        timeout=timeout, env=_env(env), **({} if data is None else {"input": data}),
     )
 
 
@@ -306,12 +325,16 @@ def _git(cwd: str, *args: str, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, s
 
 
 def _read(cwd: str, *args: str, timeout: int = _SCAN_TIMEOUT) -> tuple[int, str, str]:
-    """:func:`_git` for a command that only reads.
+    """:func:`_git` for a command that only reads. In a folder opened for the first time it starts none of
+    the programs the folder's own Git configuration names (``git_programs``).
 
     Raises :class:`_GitTimeout` when git does not finish.
     """
+    from openprogram.state.store.project import git_programs
+
+    words, env = git_programs.reading(cwd, args) if _machine_shell.get() is None else (args, None)
     try:
-        proc = _run(["git", *LONG_PATH_OPTIONS, "-C", cwd, *args], timeout)
+        proc = _run(["git", *LONG_PATH_OPTIONS, "-C", cwd, *words], timeout, **({"env": env} if env else {}))
     except subprocess.TimeoutExpired as exc:
         raise _GitTimeout() from exc
     except OSError as exc:
@@ -560,10 +583,6 @@ def _default_branch(root: str) -> Optional[str]:
     return None
 
 
-def _has_remote(root: str, name: str = "origin") -> bool:
-    return _read(root, "remote", "get-url", name)[0] == 0
-
-
 def _branches(root: str) -> list[str]:
     code, out, _ = _read(
         root, "for-each-ref", "--sort=-committerdate",
@@ -575,12 +594,18 @@ def _branches(root: str) -> list[str]:
 def _open_pr(root: str, branch: str) -> Optional[dict[str, Any]]:
     """The branch's pull request, or None when it has none.
 
-    Raises when GitHub was not asked or did not answer: that says nothing
-    about the pull request.
+    Raises when GitHub or GitLab was not asked or did not answer: that says
+    nothing about the pull request.
     """
-    gh = _which_gh()
-    if not gh:
-        raise gh_missing()
+    from openprogram.state.worktree import git_hosts, merge_requests
+
+    place = git_hosts.of_folder(root)
+    if not git_hosts.is_supported(place):
+        raise git_hosts.unsupported(place, branch)
+    if place.kind != git_hosts.GITLAB:
+        gh = _which_gh()
+        if not gh:
+            raise git_hosts.explained(place, gh_missing())
     key = (_place_key(root), branch)
     now = time.monotonic()
     with _cache_lock:
@@ -588,9 +613,10 @@ def _open_pr(root: str, branch: str) -> Optional[dict[str, Any]]:
     if entry is None or now >= entry[0]:
         found: dict[str, Any] | FolderGitError | None
         try:
-            found = _ask_for_pr(gh, root, branch)
+            found = (merge_requests.of_branch(place, root, branch) if place.kind == git_hosts.GITLAB
+                     else _ask_for_pr(gh, root, branch))
         except FolderGitError as exc:
-            found = exc
+            found = git_hosts.explained(place, exc)
         entry = (now + _PR_CACHE_TTL_S, found)
         with _cache_lock:
             _pr_cache[key] = entry
@@ -657,7 +683,11 @@ def _checks_summary(rollup: object) -> Optional[dict[str, Any]]:
 
     ``failed`` names up to ten failing checks with their detail links.
     """
-    rows = check_rows(rollup)
+    return summary_of_rows(check_rows(rollup))
+
+
+def summary_of_rows(rows: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """The summary of rows in the form of :func:`check_rows`."""
     if not rows:
         return None
     failed = [{"name": row["name"], "url": row["url"]} for row in rows if row["outcome"] == "failed"]
@@ -672,7 +702,8 @@ def open_pull_request(path: object, branch: object) -> Optional[dict[str, Any]]:
     """``branch``'s pull request on GitHub with its checks, or None.
 
     A network request of one to eight seconds, so :func:`folder_status`
-    answers without it. Only for a branch of this repository: ``gh`` also
+    answers without it. For GitLab it is a merge request, whose summary has
+    the same form. Only for a branch of this repository: ``gh`` also
     takes a URL or a number there, which would read a pull request of any
     repository the owner can see.
     """
@@ -696,8 +727,10 @@ def folder_status(
     worktree's ``folder`` is what a project here opens as in it.
 
     ``summary`` is what the pill shows and leaves out what only its menu
-    does: ``worktrees``, ``default_branch``, ``has_remote``, ``gh_available``
-    (and with the last two unknown, no pull request) and ``gh_asks_keychain``.
+    does: ``worktrees``, ``default_branch``, ``has_remote``, ``host`` (the
+    service of ``origin``, :meth:`.git_hosts.GitHost.view`), ``gh_available``
+    (whether that service can be asked: ``gh`` is there, or it is GitLab, whose
+    public projects need no sign-in) and ``gh_asks_keychain``.
 
     A status with ``is_repo`` and ``error`` is a read git did not finish; with
     ``code`` ``dubious_ownership`` git refuses the repository because it is
@@ -757,9 +790,15 @@ def _status(folder: str, *, include_branches: bool, include_pr: bool, summary: b
         folders = _folders_in([row["path"] for row in rows], prefix)
         status["worktrees"] = [{**row, "folder": folder} for row, folder in zip(rows, folders)]
         status["default_branch"] = _default_branch(root)
-        status["has_remote"] = _has_remote(root)
-        status["gh_available"] = _which_gh() is not None
-        status["gh_asks_keychain"] = status["gh_available"] and gh_asks_keychain()
+        from openprogram.state.worktree import git_hosts
+
+        remotes = git_hosts.remotes(root)
+        host = git_hosts.of_remotes(remotes)
+        status["has_remote"] = "origin" in remotes
+        status["host"] = host.view(info["branch"])
+        status["gh_available"] = host.kind == git_hosts.GITLAB or (
+            git_hosts.is_supported(host) and _which_gh() is not None)
+        status["gh_asks_keychain"] = status["gh_available"] and asks_keychain(host)
     if include_branches:
         status["branches"] = _branches(root)
     if include_pr and info["branch"] and status.get("has_remote"):
@@ -777,6 +816,12 @@ def _check_branch_name(root: str, branch: object) -> str:
     if _git(root, "check-ref-format", "--branch", name)[0]:
         raise FolderGitError(f"{name!r} is not a valid branch name")
     return name
+
+
+def checked_out(root: str) -> Optional[str]:
+    """The branch the checkout is on, or None."""
+    code, out, _err = _read(root, "branch", "--show-current")
+    return out.strip() or None if code == 0 else None
 
 
 def _require_place(path: object) -> _Place:
@@ -908,6 +953,9 @@ def create_worktree(path: object, branch: object) -> dict[str, Any]:
             _git_ok(root, "worktree", "add", "-b", name, "--", target, "HEAD", timeout=120)
         if _machine_shell.get() is None:
             keep_long_paths(target, lambda *args: _git(target, *args)[:2])
+            copied = sync_include_files(root, target)
+            if copied.failed:
+                logging.getLogger(__name__).warning(".worktreeinclude: not copied to %s: %s", target, copied.failed)
     return folder_status(_folder_in(target, prefix))
 
 
@@ -930,10 +978,15 @@ def create_pull_request(
     fork of it, the branch is named with the fork's owner. Returns ``{"url",
     "number", "existing"}``.
     """
+    from openprogram.state.worktree import git_hosts, merge_requests
+
     root = _require_repo(path)
-    gh = _which_gh()
-    if not gh:
-        raise gh_missing()
+    place = git_hosts.of_folder(root)
+    if not git_hosts.is_supported(place):
+        raise git_hosts.unsupported(place)
+    gh = None if place.kind == git_hosts.GITLAB else _which_gh()
+    if not gh and place.kind != git_hosts.GITLAB:
+        raise git_hosts.explained(place, gh_missing())
     if title is not None and (not isinstance(title, str) or not title.strip()):
         raise FolderGitError("the pull request needs a title")
     status = folder_status(root, include_pr=True)
@@ -955,6 +1008,11 @@ def create_pull_request(
     code, out, _ = _git(root, "rev-list", "--count", f"origin/{target}..HEAD")
     if code == 0 and out.strip() == "0":
         raise FolderGitError(f"no commits ahead of {target}; commit your changes first", code="no_commits")
+    if place.kind == git_hosts.GITLAB:
+        merge_requests.push(place, root)
+        made = merge_requests.open_from_branch(place, root, branch, base=target, title=title, body=body, draft=draft)
+        _invalidate_pr_cache(root, branch)
+        return made
     code, _out, err = _git(root, "push", "-u", "origin", "HEAD", timeout=_NETWORK_TIMEOUT)
     if code:
         raise FolderGitError(err or "git push failed", code=problem_of(err))

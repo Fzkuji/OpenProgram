@@ -49,6 +49,7 @@ import type {
   ThinkingEffort,
 } from './types.js';
 import { formatJobResourceMessage } from '../../commands/jobResource.js';
+import { tr } from '../../i18n.js';
 
 export interface WsEventsCtx {
   client: BackendClient;
@@ -268,10 +269,12 @@ export function handleOperationErrorEnvelope(
   const unknownAction = ev.data?.code === 'unknown_action'
     || (ev.type === 'action_error' && !ev.data?.code);
   const text = action === 'load_session' && ev.data?.code === 'session_not_found'
-    ? 'This conversation no longer exists.'
+    ? tr('This conversation no longer exists.', '此会话已不存在。')
     : unknownAction
-    ? `error: unknown action ${action}`
-    : `error: action ${action} failed`;
+    ? tr(`error: unknown action ${action}`, `错误：未知操作 ${action}`)
+    : ev.data?.code === 'disk_full'
+    ? tr(`error: the disk is full, so ${action} could not be saved. /storage shows what uses it.`, `错误：磁盘已满，无法保存 ${action}。/storage 可查看占用情况。`)
+    : tr(`error: action ${action} failed`, `错误：操作 ${action} 失败`);
   ctx.pushSystem(text);
   return true;
 }
@@ -378,7 +381,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         if (asked !== wholeRead) return;
         const isFailed = !!transcript.before && c.conversationId === ctxRef.current.conversationId && client.getState() === 'connected';
         transcript.withhold(false);
-        if (isFailed) c.pushSystem('The older messages could not be read.');
+        if (isFailed) c.pushSystem(tr('The older messages could not be read.', '未能读取更早的消息。'));
       })();
     };
     /** The answer to a page read, or its failure. */
@@ -469,9 +472,9 @@ export function useWsEvents(ctx: WsEventsCtx) {
       const alive = connected && client.checkConnection();
       if (c.turn.overdue(alive)) {
         const { lost } = message;
-        c.turn.reject('unconfirmed', lost ? MAY_HAVE_ARRIVED : NOT_ANSWERED);
+        c.turn.reject('unconfirmed', lost ? MAY_HAVE_ARRIVED() : NOT_ANSWERED());
         // The Worker may have it all the same: show the turn if one runs.
-        if (!lost) checkRun(c, sessionId, NOT_ANSWERED);
+        if (!lost) checkRun(c, sessionId, NOT_ANSWERED());
       } else if (connected && Date.now() - message.waitingSince >= UNANSWERED_NOTICE_MS) {
         c.setActivity(a => waitingActivity(a, message));
       }
@@ -504,7 +507,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         return true;
       }
       if (error?.action !== 'load_session') return false;
-      const canRepeat = error.retryable === true || error.code === 'handler_error';
+      const canRepeat = error.retryable === true || error.code === 'handler_error' || error.code === 'disk_full';
       if (pageAnswered(c, error.request_id, undefined, canRepeat)) return true;
       const asked = check;
       if (!asked?.requestId || asked.sessionId !== error.session_id || asked.sessionId !== c.conversationId
@@ -517,7 +520,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
       const lost = c.turn.unanswered?.lost;
       const missing = error.code === 'session_not_found';
       if (lost) {
-        c.turn.reject('unconfirmed', c.isDraft(asked.sessionId) ? (missing ? NOT_RECEIVED : MAY_HAVE_ARRIVED) : undefined);
+        c.turn.reject('unconfirmed', c.isDraft(asked.sessionId) ? (missing ? NOT_RECEIVED() : MAY_HAVE_ARRIVED()) : undefined);
       }
       if (missing && !c.turn.pending && (lost || c.turn.lostProvisional(asked.sessionId) || c.isDraft(asked.sessionId))) {
         releaseCheck(c);
@@ -569,13 +572,13 @@ export function useWsEvents(ctx: WsEventsCtx) {
         }, asked?.resume === task.execution_id);
         if (!restored) return;
         loadShown(c, data, own, true);
-        if (shown && !own && !isStored) c.pushSystem(REPLY_INTERRUPTED);
+        if (shown && !own && !isStored) c.pushSystem(REPLY_INTERRUPTED());
         c.setActivity(runningActivity);
         ended = undefined;
       } else if (asked || data.run_active === false || task) {
         loadShown(c, data, false);
         const marked = (!isStored && !!(shown || previousReply)) || (!!previousId && previousId === cutOff);
-        if (marked) c.pushSystem(REPLY_INTERRUPTED);
+        if (marked) c.pushSystem(REPLY_INTERRUPTED());
         ended = previousId || shown ? { sessionId, executionId: previousId, marked } : undefined;
         forgetCompaction(sessionId);
         c.finishTurn();
@@ -609,7 +612,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         if (!sid || !message?.lost || sid !== c.conversationId || c.isElsewhere(sid)
           || !client.hasCapability(REPEAT_SEND)) return;
         if (message.attempts >= SEND_ATTEMPTS || c.turn.stop.commandId) {
-          c.turn.reject('unconfirmed', c.isDraft(sid) ? MAY_HAVE_ARRIVED : undefined);
+          c.turn.reject('unconfirmed', c.isDraft(sid) ? MAY_HAVE_ARRIVED() : undefined);
         } else {
           c.turn.repeatLostSend();
         }
@@ -623,7 +626,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           cutOff = id;
           if (ended?.executionId === id && ended.sessionId === c.conversationId && !ended.marked) {
             ended.marked = true;
-            c.pushSystem(REPLY_INTERRUPTED);
+            c.pushSystem(REPLY_INTERRUPTED());
           }
         }
         return;
@@ -644,7 +647,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         const answer = c.turn.answer(ev);
         if (!sid || !answer) return;
         if (answer.refused) {
-          c.turn.reject('refused', `${answer.refused} It is back in the input.`);
+          c.turn.reject('refused', tr(`${answer.refused} It is back in the input.`, `${answer.refused} 消息已放回输入框。`));
         } else {
           // The turn may be running: the message waits with its request, and
           // the conversation is read to show what runs.
@@ -690,15 +693,15 @@ export function useWsEvents(ctx: WsEventsCtx) {
         if (selected && ownsTurn && !c.turn.acceptsResponse(data)) return;
         if (selected && data.type === 'error' && c.turn.pending && !offSelectedBranch(data.branch_id, c.conversationId)) {
           const sid = c.turn.pending.sessionId;
-          const detail = String(data.content || data.code || 'the Worker refused it.');
+          const detail = String(data.content || data.code || tr('the Worker refused it.', 'Worker 拒绝了请求。'));
           // Another computer's turn that failed on its way back may have started.
           const elsewhere = Boolean((data as TurnError).machine_id);
-          const reason = elsewhere ? `${FAILED_UNANSWERED} (${detail})` : refused(detail);
+          const reason = elsewhere ? `${FAILED_UNANSWERED()} (${detail})` : refused(detail);
           if (data.code === 'branch_config_conflict') {
             // The selected branch may have changed elsewhere. Keep the
             // rejected message in its own queue until explicitly edited.
             c.turn.reject('refused');
-            c.pushSystem(`Not sent: ${detail}`);
+            c.pushSystem(tr(`Not sent: ${detail}`, `未发送：${detail}`));
             return;
           }
           c.turn.reject(elsewhere ? 'unconfirmed' : 'refused', reason);
@@ -723,7 +726,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           data: { key: string; applied?: string; value?: unknown; note?: string; error?: string };
         }).data;
         if (d.error) {
-          c.pushSystem(`[settings] ${d.key}: ${d.error}`);
+          c.pushSystem(`[${tr('settings', '设置')}] ${d.key}: ${d.error}`);
         } else {
           c.setSettingsRows((rows) =>
             rows.map((r) => (r.key === d.key ? { ...r, value: d.value } : r)));
@@ -731,34 +734,34 @@ export function useWsEvents(ctx: WsEventsCtx) {
           if (d.key === 'context.auto_compact_percent') {
             client.send({ action: 'get_settings', session_id: c.conversationId });
           }
-          const when = d.applied === 'next_start' ? ' — takes effect next start' : '';
-          c.pushSystem(`[settings] ${d.key} saved${when}${d.note ? ` (${d.note})` : ''}`);
+          const when = d.applied === 'next_start' ? tr(' — takes effect next start', ' — 下次启动时生效') : '';
+          c.pushSystem(tr(`[settings] ${d.key} saved${when}${d.note ? ` (${d.note})` : ''}`, `[设置] 已保存 ${d.key}${when}${d.note ? ` (${d.note})` : ''}`));
         }
       } else if (ev.type === 'attended_changed') {
         // Three-surface sync: another surface (or this one) toggled whether
         // the agent may ask questions. Reflect it so the user sees the mode.
         const d = (ev as { data: { attended?: boolean } }).data;
-        c.pushSystem(`[mode] ${d.attended ? 'attended — the agent may ask you questions'
-          : 'unattended — questions are withheld'}`);
+        c.pushSystem(`[${tr('mode', '模式')}] ${d.attended ? tr('attended — the agent may ask you questions', '有人值守 — Agent 可以向你提问')
+          : tr('unattended — questions are withheld', '无人值守 — 不会提问')}`);
       } else if (ev.type === 'channel_accounts') {
         c.setChannelAccounts((ev.data ?? []) as ChannelAccountRow[]);
       } else if (ev.type === 'channel_account_added') {
         const data = (ev as { data: { ok?: boolean; channel?: string; account_id?: string; error?: string } }).data;
         if (data?.ok) {
           c.pushSystem(
-            `Account added: ${data.channel}:${data.account_id}.\n` +
-            `Next: /attach ${data.channel} ${data.account_id} <peer-id>\n` +
-            `to bind a contact to the current session.`,
+            tr(`Account added: ${data.channel}:${data.account_id}.\n`, `已添加账号：${data.channel}:${data.account_id}。\n`) +
+            tr(`Next: /attach ${data.channel} ${data.account_id} <peer-id>\n`, `下一步：/attach ${data.channel} ${data.account_id} <peer-id>\n`) +
+            tr(`to bind a contact to the current session.`, '将联系人绑定到当前会话。'),
           );
           client.send({ action: 'list_channel_accounts' });
         } else {
-          c.pushSystem(`Failed to add account: ${data?.error ?? 'unknown error'}`);
+          c.pushSystem(tr(`Failed to add account: ${data?.error ?? tr('unknown error', '未知错误')}`, `添加账号失败：${data?.error ?? tr('unknown error', '未知错误')}`));
         }
       } else if (ev.type === 'spawn_job_result') {
         const d = ev.data as { job_id?: string; status?: string; error?: string };
         c.pushSystem(d.error
-          ? `[job] spawn failed: ${d.error}`
-          : `[job] spawned ${d.job_id ?? '?'} (${d.status ?? 'pending'})`);
+          ? tr(`[job] spawn failed: ${d.error}`, `[任务] 启动失败：${d.error}`)
+          : tr(`[job] spawned ${d.job_id ?? '?'} (${d.status ?? 'pending'})`, `[任务] 已启动 ${d.job_id ?? '?'}（${d.status ?? 'pending'}）`));
       } else if (ev.type === 'qr_login') {
         // Server-driven QR-login state machine. Server pushes:
         //   qr_ready    → render the ASCII QR
@@ -769,12 +772,12 @@ export function useWsEvents(ctx: WsEventsCtx) {
         const data = ev.data ?? {};
         const phase = data.phase;
         if (phase === 'qr_ready') {
-          c.setQrAscii(data.ascii ?? '(QR rendering not available — install qrcode)');
-          c.setQrStatus(`Waiting for scan… (URL: ${data.url ?? ''})`);
+          c.setQrAscii(data.ascii ?? tr('(QR rendering not available — install qrcode)', '（无法显示二维码 — 请安装 qrcode）'));
+          c.setQrStatus(tr(`Waiting for scan… (URL: ${data.url ?? ''})`, `正在等待扫码…（URL：${data.url ?? ''}）`));
         } else if (phase === 'scanned') {
-          c.setQrStatus('Scanned. Tap "confirm" on your phone.');
+          c.setQrStatus(tr('Scanned. Tap "confirm" on your phone.', '已扫码。请在手机上点击“确认”。'));
         } else if (phase === 'confirmed') {
-          c.setQrStatus('Confirmed. Saving credentials…');
+          c.setQrStatus(tr('Confirmed. Saving credentials…', '已确认，正在保存凭据…'));
         } else if (phase === 'done') {
           c.setQrAscii(undefined);
           c.setQrStatus(undefined);
@@ -796,20 +799,20 @@ export function useWsEvents(ctx: WsEventsCtx) {
             peer_id: '*',
           } as never);
           c.pushSystem(
-            `✅ Logged in to ${data.channel ?? '?'}:${data.account_id ?? '?'} ` +
-            `and bound this conversation to receive every inbound message.\n` +
-            `Switch later via /channel.`,
+            tr(`✅ Logged in to ${data.channel ?? '?'}:${data.account_id ?? '?'} `, `✅ 已登录 ${data.channel ?? '?'}:${data.account_id ?? '?'}，`) +
+            tr(`and bound this conversation to receive every inbound message.\n`, '并已将此会话绑定为接收所有消息的会话。') +
+            tr(`Switch later via /channel.`, '以后可用 /channel 切换。'),
           );
           c.setPickerKind(null);
           c.setChosenChannel(undefined);
           c.setChosenAccount(undefined);
         } else if (phase === 'expired') {
-          c.pushSystem('QR code expired. Try /channel again.');
+          c.pushSystem(tr('QR code expired. Try /channel again.', '二维码已过期。请重新执行 /channel。'));
           c.setQrAscii(undefined);
           c.setQrStatus(undefined);
           c.setPickerKind(null);
         } else if (phase === 'error') {
-          c.pushSystem(`QR login failed: ${data.message ?? 'unknown error'}`);
+          c.pushSystem(tr(`QR login failed: ${data.message ?? tr('unknown error', '未知错误')}`, `扫码登录失败：${data.message ?? tr('unknown error', '未知错误')}`));
           c.setQrAscii(undefined);
           c.setQrStatus(undefined);
           c.setPickerKind(null);
@@ -821,18 +824,18 @@ export function useWsEvents(ctx: WsEventsCtx) {
         c.setContextSearchQuery(query);
         c.setSearchResults(results);
         if (!data.total) {
-          c.pushSystem(`No matches for "${data.query}".`);
+          c.pushSystem(tr(`No matches for "${data.query}".`, `没有与“${data.query}”匹配的内容。`));
         } else {
           c.setPickerKind('context_search_results');
         }
       } else if (ev.type === 'channel_bindings') {
         const data = ev.data ?? [];
         const lines = data.length === 0
-          ? ['(no channel bindings)']
+          ? [tr('(no channel bindings)', '（没有渠道绑定）')]
           : data.map((b: { agent_id?: string; match?: { channel?: string; account_id?: string; peer?: string } }) =>
               `  ${b.match?.channel ?? '*'}:${b.match?.account_id ?? '*'}:${b.match?.peer ?? '*'} → ${b.agent_id ?? '?'}`,
             );
-        c.pushSystem(`Channel bindings:\n${lines.join('\n')}`);
+        c.pushSystem(tr(`Channel bindings:\n${lines.join('\n')}`, `渠道绑定：\n${lines.join('\n')}`));
       } else if (ev.type === 'session_aliases') {
         const data = ev.data ?? [];
         // Cache the raw rows so the channel-binding picker can
@@ -841,7 +844,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         if (c.sessionAliasesPrintRef.current) {
           c.sessionAliasesPrintRef.current = false;
           const lines = data.length === 0
-            ? ['(no session aliases)']
+            ? [tr('(no session aliases)', '（没有会话别名）')]
             : data.map((a) => {
                 const peerStr = a.peer
                   ? `${a.peer.kind ?? 'direct'}:${a.peer.id ?? '?'}`
@@ -852,7 +855,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
                   `${a.agent_id ?? '?'}/${a.session_id ?? '?'}`
                 );
               });
-          c.pushSystem(`Session aliases:\n${lines.join('\n')}`);
+          c.pushSystem(tr(`Session aliases:\n${lines.join('\n')}`, `会话别名：\n${lines.join('\n')}`));
         }
       } else if (ev.type === 'session_alias_changed') {
         const d = ev.data;
@@ -862,10 +865,10 @@ export function useWsEvents(ctx: WsEventsCtx) {
         if (d?.action === 'attached' && d.replaced) {
           const r = d.replaced;
           c.pushSystem(
-            `⚠️  Replaced previous binding ` +
+            tr(`⚠️  Replaced previous binding `, '⚠️ 已替换之前的绑定 ') +
             `${r.channel ?? '?'}:${r.account_id ?? '?'}:` +
             `${r.peer?.id ?? '?'} → ${r.session_id ?? '?'}. ` +
-            `Use /aliases to inspect.`,
+            tr(`Use /aliases to inspect.`, '用 /aliases 查看。'),
           );
         }
         // Refresh the cache so subsequent picker descriptions
@@ -900,7 +903,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           // A read requested before a repeat cannot settle the send. When
           // no repeat was possible, return the original draft for editing.
           if (!asked || !c.turn.unanswered?.lost) return;
-          const reason = c.isDraft(data.id) && !data.active_branch_id ? MAY_HAVE_ARRIVED : undefined;
+          const reason = c.isDraft(data.id) && !data.active_branch_id ? MAY_HAVE_ARRIVED() : undefined;
           c.turn.reject('unconfirmed', reason);
           asked.notice = reason;
         }
@@ -942,8 +945,8 @@ export function useWsEvents(ctx: WsEventsCtx) {
       } else if (ev.type === 'model_switched') {
         if (ev.data?.model) c.setModel(ev.data.model);
         c.pushSystem(
-          isAuto(ev.data?.provider) ? 'Switched to Auto: one of your enabled models is picked for each message.'
-            : `Switched model → ${ev.data?.provider ?? '?'}:${ev.data?.model ?? '?'}`,
+          isAuto(ev.data?.provider) ? tr('Switched to Auto: one of your enabled models is picked for each message.', '已切换为 Auto：每条消息从已启用的模型中自动选择。')
+            : tr(`Switched model → ${ev.data?.provider ?? '?'}:${ev.data?.model ?? '?'}`, `已切换模型 → ${ev.data?.provider ?? '?'}:${ev.data?.model ?? '?'}`),
         );
       } else if (ev.type === 'agents_list') {
         const list = ev.data as AgentInfo[];
@@ -1011,9 +1014,9 @@ export function useWsEvents(ctx: WsEventsCtx) {
         // Its request, if any, is answered by the code that sent it.
         if (ev.action === 'set_permission') return;
         const action = ev.error === 'forbidden' && !ev.data ? safeOperationMetadata(ev.action) : undefined;
-        const msg = action ? `not authorized: ${action}` : ev.data?.message;
+        const msg = action ? tr(`not authorized: ${action}`, `未授权：${action}`) : ev.data?.message;
         if (!msg) return;
-        c.pushSystem(`error: ${msg}`);
+        c.pushSystem(`${tr('error:', '错误：')} ${msg}`);
         // A connection-level error cannot settle a particular execution.
       }
     });

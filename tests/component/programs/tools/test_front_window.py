@@ -36,6 +36,28 @@ def test_the_app_itself_and_the_desktop_are_no_window_to_ask_about(desktop):
     assert front_window.front_window() is None
 
 
+def test_the_selection_comes_with_its_text_and_where_its_lines_are(desktop, monkeypatch):
+    class Range:
+        def __init__(self, text, boxes):
+            self.text, self.boxes = text, boxes
+
+        def GetText(self, limit):  # noqa: N802 - COM method name
+            return self.text[:limit]
+
+        def GetBoundingRectangles(self):  # noqa: N802
+            return self.boxes
+    ranges = [Range("one\r\ntwo", (1.0, 2.0, 30.0, 4.0, 1.0, 6.0, 20.0, 4.0)), Range("three", None)]
+    selection = types.SimpleNamespace(Length=2, GetElement=ranges.__getitem__)
+    raw = types.SimpleNamespace(QueryInterface=lambda _: types.SimpleNamespace(GetSelection=lambda: selection))
+    element = types.SimpleNamespace(CurrentIsPassword=False, GetCurrentPattern=lambda _: raw)
+    monkeypatch.setattr(win32, "_uia", lambda: (types.SimpleNamespace(GetFocusedElement=lambda: element),
+                                                types.SimpleNamespace(IUIAutomationTextPattern=object)))
+    assert front_window.selected_text(42) == "one\ntwo\nthree"
+    assert front_window.selection_boxes(42) == [(1.0, 2.0, 30.0, 4.0), (1.0, 6.0, 20.0, 4.0)]
+    element.CurrentIsPassword = True
+    assert (front_window.selected_text(42), front_window.selection_boxes(42)) == ("", [])
+
+
 def test_an_application_that_fails_or_hangs_has_no_selection(desktop, monkeypatch):
     def broken(_hwnd):
         raise OSError("the element is gone")

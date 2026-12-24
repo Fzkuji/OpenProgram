@@ -7,6 +7,7 @@
  */
 import { concernsClient } from '../../../web/components/mcp/mcp-words.ts';
 import { errorText, plainText, workerJson } from '../utils/workerApi.js';
+import { tr } from '../i18n.js';
 
 export interface McpServer {
   name: string;
@@ -75,17 +76,17 @@ export const signInPage = (url: unknown): string | null => {
 };
 
 export const mcpState = (server: McpServer): string => {
-  if (!server.enabled || server.error === 'disabled') return 'disabled';
-  if (server.ready) return 'ready';
-  if (server.sign_in_url) return 'waiting for a sign-in';
-  if (server.standby) return 'standby';
-  return server.error ? `error: ${server.error_detail || server.error}` : 'starting';
+  if (!server.enabled || server.error === 'disabled') return tr('disabled', '已停用');
+  if (server.ready) return tr('ready', '已就绪');
+  if (server.sign_in_url) return tr('waiting for a sign-in', '正在等待登录');
+  if (server.standby) return tr('standby', '待命');
+  return server.error ? tr(`error: ${server.error_detail || server.error}`, `错误：${server.error_detail || server.error}`) : tr('starting', '正在启动');
 };
 
 export const serverLine = (server: McpServer): string => {
   const mark = server.ready || server.standby ? '✓' : server.sign_in_url || (server.enabled && !server.error) ? '…' : '✗';
   const page = signInPage(server.sign_in_url);
-  return `${mark} ${server.name} — ${mcpState(server)} (${server.tool_count} tools)${page ? `\n    sign in: ${page}` : ''}`;
+  return tr(`${mark} ${server.name} — ${mcpState(server)} (${server.tool_count} tools)${page ? tr(`\n    sign in: ${page}`, `\n    登录：${page}`) : ''}`, `${mark} ${server.name} — ${mcpState(server)}（${server.tool_count} 个工具）${page ? tr(`\n    sign in: ${page}`, `\n    登录：${page}`) : ''}`);
 };
 
 /**
@@ -105,23 +106,23 @@ export async function connectServer(
       const page = signInPage(server?.sign_in_url);
       if (isOver || !page || page === told) continue;
       told = page;
-      say(`Sign in to ${name} in your browser, on the computer OpenProgram runs on:\n${page}\nWith a browser on another computer: /mcp finish ${name}. /mcp cancel ${name} stops waiting.`);
+      say(tr(`Sign in to ${name} in your browser, on the computer OpenProgram runs on:\n${page}\nWith a browser on another computer: /mcp finish ${name}. /mcp cancel ${name} stops waiting.`, `请在运行 OpenProgram 的电脑上，用浏览器登录 ${name}：\n${page}\n浏览器在另一台电脑上时：/mcp finish ${name}。/mcp cancel ${name} 停止等待。`));
     }
   };
   void look();
   try {
     const status = await workerJson<McpServer>(request.path, { method: request.method, body: request.body, timeoutMs: CONNECT_MS });
     isOver = true;
-    if (status.sign_in_error) say(`MCP server ${name} keeps its present sign-in: ${plainText(status.sign_in_error)}`);
-    else if (status.enabled === false || status.error === 'disabled') say(`MCP server ${name} ${done}. It is switched off.`);
-    else if (status.ready) say(`MCP server ${name} ${done}: ready, ${status.tool_count} tools.`);
-    else if (status.standby) say(`MCP server ${name} ${done}: standby, ${status.tool_count} tools. The first call starts it.`);
-    else say(`MCP server ${name} did not connect: ${plainText(status.error_detail) || status.error || 'no connection'}`);
+    if (status.sign_in_error) say(tr(`MCP server ${name} keeps its present sign-in: ${plainText(status.sign_in_error)}`, `MCP 服务器 ${name} 保留现有登录：${plainText(status.sign_in_error)}`));
+    else if (status.enabled === false || status.error === 'disabled') say(tr(`MCP server ${name} ${done}. It is switched off.`, `MCP 服务器 ${name} ${done}，目前已停用。`));
+    else if (status.ready) say(tr(`MCP server ${name} ${done}: ready, ${status.tool_count} tools.`, `MCP 服务器 ${name} ${done}：已就绪，${status.tool_count} 个工具。`));
+    else if (status.standby) say(tr(`MCP server ${name} ${done}: standby, ${status.tool_count} tools. The first call starts it.`, `MCP 服务器 ${name} ${done}：待命，${status.tool_count} 个工具。首次调用时启动。`));
+    else say(tr(`MCP server ${name} did not connect: ${plainText(status.error_detail) || status.error || tr('no connection', '无连接')}`, `MCP 服务器 ${name} 未能连接：${plainText(status.error_detail) || status.error || tr('no connection', '无连接')}`));
   } catch (error) {
     isOver = true;
     // Cancelled here, which is said there.
     if (cancelled.has(name)) return;
-    say(`MCP server ${name} was not ${done}: ${errorText(error)}`);
+    say(tr(`MCP server ${name} was not ${done}: ${errorText(error)}`, `MCP 服务器 ${name} 未能${done}：${errorText(error)}`));
   }
 }
 
@@ -169,27 +170,27 @@ export async function connectService(
 export async function signInAgain(name: string, say: (text: string) => void): Promise<void> {
   try {
     const { auth } = await workerJson<McpServer>(serverPath(name));
-    if (auth?.kind !== 'oauth') { say(`MCP server ${name} has no sign-in in the browser.`); return; }
+    if (auth?.kind !== 'oauth') { say(tr(`MCP server ${name} has no sign-in in the browser.`, `MCP 服务器 ${name} 不使用浏览器登录。`)); return; }
   } catch (error) {
-    say(`MCP server ${name}: ${errorText(error)}`);
+    say(tr(`MCP server ${name}: ${errorText(error)}`, `MCP 服务器 ${name}：${errorText(error)}`));
     return;
   }
-  await connectServer(name, { path: `${serverPath(name)}/auth/reauth`, method: 'POST' }, say, 'signed in');
+  await connectServer(name, { path: `${serverPath(name)}/auth/reauth`, method: 'POST' }, say, tr('signed in', '已登录'));
 }
 
 /** One server for /mcp show: how it is reached, for whom, when it runs, its tools. */
 export function serverText(server: McpServer): string {
   const page = signInPage(server.sign_in_url);
   const rows: Array<[string, string | undefined]> = [
-    ['state', mcpState(server)], ['sign in', page ?? undefined],
-    ['address', server.url || undefined], ['command', server.command?.join(' ') || undefined], ['folder', server.cwd || undefined],
-    ['projects', server.projects?.map((project) => project.name || project.id).join(', ') || undefined],
-    ['runs', server.url || server.keep_running === undefined ? undefined
-      : server.keep_running ? 'always' : `when used; stopped after ${server.idle_limit_minutes} minutes without use`],
-    ['tool timeout', server.call_limit_seconds ? `${server.call_limit_seconds} s` : undefined],
-    ['tools', (server.tools ?? []).join(', ') || 'none'],
+    [tr('state', '状态'), mcpState(server)], [tr('sign in', '登录'), page ?? undefined],
+    [tr('address', '地址'), server.url || undefined], [tr('command', '命令'), server.command?.join(' ') || undefined], [tr('folder', '文件夹'), server.cwd || undefined],
+    [tr('projects', '项目'), server.projects?.map((project) => project.name || project.id).join(', ') || undefined],
+    [tr('runs', '运行方式'), server.url || server.keep_running === undefined ? undefined
+      : server.keep_running ? tr('always', '始终运行') : tr(`when used; stopped after ${server.idle_limit_minutes} minutes without use`, `按需运行；${server.idle_limit_minutes} 分钟未使用后停止`)],
+    [tr('tool timeout', '工具超时'), server.call_limit_seconds ? `${server.call_limit_seconds} s` : undefined],
+    [tr('tools', '工具'), (server.tools ?? []).join(', ') || tr('none', '无')],
   ];
-  return [`MCP server: ${server.name}`, ...rows.flatMap(([label, value]) => (value ? [`${label}: ${value}`] : []))].join('\n');
+  return [tr(`MCP server: ${server.name}`, `MCP 服务器：${server.name}`), ...rows.flatMap(([label, value]) => (value ? [`${label}: ${value}`] : []))].join('\n');
 }
 
 /** Stop waiting for a connection. The Worker removes a server that was only added for it. */
@@ -197,9 +198,9 @@ export async function cancelSignIn(name: string, say: (text: string) => void): P
   cancelled.add(name);
   try {
     const { removed } = await workerJson<{ removed?: string }>(`${serverPath(name)}/auth/cancel`, { method: 'POST' });
-    say(removed ? `Stopped waiting for ${name}, which is removed again.` : `Stopped waiting for ${name}. /mcp shows its state.`);
+    say(removed ? tr(`Stopped waiting for ${name}, which is removed again.`, `已停止等待 ${name}，并已将其移除。`) : tr(`Stopped waiting for ${name}. /mcp shows its state.`, `已停止等待 ${name}。/mcp 可查看其状态。`));
   } catch (error) {
-    say(`Still waiting for ${name}: ${errorText(error)}`);
+    say(tr(`Still waiting for ${name}: ${errorText(error)}`, `仍在等待 ${name}：${errorText(error)}`));
   } finally {
     // The waiting request is answered as well by now, unless none waited.
     setTimeout(() => cancelled.delete(name), 5000).unref?.();

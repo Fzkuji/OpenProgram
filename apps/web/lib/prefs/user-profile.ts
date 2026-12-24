@@ -11,6 +11,7 @@
 
 import type { AvatarConfig } from "@/components/avatar";
 import { useSyncExternalStore } from "react";
+import { useHidePersonal } from "@/lib/interface-view/store";
 
 export interface UserProfilePrefs {
   name: string;
@@ -88,11 +89,18 @@ export function subscribeUserProfile(fn: () => void): () => void {
   };
 }
 
-/** Re-renders whenever the "You" profile changes. */
-export function useUserProfile(): UserProfilePrefs {
+/** The saved profile, for the form that edits it. */
+export function useSavedUserProfile(): UserProfilePrefs {
   return useSyncExternalStore(
     subscribeUserProfile,
     getUserProfile,
     () => DEFAULT_USER_PROFILE,
   );
+}
+
+/** The profile as the page shows it: re-renders whenever it changes, and is
+ *  the neutral one while personal information is hidden. */
+export function useUserProfile(): UserProfilePrefs {
+  const profile = useSavedUserProfile();
+  return useHidePersonal() ? DEFAULT_USER_PROFILE : profile;
 }

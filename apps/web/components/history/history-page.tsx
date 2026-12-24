@@ -70,6 +70,8 @@ export function HistoryPage() {
     ? text("Search projects...", "搜索项目...")
     : activeTab === "chats"
       ? text("Search chats...", "搜索会话...")
+      : activeTab === "board"
+        ? text("Search tasks...", "搜索任务...")
       : activeTab === "workbenches"
         ? text("Search workbenches...", "搜索工作台...")
         : text("Search memory...", "搜索记忆...");

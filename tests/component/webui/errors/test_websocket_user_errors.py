@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+import errno
 import json
 
 import pytest
@@ -222,6 +223,25 @@ def test_persistence_failure_closes_without_sending_unrecorded_error(
 
     assert ws.closed == (1011, "state_recovery_required")
     assert not any(frame.get("type") == "operation_error" for frame in ws.sent)
+
+
+def test_a_full_disk_is_said_on_the_connection_that_stays_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FullStore:
+        def record(self, record, *, now=None) -> None:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    async def fail(ws, cmd) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(server, "WS_ACTIONS", {"bad": fail})
+    monkeypatch.setattr(ws_errors, "default_user_error_store", _FullStore)
+    ws = _ClosableWS([json.dumps({"action": "bad", "session_id": "session-1", "request_id": "request-1"})])
+
+    asyncio.run(server._websocket_handler(ws))
+
+    assert ws.closed is None
+    [data] = [frame["data"] for frame in ws.sent if frame.get("type") == "operation_error"]
+    assert data["code"] == "disk_full" and "disk is full" in data["message"]
 
 
 @pytest.mark.parametrize(

@@ -80,8 +80,8 @@ function createDictation({
   /** What the page needs of the run. */
   function forPage() {
     if (!run) return null;
-    const { id, mode, app: program, selection, copied, refused } = run;
-    return { id, mode, app: program, selection, copied, refused };
+    const { id, mode, app: program, selection, copied, typed, refused } = run;
+    return { id, mode, app: program, selection, copied, typed, refused };
   }
 
   function ensureWindow() {
@@ -222,12 +222,13 @@ function createDictation({
     }
   }
 
-  async function open(mode, key) {
+  /** `given` is what a caller has already read of the program in front (selection-toolbar.js). */
+  async function open(mode, key, given = null) {
     clearTimeout(noticeTimer);
-    const mine = { id: ++runs, mode, ...NOTHING, copied: false, state: "opening", watching: false };
+    const mine = { id: ++runs, mode, ...NOTHING, copied: false, typed: Boolean(given), state: "opening", watching: false };
     run = mine;
     if (key) void watchKey(mine, key);
-    const found = (await Promise.resolve(fetchJson("/api/dictation/target")).catch(() => null))?.target;
+    const found = given || (await Promise.resolve(fetchJson("/api/dictation/target")).catch(() => null))?.target;
     if (run !== mine) return;
     const target = found || NOTHING;
     Object.assign(mine, { window: Number(target.window) || 0, app: String(target.app || "") });
@@ -280,6 +281,12 @@ function createDictation({
       return Promise.resolve();
     }
     return open(mode, accelerator && mainKey(accelerator));
+  }
+
+  /** The rewrite box for text another part of the App has read; the microphone waits until it is pressed. */
+  function rewrite(target) {
+    if (run) close();
+    return open("rewrite", "", target);
   }
 
   function registerShortcuts(accelerators) {
@@ -376,7 +383,7 @@ function createDictation({
     void openSettings(String(page));
   });
 
-  return { close, press, registerShortcuts };
+  return { close, press, registerShortcuts, rewrite };
 }
 
 module.exports = { createDictation };

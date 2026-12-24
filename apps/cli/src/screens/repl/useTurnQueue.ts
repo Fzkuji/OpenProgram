@@ -82,10 +82,11 @@ export function useTurnQueue(sid?: string) {
     const owner = ownerFor();
     setQueues(all => ({ ...all, [owner]: typeof update === 'function' ? update(all[owner] ?? []) : update }));
   };
-  const park = (text: string, files: PendingAttachment[], previous?: QueuedMessage) => {
+  const park = (text: string, files: PendingAttachment[], previous?: QueuedMessage, compare = previous?.compare) => {
     const retry = previous ? previous.retry : takeEdit(text, files);
     const row = enqueue([], text, files)[0]!;
     if (retry) row.retry = retry;
+    if (compare) row.compare = compare;
     if (unresolved.current.has(original())) row.delivery = 'unassigned';
     setQueued(q => [...q, row]);
   };
@@ -166,6 +167,7 @@ export function useTurnQueue(sid?: string) {
       const row = enqueue([], text, files)[0]!;
       row.delivery = issue;
       if (issue === 'unconfirmed') row.retry = request;
+      if (request.compare) row.compare = request.compare;
       setQueues(all => ({ ...all, [owner]: [row, ...(all[owner] ?? [])] }));
     };
   };

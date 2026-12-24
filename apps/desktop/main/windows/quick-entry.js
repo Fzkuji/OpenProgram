@@ -257,8 +257,9 @@ function createQuickEntry({
     win.setOpacity?.(1);
   }
 
-  async function open() {
-    currentContext = await captureFrontAppContext();
+  /** `context` is what the selection toolbar has already read of the program in front. */
+  async function open(context = null) {
+    currentContext = context || await captureFrontAppContext();
     const win = ensureWindow();
     const targetUrl = `${uiOrigin()}/menu-overlay/quick-entry`;
     const needsLoad = loadedUrl !== targetUrl;

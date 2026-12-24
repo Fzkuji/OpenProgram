@@ -1,0 +1,68 @@
+<title>In-depth research</title>
+<meta name="description" content="How /research plans, counts what was really read, holds its limits, checks the report's citations and keeps everything in the conversation.">
+<h1>In-depth research</h1>
+<p>A research is a record of a conversation. Its stages are ordinary turns; the program counts what tool calls read and checks the report against it, whatever model or agent runs the turn. For use, see <a href="../../../../capabilities/research.html">In-depth research</a>.</p>
+<ol class="flow">
+  <li><strong>planning</strong><small>a turn: questions back, <code translate="no">research_plan</code></small></li>
+  <li><strong>planned</strong><small>waits for the person</small></li>
+  <li><strong>researching</strong><small>a turn: searches and reads, counted</small></li>
+  <li><strong>writing</strong><small>no more searches</small></li>
+  <li class="flow-end"><strong>done</strong><small>report checked and stored</small></li>
+</ol>
+<h2 id="states">States</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">State</th><th scope="col">Enters, and what may follow</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">writing</code></th><td>At a limit, or when the person asks for the report. From here a gate on <code translate="no">tool.before</code> refuses calls that search or read, and the running turn gets a steering message.</td></tr>
+<tr><th scope="row"><code translate="no">stopped</code></th><td>The turn ended without what its stage was for: stopped by the person, failed, lost with an earlier process, ended with a question or without a report. <code translate="no">reason</code> names which. It goes on in the stage it left.</td></tr>
+<tr><th scope="row"><code translate="no">cancelled</code></th><td>Ended by the person without a report. Sources stay.</td></tr>
+</tbody>
+</table>
+<p>No process watches a research. A working state names the execution of its turn; whoever reads the record compares it with the execution store and records the stop if that execution has ended (<code translate="no">state.settled</code>). A restart therefore needs no work at start.</p>
+<p>A command that begins a turn is refused while a reply is written. When its message was lost on the way, the same command sends the same message again. A research that stopped before anything was planned or read gives way to the next one.</p>
+<p>A research belongs to a branch of the conversation. A retried or edited message begins another branch: the research follows it there when the message comes after the research's first one (<code translate="no">first</code>), and an edited question begins a new research with the same limits.</p>
+<h2 id="turns">Turns</h2>
+<p>Only a message begins a turn, so every client has the same path: <code translate="no">/research start</code> goes through the composer, the terminal interface, a channel or <code translate="no">openprogram -p</code>, with the model, tools and permissions chosen there. The HTTP routes read, and change what needs no turn: plan, limits, end of the search, cancel, delete.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Turn hook</th><th scope="col">Use</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">turn_scope</code></th><td>Binds the turn, or a helper agent's turn, to the running research; counts time while it lasts. A helper reads for the research, but hands in no plan and no report.</td></tr>
+<tr><th scope="row"><code translate="no">turn_notes</code>, <code translate="no">outside_notes</code></th><td>Tell the agent its stage, plan, limits, rules for citing, and what tools are missing</td></tr>
+<tr><th scope="row"><code translate="no">tool.result</code></th><td>For the program's own tools: records what was read and adds the source's number to the result</td></tr>
+<tr><th scope="row"><code translate="no">turn_events</code></th><td>For an outside agent's calls and the citations of a provider's search, which do not pass the event bus</td></tr>
+<tr><th scope="row"><code translate="no">reply_ended</code></th><td>Takes plan or report from the reply when no tool handed it in</td></tr>
+<tr><th scope="row"><code translate="no">execution_terminal</code></th><td>Records the stop</td></tr>
+</tbody>
+</table>
+<p>The listeners exist only while a research turn runs. Checks of a Goal, check-ins and update steps are not bound to a research.</p>
+<h2 id="sources">What counts as a source</h2>
+<p>The ledger, not the model, numbers sources. An address is one source whatever link led to it: fragment, tracking parameters and a trailing slash do not count.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Kind</th><th scope="col">Seen as</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">page</code>, <code translate="no">file</code></th><td>The text went to the model and is kept, at most 200,000 characters</td></tr>
+<tr><th scope="row"><code translate="no">excerpt</code></th><td>The provider's search read it and cites it; the cited text is kept</td></tr>
+<tr><th scope="row"><code translate="no">opened</code></th><td>An outside agent opened it and does not say what it read</td></tr>
+<tr><th scope="row">Not a source</th><td>A search result, a failed read, a page seen by a browser or screen tool</td></tr>
+</tbody>
+</table>
+<h2 id="check">The check of a report</h2>
+<ol>
+<li>The Markdown is parsed; each sentence, list entry and table row that states something is one statement.</li>
+<li><code translate="no">[S3]</code>, or a link to a source's address, is a citation. A number that was never read is removed and its statement counts as unsourced.</li>
+<li>Figures of a cited statement are looked for in the cited texts, across notations (<code translate="no">1.5 million</code>, <code translate="no">1,500,000</code>, <code translate="no">12 %</code>).</li>
+<li>The result goes back to the agent once, so it can correct; what remains is marked for the reader.</li>
+<li>Sources get their final numbers by first citation. The list of sources is written by the program.</li>
+</ol>
+<p class="note">Comparing figures proves neither that a sentence is right nor that it is wrong. A judgement by a second model was left out: it would cost as much as the report and be uncertain itself.</p>
+<h2 id="storage">Storage and clients</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Document of the conversation</th><th scope="col">Content</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">research.json</code></th><td>Up to 50 researches: state, plan with its revision, limits, use, source list, last 200 searches</td></tr>
+<tr><th scope="row"><code translate="no">research/&lt;id&gt;/source-N.txt</code></th><td>The text of source N as it was read</td></tr>
+<tr><th scope="row"><code translate="no">research/&lt;id&gt;/report-V.json</code></th><td>Version V of the report with its check; at most 20 versions</td></tr>
+</tbody>
+</table>
+<p>As documents of the conversation they are backed up, moved to the trash and deleted with it. Each change writes once and broadcasts <code translate="no">research_update</code> with a summary without sources; the report page reads the rest on demand. Changes of a run are collected for a moment and written together.</p>
+<p>Word files are written with the scripts of the <code translate="no">office-files</code> skill, PDFs by printing the web page with an installed browser, Markdown and the page from the parsed report. Code: <a href="https://github.com/Fzkuji/OpenProgram/tree/main/openprogram/programs/tools/knowledge/research"><code translate="no">programs/tools/knowledge/research/</code></a>.</p>

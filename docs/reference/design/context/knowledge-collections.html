@@ -1,0 +1,64 @@
+<title>Knowledge collections</title>
+<meta name="description" content="How files, folders, web pages and notes become passages that conversations search, and where each part of the work runs.">
+<h1>Knowledge collections</h1>
+<p>A collection is a record of sources and an index built from them. A turn sends the names of its collections; passages are read only when the model calls <code translate="no">search_knowledge</code>. For use, see <a href="../../../capabilities/knowledge.html">Knowledge collections</a>.</p>
+<h2 id="parts">Parts</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Code</th><th scope="col">Does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openprogram/state/knowledge/</code></th><td>Records, index, ranking, and which collections a project or an Agent has</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/programs/tools/knowledge/collections/</code></th><td>Reading a document into passages, the update, the tool and <code translate="no">/knowledge</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram/operations/knowledge_updates.py</code></th><td>Queue of updates, their progress, stopping, and a collection's state for every client</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/runtime/conversation/session_settings/knowledge.py</code></th><td>The branch's choice and the section a turn sends beside the message</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/routes/catalog/knowledge.py</code></th><td>HTTP routes, for the owner only</td></tr>
+</tbody>
+</table>
+<h2 id="storage">Storage</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Under <code>knowledge/&lt;id&gt;/</code></th><th scope="col">Content</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">collection.json</code></th><td>Name, description, sources, who uses it. A removed collection keeps its folder and has the time of its removal here for 30 days.</td></tr>
+<tr><th scope="row"><code translate="no">notes/</code>, <code translate="no">files/</code></th><td>Notes as Markdown, and files a browser sent</td></tr>
+<tr><th scope="row"><code translate="no">pages/</code></th><td>The text of web pages, so that a passage can be read on in</td></tr>
+<tr><th scope="row"><code translate="no">knowledge-index.sqlite</code></th><td>Derived: documents, passages and a full-text index (SQLite FTS5). It is not in a backup and is built again when it is missing, damaged or made by another rule.</td></tr>
+</tbody>
+</table>
+<h2 id="passages">Passages</h2>
+<p>A document is read by the readers of the <code translate="no">read</code> and <code translate="no">web_fetch</code> tools, so a place in a passage is what <code translate="no">read</code> takes as its offset.</p>
+<p>A passage ends at a heading, at an empty line once it is about 230 tokens long, and at 350 tokens at the latest. The rows of a sheet are led by its header row. A page number or a slide number is never lost by joining two pages.</p>
+<h2 id="search">Search</h2>
+<ol>
+<li>Query and passages are split by the rule of the memory search: words, and for Chinese, Japanese and Korean single characters and pairs of characters.</li>
+<li>FTS5 ranks by BM25 the passages of each collection that hold any word of the query. A word in more than 30 % of a large collection's passages is looked up only when nothing rarer is asked for.</li>
+<li>The best 80 of each collection are ranked together by the share of the query's words they hold, rare words counting more.</li>
+<li>At most three passages of one document are among the results while there are others.</li>
+</ol>
+<p class="note">The work grows with the entries of the query's words, not with the number of collections in other conversations or the length of the conversation. Search by meaning was left out: it needs a model on the computer or a service that gets every document. The model asks with several words and in the language of the documents instead.</p>
+<h2 id="update">Update</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
+<tbody>
+<tr><th scope="row">Where it runs</th><td>In the <code translate="no">knowledge</code> process of the <a href="../runtime/reliability/worker-memory.html">Utility host</a>, one collection after another. Nothing runs at the Worker's start or while the queue is empty.</td></tr>
+<tr><th scope="row">What is read</th><td>Files whose size or time changed, and pages after a day or on request</td></tr>
+<tr><th scope="row">A document that ends the process</th><td>It is read once more alone; a second end marks it as unreadable with that reason, and the rest goes on</td></tr>
+<tr><th scope="row">Stopped or cut off</th><td>Passages are written as they are read. The index notes that an update began, so an unfinished one is seen after a restart. It also notes that the person stopped it; then no search begins it again.</td></tr>
+<tr><th scope="row">Several programs</th><td>A lock file lets one process update a collection; the others show that it is being read elsewhere. The command line updates without a Worker.</td></tr>
+<tr><th scope="row">A source that cannot be reached</th><td>Its passages stay. Only a file missing from a folder that was listed is taken out. A folder that cannot be listed keeps its files, and so does a source folder without any entry, which is what an unmounted drive leaves on Linux; the person's own update takes that as it is.</td></tr>
+<tr><th scope="row">Scanned pages</th><td>A page with fewer than 20 letters whose content is a picture goes to the recognizer of the screenshot tool (<code translate="no">pictures.py</code>): Windows Media OCR, Vision or tesseract, eight pages at a time. On Windows each installed language is tried, and the one that finds clearly more text is taken.</td></tr>
+<tr><th scope="row">Web pages</th><td>The address may be one of the own network, because the owner names it. A page of the web is not followed there: a redirect to a private address is refused.</td></tr>
+</tbody>
+</table>
+<h2 id="turn">In a turn</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Which collections</th><td>The branch's <code translate="no">knowledge</code> setting: a list of ids, an empty list for none, or no value for those of every conversation, its project and its Agent</td></tr>
+<tr><th scope="row">The tool</th><td>Listed while there is any collection, so the tool list of a conversation does not change with its choice. Without a collection in use a call is refused with the reason.</td></tr>
+<tr><th scope="row">Trust</th><td>An answer with a passage of a web page marks the conversation as one that has read external text, as <code translate="no">web_fetch</code> does. The person's files and notes do not. Someone else than the owner cannot search: the tool needs the right to read files.</td></tr>
+<tr><th scope="row">The section</th><td>Names and descriptions, sent beside the message when they change; the system prompt stays the same</td></tr>
+<tr><th scope="row">Third-party agents</th><td>Get the tool through <a href="../integrations/harness-engines.html#host-tools">OpenProgram's MCP server</a> when the conversation uses a collection. The names are in the tool's description.</td></tr>
+<tr><th scope="row">A helper agent, a branch, a copy of the conversation</th><td>Keep the choice</td></tr>
+</tbody>
+</table>
+<h2 id="links">Links to a place</h2>
+<p>A passage carries a Markdown link: <code translate="no">report.pdf#page=12</code>, <code translate="no">deck.pptx#slide=3</code>, <code translate="no">costs.xlsx#sheet=2026&amp;row=5</code>, <code translate="no">notes.md#L40</code>. The Worker confirms the file, and the viewer goes to the place (<code translate="no">apps/web/lib/files/file-place.ts</code>). The files of the collections are readable for the viewer in every conversation; what a tool may read does not change.</p>

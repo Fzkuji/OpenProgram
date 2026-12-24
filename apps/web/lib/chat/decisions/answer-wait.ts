@@ -19,6 +19,13 @@ export function openDecisionFor(sessionId: string | null | undefined): PendingDe
     && !isSettled(submissions[decision.id]) && submissions[decision.id]?.status !== "sending") ?? null;
 }
 
+/** Whether a protected form is open in a session, also behind an older request. */
+export function protectedFormOpen(sessionId: string | null | undefined): boolean {
+  const submissions = useDecisionSubmissions.getState().submissions;
+  return Boolean(sessionId) && useSessionStore.getState().pendingDecisions.some(decision =>
+    decision.sessionId === sessionId && decision.kind === "secure_input" && !isSettled(submissions[decision.id]));
+}
+
 /** Answer or decline one wait. True once the server applied it. */
 export async function sendWaitAnswer(q: PendingDecision, action: WaitAction, value: unknown,
   text: Text, onResolve: (id: string) => void): Promise<true | undefined> {

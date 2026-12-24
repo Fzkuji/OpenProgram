@@ -111,3 +111,63 @@ describe('several questions at once', () => {
     } finally { view.unmount(); }
   });
 });
+
+describe('a protected form', () => {
+  const SECRET = 'hunter2-horse';
+  const form = (fields: object = {}) => asked({
+    kind: 'secure_input', prompt: 'To read your invoices', tool: undefined, args: undefined, detail: '', options: [], secure_form: {
+      target: 'page', site: 'accounts.example.org', address: 'https://accounts.example.org/login', title: 'Sign in', insecure: false,
+      local: true, embedded_in: 'https://shop.example.org', reason: 'To read your invoices',
+      fields: [{ name: 'f1', label: 'User', kind: 'text' }, { name: 'f2', label: 'Password', kind: 'password' }], ...fields,
+    },
+  });
+
+  it('shows who asks, hides the password and sends it in one request only', async () => {
+    const bodies: any[] = [];
+    workerRoutes({ 'POST /api/execution/wait/secure-input': (body: unknown) => { bodies.push(body); return { command: { status: 'applied' } }; } });
+    const { view, emit, messages } = interactive();
+    try {
+      emit(form());
+      await view.settle();
+      expect(screen(view)).toMatch(/Protected form for accounts\.example\.org.*Address: https:\/\/accounts\.example\.org\/login.*In a frame of: https:\/\/shop\.example\.org.*The agent's reason: To read your invoices.*A program on this computer/);
+      await view.type('ann');
+      await view.type(KEYS.enter);
+      await view.type(SECRET);
+      expect(screen(view)).toMatch(/User: ann.*Password: •{13}/);
+      expect(screen(view)).not.toContain('unter');
+      await view.type(KEYS.enter);
+      await vi.waitFor(() => expect(screen(view)).toContain('Filled in on accounts.example.org'));
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatchObject({ execution_id: 'run-1', payload: { wait_id: 'w1', generation: 2 }, values: { f1: 'ann', f2: SECRET } });
+      expect(answers(messages)).toEqual([]);
+      expect(screen(view)).not.toContain('unter');
+    } finally { view.unmount(); }
+  });
+
+  it('stays after a refusal that can be mended, closes after one that cannot, and is cancelled with Escape', async () => {
+    let code = 'secure_input_too_long';
+    workerRoutes({ 'POST /api/execution/wait/secure-input': () => new Response(
+      JSON.stringify({ command: { status: 'rejected', rejection_code: code } }), { status: 409 }) });
+    const { view, emit, messages } = interactive();
+    const command = { target: 'command', site: undefined, local: undefined, command: 'ssh ann@host', asks: "ann@host's password:", fields: [{ name: 'f1', label: '', kind: 'password' }] };
+    try {
+      emit(form(command));
+      await view.settle();
+      expect(screen(view)).toMatch(/Protected form for a command.*ssh ann@host.*ann@host's password:/);
+      await view.type(KEYS.enter);
+      expect(screen(view)).toContain('Fill in every field.');
+      await view.type(SECRET);
+      await view.type(KEYS.enter);
+      await vi.waitFor(() => expect(screen(view)).toContain('longer than its field takes'));
+      code = 'secure_input_moved_on';
+      await view.type(KEYS.enter);
+      await vi.waitFor(() => expect(screen(view)).toContain('nothing was filled in'));
+      expect(screen(view)).not.toContain('Protected form');
+      emit(form(command));
+      await view.settle();
+      await view.type(KEYS.escape);
+      await vi.waitFor(() => expect(messages('execution.wait.decline')).toHaveLength(1));
+      expect(screen(view)).not.toContain('unter');
+    } finally { view.unmount(); }
+  });
+});

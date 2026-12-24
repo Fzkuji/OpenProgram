@@ -1,0 +1,43 @@
+<title>Links that prepare a conversation</title>
+<meta name="description" content="Make a link that opens a new conversation with a message, project and model filled in. The person who opens it reads and sends it.">
+<meta name="covers" content="apps/web/lib/chat/chat-link/ apps/web/components/chat/composer/state/link-notice.tsx apps/desktop/main/windows/deep-link.js openprogram/interfaces/cli/commands/conversations/chat_link.py">
+<h1>Links that prepare a conversation</h1>
+<p>Put a link in a note, a wiki page or another program's button. It opens a new conversation in OpenProgram with the message written into the message box. Nothing is sent until the person presses <strong>Send</strong>.</p>
+<pre><code>openprogram://new?message=Summarise%20this%20week&amp;project=My%20site&amp;model=openai/gpt-5</code></pre>
+<table class="stack">
+<thead><tr><th scope="col">Part</th><th scope="col">Value</th><th scope="col">When it does not fit</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">message</code></th><td>Text of the message box, at most 10,000 characters</td><td>A longer message is refused, not cut</td></tr>
+<tr><th scope="row"><code translate="no">project</code></th><td>Name, folder or id of a project you have</td><td>No project is chosen, and a line above the message box says so. The same when two projects have the name</td></tr>
+<tr><th scope="row"><code translate="no">model</code></th><td><code translate="no">provider/model</code> of a model you have enabled</td><td>Your own model stays, and the line says so</td></tr>
+</tbody>
+</table>
+<p>Every part is optional; <code translate="no">openprogram://new</code> opens an empty conversation.</p>
+
+<h2>Make a link</h2>
+<pre><code class="language-bash">openprogram chat-link "Summarise this week" --project "My site" --model openai/gpt-5
+git log --oneline -20 | openprogram chat-link -     # the message from standard input
+openprogram chat-link "Summarise this week" --web   # for a browser on this computer</code></pre>
+
+<h2>Where a link works</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Place</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Desktop App</th><td>An <code translate="no">openprogram://</code> link comes to the App on Windows, macOS and Linux, also when it is not running yet. The browser or the system may ask first. A Windows browser opens such a link only up to about 2,000 characters, and a Chinese character takes nine of them</td></tr>
+<tr><th scope="row">Browser, phone</th><td>Use the address you open OpenProgram with: <code translate="no">/chat?new=1&amp;message=…</code>, with the same <code translate="no">project</code> and <code translate="no">model</code>. You need to be signed in there. A long message works here too</td></tr>
+<tr><th scope="row">Terminal</th><td>A terminal opens no links. <code translate="no">openprogram -p "message"</code> sends a message from there</td></tr>
+</tbody>
+</table>
+
+<h2>What a link cannot do</h2>
+<p>You may not know who wrote a link, so it only prepares text.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">In the link</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">Send the message</th><td>Never. A line above the message box says the text comes from a link</td></tr>
+<tr><th scope="row">A file or an attachment</th><td>Not attached. <code translate="no">@file</code> names stay plain text</td></tr>
+<tr><th scope="row">A <code translate="no">/command</code> or a function call</th><td>Plain text, which does nothing by itself when you send it</td></tr>
+<tr><th scope="row">Characters you would not see</th><td>Removed</td></tr>
+<tr><th scope="row">A new project, or a permission</th><td>Not possible</td></tr>
+</tbody>
+</table>

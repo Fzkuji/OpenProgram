@@ -21,7 +21,7 @@ export function WorktreeBranchMarker({ sessionId: explicitSessionId }: { session
   const row = useBranchWorktree(sessionId, branchId);
   if (!row) return null;
   return (
-    <div className="agent-branch-banner" data-worktree-marker={row.status}>
+    <div className="agent-branch-banner" data-technical="" data-worktree-marker={row.status}>
       <span className="agent-branch-banner-label">{markerText(row, text)}</span>
     </div>
   );

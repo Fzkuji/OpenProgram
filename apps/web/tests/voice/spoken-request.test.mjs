@@ -139,3 +139,14 @@ test('an answer whose delivery is unknown is not given a second time by voice', 
   assert.equal(sent.hear('deny', en).kind, 'say');
   assert.equal(sent.hear('allow once', en).kind, 'say');
 });
+
+test('a protected form is never filled in by voice: what is said is not repeated and only skipping is taken', () => {
+  const form = request({ kind: 'secure_input', prompt: 'Sign in to example.org', options: [], allow_custom: true });
+  assert.equal(form.onScreen, true);
+  assert.match(form.words(en), /protected form on the screen/);
+  assert.match(form.words(zh), /受保护表单/);
+  const heard = form.hear('my password is hunter two', en);
+  assert.equal(heard.kind, 'say');
+  assert.doesNotMatch(heard.words, /hunter/);
+  assert.deepEqual(form.hear('skip', en), { kind: 'decline' });
+});

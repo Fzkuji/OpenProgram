@@ -143,7 +143,10 @@ def parse(path: Path) -> Optional[manager.AgentSpec]:
 def list_imports(roots: Optional[Iterable[Path]] = None) -> list[manager.AgentSpec]:
     """Every Markdown Agent found, the nearest folder first; a later file
     with an id already found is ignored (a project's own wins over home)."""
+    from openprogram.state.store.project import folder_trust
+
     found: dict[str, manager.AgentSpec] = {}
+    home = Path(os.path.expanduser("~"))
     for root in (list(roots) if roots is not None else _roots()):
         for folder in AGENT_DIRS:
             directory = Path(root) / folder
@@ -154,6 +157,9 @@ def list_imports(roots: Optional[Iterable[Path]] = None) -> list[manager.AgentSp
             for path in files:
                 if len(found) >= MAX_FILES:
                     return list(found.values())
+                # The home folder's are the person's own; a project's wait for their agreement.
+                if Path(root) != home and not folder_trust.allows(path):
+                    continue
                 spec = parse(path)
                 if spec is not None and spec.id not in found:
                     found[spec.id] = spec

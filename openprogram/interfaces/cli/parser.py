@@ -152,7 +152,9 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    gateway         connect external agents and inspect quotas\n"
             "    harnesses       inspect and update external execution harnesses\n"
             "    voice           configure speech-to-text and transcribe audio\n"
+            "    live-control    see whether Live Control is on, or stop it\n"
             "    remote-access   configure Same Wi-Fi and Anywhere remote access\n"
+            "    share           links to a conversation or a page, served by this computer\n"
             "    config          view / change settings\n"
             "    permissions     explain, test, and apply permission rule presets\n"
             "    recordings      record, replay, inspect, and prune provider calls\n"
@@ -164,9 +166,14 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    agents          manage agents (model, skills, tools per persona)\n"
             "    projects        manage workspace projects and per-project settings\n"
             "    sessions        manage chat sessions\n"
+            "    chat-link       print a link that prepares a new conversation\n"
             "    goals           manage autonomous session goals and budgets\n"
+            "    compare         one message to several models, replies side by side\n"
+            "    translate       a Word, PowerPoint, Excel or PDF file in another language\n"
+            "    research        research a question in depth, report with numbered sources\n"
+            "    board           the tasks of a project: add, start, accept, let an agent plan\n"
             "    worktrees       manage isolated git worktrees for agent tasks\n"
-            "    scheduler       manage scheduled tasks (once, recurring, monitor, webhook)\n"
+            "    scheduler       manage scheduled tasks (once, recurring, monitor, event, webhook)\n"
             "    subagent        spawn, inspect, or merge subagent sessions\n"
             "    execution       inspect or control running executions\n"
             "    jobs            inspect background job resource state\n"
@@ -175,14 +182,19 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    usage           inspect token usage, cost trends, and tuning\n"
             "    programs        list, run, check, install and enable Programs\n"
             "    skills          manage the SKILL.md registry\n"
+            "    routines        run, schedule and share work saved as a routine\n"
             "    plugins         manage installed plugins\n"
             "    references      name folders and repositories for @name in messages\n"
             "    channels        chat-channel bots (Telegram, Discord, Slack, WeChat)\n"
             "    machines        computers OpenProgram reaches; where conversations run\n"
+            "    computers       same setup on your paired computers; move conversations between them\n"
             "    mesh            serverless P2P multi-computer mesh network & sync\n"
             "    memory          inspect / manage persistent memory\n"
+            "    knowledge       collections of documents that conversations search\n"
+            "    gitlab          GitLab servers and sign-in for merge requests\n"
             "    trash           list / restore / clean recoverable deletions\n"
             "    backup          snapshot / restore your profile state\n"
+            "    storage         what uses the disk, by kind and by conversation; clear it\n"
             "    import          bring over the setup of Claude Code, Codex, Cursor, ...\n"
             "\n"
             "  maintenance\n"
@@ -198,6 +210,7 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    acp             serve Agent Client Protocol on stdio\n"
             "    worker install  run as a login service (auto-start, crash-restart)\n"
             "    completion      emit a shell autocompletion script\n"
+            "    uninstall       remove OpenProgram; asks whether to keep your data\n"
             "\n"
             "Run `openprogram <command> -h` for a command's own help "
             "(e.g. `openprogram providers -h`)."
@@ -571,6 +584,50 @@ def _add_skills_and_plugins_commands(sub):
         help="Show a skill of this folder's project and trust it, so its conversations can use it")
     p_sk_trust.add_argument("name", help="Skill name")
 
+    # ---- routines ---------------------------------------------------------
+    p_routines = sub.add_parser("routines",
+        help="Run, schedule and share work that was saved as a routine")
+    routines_sub = p_routines.add_subparsers(dest="routines_verb", metavar="verb")
+    p_ro_list = routines_sub.add_parser("list", help="List the saved routines with their inputs and schedules")
+    p_ro_list.add_argument("--json", action="store_true", help="Emit JSON")
+    p_ro_show = routines_sub.add_parser("show", help="Show a routine's inputs, steps, checks and corrections")
+    p_ro_show.add_argument("name", help="Routine name")
+    p_ro_show.add_argument("--json", action="store_true", help="Emit JSON")
+    p_ro_run = routines_sub.add_parser("run", help="Run a routine in a new conversation and print the reply")
+    p_ro_run.add_argument("name", help="Routine name")
+    p_ro_run.add_argument("inputs", nargs="*", metavar="INPUT=VALUE",
+        help="Inputs of this run; one that is left out takes the routine's default")
+    p_ro_run.add_argument("--model", default=None, metavar="PROVIDER/MODEL", help="Model of this run")
+    p_ro_schedule = routines_sub.add_parser("schedule",
+        help="Run a routine again and again; without CRON, show its schedule")
+    p_ro_schedule.add_argument("name", help="Routine name")
+    p_ro_schedule.add_argument("cron", nargs="?", default="", metavar="CRON",
+        help='Five-field cron expression in local time, for example "0 9 * * 1", or off to end the schedule')
+    p_ro_schedule.add_argument("inputs", nargs="*", metavar="INPUT=VALUE", help="Inputs of every scheduled run")
+    p_ro_undo = routines_sub.add_parser("undo", help="Take the last change of a routine back; again, and the change returns")
+    p_ro_undo.add_argument("name", help="Routine name")
+    p_ro_export = routines_sub.add_parser("export", help="Write a routine to one file to share, without its schedule")
+    p_ro_export.add_argument("name", help="Routine name")
+    p_ro_export.add_argument("file", nargs="?", default="",
+        help="File or folder to write to (the current folder by default), or - for standard output")
+    p_ro_import = routines_sub.add_parser("import", help="Show the routine in a file; --save keeps it")
+    p_ro_import.add_argument("file", help="A routine's file")
+    p_ro_import.add_argument("--save", action="store_true", help="Save it after you have read it")
+    p_ro_import.add_argument("--name", default=None, help="Save it under this name")
+    p_ro_import.add_argument("--replace", action="store_true", help="Replace the saved routine of the same name")
+    p_ro_remove = routines_sub.add_parser("remove", help="Delete a routine and its schedule")
+    p_ro_remove.add_argument("name", help="Routine name")
+    p_routines.set_defaults(_cmd_parser=p_routines)
+
+    # ---- chat-link --------------------------------------------------------
+    p_chat_link = sub.add_parser("chat-link",
+        help="Print a link that prepares a new conversation; it is read and sent by whoever opens it")
+    p_chat_link.add_argument("message", nargs="*", help="Text of the message box, at most 10,000 characters; - reads standard input")
+    p_chat_link.add_argument("--project", default="", help="Project to choose: its name, folder or id")
+    p_chat_link.add_argument("--model", default="", metavar="PROVIDER/MODEL", help="Model to choose")
+    p_chat_link.add_argument("--web", action="store_true",
+        help="A link to this computer's web page instead of the desktop App (openprogram://)")
+
     # ---- references -------------------------------------------------------
     p_references = sub.add_parser("references",
         help="Name folders and repositories that @name in a message refers to")
@@ -596,6 +653,56 @@ def _add_skills_and_plugins_commands(sub):
         help="Update a cloned repository to its remote branch")
     p_ref_refresh.add_argument("name", help="Reference name")
     p_references.set_defaults(_cmd_parser=p_references)
+
+    # ---- knowledge --------------------------------------------------------
+    p_knowledge = sub.add_parser("knowledge",
+        help="Collections of files, folders, web pages and notes that conversations search")
+    knowledge_sub = p_knowledge.add_subparsers(dest="knowledge_verb", metavar="verb")
+    p_kn_list = knowledge_sub.add_parser("list", help="List the collections and who uses them")
+    p_kn_list.add_argument("--json", action="store_true", help="Emit JSON")
+    p_kn_show = knowledge_sub.add_parser("show", help="Show the sources of a collection and what could not be read")
+    p_kn_show.add_argument("name", help="Name of the collection")
+    p_kn_show.add_argument("--json", action="store_true", help="Emit JSON")
+    p_kn_add = knowledge_sub.add_parser("add",
+        help="Add files, folders and web pages to a collection and read them; makes the collection when it is new")
+    p_kn_add.add_argument("name", help="Name of the collection")
+    p_kn_add.add_argument("targets", nargs="*", metavar="target", help="A file, a folder or an http(s) address")
+    p_kn_add.add_argument("--json", action="store_true", help="Emit JSON")
+    p_kn_note = knowledge_sub.add_parser("note", help="Add a note to a collection; makes the collection when it is new")
+    p_kn_note.add_argument("name", help="Name of the collection")
+    p_kn_note.add_argument("text", nargs="?", default=None, help="Text of the note; read from standard input when left out")
+    p_kn_note.add_argument("--title", default=None, help="Title of the note (its first line otherwise)")
+    p_kn_note.add_argument("--json", action="store_true", help="Emit JSON")
+    p_kn_update = knowledge_sub.add_parser("update",
+        help="Read what is new or changed, fetch the web pages again and retry what could not be read")
+    p_kn_update.add_argument("names", nargs="*", metavar="name", help="Collections to update; all when left out")
+    p_kn_update.add_argument("--json", action="store_true", help="Emit JSON")
+    p_kn_search = knowledge_sub.add_parser("search", help="Print the passages a conversation would get for these words")
+    p_kn_search.add_argument("words", nargs="+", metavar="word", help="Words to look for")
+    p_kn_search.add_argument("--in", dest="collection", default=None, help="Search this collection only")
+    p_kn_search.add_argument("--limit", type=int, default=8, help="Passages to print, at most 20 (default 8)")
+    p_kn_search.add_argument("--json", action="store_true", help="Emit JSON")
+    p_kn_edit = knowledge_sub.add_parser("edit", help="Rename a collection, describe it, or choose who uses it")
+    p_kn_edit.add_argument("name", help="Name of the collection")
+    p_kn_edit.add_argument("--name", dest="rename", default=None, help="New name")
+    p_kn_edit.add_argument("--description", default=None, help="What it holds; the model reads it beside the name")
+    p_kn_who = p_kn_edit.add_mutually_exclusive_group()
+    p_kn_who.add_argument("--everywhere", action="store_true", help="Every conversation uses it")
+    p_kn_who.add_argument("--selected", action="store_true",
+        help="Only its projects and Agents use it, and the conversations that choose it")
+    p_kn_edit.add_argument("--project", dest="projects", action="append", default=None,
+        help="A project that uses it, by name, id or folder; repeat for several, none for no project")
+    p_kn_edit.add_argument("--agent", dest="agents", action="append", default=None,
+        help="An Agent that uses it, by name or id; repeat for several, none for no Agent")
+    p_kn_remove = knowledge_sub.add_parser("remove",
+        help="Remove a collection, or one of its sources; the files themselves stay")
+    p_kn_remove.add_argument("name", help="Name of the collection")
+    p_kn_remove.add_argument("source", nargs="?", default=None, help="Only this source: its id, path, address or title")
+    p_kn_remove.add_argument("--forever", action="store_true", help="Delete a collection that was removed before for good")
+    p_kn_remove.add_argument("-y", "--yes", action="store_true", help="Delete a note or a copied file without asking")
+    p_kn_restore = knowledge_sub.add_parser("restore", help="Bring back a removed collection, for 30 days")
+    p_kn_restore.add_argument("name", help="Name of the collection")
+    p_knowledge.set_defaults(_cmd_parser=p_knowledge)
 
     # ---- plugins ----------------------------------------------------------
     p_plugins = sub.add_parser("plugins", help="Manage installed plugins")
@@ -796,6 +903,69 @@ def _add_trash_and_backup_commands(sub):
         "--keep", type=int, default=5,
         help="Number of newest backups to keep (default: 5)")
     return p_trash, p_backup
+
+
+def _add_storage_commands(sub):
+    """Add ``storage`` and ``uninstall``."""
+    p_storage = sub.add_parser(
+        "storage", help="Show what uses the disk, and clear what may go",
+        description="What OpenProgram keeps on this computer by kind, with its size, and the free space of the disk. "
+                    "Sizes from the last day are shown again; older ones are measured now.")
+    p_storage.add_argument("--measure", action="store_true", help="Measure now, also when the last sizes are recent")
+    p_storage.add_argument("--json", action="store_true", help="Print JSON")
+    verbs = p_storage.add_subparsers(dest="storage_verb", metavar="verb")
+    p_conversations = verbs.add_parser("conversations", help="List the conversations by size, largest first")
+    p_conversations.add_argument("--limit", type=int, default=20, help="How many to list (default: 20)")
+    p_clear = verbs.add_parser("clear", help="Delete one kind of data, after a question that says what is lost")
+    p_clear.add_argument("name", help="Its name in the list of `openprogram storage`, such as caches")
+    p_clear.add_argument("-y", "--yes", action="store_true", help="Do not ask")
+    for verb in (p_conversations,):
+        verb.add_argument("--measure", action="store_true", default=argparse.SUPPRESS,
+                          help="Measure now, also when the last sizes are recent")
+        verb.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print JSON")
+
+    p_uninstall = sub.add_parser(
+        "uninstall", help="Remove OpenProgram from this computer; asks whether to keep your data",
+        description="Stops the background service and removes it, the command and the downloaded versions, and gives "
+                    "Apps connected to OpenProgram's models their own settings back. Your data is kept unless you "
+                    "say otherwise, and the question names its folder.")
+    p_uninstall.add_argument("-y", "--yes", action="store_true",
+                             help="Do not ask; keeps the data unless --remove-data is given")
+    choice = p_uninstall.add_mutually_exclusive_group()
+    choice.add_argument("--keep-data", action="store_true", help="Keep conversations, Memory, settings and sign-ins")
+    choice.add_argument("--remove-data", action="store_true",
+                        help="Delete them too, with the backups in the same folder; they cannot be restored")
+
+
+def _add_gitlab_command(sub):
+    """Add ``gitlab``: the servers whose merge requests are shown, and the sign-in at each."""
+    p_gitlab = sub.add_parser(
+        "gitlab", help="GitLab servers for merge requests: sign in, add your own server, read a job's log",
+        description="Merge requests of gitlab.com and of your own GitLab servers appear in the git menu, on the phone "
+                    "and under /pull-requests in the terminal. Without a verb: the servers and the sign-in at each. "
+                    "A server the GitLab CLI (glab) is signed in to needs nothing here.")
+    p_gitlab.add_argument("--json", action="store_true", help="Print JSON")
+    verbs = p_gitlab.add_subparsers(dest="gitlab_verb", metavar="verb")
+    p_list = verbs.add_parser("list", help="Show the servers and the sign-in at each")
+    p_add = verbs.add_parser("add", help="Add a GitLab server of your own, or change its certificate")
+    p_add.add_argument("address", help="Its web address, such as https://gitlab.example.com")
+    p_add.add_argument("--certificate", metavar="FILE",
+                       help="The file with the certificate it is signed with, when this computer does not know it")
+    p_add.add_argument("--ssh-host", action="append", metavar="HOST", help="Another host name remotes use for it, such as the one for SSH; may repeat")
+    p_add.add_argument("--unchecked", action="store_true", help="Add it although it does not answer now")
+    p_remove = verbs.add_parser("remove", help="Remove a server with its token and certificate")
+    p_remove.add_argument("address", help="Its address in the list")
+    p_in = verbs.add_parser("sign-in", help="Sign in with an access token; the token is asked for")
+    p_in.add_argument("address", nargs="?", default="https://gitlab.com", help="The server (default: https://gitlab.com)")
+    p_in.add_argument("--stdin", action="store_true", help="Read the token from standard input")
+    p_out = verbs.add_parser("sign-out", help="Remove the token kept on this computer")
+    p_out.add_argument("address", nargs="?", default="https://gitlab.com", help="The server (default: https://gitlab.com)")
+    p_check = verbs.add_parser("check", help="Ask a server whether the sign-in works now")
+    p_check.add_argument("address", nargs="?", default="https://gitlab.com", help="The server (default: https://gitlab.com)")
+    p_log = verbs.add_parser("log", help="Print the end of a CI job's log")
+    p_log.add_argument("url", help="The address of the job, such as https://gitlab.com/group/project/-/jobs/123")
+    for verb in (p_list, p_add, p_remove, p_in, p_out, p_check):
+        verb.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print JSON")
 
 
 def _add_redaction_command(sub):
@@ -1108,11 +1278,11 @@ def _add_sessions_command(sub):
     sessions_sub.add_parser("aliases",
         help="List every session↔channel-peer alias")
     p_ss_exp = sessions_sub.add_parser("export",
-        help="Export a session as a shareable Markdown or HTML file")
+        help="Export a session as a Markdown, HTML or PDF file")
     p_ss_exp.add_argument("session_id", help="Session id to export")
     p_ss_exp.add_argument("--format", dest="export_format", default="md",
-        choices=["md", "html"],
-        help="Output format: md (default) or html (single self-contained file)")
+        choices=["md", "html", "pdf"],
+        help="Output format: md (default), html (one file) or pdf (made with an installed Chrome, Edge or Chromium)")
     p_ss_exp.add_argument("--output", default=None,
         help="Write here instead of ./<session-id>.<format>")
 
@@ -1183,6 +1353,13 @@ def _add_execution_and_jobs_commands(sub):
         _parser.add_argument("--expected-version", required=True, type=int, help="Exact execution status_version observed by the caller")
         _parser.add_argument("--command-id", default=None, help="Caller command id for idempotent retry")
         _parser.add_argument("--answer-json" if _verb == "wait-answer" else "--reason", dest="wait_value", default=None, help="JSON answer" if _verb == "wait-answer" else "Optional decline reason")
+
+    p_wait_fill = execution_sub.add_parser(
+        "wait-fill", help="Type what a protected form asks for: a password, a PIN or a one-time code",
+        description="Shows the protected form that waits in a conversation, the site or command that asks, "
+                    "and reads each field without showing it. The values go into the page or the command and are not kept.")
+    p_wait_fill.add_argument("session_id", help="Conversation id")
+    p_wait_fill.add_argument("--wait-id", default=None, help="Which form, when several wait")
 
     p_exec_traj = execution_sub.add_parser("trajectory", help="Export redacted execution trajectory")
     p_exec_traj.add_argument("execution_id", help="Execution id")
@@ -1551,6 +1728,52 @@ def _add_machines_command(sub):
     p_test.add_argument("id", help="Machine id")
 
 
+def _add_computers_command(sub):
+    """Add the ``computers`` group."""
+    p_computers = sub.add_parser("computers",
+        help="Keep the setup the same on your paired computers, and move conversations between them")
+    computers_sub = p_computers.add_subparsers(dest="computers_verb", metavar="verb")
+    share_help = "What is shared, separated by commas: settings, skills, commands, mcp, instructions, models, keys"
+
+    def verb(name, *, help, computer=None, yes=False):
+        item = computers_sub.add_parser(name, help=help)
+        if computer is not None:
+            item.add_argument("computer", nargs=computer, help="Name or id of the paired computer; not needed when there is one")
+        if yes:
+            item.add_argument("-y", "--yes", action="store_true", help="Go ahead without asking")
+        item.add_argument("--json", action="store_true", help="Emit JSON")
+        return item
+
+    verb("list", help="The paired computers, the last changes and the conversations on their way")
+    for name, text in (("compare", "Show what differs; nothing is changed"),
+                       ("share", "Make both the same after showing what changes, and keep them so")):
+        item = verb(name, help=text, computer="?", yes=name == "share")
+        item.add_argument("--share", metavar="KINDS", help=share_help)
+        item.add_argument("--choose", action="append", metavar="ID=here|there|apart",
+                          help="For one item: this computer's, the other one's, or a different one on each; can be repeated")
+        item.add_argument("--all", choices=["here", "there", "apart"], help="The same for every item that differs on both")
+    verb("sync", help="Compare now and take over what changed", computer="?")
+    verb("off", help="No longer keep them the same; nothing is removed", computer="?")
+    p_undo = verb("undo", help="Take back a change of the setup on both computers", yes=True)
+    p_undo.add_argument("run", nargs="?", help="Its id from the list; without one the last")
+    for name, text in (("move", "Continue a conversation on another computer"),
+                       ("fetch", "Continue a conversation of another computer on this one")):
+        item = computers_sub.add_parser(name, help=text)
+        item.add_argument("session", help="Conversation id")
+        item.add_argument("computer", nargs="?", help="Name or id of the paired computer; not needed when there is one")
+        item.add_argument("--project", choices=["forward", "worktree", "new", "none"],
+                          help="Where its project goes: into the project there, in a worktree beside it, in a new folder, or nowhere")
+        item.add_argument("--folder", metavar="PATH", help="The new folder on the computer it goes to")
+        item.add_argument("--ignored", action="append", metavar="FILE",
+                          help="A file Git ignores, such as .env, that goes along too; can be repeated")
+        item.add_argument("-y", "--yes", action="store_true", help="Go ahead without asking")
+        item.add_argument("--json", action="store_true", help="Emit JSON")
+    for name, text in (("again", "Go on with a move that broke off"), ("cancel", "Give up a move that is not finished")):
+        verb(name, help=text).add_argument("move", help="Its id from the list")
+    verb("stay", help="Use the copy here after all of a conversation that went on elsewhere").add_argument(
+        "session", help="Conversation id")
+
+
 def _add_group_users_command(accounts_sub):
     """Add ``channels accounts group-users``: who the Agent answers in groups."""
     channel_choices = ["telegram", "discord", "slack"]
@@ -1895,12 +2118,12 @@ def _add_setup_command(sub):
     #   openprogram setup <section>        # jump to one section
     #
     # The positional accepts ``menu`` (special) plus every section name:
-    # model, tools, agent, skills, ui, memory, profile, search, tts,
+    # view, model, tools, agent, skills, ui, memory, profile, search, tts,
     # channels, backend. Provider configuration lives under
     # ``openprogram providers setup`` — it has its own login / profile
     # flows that don't fit the section model, so we don't duplicate it.
     SETUP_SECTIONS = (
-        "model", "tools", "agent", "skills", "ui", "memory",
+        "view", "model", "tools", "agent", "skills", "ui", "memory",
         "profile", "search", "tts", "channels", "backend",
     )
     SETUP_TARGETS = ("menu",) + SETUP_SECTIONS
@@ -1913,7 +2136,7 @@ def _add_setup_command(sub):
         "target", nargs="?", default=None, choices=SETUP_TARGETS,
         metavar="[menu | <section>]",
         help="``menu`` opens the interactive picker; a section name "
-             "(model / tools / agent / skills / ui / memory / profile / "
+             "(view / model / tools / agent / skills / ui / memory / profile / "
              "search / tts / channels / backend) jumps to that section; "
              "omit for the full first-run wizard.",
     )
@@ -1981,8 +2204,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_skills, p_plugins = _add_skills_and_plugins_commands(sub)
     _add_diagnostic_commands(sub)
     p_trash, p_backup = _add_trash_and_backup_commands(sub)
+    _add_storage_commands(sub)
     _add_import_command(sub)
     _add_redaction_command(sub)
+    _add_gitlab_command(sub)
     _add_features_command(sub)
     p_sessions, p_ss_branches = _add_sessions_command(sub)
     p_execution, p_jobs = _add_execution_and_jobs_commands(sub)
@@ -2005,6 +2230,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_memory = _add_memory_command(sub)
     p_worker, p_upgrade = _add_service_commands(sub)
     _add_machines_command(sub)
+    _add_computers_command(sub)
     p_channels, p_chacct, p_chaccess, p_chb = _add_channels_command(sub)
     p_mcp = _add_mcp_command(sub)
     p_agents = _add_agents_command(sub)

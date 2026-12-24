@@ -69,7 +69,10 @@ EXPECTED_CONSUMERS = {
     "mcp.oauth.sign_in",
     "mcp.oauth21.cimd",
     "runtime.webhooks.outbound",
+    "runtime.event_source.page",
+    "runtime.event_source.repository",
     "forge.api",
+    "forge.gitlab.owner",
 }
 
 EXPECTED_FIXED_ORIGINS = {

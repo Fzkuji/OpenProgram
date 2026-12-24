@@ -18,7 +18,6 @@ export interface RowActions {
   moveToGroup: (id: string, group: string) => void;
   moveToProject: (id: string, projectId: string) => void;
   copyLink: (id: string) => void;
-  exportAs: (id: string, format: "md" | "html") => void;
   remove: (id: string) => void;
   /** The same on every selected chat. */
   moveSelectionToProject: (projectId: string) => void;

@@ -1950,6 +1950,8 @@ final class TelegramWorld {
             reason = zh ? "电脑没有保存它，请重新发送。" : "The computer did not save it. Send it again."
         case "session_deleted":
             reason = zh ? "这个对话已被删除。" : "The conversation was deleted."
+        case "disk_full":
+            reason = zh ? "电脑的磁盘已满。请先在电脑上释放空间，然后重新发送。" : "The disk of the computer is full. Free some space on it, then send it again."
         default:
             reason = !detail.isEmpty ? detail : (zh ? "电脑拒绝了这条消息（\(code)）。" : "The computer refused it (\(code)).")
         }
@@ -2326,6 +2328,41 @@ final class TelegramWorld {
     func declineWait(_ wait: TelegramWaitItem, in chat: Chat, summary: String) {
         self.submitWait(wait, in: chat, summary: summary) { commandId in
             Wire.WaitDeclineCommand(commandId: commandId, executionId: wait.executionId, expectedVersion: wait.expectedVersion, payload: Wire.WaitDeclinePayload(waitId: wait.id, generation: wait.waitGeneration, reason: "declined")).json
+        }
+    }
+
+    /// Fills in a protected form. The values are in this one request and in
+    /// nothing that is sent again after a reconnect.
+    func fillWait(_ wait: TelegramWaitItem, in chat: Chat, values: [String: String], summary: String) {
+        guard wait.acceptsAnswer else {
+            return
+        }
+        let commandId = UUID().uuidString.lowercased()
+        wait.sendingCommand = commandId
+        wait.refusal = nil
+        self.touched?(chat)
+        let body: [String: Any] = [
+            "type": "execution.command", "action": "execution.wait.answer", "command_id": commandId,
+            "execution_id": wait.executionId, "expected_version": wait.expectedVersion,
+            "payload": ["wait_id": wait.id, "generation": wait.waitGeneration], "values": values,
+        ]
+        let sent = WaitCommand(wait: wait, chat: chat, summary: summary, frame: [:])
+        self.connection.http("/api/execution/wait/secure-input", body: body, timeout: 60) { [weak self] value in
+            guard let self else {
+                return
+            }
+            let answer = value as? [String: Any]
+            let command = (answer?["command"] as? [String: Any]).map { Wire.CommandState(json: $0) }
+            if command?.status == "applied" {
+                wait.sendingCommand = nil
+                wait.resolvedSummary = summary
+                self.touched?(chat)
+                return
+            }
+            if let version = command?.latestSnapshot?["status_version"] as? Int {
+                wait.refresh(from: ["expected_version": version])
+            }
+            self.reopenWait(sent, commandId: commandId, code: command?.rejectionCode ?? (answer?["error"] as? String))
         }
     }
 

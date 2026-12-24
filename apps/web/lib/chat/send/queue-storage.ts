@@ -87,6 +87,7 @@ export function storableQueues(queues: Queues): Queues {
         } : {}),
         thinking:row.thinking,
         webSearchEnabled:row.webSearchEnabled,serviceTier:row.serviceTier,background:row.background,
+        ...(row.compare ? { compare: row.compare } : {}),
         ...(row.request ? {request:row.request} : {}),
         ...(row.steerCommand && row.steerReplaced ? { steerReplaced: true } : {}),
         deliveryError:row.deliveryError,deliveryReason:row.deliveryReason,steerCommand:receiptIdentity(row.steerCommand),steerError:row.steerError})),

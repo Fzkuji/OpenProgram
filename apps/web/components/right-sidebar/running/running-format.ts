@@ -7,6 +7,7 @@ import { presentTool } from "@/components/chat/messages/execution/tool-presentat
 import { shortTime } from "../debugger/debugger-presentation";
 import { type ConversationWork, type Routine, type RoutineRun, type TaskRunOutcome, type TaskRunSummary } from "@/lib/chat/conversation-work";
 import { outcomeLabel } from "@/components/agents/always-on-labels";
+import { eventWords } from "@/components/scheduler/event-task-model";
 import { seconds, type ProgressLook } from "./program-progress";
 import { whenChanges } from "@/lib/clock/use-now";
 import type { Text, Tone } from "./running-rows";
@@ -173,9 +174,9 @@ export function nextWakeOf(work: ConversationWork | null | undefined, active: bo
 
 export function routineSchedule(task: Routine, text: Text): string {
   const kind = task.reminder ? text("Reminder", "提醒") : text(...({
-    once: ["One-time", "一次性"], recurring: ["Recurring", "周期"], monitor: ["Monitor", "监控"], webhook: ["Webhook", "Webhook"],
+    once: ["One-time", "一次性"], recurring: ["Recurring", "周期"], monitor: ["Monitor", "监控"], event: ["Event", "事件"], webhook: ["Webhook", "Webhook"],
   }[task.type] as [string, string]));
-  const when = task.type === "webhook" ? text("when called", "被调用时")
+  const when = task.type === "event" ? eventWords(task.event, text) : task.type === "webhook" ? text("when called", "被调用时")
     : task.type === "once" ? (task.run_at ? new Date(task.run_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "")
       : task.cron || "";
   const watch = task.watch ? text(" · when its check changes", " · 检查结果变化时") : "";

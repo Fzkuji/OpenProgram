@@ -7,7 +7,8 @@
  * takes only a phrase that is said for this purpose ("allow once"): "yes" or
  * "okay" is asked again, since it can be meant for somebody else in the room.
  * What cannot be judged by ear stays on the screen: a critical operation, one
- * whose content is too long to be read out, a form, and an answer whose
+ * whose content is too long to be read out, a form, a protected form (what is
+ * said becomes text of the conversation), and an answer whose
  * delivery is not confirmed. An approval that stays there can still be denied
  * by voice. Pure, so tests load it as it is.
  */
@@ -195,7 +196,7 @@ export class SpokenRequest {
     this.info = info;
     this.decision = info.decision;
     this.questions = questionsOf(info.decision);
-    this.onScreen = Boolean(info.unconfirmed) || info.decision.kind === "form"
+    this.onScreen = Boolean(info.unconfirmed) || info.decision.kind === "form" || info.decision.kind === "secure_input"
       || (info.decision.kind === "approval" && !this.canBeHeard())
       || (info.decision.kind === "ask_many" && !this.questions.length);
   }
@@ -228,6 +229,11 @@ export class SpokenRequest {
     if (decision.kind === "form") {
       return `${decision.prompt}\n${text("This form is filled in on the screen. Say “skip” to leave it out.",
         "这个表单需要在屏幕上填写。说“跳过”可以略过。")}`;
+    }
+    if (decision.kind === "secure_input") {
+      return `${decision.prompt}\n${text(
+        "Type it into the protected form on the screen. Do not say it aloud. Say “skip” to leave it out.",
+        "请在屏幕上的受保护表单中输入，不要说出来。说“跳过”可以略过。")}`;
     }
     if (decision.kind === "approval") {
       const heading = title || decision.prompt;
@@ -265,7 +271,7 @@ export class SpokenRequest {
     if (REPEAT.has(key)) return { kind: "say", words: this.words(text) };
     if (this.info.unconfirmed) return this.notUnderstood(this.words(text));
     const { decision } = this;
-    if (decision.kind === "form") {
+    if (decision.kind === "form" || decision.kind === "secure_input") {
       return SKIP.has(key) ? { kind: "decline" } : this.notUnderstood(this.words(text));
     }
     if (decision.kind === "approval") {

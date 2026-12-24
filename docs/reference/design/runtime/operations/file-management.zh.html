@@ -256,7 +256,7 @@
 <tr><th scope="row">锁</th><td>建议锁只串行化配合的写入者。Windows 替换前关闭缺少删除共享的句柄并再次校验；没有操作系统级条件替换。</td></tr>
 <tr><th scope="row">先读</th><td>模型读原文件，再生成暂存版本。二进制读取返回类型和字节数。新文件无需先读。</td></tr>
 <tr><th scope="row">调用方</th><td>生成器都走这条路径；文本工具保留 write、edit、apply_patch，共用 prepare、commit、abort。<code translate="no">CheckpointStore</code> 持有状态；Review 和摘要是投影。</td></tr>
-<tr><th scope="row">不提供</th><td>Word 修订、PPT 可视差异、Office 语义差异、远程存储（声称可恢复前需要条件写入和可校验的版本 ID）、全盘扫描、轮询、插件注册表</td></tr>
+<tr><th scope="row">不提供</th><td>Word 修订、PPT 可视差异、Office 文件外观的差异（<a href="../programs/documents.zh.html#window">文字的差异</a>会显示）、远程存储（声称可恢复前需要条件写入和可校验的版本 ID）、全盘扫描、轮询、插件注册表</td></tr>
 </tbody>
 </table>
 </details>
@@ -621,7 +621,7 @@
 <tr><th scope="row">缓存、草稿</th><td><code translate="no">files-shared.ts</code>、IndexedDB、标签生命周期</td><td>只淘汰干净的 LRU 项。未保存草稿在重新加载、标签和项目切换后仍在。配额失败时原子保留旧草稿并提示。</td><td>协作、远程同步</td></tr>
 <tr><th scope="row">筛选 Review</th><td><code translate="no">turn_files/</code>、<code translate="no">ReviewTabPane</code></td><td>类别覆盖所有页。变化使游标和差异失效。后续 index 或 worktree 变化报告过期。</td><td>新的事实来源</td></tr>
 <tr><th scope="row">单一入口</th><td>文件模块调用图</td><td>没有全局队列、无 id 动作、界面直接调用 <code translate="no">turn_file_diff</code> 或旧回退</td><td>隐藏的兼容开关</td></tr>
-<tr><th scope="row">文档</th><td><code translate="no">write</code>、会话、历史</td><td>DOCX 和 PPTX 有版本；undo 和 reapply 字节一致；外部修改冲突；失败写入保留目标；文本写入仍有效</td><td>Office 差异</td></tr>
+<tr><th scope="row">文档</th><td><code translate="no">write</code>、会话、历史</td><td>DOCX 和 PPTX 有版本；undo 和 reapply 字节一致；外部修改冲突；失败写入保留目标；文本写入仍有效</td><td>外观的差异</td></tr>
 <tr><th scope="row">每种格式</th><td><code translate="no">FileViewer</code>、<code translate="no">DocumentWindow</code></td><td>真实文件，不用伪造的二进制：编辑、写回、重开、恢复。并发修改、中断写入、损坏、过大、取消、离线、项目移动、旧历史。</td><td>部分格式成功</td></tr>
 <tr><th scope="row">PDF</th><td>在真实外壳策略下</td><td>非空可选页面、剪贴板用例、侧栏、缩放、搜索、只读历史、批注保存且由独立解码器读出、失败保留、拒绝外部请求；在页面和 worker 没有原生 <code translate="no">toHex</code> 和 <code translate="no">Math.sumPrecise</code> 时同样通过</td><td>宽松测试页不能证明安装版行为</td></tr>
 <tr><th scope="row">崩溃</th><td>每个意图阶段</td><td>结束于 committed、rolled back 或按路径的 <code translate="no">recovery_required</code>；绝不虚假提交或覆盖外部写入</td><td></td></tr>
@@ -635,7 +635,7 @@
 <tr><th scope="row">已实现</th><td>日志、Undo、Revert、代码和对话 Rewind、三种 Review 范围、查询快照、请求身份、持久修改、有界缓存、草稿、统一文件窗口、History、格式适配器、可选 Office 安装、文档发布</td></tr>
 <tr><th scope="row" id="pdf-reading-status">PDF</th><td>阅读器、批注和运行兼容性已实现</td></tr>
 <tr><th scope="row" id="markdown-reading-status">Markdown</th><td>渲染和标题导航已实现；安装版验收待完成</td></tr>
-<tr><th scope="row">未实现</th><td>项目解绑及其草稿清理；Office 语义差异；远程条件存储</td></tr>
+<tr><th scope="row">未实现</th><td>项目解绑及其草稿清理；远程条件存储</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="../../ui/chat/chat-turn-visual-spec.zh.html">聊天轮次视觉规范</a></p>

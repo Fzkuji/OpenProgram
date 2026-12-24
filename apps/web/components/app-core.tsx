@@ -22,6 +22,9 @@ import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useSessionStore } from "@/lib/session-store";
 import { watchPrivateChats } from "@/lib/chat/private-chat-end";
 import { useRewindStore } from "@/lib/chat/rewind/rewind-store";
+import { useOwnComputers } from "@/lib/own-computers/own-computers";
+import { useReplyNote } from "@/lib/knowledge/note-from-reply";
+import { useShareDialog } from "@/lib/share/shared-links";
 import { isLocalConversation } from "@/lib/chat/run/local-running";
 import {
   installNativeWindowBridge,
@@ -33,7 +36,10 @@ import { markSessionReadLocally, windowVisibilityChanged } from "@/lib/net/ws/se
 import { completeTabRouteNavigation } from "@/lib/tabs/navigation/route";
 import { setNavigate } from "@/lib/nav/navigate";
 import { startAttentionBridge } from "@/lib/desktop/attention";
+import { showNamedConversation } from "@/lib/desktop/small-window-holders";
 import { useAppLanguage } from "@/lib/desktop/use-app-language";
+import { useInterfaceSync } from "@/lib/interface-view/use-interface-sync";
+import { openChatLink } from "@/lib/chat/chat-link/open-chat-link";
 import { openSession, reopenActiveSessionRoute } from "@/lib/tabs/navigation/open-session";
 import { renderHistoryGraph } from "@/lib/runtime-bridge/dag";
 import { initOverlayScrollbars } from "@/lib/runtime-bridge/dom/scrollbar";
@@ -57,6 +63,7 @@ const WARM_ROUTES = [
   "/history",
   "/chats",
   "/projects",
+  "/research",
   "/settings/machines",
   "/settings/voice",
   "/settings/keyboard",
@@ -71,12 +78,23 @@ const WARM_ROUTES = [
   "/settings/import",
   "/settings/hooks",
   "/settings/backup",
+  "/settings/storage",
+  "/settings/shares",
   "/mcp",
   "/plugins",
+  "/knowledge",
 ];
 
 const VersionNotices = dynamic(
   () => import("./settings/version-notices").then((m) => m.VersionNotices),
+  { ssr: false },
+);
+const DiskNotices = dynamic(
+  () => import("./settings/disk-notices").then((m) => m.DiskNotices),
+  { ssr: false },
+);
+const ViewQuestion = dynamic(
+  () => import("./interface-view/view-question").then((m) => m.ViewQuestion),
   { ssr: false },
 );
 /** A tab pane whose code is still on its way: the empty pane, no text. Read
@@ -87,6 +105,9 @@ export const FileTabPane = shellPart(() => import("./center-tabs/files/file-tab-
 export const ReviewTabPane = shellPart(() => import("./center-tabs/review/review-tab-pane").then((m) => m.ReviewTabPane), PENDING_PANE);
 // Opened by a click: read ahead with the panes.
 const RewindDialog = shellPart(() => import("./chat/rewind/rewind-dialog").then((m) => m.RewindDialog));
+const ContinueElsewhere = shellPart(() => import("./own-computers/continue-dialog").then((m) => m.ContinueElsewhere));
+const ShareDialog = shellPart(() => import("./share/share-dialog").then((m) => m.ShareDialog));
+const ReplyNoteDialog = dynamic(() => import("./knowledge/reply-note-dialog").then((m) => m.ReplyNoteDialog), { ssr: false });
 const RewindPicker = shellPart(() => import("./chat/rewind/rewind-picker").then((m) => m.RewindPicker));
 
 export function isChatRoute(pathname: string) {
@@ -105,8 +126,9 @@ export function useAppCore(): string {
   pathnameRef.current = pathname;
 
   // Desktop notifications open their session; keep-awake follows running sessions.
-  useEffect(() => startAttentionBridge(openSession), []);
+  useEffect(() => startAttentionBridge((sessionId) => { void showNamedConversation(sessionId, openSession); }), []);
   useAppLanguage();
+  useInterfaceSync();
   useEffect(() => { installNativeWindowBridge(); }, []);
 
   // CLI / deep-link session launch (`/chat?open_session=<id>`): strip the query
@@ -120,6 +142,17 @@ export function useAppCore(): string {
     const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
     window.history.replaceState(window.history.state, "", nextUrl);
     openSession(sessionId);
+  }, []);
+
+  // A link that prepares a new conversation (`/chat?new=1&message=…`): the query leaves the
+  // address first, so a reload does not prepare it again.
+  useEffect(() => {
+    if (window.location.pathname !== "/chat" || !new URLSearchParams(window.location.search).has("new")) return;
+    const link = window.location.href;
+    const url = new URL(link);
+    for (const key of ["new", "message", "project", "model"]) url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    void openChatLink(link);
   }, []);
 
   // Background warm-up. Wait until startup settles, then pace the shell parts and
@@ -347,6 +380,9 @@ export function AfterStartup({ now = false, children }: { now?: boolean; childre
 export function AppNotices() {
   const hasRewindFlow = useRewindStore((s) => Boolean(s.flow));
   const hasRewindPicker = useRewindStore((s) => Boolean(s.picker));
+  const continues = useOwnComputers((s) => Boolean(s.asked) || s.followed.length > 0);
+  const sharing = useShareDialog((s) => s.target !== null);
+  const addingNote = useReplyNote((s) => s.text !== null);
   return (
     <>
       <ToastHost />
@@ -354,9 +390,14 @@ export function AppNotices() {
       <AfterStartup>
         <BuiltinAgentLanguage />
         <VersionNotices />
+        <DiskNotices />
+        <ViewQuestion />
       </AfterStartup>
+      {continues ? <ContinueElsewhere /> : null}
       {hasRewindFlow ? <RewindDialog /> : null}
       {hasRewindPicker ? <RewindPicker /> : null}
+      {sharing ? <ShareDialog /> : null}
+      {addingNote ? <ReplyNoteDialog /> : null}
       <ReportProblem />
     </>
   );

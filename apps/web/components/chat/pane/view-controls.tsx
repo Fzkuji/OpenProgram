@@ -103,9 +103,11 @@ export const ViewControls = memo(function ViewControls({
       </div>
     ) : null}
     <div className="chat-view-controls">
+      {/* The context graph is for the full view; the way back out of it stays. */}
       <HoverTip label={toggleLabel} side="bottom">
         <button
           type="button"
+          data-technical={dagView ? undefined : ""}
           className="chat-view-control-btn"
           id={boundTabId ? undefined : "sessionPerspectiveToggle"}
           data-session-id={sessionId}

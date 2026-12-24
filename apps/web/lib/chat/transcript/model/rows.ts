@@ -193,6 +193,10 @@ export interface ChatMsg {
   /** User rows: the message that set a Goal (``/goal <objective>``); the
    *  bubble labels it Goal. Its content is the objective alone. */
   startsGoal?: boolean;
+  /** User rows: the message went to several models. `id` is the first one's
+   *  message, which alone names the `columns` and the one `taken` over
+   *  (lib/chat/compare/compare-models.ts). */
+  compare?: { id: string; columns?: { model: string; effort?: string }[]; taken?: number };
   /** On a reply a restart cut off: the reply that continues it, which
    *  draws both (lib/chat/transcript/restart-continuation.ts). */
   continuedBy?: string;

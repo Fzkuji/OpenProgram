@@ -60,7 +60,8 @@ def active_secret_redaction_scope(
         _ACTIVE_RUNTIME_SECRETS.reset(token)
 
 
-def _scrub_active_secrets(text: str, replacement: str = PLACEHOLDER) -> str:
+def remove_active_secrets(text: str, replacement: str = PLACEHOLDER) -> str:
+    """``text`` without the values of the :func:`active_secret_redaction_scope` it runs in."""
     active = _ACTIVE_RUNTIME_SECRETS.get()
     if not active or not text:
         return text
@@ -120,7 +121,7 @@ def remove_secret_values(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [remove_secret_values(item) for item in value]
     if isinstance(value, str):
-        cleaned = _scrub_active_secrets(value)
+        cleaned = remove_active_secrets(value)
         for pattern in _SECRET_VALUE_PATTERNS:
             cleaned = pattern.sub(
                 lambda match: (
@@ -134,6 +135,20 @@ def remove_secret_values(value: Any) -> Any:
             )
         return found_removed(cleaned)
     return value
+
+
+#: As in ``_SECRET_VALUE_PATTERNS``, for prose, where "the key idea" and "basic usage" are words:
+#: what follows the word has to be as long as a token and to hold a digit (or a mark, after "bearer").
+_SECRET_IN_PROSE = re.compile(
+    r"(?i)\b(?:bearer\s+(?=\S*[\d_.\-])[\w.:\-~+/]{8,}|(?:basic|bot|token|key)\s+(?=\S*\d)[\w.:\-~+/]{16,})=*")
+
+
+def remove_secrets_from_prose(text: str) -> str:
+    """:func:`remove_secret_values` for a text somebody reads: a message, a title, a tool's output."""
+    cleaned = _SECRET_IN_PROSE.sub(PLACEHOLDER, remove_active_secrets(text))
+    _, sk_key, parameter, credentials = _SECRET_VALUE_PATTERNS
+    cleaned = parameter.sub(lambda match: match[1] + PLACEHOLDER, sk_key.sub(PLACEHOLDER, cleaned))
+    return found_removed(credentials.sub(lambda match: f"{match[1]}{PLACEHOLDER}@", cleaned))
 
 
 def is_secret_field_name(value: Any) -> bool:
@@ -179,7 +194,7 @@ def remove_secrets(text: str, replacement: str = "[secret removed]") -> str:
     for it back. Emails are not secrets and stay."""
     if not text or len(text) < 12:
         return text
-    text = _scrub_active_secrets(text, replacement)
+    text = remove_active_secrets(text, replacement)
     shapes = shapes_in(text)
     text = found_removed(text, replacement, shapes)
     for shape in shapes:
@@ -322,6 +337,8 @@ __all__ = [
     "found_removed",
     "is_secret_field_name",
     "redact_pii_and_secrets",
+    "remove_active_secrets",
     "remove_secret_values",
     "remove_secrets",
+    "remove_secrets_from_prose",
 ]

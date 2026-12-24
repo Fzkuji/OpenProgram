@@ -189,19 +189,22 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 </details>
 
 <h2 id="data-and-removal">Remove</h2>
+<p><code translate="no">openprogram uninstall</code> removes a terminal install: it stops the background service and removes its start at login, gives connected apps their own settings back, and removes the command and the downloaded versions, unless an App still uses them.</p>
+<p>It asks whether to keep your data and names the folder; keeping is the default, and <code translate="no">--yes</code> alone keeps it. Deleting takes the typed word <code translate="no">DELETE</code>, or <code translate="no">--remove-data</code>.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Installed as</th><th scope="col">Remove</th></tr></thead>
 <tbody>
-<tr><th scope="row">Connected apps, first</th><td>Run <code translate="no">openprogram gateway disconnect-all</code>: Claude Desktop, Claude Code and every other app connected to OpenProgram's models get their own settings and sign-in back. Uninstalling the Windows App does this by itself</td></tr>
+<tr><th scope="row">Connected apps, first</th><td>Run <code translate="no">openprogram gateway disconnect-all</code>: Claude Desktop, Claude Code and every other app connected to OpenProgram's models get their own settings and sign-in back. <code translate="no">openprogram uninstall</code> and uninstalling the Windows App do this by themselves</td></tr>
 <tr><th scope="row">macOS App</th><td><code translate="no">OpenProgram.app</code></td></tr>
-<tr><th scope="row">Windows App</th><td>Uninstall from <strong>Installed apps</strong>. It asks whether to also delete <code translate="no">%APPDATA%\openprogram-desktop</code>, which holds the only copy of unsaved file edits, unsent messages, bookmarks, appearance and other App preferences, browsing history and the sign-ins in browser tabs. Another OpenProgram App installed for the same user uses the same folder. The default answer is No, and a silent uninstall keeps the folder. <strong>Open with OpenProgram</strong> in the Explorer menu and the start at sign-in are removed.</td></tr>
+<tr><th scope="row">Windows App</th><td>Uninstall from <strong>Installed apps</strong>. It asks whether to keep your data in <code translate="no">%USERPROFILE%\.openprogram</code>, and deletes it only after a second question; while another install uses the folder it is kept without one. It is also kept, with a message, while an app could not be disconnected. Every default answer keeps the data, and so does a silent uninstall. <strong>Open with OpenProgram</strong> in the Explorer menu and the start at sign-in are removed</td></tr>
+<tr><th scope="row">The App's own folder on Windows</th><td>The uninstaller also asks whether to delete <code translate="no">%APPDATA%\openprogram-desktop</code>, which holds the only copy of unsaved file edits, unsent messages, bookmarks, appearance and other App preferences, browsing history and the sign-ins in browser tabs. Another OpenProgram App installed for the same user uses the same folder.</td></tr>
 <tr><th scope="row">Linux deb</th><td><code translate="no">sudo apt remove openprogram-desktop</code></td></tr>
 <tr><th scope="row">Linux AppImage</th><td>The <code translate="no">.AppImage</code> file</td></tr>
-<tr><th scope="row">macOS, Linux terminal install</th><td><code translate="no">~/.local/bin/openprogram</code> and <code translate="no">~/.openprogram/runtime/cli</code></td></tr>
-<tr><th scope="row">Windows terminal install</th><td>Run <code translate="no">openprogram worker uninstall</code>, then <code translate="no">openprogram stop</code>. Delete <code translate="no">%LOCALAPPDATA%\OpenProgram\bin</code> and <code translate="no">%USERPROFILE%\.openprogram\runtime</code>, and take the first folder out of the user <code translate="no">PATH</code>. Keep <code translate="no">runtime</code> if the Windows App stays installed: it runs from the same folder.</td></tr>
-<tr><th scope="row">User data</th><td>Back up, then purge <code translate="no">~/.openprogram</code> explicitly</td></tr>
+<tr><th scope="row">macOS, Linux terminal install</th><td><code translate="no">openprogram uninstall</code></td></tr>
+<tr><th scope="row">Windows terminal install</th><td><code translate="no">openprogram uninstall</code>. The versions in <code translate="no">%USERPROFILE%\.openprogram\runtime</code> go a few seconds after the command has ended, because it runs from them; they stay while the Windows App is installed, which runs from the same folder.</td></tr>
+<tr><th scope="row">User data</th><td><code translate="no">openprogram uninstall --remove-data</code>, before an App is removed that has no command of its own. Or <a href="../server/backup.html">back up</a> and delete <code translate="no">~/.openprogram</code> yourself</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">~/.openprogram</code> holds configuration, sessions, logs, Programs and caches. Replacing or removing the application does not delete it.</p>
+<p class="note"><code translate="no">~/.openprogram</code> holds configuration, sessions, logs, Programs and caches. Replacing the application does not delete it, and removing it only when you say so. The folder of another <a href="profiles.html">profile</a> always stays. <a href="../server/storage.html">Storage</a> shows what it holds.</p>
 
 <p class="next"><a href="upgrade.html">Upgrade</a> · <a href="profiles.html">Profiles</a>: isolated state directories</p>

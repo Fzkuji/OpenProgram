@@ -76,10 +76,12 @@ def _cmd_add(
         )
     except (WorktreeError, ValueError) as exc:
         return emit_error(str(exc), as_json=as_json)
+    from openprogram.interfaces.cli.commands.conversations.project_folder import prepare_made_worktree
     if as_json:
-        emit_json(wt.to_dict())
+        emit_json({**wt.to_dict(), "prepare": prepare_made_worktree(wt.worktree_path, follow_output=False)})
     else:
-        print(f"Created worktree {wt.id} on branch {wt.branch_name} ({wt.worktree_path})")
+        print(f"Created worktree {wt.id} on branch {wt.branch_name} ({wt.worktree_path})", flush=True)
+        prepare_made_worktree(wt.worktree_path, follow_output=True)
     return 0
 
 

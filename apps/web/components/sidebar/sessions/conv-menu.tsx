@@ -15,8 +15,8 @@
  * every row and the rows grouped by purpose — this chat's name and pin,
  * where it lives, sharing it, archiving or deleting it. Items mirror
  * Claude.ai's conversation menu, minus the ones we have no backing infra
- * for (Open in / Mark as read / Share). While the menu is open, R / P /
- * C / A / D fire Rename / Pin / Copy link / Archive / Delete
+ * for (Open in / Mark as read). While the menu is open, R / P / C / S /
+ * A / D fire Rename / Pin / Copy link / Share / Archive / Delete
  * (menu-local, see onKeyDown — it runs before Radix's typeahead, which
  * it replaces in the top-level menu); each row shows its key as a badge.
  * Rows are the shared menu row (components/ui/menu/menu-parts.tsx).
@@ -25,9 +25,12 @@
 import { MachineGroupLabel } from "@/components/machines/machine-group-label";
 import { useMachines } from "@/lib/machines/store";
 import { machineSections } from "@/lib/projects/machine-sections";
+import type { ExportFormat } from "@/lib/chat/export-conversation";
 import type { MoveTarget } from "./list-context";
 import { MenuRow, type MenuGlyph, type MenuKeys } from "@/components/ui/menu/menu-parts";
 
+import { useContinueElsewhere } from "@/lib/own-computers/use-continue-elsewhere";
+import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
@@ -52,6 +55,8 @@ export interface ConvMenuConv {
   pinned?: boolean;
   archived?: boolean;
   group?: string;
+  /** The other computer it is on. */
+  machine_id?: string | null;
 }
 
 export interface ConvMenuProps {
@@ -71,7 +76,11 @@ export interface ConvMenuProps {
   onNewGroup?: () => void;
   onCopyLink: () => void;
   /** Download the session as a file; the format picks the renderer. */
-  onExport: (format: "md" | "html") => void;
+  onExport: (format: ExportFormat) => void;
+  /** Share by a link this computer serves. Left out where a chat has none. */
+  onShare?: () => void;
+  /** Ask the chat to write its work down as a routine. */
+  onSaveRoutine?: () => void;
   onDelete: () => void;
   onClose: () => void;
 }
@@ -109,10 +118,14 @@ export function ConvMenu({
   onMoveToProject,
   onCopyLink,
   onExport,
+  onShare,
+  onSaveRoutine,
   onDelete,
   onClose,
 }: ConvMenuProps) {
   const { t } = useTranslation();
+  const smallWindow = useSmallWindowAction();
+  const elsewhere = useContinueElsewhere(conv.id, conv);
 
   function run(fn: () => void) {
     fn();
@@ -125,8 +138,8 @@ export function ConvMenu({
     // inside a submenu (its keys bubble here through the React tree).
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (!e.currentTarget.contains(e.target as Node)) return;
-    const action = ({ r: onRename, p: onTogglePin, c: onCopyLink, a: onToggleArchive, d: onDelete } as
-      Record<string, () => void>)[e.key.toLowerCase()];
+    const action = ({ r: onRename, p: onTogglePin, c: onCopyLink, s: onShare, a: onToggleArchive, d: onDelete } as
+      Record<string, (() => void) | undefined>)[e.key.toLowerCase()];
     if (action) { e.preventDefault(); run(action); }
   }
 
@@ -141,6 +154,10 @@ export function ConvMenu({
         onSelect={onTogglePin}
       />
 
+      {smallWindow && !smallWindow.small ? (
+        <MenuItem glyph="pip-2" label={smallWindow.label} onSelect={() => smallWindow.run(conv.id)} />
+      ) : null}
+
       {/* Dragging the row onto a project header does the same thing. */}
       {projects && onMoveToProject && projects.length > 0 && (
         <>
@@ -154,10 +171,10 @@ export function ConvMenu({
       <DropdownMenuSeparator className={MENU_SEPARATOR} />
 
       <MenuItem glyph="link" label={t("sidebar.copy_link")} keys={{ key: "C" }} onSelect={onCopyLink} />
-      <Submenu glyph="file-download" label={t("sidebar.export")}>
-        <MenuItem glyph="file-text" label={t("sidebar.export_markdown")} onSelect={() => onExport("md")} />
-        <MenuItem glyph="code-square" label={t("sidebar.export_html")} onSelect={() => onExport("html")} />
-      </Submenu>
+      {onShare ? <MenuItem glyph="square-share-line" label={t("sidebar.share")} keys={{ key: "S" }} onSelect={onShare} /> : null}
+      <ExportSubmenu onExport={onExport} />
+      {elsewhere ? <MenuItem glyph="monitor" label={elsewhere.label} onSelect={elsewhere.run} /> : null}
+      {onSaveRoutine ? <MenuItem glyph="restart" label={t("sidebar.save_routine")} onSelect={onSaveRoutine} /> : null}
 
       <DropdownMenuSeparator className={MENU_SEPARATOR} />
 
@@ -169,6 +186,18 @@ export function ConvMenu({
       />
       <MenuItem glyph="trash-bin-trash" label={t("sidebar.delete")} keys={{ key: "D" }} danger onSelect={onDelete} />
     </MenuContent>
+  );
+}
+
+/** A chat as a file, in the format chosen. The chat pane's own menu has it too. */
+export function ExportSubmenu({ onExport }: { onExport: (format: ExportFormat) => void }) {
+  const { t } = useTranslation();
+  return (
+    <Submenu glyph="file-download" label={t("sidebar.export")}>
+      <MenuItem glyph="file-text" label={t("sidebar.export_markdown")} onSelect={() => onExport("md")} />
+      <MenuItem glyph="code-square" label={t("sidebar.export_html")} onSelect={() => onExport("html")} />
+      <MenuItem glyph="printer" label={t("sidebar.export_pdf")} onSelect={() => onExport("pdf")} />
+    </Submenu>
   );
 }
 

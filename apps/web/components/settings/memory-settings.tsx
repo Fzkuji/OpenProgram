@@ -17,6 +17,7 @@ import { MEMORY_STATUS_URL, SETTINGS_URL } from "@/lib/settings/settings-urls";
 import type { Model } from "@/lib/types";
 import styles from "./memory-settings.module.css";
 import { SettingsPage, SettingsRow, SettingsSection } from "./settings-ui";
+import { SchemaSettings } from "./sections/schema-settings";
 
 type SettingRow = {
   key: string;
@@ -257,6 +258,10 @@ export function MemorySettings() {
             {memoryStatus ? <span className={styles.pathValue}>{memoryStatus.workspace_path || "~/.openprogram/memory"}</span> : null}
           </SettingsRow>
         </SettingsSection>
+        <SchemaSettings group="Knowledge" title={text("Knowledge", "知识库")} description={text(
+          "The collections themselves are on the Knowledge page, under Abilities.",
+          "知识库本身在“能力”下的“知识库”页面中管理。",
+        )} />
     </SettingsPage>
   );
 }

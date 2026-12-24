@@ -70,6 +70,9 @@ class AgentLoopConfig(SimpleStreamOptions):
     # by the loop: the turn's later requests go to it first.
     backup_models: list[Any] = Field(default_factory=list)
     answering_model: Any = None
+    # The model named answers or fails: neither of the above and no fallback
+    # model of the person takes over (a column of a model comparison).
+    only_this_model: bool = False
 
     # Caller-set cap on inner loop rounds (one round = one model call
     # plus its tool executions). ``None`` = unbounded (chat turns).

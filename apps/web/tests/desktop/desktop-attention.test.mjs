@@ -40,6 +40,9 @@ registerHooks({
     if (specifier === "@/lib/desktop/bridge/bridge-api") {
       return { url: stub(`export const desktopBridge = () => globalThis.window?.openprogramDesktop ?? null;`), shortCircuit: true };
     }
+    if (specifier === "@/lib/interface-view/personal-cover") {
+      return { url: stub(`export const withoutPersonal = (text) => globalThis.hiddenName ? text.replaceAll(globalThis.hiddenName, "•••") : text;`), shortCircuit: true };
+    }
     if (specifier === "@/lib/i18n") {
       return { url: new URL("../../lib/i18n/index.ts", import.meta.url).href, shortCircuit: true };
     }
@@ -129,6 +132,15 @@ test("failed turns and questions carry what happened", () => {
   assert.equal(notified.filter((n) => n.key === "question:q1").length, 1);
   attention.reportAttention({ kind: "system_access", sessionId: "unknown", key: "system-access:w1" });
   assert.equal(notified.at(-1).title, "OpenProgram", "a session without a loaded title falls back to the app name");
+  stop();
+});
+
+test("a notification names nobody while personal information is hidden", () => {
+  const stop = attention.startAttentionBridge(() => {});
+  globalThis.hiddenName = "anna@example.com";
+  attention.reportAttention({ kind: "needs_input", sessionId: "s1", key: "question:hidden", detail: "Send it to anna@example.com?" });
+  delete globalThis.hiddenName;
+  assert.match(notified.at(-1).body, /Send it to •••\?/);
   stop();
 });
 

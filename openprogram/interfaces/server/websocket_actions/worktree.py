@@ -289,6 +289,10 @@ def create_branch_worktree(session_id: str, branch_id: str | None, label: str = 
         )
     except WorktreeError as exc:
         return {"worktree": None, "error": str(exc)}
+    from openprogram.host.project_commands import folder_in_worktree
+    from openprogram.interfaces.server.routes.project_folder import prepare_worktree
+    from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
+    prepare_worktree(session_id, folder_in_worktree(wt.worktree_path, wt.source_repo, project_workdir_for(session_id)))
     return {"worktree": wt.to_dict(), "error": None}
 
 

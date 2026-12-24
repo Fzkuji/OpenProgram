@@ -1,0 +1,32 @@
+<title>选中文字工具栏</title>
+<meta name="description" content="在任何程序中选中文字后，用旁边的小工具栏翻译、解释、改写或提问。打开后才会出现。">
+<h1>选中文字工具栏</h1>
+<p>桌面 App 在 Windows、macOS 和 Linux 上提供此功能。在任何程序中用鼠标选中文字后，旁边会出现一个小工具栏。它默认关闭：在<strong>设置 → 通用 → 选中文字工具栏</strong>或托盘图标的菜单中打开。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">按钮</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">翻译</th><td>显示译文，译为界面语言或你设置的语言。可以<strong>复制</strong>，或<strong>替换选中的文字</strong></td></tr>
+<tr><th scope="row">解释</th><td>显示简短的解释</td></tr>
+<tr><th scope="row">改写</th><td>打开<a href="voice-input.zh.html#any-program">改写选中的文字</a>的输入框：输入或说出要怎样修改</td></tr>
+<tr><th scope="row">提问</th><td>打开快捷悬浮输入，并附上这段文字</td></tr>
+<tr><th scope="row">⋯</th><td><strong>不在</strong>当前程序<strong>中显示</strong>、<strong>关闭选中文字工具栏</strong>、<strong>设置</strong></td></tr>
+</tbody>
+</table>
+<p>点击别处、切换到其他程序、按 <strong>×</strong> 或等待十秒后，工具栏消失。回答会一直显示，直到选中其他文字，或按 <strong>×</strong> 或 <kbd>Esc</kbd> 关闭；关闭也会结束仍在进行的请求。</p>
+<p>不用鼠标时，可在<strong>设置 → 快捷键</strong>中设置<strong>打开选中文字工具栏</strong>；工具栏关闭时这个按键也有效。</p>
+
+<h2>读取什么，在哪里可用</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">问题</th><th scope="col">回答</th></tr></thead>
+<tbody>
+<tr><th scope="row">哪些内容离开电脑</th><td>按下按钮前没有任何内容。按下后，选中的文字会发给最近使用的模型</td></tr>
+<tr><th scope="row">读取什么</th><td>工具栏打开期间，读取鼠标的位置和按键，以及你用鼠标选中的文字。不发送按键，也不使用剪贴板。密码框不报告内容</td></tr>
+<tr><th scope="row">在哪里不显示</th><td>列表中的程序，不会读取你在那里选中的文字，只有快捷键有效。列表中的 <strong>Word</strong> 也表示 Microsoft Word。常见的密码管理器一开始就在列表中</td></tr>
+<tr><th scope="row">在终端中替换</th><td>只把单行文字写到提示符处。多行文字改为复制，因为终端会执行它们</td></tr>
+<tr><th scope="row">没有出现</th><td>该程序不向辅助技术报告选区。可以复制文字后使用快捷悬浮输入</td></tr>
+<tr><th scope="row">macOS</th><td>在<strong>辅助功能</strong>中允许 OpenProgram</td></tr>
+<tr><th scope="row">Linux</th><td>在 X11 下可用。Wayland 下程序无法读取其他程序的选区，设置中会说明</td></tr>
+</tbody>
+</table>
+<p>浏览器中的页面、手机和终端看不到其他程序，因此工具栏需要桌面 App。退出 App 后工具栏停止工作。</p>
+<p class="next">接下来：<a href="desktop.zh.html#quick-entry">快捷悬浮输入</a>、<a href="voice-input.zh.html#any-program">在任何程序中听写</a></p>

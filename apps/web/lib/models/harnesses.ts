@@ -123,6 +123,11 @@ export function harnessOf(provider: string | null | undefined): string | null {
     ?? provider?.match(ADDED_PROVIDER)?.[1] ?? null;
 }
 
+/** Agents that take no MCP server for a session, so they are given none of OpenProgram's tools,
+ *  the search of the knowledge collections among them (runtime/harnesses/host_tools.py). */
+export const withoutHostTools = (harness: string | null | undefined): boolean =>
+  harness === "cursor" || harness === "antigravity" || harness === "pi";
+
 /** The agent's own logo for a harness or its provider: the Harness chip,
  *  its menu and the sidebar's mark of a conversation running there. */
 const AGENT_LOGOS: Record<string, string> = {

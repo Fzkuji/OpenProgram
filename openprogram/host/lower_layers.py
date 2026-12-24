@@ -9,7 +9,8 @@ own, filled in here:
   the sandbox is in force and can run here, and the folder Git Bash calls
   ``/tmp``;
 * ``state.host_facts`` — machines and their folders, what the sandbox
-  refuses to read and running a command in the sandbox where there is one;
+  refuses to read, running a command in the sandbox where there is one and
+  a request to the API of a server that hosts repositories;
 * ``state.setting_rules`` — the checks of the settings the host owns: the
   Web bind host and Origins, the outbound URL policy and the sandbox's
   domain map.
@@ -98,6 +99,18 @@ def _read_violation(path: str) -> str | None:
     return sandbox.validate_read_path(path)
 
 
+def _git_host_request(*args: Any, **options: Any) -> tuple[int, dict[str, str], bytes]:
+    from openprogram.host.security import git_host_http
+
+    return git_host_http.request(*args, **options)
+
+
+def _leave_folder(folder: str) -> None:
+    from openprogram.host import project_commands
+
+    project_commands.leave_folder(folder)
+
+
 def _validate_web_bind_host(value: Any) -> str | None:
     from openprogram.host.security.backend_endpoint import OwnerAuthError, canonicalize_bind_host
 
@@ -154,6 +167,8 @@ def register() -> None:
         file_there=_file_there,
         read_violation=_read_violation,
         command_runs=_command_runs,
+        git_host_request=_git_host_request,
+        leave_folder=_leave_folder,
     )
     setting_rules.register("web.host", validate=_validate_web_bind_host)
     setting_rules.register("web.allowed_origins", validate=_validate_web_origins)

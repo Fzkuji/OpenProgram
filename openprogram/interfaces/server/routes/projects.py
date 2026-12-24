@@ -288,6 +288,9 @@ def register(app) -> None:
             "action": action,
             **data,
         })
+        from openprogram.programs.tools.planning.work_board import tasks
+
+        tasks.changed(project_id)
 
     def _validate_str_list(value: Any, field_name: str) -> tuple[str, ...]:
         if value is None:
@@ -420,7 +423,7 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/work-board/items", openapi_extra=_openapi_body(WorkBoardItemCreateRequest))
     async def post_work_board_item(project_id: str, request: Request):
-        _, auth_err = _require_project_owner(request, project_id=project_id)
+        actor, auth_err = _require_project_owner(request, project_id=project_id)
         if auth_err is not None:
             return auth_err
         try:
@@ -438,6 +441,12 @@ def register(app) -> None:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
         def _create():
+            from openprogram.programs.tools.planning.work_board.tasks import OWN_FIELDS
+            from openprogram.state.authority import is_scoped_principal
+
+            if own := sorted(OWN_FIELDS & set(metadata or {})):
+                raise ValueError(f"metadata fields of the board itself: {', '.join(own)}")
+            held = {"hold": True} if is_scoped_principal(actor) else {}
             board = work_board_for_project(project_id)
             return board.create_item(
                 title,
@@ -445,7 +454,7 @@ def register(app) -> None:
                 priority=priority,
                 parent_id=body.get("parent_id"),
                 required_skills=required_skills,
-                metadata=metadata,
+                metadata={**(metadata or {}), **held},
                 depends_on=depends_on,
             )
 
@@ -509,7 +518,11 @@ def register(app) -> None:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
         def _transition():
+            from openprogram.programs.tools.planning.work_board.tasks import lease_refusal
+
             board = work_board_for_project(project_id)
+            if refusal := lease_refusal(board, item_id):
+                raise ValueError(refusal)
             return board.transition(
                 item_id,
                 status,

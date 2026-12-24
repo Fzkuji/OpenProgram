@@ -1,7 +1,9 @@
-"""Resolve a PR reference (``123`` / ``#123`` / a GitHub PR URL) into a
-local branch, ready for ``worktree_create``.
+"""Resolve a PR reference (``123`` / ``#123`` / ``!123`` / the address of a
+pull or merge request) into a local branch, ready for ``worktree_create``.
 
-Two fetch paths, chosen by ``gh pr view --json isCrossRepository``:
+A GitLab server has every merge request under ``merge-requests/<n>/head``, so
+plain git fetches it, with git's own sign-in. For GitHub there are two fetch
+paths, chosen by ``gh pr view --json isCrossRepository``:
 
   * same-repo PR — the head branch already exists on ``origin``; a
     plain ``git fetch origin <branch>:<local_branch>`` gets it.
@@ -10,7 +12,7 @@ Two fetch paths, chosen by ``gh pr view --json isCrossRepository``:
     works against GitHub's synthetic per-PR ref without needing the
     fork as a remote (the same trick ``gh pr checkout`` uses).
 
-Requires the ``gh`` CLI, authenticated (``gh auth login``) — used only
+GitHub requires the ``gh`` CLI, authenticated (``gh auth login``) — used only
 to look up the PR's metadata (``headRefName`` / cross-repo flag), not
 to do the fetch itself.
 """
@@ -31,6 +33,8 @@ _GIT_TIMEOUT_SECS = 60.0
 _PR_URL_RE = re.compile(
     r"^https?://(?:www\.)?github\.com/[^/\s]+/[^/\s]+/pull/(\d+)(?:[/?#].*)?$"
 )
+# https://<GitLab server>[/<folder>]/<group>/<project>/-/merge_requests/<number>[...]
+_MR_URL_RE = re.compile(r"^https?://[^/\s]+/\S+?/-/merge_requests/(\d+)(?:[/?#].*)?$")
 
 
 class PrRefError(Exception):
@@ -40,23 +44,24 @@ class PrRefError(Exception):
 
 
 def parse_pr_ref(ref: str) -> int:
-    """Parse ``123`` / ``#123`` / a GitHub PR URL into a PR number.
+    """Parse ``123`` / ``#123`` / ``!123`` / the address of a pull or merge request into its number.
 
     Raises :class:`PrRefError` with a clear message on anything else.
     """
     text = (ref or "").strip()
     if not text:
         raise PrRefError("empty PR reference")
-    m = _PR_URL_RE.match(text)
+    m = _PR_URL_RE.match(text) or _MR_URL_RE.match(text)
     if m:
         return int(m.group(1))
-    if text.startswith("#"):
+    if text.startswith(("#", "!")):
         text = text[1:]
     if text.isdigit():
         return int(text)
     raise PrRefError(
-        f"invalid_pr_ref: {ref!r} is not a PR number, '#number', or a "
-        "GitHub PR URL (https://github.com/<owner>/<repo>/pull/<number>)"
+        f"invalid_pr_ref: {ref!r} is not a PR number, '#number', '!number', or a "
+        "PR URL (https://github.com/<owner>/<repo>/pull/<number>, "
+        "https://gitlab.com/<group>/<project>/-/merge_requests/<number>)"
     )
 
 
@@ -120,6 +125,16 @@ def _run_git(*args: str, cwd: str) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def _merge_request_remote(place, source_repo: str, remote: str) -> str:
+    """Where GitLab has the merge request: the project a fork came from, else ``remote``."""
+    from openprogram.state.worktree import folder_git, merge_requests
+
+    try:
+        return merge_requests.upstream(place, source_repo) or remote
+    except folder_git.FolderGitError:
+        return remote  # not signed in: git may be, and most projects are no forks
+
+
 def fetch_pr_branch(
     pr_number: int, *, source_repo: str, local_branch: str, remote: str = "origin",
 ) -> PrInfo:
@@ -130,11 +145,24 @@ def fetch_pr_branch(
     Fork PR: ``git fetch <remote> pull/<n>/head:<local_branch>`` — the
     GitHub-provided synthetic ref, avoiding the need to register the
     fork as a remote (mirrors ``gh pr checkout``).
+    GitLab: ``git fetch <remote> merge-requests/<n>/head:<local_branch>``,
+    from the project a fork came from when ``<remote>`` is that fork.
 
     Raises :class:`PrRefError` on any failure. Does not create the
     worktree itself — callers pass ``local_branch`` as
     ``WorktreeManager.create_worktree``'s ``base_ref``.
     """
+    from openprogram.state.worktree import git_hosts
+
+    place = git_hosts.of_folder(source_repo)
+    if not git_hosts.is_supported(place):
+        raise PrRefError(f"{git_hosts.unsupported(place)}; fetch its branch with git instead")
+    if place.kind == git_hosts.GITLAB:
+        refspec = f"merge-requests/{pr_number}/head:{local_branch}"
+        rc, out, err = _run_git("fetch", _merge_request_remote(place, source_repo, remote), refspec, cwd=source_repo)
+        if rc != 0:
+            raise PrRefError(f"git fetch failed for merge request !{pr_number}: {err.strip() or out.strip()}")
+        return PrInfo(number=pr_number, head_ref_name=local_branch, is_cross_repository=False, head_owner=None)
     info = fetch_pr_info(pr_number, cwd=source_repo)
     if info.is_cross_repository:
         refspec = f"pull/{pr_number}/head:{local_branch}"

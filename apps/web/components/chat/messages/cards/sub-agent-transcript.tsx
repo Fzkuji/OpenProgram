@@ -28,33 +28,17 @@ export function subAgentKey(card: ChatMsg): string {
   return attach.job_id || attach.head_id || card.id;
 }
 
-export function SubAgentTranscript({ card, sessionId, onTip }: {
-  card: ChatMsg;
-  sessionId: string;
-  /** The agent's newest reply, once its branch is loaded. */
-  onTip?: (tip: string) => void;
-}) {
-  const { text } = useTranslation();
-  const attach = card.attach || {};
-  const key = subAgentKey(card);
-  const jobId = attach.job_id || undefined;
-  const headId = attach.head_id || undefined;
-  const status = attach.status || "completed";
-  const chatKey = subAgentChatKey(sessionId, key);
-  const order = useSessionStore((s) => s.messageOrder[chatKey]);
+/** Keep the rows of another branch, `key`, read and up to date while the
+ *  caller is mounted. True once the server has answered: its rows, or that
+ *  there are none. Until then an empty body says nothing. */
+export function useBranchRows(sessionId: string, key: string, { jobId, headId }: { jobId?: string; headId?: string }, onTip?: (tip: string) => void): boolean {
   // The server holds this view for the socket it was read on. A socket that
   // came back holds none, so the rows are read again then: without it an
   // agent that finished while the socket was down stays drawn as running.
   const online = useSessionStore((s) => s.wsStatus === "open");
-  // Whether the server has answered for this agent (its rows, or that there
-  // is no transcript to read): until it has, an empty body says nothing.
   const [read, setRead] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  // A running agent opens at its newest output; a finished one at its task.
-  const followRef = useRef(isAgentRunning(status));
   const tipRef = useRef(onTip);
   tipRef.current = onTip;
-
   useEffect(() => {
     if (!online) return;
     const release = retainSubAgentView(sessionId, key);
@@ -79,6 +63,27 @@ export function SubAgentTranscript({ card, sessionId, onTip }: {
       release();
     };
   }, [sessionId, key, jobId, headId, online]);
+  return read;
+}
+
+export function SubAgentTranscript({ card, sessionId, onTip }: {
+  card: ChatMsg;
+  sessionId: string;
+  /** The agent's newest reply, once its branch is loaded. */
+  onTip?: (tip: string) => void;
+}) {
+  const { text } = useTranslation();
+  const attach = card.attach || {};
+  const key = subAgentKey(card);
+  const jobId = attach.job_id || undefined;
+  const headId = attach.head_id || undefined;
+  const status = attach.status || "completed";
+  const chatKey = subAgentChatKey(sessionId, key);
+  const order = useSessionStore((s) => s.messageOrder[chatKey]);
+  const read = useBranchRows(sessionId, key, { jobId, headId }, onTip);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  // A running agent opens at its newest output; a finished one at its task.
+  const followRef = useRef(isAgentRunning(status));
 
   // Stay at the newest output while it streams, unless the reader scrolled up.
   useLayoutEffect(() => {

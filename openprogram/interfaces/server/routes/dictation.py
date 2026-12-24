@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse
@@ -81,22 +81,34 @@ class RewriteError(RuntimeError):
         self.code = code
 
 
-def rewrite(text: str, request: str) -> str:
-    """``text`` as ``request`` wants it, with the whitespace around it kept; raises :class:`RewriteError`."""
+def reply_about(text: str, system_prompt: str, message: str, kind: str, stopped: Callable[[], bool] | None = None) -> str:
+    """The last used model's reply about ``text``, whole or not at all; raises :class:`RewriteError`.
+
+    ``stopped`` ends the request when the App no longer wants the reply
+    (:class:`~openprogram.models.providers.streaming.background_llm.Stopped`).
+    """
     from openprogram.models.providers.streaming.background_llm import ReplyCutOff, build_background_llm
     # The reply may be longer than the text: a translation, an answer in full sentences.
-    ask = build_background_llm("dictation", 4000 + 2 * len(text), whole=True)
+    ask = build_background_llm(kind, 4000 + 2 * len(text), whole=True,
+                               **({"stopped": stopped} if stopped else {}))
     if ask is None:
         raise RewriteError("no_model", "No model has been used yet. Send a message in OpenProgram once, then try again.")
-    body = text.strip()
-    start = text.index(body)
     try:
-        reply = ask(REWRITE_PROMPT, f"Request: {request.strip()}\n\n<selected_text>\n{body}\n</selected_text>").strip()
+        reply = ask(system_prompt, message).strip()
     except ReplyCutOff as exc:
         raise RewriteError("cut_off", "The model stopped at its output limit before the text was complete, so nothing "
                            "was replaced. Select a shorter text.") from exc
     if not reply:
         raise RewriteError("no_text", "The model gave no text.")
+    return reply
+
+
+def rewrite(text: str, request: str) -> str:
+    """``text`` as ``request`` wants it, with the whitespace around it kept; raises :class:`RewriteError`."""
+    body = text.strip()
+    start = text.index(body)
+    reply = reply_about(body, REWRITE_PROMPT, f"Request: {request.strip()}\n\n<selected_text>\n{body}\n</selected_text>",
+                        "dictation")
     return text[:start] + reply + text[start + len(body):]
 
 
@@ -149,4 +161,4 @@ def register(app):
             return JSONResponse({"error": str(exc) or type(exc).__name__, "code": "failed"}, status_code=502)
 
 
-__all__ = ["RewriteError", "register", "rewrite"]
+__all__ = ["RewriteError", "register", "reply_about", "rewrite"]

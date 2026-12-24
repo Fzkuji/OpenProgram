@@ -24,7 +24,10 @@ TrustLevel = Literal["untrusted", "suspicious", "secret", "workspace"]
 MAX_TAINT_SESSIONS = 512
 _MAX_SCAN_CHARS = 256 * 1024
 _MAX_SCAN_VALUES = 50_000
-_EXTERNAL_TOOLS = frozenset({"web_fetch", "web_search"})
+#: ``event`` is what started a scheduled task's run: a mail, a file, a changed page.
+_EXTERNAL_TOOLS = frozenset({"web_fetch", "web_search", "event"})
+#: How ``search_knowledge`` marks a passage of a web page. Its other passages are of the owner's own files and notes.
+KNOWLEDGE_WEB_PAGE = "(web page)"
 _SENSITIVE_ORIGIN_HINTS = (
     ".env",
     "id_rsa",
@@ -442,6 +445,7 @@ def inspect_tool_output(
         name_str in _EXTERNAL_TOOLS
         or name_str.startswith("mcp__")
         or name_str.startswith("a2a_")
+        or name_str == "search_knowledge" and bool(text) and f") {KNOWLEDGE_WEB_PAGE}\n" in text
     )
     has_secret = bool(
         (scan_sample and contains_secret_material(scan_sample))

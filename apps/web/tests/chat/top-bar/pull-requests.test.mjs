@@ -450,6 +450,35 @@ test("the changes are read a page at a time, and a comment on a line goes with t
   await w.close();
 });
 
+test("on GitLab a review that was taken in part keeps what is left and says why, and an approval is taken back", async () => {
+  const HOST = { kind: "gitlab", name: "GitLab", host: "git.example.com", address: "https://git.example.com", url: "" };
+  const url = "https://git.example.com/g/p/-/merge_requests/7";
+  const file = { path: "a.py", old_path: null, op: "modify", added: 1, removed: 1, diff: "@@ -3 +3 @@\n-x\n+y" };
+  let pull = { ...PULL, own: false, url, host: HOST, blocker: "mergeable", merge_style: "ff", merge_methods: ["merge"], merge_method: "merge", additions: null, deletions: null };
+  const w = await open((action, payload) => {
+    if (action === "git_pull_request_changes") return { ok: true, files: [file], total: 1, next: null, head: HEAD };
+    if (action === "git_pull_request_review" && payload.verdict === "unapprove") { pull = { ...pull, approved_by_you: false }; return { ok: true, review: "UNAPPROVED" }; }
+    if (action === "git_pull_request_review") return { ok: true, review: "", sent: 1, problem: { error: "403", code: "gl_forbidden", host: HOST } };
+    return { ok: true, pull, repair: REPAIR };
+  }, { start: 7, host: HOST });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.match(w.host.textContent, /Title !7/);
+  assert.doesNotMatch(w.host.textContent, /null|GitHub/);
+  await w.click(w.button("Show the changes"));
+  await w.click(w.button("comment on a line"));
+  await w.click(w.button("comment on a line"));
+  await w.click(w.button("Send 2 comments"));
+  assert.match(w.host.textContent, /Your GitLab account may not do this/);
+  assert.ok(w.button("Send 1 comment"), "the one that was not taken is still here");
+  await w.click(w.button("Remove"));
+  pull = { ...pull, approved_by_you: true };
+  await w.click(w.host.querySelector('[aria-label="Refresh"]'));
+  await w.click(w.button("Revoke approval"));
+  assert.equal(w.calls.filter(([action]) => action === "git_pull_request_review").at(-1)[1].verdict, "unapprove");
+  assert.ok(w.button("Approve"));
+  await w.close();
+});
+
 test("comments on an earlier commit go first, as a review of that commit", () => {
   const line = (id, head) => ({ id, path: "a", side: "new", line: 1, quote: "", body: "b", head });
   assert.deepEqual(reviewsToSend([line("1", "new"), line("2", "old")], "new").map((part) => [part.head, part.lines.map((row) => row.id)]), [["old", ["2"]], ["new", ["1"]]]);

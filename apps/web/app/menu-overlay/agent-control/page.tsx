@@ -5,7 +5,9 @@
  * a transparent click-through window the desktop shell lays over it with a
  * margin (apps/desktop/main/worker/agent-control.js). A web page the Agent
  * operates gets the same overlay over its native view
- * (apps/desktop/main/windows/action-cues.js), without the lights:
+ * (apps/desktop/main/windows/action-cues.js), without the lights, and a
+ * display Live Control works on under Windows gets it with a border
+ * (apps/desktop/main/worker/display-overlays.js):
  *
  * - an accent glow along the inside of the window's edge that breathes while
  *   the Agent holds it;
@@ -63,6 +65,8 @@ interface ControlUpdate {
   glow?: boolean;
   /** The corner radius of what the glow follows; a macOS window's by default. */
   radius?: number;
+  /** A line along the edge for as long as the session is on, also while it is paused or waits. */
+  border?: boolean;
   /** Relative to the window's top left. */
   cursor: { x: number; y: number; action: string; seq: number } | null;
 }
@@ -80,6 +84,7 @@ function controlBridge(): ControlBridge | null {
 // The corner of a macOS window, which the glow follows.
 const WINDOW_RADIUS = 10;
 const CURSOR_BOX = 40;
+const BORDER_WIDTH = 4;
 // Steps that press something play the press and ripple when the cursor lands.
 const PRESSES = /click|press(?!_key)|select|drag|toggle|perform|open/;
 
@@ -299,6 +304,11 @@ function AgentControlPage() {
                 filter="url(#agent-control-glow)" />
             </g>
           )}
+          {update.border ? (
+            <rect className={styles.border} data-agent-control-border="true" data-companion-state={companionState ?? undefined}
+              x={margin + BORDER_WIDTH / 2} y={margin + BORDER_WIDTH / 2}
+              width={w - BORDER_WIDTH} height={h - BORDER_WIDTH} strokeWidth={BORDER_WIDTH} />
+          ) : null}
           {lights.length ? (
             <g data-agent-control-lights="true">
               {lights.map((light, i) => (

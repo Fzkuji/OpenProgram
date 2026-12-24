@@ -20,6 +20,7 @@ import { backendBase, backendFetch } from '../../../utils/backend.js';
 import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
 import { errorText, plainText, useLoaded, workerJson, WorkerRequestError } from '../../../utils/workerApi.js';
 import { PanelNote, type PanelProps } from './panel.js';
+import { tr } from '../../../i18n.js';
 
 const inEnglish = (en: string) => en;
 /** Comparing or putting back the files of a large project takes minutes. */
@@ -58,11 +59,11 @@ export function planLines(plan: RewindPlan): string[] {
   const labels = observedLabels(plan.observed ?? [], inEnglish);
   return [
     ...(preview.kind === 'files' ? [statsLine(preview, inEnglish), skippedLine(preview.skipped, inEnglish)] : []),
-    ...left.slice(0, LISTED_FILES).map((row) => `Not restored: ${labels.get(row.path)}`),
-    left.length > LISTED_FILES ? `${left.length - LISTED_FILES} more files are not restored.` : '',
+    ...left.slice(0, LISTED_FILES).map((row) => tr(`Not restored: ${labels.get(row.path)}`, `未恢复：${labels.get(row.path)}`)),
+    left.length > LISTED_FILES ? tr(`${left.length - LISTED_FILES} more files are not restored.`, `另有 ${left.length - LISTED_FILES} 个文件未恢复。`) : '',
     shellGapLine(plan.shell_gaps ?? [], inEnglish),
     ...snapshotLines(plan, inEnglish),
-    'Only changes made by edit tools are put back by themselves. Commits stay.',
+    tr('Only changes made by edit tools are put back by themselves. Commits stay.', '只会自动还原编辑工具所做的更改。提交会保留。'),
   ].filter(Boolean);
 }
 
@@ -76,13 +77,13 @@ function useIsOpen(): React.RefObject<boolean> {
 /** What the rewind did, for the transcript. `message` is the one taken back, when the input does not get it. */
 export function rewoundText(mode: RewindMode, result: RewindResult & { restored_paths?: string[] }, message = ''): string {
   const files = result.restored_paths?.length ?? 0;
-  const put = files ? `${files} ${files === 1 ? 'file was' : 'files were'} put back.` : 'No file was changed.';
+  const put = files ? tr(`${files} ${files === 1 ? 'file was' : 'files were'} put back.`, `已还原 ${files} 个文件。`) : tr('No file was changed.', '没有更改文件。');
   return [
-    mode === 'code' ? put : `Rewound. ${message ? '' : 'The message is in the input again. '}${mode === 'conversation' ? 'Files stay as they are.' : put}`,
+    mode === 'code' ? put : tr(`Rewound. ${message ? '' : tr('The message is in the input again. ', '消息已放回输入框。')}${mode === 'conversation' ? tr('Files stay as they are.', '文件保持不变。') : put}`, `已回退。${message ? '' : tr('The message is in the input again. ', '消息已放回输入框。')}${mode === 'conversation' ? tr('Files stay as they are.', '文件保持不变。') : put}`),
     skippedLine(result.skipped ?? [], inEnglish),
-    ...(result.errors?.length ? [`Some files were not restored: ${plainText(result.errors[0])}`] : []),
-    mode === 'code' ? '' : '/rewind can undo this and bring the messages back.',
-    message && mode !== 'code' ? `The message was:\n${message}` : '',
+    ...(result.errors?.length ? [tr(`Some files were not restored: ${plainText(result.errors[0])}`, `部分文件未恢复：${plainText(result.errors[0])}`)] : []),
+    mode === 'code' ? '' : tr('/rewind can undo this and bring the messages back.', '/rewind 可撤销此操作并恢复消息。'),
+    message && mode !== 'code' ? tr(`The message was:\n${message}`, `原消息：\n${message}`) : '',
   ].filter(Boolean).join('\n');
 }
 
@@ -119,11 +120,11 @@ export function RewindPanel({ sessionId, say, close, giveBack, reload }: Props) 
       />
     );
   }
-  if (isSwitching) return <PanelNote title="Rewind" lines={['Reading the messages…']} onClose={close} />;
+  if (isSwitching) return <PanelNote title={tr("Rewind", '回退')} lines={[tr('Reading the messages…', '正在读取消息…')]} onClose={close} />;
   if (!data) {
     return error && !loading
-      ? <PanelNote title="Rewind" tone="error" lines={[`Couldn't read this conversation's messages: ${error}`]} onClose={close} onRetry={again} />
-      : <PanelNote title="Rewind" lines={['Reading the messages…']} onClose={close} />;
+      ? <PanelNote title={tr("Rewind", '回退')} tone="error" lines={[tr(`Couldn't read this conversation's messages: ${error}`, `无法读取此会话的消息：${error}`)]} onClose={close} onRetry={again} />
+      : <PanelNote title={tr("Rewind", '回退')} lines={[tr('Reading the messages…', '正在读取消息…')]} onClose={close} />;
   }
   // The newest mark: what it says can be switched is what the user did last.
   const mark = data.marks.filter((one) => one.available !== false).at(-1);
@@ -131,7 +132,7 @@ export function RewindPanel({ sessionId, say, close, giveBack, reload }: Props) 
     const action = one.variant === 'forward' ? 'redo' : 'undo';
     setSwitching(true);
     post(`rewind_${action}`, { session_id: sessionId, edge_id: one.edge_id }).then(() => {
-      const done = action === 'undo' ? 'The rewind was undone. Files stay as they are.' : 'Rewound again. Files stay as they are.';
+      const done = action === 'undo' ? tr('The rewind was undone. Files stay as they are.', '已撤销回退。文件保持不变。') : tr('Rewound again. Files stay as they are.', '已重新回退。文件保持不变。');
       say(done);
       if (isOpen.current) close();
       reload(done);
@@ -143,19 +144,19 @@ export function RewindPanel({ sessionId, say, close, giveBack, reload }: Props) 
   };
   const items: PickerItem<RewindPoint | RewindMark>[] = [
     ...data.points.map((point) => ({
-      label: pointLabel(point), description: point.code_available === false ? 'conversation only' : '', value: point,
+      label: pointLabel(point), description: point.code_available === false ? tr('conversation only', '仅会话') : '', value: point,
     })),
     ...(mark ? [{
-      label: mark.variant === 'forward' ? 'Redo the rewind' : 'Undo the last rewind',
-      description: mark.variant === 'forward' ? 'files stay as they are' : 'its messages come back, files stay',
-      value: mark, section: 'Earlier rewind',
+      label: mark.variant === 'forward' ? tr('Redo the rewind', '重做回退') : tr('Undo the last rewind', '撤销上次回退'),
+      description: mark.variant === 'forward' ? tr('files stay as they are', '文件保持不变') : tr('its messages come back, files stay', '恢复消息，文件保持不变'),
+      value: mark, section: tr('Earlier rewind', '更早的回退'),
     }] : []),
   ];
-  if (!items.length) return <PanelNote title="Rewind" lines={['Nothing to rewind to yet.']} onClose={close} />;
+  if (!items.length) return <PanelNote title={tr("Rewind", '回退')} lines={[tr('Nothing to rewind to yet.', '还没有可回退的位置。')]} onClose={close} />;
   return (
     <Picker
       key="points"
-      title="Rewind to before a message"
+      title={tr("Rewind to before a message", '回退到某条消息之前')}
       items={items}
       labelShare={0.6}
       onSelect={({ value }) => { if ('msg_id' in value) setChosen(value); else change(value); }}
@@ -177,14 +178,14 @@ function OnePoint({ sessionId, point, say, close, giveBack, reload, back }: Omit
     setPlan(null);
     post<RewindPlan>('rewind_plan', { session_id: sessionId, msg_id: point.msg_id, restore_observed: asked }, controller.signal).then(
       (read) => { if (!controller.signal.aborted) setPlan(read); },
-      (failure) => { if (!controller.signal.aborted) { setPlan({ status: 'error', transient: true }); setFailed(`The files were not checked: ${errorText(failure)}`); } },
+      (failure) => { if (!controller.signal.aborted) { setPlan({ status: 'error', transient: true }); setFailed(tr(`The files were not checked: ${errorText(failure)}`, `未能检查文件：${errorText(failure)}`)); } },
     );
     return () => controller.abort();
   }, [asked, point.msg_id, sessionId]);
 
-  const title = `Rewind to: ${pointLabel(point)}`;
-  if (isRunning) return <PanelNote title={title} lines={['Rewinding. It goes on when you close this.']} onClose={close} />;
-  if (!plan) return <PanelNote title={title} lines={['Checking the files…']} onClose={back} />;
+  const title = tr(`Rewind to: ${pointLabel(point)}`, `回退到：${pointLabel(point)}`);
+  if (isRunning) return <PanelNote title={title} lines={[tr('Rewinding. It goes on when you close this.', '正在回退。关闭此面板后仍会继续。')]} onClose={close} />;
+  if (!plan) return <PanelNote title={title} lines={[tr('Checking the files…', '正在检查文件…')]} onClose={back} />;
   if (plan.transient) return <PanelNote title={title} tone="error" lines={[failed]} onClose={back} />;
   const outcome = planOutcome(plan, Infinity, inEnglish);
   if (outcome.kind === 'refuse') return <PanelNote title={title} tone="error" lines={[outcome.message]} onClose={back} />;
@@ -196,7 +197,7 @@ function OnePoint({ sessionId, point, say, close, giveBack, reload, back }: Omit
     const labels = observedLabels(plan.observed ?? [], inEnglish);
     return (
       <MultiSelect
-        title="Changed while a command or an outside agent ran, maybe by you: checked files go back"
+        title={tr("Changed while a command or an outside agent ran, maybe by you: checked files go back", '在命令或外部 Agent 运行期间有更改，可能是你所做：勾选的文件会还原')}
         options={optional.map((row) => ({ label: labels.get(row.path)!, value: row.path, initiallyChecked: isTaken(row.path) }))}
         onSubmit={(paths) => { setChoosing(false); setFailed(''); setAsked(paths); }}
         onCancel={() => setChoosing(false)}
@@ -213,7 +214,7 @@ function OnePoint({ sessionId, point, say, close, giveBack, reload, back }: Omit
       const message = mode === 'code' ? null : await messageAgain(stored, (path) => keptImage(path, sessionId));
       const done = [
         rewoundText(mode, result, isOpen.current ? '' : stored),
-        ...(isOpen.current && message?.unread.length ? [`Not attached again, its place is in the text: ${message.unread.join(', ')}`] : []),
+        ...(isOpen.current && message?.unread.length ? [tr(`Not attached again, its place is in the text: ${message.unread.join(', ')}`, `未重新附加，其位置保留在文本中：${message.unread.join(', ')}`)] : []),
       ].join('\n');
       say(done);
       if (message) reload(done);
@@ -232,21 +233,21 @@ function OnePoint({ sessionId, point, say, close, giveBack, reload, back }: Omit
   };
   const hasFiles = outcome.kind === 'dialog' && outcome.preview.kind === 'files' && plan.has_changes;
   const items: PickerItem<RewindMode | 'choose' | 'back'>[] = [
-    ...(hasFiles ? [{ label: 'Files and conversation', value: 'code_and_conversation' as const }] : []),
-    { label: hasFiles ? 'Conversation only' : 'Rewind the conversation', description: 'files stay as they are', value: 'conversation' },
-    ...(hasFiles ? [{ label: 'Files only', description: 'the messages stay', value: 'code' as const }] : []),
+    ...(hasFiles ? [{ label: tr('Files and conversation', '文件和会话'), value: 'code_and_conversation' as const }] : []),
+    { label: hasFiles ? tr('Conversation only', '仅会话') : tr('Rewind the conversation', '回退会话'), description: tr('files stay as they are', '文件保持不变'), value: 'conversation' },
+    ...(hasFiles ? [{ label: tr('Files only', '仅文件'), description: tr('the messages stay', '消息保留'), value: 'code' as const }] : []),
     ...(optional.length ? [{
-      label: 'Choose files that commands changed', value: 'choose' as const,
-      description: `${optional.filter((row) => isTaken(row.path)).length} of ${optional.length} go back`,
+      label: tr('Choose files that commands changed', '选择由命令更改的文件'), value: 'choose' as const,
+      description: tr(`${optional.filter((row) => isTaken(row.path)).length} of ${optional.length} go back`, `还原 ${optional.length} 个中的 ${optional.filter((row) => isTaken(row.path)).length} 个`),
     }] : []),
-    { label: 'Back', value: 'back' },
+    { label: tr('Back', '返回'), value: 'back' },
   ];
   return (
     <>
       <Facts title={title} lines={planLines(plan)} failed={failed} />
       <Picker
         key={asked.join('\n')}
-        title="What goes back"
+        title={tr("What goes back", '要还原的内容')}
         items={items}
         labelShare={0.45}
         onSelect={({ value }) => { if (value === 'back') back(); else if (value === 'choose') setChoosing(true); else apply(value); }}

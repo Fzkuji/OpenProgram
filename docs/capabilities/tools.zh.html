@@ -83,7 +83,7 @@
 <li>远程应用访问下不可用。查看 PDF 不需要它。</li>
 <li>居中状态显示准备和打开进度。启动时关闭会取消；失败提供<strong>重试</strong>。</li>
 <li>原生编辑器可写后开始编辑，自动保存。标签、分栏和 History 保留编辑器及撤销历史。关闭等待未完成的输入；写入失败时保留文档以便重试。</li>
-<li>历史预览只读，恢复创建新版本。没有语义化 Office 修订。编辑器无法加载时仍可下载。</li>
+<li>历史预览只读，恢复创建新版本。修改造成的文字差异可以<a href="documents.zh.html#result">在内容中标出</a>。编辑器无法加载时仍可下载。</li>
 </ul>
 </details>
 <details>
@@ -112,7 +112,7 @@
 <details>
 <summary>限制、通知和审批</summary>
 <ul>
-<li>输入需要 <code translate="no">bash(..., tty=true)</code>（伪终端，本地后端；Windows 上是没有窗口的伪控制台，需要 Windows 10 1809 或更高版本）。否则 stdin 关闭，等输入的命令会结束，只接受中断。</li>
+<li>输入需要 <code translate="no">bash(..., tty=true)</code>（伪终端，本地后端；Windows 上是没有窗口的伪控制台，需要 Windows 10 1809 或更高版本）。否则 stdin 关闭，等输入的命令会结束，只接受中断。命令要求的密码由你在<a href="protected-input.zh.html">受保护的表单</a>里输入。</li>
 <li>每次调用最多保留 1 MiB 输出：过长时保留首尾各一半。</li>
 <li>后台命令结束而没人看到时，对话收到一个通知轮次，含命令、退出码和最后输出，排在进行中的轮次之后。Goal 运行时轮次之间没有空隙，通知改为放进 Goal 的下一轮。你自己停止的不通知。</li>
 <li>显示在资源的 Terminal 下的 <strong>Background terminal</strong>，可查看输出和停止，也在 Activity 里。记录和输出在结束或状态变未知一天后删除。</li>
@@ -139,6 +139,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">web_search</code></th><td>关键词到相关 URL，多后端。同一条消息里的多次搜索和抓取同时运行，最多四个。</td></tr>
 <tr><th scope="row"><code translate="no">web_fetch</code></th><td>URL 转可读文本；<code translate="no">trafilatura</code> 提取更干净</td></tr>
+<tr><th scope="row"><code translate="no">research_plan</code>、<code translate="no">research_sources</code>、<code translate="no">research_report</code></th><td>提交 <a href="research.zh.html"><code translate="no">/research</code></a> 的计划和报告，以及取回某个来源的正文</td></tr>
 </tbody></table>
 <table class="stack fixed">
 <thead><tr><th scope="col">后端</th><th scope="col">配置</th></tr></thead>
@@ -189,10 +190,11 @@
 <tr><th scope="row"><code translate="no">read</code>，PowerPoint</th><td>逐页读 .pptx、.ppt 和 .odp：标题、文字、表格、图表数值、图片名称和演讲者备注。<code translate="no">offset</code> 和 <code translate="no">limit</code> 按幻灯片</td></tr>
 <tr><th scope="row"><code translate="no">image_generate</code></th><td>按提示词生成图片并保存。OpenAI（<code translate="no">OPENAI_API_KEY</code>）、Gemini（<code translate="no">GEMINI_API_KEY</code> 或 <code translate="no">GOOGLE_API_KEY</code>）、fal（<code translate="no">FAL_KEY</code>）任一，或任何用 API key 接入的 Provider 的图片模型。带 <code translate="no">image_paths</code> 时是修改图片：附上一张图片，或打开图片点<strong>用描述修改</strong>，再说明要改什么。原图不变，结果是新文件。修改需要一个图片模型能接收图片的 Provider 的 API key，例如 <code translate="no">gpt-image-1</code> 或 Gemini 图片模型。</td></tr>
 <tr><th scope="row"><code translate="no">image_analyze</code></th><td>描述图片或回答问题，本地路径或 URL。任一已配置的 OpenAI、Anthropic 或 Gemini 视觉密钥。</td></tr>
+<tr><th scope="row"><code translate="no">translate_document</code></th><td>把整份 .docx、.pptx、.xlsx 或 .pdf 翻译成另一种语言，生成版式相同的新文件。分部分进行，使用你的术语表；停止的调用会接着进行。<a href="documents.zh.html#translate">翻译文档</a></td></tr>
 <tr><th scope="row"><code translate="no">pdf</code></th><td>提取文本，支持 offset 和 limit 分页。<code translate="no">pypdf</code>，完整发行版自带。</td></tr>
 </tbody></table>
 <p class="note">服务商不可用、请求失败或图片无法保存时，图片工具返回错误。</p>
-<p class="note">有密码保护的文件会直接说明。早于 Office 97 的格式和 .xlsb 工作簿在装有 LibreOffice 或 Microsoft Office（Windows）时可以读取，否则回答会说明要安装什么。要生成 Office 文件，Agent 使用内置的 <a href="skills.zh.html#built-in-skills"><code translate="no">office-files</code> 技能</a>。</p>
+<p class="note">有密码保护的文件会直接说明。早于 Office 97 的格式和 .xlsb 工作簿在装有 LibreOffice 或 Microsoft Office（Windows）时可以读取，否则回答会说明要安装什么。要生成 Office 文件，Agent 使用内置的 <a href="skills.zh.html#built-in-skills"><code translate="no">office-files</code> 技能</a>。要修改文件中的某一处，<a href="documents.zh.html#change">在查看器中选中它</a>。</p>
 <h2 id="session-and-collaboration">会话和协作</h2>
 <table class="stack">
 <thead><tr><th scope="col">领域</th><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
@@ -224,15 +226,17 @@
 <tr><th scope="row"><code translate="no">program</code></th><td>按名字运行已注册的<a href="installing-programs.zh.html">程序</a>，效果与直接调用相同；也可以列出全部程序和各自的参数</td></tr>
 <tr><th scope="row"><code translate="no">mixture_of_agents</code></th><td>并行询问 N 个模型再综合；默认从模型注册表每个服务商取一个，至少 2 个。未知引用、全部失败或综合失败时报错；部分失败或文本含 Error 仍算成功。</td></tr>
 <tr><th scope="row"><code translate="no">ask_user_question</code></th><td>问 1 到 N 个带选项的问题。需要交互前端；缺少输入设施、数组无效和非交互环境返回工具错误。</td></tr>
+<tr><th scope="row"><code translate="no">request_secure_input</code></th><td>请用户把密码、PIN 或一次性验证码直接输入内置浏览器的页面（<code translate="no">fields</code>，用 ref 指定）或以 <code translate="no">tty=true</code> 启动的命令（<code translate="no">session_id</code>）。只返回已填入，不返回内容。<a href="protected-input.zh.html">登录与密码</a></td></tr>
 <tr><th scope="row"><code translate="no">chat_send</code></th><td>发到来源聊天渠道；其他地方隐藏。在<a href="../integrations/channels.zh.html#群聊行为">旁听群</a>里是唯一的发言方式；其他地方是长任务前的短消息。每轮最多 5 次。</td></tr>
 <tr><th scope="row"><code translate="no">send_file</code></th><td>附上文件给对方；轮次结束时由各界面投递</td></tr>
 <tr><th scope="row"><code translate="no">exit_plan_mode</code></th><td>离开计划模式，恢复之前的模式。计划模式从选择器进入，模型不能进入。</td></tr>
 <tr><th scope="row"><code translate="no">canvas</code></th><td>写入 markdown 文件的命名块。<code translate="no">set</code> 配 <code translate="no">content=""</code> 清空；省略 content 是错误。明确的校验和进程失败是错误；以 <code translate="no">Error:</code> 开头的内容仍算成功。</td></tr>
 <tr><th scope="row"><code translate="no">memory_search</code>、<code translate="no">memory_get</code>、<code translate="no">memory_update</code></th><td>按语义或精确字符串搜索；取现有内容、单个文件、段落、块或脚注引用的聊天消息；添加或更正记录。对话记录在后台进行。每个实例一个工作区，所有 agent 和对话共享，包括聊天渠道：<a href="../integrations/channels.zh.html#谁能和你的机器人说话">谁能和你的机器人说话</a>。</td></tr>
+<tr><th scope="row"><code translate="no">search_knowledge</code></th><td>搜索会话所用的<a href="knowledge.zh.html">知识库</a>，或列出其中的文档；每个段落标明页、工作表或行。存在知识库时才列出。</td></tr>
 <tr><th scope="row"><code translate="no">worktree_create</code>、<code translate="no">worktree_merge</code>、<code translate="no">worktree_discard</code>、<code translate="no">worktree_list</code>、<code translate="no">worktree_keep</code></th><td>Git worktree。<code translate="no">worktree_create</code> 也能打开 PR：<code translate="no">pr="123"</code>、<code translate="no">"#123"</code> 或 URL，通过 <code translate="no">gh</code>。需要 git。</td></tr>
 <tr><th scope="row"><code translate="no">remind</code></th><td>定时通知或唤醒 agent：<a href="reminders.zh.html">提醒</a></td></tr>
 <tr><th scope="row"><code translate="no">scheduler</code>（别名 <code translate="no">cron</code>）</th><td>注册、列出、删除重复的 agent 任务</td></tr>
-<tr><th scope="row"><code translate="no">save_routine</code></th><td>把这次工作存成技能：<a href="skills.zh.html#把做过的事存成-routine">routine</a></td></tr>
+<tr><th scope="row"><code translate="no">save_routine</code></th><td>把这次工作存成技能：<a href="routines.zh.html">routine</a></td></tr>
 <tr><th scope="row"><code translate="no">skill</code></th><td>把技能指令加载到本轮：<a href="skills.zh.html">技能</a></td></tr>
 <tr><th scope="row"><code translate="no">plugin</code></th><td>指南、安装、重载插件：<a href="plugins.zh.html">插件</a></td></tr>
 <tr><th scope="row"><code translate="no">create_goal</code>、<code translate="no">get_goal</code>、<code translate="no">update_goal</code></th><td>本聊天的持久目标，只在明确要求时：<a href="goal.zh.html">Goal</a></td></tr>

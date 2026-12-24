@@ -33,6 +33,7 @@ import { api } from "@/lib/net/api";
 import { showToast } from "@/lib/format-utils/toast";
 import { cn } from "@/lib/utils";
 import { bareModel, continueWith, fetchFallback } from "@/lib/models/fallback";
+import { diskFullRefusal } from "@/lib/settings/disk-full";
 import { agentName } from "@/lib/models/harnesses";
 import {
   PICKER_QUERY_KEY,
@@ -127,7 +128,8 @@ export function QuotaActions({ msg, cause, sessionId }: { msg: ChatMsg; cause: F
     try {
       await continueWith(sessionId, msg.id, choice.provider, choice.model);
     } catch (error) {
-      showToast(text("Could not send again: ", "未能重新发送：") + String(error), { tone: "error" });
+      showToast(diskFullRefusal((error as { code?: unknown } | null)?.code, text)
+        ?? text("Could not send again: ", "未能重新发送：") + String(error), { tone: "error" });
       setBusy(false);
     }
   }

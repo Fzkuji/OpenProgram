@@ -28,6 +28,7 @@
 <tr><th scope="row">Claude Code 自己的记忆</th><td>它的轮次中关闭</td><td><code translate="no">CLAUDE_CODE_DISABLE_AUTO_MEMORY</code></td></tr>
 <tr><th scope="row">Codex 自己的记忆</th><td>它的线程既不读取也不写入</td><td><code translate="no">memories.use_memories</code>、<code translate="no">memories.generate_memories</code></td></tr>
 <tr><th scope="row">旁支提问</th><td>只在窗口的内存里，不写入它的存储</td><td><code translate="no">lib/chat/side-question.ts</code></td></tr>
+<tr><th scope="row">为比较选择的模型</th><td>不记住；各回复是该对话的分支</td><td><code translate="no">runtime/conversation/comparison.py</code></td></tr>
 <tr><th scope="row">浏览器存储：草稿、排队消息、附件、长粘贴、界面状态</th><td>不写入；只保存编号</td><td><code translate="no">lib/chat/private-chats.ts</code></td></tr>
 <tr><th scope="row">终端的输入历史和草稿</th><td>只在进程中保留，不写入</td><td><code translate="no">apps/cli/src/screens/repl/usePrivateChat.ts</code></td></tr>
 <tr><th scope="row">文件最后由谁写入</th><td>保留：路径和对话编号，没有文字</td><td><code translate="no">mutation-locks/</code></td></tr>

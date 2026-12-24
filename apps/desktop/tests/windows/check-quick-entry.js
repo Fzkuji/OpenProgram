@@ -227,6 +227,11 @@ async function main() {
     autoSend: true,
   });
 
+  // The selection toolbar hands over what it has read; the program in front is not read again.
+  const given = { appName: "Word", selection: "bonjour", windowId: 5 };
+  await qe.open(given);
+  assert.deepEqual(await handlers.get("quick-entry:context")({ sender: overlay.webContents }), given);
+
   // 6. Close IPC from overlay hides cleanly
   await qe.open();
   assert.equal(overlay.visible, true);

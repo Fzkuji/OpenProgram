@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { fileName } from "@/lib/files/prose-file-paths";
 import type { PDFViewer, EventBus, PDFLinkService } from "pdfjs-dist/web/pdf_viewer.mjs";
@@ -9,6 +9,8 @@ import { useTranslation } from "@/lib/i18n";
 import { readPreviewBytes } from "@/lib/documents/read-preview-bytes";
 import { normalizePdfCopy } from "@/lib/documents/pdf-copy";
 import { bindPdfEditor } from "@/lib/documents/pdf-editor";
+import { PdfChanges, PdfRequests } from "./pdf-requests";
+import type { DocumentRequests } from "./place-request";
 import styles from "./pdf-preview.module.css";
 import { cn } from "@/lib/utils";
 import { Contrast, Download, GalleryVertical, Highlighter, ListTree, ImagePlus, MousePointer2, PanelLeft, PenLine, Redo2, Save, Type, Undo2, WrapText } from "lucide-react";
@@ -17,14 +19,22 @@ import { platformKeys } from "@/lib/shortcut-keys";
 
 const ROOT = "/document-assets/pdfjs/";
 type Outline = Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>;
-type Runtime = { pdf: PDFDocumentProxy; viewer: PDFViewer; bus: EventBus; links: PDFLinkService };
+type Runtime = { pdf: PDFDocumentProxy; viewer: PDFViewer; bus: EventBus; links: PDFLinkService; open: (bytes: Uint8Array) => ReturnType<typeof import("pdfjs-dist")["getDocument"]> };
 
-export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hideDownload = false }: { sourceUrl: string; path: string; controller?: DocumentController; saveStatus?: string; hideDownload?: boolean }) {
+export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hideDownload = false, page: askedPage, pageSequence, requests, asking = false, before }: { sourceUrl: string; path: string; controller?: DocumentController; saveStatus?: string; hideDownload?: boolean;
+  /** The page to show, asked for again when `pageSequence` changes. */
+  page?: number; pageSequence?: number;
+  /** What is selected on the pages can be asked to change; `asking` says how. */
+  requests?: DocumentRequests; asking?: boolean;
+  /** The PDF before a change: what differs is marked. */
+  before?: Blob }) {
   const { text } = useTranslation();
   const host = useRef<HTMLDivElement>(null);
   const pages = useRef<HTMLDivElement>(null);
   const runtime = useRef<Runtime | null>(null);
   const [ready, setReady] = useState(false);
+  // The same as `runtime`, once the pages are laid out.
+  const [reader, setReader] = useState<Runtime | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
@@ -49,7 +59,7 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hi
     let editor: ReturnType<typeof bindPdfEditor> | undefined;
     let viewer: PDFViewer | undefined;
     const container = host.current!;
-    setReady(false); setError(null); setPage(1); setTotal(0); setOutline(null); setMode(0);
+    setReady(false); setReader(null); setError(null); setPage(1); setTotal(0); setOutline(null); setMode(0);
     const copy = (event: ClipboardEvent) => {
       const selection = window.getSelection();
       const active = document.activeElement;
@@ -81,17 +91,18 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hi
         viewer = new library.PDFViewer(viewerOptions);
         links.setViewer(viewer);
         const currentViewer = viewer;
-        bus.on("pagesinit", () => { if (abort.signal.aborted) return; currentViewer.currentScaleValue = "page-width"; setReady(true); }, { signal: abort.signal });
+        bus.on("pagesinit", () => { if (abort.signal.aborted) return; currentViewer.currentScaleValue = "page-width"; setReady(true); setReader(runtime.current); }, { signal: abort.signal });
         bus.on("pagechanging", ({ pageNumber }: { pageNumber: number }) => setPage(pageNumber), { signal: abort.signal });
         bus.on("scalechanging", ({ scale: value }: { scale: number }) => setScale(Math.round(value * 100)), { signal: abort.signal });
         bus.on("updatefindmatchescount", ({ matchesCount }: { matchesCount: typeof matches }) => { if (activeSearch.current) setMatches(matchesCount); }, { signal: abort.signal });
         bus.on("annotationeditormodechanged", ({ mode: value }: { mode: number }) => setMode(value), { signal: abort.signal });
-        const documentOptions = { data: bytes, isEvalSupported: false, enableXfa: false,
+        const documentOptions = { isEvalSupported: false, enableXfa: false,
           cMapUrl: ROOT + "cmaps/", cMapPacked: true, standardFontDataUrl: ROOT + "standard_fonts/", wasmUrl: ROOT + "wasm/" };
-        task = core.getDocument(documentOptions);
+        const open = (data: Uint8Array) => core.getDocument({ data, ...documentOptions });
+        task = open(bytes);
         const pdf = await task.promise;
         if (abort.signal.aborted) return;
-        runtime.current = { pdf, viewer, bus, links };
+        runtime.current = { pdf, viewer, bus, links, open };
         setTotal(pdf.numPages); links.setDocument(pdf); viewer.setDocument(pdf);
         if (controller) editor = bindPdfEditor(pdf, bus, container, controller);
         const entries = await pdf.getOutline();
@@ -106,7 +117,11 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hi
     return () => { abort.abort(); runtime.current = null; void editor?.destroy(); viewer?.setDocument(null!); void task?.destroy().catch(() => undefined); };
   }, [sourceUrl, controller, text]);
 
-  function go(value: number) { if (runtime.current && Number.isFinite(value)) runtime.current.viewer.currentPageNumber = Math.max(1, Math.min(total, value)); }
+  const go = useCallback((value: number) => { if (runtime.current && Number.isFinite(value)) runtime.current.viewer.currentPageNumber = Math.max(1, Math.min(runtime.current.pdf.numPages, value)); }, []);
+  // Once the pages are laid out: before that the viewer keeps its first page.
+  useEffect(() => {
+    if (ready && askedPage && runtime.current) runtime.current.viewer.currentPageNumber = Math.max(1, Math.min(runtime.current.pdf.numPages, askedPage));
+  }, [ready, askedPage, pageSequence]);
   function zoom(value: string) { if (runtime.current) runtime.current.viewer.currentScaleValue = value; }
   function search(previous = false) {
     activeSearch.current = Boolean(query.trim());
@@ -140,6 +155,8 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hi
       onChange={(value) => { setQuery(value); activeSearch.current = false; setMatches({ current: 0, total: 0 }); runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); }}
       onNext={() => search()} onPrevious={() => search(true)}
       onClose={() => { setFindOpen(false); setQuery(""); setSearchedFor(""); activeSearch.current = false; runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); host.current?.focus(); }} />}
+    {reader && before && <PdfChanges pdf={reader.pdf} bus={reader.bus} open={reader.open} host={host} before={before} onGo={go} />}
+    {requests && <PdfRequests host={host} viewer={reader?.viewer ?? null} requests={requests} asking={asking && !before} />}
     {error && <div role="alert" className={styles.alert}>{error} <a href={sourceUrl} download={fileName(path)} className="underline">{text("Download original", "下载原文件")}</a></div>}
     <div style={{ position: "relative", flex: 1, minHeight: 0, display: "flex" }}>
       {sidebar && <aside className={styles.sidebar} aria-label={text("PDF navigation", "PDF 导航")}><div className="mb-2 flex"><ToolbarChoice label={text("Navigation view", "导航视图")} value={sidebarMode} onChange={setSidebarMode} showLabels options={[{ value: "pages", label: text("Pages", "页面"), icon: GalleryVertical }, { value: "outline", label: text("Outline", "目录"), icon: ListTree }]} /></div>{sidebarMode === "outline" ? (outline?.length ? renderOutline(outline) : outline ? <p>{text("No outline", "没有目录")}</p> : null) : Array.from({ length: total }, (_, index) => <Thumbnail key={index} pdf={runtime.current?.pdf} page={index + 1} selected={page === index + 1} onClick={() => go(index + 1)} />)}</aside>}

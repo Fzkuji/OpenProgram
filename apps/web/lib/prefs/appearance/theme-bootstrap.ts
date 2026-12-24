@@ -1,4 +1,5 @@
 import { DEFAULT_VISUAL_EFFECTS, VISUAL_EFFECTS_LIMITS, VISUAL_EFFECTS_STORAGE_KEY } from "./visual-effects-config";
+import { HIDE_ATTRIBUTE, INTERFACE_KEY, SIMPLE_ATTRIBUTE } from "@/lib/interface-view/keys";
 import {
   DEFAULT_FONT,
   FONT_COOKIE,
@@ -229,7 +230,16 @@ function applyWidthFromStorage() {
   else document.documentElement.removeAttribute('data-chat-width');
   setPrefCookie(BOOTSTRAP_WIDTH_KEY, width);
 }
+// The simple view and the covering of personal information hold from the first frame.
+function applyInterfaceView() {
+  var saved = null;
+  try { saved = JSON.parse(themeStorageGet(${JSON.stringify(INTERFACE_KEY)}) || 'null'); } catch (_) {}
+  var root = document.documentElement;
+  if (saved && saved.simple === true) root.setAttribute(${JSON.stringify(SIMPLE_ATTRIBUTE)}, '');
+  if (saved && saved.hidePersonal === true) root.setAttribute(${JSON.stringify(HIDE_ATTRIBUTE)}, '');
+}
 applyThemePreference('bootstrap');
+applyInterfaceView();
 applyVisualEffectsPreference();
 applyBackdropPreference();
 if (window.openprogramDesktop?.theme?.trace) {

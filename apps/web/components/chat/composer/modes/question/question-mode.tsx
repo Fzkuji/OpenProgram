@@ -14,6 +14,7 @@ import { ExecutionDetails, OperationCode } from "./approvals/operation-code";
 import { ComputerUseApproval } from "./approvals/computer-use-approval";
 import { asksAboutComputerUse } from "./approvals/computer-use-step";
 import { TerminalApproval } from "./approvals/terminal-approval";
+import { PlainApproval, PlainParameters } from "./approvals/plain-approval";
 import { callStep, callTarget } from "@/lib/computer-use/computer-use-call";
 import { Badge } from "@/components/ui/badge";
 import { BotGlyph } from "@/components/avatar/bot/bot-glyph";
@@ -29,6 +30,7 @@ import { SimpleSelect } from "@/components/ui/select";
 
 import type { PendingDecision, AskOne, FormFieldSchema } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { platformKeyCaps, useIsMacPlatform } from "@/lib/shortcut-keys";
 import { cn } from "@/lib/utils";
 
@@ -426,6 +428,7 @@ function StepBody({
   onChange: (a: Answer) => void;
 }) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   if (step.kind === "form") {
     const fields = (answer as { fields: Record<string, string | number | boolean> }).fields;
     const setField = (name: string, v: string | number | boolean) =>
@@ -493,7 +496,13 @@ function StepBody({
     }
   }
   if (step.kind === "approval" && step.tool === "terminal_use" && !step.escalation && step.args) {
-    return <TerminalApproval args={step.args} />;
+    return (
+      <>
+        {simple && step.args.action === "input"
+          ? <PlainApproval tool="terminal_use" args={step.args} outsideSandbox={false} allowedScopes={step.allowedScopes} /> : null}
+        <TerminalApproval args={step.args} />
+      </>
+    );
   }
   if (step.kind === "approval") {
     const esc = step.escalation;
@@ -505,6 +514,7 @@ function StepBody({
     return (
       <>
         <div className={styles.prompt}>{prompt}</div>
+        {simple ? <PlainApproval tool={tool} args={step.args} outsideSandbox={!!esc} allowedScopes={step.allowedScopes} /> : null}
         {command ? <OperationCode value={command} language="bash" /> : null}
         {/* An outside agent says why it asks, and what else allowing it opens, above what it asks for. */}
         {summary && (esc || tool === "permissions") ? <pre className={approvalStyles.summary}>{summary}</pre> : null}
@@ -515,10 +525,13 @@ function StepBody({
           ].filter(Boolean).join("\n")}</pre>
         ) : null}
         {step.args && Object.keys(step.args).length > 0 ? (
-          command ? (
+          command || simple ? (
+            <>
+            {command ? null : <PlainParameters args={step.args} />}
             <ExecutionDetails label={text("Execution details", "查看执行详情")}>
               <OperationCode value={JSON.stringify(step.args, null, 2)} language="json" />
             </ExecutionDetails>
+            </>
           ) : <OperationCode value={JSON.stringify(step.args, null, 2)} language="json" />
         ) : !esc && summary ? <OperationCode value={summary} language="text" /> : null}
       </>

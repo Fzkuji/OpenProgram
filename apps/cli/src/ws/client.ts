@@ -102,11 +102,17 @@ type Command =
   // Answered beside the conversation's turn and not kept (`side_question_answer`).
   | { action: 'side_question'; session_id: string; question: string; earlier: Array<{ question: string; answer: string }>; question_id?: string }
   | { action: 'side_question'; session_id: string; stop: string }
+  // One message answered by several models (websocket_actions/compare.py). Without `message_id`: the newest comparison.
+  | { action: 'compare_options'; session_id?: string }
+  | { action: 'compare_state'; session_id: string; message_id?: string; texts?: boolean }
+  | { action: 'compare_stop'; session_id: string; message_id: string; column?: number }
+  | { action: 'compare_retry' | 'compare_take'; session_id: string; message_id: string; column: number }
   // Each is answered by a frame of its own name (websocket_actions/pull_requests.py).
   | { action: 'git_pull_requests'; path: string; machine_id?: string; which?: string; after?: string }
   | { action: 'git_pull_request'; path: string; machine_id?: string; number: number }
   | { action: 'git_pull_request_repair'; path: string; machine_id?: string; number: number; on: boolean; session_id?: string }
   | { action: 'git_pull_request_merge'; path: string; machine_id?: string; number: number; method: string; head: string; when_ready?: boolean; cancel?: boolean; queue?: boolean }
+  | { action: 'git_pull_request_review'; path: string; machine_id?: string; number: number; verdict: 'approve' | 'unapprove'; head: string; body: string }
   | { action: 'git_pull_request_ready'; path: string; machine_id?: string; number: number; draft: boolean }
   | { action: 'git_pull_request_update'; path: string; machine_id?: string; number: number; head: string }
   | { action: 'git_pull_request_changes'; path: string; machine_id?: string; number: number; page?: number }
@@ -214,6 +220,8 @@ export interface StreamStep extends TurnFrame {
   event?: {
     type?: string;
     text?: string;
+    /** tool_progress: the same words in Chinese, where the tool has them. */
+    text_zh?: string;
     /** text: the blank line the reply's flat text takes before this delta,
      *  on the frame that opens a passage after a tool call. */
     separator?: string;
@@ -645,6 +653,9 @@ export type WsEnvelope =
   | { type: 'running_sessions'; data: { sessions?: Array<{ session_id?: string }> } }
   | { type: 'app_activity'; data: { session_id?: string; activity?: unknown } }
   | { type: 'side_question_answer'; data: { session_id?: string; request_id?: string; text?: string; model?: string; error_code?: string; error_reason?: string } }
+  // A model of a comparison started, was stopped or asked again, or its reply was taken over.
+  | { type: 'comparison_changed'; data: { session_id?: string; id?: string } }
+  | { type: 'compare_options' | 'compare_state' | 'compare_stopped' | 'compare_retried' | 'compare_taken'; data: { request_id?: string; ok?: boolean } }
   // The continuation of a reply a usage limit ended was set, cancelled or started.
   | { type: 'limit_continuation'; data: { session_id?: string; reply_id?: string } }
   // Something a panel shows changed (openprogram/host/_platform/changes.py).

@@ -1,5 +1,6 @@
 import { formatJobResource } from '../screens/repl/pickerRouter.js';
 import type { JobRow } from '../ws/client.js';
+import { tr } from '../i18n.js';
 
 /**
  * Compact transcript rendering for the explicit /jobs and /job views.
@@ -17,7 +18,7 @@ export const formatJobResourceMessage = (
   const jobs = type === 'jobs_list'
     ? (d.jobs ?? [])
     : (d.job ? [d.job] : []);
-  if (jobs.length === 0) return 'No jobs.';
+  if (jobs.length === 0) return tr('No jobs.', '没有任务。');
   return jobs.map((job) => [
     `${job.execution_id ?? job.resource?.execution_id ?? job.id ?? '?'}  ${job.status ?? '?'}  `
       + `resource=${job.resource?.resource?.resource_state ?? 'unmetered'}`,

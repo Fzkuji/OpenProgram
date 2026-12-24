@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react';
 import { onWorkerChange, plainText, workerJson } from '../../utils/workerApi.js';
 import type { BackendClient } from '../../ws/client.js';
+import { tr } from '../../i18n.js';
 
 interface Wait { required_capabilities?: string[]; target_app?: string | null }
 interface Capability { id?: string; status?: string; label?: string; settings_label?: string }
@@ -17,10 +18,10 @@ export function systemAccessText(waits: Wait[], capabilities: Capability[]): str
   const missing = [...new Set(waits.flatMap((wait) => wait.required_capabilities ?? []))]
     .filter((id) => named.get(id)?.status !== 'granted')
     .map((id) => plainText(named.get(id)?.settings_label || named.get(id)?.label || id, 80));
-  if (!missing.length) return 'System permission granted · the reply goes on in a moment';
+  if (!missing.length) return tr('System permission granted · the reply goes on in a moment', '已授予系统权限 · 回复即将继续');
   const app = plainText(waits.find((wait) => wait.target_app)?.target_app, 80);
-  return `Waiting for a system permission${app ? ` to use ${app}` : ''}: ${missing.join(', ')}`
-    + ' · on the computer that runs OpenProgram, allow it in Settings → Permissions of the App; the reply then goes on by itself';
+  return tr(`Waiting for a system permission${app ? tr(` to use ${app}`, `（用于使用 ${app}）`) : ''}: ${missing.join(', ')}`, `正在等待系统权限${app ? tr(` to use ${app}`, `（用于使用 ${app}）`) : ''}：${missing.join(', ')}`)
+    + tr(' · on the computer that runs OpenProgram, allow it in Settings → Permissions of the App; the reply then goes on by itself', ' · 请在运行 OpenProgram 的电脑上，于 App 的“设置 → 权限”中允许；之后回复会自动继续');
 }
 
 export function useSystemAccessWaits(client: BackendClient, sessionId: string | undefined): string {

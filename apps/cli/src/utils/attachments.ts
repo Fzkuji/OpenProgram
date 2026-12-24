@@ -18,6 +18,7 @@ import { fileURLToPath } from 'url';
 import { extractAttachmentMentions } from '../../../web/lib/chat/send/attachment-marker.ts';
 import { execFileNoThrow } from '../runtime/utils/execFileNoThrow.js';
 import type { Attachment } from '../ws/wire.generated.js';
+import { tr } from '../i18n.js';
 
 export const IMAGE_TYPES: Record<string, string> = {
   png: 'image/png',
@@ -157,7 +158,7 @@ export function pastedAttachmentPaths(
   return paths;
 }
 
-const LABELS: Record<AttachmentKind, string> = { image: 'Image', pdf: 'PDF', office: 'File' };
+const LABELS: Record<AttachmentKind, string> = { get image() { return tr('Image', '图片'); }, pdf: 'PDF', get office() { return tr('File', '文件'); } };
 const labelFor = (kind: AttachmentKind, n: number) => `[${LABELS[kind]} #${n}]`;
 
 export function nextAttachmentNumber(existing: PendingAttachment[]): number {
@@ -202,14 +203,14 @@ export function attachmentFromPath(
 ): PendingAttachment | { error: string } {
   const kind = attachableKind(path);
   const filename = basename(path);
-  if (!kind) return { error: `${filename}: only images, PDFs and Office files can be attached` };
+  if (!kind) return { error: tr(`${filename}: only images, PDFs and Office files can be attached`, `${filename}：只能附加图片、PDF 和 Office 文件`) };
   let size: number;
   try {
     size = fs.size(path);
   } catch {
-    return { error: `${filename}: cannot be read` };
+    return { error: tr(`${filename}: cannot be read`, `${filename}：无法读取`) };
   }
-  if (size > MAX_FILE_BYTES) return { error: `${filename}: too large to attach (up to 32 MB)` };
+  if (size > MAX_FILE_BYTES) return { error: tr(`${filename}: too large to attach (up to 32 MB)`, `${filename}：过大，无法附加（上限 32 MB）`) };
   const base: PendingAttachment = {
     label: labelFor(kind, number),
     kind,
@@ -222,13 +223,13 @@ export function attachmentFromPath(
   try {
     return { ...base, data: fs.read(path).toString('base64') };
   } catch {
-    return { error: `${filename}: cannot be read` };
+    return { error: tr(`${filename}: cannot be read`, `${filename}：无法读取`) };
   }
 }
 
 /** An image taken from the clipboard (no source path). */
 export function attachmentFromBytes(bytes: Buffer, number: number): PendingAttachment | { error: string } {
-  if (bytes.length > MAX_FILE_BYTES) return { error: 'clipboard image is too large to attach (up to 32 MB)' };
+  if (bytes.length > MAX_FILE_BYTES) return { error: tr('clipboard image is too large to attach (up to 32 MB)', '剪贴板中的图片过大，无法附加（上限 32 MB）') };
   return {
     label: labelFor('image', number),
     kind: 'image',

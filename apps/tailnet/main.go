@@ -10,14 +10,21 @@
 //	{"state":"starting"}
 //	{"state":"needs_login","login_url":"https://login.tailscale.com/a/..."}
 //	{"state":"needs_funnel","enable_url":"https://login.tailscale.com/f/funnel?...","message":"..."}
-//	{"state":"running","url":"https://<name>.<tailnet>.ts.net"}
+//	{"state":"running","url":"https://<name>.<tailnet>.ts.net","marks_tailnet":"yes"}
 //	{"state":"error","message":"..."}
+//
+// The address answers the internet, through Funnel, and the devices of the
+// owner's tailnet, directly. A request of the latter carries
+// X-OpenProgram-Tailnet with the value of OPENPROGRAM_TAILNET_MARK, so the
+// Worker can serve something to the tailnet alone (a link that shares a
+// conversation). marks_tailnet says that this program does so.
 //
 // It stops on SIGTERM, SIGINT or when stdin closes.
 package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -44,6 +51,28 @@ import (
 
 // The port Funnel answers on; the address it gives is plain https://<name>.
 const funnelPort = 443
+
+// What tells the Worker that a request came from a device of the tailnet.
+const (
+	tailnetHeader   = "X-OpenProgram-Tailnet"
+	tailnetVariable = "OPENPROGRAM_TAILNET_MARK"
+)
+
+type tailnetKey struct{}
+
+// fromTailnet says whether a connection was made by a device of the tailnet.
+// One that Funnel relays is an ipn.FunnelConn, and it reaches this node at its
+// peer API and not at the port the listener names; either is enough to say no.
+func fromTailnet(conn net.Conn) bool {
+	if secured, ok := conn.(*tls.Conn); ok {
+		conn = secured.NetConn()
+	}
+	if _, public := conn.(*ipn.FunnelConn); public {
+		return false
+	}
+	local, ok := conn.LocalAddr().(*net.TCPAddr)
+	return ok && local.Port == funnelPort
+}
 
 var (
 	emitMu     sync.Mutex
@@ -87,13 +116,18 @@ func loopbackTarget(raw string) (*url.URL, error) {
 // proxy passes every request, websockets included, to the Worker. The Host
 // stays the public name so the Worker checks the Origin the browser dialled,
 // and X-Forwarded-Proto says it arrived over https; anything the client sent
-// as X-Forwarded-* is dropped first.
-func proxy(target *url.URL) http.Handler {
+// as X-Forwarded-* is dropped first. A request from the tailnet gets mark in
+// tailnetHeader, and nobody else's request keeps that header.
+func proxy(target *url.URL, mark string) http.Handler {
 	return &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			r.Out.Host = r.In.Host
 			r.SetXForwarded()
+			r.Out.Header.Del(tailnetHeader)
+			if near, _ := r.In.Context().Value(tailnetKey{}).(bool); near && mark != "" {
+				r.Out.Header.Set(tailnetHeader, mark)
+			}
 		},
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0),
@@ -107,6 +141,7 @@ type sidecar struct {
 	srv     *tsnet.Server
 	lc      *local.Client
 	handler http.Handler
+	marks   bool // whether a request from the tailnet is marked
 
 	mu        sync.Mutex
 	browseURL string // the last login link the backend asked to open
@@ -114,6 +149,14 @@ type sidecar struct {
 	serving   *http.Server
 	listener  net.Listener
 	address   string
+}
+
+func (s *sidecar) running(address string) {
+	fields := map[string]string{"state": "running", "url": address}
+	if s.marks {
+		fields["marks_tailnet"] = "yes"
+	}
+	emit(fields)
 }
 
 func (s *sidecar) stopServing() {
@@ -160,7 +203,7 @@ func (s *sidecar) step(ctx context.Context) {
 		addr := s.address
 		s.mu.Unlock()
 		if active {
-			emit(map[string]string{"state": "running", "url": addr})
+			s.running(addr)
 			return
 		}
 		if err := ipn.CheckFunnelAccess(funnelPort, st.Self); err != nil || len(st.CertDomains) == 0 {
@@ -204,7 +247,10 @@ func (s *sidecar) serve(domain string) {
 	}
 	address := "https://" + strings.TrimSuffix(domain, ".")
 	server := &http.Server{Handler: s.handler, ReadHeaderTimeout: 30 * time.Second,
-		ErrorLog: log.New(io.Discard, "", 0)}
+		ErrorLog: log.New(io.Discard, "", 0),
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, tailnetKey{}, fromTailnet(conn))
+		}}
 	s.mu.Lock()
 	s.address = address
 	s.serving = server
@@ -224,7 +270,7 @@ func (s *sidecar) serve(domain string) {
 			fail(err.Error())
 		}
 	}(server, listener)
-	emit(map[string]string{"state": "running", "url": address})
+	s.running(address)
 }
 
 func run(ctx context.Context, stateDir, hostname string, target *url.URL, verbose bool) error {
@@ -250,7 +296,8 @@ func run(ctx context.Context, stateDir, hostname string, target *url.URL, verbos
 	if err != nil {
 		return err
 	}
-	s := &sidecar{srv: srv, lc: lc, handler: proxy(target)}
+	mark := os.Getenv(tailnetVariable)
+	s := &sidecar{srv: srv, lc: lc, handler: proxy(target, mark), marks: mark != ""}
 	defer func() {
 		if s.serving != nil {
 			s.serving.Close()

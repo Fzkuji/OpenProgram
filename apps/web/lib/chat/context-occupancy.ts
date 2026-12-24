@@ -7,6 +7,7 @@
  * /context). A chat with no session shows the draft estimate. A window
  * that is not known is 0: the count alone, no limit and no percentage.
  */
+import { formatTokens } from "../format-utils/token-count.ts";
 import type { ContextBreakdown } from "./context-breakdown-cache";
 
 /** A session's context_stats as the store keeps them. */
@@ -73,9 +74,7 @@ export function occupancyOf(data: ContextBreakdown | null | undefined): ContextO
   return { used, window: window > 0 ? window : 0, basis: data?.basis ?? null };
 }
 
-export function formatTokens(n: number): string {
-  return n >= 1_000_000 ? (n / 1_000_000).toFixed(1) + "M" : n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
-}
+export { formatTokens };
 
 /** The ring's tip: "Context used / window (pct)", or the count alone when
  *  the window is unknown; " · est." for an estimate; then provider · model. */

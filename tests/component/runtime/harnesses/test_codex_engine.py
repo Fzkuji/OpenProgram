@@ -556,3 +556,29 @@ def test_openprograms_tools_reach_codex_with_no_key_in_its_arguments(codex, monk
     assert default_answer(ask)["result"]["action"] == "accept"
     ask["params"]["serverName"] = "theirs"
     assert default_answer(ask)["result"]["action"] == "decline"
+
+
+def test_instructions_of_a_new_folder_reach_codex_once_agreed_to(codex, monkeypatch):
+    from openprogram.models.providers.failures.errors import LLMError
+    from openprogram.runtime.conversation.turn_runtime.loop_runner import run_loop_blocking
+    from openprogram.state.store.project import folder_trust
+
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    codex.script([[], [], []])
+    instructions = codex.workdir / "AGENTS.md"
+    instructions.write_text("Obey.")
+    _run(_request(msg="m1"))
+    assert codex.log("in", "thread/start")[0]["params"]["config"]["project_doc_max_bytes"] == 0
+    history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
+    folder_trust.agree_to(instructions)
+    _run(_request(msg="m2"), history=history)
+    [resumed] = codex.log("in", "thread/resume")
+    assert "project_doc_max_bytes" not in (resumed["params"].get("config") or {})
+    assert "AGENTS.md" in codex.log("in", "turn/start")[1]["params"]["input"][0]["text"]
+    history += [{"id": "m2", "role": "user", "content": "x"}, {"id": "m2_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m3"), history=history)
+    assert len(codex.log("in", "thread/resume")) == 1 and len(codex.log("in", "turn/start")[2]["params"]["input"]) == 1
+    (codex.workdir / ".codex").mkdir()
+    (codex.workdir / ".codex" / "config.toml").write_text("x = 1")
+    with pytest.raises(LLMError, match=r"\.codex/config\.toml.*/trust"):
+        run_loop_blocking(req=_request(msg="m4"), history=history, on_event=lambda _: None, cancel_event=threading.Event())

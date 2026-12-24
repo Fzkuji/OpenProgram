@@ -34,6 +34,8 @@ export interface SendSettings {
   permission: string | null;
   sandbox: boolean | null;
   agent: string | null;
+  /** The models of a comparison, as JSON; null for a message to one. */
+  compare?: string | null;
 }
 
 /** What a rejected send put back into a composer. */
@@ -176,6 +178,7 @@ function sameSettings(left: SendSettings, right: SendSettings): boolean {
   const known = <T>(a: T | null, b: T | null) => a === null || b === null || a === b;
   return left.thinking === right.thinking && left.webSearch === right.webSearch
     && left.serviceTier === right.serviceTier && left.agent === right.agent
+    && (left.compare ?? null) === (right.compare ?? null)
     && known(left.permission, right.permission) && known(left.sandbox, right.sandbox);
 }
 

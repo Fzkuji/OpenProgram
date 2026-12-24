@@ -518,6 +518,7 @@ _KINDS = {
     "StreamIdleTimeout": "stream_idle",
     "StreamTotalTimeout": "stream_total",
     "MemoryPolicyError": "memory_unavailable",
+    "DiskFull": "disk_full",
     "ModelUnavailableError": "model_unavailable",
 }
 

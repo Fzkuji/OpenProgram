@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, Eraser, GripVertical, Pause, Play, X } from "lucide-react";
+import { ChevronDown, Eraser, GripVertical, MousePointer2, Pause, Play, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { itemCls, MENU_ITEM_STATES, MENU_PANEL } from "@/components/ui/menu/menu-styles";
+import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { useTranslation } from "@/lib/i18n";
 import { useLiveControlStore } from "@/lib/live-control/live-control-store";
 import { cn } from "@/lib/utils";
@@ -37,9 +38,10 @@ function latestSummary(opts: {
   lastStep?: string;
   state?: string;
   error?: string | null;
+  guide: boolean;
   text: (en: string, zh: string) => string;
 }): string {
-  const { starting, paused, micOn, speaking, transcribing, lastTranscript, spoken, lastStep, state, error, text } = opts;
+  const { starting, paused, micOn, speaking, transcribing, lastTranscript, spoken, lastStep, state, error, guide, text } = opts;
   if (starting) return text("Connecting…", "正在连接…");
   if (paused) return text("Paused — hands off desktop", "已松手让位，不触碰桌面");
   if (error && error.trim()) return text("Action failed — see details above", "执行出错，请看上方提示");
@@ -56,6 +58,10 @@ function latestSummary(opts: {
   if (lastStep && lastStep.trim()) return lastStep.trim();
   if (lastTranscript && lastTranscript.trim()) return text(`Heard: “${lastTranscript.trim()}”`, `已识别：“${lastTranscript.trim()}”`);
   if (micOn) return text("Listening…", "正在聆听…");
+  if (guide && !desktopBridge()) {
+    return text("Ready — the OpenProgram App draws the hints; keep it open", "已就绪，提示由 OpenProgram App 绘制，请保持 App 打开");
+  }
+  if (guide) return text("Ready — shows where to click, operates nothing", "已就绪，只标出位置，不会操作");
   return text("Ready — click mic or type", "已就绪，点麦克风或输入指令");
 }
 
@@ -82,6 +88,8 @@ export function LiveControlStrip() {
   const pause = useLiveControlStore((s) => s.pause);
   const resume = useLiveControlStore((s) => s.resume);
   const stop = useLiveControlStore((s) => s.stop);
+  const leaveRealPointer = useLiveControlStore((s) => s.leaveRealPointer);
+  const seenError = useLiveControlStore((s) => s.seenError);
 
   const paused = snapshot?.state === "paused";
   const targetApp = snapshot?.target_app?.trim() || "";
@@ -101,7 +109,8 @@ export function LiveControlStrip() {
     spoken: snapshot?.spoken,
     lastStep: lastStepObj?.spoken || lastStepObj?.command,
     state: snapshot?.state,
-    error: snapshot?.error,
+    error: snapshot?.error === seenError ? "" : snapshot?.error,
+    guide: snapshot?.mode === "dry-run",
     text,
   });
 
@@ -174,7 +183,9 @@ export function LiveControlStrip() {
       </div>
       {!paused && !starting && (snapshot?.state === "working" || snapshot?.state === "thinking") ? (
         <span className="mr-0.5 hidden shrink-0 text-fs-xs leading-[18px] text-text-muted min-[681px]:inline">
-          {text("Move mouse or Esc to take over", "动鼠标或按 Esc 接管")}
+          {snapshot.mode === "drive"
+            ? text("Move the mouse or press Esc twice to take over", "移动鼠标或连按两次 Esc 即可接管")
+            : text("Press Esc twice to stop", "连按两次 Esc 停止")}
         </span>
       ) : null}
       <div className="flex shrink-0 items-center gap-1">
@@ -189,6 +200,12 @@ export function LiveControlStrip() {
           >
             <Eraser />
             <span>{text("Clear", "清屏")}</span>
+          </Button>
+        ) : null}
+        {snapshot?.mode === "drive" ? (
+          <Button type="button" variant="ghost" size="xs" onClick={() => void leaveRealPointer()}>
+            <MousePointer2 aria-hidden="true" />
+            <span>{text("Take back mouse", "收回鼠标")}</span>
           </Button>
         ) : null}
         {snapshot ? (

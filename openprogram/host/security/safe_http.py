@@ -10,6 +10,7 @@ import os
 import re
 import socket
 import ssl
+import sys
 import tempfile
 import threading
 from collections import OrderedDict, deque
@@ -498,6 +499,12 @@ _SPECS = (
     replace(_api("runtime.webhooks.outbound", URLTrustClass.UNTRUSTED_PUBLIC),
             allowed_methods=frozenset({"POST"}), redirect_policy="deny",
             accepted_mime_prefixes=_ANY_MIME, credential_origin_policy="none"),
+    # What a task started by events looks at, at an address the owner gave: a web page or a
+    # calendar's iCalendar address, and the API of GitHub or a GitLab server with the owner's token.
+    replace(_download("runtime.event_source.page", URLTrustClass.OWNER_TOOL),
+            allowed_ports=None, max_decoded_body_bytes=16 * 1024 * 1024),
+    replace(_api("runtime.event_source.repository", URLTrustClass.OWNER_TOOL),
+            allowed_ports=None, allowed_methods=_READ_METHODS),
     # A Git forge's API at the base URL of an installation, which scoped callers may register.
     # The caller stops reading at its own byte cap, so a large declared body (a CI log)
     # must not be refused before it reads.
@@ -505,6 +512,11 @@ _SPECS = (
             allowed_schemes=_HTTPS_SCHEME, allowed_methods=_ALL_METHODS - {"OPTIONS"},
             redirect_policy="deny", max_decoded_body_bytes=128 * 1024 * 1024,
             accepted_mime_prefixes=_ANY_MIME),
+    # The GitLab server of a folder's repository: gitlab.com, or one the owner's
+    # settings or remote name, which is often in their private network.
+    replace(_api("forge.gitlab.owner", URLTrustClass.OWNER_TOOL),
+            allowed_schemes=_HTTPS_SCHEME, allowed_methods=_ALL_METHODS - {"OPTIONS"}, allowed_ports=None,
+            max_decoded_body_bytes=64 * 1024 * 1024, accepted_mime_prefixes=_ANY_MIME),
 )
 
 if len({spec.consumer for spec in _SPECS}) != len(_SPECS):
@@ -600,6 +612,9 @@ class OutboundSecurityConfig:
     resolver: Resolver = resolve_all
     owner_exceptions: tuple[OwnerURLException, ...] = ()
     ca_bundle: str | None = None
+    # Trust the operating system's certificates and the ones shipped here beside
+    # ``ca_bundle``: a company's server is often signed with one its computers have.
+    system_certificates: bool = False
     retries: int = 0
     local_address: str | None = None
     socket_options: tuple[tuple[int, int, int], ...] = ()
@@ -1116,7 +1131,26 @@ class _ManagedTransportBase:
         self._security = security or OutboundSecurityConfig()
         self._audit_events: deque[AuditEvent] = deque(maxlen=AUDIT_EVENT_CAPACITY)
         verify = self._security.ca_bundle
-        if verify is not None:
+        if self._security.system_certificates:
+            import certifi
+
+            context = ssl.create_default_context()
+            context.load_verify_locations(cafile=certifi.where())
+            found = ssl.get_default_verify_paths()
+            if sys.platform.startswith("linux") and not (found.cafile or os.path.isfile("/etc/ssl/certs/ca-certificates.crt")):
+                # A Python that was built elsewhere looks where Debian keeps them; these are Fedora's and SUSE's.
+                for place in ("/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem"):
+                    if os.path.isfile(place):
+                        context.load_verify_locations(cafile=place)
+            # As Git and the browsers check: the certificates of older private authorities
+            # lack fields that Python 3.13 asks for.
+            context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+            if verify is not None:
+                context.load_verify_locations(cafile=verify)
+                # The file may have the server's own certificate and not its authority's.
+                context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+            verify = context
+        elif verify is not None:
             verify = ssl.create_default_context(cafile=verify)
         else:
             verify = True
@@ -1325,7 +1359,8 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
         self._pool_leases: dict[httpcore.ConnectionPool, int] = {}
         self._evicted_pools: set[httpcore.ConnectionPool] = set()
         self._pools_lock = threading.Lock()
-        self._reuse_pools = self._consumer.startswith("provider.")
+        # A page of a GitLab server is about ten requests.
+        self._reuse_pools = self._consumer.startswith(("provider.", "forge.gitlab."))
 
     def _checkout_cached(self, cache_key: tuple) -> httpcore.ConnectionPool | None:
         if not self._reuse_pools:

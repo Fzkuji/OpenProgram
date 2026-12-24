@@ -116,6 +116,17 @@ test("preview resolves file destination while chat stays active and denies autom
   assert.equal(Object.values(state().fileSectionRequests).length, 1);
 });
 
+test("a link to a line jumps there, one to a page is handed to the reader, and opening without one ends the jump", () => {
+  reset(); const state = () => tabs.getState(); state().openSessionTab("s", "Chat");
+  const open = (section) => state().openFilePreview("s", { projectId: "", path: "/k/a.txt", readOnly: true, ...(section ? { section } : {}) });
+  const file = () => state().tabs.find(tab => tab.kind === "file");
+  open("L40"); const first = file();
+  assert.equal(first.scrollToLine, 40); assert.equal(request(first.id), undefined);
+  open("L40"); assert.ok(file().scrollSequence > first.scrollSequence, "the same link is followed again");
+  open("page=12"); assert.equal(request(file().id).fragment, "page=12");
+  open(); assert.deepEqual([file().scrollToLine, request(file().id)], [undefined, undefined]);
+});
+
 async function withScrolls(run) {
   const prototype = window.HTMLElement.prototype;
   const descriptor = Object.getOwnPropertyDescriptor(prototype, "scrollIntoView");

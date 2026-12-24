@@ -1,4 +1,4 @@
-import { Blocks, Bot, CalendarDays, Cpu, History, Settings } from "lucide-react";
+import { Blocks, Bot, CalendarDays, Cpu, History, Settings, Telescope } from "lucide-react";
 import type { ReactNode } from "react";
 
 /** The glyph the left rail shows for a management page, so a tab that
@@ -9,6 +9,7 @@ const pageIcons: Record<string, typeof Bot> = {
   applications: Blocks,
   chats: History, projects: History, memory: History, history: History,
   tasks: CalendarDays,
+  research: Telescope,
   settings: Settings,
 };
 

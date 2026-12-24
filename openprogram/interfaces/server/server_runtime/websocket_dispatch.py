@@ -11,6 +11,7 @@ import uuid
 from collections.abc import MutableMapping
 
 from openprogram.host import runtime_facts
+from openprogram.host._platform.disk_space import is_disk_full
 
 from .. import server as state
 from ..websocket_actions import interface
@@ -63,6 +64,9 @@ CONCURRENT_ACTIONS = frozenset({
     "git_pull_request_merge",
     "git_pull_request_repair",
     "predict_next_prompt",
+    # Read again whenever a column of the comparison ends.
+    "compare_options",
+    "compare_state",
     # Answered by a model while the conversation's own turn runs.
     "side_question",
     "turn_history_state",
@@ -203,6 +207,11 @@ async def _send_operation_error(
         if not is_scoped_principal(caller):
             persist_operation_error_frame(ws, frame)
     except Exception as store_exc:
+        if is_disk_full(store_exc):
+            # Closing the connection would take away the one place that can still say it.
+            logger.warning("[ws] user error not kept, the disk is full correlation_id=%s", metadata["correlation_id"])
+            await ws.send_text(state.json.dumps(frame))
+            return
         logger.critical(
             "[ws] user error persistence failed correlation_id=%s "
             "error_type=%s",
@@ -279,7 +288,7 @@ async def _run_command(ws, cmd: dict) -> None:
         await state._send_operation_error(
             ws,
             cmd,
-            code="handler_error",
+            code="disk_full" if is_disk_full(exc) else "handler_error",
             exc=exc,
         )
 

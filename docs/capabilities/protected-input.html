@@ -1,0 +1,66 @@
+<title>Sign in without telling the agent your password</title>
+<meta name="description" content="The protected form for passwords, PINs and one-time codes: where it appears, where the value goes, and what the agent learns.">
+<meta name="covers" content="openprogram/programs/tools/interaction/secure_input.py openprogram/runtime/permissions/approvals/secure_input.py openprogram/programs/applications/browser/secure_fields.py apps/web/components/chat/composer/modes/question/secure-form.tsx apps/cli/src/screens/repl/pickers/secure-form.tsx">
+<h1>Sign in without telling the agent your password</h1>
+<p>When a page in OpenProgram's browser or a command asks for a password, a PIN or a one-time code, the agent shows you a protected form. What you type goes into that page's field or that command. The agent learns only that it was filled in.</p>
+<p>There is nothing to set up. Ask for the task as usual: "Open my electricity account and download the last invoice", "Clone the repository over SSH".</p>
+<h2 id="fill-it-in">Fill it in</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">What it says or does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Name and address</th><td>The website and the page's address, or the command and the line it waits at. OpenProgram reads them from the page and the terminal. Check them: a website gets what you type into its page, and a command, which the agent chose, can do anything with it</td></tr>
+<tr><th scope="row">"The agent's reason"</th><td>One sentence of the agent on what it is for</td></tr>
+<tr><th scope="row">Fields</th><td>Up to 6 for a page, one for a command, with the page's own labels. Hidden while you type; the eye button shows them. A user name is shown</td></tr>
+<tr><th scope="row"><strong>Fill in</strong>, <strong>Enter it</strong></th><td>Also <code translate="no">Enter</code> in the last field. A command gets Enter after the value. On a page the agent then presses the page's own button</td></tr>
+<tr><th scope="row"><strong>Cancel</strong></th><td>Fills in nothing and tells the agent that you declined. The run goes on</td></tr>
+<tr><th scope="row">"This page is not encrypted (http)"</th><td>Others on the network can read what you enter there</td></tr>
+<tr><th scope="row">"A program on this computer serves this page"</th><td>The address is <code translate="no">localhost</code>, such as a website under development. Enter test values there, not a password you use elsewhere</td></tr>
+<tr><th scope="row">"In a frame of"</th><td>The field belongs to the website named above, shown inside the page of another one, as payment and sign-in services do</td></tr>
+</tbody></table>
+<p class="note">Text typed into the message box goes to the agent as always. While a protected form is open the box sends nothing in the Web UI and the App, so that a password typed there by mistake stays with you.</p>
+<h2 id="where-the-value-goes">Where the value goes</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Place</th><th scope="col">What it gets</th></tr></thead>
+<tbody>
+<tr><th scope="row">The page or the command</th><td>The value</td></tr>
+<tr><th scope="row">The agent and the model service</th><td>"The person filled in Password on example.org"</td></tr>
+<tr><th scope="row">Conversation, exports, backup</th><td>The same sentence, the names of the fields and the site</td></tr>
+<tr><th scope="row">Logs and problem reports</th><td>Nothing</td></tr>
+<tr><th scope="row">What the agent reads from the page afterwards</th><td>The page with the value replaced and the field covered in screenshots, for 10 minutes. A value of up to 3 characters is taken out of fields only. While the field still holds it, the agent cannot run JavaScript in the page. Where it ran some before, the page has to be loaded again before the form is shown</td></tr>
+<tr><th scope="row">The command's output</th><td><code translate="no">••••</code> where the command repeats the value. One of up to 3 characters is replaced for 10 seconds only, since such text is common</td></tr>
+</tbody></table>
+<p>OpenProgram never offers to save the value; the next sign-in asks again. Whether you stay signed in is up to the website, as in any browser.</p>
+<h2 id="when-it-closes">When it closes without you</h2>
+<table class="stack">
+<thead><tr><th scope="col">What happened</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">The page went to another address, the field is gone, or the command moved on or ended</th><td>The form closes and nothing is filled in. The agent can ask again</td></tr>
+<tr><th scope="row">A script of the agent ran in the page while the form was open</th><td>The form closes when you send it, and nothing is filled in</td></tr>
+<tr><th scope="row">10 minutes passed</th><td>It closes, and the agent tells you what is waiting</td></tr>
+<tr><th scope="row">You pressed Stop</th><td>It closes with the run</td></tr>
+<tr><th scope="row">OpenProgram restarted</th><td>Nothing was filled in. When the run continues, the form is shown again</td></tr>
+<tr><th scope="row">The page refuses the entry (too long for its field)</th><td>The form stays and says why</td></tr>
+</tbody></table>
+<h2 id="where-it-is-shown">Where it is shown</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Client</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">App, Web UI, also on a phone</th><td>Above the message box</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.html">Terminal chat</a></th><td>In place of the input. <code translate="no">↑</code> <code translate="no">↓</code> change the field, <code translate="no">Enter</code> fills in, <code translate="no">Esc</code> cancels</td></tr>
+<tr><th scope="row">Phone app</th><td><strong>Fill In</strong> under the agent's message</td></tr>
+<tr><th scope="row">Command line</th><td><code translate="no">openprogram execution wait-fill &lt;conversation id&gt;</code> asks for each field without showing it. <code translate="no">execution wait-answer</code> refuses such a form</td></tr>
+<tr><th scope="row"><a href="../interfaces/voice-input.html">Voice conversation</a></th><td>Says that a form is on the screen. A spoken value is not taken, since speech becomes text of the conversation; "skip" cancels</td></tr>
+<tr><th scope="row"><a href="../integrations/channels.html">Chat apps</a></th><td>Not there: a chat app keeps what you write. The message names the site and asks you to open the conversation in OpenProgram; <code translate="no">/decline</code> works</td></tr>
+<tr><th scope="row"><a href="../interfaces/acp.html">ACP editors</a>, MCP and A2A clients</th><td>Not there: their protocols have no field that stays out of the client's own records. The request is declined and the agent goes on</td></tr>
+<tr><th scope="row"><a href="../interfaces/sdk.html">SDK</a></th><td>A script cannot fill it in. <code translate="no">run()</code> declines it; one that reads the events can leave it open for you to fill in in OpenProgram</td></tr>
+</tbody></table>
+<p class="note">A run nobody watches (<code translate="no">openprogram --print</code>, a scheduled task, a check-in, a conversation set to Unattended) shows no form. The agent gets the reason and goes on without signing in. While the agent records a video of the App's window no form is shown either; it ends the recording first.</p>
+<h2 id="not-covered">Where to type it yourself</h2>
+<ul>
+<li><strong>Your own Chrome, Edge or Safari</strong>: type it on the page. Your browser's password manager works there, and OpenProgram does not put secrets into a browser it does not run.</li>
+<li><strong>A web page opened from a file</strong>: it is no website, so the form could not say who gets the value. Type it in the browser tab.</li>
+<li><strong>System prompts</strong>, such as a keychain or administrator password: answer them in the system's own window. The agent <a href="computer-use.html">can neither see nor operate</a> them.</li>
+<li><strong>A CAPTCHA, a passkey or a "confirm on your phone" step</strong>: do it in the browser tab in the App.</li>
+<li><strong>A command on another computer</strong> (SSH, Docker, a paired computer): OpenProgram runs those without a terminal, so they cannot ask.</li>
+</ul>
+<p class="next"><a href="tools.html#session-and-collaboration">The tool behind it: <code translate="no">request_secure_input</code></a></p>

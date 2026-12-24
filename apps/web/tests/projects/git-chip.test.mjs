@@ -287,6 +287,20 @@ test('the pull request rows open the window where they say, also without gh', as
   assert.equal(await at({ pr: { number: 14, url: 'u', state: 'OPEN' } }, 'View pull request #14'), 14);
 });
 
+test("the menu uses GitLab's words, and says that Bitbucket is not supported", async () => {
+  const host = (kind, name) => ({ kind, name, host: 'h', url: 'https://bitbucket.org/t/r/branch/feature' });
+  setup(() => ({ ...STATUS, root: '/gitlab', host: host('gitlab', 'GitLab') }));
+  let shown = await mount([h(GitChip, { path: '/gitlab', order: 0 })]);
+  assert.match(shown.host.textContent, /Create merge request….*All merge requests….*Commit & open merge request with the agent/);
+  assert.doesNotMatch(shown.host.textContent, /[Pp]ull request|PR/);
+  await shown.unmount();
+  setup(() => ({ ...STATUS, root: '/bitbucket', host: host('bitbucket', 'Bitbucket') }));
+  shown = await mount([h(GitChip, { path: '/bitbucket', order: 0 })]);
+  assert.match(shown.host.textContent, /Open the branch on BitbucketPull requests on Bitbucket are not supported here/);
+  assert.doesNotMatch(shown.host.textContent, /Create pull request|All pull requests|with the agent/);
+  await shown.unmount();
+});
+
 test('the command palette opens the pull requests of the active chat', async () => {
   const { pullRequestsOpener } = await import('../../components/chat/top-bar/chips/git-chip-registry.ts');
   assert.equal(pullRequestsOpener('s1'), null, 'no folder with a repository is shown');

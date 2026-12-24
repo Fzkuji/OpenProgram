@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
+from openprogram.interfaces.cli.commands.background_processes import event_tasks
 
 
 def _cmd_list(*, as_json: bool = False) -> int:
@@ -14,12 +15,14 @@ def _cmd_list(*, as_json: bool = False) -> int:
     if not tasks:
         print("No scheduled tasks.")
         return 0
+    from openprogram.runtime.scheduler import event_sources
+
     rows = [
         [
             str(t.get("id", "")),
             str(t.get("type", "")),
             "yes" if t.get("enabled") else "no",
-            str(t.get("cron") or t.get("run_at") or "-"),
+            f"when {event_sources.told(t['event'])}" if t.get("event") else str(t.get("cron") or t.get("run_at") or "-"),
             str(t.get("title", "")),
         ]
         for t in tasks
@@ -41,6 +44,11 @@ def _cmd_show(task_id: str, *, as_json: bool = False) -> int:
         val = task.get(key)
         if val not in (None, ""):
             print(f"{key:10}: {val}")
+    if task.get("event"):
+        from openprogram.runtime.scheduler import event_sources
+
+        print(f"{'event':10}: {event_sources.told(task['event'])}")
+        print(f"{'':10}  openprogram scheduler events {task_id}  shows what started it")
     return 0
 
 
@@ -60,6 +68,7 @@ def _cmd_add(args, *, as_json: bool = False) -> int:
             notes=getattr(args, "notes", "") or "",
             cwd=getattr(args, "cwd", None),
             watch=getattr(args, "watch", None),
+            event=event_tasks.event_of(args),
         )
     except Exception as exc:
         return emit_error(str(exc), as_json=as_json)
@@ -88,6 +97,12 @@ def _cmd_update(task_id: str, args, *, as_json: bool = False) -> int:
         val = getattr(args, attr, None)
         if val is not None:
             patch[field] = val
+    try:
+        event = event_tasks.event_of(args)
+    except ValueError as exc:
+        return emit_error(str(exc), as_json=as_json, code=2)
+    if event:
+        patch["event"] = event
     if not patch:
         return emit_error("Pass at least one field to update", as_json=as_json, code=2)
     try:
@@ -147,5 +162,8 @@ def dispatch_scheduler(args, parser) -> int:
         return _cmd_set_enabled(args.task_id, enabled=False, as_json=as_json)
     if verb == "remove":
         return _cmd_remove(args.task_id, as_json=as_json)
+    answered = event_tasks.dispatch(args)
+    if answered is not None:
+        return answered
     parser.print_commands()
     return 2

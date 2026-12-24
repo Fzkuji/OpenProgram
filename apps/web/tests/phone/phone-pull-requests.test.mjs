@@ -12,7 +12,7 @@ installLoader({
     "framework7-react": `import { createElement as h } from "react";
       const box = ({ children }) => h("div", null, children);
       export { box as Block, box as BlockTitle, box as Button, box as List, box as ListButton, box as ListItem, box as Page, box as Segmented };
-      export const Navbar = () => null;`,
+      export const Navbar = ({ title }) => h("h1", null, title);`,
     "@/components/app-core": `import { createElement as h } from "react";
       export const PENDING_PANE = h("div", { "data-pending": "" }); export const ReviewTabPane = () => null;`,
     "@/components/shell-part": "export const shellPart = () => ({ branch }) => `pull requests of ${branch}`;",
@@ -60,7 +60,7 @@ test("a Git that does not answer is named, and asked again", async () => {
   globalThis.answer = async () => ({ path: "/srv/app", status: { is_repo: true, error: "git did not answer in time" } });
   await again();
   assert.match(alert(), /did not answer/);
-  assert.deepEqual(globalThis.asked, Array(2).fill(["git_folder_status", { path: "/srv/app", machine_id: "nas" }]));
+  assert.deepEqual(globalThis.asked, Array(2).fill(["git_folder_status", { path: "/srv/app", include_branches: true, machine_id: "nas" }]));
 
   globalThis.answer = async () => repository;
   await again();
@@ -69,6 +69,15 @@ test("a Git that does not answer is named, and asked again", async () => {
   globalThis.answer = async () => null;
   await view.act(async () => { window.dispatchEvent(new Event("op:git-changed")); await settle(); });
   assert.match(view.container.textContent, /pull requests of main/, "what was read before stays");
+  await view.unmount();
+});
+
+test("on GitLab the page is called by GitLab's word", async () => {
+  globalThis.asked = [];
+  globalThis.answer = async () => ({ ...repository, status: { ...repository.status, host: { kind: "gitlab", name: "GitLab", host: "gitlab.com", url: "" } } });
+  const view = await render(h(PhoneDetails, { sessionId: "c", page: "pulls" }));
+  await view.act(settle);
+  assert.equal(view.container.querySelector("h1").textContent, "Merge requests");
   await view.unmount();
 });
 

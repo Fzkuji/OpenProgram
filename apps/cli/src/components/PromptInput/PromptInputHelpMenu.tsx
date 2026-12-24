@@ -3,6 +3,7 @@ import { Box, Text } from '../../runtime/index';
 import type { SlashCommand } from '../../commands/registry.js';
 import { useColors } from '../../theme/ThemeProvider.js';
 import { usePanelWidth } from '../../utils/useTerminalWidth.js';
+import { tr } from '../../i18n.js';
 
 export interface PromptInputHelpMenuProps {
   items: SlashCommand[];
@@ -26,7 +27,7 @@ export const PromptInputHelpMenu: React.FC<PromptInputHelpMenuProps> = ({ items,
         paddingX={1}
         width={width}
       >
-        <Text color={colors.muted}>(no matching commands)</Text>
+        <Text color={colors.muted}>{tr('(no matching commands)', '（没有匹配的命令）')}</Text>
       </Box>
     );
   }
@@ -40,7 +41,7 @@ export const PromptInputHelpMenu: React.FC<PromptInputHelpMenuProps> = ({ items,
   const arrows = [start > 0 ? '↑' : '', end < items.length ? '↓' : ''].filter(Boolean).join('');
   const countLabel = `${selectedIndex + 1}/${items.length}${arrows ? ` ${arrows}` : ''}`;
   const footer = width >= 70
-    ? `${countLabel} · ↑↓ choose · enter run · tab fill`
+    ? tr(`${countLabel} · ↑↓ choose · enter run · tab fill`, `${countLabel} · ↑↓ 选择 · enter 运行 · tab 补全`)
     : `${countLabel} · enter/tab`;
 
   return (

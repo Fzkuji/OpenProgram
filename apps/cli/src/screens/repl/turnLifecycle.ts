@@ -6,11 +6,12 @@ import { SEND_ATTEMPTS, UNANSWERED_LIMIT_MS, type SentMessage } from './sentMess
 import type { RunIdentity, WsEnvelope } from '../../ws/client.js';
 import { sendAnswer, type SendAnswer } from './sendRefusal.js';
 import type { PendingSend, StopState } from './cancelExecution.js';
+import { tr } from '../../i18n.js';
 
 export type TurnFrame = Partial<Omit<RunIdentity, 'session_id'>> & { session_id?: string | null };
 /** How long a command that takes no turn, or a read of what runs, waits for its reply. */
 const CONTROL_TIMEOUT_MS = 20_000;
-const CONTROL_UNCONFIRMED = 'Goal command unconfirmed. Check /goal status.';
+const CONTROL_UNCONFIRMED = () => tr('Goal command unconfirmed. Check /goal status.', '目标命令未得到确认。请查看 /goal status。');
 export type DeliveryIssue = 'unconfirmed' | 'conflict' | 'refused';
 /** Writes the message to the connection under `requestId`, new for each transmission. */
 type Transmit = (requestId: string) => boolean;
@@ -55,14 +56,14 @@ export class TurnLifecycle {
   submitControl(session: string, write: (id: string) => boolean, report: (text: string) => void): void {
     const id = 'control-' + randomUUID();
     const timer = setTimeout(() => {
-      if (this.controls.delete(id)) report(CONTROL_UNCONFIRMED);
+      if (this.controls.delete(id)) report(CONTROL_UNCONFIRMED());
     }, CONTROL_TIMEOUT_MS);
     timer.unref?.();
     this.controls.set(id, { session, timer });
     if (!write(id)) {
       clearTimeout(timer);
       this.controls.delete(id);
-      report('Goal command not sent. Check the connection.');
+      report(tr('Goal command not sent. Check the connection.', '目标命令未发送。请检查连接。'));
     }
   }
 
@@ -89,7 +90,7 @@ export class TurnLifecycle {
     if (control && answer) {
       clearTimeout(control.timer);
       this.controls.delete(id);
-      report(answer.refused ?? CONTROL_UNCONFIRMED);
+      report(answer.refused ?? CONTROL_UNCONFIRMED());
     }
     return true;
   }

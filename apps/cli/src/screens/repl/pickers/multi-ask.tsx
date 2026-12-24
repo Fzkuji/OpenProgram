@@ -24,6 +24,7 @@ import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../
 import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
 import type { PendingDecision, AskOne } from '../types.js';
 import { replyAction, rejectAction, type Answering } from '../questionDecision.js';
+import { tr } from '../../../i18n.js';
 
 interface MultiAskPickerProps {
   client: Answering;
@@ -134,7 +135,7 @@ export function MultiAskPicker({ client, decision: q, onResolve }: MultiAskPicke
   // Header: badge + colored progress dots (when width permits) + N/M.
   const counter = `${qi + 1}/${questions.length}`;
   const dotsPlainW = questions.length > 0 ? questions.length * 2 - 1 : 0;
-  const headingLabel = 'Input needed';
+  const headingLabel = tr('Input needed', '需要你输入');
   if (stringWidth(headingLabel) + 3 + dotsPlainW + 2 + stringWidth(counter) <= innerWidth) {
     const dots = questions.map((_, i) =>
       i === qi ? cP('●') : answered(answers[i]!) ? cS('◉') : cM('○')).join(' ');
@@ -169,7 +170,7 @@ export function MultiAskPicker({ client, decision: q, onResolve }: MultiAskPicke
     }
     const optAbove = optStart;
     const optBelow = Math.max(0, cur.options.length - optStart - visibleOpts);
-    if (optAbove > 0) lines.push(cM(`  ↑ ${optAbove} more`));
+    if (optAbove > 0) lines.push(cM(tr(`  ↑ ${optAbove} more`, `  ↑ 另有 ${optAbove} 项`)));
     for (let i = optStart; i < optStart + visibleOpts; i++) {
       const opt = cur.options[i]!;
       const sel = i === oi;
@@ -178,19 +179,19 @@ export function MultiAskPicker({ client, decision: q, onResolve }: MultiAskPicke
         ? paintSelectionRow(mark + opt, innerWidth, colors)
         : `  ${cT(fitCells(mark + opt, optBudget, false))}`);
     }
-    if (optBelow > 0) lines.push(cM(`  ↓ ${optBelow} more`));
+    if (optBelow > 0) lines.push(cM(tr(`  ↓ ${optBelow} more`, `  ↓ 另有 ${optBelow} 项`)));
     if (cur.allow_custom) {
       const valBudget = Math.max(1, innerWidth - 11); // '  custom: ' (10) + '█' (1)
       const clipped = tailCells(curAns.custom, valBudget);
       const shown = `${clipped.prefix ? '…' : ''}${clipped.text}`;
-      lines.push(`  ${cM('custom: ')}${cT(shown)}${cP('█')}`);
+      lines.push(`  ${cM(tr('custom: ', '自定义：'))}${cT(shown)}${cP('█')}`);
     }
   }
 
   lines.push('');
   const footer =
-    innerWidth >= 74 ? '←→/tab switch · ↑↓ choose · space toggle · enter select · esc reject'
-    : innerWidth >= 42 ? '←→/tab · ↑↓ pick · enter · esc reject'
+    innerWidth >= 74 ? tr('←→/tab switch · ↑↓ choose · space toggle · enter select · esc reject', '←→/tab 切换 · ↑↓ 选择 · space 勾选 · enter 确定 · esc 拒绝')
+    : innerWidth >= 42 ? tr('←→/tab · ↑↓ pick · enter · esc reject', '←→/tab · ↑↓ 选择 · enter · esc 拒绝')
     : '←→ · ↑↓ · enter · esc';
   lines.push(cM(fitCells(footer, innerWidth, false)));
 

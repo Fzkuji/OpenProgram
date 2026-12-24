@@ -1,0 +1,66 @@
+<title>登录时不把密码告诉 agent</title>
+<meta name="description" content="用于密码、PIN 和一次性验证码的受保护表单：在哪里出现，内容去向何处，agent 会知道什么。">
+<meta name="covers" content="openprogram/programs/tools/interaction/secure_input.py openprogram/runtime/permissions/approvals/secure_input.py openprogram/programs/applications/browser/secure_fields.py apps/web/components/chat/composer/modes/question/secure-form.tsx apps/cli/src/screens/repl/pickers/secure-form.tsx">
+<h1>登录时不把密码告诉 agent</h1>
+<p>OpenProgram 浏览器里的页面或某个命令要求输入密码、PIN 或一次性验证码时，agent 会向你显示一个受保护的表单。你输入的内容直接填入该页面的输入框或该命令，agent 只知道已经填入。</p>
+<p>不需要任何设置，照常提出任务即可：“打开我的电费账户，下载最近一张账单”“通过 SSH 克隆这个仓库”。</p>
+<h2 id="fill-it-in">填写</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">内容或作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">名称和地址</th><td>网站名称和页面地址，或命令和它停下等待的那一行。由 OpenProgram 从页面和终端读取。请核对：网站会得到你在它页面里输入的内容；命令由 agent 选择，可以任意使用你输入的内容</td></tr>
+<tr><th scope="row">“agent 给出的原因”</th><td>agent 用一句话说明用途</td></tr>
+<tr><th scope="row">输入框</th><td>页面最多 6 个，命令 1 个，使用页面自己的标签。输入时隐藏，眼睛按钮可以显示。用户名直接显示</td></tr>
+<tr><th scope="row"><strong>填入</strong>、<strong>输入</strong></th><td>在最后一个输入框按 <code translate="no">Enter</code> 也可以。对命令会在内容之后按回车；对页面，之后由 agent 点击页面自己的按钮</td></tr>
+<tr><th scope="row"><strong>取消</strong></th><td>不填入任何内容，并告诉 agent 你拒绝了。运行继续</td></tr>
+<tr><th scope="row">“这个页面没有加密（http）”</th><td>同一网络中的其他人可能读到你在这里输入的内容</td></tr>
+<tr><th scope="row">“这个页面由本机上的程序提供”</th><td>地址是 <code translate="no">localhost</code>，例如正在开发的网站。请输入测试用的内容，不要输入在其他地方使用的密码</td></tr>
+<tr><th scope="row">“嵌入在此页面的框架中”</th><td>输入框属于上面列出的网站，显示在另一个网站的页面里，支付和登录服务常这样做</td></tr>
+</tbody></table>
+<p class="note">输入到消息框的文字一如既往会交给 agent。受保护的表单打开时，Web UI 和 App 的消息框不发送任何内容，这样误输入在那里的密码不会发出。</p>
+<h2 id="where-the-value-goes">内容去向</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">得到什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">页面或命令</th><td>输入的内容</td></tr>
+<tr><th scope="row">agent 和模型服务商</th><td>“The person filled in Password on example.org”</td></tr>
+<tr><th scope="row">对话、导出、备份</th><td>同一句话、输入框的名称和网站</td></tr>
+<tr><th scope="row">日志和问题报告</th><td>没有</td></tr>
+<tr><th scope="row">agent 之后从页面读到的内容</th><td>页面中的该内容被替换，截图中输入框被遮盖，持续 10 分钟。3 个字符以内的内容只从输入框中去除。输入框里还有该内容时，agent 不能在页面里运行 JavaScript。如果 agent 之前在页面里运行过，必须先重新加载页面才会显示表单</td></tr>
+<tr><th scope="row">命令的输出</th><td>命令重复显示该内容时，记录为 <code translate="no">••••</code>。3 个字符以内的内容只在 10 秒内替换，因为这样的文字很常见</td></tr>
+</tbody></table>
+<p>OpenProgram 从不提供保存该内容的选项，下次登录会再次询问。是否保持登录由网站决定，和任何浏览器一样。</p>
+<h2 id="when-it-closes">自动关闭的情况</h2>
+<table class="stack">
+<thead><tr><th scope="col">发生了什么</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">页面转到了其他地址、输入框消失，或命令已继续或结束</th><td>表单关闭，不填入任何内容。agent 可以重新请求</td></tr>
+<tr><th scope="row">表单打开期间 agent 的脚本在页面里运行过</th><td>你提交时表单关闭，不填入任何内容</td></tr>
+<tr><th scope="row">超过 10 分钟</th><td>表单关闭，agent 告诉你有什么在等待</td></tr>
+<tr><th scope="row">你按了停止</th><td>随运行一起关闭</td></tr>
+<tr><th scope="row">OpenProgram 重新启动</th><td>没有填入任何内容。运行继续时会再次显示表单</td></tr>
+<tr><th scope="row">页面不接受输入（超过输入框长度）</th><td>表单保留，并说明原因</td></tr>
+</tbody></table>
+<h2 id="where-it-is-shown">在哪里显示</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">客户端</th><th scope="col">方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">App、Web UI，手机上也一样</th><td>在消息框上方</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.zh.html">终端聊天</a></th><td>代替输入框显示。<code translate="no">↑</code> <code translate="no">↓</code> 切换输入框，<code translate="no">Enter</code> 填入，<code translate="no">Esc</code> 取消</td></tr>
+<tr><th scope="row">手机 App</th><td>agent 消息下方的<strong>填写</strong>按钮</td></tr>
+<tr><th scope="row">命令行</th><td><code translate="no">openprogram execution wait-fill &lt;对话 id&gt;</code> 逐项询问，不显示输入。<code translate="no">execution wait-answer</code> 会拒绝这类表单</td></tr>
+<tr><th scope="row"><a href="../interfaces/voice-input.zh.html">语音对话</a></th><td>提示屏幕上有一个表单。不接受说出的内容，因为语音会成为对话文字；说“跳过”可以取消</td></tr>
+<tr><th scope="row"><a href="../integrations/channels.zh.html">聊天应用</a></th><td>不提供：聊天应用会保留你写的内容。消息会给出网站，并请你在 OpenProgram 中打开该对话；可以用 <code translate="no">/decline</code></td></tr>
+<tr><th scope="row"><a href="../interfaces/acp.zh.html">ACP 编辑器</a>、MCP 和 A2A 客户端</th><td>不提供：它们的协议没有能避开客户端自身记录的输入框。请求会被拒绝，agent 继续运行</td></tr>
+<tr><th scope="row"><a href="../interfaces/sdk.zh.html">SDK</a></th><td>脚本不能填写。<code translate="no">run()</code> 会拒绝它；自行读取事件的脚本可以让它保持打开，由你在 OpenProgram 中填写</td></tr>
+</tbody></table>
+<p class="note">无人看管的运行（<code translate="no">openprogram --print</code>、定时任务、定期检查、设为 Unattended 的对话）不显示表单。agent 会得到原因，并在不登录的情况下继续。agent 录制 App 窗口的视频时也不显示表单，它会先结束录制。</p>
+<h2 id="not-covered">需要你自己输入的地方</h2>
+<ul>
+<li><strong>你自己的 Chrome、Edge 或 Safari</strong>：直接在页面上输入。浏览器的密码管理器在那里可用，OpenProgram 不会把机密内容填入不由它运行的浏览器。</li>
+<li><strong>从文件打开的网页</strong>：它不是网站，表单无法说明内容交给谁。请在浏览器标签页里输入。</li>
+<li><strong>系统提示</strong>，例如钥匙串或管理员密码：在系统自己的窗口里回答。agent <a href="computer-use.zh.html">看不到也不能操作</a>这些窗口。</li>
+<li><strong>人机验证（CAPTCHA）、通行密钥或“在手机上确认”</strong>：在 App 的浏览器标签页里完成。</li>
+<li><strong>其他电脑上的命令</strong>（SSH、Docker、已配对的电脑）：OpenProgram 运行它们时不带终端，因此它们无法询问。</li>
+</ul>
+<p class="next"><a href="tools.zh.html#session-and-collaboration">对应的工具：<code translate="no">request_secure_input</code></a></p>

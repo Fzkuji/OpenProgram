@@ -49,6 +49,17 @@ def set_current_session_id(session_id: str):
     return _current_session_id.set(session_id)
 
 
+def as_conversation(session_id: str, work):
+    """``work()`` in a context of its own that is bound to ``session_id``: what a person starts outside a turn."""
+    from contextvars import copy_context
+
+    def run():
+        set_current_session_id(session_id)
+        return work()
+
+    return copy_context().run(run)
+
+
 def get_current_session_id() -> str | None:
     """The webui session bound to the current worker context, or None when
     not inside a dispatcher-driven turn (CLI / tests / headless)."""

@@ -1,0 +1,48 @@
+<title>Storage</title>
+<meta name="description" content="How OpenProgram measures what it keeps on the disk, clears it, limits it, and behaves when the disk is full.">
+<meta name="covers" content="openprogram/operations/storage openprogram/host/_platform/disk_space.py openprogram/state/free_space.py openprogram/state/disk_room.py apps/web/components/settings/sections/storage-settings.tsx apps/web/components/settings/disk-notices.tsx">
+<h1>Storage</h1>
+<p>What a reader does with it is in <a href="../../../../server/storage.html">Storage</a>.</p>
+
+<h2 id="parts">Parts</h2>
+<table class="grid">
+<thead><tr><th scope="col">Part</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">operations/storage/categories.py</code></th><td>One entry for each kind of data: its paths, its texts in both languages, what clearing loses, or the page that manages it. Every name of the state directory belongs to one entry</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/measure.py</code></th><td>The Utility Host job <code translate="no">storage.measure</code>. Walks the state directory without entering links and reads metadata only</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/report.py</code></th><td>One measurement at a time. Keeps the last result in <code translate="no">cache/storage.json</code>, or in memory when the disk is full. A measurement during which something was cleared is made again</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/clearing.py</code></th><td>One function for each clearable kind. Uses the removal of the part that owns the data, and answers the bytes freed and the items that stayed. A log is emptied, not deleted, because the process that writes it keeps it open. <code translate="no">logs/events.jsonl</code> is never cleared: the security audit log is read from it</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/limits.py</code></th><td>Once a day with the collection of tool output: log rotation, preview pictures, code indexes. Nothing at Worker start</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/uninstall.py</code></th><td>What <code translate="no">openprogram uninstall</code> finds and removes</td></tr>
+<tr><th scope="row"><code translate="no">state/free_space.py</code></th><td>The free space and its level, from <code translate="no">storage.warn_free_gb</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="full">A full disk</h2>
+<p>A turn needs room at its end too, so it is refused before it begins rather than lost in the middle.</p>
+<table class="grid">
+<thead><tr><th scope="col">Where</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Admission of a turn</th><td>Below 50 MB free, or when the disk refuses the write, the message is refused with <code translate="no">disk_full</code>. The turn is one transaction, so nothing of it stays</td></tr>
+<tr><th scope="row">Before each model call</th><td>Below 20 MB the turn ends with a sentence of its own. The 30 MB between the two hold what is still to be written</td></tr>
+<tr><th scope="row">Other commands</th><td>The dispatcher answers <code translate="no">operation_error</code> with <code translate="no">disk_full</code> and keeps the connection, also when the error itself cannot be recorded</td></tr>
+<tr><th scope="row">Clients</th><td>The web interface and the terminal keep the refused text and name the storage page. A refused retry or edit answers <code translate="no">507</code> with the same code, and the edited text stays in its editor. The iOS app has its own sentence in both languages; a messaging channel answers with that of the Worker</td></tr>
+</tbody>
+</table>
+
+<h2 id="warning">The warning</h2>
+<p>The web interface asks <code translate="no">GET /api/storage/disk</code> when it opens, when the connection returns and when a reply ends, at most every five minutes, and at once after a refusal. No timer runs. Each level is said once until it changes.</p>
+
+<h2 id="uninstall">Removing the data</h2>
+<table class="grid">
+<thead><tr><th scope="col">Way</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openprogram uninstall</code></th><td>Keeping is the default. Deleting takes the typed word <code translate="no">DELETE</code> or <code translate="no">--remove-data</code>. The runtime folder goes after the process has ended, because it runs from there. Nothing is deleted while the background service cannot be stopped</td></tr>
+<tr><th scope="row">Windows uninstaller</th><td>Two questions that name the folder, both answered with keeping by Enter and by a silent uninstall. None while another install is registered in the runtime folder. While another App is still connected to the model gateway the data stays, because the App's own settings are saved in it</td></tr>
+<tr><th scope="row">Never deleted</th><td>A folder chosen with <code translate="no">OPENPROGRAM_DATA_DIR</code>, the folder of another profile, and what a link or a junction points to</td></tr>
+<tr><th scope="row">macOS and Linux Apps</th><td>A deleted App bundle and an AppImage run nothing, and a package is removed as the system administrator, so the command is the way</td></tr>
+</tbody>
+</table>
+
+<h2 id="access">Access</h2>
+<p>All routes are for the owner. Titles of conversations and the path of the folder are in the answers, so a shared principal is refused.</p>

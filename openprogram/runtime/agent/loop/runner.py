@@ -21,6 +21,7 @@ from openprogram.models.providers.types import (
 )
 from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.failures.overflow import is_context_overflow
+from openprogram.state.disk_room import stop_without_room
 from openprogram.runtime.agent.loop.types import (
     AgentContext,
     AgentEvent,
@@ -297,6 +298,7 @@ async def _run_loop_with_recovery(
                 raise error
             if cancel_event is not None and cancel_event.is_set():
                 raise ExecCancelled("cancelled")
+            stop_without_room()
             from openprogram.state.subagent_envelope import (
                 current_subagent_envelope,
                 get_envelope_tracker,

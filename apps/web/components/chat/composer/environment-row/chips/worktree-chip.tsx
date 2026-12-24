@@ -142,7 +142,9 @@ export function WorktreeChip() {
         <HoverTip label={<TipBody title={own ? text(`Worktree: ${own.branch_name}`, `Worktree：${own.branch_name}`) : text("Runs in the checkout", "在工作目录中运行")}
           detail={<span className="whitespace-pre-line">{detail}</span>} />}>
           <PopoverTrigger asChild>
-            <span role="button" className={cn(buttonVariants({ variant: "elevated", size: "sm" }), "status-badge cursor-pointer")} data-worktree-chip="">
+            <span role="button" className={cn(buttonVariants({ variant: "elevated", size: "sm" }), "status-badge cursor-pointer")} data-worktree-chip=""
+              // A branch in its own worktree writes somewhere else: that is said in either view.
+              data-technical={own ? undefined : ""}>
               <SolarIcon name={own ? "git-graph" : "folder"} size={16} fit="fill" aria-hidden="true" />
               <span className="badge-short">{label}</span>
               {own && files ? <span className="text-text-muted">{files}</span> : null}

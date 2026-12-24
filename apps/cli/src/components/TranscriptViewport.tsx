@@ -16,6 +16,7 @@ import {
   useTerminalSize,
 } from '../runtime/index.js';
 import { useColors } from '../theme/ThemeProvider.js';
+import { tr } from '../i18n.js';
 
 export interface TranscriptViewportProps {
   children: ReactNode;
@@ -210,9 +211,9 @@ export const TranscriptViewport: React.FC<TranscriptViewportProps> = ({
             onClick={() => localRef.current?.scrollToBottom()}
           >
             <Text color={colors.primary} bold wrap="truncate-end">
-              ↓ {indicator.linesBelow} line{indicator.linesBelow === 1 ? '' : 's'} below
+              ↓ {indicator.linesBelow}{tr(' line', ' 行')}{indicator.linesBelow === 1 ? '' : 's'}{tr(' below', ' 在下方')}
             </Text>
-            {columns >= 44 ? <Text color={colors.muted} wrap="truncate-end"> · End to jump</Text> : null}
+            {columns >= 44 ? <Text color={colors.muted} wrap="truncate-end">{tr(' · End to jump', ' · 按 End 跳转')}</Text> : null}
           </Box>
         </Box>
       ) : null}

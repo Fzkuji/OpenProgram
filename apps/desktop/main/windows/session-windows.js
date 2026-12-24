@@ -2,8 +2,9 @@
 //
 // Each window keeps its tabs in the renderer's localStorage under its own
 // window id (centerTabs:<id>), so reopening a window with the same id brings
-// its tabs back. At quit this records which torn-off windows were open and
-// where; the next launch reopens them once and forgets the list.
+// its tabs back. At quit, and shortly after a window opened, moved or closed,
+// this records which torn-off windows are open and where; the next launch
+// reopens them once and forgets the list.
 "use strict";
 
 const fs = require("fs");

@@ -42,6 +42,16 @@ test("the pin shows and changes whether the window stays on top", async () => {
   const elsewhere = await mount(WindowPin, {});
   assert.equal(elsewhere.container.querySelector("[data-window-pin]"), null);
   await elsewhere.unmount();
+  // Wayland: no pin of its own, and a small window says where the desktop has one.
+  const wayland = await mount(WindowPin, { windowId: "main", pinWindow: async () => null });
+  assert.equal(wayland.container.querySelector("[data-window-pin]"), null);
+  await wayland.unmount();
+  let asked = 0;
+  const small = await mount(WindowPin, { windowId: "window-small-1", pinWindow: async (next) => { if (next !== undefined) asked += 1; return null; } });
+  assert.equal(props(small.container.querySelector("[data-window-pin]"))["aria-disabled"], true);
+  await small.act(async () => { props(small.container.querySelector("[data-window-pin]")).onClick(); await settle(); });
+  assert.equal(asked, 0);
+  await small.unmount();
 });
 
 test("the sign-in switch follows Windows and is absent where it cannot work", async () => {

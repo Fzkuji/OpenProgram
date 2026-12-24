@@ -67,7 +67,7 @@ openprogram: running (PID 82472, port 18100, up 48m)
 <tr><th scope="row"><code translate="no">ink-startup</code></th><td><code translate="no">~/.openprogram/logs/ink-startup.log</code>, terminal UI startup</td></tr>
 </tbody>
 </table>
-<p class="note">Prefixes match: <code translate="no">logs tail ink</code>. Every line of the worker log begins with its date and time. Past 16 MB it rotates at startup to <code translate="no">worker.log.1</code>, up to <code translate="no">.3</code>.</p>
+<p class="note">Prefixes match: <code translate="no">logs tail ink</code>. Every line of the worker log begins with its date and time. Past 16 MB it rotates at startup, and once a day while OpenProgram runs, to <code translate="no">worker.log.1</code>, up to <code translate="no">.3</code>; the other two keep one earlier file.</p>
 
 <h2 id="running-as-a-login-service">Login service</h2>
 <p><code translate="no">openprogram worker install</code> starts the worker at login and restarts it after a crash; <code translate="no">uninstall</code> removes it.</p>

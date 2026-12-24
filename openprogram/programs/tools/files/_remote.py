@@ -221,6 +221,11 @@ def publish(fs: RemoteFS, file_path: str, source_path: str) -> str:
             payload = fs.read_bytes(source or "")
     except (OSError, ConnectionError) as exc:
         return f"Error reading staged file: {type(exc).__name__}: {exc}"
+    return create(fs, path, payload)
+
+
+def create(fs: RemoteFS, path: str, payload: bytes) -> str:
+    """Writes the bytes as the file ``path`` of that machine; one that is there must have been read."""
     try:
         current, refusal = _gate(fs, path)
         if refusal:

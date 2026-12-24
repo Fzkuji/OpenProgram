@@ -127,6 +127,19 @@ def _selected(element) -> str:
         return ""
 
 
+def selection_boxes() -> list[tuple[float, ...]]:
+    """Where the selection is on the screen, as one ``(x, y, width, height)``; empty when the program does not say."""
+    element = _system()._focused_accessible()
+    if element is None:
+        return []
+    atspi = x11._atspi()
+    if int(atspi.Text.get_n_selections(element)) < 1:
+        return []
+    chosen = atspi.Text.get_selection(element, 0)
+    box = atspi.Text.get_range_extents(element, chosen.start_offset, chosen.end_offset, atspi.CoordType.SCREEN)
+    return [(box.x, box.y, box.width, box.height)]
+
+
 def _content(element) -> tuple[int, int] | None:
     """The length and the caret, which tell a changed field from an unchanged one; ``None`` when it has none."""
     try:
@@ -198,4 +211,4 @@ def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = Fal
     return {"inserted": True, "reason": ""}
 
 
-__all__ = ["insert", "key_state", "target"]
+__all__ = ["insert", "key_state", "selection_boxes", "target"]

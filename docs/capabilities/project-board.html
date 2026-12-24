@@ -1,0 +1,94 @@
+<title>Project board</title>
+<meta name="description" content="Split a larger piece of work into tasks, run several at a time in conversations of their own, and accept each result.">
+<meta name="covers" content="openprogram/programs/tools/planning/work_board openprogram/state/store/project/work_board.py openprogram/interfaces/server/routes/project_board.py openprogram/interfaces/cli/commands/conversations/board.py apps/web/components/projects/board apps/cli/src/screens/repl/panels/BoardPanel.tsx">
+<h1>Project board</h1>
+<p>Each project has one board for work that is too large for a single conversation. A task runs in a conversation of its own, and its result waits until you accept it.</p>
+
+<h2 id="open">Open the board</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">App, browser or phone</th><td><strong>Projects</strong> → the project → <strong>Board</strong>; <strong>Open board</strong> in the project's menu in the sidebar; <strong>Project board</strong> in the command palette. The iPhone app shows the conversations of the tasks, not the board; open the board in the phone's browser</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.html">Terminal chat</a></th><td><code translate="no">/board</code> shows the tasks and what can be done with each. <code translate="no">/board add TITLE</code>, <code translate="no">/board plan GOAL</code>, <code translate="no">/board back TASK NOTE</code>, <code translate="no">/board limit DOLLARS</code></td></tr>
+<tr><th scope="row">Command line</th><td><code translate="no">openprogram board</code> in the project's folder, or with <code translate="no">--project</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="tasks">Tasks</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">What you set</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row">Title, details</th><td>What the agent is told. Say how the result is checked</td></tr>
+<tr><th scope="row">Agent</th><td>An <a href="agents.html">Agent</a> or an installed outside agent, such as Codex or Claude Code. Default: your default Agent</td></tr>
+<tr><th scope="row">Waits for</th><td>Tasks that have to be accepted first. The agent gets their results. Tasks cannot wait for each other in a circle</td></tr>
+<tr><th scope="row">Worktree</th><td>In a Git project a task works in a Git worktree of its own, so tasks do not disturb each other or your folder. Off: it works in the project folder. A project without Git, without a commit yet, or on another computer always uses its folder</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Order</strong>: drag a card in <strong>To do</strong>, or use <strong>Move up</strong> and <strong>Move down</strong>. The order decides which ready task starts next.</li>
+<li><strong>Split into parts</strong>: one part per line. The parts wait for what the task waited for; it is done when they are.</li>
+<li><strong>Mark as done</strong>: for work you did yourself, also after a run that failed.</li>
+<li><strong>Remove</strong> can be undone, also later under <strong>Removed</strong>. Only <strong>Delete for good</strong> there is final. The conversation stays in both cases.</li>
+</ul>
+
+<h2 id="run">Run and accept</h2>
+<ol>
+<li><strong>Start</strong> opens a conversation with the task under your usual <a href="permissions.html">permission mode</a>. When the board already runs as many tasks as it may, the task is queued.</li>
+<li>Write in that conversation at any time, as in any other. A question of the agent moves the card to <strong>Needs you</strong>.</li>
+<li>When the turn ends, the card shows the report and the changed files. Then choose:</li>
+</ol>
+<table class="grid">
+<thead><tr><th scope="col">Choice</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Accept and merge</th><td>Commits what the worktree holds and merges its branch into the branch checked out in the project. What waited for the task becomes ready</td></tr>
+<tr><th scope="row">Accept without merging</th><td>The task is done; its changes stay on their branch</td></tr>
+<tr><th scope="row">Send back</th><td>Your note continues the same conversation in the same worktree</td></tr>
+</tbody>
+</table>
+<p class="note">When the changes conflict with the project, nothing is merged and the project stays as it was. The board then offers to let the task's agent resolve the conflict. A merge you have begun yourself has to be finished or aborted first. A finished task and its worktree wait for you as long as you like.</p>
+
+<h2 id="states">When work stops</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">State</th><th scope="col">What to do</th></tr></thead>
+<tbody>
+<tr><th scope="row">Stopped, Interrupted, Failed</th><td><strong>Go on</strong> continues in the same conversation; <strong>Start again</strong> opens a new one. A restart of OpenProgram interrupts a running task; a turn that goes on by itself after it brings the card back to <strong>Working</strong></td></tr>
+<tr><th scope="row">Could not start</th><td>The card says why, for example that the chosen agent is not installed. Change the task and start it again</td></tr>
+<tr><th scope="row">Conversation deleted</th><td>The task and its last result stay. Start it again</td></tr>
+<tr><th scope="row">Cost limit reached</th><td>Raise the limit, then go on</td></tr>
+</tbody>
+</table>
+<p>The queue goes on whenever a task of the board ends or the board is opened. Every window shows the same state; the second of two clicks on the same task is refused with the reason.</p>
+
+<h2 id="plan">Let an agent plan</h2>
+<p><strong>Plan with an agent</strong> asks for a goal. An agent opens its own conversation, splits the goal into tasks, starts the ready ones and gets each result. It is told when you accept something that makes further tasks ready.</p>
+<p>Its tasks run as sub-agents under its permissions, also under the <a href="permissions.html">limits for sub-agents</a>. An outside agent cannot coordinate a board, but can be given tasks.</p>
+<p>In any conversation of the project you can also ask for it: the agent can read the board, add, order and split tasks, start them, or take one itself.</p>
+
+<h2 id="limits">Limits</h2>
+<p><strong>Board options → Limits</strong>, or <code translate="no">openprogram board settings</code>. They apply to this board only.</p>
+<table class="grid">
+<thead><tr><th scope="col">Limit</th><th scope="col">Default</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Tasks at the same time<br><code translate="no">--parallel</code></th><td>3</td><td>1 to 20; more tasks are queued</td></tr>
+<tr><th scope="row">Cost limit<br><code translate="no">--budget</code></th><td>None</td><td>All runs of the board together, with the coordinator. Nothing more starts, and a running task ends before its next request to the model</td></tr>
+<tr><th scope="row">Start ready tasks by themselves<br><code translate="no">--auto-start</code></th><td>Off</td><td>Also tasks an agent has added. A task you reopened or took out of the queue waits for you</td></tr>
+<tr><th scope="row">The coordinating agent accepts<br><code translate="no">--agent-accepts</code></th><td>Off</td><td>It merges and accepts good results itself</td></tr>
+</tbody>
+</table>
+<p class="note">The cost counts requests with a known price. An outside agent reports its use at the end of a turn, so it can pass the limit once; a subscription without a price per request counts as nothing.</p>
+<p><strong>Board options → Stop everything</strong> stops running tasks, empties the queue, turns the automatic start off and ends the coordination. Finished work stays.</p>
+
+<h2 id="cli">Command line</h2>
+<pre translate="no" tabindex="0"><code>openprogram board add "Cart total" --details "Round to cents; run the cart tests"
+openprogram board add "Checkout" --after 3f2a1b
+openprogram board start 3f2a1b
+openprogram board show 3f2a1b
+openprogram board accept 3f2a1b
+openprogram board plan "Move the shop to the new payment API"
+openprogram board settings --parallel 2 --budget 10</code></pre>
+<p>A task is named by the short id in the list. <code translate="no">--json</code> works with every command; <a href="../reference/cli/board.html">all commands</a>. Reading and changing tasks also works while OpenProgram is not running; starting, stopping and accepting need it.</p>
+
+<h2 id="storage">Where it is kept</h2>
+<p>In <code translate="no">projects/ID/work_board.sqlite</code> of the <a href="../install/profiles.html">profile</a>. It is part of a <a href="../server/backup.html">backup</a>. A project without tasks has no file.</p>
+
+<p class="next"><a href="goal.html">Goals</a></p>

@@ -13,10 +13,11 @@ import type { ReviewComment } from "@/components/center-tabs/review/review-tab-t
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { openInBrowser } from "@/lib/desktop/open-in-browser";
+import { changesPage, hostWords } from "@/lib/git/hosts";
 import type { ChangedFile, LineComment, PullRequest, PullRequestChanges } from "@/lib/git/pull-requests";
 import { useTranslation } from "@/lib/i18n";
 
-import { openOnGitHub } from "./problem-card";
 import type { Ask } from "./pull-request-detail";
 
 /** So few files are shown with their diffs open. */
@@ -34,6 +35,7 @@ function File({ file, head, url, lines, onLines, startOpen }: {
   startOpen: boolean;
 }) {
   const { text } = useTranslation();
+  const { service, one, zh, gap } = hostWords(url);
   const [open, setOpen] = useState(startOpen);
   const drawer = useId();
   const mine = lines.filter((row) => row.path === file.path && row.head === head);
@@ -66,7 +68,7 @@ function File({ file, head, url, lines, onLines, startOpen }: {
             diff={file.diff}
             op={file.op}
             onComment={onLines ? comment : undefined}
-            commentPlaceholder={text("Comment for the pull request", "给此 PR 的评论")}
+            commentPlaceholder={text(`Comment for the ${one}`, `给此${gap}${zh}${gap}的评论`)}
             comments={comments}
             onEditComment={onLines ? (id, body) => onLines((all) => all.map((row) => (row.id === id ? { ...row, body } : row))) : undefined}
             onDeleteComment={onLines ? (id) => onLines((all) => all.filter((row) => row.id !== id)) : undefined}
@@ -76,9 +78,9 @@ function File({ file, head, url, lines, onLines, startOpen }: {
             <span className="min-w-0 flex-1">
               {file.op === "rename" && !file.added && !file.removed
                 ? text("Only the name changed.", "只改了文件名。")
-                : text("GitHub gives no text diff for it: a binary or a very large file.", "GitHub 没有给出它的文本差异：二进制文件或文件过大。")}
+                : text(`${service} gives no text diff for it: a binary or a very large file.`, `${service} 没有给出它的文本差异：二进制文件或文件过大。`)}
             </span>
-            <Button type="button" size="sm" variant="ghost" onClick={() => openOnGitHub(`${url}/files`)}>{text("See it on GitHub", "在 GitHub 上查看")}</Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => openInBrowser(changesPage(url))}>{text(`See it on ${service}`, `在 ${service} 上查看`)}</Button>
           </div>
         )}
       </MotionDrawer>

@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { themeCss } from "@/lib/chat/markdown/visual-frames";
 import previewStyles from "./preview.module.css";
-import { Monitor, RotateCw, Smartphone, Tablet } from "lucide-react";
+import { Monitor, RotateCw, Share, Smartphone, Tablet } from "lucide-react";
+import { openShareDialog } from "@/lib/share/shared-links";
 import { PreviewToolbar, ToolbarButton, ToolbarChoice, ToolbarSeparator, ToolbarSpacer } from "./toolbar/preview-toolbar";
 
 type ViewportPreset = "full" | "tablet" | "mobile";
@@ -93,6 +94,8 @@ export function HtmlPreview({
             { value: "mobile", label: text("Phone · 390px", "手机 · 390px"), icon: Smartphone },
           ]} />
         <ToolbarSpacer />
+        <ToolbarButton icon={Share} label={text("Share by link", "用链接分享")}
+          onClick={() => openShareDialog({ kind: "page", path, ...(readOnly ? { sessionId } : { projectId }) })} />
         {useDraftFrame ? <span className={previewStyles.meta}>{text("Live draft sandbox", "实时草稿沙箱预览")}</span> : null}
       </PreviewToolbar>
       <div className={`flex min-h-0 flex-1 overflow-auto ${frameWidth ? "justify-center bg-(--bg-secondary) p-3" : ""}`}>

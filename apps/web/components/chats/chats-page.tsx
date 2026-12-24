@@ -51,6 +51,8 @@ import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/compone
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { HoverTip } from "@/components/ui/tooltip";
 import { copyText } from "@/lib/clipboard";
+import { useContinueElsewhere } from "@/lib/own-computers/use-continue-elsewhere";
+import { openShareDialog } from "@/lib/share/shared-links";
 import { indexPendingText } from "@/lib/chat/search-index-pending";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { showToast } from "@/lib/format-utils/toast";
@@ -59,6 +61,7 @@ import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import { Card, CardContent } from "@/components/ui/card";
 import { useTranslation, type Locale } from "@/lib/i18n";
+import { useHidePersonal } from "@/lib/interface-view/store";
 import { usePhoneViewport } from "@/lib/layout/phone";
 import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { formatRelativeTime } from "@/lib/format-utils/format";
@@ -1024,7 +1027,9 @@ function ActivityTime({ ts, locale }: { ts: number; locale: Locale }) {
 
 function HighlightText({ text: raw, query }: { text: string; query?: string }) {
   const q = (query || "").trim();
-  if (!q || q.length < 2) return <>{raw}</>;
+  // Split into marks, a name could no longer be found and covered.
+  const hidePersonal = useHidePersonal();
+  if (!q || q.length < 2 || hidePersonal) return <>{raw}</>;
   const low = raw.toLowerCase();
   const needle = q.toLowerCase();
   const idx = low.indexOf(needle);
@@ -1083,6 +1088,7 @@ function ChatRow({
   onDelete: () => void;
 }) {
   const { t, text } = useTranslation();
+  const elsewhere = useContinueElsewhere(conv.id, conv);
   const [menuOpen, setMenuOpen] = useState(false);
   // Same label the sidebar renders: placeholder titles resolved to the
   // preview, "[attached: …]" markers stripped, HTML entities decoded.
@@ -1218,6 +1224,14 @@ function ChatRow({
                 <DropdownMenuItem className={menuRowClass} onSelect={onCopyLink}>
                   <MenuRow glyph="link" label={t("sidebar.copy_link")} />
                 </DropdownMenuItem>
+                <DropdownMenuItem className={menuRowClass} onSelect={() => openShareDialog({ kind: "conversation", sessionId: conv.id })}>
+                  <MenuRow glyph="square-share-line" label={t("sidebar.share")} />
+                </DropdownMenuItem>
+                {elsewhere ? (
+                  <DropdownMenuItem className={menuRowClass} onSelect={elsewhere.run}>
+                    <MenuRow glyph="monitor" label={elsewhere.label} />
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuSeparator className={MENU_SEPARATOR} />
                 <DropdownMenuItem className={dangerRowClass} onSelect={onDelete}>
                   <MenuRow glyph="trash-bin-trash" label={t("sidebar.delete")} danger />

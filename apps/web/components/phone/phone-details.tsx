@@ -20,10 +20,17 @@ import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
 import { Button as PlainButton } from "@/components/ui/button";
 import { displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
 import { addToDraft } from "@/lib/chat/add-to-draft";
+import { hostWords, type GitHost } from "@/lib/git/hosts";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
+import { saveAsRoutine } from "@/lib/routines/menu-actions";
 import { copyConversation } from "@/lib/chat/copy-conversation";
+import { exportConversation } from "@/lib/chat/export-conversation";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import { useTranslation } from "@/lib/i18n";
+import { setSimpleView } from "@/lib/interface-view/save";
+import { useSimpleView } from "@/lib/interface-view/store";
+import { navigate } from "@/lib/nav/navigate";
+import { reportPath, useSessionResearch } from "@/lib/research/research-state";
 import { useSessionStore } from "@/lib/session-store";
 import { findMachine, machineKeepsFiles, projectFilesReadable, projectFolderHere, projectMachineId, useMachines } from "@/lib/machines/store";
 import { agentName } from "@/lib/models/harnesses";
@@ -39,6 +46,7 @@ import { backTo } from "./phone-router";
 const PullRequestsView = shellPart(() => import("@/components/chat/top-bar/pull-requests/pull-requests-view").then((m) => m.PullRequestsView), PENDING_PANE);
 const FileTree = shellPart(() => import("@/components/files/tree/file-tree").then((m) => m.FileTree), PENDING_PANE);
 const FileViewer = shellPart(() => import("@/components/files/file-viewer").then((m) => m.FileViewer), PENDING_PANE);
+const PhoneCommands = shellPart(() => import("@/components/project-commands/phone-commands").then((m) => m.PhoneCommands), PENDING_PANE);
 const DetailPanel = shellPart(() => import("@/components/right-sidebar/detail-panel").then((m) => m.DetailPanel), PENDING_PANE);
 const RunningPanel = shellPart(() => import("@/components/right-sidebar/running/running-panel").then((m) => m.RunningPanel), PENDING_PANE);
 const SessionResourcesPanel = shellPart(() => import("@/components/session-resources/session-resources-panel").then((m) => m.SessionResourcesPanel), PENDING_PANE);
@@ -75,10 +83,10 @@ function Tile({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string;
   );
 }
 
-interface FolderGit { is_repo: boolean; error?: string; code?: string; root?: string; branch?: string | null; changes?: { insertions: number; deletions: number } }
+interface FolderGit { is_repo: boolean; error?: string; code?: string; root?: string; branch?: string | null; host?: GitHost; changes?: { insertions: number; deletions: number } }
 
-/** The folder's uncommitted lines, for the Changes row, and its branch (the
- *  git chip's light read); `git` is null outside a repository, undefined until
+/** The folder's uncommitted lines, for the Changes row, its branch, and the
+ *  service of its remote, which names the pull requests; `git` is null outside a repository, undefined until
  *  read. `unread`: no answer came yet, and `again` asks once more. */
 function useFolderGit(path: string | undefined, machineId: string | undefined) {
   const folder = path ? `${machineId ?? ""}\u0000${path}` : "";
@@ -89,7 +97,7 @@ function useFolderGit(path: string | undefined, machineId: string | undefined) {
     if (!path) return;
     const mine = ++newest.current;
     const data = await wsRequest<{ path: string; status: FolderGit }>(
-      "git_folder_status", { path, ...(machineId ? { machine_id: machineId } : {}) }, "git_folder_status",
+      "git_folder_status", { path, include_branches: true, ...(machineId ? { machine_id: machineId } : {}) }, "git_folder_status",
     );
     if (mine !== newest.current) return;
     setReading(false);
@@ -123,6 +131,7 @@ function PullsPage({ path, machineId, git, sessionId }: { path: string; machineI
         machineId={machineId}
         root={git.root ?? null}
         branch={git.branch ?? null}
+        host={git.host}
         sessionId={sessionId}
         onDraft={(prompt) => { addToDraft(sessionId, prompt); openSessionWhenReady(sessionId); }}
         onChanged={() => window.dispatchEvent(new CustomEvent("op:git-changed", { detail: { root: git.root } }))}
@@ -136,6 +145,7 @@ function PullsPage({ path, machineId, git, sessionId }: { path: string; machineI
 
 export function PhoneDetails({ sessionId, page }: { sessionId: string; page: DetailsPage | null }) {
   const { t, text } = useTranslation();
+  const research = useSessionResearch(sessionId);
   // A deleted conversation leaves for the list, not for a new chat.
   const { conv, transcriptView, actions, rename, remove, title: name } = useSessionActions(() => {
     setTimeout(() => window.history.replaceState(null, "", "/chats"), 0);
@@ -151,14 +161,18 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
   const machineId = projectMachineId(project);
   const gitMachine = useMachines((s) => (!folderHere && machineKeepsFiles(findMachine(s.items, machineId)) ? machineId : undefined));
   const gitReadable = folderHere || !!gitMachine;
-  const { git, unread, reading, again } = useFolderGit((page && page !== "pulls") || !gitReadable ? undefined : project?.path, gitMachine);
+  const simple = useSimpleView();
+  const { git, unread, reading, again } = useFolderGit((page ? page !== "pulls" : simple) || !gitReadable ? undefined : project?.path, gitMachine);
+  const { isGitLab } = hostWords(git?.host);
+  const pullsName = isGitLab ? text("Merge requests", "合并请求") : text("Pull requests", "拉取请求");
   const lines = git?.changes && (git.changes.insertions || git.changes.deletions) ? git.changes : null;
 
   if (page) {
     const names: Record<DetailsPage, string> = {
       changes: text("Changes", "改动"),
-      pulls: text("Pull requests", "拉取请求"),
+      pulls: pullsName,
       files: activePreviewFile ? (activePreviewFile.split("/").pop() || text("Files", "文件")) : text("Files", "文件"),
+      commands: text("Commands", "命令"),
       activity: text("Activity", "运行记录"),
       resources: text("Resources", "资源"),
       step: text("Step", "步骤"),
@@ -209,6 +223,9 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
                 onOpenFile={(path, line) => { setPreviewFile(path); setPreviewLine(line); }} />
             </div>
           ) : null}
+          {page === "commands" ? (
+            <PhoneCommands sessionId={sessionId} onAsk={(question) => { addToDraft(sessionId, question); openSessionWhenReady(sessionId); }} />
+          ) : null}
           {page === "activity" ? <RunningPanel sessionId={sessionId} active /> : null}
           {page === "resources" ? <SessionResourcesPanel sessionId={sessionId} active /> : null}
           {page === "step" ? <DetailPanel /> : null}
@@ -247,23 +264,34 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
         </div>
       </Block>
       <List strong inset dividersIos>
-        <Row glyph="git-pull-request" tone="#34c759" label={text("Changes", "改动")} onClick={() => openDetails(sessionId, "changes")}
-          trail={lines ? <>+{lines.insertions} −{lines.deletions}</> : undefined} />
-        {git ? <Row glyph="git-branch" tone="#5856d6" label={text("Pull requests", "拉取请求")} onClick={() => openDetails(sessionId, "pulls")} /> : null}
+        {simple ? null : <Row glyph="git-pull-request" tone="#34c759" label={text("Changes", "改动")} onClick={() => openDetails(sessionId, "changes")}
+          trail={lines ? <>+{lines.insertions} −{lines.deletions}</> : undefined} />}
+        {git ? <Row glyph="git-branch" tone="#5856d6" label={pullsName} onClick={() => openDetails(sessionId, "pulls")} /> : null}
         <Row glyph="folder-open" tone="#007aff" label={text("Files", "文件")} onClick={() => openDetails(sessionId, "files")} />
-        <Row glyph="history" tone="#af52de" label={text("Activity", "运行记录")} onClick={() => openDetails(sessionId, "activity")} />
+        {folderHere ? <Row glyph="programming" tone="#30b0c7" label={text("Commands", "命令")} onClick={() => openDetails(sessionId, "commands")} /> : null}
+        {simple ? null : <Row glyph="history" tone="#af52de" label={text("Activity", "运行记录")} onClick={() => openDetails(sessionId, "activity")} />}
         <Row glyph="box" tone="#ff9500" label={text("Resources", "资源")} onClick={() => openDetails(sessionId, "resources")} />
+        {research ? <Row glyph="book-2" tone="#ff2d55" label={research.report ? text("Research report", "研究报告") : text("Research", "研究")}
+          onClick={() => navigate(reportPath(sessionId, research.id))} /> : null}
       </List>
-      <BlockTitle>{text("Show", "显示方式")}</BlockTitle>
-      <Block>
+      {simple ? (
+        <List strong inset dividersIos>
+          <ListButton title={text("Show all details (full view)", "显示全部细节（完整视图）")} onClick={() => void setSimpleView(false)} />
+        </List>
+      ) : <BlockTitle>{text("Show", "显示方式")}</BlockTitle>}
+      {simple ? null : <Block>
         <Segmented strong>
           {views.map(([view, label]) => (
             <Button key={view} active={view === transcriptView} onClick={() => setSessionTranscriptView(sessionId, view)}>{label}</Button>
           ))}
         </Segmented>
-      </Block>
+      </Block>}
       <List strong inset dividersIos>
         <ListButton title={t("sidebar.auto_rename")} onClick={() => void autoRenameSession(sessionId)} />
+        <ListButton title={t("sidebar.save_routine")} onClick={() => saveAsRoutine(sessionId)} />
+        {conv?.private ? null : <ListButton title={t("sidebar.share")} onClick={actions.s} />}
+        {conv?.private ? null : <ListButton title={text("Export as PDF", "导出为 PDF")} onClick={() => exportConversation(sessionId, "pdf")} />}
+        {conv?.private ? null : <ListButton title={text("Export as Markdown", "导出为 Markdown")} onClick={() => exportConversation(sessionId, "md")} />}
       </List>
       <List strong inset dividersIos>
         <ListButton title={conv?.archived ? t("sidebar.unarchive") : t("sidebar.archive")} onClick={actions.a} />

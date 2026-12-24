@@ -31,6 +31,7 @@ READ_ONLY_TOOLS = frozenset({
     "lsp_symbols",
     "lsp_call_hierarchy",
     "dependency_docs",
+    "search_knowledge",
 })
 
 

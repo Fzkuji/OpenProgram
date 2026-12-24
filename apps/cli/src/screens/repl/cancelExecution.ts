@@ -18,6 +18,7 @@
  */
 import type { BackendClient, WsEnvelope } from '../../ws/client.js';
 import type { CancelCommand, CommandState } from '../../ws/wire.generated.js';
+import { tr } from '../../i18n.js';
 
 type CancelClient = Pick<BackendClient, 'send' | 'on'> & {
   hasCapability?: (name: string) => boolean;
@@ -140,7 +141,7 @@ export function cancelCurrentExecution(
     cancelSend(client, pendingSend, newCommandId());
     return true;
   }
-  pushSystem('Cancel unavailable: no current execution version');
+  pushSystem(tr('Cancel unavailable: no current execution version', '无法取消：没有当前执行版本'));
   return false;
 }
 
@@ -197,7 +198,7 @@ export function stopForeground(args: {
     );
     if (sent) {
       state.commandId = commandId;
-      if (first) args.pushSystem('Cancel execution');
+      if (first) args.pushSystem(tr('Cancel execution', '取消执行'));
     }
     return 'turn';
   }

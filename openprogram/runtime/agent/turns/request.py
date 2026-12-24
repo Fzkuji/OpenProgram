@@ -180,7 +180,9 @@ class TurnRequest:
     # Why a turn nobody typed started; ``"handoff"`` marks a turn of a handoff
     # chain, ``"live_control"`` a Live Control task handoff, ``"reminder"`` a
     # reminder's wake, ``"automatic_goal"`` what an automatic Goal's turn
-    # started for itself. Written on its user message. Kept in the admitted
+    # started for itself, ``"project_board"`` a task of a project's board,
+    # ``"event"`` a scheduled task's run that an event started.
+    # Written on its user message. Kept in the admitted
     # input, so its continuations stay marked.
     automation: Optional[str] = None
     # The turn's end leaves the unread dot alone (a failure still sets
@@ -272,6 +274,10 @@ class TurnRequest:
     # The models that failed before the reply started and the one that
     # answered instead, ``{"tried": [{"model", "reason"}], "answered"}``.
     model_switch: Optional[dict[str, Any]] = None
+    # One model of a comparison (``conversation/comparison.py``): ``{"id"}``,
+    # the message of its first column. The model named answers or fails: no
+    # fallback model answers in its place.
+    compare: Optional[dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.profile_snapshot is not None:

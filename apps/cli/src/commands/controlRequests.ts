@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { BackendClient, ControlReplies, WsEnvelope, WsRequest } from '../ws/client.js';
+import { tr } from '../i18n.js';
 
 export interface ControlContext {
   client: BackendClient;
@@ -51,7 +52,7 @@ export function currentView(ctx: ControlContext): boolean {
 
 export function viewReady(ctx: ControlContext, label: string): boolean {
   if (ctx.waitingForView?.()) {
-    ctx.pushSystem(`${label} not sent: waiting for the selected branch.`);
+    ctx.pushSystem(tr(`${label} not sent: waiting for the selected branch.`, `${label} 未发送：正在等待所选分支。`));
     return false;
   }
   return currentView(ctx);
@@ -72,8 +73,8 @@ export function askWorker<T>(client: BackendClient, command: WsRequest, reply: s
       offs = [];
       resolve(answer);
     };
-    const lost = () => settle({ ok: false, reason: 'not connected to OpenProgram', code: 'disconnected' });
-    const timeout = setTimeout(() => settle({ ok: false, reason: 'no answer in time', code: 'timeout' }), timeoutMs);
+    const lost = () => settle({ ok: false, reason: tr('not connected to OpenProgram', '未连接到 OpenProgram'), code: 'disconnected' });
+    const timeout = setTimeout(() => settle({ ok: false, reason: tr('no answer in time', '没有及时响应'), code: 'timeout' }), timeoutMs);
     timeout.unref?.();
     offs.push(client.on((frame) => {
       const isError = isControlError(frame);
@@ -81,7 +82,7 @@ export function askWorker<T>(client: BackendClient, command: WsRequest, reply: s
       const data = (frame.type === 'error' ? frame : (frame as { data?: unknown }).data) as Record<string, unknown> | undefined;
       if (data?.request_id !== request_id) return;
       if (!isError) settle({ ok: true, data: data as T });
-      else settle({ ok: false, reason: String(data.error || data.code || data.message || 'request refused'), code: 'refused' });
+      else settle({ ok: false, reason: String(data.error || data.code || data.message || tr('request refused', '请求被拒绝')), code: 'refused' });
     }));
     if (client.getState() !== 'connected' || !client.sendNow({ ...command, request_id } as WsRequest)) { lost(); return; }
     offs.push(client.onState((state) => { if (state !== 'connected') lost(); }));
@@ -100,7 +101,7 @@ export function requestControl<C extends Command>(
   const { client, pushSystem } = ctx;
   if (!sameSession(ctx)) return false;
   if (client.getState() !== 'connected') {
-    pushSystem(`${label} not sent: disconnected.`);
+    pushSystem(tr(`${label} not sent: disconnected.`, `${label} 未发送：连接已断开。`));
     return false;
   }
   const sid = 'session_id' in command ? command.session_id ?? null : null;
@@ -113,7 +114,7 @@ export function requestControl<C extends Command>(
     && !('head_msg_id' in command && command.head_msg_id);
   const expected = implicit ? ctx.branchId : undefined;
   if (implicit && !expected?.trim()) {
-    pushSystem(`${label} not sent: the selected branch is unknown. Reload the conversation.`);
+    pushSystem(tr(`${label} not sent: the selected branch is unknown. Reload the conversation.`, `${label} 未发送：所选分支未知。请重新加载会话。`));
     return false;
   }
   // The checkout itself must outlive the view it leaves. Only requests
@@ -123,7 +124,7 @@ export function requestControl<C extends Command>(
     : JSON.stringify([changesView || namesBranch ? 'branch-selection' : command.action, sid]);
   const active = pending.get(client) ?? new Set<string>();
   if (active.has(key)) {
-    pushSystem(`${label} not sent: an operation on this target is awaiting confirmation.`);
+    pushSystem(tr(`${label} not sent: an operation on this target is awaiting confirmation.`, `${label} 未发送：对同一目标的操作正在等待确认。`));
     return false;
   }
   pending.set(client, active);
@@ -142,7 +143,7 @@ export function requestControl<C extends Command>(
     if (data.action !== command.action) return;
     // A handler can fail after changing state. Verify the selected branch
     // before releasing its queued messages.
-    if (error && data.code === 'handler_error') { unconfirmed(); return; }
+    if (error && (data.code === 'handler_error' || data.code === 'disk_full')) { unconfirmed(); return; }
     if (!error) {
       if ('project_id' in command && data.project_id !== command.project_id) return;
       if ('worktree_id' in command && data.worktree_id !== command.worktree_id) return;
@@ -151,8 +152,8 @@ export function requestControl<C extends Command>(
     }
     if (!finish() || signal?.aborted || !sameSession(ctx)) return;
     if (error || data.error || data.ok === false) {
-      const reason = data.error || data.code || data.message || 'request refused';
-      pushSystem(`${label} failed: ${String(reason)}`);
+      const reason = data.error || data.code || data.message || tr('request refused', '请求被拒绝');
+      pushSystem(tr(`${label} failed: ${String(reason)}`, `${label} 失败：${String(reason)}`));
       failed?.('refused');
       return;
     }
@@ -176,7 +177,7 @@ export function requestControl<C extends Command>(
   }
   function unconfirmed() {
     if (!finish() || !sameSession(ctx)) return;
-    pushSystem(`${label} unconfirmed. Check the current state before trying again.`);
+    pushSystem(tr(`${label} unconfirmed. Check the current state before trying again.`, `${label} 未得到确认。请先查看当前状态，再决定是否重试。`));
     failed?.('unconfirmed');
   }
   signal?.addEventListener('abort', retire, { once: true });
@@ -184,6 +185,6 @@ export function requestControl<C extends Command>(
   const guard = expected ? { expected_branch_id: expected } : {};
   if (client.sendNow({ ...command, request_id, ...guard })) return true;
   finish();
-  pushSystem(`${label} not sent: connection unavailable.`);
+  pushSystem(tr(`${label} not sent: connection unavailable.`, `${label} 未发送：连接不可用。`));
   return false;
 }

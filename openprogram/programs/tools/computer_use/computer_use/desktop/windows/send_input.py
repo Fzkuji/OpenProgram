@@ -4,9 +4,15 @@ from __future__ import annotations
 import ctypes
 import time
 
-from .delivery import check_accepted
+from .delivery import check_accepted, check_stopped
 from .win32 import _EXTENDED_VKS, _STATE, _thread
 from . import win32
+
+# Marks an event as sent by OpenProgram, for the listener that tells the person's own input apart
+# (input_events.py). The whole-screen driver's events carry the same value.
+INPUT_TAG = 0x4F504355
+# When this process last sent input, on the monotonic clock.
+last_sent = float("-inf")
 
 
 class _Forward:
@@ -85,7 +91,22 @@ class _INPUT(ctypes.Structure):
     _fields_ = [("type", ctypes.c_ulong), ("u", _U)]
 
 
+# MOUSEEVENTF_LEFTUP, RIGHTUP and MIDDLEUP.
+_BUTTON_UP = 0x4 | 0x10 | 0x40
+
+
+def _releases(event: _INPUT) -> bool:
+    """Whether an event lets go of a key or a button."""
+    return bool(event.ki.dwFlags & 0x2 if event.type == 1 else event.mi.dwFlags & _BUTTON_UP)
+
+
 def _send(inputs: list[_INPUT]) -> None:
+    global last_sent
+    if not all(_releases(event) for event in inputs):
+        check_stopped()
+    last_sent = time.monotonic()
+    for event in inputs:
+        (event.ki if event.type == 1 else event.mi).dwExtraInfo = INPUT_TAG
     array = (_INPUT * len(inputs))(*inputs)
     check_accepted(int(win32._user32().SendInput(len(inputs), array, ctypes.sizeof(_INPUT))), len(inputs))
 

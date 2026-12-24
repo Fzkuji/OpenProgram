@@ -12,6 +12,7 @@
 <li>没有其他请求时，agent 询问含糊之处，编写 workflow，运行 <code translate="no">openprogram programs check</code>，总结步骤、输入和假设。</li>
 </ol>
 <p class="note"><strong>丢弃</strong>会停止并删除。仅 macOS 桌面 App；其他环境没有此菜单项。</p>
+<p><strong>技能 → Routines → 演示一遍</strong>录制的是 App 自己的浏览器，任何系统都可以，用途为 <code translate="no">routine</code>。悬浮条相同；App 窗口保持原样，因为工作就在其中进行。<strong>完成</strong>后回到一个新对话，由它把录制写成 <a href="../../../../capabilities/routines.zh.html">routine</a>。</p>
 
 <h2 id="capture">采集</h2>
 <p>录制器在 worker 里运行，因为 macOS 把辅助功能和屏幕录制授权给运行时身份，而不是 App 窗口。</p>
@@ -35,6 +36,20 @@
 <tr><th scope="row">讲解</th><td>悬浮条录音、按停顿切分，用设置 → 语音选的引擎转写。音频不保存。</td></tr>
 <tr><th scope="row">隐私</th><td>安全输入框：<code translate="no">type</code> 带 <code translate="no">secure: true</code>，无文字。事件丢弃与截图排除共用同一规则（<code translate="no">protected_bundles.hidden_from_capture</code>）：OpenProgram、密码管理器、钥匙串访问、系统凭据弹窗以及 <code translate="no">computer_use.refused_apps</code>（录制开始时读取一次，录制中途修改设置在下一次录制生效）。限制：浏览器里的密码管理器扩展弹窗属于浏览器窗口，无法按应用排除。录制留在本机。</td></tr>
 <tr><th scope="row">限制</th><td>同时一个，最长十分钟；到时如同按了<strong>完成</strong></td></tr>
+</tbody>
+</table>
+
+<h2 id="capture-in-the-browser">在 App 的浏览器里采集</h2>
+<p>来源为 <code translate="no">browser</code> 时 worker 不采集。页面向 App 报告，App 提交给 worker。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">页面（<code translate="no">webtab-recorder-preload.js</code>）</th><td>在每个网页标签的隔离环境里；录制开始之前不添加监听。只计入真实输入。点击记录控件名称；文字按字段记为一步，内容是最终值；列表和复选框记录设成了什么；Enter、Escape 和快捷键记为按键。</td></tr>
+<tr><th scope="row">App（<code translate="no">webtab-recorder.js</code>）</th><td>只取用户面前的标签，不取 agent 在后台使用的标签。加入地址（<code translate="no">page</code> 由用户打开，<code translate="no">landed</code> 由步骤到达）、标签切换和点击时的 JPEG；按顺序提交，失败后重发，悬浮条停止录制之前再提交一次。</td></tr>
+<tr><th scope="row">Worker（<code translate="no">page_events.py</code>）</th><td>把页面的报告当作数据：检查并截短每个字段，去掉登录参数和形似密钥的值，并附上重复该步骤的 <code translate="no">computer_use</code> 操作。</td></tr>
+<tr><th scope="row">控件</th><td>与 <code translate="no">get_by_role</code> 相同算法得到的角色和可访问名称，所在的对话框、行或表单，以及同名控件的数量。没有位置。没有这种角色或名称超过 200 个字符的控件，只用文字说明。</td></tr>
+<tr><th scope="row">机密</th><td>密码字段（包括点了“显示密码”之后）、一次性验证码和卡号字段，按 <code translate="no">type</code>、<code translate="no">autocomplete</code>、名称、文字显示为圆点以及每位数字一个输入框识别，报告时不带值。其内容可读时不截图；在仍然显示的嵌入页面里操作之后也不截图，因为无法检查它的内容。</td></tr>
+<tr><th scope="row">嵌入页面</th><td>记录使用过及其地址；看不到其中的步骤。</td></tr>
 </tbody>
 </table>
 
@@ -70,6 +85,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">workflow</code></th><td>见下</td></tr>
 <tr><th scope="row"><code translate="no">context</code></th><td>把屏幕和讲解作为请求的上下文；除非被要求，否则不写 workflow</td></tr>
+<tr><th scope="row"><code translate="no">routine</code></th><td>用 <code translate="no">save_routine</code> 保存：会变的值成为输入，录制的操作写进步骤，页面显示的内容成为检查</td></tr>
 </tbody>
 </table>
 <p class="note">保存在 <code translate="no">session.json</code> 和消息块中。录制、存储和组装完全相同。</p>
@@ -111,18 +127,19 @@
 <tr><th scope="row">服务</th><td><code translate="no">service.py</code></td><td>核心能触及的全部：启动、查找、摘要、组装、步骤行</td></tr>
 <tr><th scope="row">HTTP API</th><td><code translate="no">openprogram/interfaces/server</code> 的 <code translate="no">/api/recordings</code></td><td>见下</td></tr>
 <tr><th scope="row">消息组装</th><td><code translate="no">describe.py</code>，由聊天 WebSocket action 经服务调用</td><td>文本块和图片块</td></tr>
-<tr><th scope="row">悬浮条</th><td>加载 <code translate="no">/menu-overlay/recording-bar</code> 的置顶无边框窗口；发起录制的窗口最小化直到它关闭</td><td>计时、步数、麦克风、讲解上传、完成、丢弃</td></tr>
+<tr><th scope="row">悬浮条</th><td>加载 <code translate="no">/menu-overlay/recording-bar</code> 的置顶无边框窗口；发起录制的窗口最小化直到它关闭，来源为 <code translate="no">browser</code> 时除外</td><td>计时、步数、麦克风、讲解上传、完成、丢弃</td></tr>
 <tr><th scope="row">开始对话框、标签、卡片</th><td>Web 端</td><td>用户看到的部分</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead><tr><th scope="col">请求</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">POST /api/recordings</code> <code translate="no">{purpose}</code></th><td><code translate="no">{id, started_at, max_seconds}</code>；已有录制或缺权限时拒绝</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/recordings</code> <code translate="no">{purpose, source}</code></th><td><code translate="no">{id, started_at, max_seconds}</code>；已有录制或缺权限时拒绝，<code translate="no">active</code> 给出已有的那个</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/recordings/{id}</code></th><td>状态、用时、步数和图片数</td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/stop</code></th><td>标签用的摘要</td></tr>
-<tr><th scope="row"><code translate="no">POST …/{id}/discard</code></th><td>停止并删除</td></tr>
+<tr><th scope="row"><code translate="no">POST …/{id}/discard</code></th><td>停止并删除；已结束的录制也可以，例如从输入框移除时</td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/narration</code> <code translate="no">{t, text}</code></th><td>追加 <code translate="no">say</code></td></tr>
+<tr><th scope="row"><code translate="no">POST …/{id}/steps</code> <code translate="no">{events, image}</code></th><td><code translate="no">browser</code> 录制的步骤，最多 100 个，可带一张 Base64 的 JPEG</td></tr>
 <tr><th scope="row"><code translate="no">GET …/{id}/steps</code></th><td>步骤行及截图名</td></tr>
 <tr><th scope="row"><code translate="no">GET …/{id}/images/{name}</code></th><td>一张截图</td></tr>
 </tbody>
@@ -133,8 +150,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">项目</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>录制器、存储、API、组装、指令、悬浮条、对话框、标签、卡片、应用和服务。讲解，没有语音引擎时关闭。</td></tr>
+<tr><th scope="row">已实现</th><td>录制器、存储、API、组装、指令、悬浮条、对话框、标签、卡片、应用和服务。在 App 的浏览器里采集。讲解，没有语音引擎时关闭。</td></tr>
 <tr><th scope="row">部分</th><td>用途 <code translate="no">context</code>：底层支持；对话框只提供 <code translate="no">workflow</code></td></tr>
-<tr><th scope="row">尚未</th><td>Windows 和 Linux 采集</td></tr>
+<tr><th scope="row">尚未</th><td>Windows 和 Linux 上其他程序的采集；嵌入页面里的步骤</td></tr>
 </tbody>
 </table>

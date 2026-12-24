@@ -290,6 +290,9 @@ def _fork_user_turn_and_run(
             return _deleted_fork(session_id)
         if getattr(exc, "code", None) == "attachment_refused":
             return {"__error__": (str(exc), 400)}
+        from openprogram.state import disk_room
+        if disk_room.refused_write(exc):
+            return {"__error__": (disk_room.NOT_SENT, 507), "code": disk_room.CODE}
         return {"__error__": (f"retry admission failed: {type(exc).__name__}: {exc}", 500)}
 
     if _srv._session_deleted(session_id):

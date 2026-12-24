@@ -11,15 +11,17 @@ import { isAbsolutePath } from "./prose-file-paths";
  *  editor, a PDF in the PDF viewer). A file inside the chat's project
  *  opens as that project's file, anything else read-only by its path. A
  *  page on another machine shows its source: a page is read from this
- *  computer's disk. */
+ *  computer's disk. `section` is the place to show (`page=12`, `L40`,
+ *  lib/files/file-place.ts). */
 export function openLocalFile(
   path: string,
   sessionId: string,
   project?: { id: string; path: string; is_default?: boolean; machine_id?: string | null } | null,
   automatic = false,
+  section?: string,
 ): boolean {
   const target = previewTarget(path, project);
   const here = target.projectId ? projectFolderHere(project, useMachines.getState().items) : chatFilesHere(sessionId);
-  if (here && isHtmlPath(path) && isAbsolutePath(path) && canBrowseLocalFiles()) return openHtmlPage(path, sessionId, automatic);
-  return useCenterTabs.getState().openFilePreview(sessionId, target, automatic);
+  if (!section && here && isHtmlPath(path) && isAbsolutePath(path) && canBrowseLocalFiles()) return openHtmlPage(path, sessionId, automatic);
+  return useCenterTabs.getState().openFilePreview(sessionId, section ? { ...target, section } : target, automatic);
 }

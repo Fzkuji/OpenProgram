@@ -70,6 +70,8 @@
 <tr><th scope="row">已有打开的 PR</th><td>“查看 PR #N”在窗口中打开它；下面是它的检查和自动修复的状态</td></tr>
 <tr><th scope="row">没有</th><td>“创建 PR……”打开窗口中新建拉取请求的表单</td></tr>
 <tr><th scope="row">不可用</th><td>说明原因：没有 <code translate="no">origin</code>、HEAD 游离，或在默认分支上</td></tr>
+<tr><th scope="row"><code translate="no">origin</code> 在 GitLab 服务器上</th><td>同样的行，写作“合并请求”和 <code translate="no">!N</code></td></tr>
+<tr><th scope="row"><code translate="no">origin</code> 在 Bitbucket 或 Azure DevOps 上</th><td>“在……上打开此分支”，并说明不支持那里的拉取请求；没有这一组的其他行</td></tr>
 <tr><th scope="row">无法访问 GitHub</th><td>显示原因；之前读到的结果保留。没有 <code translate="no">gh</code> 或没有登录不会被当作“没有拉取请求”</td></tr>
 <tr><th scope="row"><code translate="no">gh</code> 的登录信息在 macOS 钥匙串里</th><td>“查找此分支的 PR”，并说明原因。菜单打开时不查找：<code translate="no">gh</code> 只在点击这一行时和在窗口中运行</td></tr>
 <tr><th scope="row">有未提交改动</th><td>“提交并让 Agent 开 PR……”把指令加在输入框草稿的下面，不发送</td></tr>
@@ -97,7 +99,27 @@
 <tr><th scope="row">拒绝</th><td><code translate="no">github_problems.py</code> 从 <code translate="no">gh</code> 和 git 的输出中识别原因：没有安装、没有登录、单点登录、没有网络、请求次数上限、没有或有多个仓库、没有权限、提交已变化、规则未满足、推送被拒绝。窗口用自己的话说明并给出下一步，下面是程序的原话。</td></tr>
 </tbody>
 </table>
-<p class="note">终端和渠道：<code translate="no">/pull-requests</code>（<code translate="no">operations/pull_request_command.py</code>）可以列出、显示一个、开关自动修复、标记为可以审阅或草稿，以及关闭或重新打开。在终端界面里，<code translate="no">/pr</code> 打开一个面板，使用与窗口相同的操作，包括改动、合并和文件夹所在的机器。在那里评论使用 <code translate="no">gh</code>。没有 <code translate="no">openprogram</code> 子命令：命令行里有 <code translate="no">gh</code>，而自动修复需要一个对话。</p>
+<p class="note">终端和渠道：<code translate="no">/pull-requests</code>（<code translate="no">operations/pull_request_command.py</code>）可以列出、显示一个、开关自动修复、标记为可以审阅或草稿，以及关闭或重新打开。在终端界面里，<code translate="no">/pr</code> 打开一个面板，使用与窗口相同的操作，包括改动、合并和文件夹所在的机器。在那里评论使用 <code translate="no">gh</code>。</p>
+<p class="note">命令行里有 <code translate="no">gh</code>，而自动修复需要一个对话，因此 <code translate="no">openprogram</code> 没有对应的子命令；<code translate="no">openprogram gitlab</code> 用于服务器、登录和作业日志。</p>
+
+<h3 id="gitlab">GitLab</h3>
+<p>两种服务使用同一个界面。<code translate="no">git_hosts.py</code> 不经网络判断 <code translate="no">origin</code> 在哪种服务上。<code translate="no">pull_requests.py</code> 的每个函数先检查参数，再调用 <code translate="no">gh</code> 或 <code translate="no">merge_requests.py</code> 中同名的函数；后者以相同的形式返回。</p>
+<p>GitLab 特有的字段有 <code translate="no">blocker</code>、<code translate="no">approvals_left</code>、<code translate="no">pipeline</code>、<code translate="no">merge_style</code>、<code translate="no">approved_by_you</code> 和 <code translate="no">upstream</code>（<code translate="no">origin</code> 是 fork 时用于获取的地址）。每个结果和拒绝中的 <code translate="no">host</code> 让客户端选择用词（<code translate="no">apps/web/lib/git/hosts.ts</code>）。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">哪个服务器</th><td>gitlab.com；<code translate="no">config.json</code> 中 <code translate="no">gitlab.servers</code> 的条目，按网页地址或远端使用的其他主机名匹配；以 <code translate="no">gitlab</code> 开头的主机；<code translate="no">glab</code> 已登录的主机。其他服务器交给 <code translate="no">gh</code> 判断，它认识 GitHub Enterprise；如果它也不认识，就询问用户。</td></tr>
+<tr><th scope="row">请求</th><td><code translate="no">gitlab_api.py</code>：使用保存在此处的令牌；没有时在文件夹所在处通过 <code translate="no">glab api</code>；再没有则不登录。第一种从这台电脑经由受管客户端发出（<code translate="no">git_host_http.py</code>，使用方 <code translate="no">forge.gitlab.owner</code>），也可以访问私有网络，只使用 https。不跟随指向其他服务器的重定向；为服务器提供的证书可以是服务器自己的，也可以是签发机构的。监视项目的定时任务以同样的方式访问。</td></tr>
+<tr><th scope="row">令牌</th><td>保存在凭据存储中（<code translate="no">secrets.db</code>，工作区 <code translate="no">git-hosting</code>，不会提供给任何沙箱），保存前先验证。<code translate="no">gitlab.accounts</code> 只有用户、范围和到期日，没有令牌。备份只有在包含凭据时才有它。</td></tr>
+<tr><th scope="row">证书</th><td>状态目录中的 <code translate="no">forge/certificates/</code>；没有时使用 Git 的 <code translate="no">http.sslCAInfo</code> 或 <code translate="no">glab</code> 的 <code translate="no">ca_cert</code>。系统的证书始终同时受信任。</td></tr>
+<tr><th scope="row">读取</th><td>使用每个服务器都有的 REST。GraphQL 补充列表中的流水线和改动行数；它没有响应时只缺少这些内容。项目和账号保留一分钟。</td></tr>
+<tr><th scope="row">草稿</th><td>GitLab 以标题标识草稿。前缀不显示，编辑时保留，标记为可以审阅或转为草稿时移除或添加。</td></tr>
+<tr><th scope="row">合并</th><td>请求中指明屏幕上的提交（<code translate="no">sha</code>）。原因来自 <code translate="no">detailed_merge_status</code>；此处没有对应说明的原因会指向其页面。已关闭和已合并的在同一个列表中，从全部合并请求中读取并排除打开的。</td></tr>
+<tr><th scope="row">审阅</th><td>先发送结论，因此结论被拒绝时不会发送任何内容；再发送对各行的评论，最后是文字。结果中的 <code translate="no">problem</code> 说明服务器在第几条之后拒绝。没有改动的行带上两个行号发送，行号来自该提交对应版本的差异。</td></tr>
+<tr><th scope="row">推送</th><td>使用 Git 自己的登录信息。https 远端没有登录信息时，令牌通过只针对此服务器的凭据助手提供，仅存在于这一条命令的环境变量中。</td></tr>
+<tr><th scope="row">自动修复</th><td>提供方为 <code translate="no">gitlab</code> 的一条绑定，仓库名带有主机。启动的一轮会列出作业和 <code translate="no">openprogram gitlab log</code>，后者用同样的登录读取日志；其中还包含前三个日志的结尾，因为它的命令行可能在沙箱中或另一台机器上。较早提交的流水线不算，Runner 的原因（<code translate="no">RUNNER_FAILURE</code>）不算。</td></tr>
+</tbody>
+</table>
 
 <h3>错误</h3>
 <table class="stack fixed">
@@ -155,4 +177,4 @@
 </details>
 
 <h2>实现状态</h2>
-<p>已实现，除了：pull、push、fetch 控件；没有上游时相对默认分支的 ahead/behind。</p>
+<p>已实现，除了：Bitbucket 和 Azure DevOps 的拉取请求；pull、push、fetch 控件；没有上游时相对默认分支的 ahead/behind。</p>

@@ -35,6 +35,7 @@ import {
   vimModeLabel,
   type VimMode,
 } from '../../utils/vim.js';
+import { tr } from '../../i18n.js';
 
 export interface PromptInputProps {
   /** Send now; `attachments` are the images and files whose placeholder
@@ -506,7 +507,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const pasteClipboardImage = () => {
     void readClipboard().then((bytes) => {
       if (!bytes) {
-        onAttachError?.('No image in the clipboard.');
+        onAttachError?.(tr('No image in the clipboard.', '剪贴板中没有图片。'));
         return;
       }
       const made = attachmentFromBytes(bytes, nextAttachmentNumber(attachmentsRef.current));
@@ -805,17 +806,17 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
   const lineCount = value.length > 0 ? value.split('\n').length : 1;
   const stopKey = keys.label('app.interrupt').split(' / ')[0];
-  const stopHint = stopKey ? `${stopKey} stop` : null;
+  const stopHint = stopKey ? tr(`${stopKey} stop`, `${stopKey} 停止`) : null;
   const firstKey = (action: string) => keys.label(action).split(' / ')[0];
   const rightHint =
-    queueIndex !== null ? `${firstKey('queue.edit')} edit · ${firstKey('queue.remove')} remove`
+    queueIndex !== null ? tr(`${firstKey('queue.edit')} edit · ${firstKey('queue.remove')} remove`, `${firstKey('queue.edit')} 编辑 · ${firstKey('queue.remove')} 移除`)
     : busy && queued.length > 0 && value.length === 0
-      ? [`${firstKey('input.historyPrev')} queued`, stopHint].filter(Boolean).join(' · ')
+      ? [tr(`${firstKey('input.historyPrev')} queued`, `${firstKey('input.historyPrev')} 已排队`), stopHint].filter(Boolean).join(' · ')
     : busy ? stopHint
-    : inFileMode ? 'tab insert'
-    : inSlashMode ? 'tab fill'
-    : suggestion ? '→ accept'
-    : lineCount > 1 ? `${lineCount} lines`
+    : inFileMode ? tr('tab insert', 'tab 插入')
+    : inSlashMode ? tr('tab fill', 'tab 补全')
+    : suggestion ? tr('→ accept', '→ 接受')
+    : lineCount > 1 ? tr(`${lineCount} lines`, `${lineCount} 行`)
     : null;
   // Vim mode's only mark: the mode, at the right end of the input.
   const vimLabel = vim ? vimModeLabel(vimMode) : null;
@@ -823,7 +824,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const innerWidth = Math.max(8, width - 4);
   const showRightHint = rightText !== '' && innerWidth - (stringWidth(rightText) + 2) >= 12;
   const placeholder =
-    busy ? 'waiting for response'
+    busy ? tr('waiting for response', '等待回复')
     : 'message, /command, @file';
   const borderColor =
     busy ? colors.warning
@@ -892,7 +893,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         {multilineViewport ? (
           <Box ref={cursorRef} flexDirection="column" flexShrink={0} width={inputAreaWidth}>
             {multilineViewport.aboveCount > 0 ? (
-              <Text color={colors.muted}>{`  ↑ ${multilineViewport.aboveCount} more`}</Text>
+              <Text color={colors.muted}>{tr(`  ↑ ${multilineViewport.aboveCount} more`, `  ↑ 另有 ${multilineViewport.aboveCount} 行`)}</Text>
             ) : null}
             {multilineViewport.lines.map((row) => (
               <Box key={row.lineIndex}>
@@ -909,7 +910,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
               </Box>
             ))}
             {multilineViewport.belowCount > 0 ? (
-              <Text color={colors.muted}>{`  ↓ ${multilineViewport.belowCount} more`}</Text>
+              <Text color={colors.muted}>{tr(`  ↓ ${multilineViewport.belowCount} more`, `  ↓ 另有 ${multilineViewport.belowCount} 行`)}</Text>
             ) : null}
           </Box>
         ) : (

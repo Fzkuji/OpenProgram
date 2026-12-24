@@ -1,5 +1,5 @@
 "use strict";
-// The language of the App's native parts, such as the tray menu. The user
+// The language of the App's native parts, the menu bar and the tray menu. The user
 // chooses it in the page (Settings → General → Language), which tells it here;
 // it is kept in a file, so the next start has it before any page is loaded.
 

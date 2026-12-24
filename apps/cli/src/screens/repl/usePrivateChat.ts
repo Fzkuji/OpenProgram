@@ -12,12 +12,13 @@ import { askWorker } from '../../commands/controlRequests.js';
 import { keepDraftsInMemory, setNewChatPrivate } from '../../utils/draftStore.js';
 import { beforeExit } from '../../utils/exitTasks.js';
 import type { BackendClient } from '../../ws/client.js';
+import { tr } from '../../i18n.js';
 
-export const PRIVATE_STARTED = 'Private chat. It is not in the list, search, memory, titles, exports or backups, and what you type here '
-  + 'is not kept in the input history. Leaving it (/new, /resume, exit) deletes the conversation and its files.';
-export const PRIVATE_ELSEWHERE = 'The private chat stays open in the window that still shows it, and is deleted when it is closed there.';
-export const PRIVATE_LEFT_OVER = 'The deletion of the private chat was not confirmed. OpenProgram deletes it at the latest '
-  + 'five minutes after its next start, or 24 hours after its last message.';
+export const PRIVATE_STARTED = () => tr('Private chat. It is not in the list, search, memory, titles, exports or backups, and what you type here ', '私密会话。它不会出现在列表、搜索、记忆、标题、导出或备份中，你在这里输入的内容')
+  + tr('is not kept in the input history. Leaving it (/new, /resume, exit) deletes the conversation and its files.', '也不会保存在输入历史中。离开（/new、/resume、退出）会删除会话及其文件。');
+export const PRIVATE_ELSEWHERE = () => tr('The private chat stays open in the window that still shows it, and is deleted when it is closed there.', '私密会话仍在显示它的窗口中打开，在那里关闭后会被删除。');
+export const PRIVATE_LEFT_OVER = () => tr('The deletion of the private chat was not confirmed. OpenProgram deletes it at the latest ', '私密会话的删除未得到确认。OpenProgram 最迟会在')
+  + tr('five minutes after its next start, or 24 hours after its last message.', '下次启动五分钟后，或最后一条消息 24 小时后将其删除。');
 const DELETE_MS = 20_000;
 
 export function usePrivateChat(client: BackendClient, conversationId: string | undefined, startsPrivate: boolean) {

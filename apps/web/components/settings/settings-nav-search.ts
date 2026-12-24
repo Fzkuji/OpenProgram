@@ -14,17 +14,20 @@ export type SettingsSearchGroup<T extends SettingsSearchTab> = {
  *  from the SecondaryRail search input. */
 export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   general: [
-    "language", "locale", "profile", "avatar", "name", "user", "notifications",
+    "language", "simple view", "full view", "interface", "beginner", "hide personal information", "privacy", "screen sharing",
+    "share screen", "简洁视图", "完整视图", "界面", "隐藏个人信息", "隐私", "共享屏幕", "locale", "profile", "avatar", "name", "user", "notifications",
     "desktop attention", "web push", "port", "ports", "server", "web server",
     "host", "origins", "projects", "sessions", "archive", "suggestions",
-    "predictions", "code editor", "vs code", "ide", "代码编辑器", "startup", "sign-in", "explorer", "right-click menu", "terminal", "default shell", "powershell", "command prompt", "git bash", "wsl", "keep terminal text", "restart", "add an editor", "windows integration", "open with", "启动", "集成", "用 openprogram 打开", "保留终端文本", "重启", "添加编辑器", "资源管理器", "右键菜单", "终端", "默认 shell", "语言", "头像", "姓名", "通知", "推送", "端口", "网页服务",
+    "predictions", "code editor", "vs code", "ide", "代码编辑器", "git hosting", "gitlab", "github", "merge requests", "pull requests", "gitlab server", "certificate", "access token", "合并请求", "拉取请求", "访问令牌", "证书", "git 托管服务", "startup", "sign-in", "explorer", "right-click menu", "terminal", "default shell", "powershell", "command prompt", "git bash", "wsl", "keep terminal text", "restart", "add an editor", "windows integration", "open with", "启动", "集成", "用 openprogram 打开", "保留终端文本", "重启", "添加编辑器", "资源管理器", "右键菜单", "终端", "默认 shell", "语言", "头像", "姓名", "通知", "推送", "端口", "网页服务",
     "项目", "会话", "归档", "建议", "通用",
+    "selected text", "selection", "toolbar", "translate", "explain", "rewrite", "选中文字", "工具栏", "翻译", "解释", "改写",
+    "documents", "translation", "glossary", "terms", "word", "excel", "powerpoint", "pdf", "文档", "术语表", "译法", "目标语言",
   ],
   permissions: [
     "security", "policy", "rules", "sandbox", "isolation", "approval",
     "permission mode", "deny", "allow", "ask", "audit", "posture", "presets",
     "screen recording", "accessibility", "microphone", "computer use",
-    "desktop automation", "network", "domains", "env", "权限", "安全", "策略",
+    "desktop automation", "network", "domains", "env", "trust", "new folders", "review files", "agents.md", "hooks", "信任", "新文件夹", "权限", "安全", "策略",
     "规则", "沙箱", "隔离", "审计", "屏幕录制", "辅助功能", "桌面自动化", "系统权限",
   ],
   features: [
@@ -64,21 +67,30 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "recall", "writer", "retrieval", "bm25", "embedding", "semantic", "hybrid",
     "project memory", "core memory", "recent", "git", "记忆", "检索", "写入",
     "向量", "语义", "项目记忆", "核心记忆",
+    "knowledge", "collections", "documents", "知识库", "文档",
   ],
   search: [
     "web search", "tavily", "exa", "duckduckgo", "brave", "serp", "backend",
-    "网页搜索", "搜索后端", "联网搜索",
+    "research", "deep research", "report", "sources",
+    "网页搜索", "搜索后端", "联网搜索", "研究", "深度研究", "报告", "来源",
   ],
   voice: [
     "speech", "whisper", "stt", "microphone", "dictation", "transcribe",
     "openai", "groq", "read aloud", "text to speech", "tts", "elevenlabs", "system voice", "hold to talk", "push to talk",
     "rewrite selected text", "voice conversation", "语音", "听写", "改写", "语音转文字", "麦克风", "识别", "朗读", "文字转语音",
     "语音对话", "按住说话", "系统语音",
+    "live control", "operate the screen", "desktop control", "border", "guide", "实时控制", "屏幕操作", "桌面操作", "引导",
     "test microphone", "input device", "muted", "测试麦克风", "输入设备", "静音",
   ],
   machines: [
     "devices", "ssh", "wsl", "docker", "remote", "tailscale", "lan", "wifi", "phone",
     "pairing", "qr", "computer", "设备", "远程", "电脑", "手机", "配对", "局域网",
+    "same setup", "sync", "copy keys", "undo", "continue on another computer", "move a conversation", "相同配置", "同步", "复制密钥", "撤销", "在另一台电脑上继续", "移动会话",
+  ],
+  shares: [
+    "share", "link", "links", "shared", "publish", "public", "send", "visitor", "views", "password", "expire", "tailnet", "tailscale", "lan",
+    "conversation", "page", "web app", "copy", "end", "stop sharing",
+    "分享", "共享", "链接", "公开", "访问者", "访问次数", "密码", "有效期", "副本", "会话", "页面", "局域网", "结束分享",
   ],
   browser: [
     "bookmarks", "cookies", "history", "extension", "playwright", "clear data",
@@ -94,6 +106,8 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "hook", "event", "events", "command", "commands", "script", "automation", "before", "after", "tool",
     "PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "Notification", "matcher", "lint", "format",
     "claude code", "codex", "cursor", "事件", "命令", "脚本", "自动运行", "工具", "拦截", "通知",
+    "trigger", "scheduled task", "new mail", "mailbox", "imap", "app password", "calendar", "ics", "folder", "monitor",
+    "触发", "定时任务", "新邮件", "邮箱", "授权码", "日历", "监控",
   ],
   import: [
     "claude code", "codex", "migrate", "history", "conversations", "transcript",
@@ -105,6 +119,10 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   backup: [
     "back up", "restore", "export", "archive", "move", "migrate", "automatic", "snapshots", "rewind",
     "备份", "恢复", "还原", "导出", "迁移", "自动备份", "快照", "回退",
+  ],
+  storage: [
+    "disk", "space", "size", "full", "free", "clear", "cache", "caches", "logs", "trash", "delete", "conversations", "uninstall",
+    "存储", "磁盘", "空间", "大小", "已满", "清除", "清理", "缓存", "日志", "回收站", "删除", "卸载",
   ],
   versions: [
     "updates", "release", "channel", "preview", "stable", "rollback", "undo",

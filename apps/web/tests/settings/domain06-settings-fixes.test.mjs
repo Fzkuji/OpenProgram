@@ -123,6 +123,7 @@ describe("SET-10: Settings SecondaryRail search across all 17 subpages", () => {
       label: "Computers and connections",
       tabs: [
         { id: "machines", href: "/settings/machines", label: "Devices" },
+        { id: "shares", href: "/settings/shares", label: "Shared links" },
         { id: "browser", href: "/settings/browser", label: "Browser" },
         { id: "channels", href: "/settings/channels", label: "Channels" },
       ],
@@ -132,6 +133,7 @@ describe("SET-10: Settings SecondaryRail search across all 17 subpages", () => {
       tabs: [
         { id: "import", href: "/settings/import", label: "Import" },
         { id: "backup", href: "/settings/backup", label: "Backup" },
+        { id: "storage", href: "/settings/storage", label: "Storage" },
         { id: "versions", href: "/settings/versions", label: "Versions" },
       ],
     },
@@ -146,14 +148,15 @@ describe("SET-10: Settings SecondaryRail search across all 17 subpages", () => {
     assert.deepEqual(Object.keys(SETTINGS_TAB_KEYWORDS).sort(), ids("").sort());
   });
 
-  test("returns all 18 subpages when query is blank and narrows by EN & ZH keywords", () => {
-    assert.equal(ids("").length, 18);
+  test("returns all 20 subpages when query is blank and narrows by EN & ZH keywords", () => {
+    assert.equal(ids("").length, 20);
     assert.deepEqual(ids("PreToolUse"), ["hooks"]);
     assert.deepEqual(ids("redact"), ["providers"]);
     assert.deepEqual(ids("usage limit"), ["providers"]);
     assert.deepEqual(ids("摘要"), ["providers"]);
     assert.deepEqual(ids("acp"), ["harnesses"]);
     assert.deepEqual(ids("restore"), ["backup"]);
+    assert.deepEqual(ids("磁盘"), ["storage"]);
     assert.ok(ids("sandbox").includes("permissions"), "sandbox maps to Permissions");
     assert.ok(ids("沙箱").includes("permissions"), "Chinese 沙箱 maps to Permissions");
     assert.ok(ids("css").includes("appearance"), "css maps to Appearance");

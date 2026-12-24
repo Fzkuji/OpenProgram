@@ -8,5 +8,6 @@
  */
 export const applicationsPage = () => import("@/components/applications/applications-page").then((m) => m.ApplicationsPage);
 export const capabilitiesPage = () => import("@/components/capabilities/capabilities-page").then((m) => m.CapabilitiesPage);
+export const researchPage = () => import("@/components/research/research-page").then((m) => m.ResearchPage);
 export const historyPage = () => import("@/components/history/history-page").then((m) => m.HistoryPage);
 export const tasksPage = () => import("@/components/tasks/tasks-page").then((m) => m.TasksPage);

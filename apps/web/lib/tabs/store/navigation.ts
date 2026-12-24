@@ -12,7 +12,7 @@ import { forgetClosedSession } from "./closed-tabs";
 // Routes that share one sidebar entry are one page: Ability is programs,
 // skills, MCP and plugins; History is chats, projects and memory.
 const PAGE_FAMILIES: Record<string, string> = {
-  programs: "ability", skills: "ability", mcp: "ability", plugins: "ability",
+  programs: "ability", skills: "ability", mcp: "ability", plugins: "ability", knowledge: "ability",
   chats: "history", projects: "history", memory: "history", history: "history",
 };
 

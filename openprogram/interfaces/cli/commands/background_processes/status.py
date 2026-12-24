@@ -61,7 +61,10 @@ def _rows(port: int | None) -> list[tuple[str, str]]:
     if services.is_supported():
         rows.append(("At login", "starts by itself" if services.is_installed()
                      else "does not start by itself (openprogram worker install)"))
-    return [*rows, ("Log", _near_home(paths.log_path()))]
+    from openprogram.interfaces.cli.commands.maintenance.storage import low_disk_line
+
+    low = low_disk_line()
+    return [*rows, *([("Disk", low)] if low else []), ("Log", _near_home(paths.log_path()))]
 
 
 def _screen() -> int:

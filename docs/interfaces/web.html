@@ -19,12 +19,13 @@
 <tr><th scope="row"><code translate="no">/agents</code></th><td>Create, configure, start conversations: model, abilities, memory, context</td></tr>
 <tr><th scope="row"><code translate="no">/applications</code></th><td>Install from a local folder; open, enable, hide from the new tab page, update, uninstall</td></tr>
 <tr><th scope="row"><code translate="no">/tasks</code></th><td><strong>Inbox</strong>: reports from always-on Agents and scheduled task results across all conversations, awaiting your decision, then new. <strong>Scheduled</strong>: one-time, recurring and monitor tasks and <a href="../capabilities/reminders.html">reminders</a>, filtered by type, as a list or <a href="../capabilities/reminders.html#calendar-view">calendar</a>; pause, resume, delete</td></tr>
-<tr><th scope="row"><code translate="no">/chats</code>, <code translate="no">/history</code></th><td>Projects, home project first; each with Chats, Memory, Settings, Info tabs</td></tr>
+<tr><th scope="row"><code translate="no">/chats</code>, <code translate="no">/history</code></th><td>Projects, home project first; each with Chats, <a href="../capabilities/project-board.html">Board</a>, Workbenches, Memory, Settings, Info tabs</td></tr>
 <tr><th scope="row"><code translate="no">/memory</code></th><td>History on Memory: wiki, journal, core memories</td></tr>
 <tr><th scope="row"><code translate="no">/projects</code></th><td>History on Chats; Settings holds per-project permission rules and defaults</td></tr>
 <tr><th scope="row"><code translate="no">/programs</code></th><td>Abilities hub: Programs catalog with Tools and Applications roots (call tree, graph)</td></tr>
-<tr><th scope="row"><code translate="no">/skills</code></th><td>Installed SKILL.md files, discover, create; detail pages</td></tr>
+<tr><th scope="row"><code translate="no">/skills</code></th><td>Installed SKILL.md files, discover, create; detail pages. <strong>Routines</strong>: <a href="../capabilities/routines.html">saved work</a> to run, schedule and share</td></tr>
 <tr><th scope="row"><code translate="no">/plugins</code></th><td>Installed, Discover (marketplace), Issues</td></tr>
+<tr><th scope="row"><code translate="no">/knowledge</code></th><td><a href="../capabilities/knowledge.html">Knowledge collections</a>: sources, what was read, a search to try, and who uses them</td></tr>
 <tr><th scope="row"><code translate="no">/mcp</code></th><td>Add from the directory, edit configs, per-server status</td></tr>
 <tr><th scope="row"><code translate="no">/settings</code></th><td>Lands on <code translate="no">/settings/general</code></td></tr>
 </tbody>
@@ -32,10 +33,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Settings group</th><th scope="col">Holds</th></tr></thead>
 <tbody>
-<tr><th scope="row">Personal</th><td>General (language, suggestions, code editor, user, startup, notifications, web server), Permissions (with this computer's system access), Features, Appearance, Keyboard shortcuts</td></tr>
+<tr><th scope="row">Personal</th><td>General (language, <a href="simple-view.html">simple view, hiding personal information</a>, suggestions, code editor, user, <a href="#merge-requests">Git hosting</a>, startup, notifications, web server), Permissions (with this computer's system access), Features, Appearance, Keyboard shortcuts</td></tr>
 <tr><th scope="row">Models and abilities</th><td>Model Services (<a href="../models/README.html">models</a>, credentials, routing, behavior), Token Usage (<strong>Export CSV</strong> saves the calls of the shown period, one row each with its time in UTC, 50,000 at most), <a href="../models/third-party-harnesses.html">Third-Party Clients</a>, <a href="../capabilities/hooks.html">Hooks</a>, Memory, Web Search, Voice</td></tr>
-<tr><th scope="row">Computers and connections</th><td>Devices, Browser, Channels</td></tr>
-<tr><th scope="row">Data</th><td>Import (<a href="../reference/session-import.html#setup">setup</a> and conversations of other apps), <a href="../server/backup.html#app">Backup</a> (with the snapshots of project folders), Versions and Updates (app version and updates, kept versions, Report a problem)</td></tr>
+<tr><th scope="row">Computers and connections</th><td>Devices, <a href="share-by-link.html">Shared links</a> (who can open them, how often they were opened, end them), Browser, Channels</td></tr>
+<tr><th scope="row">Data</th><td>Import (<a href="../reference/session-import.html#setup">setup</a> and conversations of other apps), <a href="../server/backup.html#app">Backup</a> (with the snapshots of project folders), <a href="../server/storage.html">Storage</a> (what uses the disk, clearing it, conversations by size), Versions and Updates (app version and updates, kept versions, Report a problem)</td></tr>
 </tbody>
 </table>
 <details>
@@ -85,7 +86,7 @@
 <tr><th scope="row">Cmd+N</th><td>New chat</td></tr>
 <tr><th scope="row">Cmd+Shift+N</th><td>New <a href="#private-chat">private chat</a></td></tr>
 <tr><th scope="row">Cmd+T, Cmd+W</th><td>New tab, close tab</td></tr>
-<tr><th scope="row">Cmd+Shift+T</th><td>Reopen the last closed tab</td></tr>
+<tr><th scope="row">Cmd+Shift+T</th><td>Reopen the last closed tab; in the desktop App also the last closed window</td></tr>
 <tr><th scope="row">Cmd+Shift+] Cmd+Shift+[</th><td>Next, previous tab</td></tr>
 <tr><th scope="row">Cmd+1 … Cmd+8, Cmd+9</th><td>That tab, last tab</td></tr>
 <tr><th scope="row">Cmd+Option+U</th><td>Sidebar Activity, and back</td></tr>
@@ -156,6 +157,9 @@
 <tr><th scope="row">Slash commands</th><td>Run as commands during a turn or waiting request. <code translate="no">/compact</code>, <code translate="no">/rewind</code> ask you to wait or stop first; <code translate="no">/task</code>, <code translate="no">/merge</code>, <code translate="no">/skill</code> queue for the next turn.</td></tr>
 <tr><th scope="row" id="side-question">Side question</th><td>The button left of Stop, Ctrl+; (⌘; on macOS) or <code translate="no">/btw question</code>. The conversation's model answers at once in a card above the box, with no tools of its own. It reads the conversation, the reply still being written and an extract of each tool call. The running task goes on; neither question nor answer enters the conversation. In a conversation a third-party harness runs, the model you used last answers.</td></tr>
 <tr><th scope="row">Earlier side questions</th><td>Each answer names its model. <strong>Stop</strong> ends a question that takes too long, <strong>Ask again</strong> repeats one that got no answer. The window keeps the last 20 of a conversation, for follow-ups: the button stays, left of Send, and opens them again. Those of a private chat are gone after a reload. On a phone: <strong>Ask on the side</strong> in the settings of the conversation. Token usage lists them as <strong>Side questions</strong>.</td></tr>
+<tr><th scope="row">Compare models</th><td><strong>Compare models</strong> in the <code translate="no">+</code> menu, <code translate="no">/compare</code> or Ctrl+Shift+M (⌘⇧M on macOS) sends the next message to two to four models. See <a href="../models/compare-models.html">Compare models</a>.</td></tr>
+<tr><th scope="row">In-depth research</th><td><strong>In-depth research</strong> in the <code translate="no">+</code> menu or <code translate="no">/research</code>: a plan to change, then a report with numbered sources. See <a href="../capabilities/research.html">In-depth research</a>.</td></tr>
+<tr><th scope="row">Knowledge</th><td><strong>Knowledge</strong> in the <code translate="no">+</code> menu chooses the <a href="../capabilities/knowledge.html">collections</a> this conversation searches</td></tr>
 <tr><th scope="row">Voice conversation</th><td><code translate="no">/voice</code>, Ctrl+Shift+; (⌘⇧; on macOS) or the wave button of an empty box starts it, also during a turn. See <a href="voice-input.html#voice-conversation">Voice conversation</a>.</td></tr>
 <tr><th scope="row">Commands that cannot run</th><td>A warning says why and the text stays in the box: <code translate="no">/skill</code> without a name, <code translate="no">/task</code> without a prompt, a conversation command in a new chat. Return on a bare <code translate="no">/</code> runs nothing.</td></tr>
 <tr><th scope="row">Steer size</th><td>Up to 4,096 characters, counting each attachment's name line; longer stays queued</td></tr>
@@ -335,7 +339,9 @@
 <tbody>
 <tr><th scope="row">Git half</th><td>On a folder inside a Git checkout: branch, and the folder's line counts. Crowded rows shorten names, hide branches, then show a half-coloured dot. <strong>Git blocked</strong>: Git does not open the repository because it belongs to another user, as is usual on a network share. The menu shows Git's reason and the command that allows it; OpenProgram does not run it.</td></tr>
 <tr><th scope="row">Menu</th><td>Opens Review on this folder, counts files changed outside it, switches or creates branches, moves onto a worktree; a started chat adds it as an additional folder</td></tr>
-<tr><th scope="row"><strong>Create pull request</strong></th><td>Opens the form of a new one, on a non-default branch with an <code translate="no">origin</code> remote</td></tr>
+<tr><th scope="row"><strong>Commands</strong></th><td>Beside the folder: runs the <a href="../capabilities/project-commands.html">start, test and build commands</a> of the project, shows how they ended, and prepares a new worktree. <code translate="no">/run</code> opens it</td></tr>
+<tr><th scope="row">Notice above the box</th><td>The folder brings <a href="../capabilities/folder-trust.html">files that instruct the agent or run programs</a>. <code translate="no">/trust</code> opens the review again</td></tr>
+<tr><th scope="row"><strong>Create pull request</strong></th><td>On GitLab, <strong>Create merge request</strong>, and so in the rows below. Opens the form of a new one, on a non-default branch with an <code translate="no">origin</code> remote</td></tr>
 <tr><th scope="row"><strong>Commit &amp; open PR with the agent</strong></th><td>With uncommitted changes; adds the instruction below what you have typed in the composer, unsent</td></tr>
 <tr><th scope="row"><strong>View pull request</strong></th><td>Opens the branch's own one in the window; under it, failed, running and passed CI counts, read on open, and the state of its automatic repair</td></tr>
 <tr><th scope="row"><strong>Fix failing checks with the agent</strong></th><td>Adds the instruction to the composer in the same way</td></tr>
@@ -344,8 +350,9 @@
 </table>
 </details>
 <h3 id="pull-requests">Pull requests</h3>
-<p>A window for the pull requests of a folder's GitHub repository. Open it from the folder's Git menu, or with <strong>Pull requests of this repository</strong> in the <a href="#command-palette">command palette</a>. On a phone it is a page of the chat's <strong>Details</strong>. In the terminal interface, <code translate="no">/pr</code> opens them as a list. In chat channels, use <code translate="no">/pull-requests</code>.</p>
-<p>It works through the GitHub CLI: install <code translate="no">gh</code> from <a href="https://cli.github.com">cli.github.com</a> and run <code translate="no">gh auth login</code> once. Without it, without a sign-in, without a network or without a right, the window says which it is and what to do. A folder on an SSH host or in WSL uses the <code translate="no">gh</code> and the sign-in there.</p>
+<p>A window for the pull requests of a folder's GitHub repository, or the <a href="#merge-requests">merge requests of its GitLab project</a>.</p>
+<p>Open it from the folder's Git menu, or with <strong>Pull requests of this repository</strong> in the <a href="#command-palette">command palette</a>. On a phone it is a page of the chat's <strong>Details</strong>. In the terminal interface, <code translate="no">/pr</code> opens them as a list. In chat channels, use <code translate="no">/pull-requests</code>.</p>
+<p>For GitHub it works through the GitHub CLI: install <code translate="no">gh</code> from <a href="https://cli.github.com">cli.github.com</a> and run <code translate="no">gh auth login</code> once. Without it, without a sign-in, without a network or without a right, the window says which it is and what to do. A folder on an SSH host or in WSL uses the <code translate="no">gh</code> and the sign-in there.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">List</th><th scope="col">What you can do</th></tr></thead>
 <tbody>
@@ -373,6 +380,26 @@
 </tbody>
 </table>
 <p class="note">What you typed stays when the window closes, and after a restart, until it is sent, for up to a month. To merge or comment from a shell, use <code translate="no">gh pr merge</code> and <code translate="no">gh pr comment</code>.</p>
+<h3 id="merge-requests">Merge requests on GitLab</h3>
+<p>A folder whose <code translate="no">origin</code> is on gitlab.com or on a GitLab server of your own has its merge requests in the same menu and window, written <code translate="no">!12</code>. The table above holds for them too, with these differences:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">On GitLab</th></tr></thead>
+<tbody>
+<tr><th scope="row">Sign in</th><td>The first of: an access token entered in the window or under <strong>Settings → General → Git hosting</strong>; the GitLab CLI (<code translate="no">glab</code>) when it is signed in to the server; none, which reads public projects.</td></tr>
+<tr><th scope="row">The token</th><td>Needs the scope <code translate="no">api</code>. It is kept encrypted on this computer, sent to its server only, and serves pushes over https when Git has no sign-in of its own. A scheduled task that watches a project there uses it when it has no token of its own.</td></tr>
+<tr><th scope="row">Your own server</th><td>gitlab.com, a host whose name begins with <code translate="no">gitlab</code> and the servers <code translate="no">glab</code> knows need nothing. For another one the window asks for its web address, also when remotes name it by another host.</td></tr>
+<tr><th scope="row">Its certificate</th><td>Checked against those of the system and those Git is told to use. For one the company signed itself, paste the certificate or choose its file. On macOS this is also needed for a certificate that only the keychain has.</td></tr>
+<tr><th scope="row">Checks</th><td>The jobs of the newest pipeline. A job that may fail counts as passed. The list shows the pipeline as a whole.</td></tr>
+<tr><th scope="row">Threads</th><td>Those on lines and those on the whole merge request, which a project may want resolved before the merge</td></tr>
+<tr><th scope="row">Your review</th><td>Comments go out one by one. When the server refuses one, the ones after it stay in the window. <strong>Revoke approval</strong> takes an approval back. <strong>Request changes</strong> needs a server that has it.</td></tr>
+<tr><th scope="row">Rebase</th><td>Instead of <strong>Update branch</strong>: puts the branch's commits on top of the base branch, on the server. Your folder keeps the old ones, so pull with rebase afterwards.</td></tr>
+<tr><th scope="row">Merge</th><td>The project's own way (merge commit or fast-forward), squashed or not as the project allows. The reason it waits is GitLab's: approvals still needed, a running or failed pipeline, open threads, a rebase, another merge request. <strong>Merge when the pipeline passes</strong> and merge trains are there.</td></tr>
+<tr><th scope="row">Forks</th><td>A merge request goes to the project the fork came from, unless the fork's settings on GitLab say otherwise</td></tr>
+<tr><th scope="row">Automatic repair</th><td>The same switch. A job that failed because of its runner starts nothing. The turn begins with the end of the failed logs, so it needs neither <code translate="no">glab</code> nor a sign-in of its own.</td></tr>
+<tr><th scope="row">On a phone, in a terminal</th><td>The same page of <strong>Details</strong>, the same <code translate="no">/pr</code> and <code translate="no">/pull-requests</code>. Approve with <code translate="no">/pr</code>, comment with <code translate="no">/pull-requests 12 comment TEXT</code>. <code translate="no">openprogram gitlab</code> lists servers, signs in, and prints a job's log. A review with comments on lines is written in the App.</td></tr>
+</tbody>
+</table>
+<p class="note">Bitbucket and Azure DevOps: their pull requests are not supported. The menu says so and opens the branch's page there. Branches, worktrees and commits work as everywhere.</p>
 
 <h2 id="private-chat">Private chat</h2>
 <p>For a conversation that should leave nothing behind. Closing it deletes the conversation and its files. It cannot be reopened.</p>
@@ -600,7 +627,7 @@
 <tr><th scope="row">Mermaid &amp; SVG</th><td>Zoom, pan, rotate, canvas backgrounds, and PNG export. Mermaid diagrams include <strong>Preview | Split | Edit</strong>; SVG includes an interactive vector canvas editor, an isolated sandbox, and <strong>Source</strong>.</td></tr>
 <tr><th scope="row">HTML</th><td>Sandboxed <strong>Page preview</strong> with responsive viewports and live <strong>Split</strong> editing. In the Desktop App, also opens natively in a browser tab through <code translate="no">file://</code>.</td></tr>
 <tr><th scope="row">PDF</th><td>Continuous reader with thumbnails, outline, fit, search, download. Project files take highlights and notes as standard annotations. Local decoder, up to 64 MiB. Copy removes layout line breaks by default.</td></tr>
-<tr><th scope="row">Office files</th><td>Word, Excel, PowerPoint and OpenDocument: editable with the ONLYOFFICE application, else the content read-only, without the layout. <a href="../capabilities/tools.html#document-versions">Formats and conversion</a></td></tr>
+<tr><th scope="row">Office files</th><td>Word, Excel, PowerPoint and OpenDocument: editable with the ONLYOFFICE application, else the content read-only, without the layout. <a href="../capabilities/tools.html#document-versions">Formats and conversion</a>. In these and in PDF files, <a href="../capabilities/documents.html">ask for a change at a place, or translate the file</a></td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

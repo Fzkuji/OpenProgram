@@ -1,5 +1,6 @@
 import type { PendingImage } from "@/components/chat/composer/attach/image/image-attach";
 import type { PendingDoc } from "@/components/chat/composer/attach/strip/file-tiles";
+import { beginsReply } from "../../research/command.ts";
 import { buildAttachmentEnvelope } from "./attachment-marker.ts";
 
 export type QueuedRecording = { id: string; placeholder: string };
@@ -43,7 +44,9 @@ export function queuedHasAttachments(row: QueuedAttachments): boolean {
  * even a different separator would change the original request fingerprint. */
 export function queuedMessagePayload(row: QueuedAttachments & { text: string; recording?: QueuedRecording }) {
   const { mentions, imagesPayload, docsPayload } = buildAttachmentEnvelope(row.images ?? [], row.docs ?? []);
-  const text = mentions.length ? `${mentions.join("\n")}\n\n${row.text}` : row.text;
+  const files = mentions.join("\n");
+  // A command is known by its first word: its files follow it.
+  const text = !files ? row.text : beginsReply(row.text) ? `${row.text}\n\n${files}` : `${files}\n\n${row.text}`;
   return {
     text: row.recording ? [text, row.recording.placeholder].filter(Boolean).join("\n\n") : text,
     ...(row.recording ? { recording: row.recording.id } : {}),

@@ -109,7 +109,8 @@ def test_narration_after_the_end_is_ignored(root):
 def _client(monkeypatch, root):
     monkeypatch.setattr(self_updates, "require_owner", lambda request: None)
     monkeypatch.setattr(WorkflowRecordingService, "start", staticmethod(
-        lambda purpose: session.start(purpose, capture_factory=FakeCapture, root=root)))
+        lambda purpose, source="screen": session.start(
+            purpose, capture_factory=FakeCapture, root=root, source=source)))
     app = FastAPI()
     routes.register(app)
     return TestClient(app, base_url="http://127.0.0.1:18100", headers={"origin": "http://127.0.0.1:18100"},
@@ -212,7 +213,7 @@ def test_routes_refuse_remote_callers(root, monkeypatch):
 def test_a_missing_grant_names_the_capability(root, monkeypatch):
     monkeypatch.setattr(self_updates, "require_owner", lambda request: None)
 
-    def refuse(purpose):
+    def refuse(purpose, source):
         raise session.RecordingError("no screen recording", "screen_recording")
 
     monkeypatch.setattr(WorkflowRecordingService, "start", staticmethod(refuse))
@@ -293,6 +294,14 @@ def test_discard_evicts_from_memory_so_status_route_returns_404_and_finished_cac
         assert client.post(f"/api/recordings/{rid}/discard").status_code == 200
         assert session.get(rid) is None
         assert client.get(f"/api/recordings/{rid}").status_code == 404
+        assert client.post(f"/api/recordings/{rid}/discard").status_code == 404
+
+        # One that ended before the Worker started again is only on the disk.
+        rid = client.post("/api/recordings", json={"purpose": "workflow"}).json()["id"]
+        client.post(f"/api/recordings/{rid}/stop")
+        directory = session.directory_of(rid)
+        session._recordings.pop(rid)
+        assert client.post(f"/api/recordings/{rid}/discard").status_code == 200 and not directory.exists()
 
     for _ in range(40):
         r = session.start("workflow", capture_factory=FakeCapture, root=root)

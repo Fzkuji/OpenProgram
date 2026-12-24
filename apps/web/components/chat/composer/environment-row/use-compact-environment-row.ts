@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, type RefObject } from "react";
 
+import { subscribeInterfaceView } from "@/lib/interface-view/store";
 import { isTouchPhone } from "@/lib/layout/phone";
 
 const COMPACT_HYSTERESIS = 12;
@@ -141,7 +142,10 @@ export function useCompactEnvironmentRow(ref: RefObject<HTMLDivElement | null>) 
     });
 
     measure();
+    // The simple view leaves chips out by style alone.
+    const stopFollowingView = subscribeInterfaceView(measure);
     return () => {
+      stopFollowingView();
       cancelAnimationFrame(frame);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();

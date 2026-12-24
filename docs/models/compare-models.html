@@ -1,0 +1,81 @@
+<title>Compare models</title>
+<meta name="description" content="Send one message to two to four models, see the replies side by side with time, tokens and cost, and go on from the one you choose.">
+<meta name="covers" content="openprogram/runtime/conversation/comparison.py openprogram/interfaces/server/websocket_actions/compare.py openprogram/interfaces/cli/commands/conversations/compare.py apps/web/components/chat/compare apps/web/lib/chat/compare apps/cli/src/screens/repl/panels/ComparePanel.tsx apps/cli/src/screens/repl/useCompareModels.ts">
+<h1>Compare models</h1>
+<ol class="flow fig-narrow">
+  <li><strong>Choose two to four models</strong><small><code translate="no">+</code> → Compare models, or <code translate="no">/compare</code></small></li>
+  <li><strong>Send one message</strong><small>Every model gets the same message and the same conversation before it</small></li>
+  <li><strong>Read the replies side by side</strong><small>With time, tokens and cost</small></li>
+  <li class="flow-end"><strong>Continue with this reply</strong><small>The others stay as branches</small></li>
+</ol>
+
+<h2 id="choose">Choose the models</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web and desktop App</th><td><strong>Compare models</strong> in the <code translate="no">+</code> menu of the input box, <code translate="no">/compare</code>, or Ctrl+Shift+M (⌘⇧M on macOS)</td></tr>
+<tr><th scope="row">Phone, in the browser</th><td><strong>Compare models</strong> in the settings of the conversation. The replies stand one below another</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.html">Terminal chat</a></th><td><code translate="no">/compare</code></td></tr>
+<tr><th scope="row">Command line</th><td><code translate="no">openprogram compare</code> (<a href="#command-line">below</a>)</td></tr>
+<tr><th scope="row">iPhone app</th><td>Not there: its chat shows one reply to a message. It shows the branch you went on with. To compare on the phone, open the web page there (<a href="../interfaces/other-devices.html">Other devices</a>)</td></tr>
+</tbody>
+</table>
+<p>The card above the input box starts with the models of your last comparison, at first with the model of the conversation and one of another provider. Each row has the model and its thinking effort; the same model can be there twice with different efforts. The choice is for the next message only.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">In the card</th><th scope="col">What it means</th></tr></thead>
+<tbody>
+<tr><th scope="row">About $0.012</th><td>A rough cost before you send: what the models read (the conversation and your message) at their price, with 1,600 tokens for each picture, and 1,000 tokens for each reply. Long replies, thinking and tools cost more. Models covered by a plan, and models without a known price, are counted beside it</td></tr>
+<tr><th scope="row">No tools</th><td>The start. Every model would run the same command or change the same file, so tools that change something are never offered. <strong>Tools when comparing models</strong> in the settings changes what a comparison starts with</td></tr>
+<tr><th scope="row">Read-only tools</th><td>The models may read files and the web. They need more requests, so they cost more</td></tr>
+<tr><th scope="row">Pictures</th><td>A model that reads no pictures is named, and a message with pictures is not sent until you choose another one</td></tr>
+<tr><th scope="row">Other files</th><td>Files are read with tools. Without them the models see only the names of attached files and of files named with <code translate="no">@</code>; the card says so</td></tr>
+<tr><th scope="row">Only one model is enabled</th><td>Its thinking efforts can be compared with each other. With one effort there is nothing to compare: <strong>Open Providers</strong> leads to the place where you enable another model</td></tr>
+<tr><th scope="row">Not offered</th><td>Auto, which chooses a model itself, and <a href="third-party-harnesses.html">outside agents</a>, which work with their own tools. A <code translate="no">/command</code> is not compared</td></tr>
+</tbody>
+</table>
+
+<h2 id="replies">The replies</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Button</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Continue with this reply</th><td>The conversation goes on from this reply, with this model and effort. Take another one later the same way: that is also how you undo it. You can choose while the others are still answering</td></tr>
+<tr><th scope="row">Stop, Stop all</th><td>One model, or every one. What it has written stays. Stop in the input box stops all of them</td></tr>
+<tr><th scope="row">Ask again</th><td>The same model once more, or another one in its place. The earlier reply stays as a branch; a failed attempt is removed. If the conversation stood at that reply, it goes on from the new one</td></tr>
+<tr><th scope="row">Hide the comparison</th><td>One line instead of the columns. It also folds by itself once you go on; <strong>Show all replies</strong> opens it again</td></tr>
+</tbody>
+</table>
+<p>If you just send the next message, the conversation goes on from the first column. Each reply is a branch of the conversation, so <strong>Branches</strong> in the right sidebar lists them under the names of the models.</p>
+
+<h2 id="problems">When something goes wrong</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">What happens</th><th scope="col">Then</th></tr></thead>
+<tbody>
+<tr><th scope="row">A model fails</th><td>Its column shows the reason; the others go on. No other model answers in its place, because you asked for this one</td></tr>
+<tr><th scope="row">The connection breaks, or you close the window</th><td>The models go on. The columns are there when you open the conversation again</td></tr>
+<tr><th scope="row">OpenProgram restarts</th><td>The models that were answering go on where that is possible. A reply that could not be continued is marked <strong>Interrupted</strong>, a model that was not asked yet <strong>Not started</strong>. <strong>Ask again</strong> asks it</td></tr>
+<tr><th scope="row">A branch was deleted, or you copied the conversation</th><td>The columns whose replies are not there say <strong>Not in this conversation</strong>. <strong>Ask again</strong> asks those models here</td></tr>
+<tr><th scope="row">Another message is running</th><td>The message waits in the queue with its models</td></tr>
+<tr><th scope="row"><a href="../interfaces/web.html#private-chat">Private chat</a></th><td>Works the same. The models you chose there are not remembered, and all replies are deleted with the chat</td></tr>
+</tbody>
+</table>
+<p>The time, tokens and cost of each reply are also in <a href="token-tracking.html">token usage</a>.</p>
+
+<h2 id="command-line">Command line</h2>
+<pre><code translate="no">openprogram compare "Which index fits this query?" \
+  --model anthropic/claude-sonnet-5 --model openai/gpt-6=high</code></pre>
+<table class="stack fixed">
+<thead><tr><th scope="col">Option</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">--model PROVIDER/MODEL=EFFORT</code></th><td>A model, two to four times. The effort can be left out. Without <code translate="no">--model</code>: those of the last comparison</td></tr>
+<tr><th scope="row"><code translate="no">--tools read-only</code></th><td>Let the models read files and the web</td></tr>
+<tr><th scope="row"><code translate="no">--estimate</code></th><td>Print about what it costs and send nothing</td></tr>
+<tr><th scope="row"><code translate="no">--session ID</code></th><td>Ask in this conversation. Without a message: show the replies of its newest comparison again</td></tr>
+<tr><th scope="row"><code translate="no">--session ID --take 2</code></th><td>Go on from reply 2</td></tr>
+<tr><th scope="row"><code translate="no">--session ID --again 2</code></th><td>Ask the model of reply 2 again; with one <code translate="no">--model</code>, that model in its place</td></tr>
+<tr><th scope="row"><code translate="no">--json</code></th><td>Models, status, times, tokens, cost and texts as JSON</td></tr>
+</tbody>
+</table>
+<p>Each reply is printed when it is complete. Ctrl+C stops every model. The exit status is 0 when every model replied, 1 when one did not, 2 for a wrong option. OpenProgram has to be running (<code translate="no">openprogram status</code>).</p>
+<p>In the <a href="../interfaces/tui.html">terminal chat</a>, <code translate="no">/compare</code> chooses the models, then shows the replies: ← → for the model, Enter to go on from it, <code translate="no">s</code> and <code translate="no">a</code> to stop one or all, <code translate="no">r</code> to ask again, <code translate="no">y</code> to copy. <code translate="no">/compare replies</code> opens them again, <code translate="no">/compare new</code> chooses for the next message, <code translate="no">/compare off</code> gives the choice up.</p>
+
+<p class="next"><a href="thinking-effort.html">Thinking effort</a> · <a href="token-tracking.html">Token usage</a> · <a href="../interfaces/web.html">Web UI</a></p>

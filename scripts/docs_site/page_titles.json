@@ -99,6 +99,30 @@
     "en": "Skills",
     "zh": "技能"
   },
+  "capabilities/project-commands.html": {
+    "en": "Project commands",
+    "zh": "项目命令"
+  },
+  "capabilities/folder-trust.html": {
+    "en": "Files a folder brings",
+    "zh": "文件夹带有的文件"
+  },
+  "capabilities/routines.html": {
+    "en": "Routines",
+    "zh": "Routine"
+  },
+  "capabilities/documents.html": {
+    "en": "Documents",
+    "zh": "文档"
+  },
+  "capabilities/project-board.html": {
+    "en": "Project board",
+    "zh": "项目看板"
+  },
+  "capabilities/protected-input.html": {
+    "en": "Sign-ins and passwords",
+    "zh": "登录与密码"
+  },
   "capabilities/references.html": {
     "en": "References",
     "zh": "引用"
@@ -787,6 +811,10 @@
     "en": "Collaboration comparison",
     "zh": "协作对比"
   },
+  "reference/design/runtime/collaboration/project-board.html": {
+    "en": "Project board",
+    "zh": "项目看板"
+  },
   "reference/design/runtime/collaboration/agent-collaboration.html": {
     "en": "Agent communication",
     "zh": "智能体通信"
@@ -1330,6 +1358,10 @@
   "server/opentelemetry.html": {
     "en": "OpenTelemetry export",
     "zh": "OTel 导出"
+  },
+  "server/storage.html": {
+    "en": "Storage",
+    "zh": "存储"
   },
   "server/troubleshooting.html": {
     "en": "Troubleshooting",

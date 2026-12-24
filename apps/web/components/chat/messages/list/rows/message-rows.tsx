@@ -3,7 +3,7 @@
 /** One transcript row: picks the bubble, card or event a message renders
  *  as, with the recyclable wrapper the virtualized list mounts. */
 import { BotViewContext, TranscriptScopeContext, type TranscriptScope } from "../transcript-view-scope";
-import { memo, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, memo, Suspense, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { BotMessage } from "../../bubbles/bot-message";
 import { selectRow, useSessionStore, type ChatMsg } from "@/lib/session-store";
 import { appearProgress } from "@/lib/session-store/messages/message-arrivals";
@@ -22,7 +22,11 @@ import { UserBubble } from "../../bubbles/user-bubble";
 import { MessageTimestamp } from "../../bubbles/message-actions";
 import { readReceipt, type Receipt } from "@/lib/chat/transcript/agent-notices";
 import type { RowKind } from "@/lib/chat/transcript/model/wire-types.generated";
+import { takenOf, useCompare } from "@/lib/chat/compare/compare-models";
+import { comparisonShown } from "@/lib/chat/compare/shown";
 import { SystemEventRow, CompactionCard } from "./system-event-rows";
+
+const ComparisonColumns = lazy(() => import("../../../compare/comparison-columns").then((m) => ({ default: m.ComparisonColumns })));
 
 /** A row mounted this soon after its message arrived still plays msgAppear. */
 const APPEAR_WINDOW_MS = 1000;
@@ -114,6 +118,18 @@ function dispatch(kind: RowKind, msg: ChatMsg, scope: TranscriptScope): ReactNod
   return unknown;
 }
 
+/** A reply drawn as a column of the comparison above it is not drawn again under it. */
+function useDrawnAsColumn(msg: ChatMsg | undefined, scope: TranscriptScope): boolean {
+  const isReply = !scope.embedded && msg?.rowKind === "assistant";
+  // One that a restart cut off and a new turn continues belongs to the message of its first part.
+  const begun = useSessionStore(selectRow(scope.viewKey, isReply ? msg.continues?.[0] : null));
+  const asked = useSessionStore(selectRow(scope.viewKey, isReply ? (begun ?? msg).calledBy : null));
+  const chosen = useCompare((s) => (asked?.compare ? s.shown[asked.id] : undefined));
+  const taken = useCompare((s) => (asked?.compare ? takenOf(s, asked.compare) : undefined));
+  return useSessionStore((s) => Boolean(asked?.compare && scope.viewKey
+    && comparisonShown(s, scope.viewKey, asked, taken, chosen)));
+}
+
 /** The scope a row is drawn in: its row list's, or for a row drawn on its
  *  own, the conversation it was given. */
 function useScope(sessionIdOverride?: string): TranscriptScope {
@@ -138,10 +154,14 @@ export const MessageRow = memo(function MessageRow({
   // A reply a restart cut off is drawn by the reply that continues it.
   const continued = useSessionStore((s) => !!selectRow(scope.viewKey, msg?.continuedBy)(s));
   const bot = useContext(BotViewContext) !== null;
-  if (!msg || continued || msg.steeringReplyId) return null;
+  const asColumn = useDrawnAsColumn(msg, scope);
+  if (!msg || continued || msg.steeringReplyId || asColumn) return null;
   return (
     <TranscriptScopeContext.Provider value={scope}>
       {bot ? <BotMessage msg={msg} sessionIdOverride={scope.sessionId ?? undefined} /> : dispatch(msg.rowKind, msg, scope)}
+      {msg.compare && !scope.embedded && scope.sessionId ? (
+        <Suspense fallback={null}><ComparisonColumns msg={msg} sessionId={scope.sessionId} /></Suspense>
+      ) : null}
     </TranscriptScopeContext.Provider>
   );
 });

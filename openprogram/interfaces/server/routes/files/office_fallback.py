@@ -43,17 +43,24 @@ def _blocks(blocks) -> list[dict]:
         if block.rows is None and (chart := _chart(block.text)):
             out.append({"type": "chart", "chart": chart})
         elif block.rows is not None:
-            out.append({"type": "table", "rows": [row[:MAX_COLUMNS] for row in block.rows[:MAX_ROWS]]})
+            out.append({"type": "table", "rows": [row[:MAX_COLUMNS] for row in block.rows[:MAX_ROWS]],
+                        **({"places": [row[:MAX_COLUMNS] for row in block.places[:MAX_ROWS]]} if block.places else {})})
         elif block.heading:
-            out.append({"type": "heading", "level": min(block.heading, 6), "text": f"{block.label} {block.text}".strip()})
+            out.append({"type": "heading", "level": min(block.heading, 6), "text": f"{block.label} {block.text}".strip(), **_place(block)})
         else:
-            out.append({"type": "paragraph", "text": block.text, "indent": block.indent,
+            out.append({"type": "paragraph", "text": block.text, "indent": block.indent, **_place(block),
                         **({"label": block.label} if block.label else {})})
     return out
 
 
+def _place(block) -> dict:
+    """Where the paragraph stands in the file; the viewer names it when the user asks for a change there."""
+    return {"place": block.place} if block.place else {}
+
+
 def _document(document) -> dict:
     return {"kind": "docx", "blocks": _blocks(document.blocks), "notes": document.notes[:MAX_BLOCKS],
+            "note_places": document.note_places[:MAX_BLOCKS],
             "truncated": len(document.blocks) > MAX_BLOCKS or len(document.notes) > MAX_BLOCKS}
 
 
@@ -88,13 +95,45 @@ def _presentation(deck) -> dict:
     for number in range(1, min(deck.count, MAX_SLIDES) + 1):
         slide = deck.slide(number)
         title = next((block for block in slide.blocks if block.heading), None)
-        slides.append({"index": number, "title": title.text if title else "", "hidden": slide.hidden, "notes": slide.notes,
+        slides.append({"index": number, "title": title.text if title else "", "title_place": title.place if title else "",
+                       "hidden": slide.hidden, "notes": slide.notes, "notes_place": slide.notes_place,
                        "blocks": _blocks([block for block in slide.blocks if block is not title])})
     return {"kind": "pptx", "slides": slides, "truncated": deck.count > MAX_SLIDES}
 
 
-def extract_office_preview(target: Path | str | bytes, name: str = "") -> dict:
-    """The content of a file: ``target`` is its path, or its bytes with the file's ``name``."""
+_LOOKS = Path(__file__).resolve().parents[4] / "extensions" / "skills" / "builtin" / "office-files" / "scripts" / "places.py"
+
+
+def _looks(source: str | bytes, suffix: str) -> dict[str, str]:
+    """A code of the look of each place, with which the viewer finds the places whose text stayed and whose format changed.
+
+    The ``office-files`` skill numbers the places, and its scripts run by
+    themselves. {} when they cannot say it: the text is compared without it.
+    """
+    import json
+    import os
+    import subprocess
+    import sys
+    import tempfile
+
+    from openprogram.host._platform.process_ownership import ProcessTreeOwner
+    from openprogram.host.backend.process import run_command
+
+    with tempfile.TemporaryDirectory(prefix="openprogram-looks-", ignore_cleanup_errors=True) as folder:
+        copy = os.path.join(folder, "in" + suffix)
+        Path(copy).write_bytes(source if isinstance(source, bytes) else Path(source).read_bytes())
+        try:
+            done = run_command([sys.executable, "-B", "-X", "utf8", str(_LOOKS), "looks", copy], tree=ProcessTreeOwner(), shell=False, timeout=60)
+            return json.loads(done.stdout) if not done.returncode else {}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
+
+
+def extract_office_preview(target: Path | str | bytes, name: str = "", looks: bool = False) -> dict:
+    """The content of a file: ``target`` is its path, or its bytes with the file's ``name``.
+
+    With ``looks`` the answer has the look of each place too, for a comparison with another state of the file.
+    """
     from openprogram.host._platform.filesystem import filesystem_path
     from openprogram.programs.tools.files import _office
 
@@ -112,9 +151,12 @@ def extract_office_preview(target: Path | str | bytes, name: str = "") -> dict:
         raise OfficeFallbackError(f"Not an Office document: {name}", 415, "unsupported")
     try:
         with _office.opened(source, name) as reader:
-            if isinstance(reader, _office.Document):
-                return _document(reader)
-            return _presentation(reader) if hasattr(reader, "count") else _workbook(reader)
+            shown = _document(reader) if isinstance(reader, _office.Document) else (
+                _presentation(reader) if hasattr(reader, "count") else _workbook(reader))
+            # The other formats are read here, and a change needs a file in the present one.
+            written = Path(name).suffix.lower() in _office.WORD | _office.EXCEL | _office.POWERPOINT
+            changeable = written and _office._head(source).startswith(_office._ZIP)
+            return {**shown, "changeable": changeable, **({"looks": _looks(source, Path(name).suffix.lower())} if looks and changeable else {})}
     except _office.Unreadable as exc:
         raise OfficeFallbackError(str(exc), 413 if exc.code == "too_large" else 422, exc.code) from exc
     except (SyntaxError, *_office.DAMAGED) as exc:

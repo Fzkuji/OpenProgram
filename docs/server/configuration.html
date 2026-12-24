@@ -48,6 +48,7 @@
 <tr><th scope="row"><code translate="no">execution.file_snapshots</code></th><td>What Rewind restores from after a command, a tool that does not say which files it changed, or an outside agent's turn: <code translate="no">snapshots</code> of the project, or a <code translate="no">scan</code> of files up to 512 KB; <code translate="no">compare</code> does both and logs what only the scan found. <a href="backup.html#project-snapshots">Settings → Backup</a> shows the space used</td><td>snapshots</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>Days a run's deleted files are kept; 0 keeps them</td><td>30</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>Trash size on this computer before the oldest runs go; 0 is no limit</td><td>5120</td><td>live</td></tr>
+<tr><th scope="row"><code translate="no">storage.warn_free_gb</code></th><td>Warn when the <a href="storage.html#full">disk</a> has less free space than this; 0 turns it off</td><td>2</td><td>live</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">config list</code> also shows read-only <code translate="no">providers.&lt;name&gt;</code> rows; use <code translate="no">openprogram providers login</code> or the Providers page.</p>

@@ -1,0 +1,53 @@
+<title>Files a folder brings</title>
+<meta name="description" content="What happens when you open a folder whose files would instruct the agent or run programs, and how to agree, refuse or change the answer.">
+<meta name="covers" content="openprogram/state/store/project/folder_trust.py openprogram/state/store/project/git_programs.py openprogram/state/store/project/kept_document.py apps/web/components/folder-trust apps/cli/src/screens/repl/panels/TrustPanel.tsx">
+<h1>Files a folder brings</h1>
+<p>A folder from somebody else, such as a cloned repository, can hold files that instruct the agent or run programs without asking you. In a folder you open for the first time OpenProgram leaves them out until you have seen them and agreed.</p>
+
+<h2 id="answer">See the files and answer</h2>
+<ol>
+<li>Open the folder as a project. When it brings such files, a notice above the message box says how many. You can chat at once; the files are left out.</li>
+<li>Choose <strong>Review Files</strong>. The list shows each file with its text and what it does. A long file is shown as a whole on request, and characters that are not visible but that an agent reads are written as <code translate="no">[U+200B]</code>.</li>
+<li>Answer.</li>
+</ol>
+<table class="grid">
+<thead><tr><th scope="col">Answer</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Use These Files</th><td>The chosen files are used from the next message on, as they are now. When one changes or a new one comes, it is left out and asked about again; the others stay in use. A file you took off the list is not asked about again until it changes</td></tr>
+<tr><th scope="row">Always Trust This Folder</th><td>Every file is used, later ones too. For your own projects</td></tr>
+<tr><th scope="row">Never Use Them</th><td>None is used, and nothing is asked again</td></tr>
+<tr><th scope="row">Not Now</th><td>The notice goes until the next start; the files stay out</td></tr>
+</tbody>
+</table>
+<p>A folder without such files brings no question. Projects from before this review existed stay trusted. Worktrees go by the answer for their main folder.</p>
+
+<h2 id="files">Which files</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Used by</th><th scope="col">Files</th></tr></thead>
+<tbody>
+<tr><th scope="row">OpenProgram</th><td><a href="agents-md.html"><code translate="no">AGENTS.md</code></a>, <code translate="no">CLAUDE.md</code>, slash commands in <code translate="no">.openprogram/commands/</code>, agents in <code translate="no">.claude/agents/</code> and <code translate="no">.agents/agents/</code>, plugins in <code translate="no">.openprogram/plugins.json</code>, <a href="skills.html">skills</a> in <code translate="no">skills/</code>, and the setup another agent has for new worktrees: <code translate="no">.cursor/worktrees.json</code>, <code translate="no">conductor.json</code>, <code translate="no">.codex/environments/</code></td></tr>
+<tr><th scope="row">An outside agent, when the chat runs in it</th><td>Its settings, hooks, permissions, MCP servers, commands, skills and rules, such as <code translate="no">.claude/settings.json</code>, <code translate="no">.mcp.json</code>, <code translate="no">.codex/config.toml</code> or <code translate="no">.cursor/mcp.json</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li>Claude Code works without these files until you agree. Codex leaves out the instructions, but does not start while its settings or skills wait for you; the other outside agents do not start before you answered. The chat then says which files it is about.</li>
+<li>A skill you trust on the Skills page is agreed to here as well, and the other way round. In a project from before this review its skills still wait on the Skills page.</li>
+<li>The review is about these files, not about what they name. A hook can run a script of the project that changes later without a question.</li>
+<li>Git can start programs that <code translate="no">.git/config</code> names. A cloned repository has none, but an unpacked one can: when OpenProgram reads the state of a folder you do not trust as a whole, it starts no file system monitor and no filter from there. A Git command that you or the agent run starts them.</li>
+<li>When the agent reaches an <code translate="no">AGENTS.md</code> of another folder that waits for you, it is told that the file is left out and can say so in the chat.</li>
+<li><a href="project-commands.html">Project commands</a> are not among these files: they run only when you start them, or after you chose the exact command for new worktrees.</li>
+<li>A rule file you switch on in the project's settings counts as agreed to.</li>
+<li>When the agent writes or changes <code translate="no">AGENTS.md</code>, that is a changed file too: you see what it wrote before it counts. What you save in the editor of the App counts at once, unless you had not agreed to the file before.</li>
+</ul>
+
+<h2 id="change">Change the answer</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">App, browser or phone</th><td><strong>Projects</strong> → the project → <strong>Settings</strong> → <strong>Files that instruct the agent or run programs</strong>; <code translate="no">/trust</code> in the chat; on the phone also in the chat's details under <strong>Commands</strong>. <strong>Review Again</strong> forgets the answer</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.html">Terminal chat</a></th><td><code translate="no">/trust</code></td></tr>
+<tr><th scope="row">Command line</th><td><code translate="no">openprogram projects trust</code> in the folder; with <code translate="no">--yes</code>, <code translate="no">--always</code>, <code translate="no">--never</code> or <code translate="no">--reset</code> without a question. <code translate="no">--yes --only FILE</code> uses this file and leaves the others out</td></tr>
+<tr><th scope="row">Every folder</th><td><strong>Settings</strong> → <strong>Permissions</strong> → <strong>Review the files of new folders</strong> turns the review off</td></tr>
+</tbody>
+</table>
+<p><code translate="no">openprogram -p</code> cannot ask: it leaves the files out and names them on standard error. On a computer where every folder is yours, such as a build server, set <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code>. Chat channels and the iPhone app have no review; answer in the App or a browser first. An outside agent installed on another machine reads the files there without this review.</p>

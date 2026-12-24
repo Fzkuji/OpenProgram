@@ -30,7 +30,7 @@
 <tr><th scope="row">流式输出</th><td>逐 token；模型产生推理时作为单独的思考流</td></tr>
 <tr><th scope="row">工具调用</th><td>开始和结束时报告参数和结果；文件工具报告路径，Zed 可以跟随</td></tr>
 <tr><th scope="row">编辑器上下文</th><td>附加的选区或文件按路径写入提示，模型可继续读取</td></tr>
-<tr><th scope="row">权限提示</th><td><strong>Allow</strong>、<strong>Always allow</strong>、<strong>Reject</strong>。Always allow 把该工具的持久规则写入项目设置，和 Web UI 一样。回答后轮次在同一个提示里继续。编辑器对请求返回错误，或 10 分钟内没有回答，按拒绝处理。agent 向你提的问题在 ACP 里没有对应形式，会被拒绝。</td></tr>
+<tr><th scope="row">权限提示</th><td><strong>Allow</strong>、<strong>Always allow</strong>、<strong>Reject</strong>。Always allow 把该工具的持久规则写入项目设置，和 Web UI 一样。回答后轮次在同一个提示里继续。编辑器对请求返回错误，或 10 分钟内没有回答，按拒绝处理。agent 向你提的问题，以及用于密码的<a href="../capabilities/protected-input.zh.html">受保护表单</a>，在 ACP 里没有对应形式，会被拒绝。</td></tr>
 <tr><th scope="row">系统权限</th><td>需要系统权限（例如辅助功能）的步骤无法在编辑器里授予：轮次停止，提示以错误结束并写明需要的权限。</td></tr>
 <tr><th scope="row">取消</th><td>停止线程会中止进行中的模型请求、不再发起新请求，并撤回未答的提示</td></tr>
 <tr><th scope="row">错误</th><td>失败的轮次（例如服务商出错）以带原因的 JSON-RPC 错误回答提示，在权限回答之后才失败的也一样。轮次停在编辑器推不动的状态（在 App 里被暂停，或需要核对）时，提示同样以错误结束；到 OpenProgram 里继续。</td></tr>

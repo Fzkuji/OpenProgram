@@ -196,6 +196,10 @@ extension TelegramServer {
             cmd = "changes"
         } else if lower == "/files" || lower.hasPrefix("/files@") {
             cmd = "files"
+        } else if lower == "/share" || lower.hasPrefix("/share@") {
+            cmd = "share"
+        } else if lower == "/export" || lower.hasPrefix("/export@") {
+            cmd = "export"
         } else {
             return false
         }

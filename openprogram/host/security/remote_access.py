@@ -25,6 +25,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -399,6 +400,10 @@ def ipv6_origins(port: int) -> list[str]:
 STATES = ("off", "starting", "needs_login", "needs_funnel", "running", "error")
 BINARY = "openprogram-tailnet"
 _STOP_SECONDS = 5.0
+#: The header the sidecar puts on a request that came from a device of the tailnet, not through Funnel. Its value
+#: is made for each sidecar and handed over in the variable, so nobody outside can send it.
+TAILNET_HEADER = "x-openprogram-tailnet"
+_TAILNET_MARK_VARIABLE = "OPENPROGRAM_TAILNET_MARK"
 #: How long the sidecar may sit at "starting" before it is told it cannot reach Tailscale. A first sign-in
 #: link normally comes within a few seconds.
 _REACH_SECONDS = 30.0
@@ -517,7 +522,8 @@ def parse_line(line: str) -> dict[str, Any] | None:
         return None
     text = {key: (data[key] if isinstance(data.get(key), str) and data[key] else None)
             for key in ("url", "login_url", "enable_url", "message")}
-    return {"state": data["state"], **text}
+    # A sidecar of an earlier version does not mark what comes from the tailnet, and does not say so either.
+    return {"state": data["state"], **text, **({"marks_tailnet": True} if data.get("marks_tailnet") == "yes" else {})}
 
 
 class Anywhere:
@@ -537,6 +543,7 @@ class Anywhere:
         self._stop_watch: threading.Event | None = None
         self._state: dict[str, Any] = {"state": "off"}
         self._address = ""
+        self._mark = ""
         # When the current sidecar started, until it first reports anything past "starting".
         self._waiting_since: float | None = None
 
@@ -566,6 +573,17 @@ class Anywhere:
         """The public address while it answers, else ""."""
         with self._lock:
             return self._address
+
+    def tailnet_address(self) -> str:
+        """The address while it answers and requests from the tailnet can be told from the internet's, else ""."""
+        with self._lock:
+            return self._address if self._address and self._mark and self._state.get("marks_tailnet") else ""
+
+    def from_tailnet(self, value: str) -> bool:
+        """Whether ``value`` of :data:`TAILNET_HEADER` is what the running sidecar sends for a device of the tailnet."""
+        with self._lock:
+            mark = self._mark if self._process is not None else ""
+        return bool(mark) and secrets.compare_digest(mark.encode(), value.encode("utf-8", "replace"))
 
     @staticmethod
     def _terminate(process: subprocess.Popen) -> None:
@@ -606,6 +624,8 @@ class Anywhere:
                 command = [str(binary), "--state-dir", str(folder), "--hostname", node_name(),
                            "--target", f"http://127.0.0.1:{int(port)}"]
                 options: dict[str, Any] = {}
+                self._mark = secrets.token_urlsafe(32)
+                env = {**env, _TAILNET_MARK_VARIABLE: self._mark}
                 if os.name == "nt":
                     options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 try:
@@ -737,7 +757,7 @@ def start_anywhere_if_configured(port: int, allow: Callable[..., None]) -> None:
         anywhere.start(port, allow)
 
 
-__all__ = ["Anywhere", "anywhere", "anywhere_configured", "binary_path", "child_env", "global_ipv6_addresses",
+__all__ = ["TAILNET_HEADER", "Anywhere", "anywhere", "anywhere_configured", "binary_path", "child_env", "global_ipv6_addresses",
            "go_target", "ipv6_origins", "lan_address", "lan_firewall_command", "lan_firewall_warning", "lan_origin",
            "node_name", "parse_line", "parse_windows_ipconfig_lan_candidates", "set_anywhere_configured",
            "start_anywhere_if_configured", "state_dir"]

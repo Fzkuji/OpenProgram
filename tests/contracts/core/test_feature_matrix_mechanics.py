@@ -110,7 +110,8 @@ def _pi_score(text: str) -> str:
 
 
 def _swap_first_gap_rows(text: str) -> str:
-    start = text.index('<h3 id="gaps-assess"')
+    # The first gap group with more than one row.
+    start = text.index("<details>", text.index('<h3 id="gaps-assess"'))
     body = text.index("<tbody>\n", start) + len("<tbody>\n")
     first_end = text.index("</tr>\n", body) + len("</tr>\n")
     second_end = text.index("</tr>\n", first_end) + len("</tr>\n")
@@ -122,11 +123,11 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
 
     assert result.feature_count == 160
     assert result.harness_count == 18
-    assert result.openprogram_score == 127.0
-    assert result.openprogram_full == 120
-    assert result.openprogram_partial == 14
-    assert result.openprogram_gaps == 22
-    assert result.openprogram_evaluate == 2
+    assert result.openprogram_score == 128.5
+    assert result.openprogram_full == 122
+    assert result.openprogram_partial == 13
+    assert result.openprogram_gaps == 21
+    assert result.openprogram_evaluate == 1
     assert result.openprogram_only == 0
     assert result.openprogram_only_full == 9
     assert result.json_schema_status == "●"
@@ -136,12 +137,12 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
-        (lambda text: text.replace("</svg>127.0</td>", "</svg>999.0</td>", 1), "score"),
+        (lambda text: text.replace("</svg>128.5</td>", "</svg>999.0</td>", 1), "score"),
         (_pi_score, "published score for Pi"),
         (_promote_alma_feedback, "published score for Alma"),
         (
             lambda text: _replace_number(
-                text, "OpenProgram 未确认的 22 项", "22 features unconfirmed in OpenProgram", "22"
+                text, "OpenProgram 未确认的 21 项", "21 features unconfirmed in OpenProgram", "21"
             ),
             "published gaps",
         ),
@@ -231,10 +232,10 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
                 text,
                 '<h2 id="gaps"',
                 '<h2 id="bycat"',
-                _label(text, "<td>完整：Maka、MiniMax Code、Grok Build、GitHub Copilot CLI<br>部分：Oh My Pi、Claude Code、Antigravity CLI</td>",
-                       "<td>Full: Maka, MiniMax Code, Grok Build, GitHub Copilot CLI<br>Partial: Oh My Pi, Claude Code, Antigravity CLI</td>"),
-                _label(text, "<td>完整：Maka、MiniMax Code、Grok Build、GitHub Copilot CLI</td>",
-                       "<td>Full: Maka, MiniMax Code, Grok Build, GitHub Copilot CLI</td>"),
+                _label(text, "<td>完整：GitHub Copilot CLI<br>部分：OpenCode、Maka、DeepSeek Harness、Grok Build、Alma、Claude Code</td>",
+                       "<td>Full: GitHub Copilot CLI<br>Partial: OpenCode, Maka, DeepSeek Harness, Grok Build, Alma, Claude Code</td>"),
+                _label(text, "<td>完整：GitHub Copilot CLI</td>",
+                       "<td>Full: GitHub Copilot CLI</td>"),
             ),
             "gap detail",
         ),
@@ -244,20 +245,20 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
         ),
         (_swap_first_gap_rows, "not sorted"),
         (
-            lambda text: _replace_number(text, "值得评估，2", "Worth evaluating, 2", "2"),
+            lambda text: _replace_number(text, "值得评估，1", "Worth evaluating, 1", "1"),
             "gap detail group count",
         ),
         (
-            lambda text: text.replace('<li data-count="full"><b>120</b>', '<li data-count="full"><b>121</b>', 1),
+            lambda text: text.replace('<li data-count="full"><b>122</b>', '<li data-count="full"><b>123</b>', 1),
             "summary tiles",
         ),
         (
-            lambda text: text.replace('<li data-count="evaluate"><b>2</b>', '<li data-count="evaluate"><b>3</b>', 1),
+            lambda text: text.replace('<li data-count="evaluate"><b>1</b>', '<li data-count="evaluate"><b>3</b>', 1),
             "summary tiles",
         ),
         (
             lambda text: _replace_in_section(
-                text, '<h2 id="summary"', '<h2 id="gaps"', 'class="s-part" x="120" width="14"', 'class="s-part" x="120" width="15"'
+                text, '<h2 id="summary"', '<h2 id="gaps"', 'class="s-part" x="122" width="13"', 'class="s-part" x="122" width="14"'
             ),
             "summary bar",
         ),

@@ -8,6 +8,8 @@ import {
   renderStreamingMarkdown,
   splitStreamingMarkdown,
 } from '../utils/markdown.js';
+import { useSimpleView } from '../utils/interfaceView.js';
+import { plainSteps } from './tools/plainSteps.js';
 import { ToolExpansionContext, ToolRow } from './tools/ToolRow.js';
 import { DiffRowView } from './tools/DiffRowView.js';
 import { patchRows, type DiffRow, type LineDiff } from './tools/diff.js';
@@ -15,7 +17,9 @@ import {
   exploreGroupSummary,
   formatDuration,
   isReadOnlyTool,
+  toolKind,
 } from './tools/toolView.js';
+import { tr } from '../i18n.js';
 
 export type Role = 'user' | 'assistant' | 'system';
 
@@ -131,12 +135,12 @@ const ThinkingBlock: React.FC<{
     const suffix = streaming && tailLine
       ? ` — ${tailLine}`
       : expandKey
-        ? ` (${expandKey} to expand)`
+        ? tr(` (${expandKey} to expand)`, ` （按 ${expandKey} 展开）`)
         : '';
     return (
       <Box paddingLeft={2} flexShrink={1}>
         <Text color={colors.thinking.glyph} italic wrap="truncate-end">
-          {`∴ Thinking${headerMeta}${suffix}`}
+          {`∴ ${tr('Thinking', '思考')}${headerMeta}${suffix}`}
         </Text>
       </Box>
     );
@@ -147,7 +151,7 @@ const ThinkingBlock: React.FC<{
   return (
     <Box flexDirection="column" paddingLeft={2}>
       <Text color={colors.thinking.glyph} italic>
-        {`∴ Thinking${headerMeta}`}
+        {`∴ ${tr('Thinking', '思考')}${headerMeta}`}
       </Text>
       {wrappedLines.map((line, idx) => (
         <Box key={idx}>
@@ -210,7 +214,41 @@ const TextSegment: React.FC<{ text: string; streaming?: boolean; showGlyph: bool
   );
 };
 
-export type DisplayBlock = TurnBlock | { kind: 'explore_group'; calls: ToolCall[] };
+export type DisplayBlock = TurnBlock | { kind: 'explore_group'; calls: ToolCall[] } | { kind: 'plain_steps'; calls: ToolCall[] };
+
+/** The simple view: every run of tool calls is one sentence. The task list
+ *  keeps its own block, which already says in words what is done and to do. */
+export function groupPlainSteps(blocks: TurnBlock[]): DisplayBlock[] {
+  const out: DisplayBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind !== 'tool' || toolKind(block.call.tool) === 'todo') { out.push(block); continue; }
+    const last = out[out.length - 1];
+    if (last?.kind === 'plain_steps') last.calls.push(block.call);
+    else out.push({ kind: 'plain_steps', calls: [block.call] });
+  }
+  return out;
+}
+
+const PlainSteps: React.FC<{ calls: ToolCall[] }> = ({ calls }) => {
+  const colors = useColors();
+  const { label } = useKeybindings();
+  const { sentence, failed, running } = plainSteps(calls);
+  const expandKey = label('app.toolsExpand');
+  return (
+    <Box paddingLeft={2}>
+      <Box flexShrink={0}>
+        <Text color={running ? colors.tool.running : colors.tool.done}>● </Text>
+      </Box>
+      <Box flexShrink={1}>
+        <Text color={colors.text} wrap="truncate-end">
+          {sentence}
+          {failed ? <Text color={colors.muted}>{` · ${failed === 1 ? tr('1 step did not work', '1 个步骤未成功') : tr(`${failed} steps did not work`, `${failed} 个步骤未成功`)}`}</Text> : null}
+          {expandKey ? <Text color={colors.muted}>{tr(` (${expandKey} for details)`, ` （按 ${expandKey} 查看详情）`)}</Text> : null}
+        </Text>
+      </Box>
+    </Box>
+  );
+};
 
 /** Collapse runs of 2+ completed read/search/list tool calls into one summary row when not expanded. */
 export function groupAssistantBlocks(blocks: TurnBlock[], expanded: boolean): DisplayBlock[] {
@@ -258,12 +296,15 @@ const AssistantRow: React.FC<{ turn: Turn }> = ({ turn }) => {
           ...((turn.tools ?? []).map((t) => ({ kind: 'tool' as const, call: t }))),
         ];
 
-  const displayBlocks = groupAssistantBlocks(rawBlocks, expanded);
+  // The key that opens tool output shows the details in the simple view too.
+  const simple = useSimpleView() && !expanded;
+  const displayBlocks = simple ? groupPlainSteps(rawBlocks) : groupAssistantBlocks(rawBlocks, expanded);
   const firstTextIndex = displayBlocks.findIndex((b) => b.kind === 'text');
 
   return (
     <Box marginBottom={1} flexDirection="column">
       {displayBlocks.map((block, i) => {
+        if (block.kind === 'plain_steps') return <PlainSteps key={`steps-${i}`} calls={block.calls} />;
         if (block.kind === 'explore_group') {
           return (
             <Box key={`explore-${i}`} paddingLeft={2}>
@@ -277,7 +318,7 @@ const AssistantRow: React.FC<{ turn: Turn }> = ({ turn }) => {
               </Box>
               {expandKey ? (
                 <Box flexShrink={0}>
-                  <Text color={colors.muted}>{` (${expandKey} to expand)`}</Text>
+                  <Text color={colors.muted}>{tr(` (${expandKey} to expand)`, ` （按 ${expandKey} 展开）`)}</Text>
                 </Box>
               ) : null}
             </Box>
@@ -306,7 +347,7 @@ const AssistantRow: React.FC<{ turn: Turn }> = ({ turn }) => {
           />
         );
       })}
-      {turn.footnote ? (
+      {turn.footnote && !simple ? (
         <Box paddingLeft={2}>
           <Text color={colors.muted}>{turn.footnote}</Text>
         </Box>
@@ -437,7 +478,7 @@ const DiffSystemBlock: React.FC<{ text: string }> = ({ text }) => {
       ))}
       {hidden > 0 ? (
         <Text color={colors.muted}>
-          {`… +${hidden} line${hidden === 1 ? '' : 's'}${expandKey ? ` (${expandKey} to expand)` : ''}`}
+          {tr(`… +${hidden} line${hidden === 1 ? '' : 's'}${expandKey ? tr(` (${expandKey} to expand)`, ` （按 ${expandKey} 展开）`) : ''}`, `… 另有 ${hidden} 行${expandKey ? tr(` (${expandKey} to expand)`, ` （按 ${expandKey} 展开）`) : ''}`)}
         </Text>
       ) : null}
       {tailNote ? <Text color={colors.muted}>{tailNote}</Text> : null}

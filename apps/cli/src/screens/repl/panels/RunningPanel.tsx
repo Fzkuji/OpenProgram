@@ -11,6 +11,7 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { errorText, onWorkerChange, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import type { BackendClient } from '../../../ws/client.js';
 import { elapsedText, PanelNote, type PanelProps } from './panel.js';
+import { tr } from '../../../i18n.js';
 
 export interface BackgroundProcess {
   id: string;
@@ -46,7 +47,7 @@ export function runningItems(work: RunningWork): PickerItem<BackgroundProcess | 
       ].filter(Boolean).join(' · '),
       value: item,
       mark: { glyph: '●', tone: 'success' as const },
-      section: 'In the background',
+      section: tr('In the background', '在后台'),
     })),
     ...work.calls.map((call) => ({
       label: plainText(call.name, 60),
@@ -56,7 +57,7 @@ export function runningItems(work: RunningWork): PickerItem<BackgroundProcess | 
       ].filter(Boolean).join(' · '),
       value: null,
       mark: { glyph: '○', tone: 'muted' as const },
-      section: 'Part of the running turn',
+      section: tr('Part of the running turn', '属于正在运行的任务'),
     })),
   ];
 }
@@ -88,8 +89,8 @@ export function RunningPanel({ client, sessionId = '', say, close }: PanelProps)
 
   if (!data) {
     return error && !loading
-      ? <PanelNote title="Running" tone="error" lines={[`Not read: ${error}`]} onClose={close} />
-      : <PanelNote title="Running" lines={['Loading…']} onClose={close} />;
+      ? <PanelNote title={tr("Running", '运行中')} tone="error" lines={[tr(`Not read: ${error}`, `未能读取：${error}`)]} onClose={close} />
+      : <PanelNote title={tr("Running", '运行中')} lines={[tr('Loading…', '正在加载…')]} onClose={close} />;
   }
   if (chosen) {
     const path = `/api/process/${encodeURIComponent(chosen.id)}`;
@@ -99,23 +100,23 @@ export function RunningPanel({ client, sessionId = '', say, close }: PanelProps)
       workerJson<{ output?: unknown }>(`${path}${query}`).then(({ output }) => {
         const lines = stripAnsi(typeof output === 'string' ? output : '').replace(/\r\n?/g, '\n').trimEnd().split('\n');
         const shown = lines.slice(-OUTPUT_LINES).join('\n');
-        const left = lines.length > OUTPUT_LINES ? `… ${lines.length - OUTPUT_LINES} earlier lines\n` : '';
-        say(shown.trim() ? `Output of ${name}:\n${left}${shown}` : `${name} has written nothing yet.`);
-      }).catch((failure) => say(`Output not read: ${errorText(failure)}`));
+        const left = lines.length > OUTPUT_LINES ? tr(`… ${lines.length - OUTPUT_LINES} earlier lines\n`, `… 前面还有 ${lines.length - OUTPUT_LINES} 行\n`) : '';
+        say(shown.trim() ? tr(`Output of ${name}:\n${left}${shown}`, `${name} 的输出：\n${left}${shown}`) : tr(`${name} has written nothing yet.`, `${name} 还没有输出。`));
+      }).catch((failure) => say(tr(`Output not read: ${errorText(failure)}`, `未能读取输出：${errorText(failure)}`)));
     };
     const stop = () => {
       workerJson(`${path}/stop${query}`, { method: 'POST' })
-        .then(() => { say(`Stopping ${name}.`); reload(); })
-        .catch((failure) => say(`${name} was not stopped: ${errorText(failure)}`));
+        .then(() => { say(tr(`Stopping ${name}.`, `正在停止 ${name}。`)); reload(); })
+        .catch((failure) => say(tr(`${name} was not stopped: ${errorText(failure)}`, `${name} 未停止：${errorText(failure)}`)));
     };
     return (
       <Picker
         key={chosen.id}
         title={name}
         items={[
-          { label: 'Show its output', description: `the last ${OUTPUT_LINES} lines`, value: 'output' },
-          ...(chosen.can_stop ? [{ label: 'Stop it', value: 'stop' }] : []),
-          { label: 'Back', value: 'back' },
+          { label: tr('Show its output', '显示输出'), description: tr(`the last ${OUTPUT_LINES} lines`, `最后 ${OUTPUT_LINES} 行`), value: 'output' },
+          ...(chosen.can_stop ? [{ label: tr('Stop it', '停止它'), value: 'stop' }] : []),
+          { label: tr('Back', '返回'), value: 'back' },
         ]}
         onSelect={({ value }) => {
           if (value === 'output') showOutput();
@@ -128,12 +129,12 @@ export function RunningPanel({ client, sessionId = '', say, close }: PanelProps)
   }
   const items = runningItems(data);
   if (!items.length) {
-    return <PanelNote title="Running" lines={['Nothing runs in the background of this conversation.', 'Sub-agents and other jobs: /jobs']} onClose={close} />;
+    return <PanelNote title={tr("Running", '运行中')} lines={[tr('Nothing runs in the background of this conversation.', '此会话没有后台内容在运行。'), tr('Sub-agents and other jobs: /jobs', '子 Agent 和其他任务：/jobs')]} onClose={close} />;
   }
   return (
     <Picker
       key="list"
-      title="Running · enter for output or stop"
+      title={tr("Running · enter for output or stop", '运行中 · enter 查看输出或停止')}
       items={items}
       labelShare={0.5}
       onSelect={({ value }) => { if (value) setChosen(value); }}

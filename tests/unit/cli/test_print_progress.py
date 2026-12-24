@@ -179,3 +179,9 @@ def test_a_run_a_usage_limit_ended_says_whether_it_goes_on(monkeypatch):
     assert print_turn.limit_line(run).startswith("The conversation continues by itself in OpenProgram at 20")
     run.error_reason = "auth"
     assert print_turn.limit_line(run) == ""
+
+
+def test_a_translation_names_its_document():
+    from openprogram.interfaces.cli.print_mode.print_progress import now_text
+
+    assert now_text("translate_document", {"file_path": "report.docx", "language": "German"}) == "Translating report.docx"

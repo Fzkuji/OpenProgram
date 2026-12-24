@@ -23,6 +23,7 @@ import {
 } from '../../../web/lib/keybindings/core';
 import { assignKeys, type ResolvedBindings } from '../keybindings/resolve.js';
 import { RESERVED_STROKES, strokeOf } from '../keybindings/table.js';
+import { tr } from '../i18n.js';
 
 const CHORD_WAIT_MS = 1000;
 
@@ -57,7 +58,7 @@ export function KeyRecorder({ actionId, bindings, onDone, onCancel }: KeyRecorde
   const finish = (sequence: KeySequence) => {
     setFirst(null);
     if (sequence.some((s) => RESERVED_STROKES.some((r) => sameStroke(s, r)))) {
-      setProblem(`${formatTerminal([sequence[0]!])} is reserved; press another key`);
+      setProblem(tr(`${formatTerminal([sequence[0]!])} is reserved; press another key`, `${formatTerminal([sequence[0]!])} 已被保留，请按其他键`));
       return;
     }
     const others = clashesWith(bindings, actionId, sequence);
@@ -103,18 +104,18 @@ export function KeyRecorder({ actionId, bindings, onDone, onCancel }: KeyRecorde
       flexShrink={0}
     >
       <Text color={colors.primary} bold>{title}</Text>
-      <Text color={colors.muted}>{actionId} · now {current}</Text>
+      <Text color={colors.muted}>{actionId}{tr(' · now ', ' · 当前 ')}{current}</Text>
       <Text> </Text>
       {clash ? (
         <>
-          <Text color={colors.warning}>{formatTerminal(clash.sequence)} is used by {owners}</Text>
-          <Text color={colors.muted}>enter take it · esc cancel</Text>
+          <Text color={colors.warning}>{formatTerminal(clash.sequence)}{tr(' is used by ', ' 已用于 ')}{owners}</Text>
+          <Text color={colors.muted}>{tr('enter take it · esc cancel', 'enter 采用 · esc 取消')}</Text>
         </>
       ) : (
         <>
-          <Text>{first ? `${formatTerminal([first])} … press a second key for a chord` : 'Press the new key'}</Text>
+          <Text>{first ? tr(`${formatTerminal([first])} … press a second key for a chord`, `${formatTerminal([first])} … 再按一个键组成组合键`) : tr('Press the new key', '请按新的按键')}</Text>
           {problem ? <Text color={colors.warning}>{problem}</Text> : null}
-          <Text color={colors.muted}>esc cancel</Text>
+          <Text color={colors.muted}>{tr('esc cancel', 'esc 取消')}</Text>
         </>
       )}
     </Box>

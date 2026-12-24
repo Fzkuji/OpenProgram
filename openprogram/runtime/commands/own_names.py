@@ -14,14 +14,14 @@ clients' own lists.
 from __future__ import annotations
 
 OWN_NAMES = frozenset("""
-    ? agent agents aliases answer attach attended activation backup bell branch branches btw c channel clear
-    commit-message commit-push-pr compact config connections conns context continue copy cost decline
+    ? agent agents aliases answer attach attended activation backup bell board branch branches btw c channel clear
+    commit-message commit-push-pr compact compare computers config connections conns context continue continue-on copy cost decline
     deep-research delete detach diff doctor e effort exit export fetch-models fetch_models fork gateway goal h
-    harness harnesses help hooks import init jobs keybindings login logout m machines mcp memory merge model
+    harness harnesses help hide-personal hooks import init jobs keybindings knowledge language login logout m machines mcp memory merge model
     models n new perm permission permissions persistent pr preview private profile programs project projects
-    pull-requests q quit r redaction references remote-access rename reset resume retry review rewind running s
-    sandbox scheduler search security-review session sessions skill skills spawn steer stop style t task
-    terminal-setup theme tools unattended usage vim voice w web welcome worktree worktrees
+    pull-requests q quit r redaction references remote-access rename research reset resume retry review rewind routine run running s
+    sandbox scheduler search security-review session sessions share simple-view skill skills spawn steer stop storage style t task
+    terminal-setup theme tools translate trust unattended usage vim voice w web welcome worktree worktrees
 """.split())
 
 

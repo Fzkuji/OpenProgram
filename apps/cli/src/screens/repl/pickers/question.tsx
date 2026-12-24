@@ -28,10 +28,14 @@ import { wrapAnsi } from '../../../runtime/ink/wrapAnsi.js';
 import { useColors } from '../../../theme/ThemeProvider.js';
 import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
+import { plainRequest } from '../../../../../web/lib/interface-view/plain-words.ts';
+import { useSimpleView } from '../../../utils/interfaceView.js';
 import type { PendingDecision } from '../types.js';
 import { approvalPrompt, approve, replyAction, rejectAction, type Answering } from '../questionDecision.js';
 import { FormPicker } from './form.js';
+import { SecureFormPicker } from './secure-form.js';
 import { MultiAskPicker } from './multi-ask.js';
+import { tr } from '../../../i18n.js';
 
 interface QuestionPickerProps {
   client: Answering;
@@ -57,26 +61,27 @@ function formatArgLines(
     return fitCells(`  ${k}: ${raw}`, maxWidth, false);
   });
   if (entries.length > cap) {
-    shown.push(`  … +${entries.length - cap} more arg${entries.length - cap === 1 ? '' : 's'}`);
+    shown.push(tr(`  … +${entries.length - cap} more arg${entries.length - cap === 1 ? '' : 's'}`, `  … 另有 ${entries.length - cap} 个参数`));
   }
   return shown;
 }
 
 /** The rows of an approval, in the web card's order of scopes. */
-const SCOPES: Array<[scope: string, label: string]> = [
-  ['once', 'Allow once'],
-  ['session', 'Allow in this conversation'],
-  ['always', 'Always allow in this project'],
-  ['always_path', 'Always allow this path'],
+const SCOPES = (): Array<[scope: string, label: string]> => [
+  ['once', tr('Allow once', '允许一次')],
+  ['session', tr('Allow in this conversation', '在此会话中允许')],
+  ['always', tr('Always allow in this project', '在此项目中始终允许')],
+  ['always_path', tr('Always allow this path', '始终允许此路径')],
 ];
-const DENY = 'Deny';
+const DENY = () => tr('Deny', '拒绝');
 /** The Worker's own choices of a yes-or-no question; the answer stays the Worker's word. */
-const LABELS: Record<string, string> = { 确认: 'Confirm', 取消: 'Cancel' };
+const LABELS: Record<string, string> = { get 确认() { return tr('Confirm', '确认'); }, get 取消() { return tr('Cancel', '取消'); } };
 
 export function QuestionPicker({
   client, decision: q, onResolve,
 }: QuestionPickerProps): React.ReactElement {
   const colors = useColors();
+  const simple = useSimpleView();
   const panelWidth = usePanelWidth();
   const termRows = useTerminalHeight();
   const [index, setIndex] = useState(0);
@@ -84,8 +89,8 @@ export function QuestionPicker({
   const [custom, setCustom] = useState('');
   const isApproval = q.kind === 'approval';
   // What cannot be allowed for longer is not offered: the Worker refuses it.
-  const scopes = isApproval ? SCOPES.filter(([scope]) => (q.scopes ?? ['once']).includes(scope)) : [];
-  const options = isApproval ? [...scopes.map(([, label]) => label), DENY] : q.options;
+  const scopes = isApproval ? SCOPES().filter(([scope]) => (q.scopes ?? ['once']).includes(scope)) : [];
+  const options = isApproval ? [...scopes.map(([, label]) => label), DENY()] : q.options;
   const canType = isApproval || q.allow_custom;
   // typing === true once the user enters free text, so arrows/Enter act
   // on the text line instead of the option list.
@@ -183,9 +188,9 @@ export function QuestionPicker({
   const cRule = paint(colors.markdown.hr);
 
   const badge =
-    q.kind === 'approval' ? '⚠ Approve tool'
-    : q.kind === 'confirm' ? 'Confirm'
-    : 'Your input needed';
+    q.kind === 'approval' ? tr('⚠ Approve tool', '⚠ 批准工具调用')
+    : q.kind === 'confirm' ? tr('Confirm', '确认')
+    : tr('Your input needed', '需要你输入');
 
   const lines: string[] = [];
   // A sub-agent's request names it beside the heading.
@@ -195,14 +200,19 @@ export function QuestionPicker({
   for (const l of wrapAnsi(isApproval ? approvalPrompt(q.prompt) : q.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
     lines.push(cPB(l));
   }
+  // The simple view says first what allowing it means; the request follows whole.
+  const meaning = isApproval && simple ? plainRequest(q.tool, tr) : '';
+  if (meaning) {
+    for (const l of wrapAnsi(meaning, innerWidth, { hard: true, trim: false }).split('\n')) lines.push(l);
+  }
   if (q.detail || q.writeRoot) {
-    const text = [q.detail, q.writeRoot && `Allowing it in this conversation also lets it write to ${q.writeRoot}`].filter(Boolean).join('\n');
+    const text = [q.detail, q.writeRoot && tr(`Allowing it in this conversation also lets it write to ${q.writeRoot}`, `在此会话中允许后，它也可以写入 ${q.writeRoot}`)].filter(Boolean).join('\n');
     const all = wrapAnsi(text, innerWidth, { hard: true, trim: false }).split('\n');
     // The choices stay on the screen, and what is left out is said.
     const room = Math.max(3, termRows - lines.length - Math.min(options.length, 5) - 8);
     const shown = all.length > room ? all.slice(0, room - 1) : all;
     for (const l of shown) lines.push(cM(l));
-    if (shown.length < all.length) lines.push(cWarn(fitCells(`… ${all.length - shown.length} more lines · enlarge the terminal to read them`, innerWidth, false)));
+    if (shown.length < all.length) lines.push(cWarn(fitCells(tr(`… ${all.length - shown.length} more lines · enlarge the terminal to read them`, `… 另有 ${all.length - shown.length} 行 · 增大终端窗口可查看`), innerWidth, false)));
   }
   // approval danger summary: tool + structured key/value args, which the
   // Worker's detail already holds in full.
@@ -225,7 +235,7 @@ export function QuestionPicker({
     (canType ? (compactSpacers ? 1 : 2) : 0) + (compactSpacers ? 1 : 2);
 
   if (hasSummary && (q.tool || q.args)) {
-    if (q.tool) lines.push(cWarn(fitCells(`tool: ${q.tool}`, innerWidth, false)));
+    if (q.tool) lines.push(cWarn(fitCells(`${tr('tool:', '工具：')} ${q.tool}`, innerWidth, false)));
     if (q.args) {
       let chosenArgs = fullArgLines;
       if (compactSpacers) {
@@ -266,7 +276,7 @@ export function QuestionPicker({
   }
   const optAbove = optStart;
   const optBelow = Math.max(0, options.length - optStart - visibleOpts);
-  if (showAbove && optAbove > 0) lines.push(cM(`  ↑ ${optAbove} more`));
+  if (showAbove && optAbove > 0) lines.push(cM(tr(`  ↑ ${optAbove} more`, `  ↑ 另有 ${optAbove} 项`)));
   for (let i = optStart; i < optStart + visibleOpts; i++) {
     const opt = LABELS[options[i]!] ?? options[i]!;
     const sel = !typing && i === index;
@@ -275,11 +285,11 @@ export function QuestionPicker({
       ? paintSelectionRow(mark + opt, innerWidth, colors)
       : `  ${fitCells(mark + opt, optBudget, false)}`);
   }
-  if (showBelow && optBelow > 0) lines.push(cM(`  ↓ ${optBelow} more`));
+  if (showBelow && optBelow > 0) lines.push(cM(tr(`  ↓ ${optBelow} more`, `  ↓ 另有 ${optBelow} 项`)));
 
   if (canType) {
     if (!compactSpacers) lines.push('');
-    const prefix = isApproval ? 'or deny, saying: ' : options.length ? 'or type: ' : 'type: ';
+    const prefix = isApproval ? tr('or deny, saying: ', '或拒绝并说明：') : options.length ? tr('or type: ', '或输入：') : tr('type: ', '输入：');
     const fixedPrefixW = 2 + stringWidth(prefix);
     const valBudget = Math.max(1, innerWidth - fixedPrefixW - (typing ? 1 : 0));
     if (typing) {
@@ -287,22 +297,22 @@ export function QuestionPicker({
       const shown = `${clipped.prefix ? '…' : ''}${clipped.text}`;
       lines.push(`${cP('▌ ')}${cM(prefix)}${paint(colors.text)(shown)}${cP('█')}`);
     } else {
-      const hintText = fitCells('(start typing)', Math.max(1, innerWidth - fixedPrefixW), false);
+      const hintText = fitCells(tr('(start typing)', '（开始输入）'), Math.max(1, innerWidth - fixedPrefixW), false);
       lines.push(`  ${cM(prefix)}${cM(hintText)}`);
     }
   }
 
   if (!compactSpacers) lines.push('');
   const footerFull = q.multi
-    ? 'space toggle · ↑↓ move · enter submit · esc reject'
+    ? tr('space toggle · ↑↓ move · enter submit · esc reject', 'space 勾选 · ↑↓ 移动 · enter 提交 · esc 拒绝')
     : isApproval
-    ? '↑↓ choose · enter answer · type to deny with a note · esc deny'
+    ? tr('↑↓ choose · enter answer · type to deny with a note · esc deny', '↑↓ 选择 · enter 回答 · 输入文字可附说明拒绝 · esc 拒绝')
     : q.allow_custom
-    ? '↑↓ choose · type for free text · enter submit · esc reject'
-    : '↑↓ choose · enter submit · esc reject';
+    ? tr('↑↓ choose · type for free text · enter submit · esc reject', '↑↓ 选择 · 输入自由文本 · enter 提交 · esc 拒绝')
+    : tr('↑↓ choose · enter submit · esc reject', '↑↓ 选择 · enter 提交 · esc 拒绝');
   const footer = stringWidth(footerFull) <= innerWidth
     ? footerFull
-    : (q.multi ? 'space · ↑↓ · enter · esc' : '↑↓ · type · enter · esc');
+    : (q.multi ? 'space · ↑↓ · enter · esc' : tr('↑↓ · type · enter · esc', '↑↓ · 输入 · enter · esc'));
   lines.push(cM(fitCells(footer, innerWidth, false)));
 
   return (
@@ -332,6 +342,16 @@ export function buildQuestionPicker(
   if (decision.kind === 'form') {
     return (
       <FormPicker
+        key={decision.id}
+        client={client}
+        decision={decision}
+        onResolve={onResolve}
+      />
+    );
+  }
+  if (decision.kind === 'secure_input') {
+    return (
+      <SecureFormPicker
         key={decision.id}
         client={client}
         decision={decision}

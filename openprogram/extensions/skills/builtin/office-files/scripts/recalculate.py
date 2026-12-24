@@ -44,7 +44,7 @@ def _said(held: str) -> str:
 
 def _relations(parts: dict[str, bytes], part: str) -> dict[str, tuple[str, str]]:
     folder, name = posixpath.split(part)
-    text = parts.get(f"{folder}/_rels/{name}.rels", b"").decode("utf-8")
+    text = parts.get(f"{folder}/_rels/{name}.rels".lstrip("/"), b"").decode("utf-8")
     return {_given(link, "Id"): (_given(link, "Type").rpartition("/")[2], posixpath.normpath(posixpath.join("/", folder, _given(link, "Target"))).lstrip("/"))
             for link in re.findall(r"<(?:\w+:)?Relationship\b([^<>]*?)/?>", text)}
 

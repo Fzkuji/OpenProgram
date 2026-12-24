@@ -18,7 +18,7 @@ function probeServerSupport(): Promise<boolean> {
       cache: "no-store",
     })
       .then((res) => {
-        // Supported on macOS even if TCC permission still needs granting.
+        // A macOS permission that still has to be granted does not matter here.
         const ok = res?.supported === true;
         cachedServerSupport = ok;
         return ok;
@@ -37,13 +37,14 @@ function probeServerSupport(): Promise<boolean> {
 /**
  * Live Control runs directly inside the chat window (no floating HUD window).
  * Available whenever the built-in `live_control` application is enabled on a
- * supported host (macOS Electron desktop or local browser against the macOS worker).
+ * supported host (the desktop App on macOS or Windows, or a browser on the
+ * computer a Worker on one of them runs on).
  */
 export function useLiveControlAvailable(): boolean {
   const bridge = useDesktopBridge();
   const { builtin } = useApplicationList();
   const enabled = liveControlEnabled(builtin);
-  const desktopSupported = Boolean(bridge?.platform === "darwin");
+  const desktopSupported = Boolean(bridge?.platform === "darwin" || bridge?.liveControl);
   const [serverSupported, setServerSupported] = useState<boolean>(() => cachedServerSupport === true);
   // It decides a menu's row, which the first screen does not show.
   useEffect(() => {

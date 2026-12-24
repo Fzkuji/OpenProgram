@@ -21,6 +21,7 @@ export const APP_IMPORT_PREVIEW_URL = "/api/app-import/preview";
 export const APP_IMPORT_HISTORY_URL = "/api/app-import/history";
 export const APP_IMPORT_UNDO_URL = "/api/app-import/undo";
 export const BACKUPS_URL = "/api/backups";
+export const STORAGE_URL = "/api/storage";
 export const PROJECT_SNAPSHOTS_URL = "/api/project-snapshots";
 export const REQUEST_REDACTION_URL = "/api/request-redaction";
 export const SYSTEM_VERSION_URL = "/api/system/version";
@@ -70,6 +71,7 @@ export function settingsPrefetchReads(now = Date.now()): Array<() => Promise<voi
     PROVIDER_STATUS_URL, PROVIDERS_CATALOGUE_URL, PROVIDERS_DETECTED_URL,
     CHANNEL_ACCOUNTS_URL, CHANNEL_BINDINGS_URL, CHANNEL_ACCESS_URL,
     SEARCH_PROVIDERS_URL, MEMORY_STATUS_URL, VOICE_STATUS_URL, BACKUPS_URL, PROJECT_SNAPSHOTS_URL,
+    STORAGE_URL, "/api/shares",
     usage.summary, usage.call_kind,
   ].map((url) => () => prefetchSettings(url));
 }

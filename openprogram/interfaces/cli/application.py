@@ -448,7 +448,7 @@ def _parse_arguments():
 
 #: Commands whose ``session_id``, ``--session`` and, for ``subagent``, targets
 #: name stored conversations. ``sessions`` looks its own up, titles included.
-_TAKES_A_SESSION = {"approvals", "goals", "jobs", "permissions", "subagent", "trace", "transcript", "worktrees"}
+_TAKES_A_SESSION = {"approvals", "compare", "goals", "jobs", "permissions", "research", "subagent", "trace", "transcript", "worktrees"}
 
 
 def _expand_short_ids(args) -> None:
@@ -570,9 +570,21 @@ def _dispatch_maintenance_command(args) -> None:
             sys.exit(_cmd_trash_clean())
         _need_subcommand(args._cmd_parser)
 
+    if args.command == "storage":
+        from openprogram.interfaces.cli.commands.maintenance.storage import cmd_storage
+        sys.exit(cmd_storage(args))
+
+    if args.command == "uninstall":
+        from openprogram.interfaces.cli.commands.maintenance.uninstall import cmd_uninstall
+        sys.exit(cmd_uninstall(args))
+
     if args.command == "import":
         from openprogram.interfaces.cli.commands.maintenance.app_import import cmd_import
         sys.exit(cmd_import(args))
+
+    if args.command == "gitlab":
+        from openprogram.interfaces.cli.commands.maintenance.gitlab import cmd_gitlab
+        sys.exit(cmd_gitlab(args))
 
     if args.command == "redaction":
         from openprogram.interfaces.cli.commands.maintenance.redaction import cmd_redaction
@@ -622,6 +634,11 @@ def _run_print_prompt(args, parser, tui_enabled) -> None:
                                            schema_from_stdin=schema_path == "-")
     except PromptInputError as exc:
         parser.error(str(exc))
+    if not args.resume and not getattr(args, "no_project_binding", False):
+        from openprogram.interfaces.cli.commands.conversations.project_folder import notice
+
+        if left_out := notice(os.getcwd()):
+            print(left_out, file=sys.stderr)
     if schema_path:
         from openprogram.models.providers.structured_output import (
             StructuredOutputError,
@@ -752,7 +769,7 @@ def _run_interactive_chat(args, tui_enabled) -> None:
 
 
 def _dispatch_catalog_command(args) -> None:
-    """Run the programs, skills, permissions, references and plugins commands."""
+    """Run the programs, skills, permissions, routines, knowledge, references and plugins commands."""
     if args.command == "programs":
         verb = getattr(args, "programs_verb", None)
         if verb == "list":
@@ -803,6 +820,18 @@ def _dispatch_catalog_command(args) -> None:
     if args.command == "permissions":
         from openprogram.interfaces.cli.commands.conversations.permissions import run
         sys.exit(run(args))
+
+    if args.command == "routines":
+        from openprogram.interfaces.cli.commands.capabilities.routines import run as run_routines
+        sys.exit(run_routines(args))
+
+    if args.command == "knowledge":
+        from openprogram.interfaces.cli.commands.capabilities.knowledge import run as run_knowledge
+        sys.exit(run_knowledge(args))
+
+    if args.command == "chat-link":
+        from openprogram.interfaces.cli.commands.conversations.chat_link import run as run_chat_link
+        sys.exit(run_chat_link(args))
 
     if args.command == "references":
         from openprogram.interfaces.cli.commands.capabilities.references import run as run_references
@@ -1047,6 +1076,10 @@ def _dispatch_execution_command(args) -> None:
                 wait_id=args.wait_id, generation=args.generation,
                 value=args.wait_value,
             ))
+        if verb == "wait-fill":
+            from openprogram.interfaces.cli.commands.conversations.secure_form import fill
+
+            sys.exit(fill(args.session_id, wait_id=args.wait_id))
         if verb == "trajectory":
             sys.exit(_cmd_execution_trajectory(
                 args.execution_id,
@@ -1348,6 +1381,10 @@ def _dispatch_worker_command(args) -> None:
 
 def _dispatch_integration_command(args) -> None:
     """Run the machines, channels and mcp commands."""
+    if args.command == "computers":
+        from openprogram.interfaces.cli.commands.conversations.computers import dispatch as dispatch_computers
+        sys.exit(dispatch_computers(args))
+
     if args.command == "machines":
         from openprogram.interfaces.cli.commands.conversations.machines import dispatch
         sys.exit(dispatch(args))
@@ -1517,6 +1554,7 @@ def _dispatch_setup_command(args) -> None:
         if target:
             # Jump straight to one section.
             handlers = {
+                "view":     _sw.run_view_section,
                 "model":    _sw.run_model_section,
                 "tools":    _sw.run_tools_section,
                 "agent":    _sw.run_agent_section,
@@ -1589,6 +1627,15 @@ def _dispatch_domain_command(args) -> None:
     if args.command == "gateway":
         from openprogram.interfaces.cli.commands.providers.gateway import dispatch_gateway
         sys.exit(dispatch_gateway(args, args._cmd_parser))
+    if args.command == "research":
+        from openprogram.interfaces.cli.commands.conversations.research import dispatch_research
+        sys.exit(dispatch_research(args, args._cmd_parser))
+    if args.command == "compare":
+        from openprogram.interfaces.cli.commands.conversations.compare import dispatch_compare
+        sys.exit(dispatch_compare(args, args._cmd_parser))
+    if args.command == "board":
+        from openprogram.interfaces.cli.commands.conversations.board import dispatch_board
+        sys.exit(dispatch_board(args, args._cmd_parser))
     if args.command == "worktrees":
         from openprogram.interfaces.cli.commands.conversations.worktrees import dispatch_worktrees
         sys.exit(dispatch_worktrees(args, args._cmd_parser))
@@ -1598,9 +1645,18 @@ def _dispatch_domain_command(args) -> None:
     if args.command == "remote-access":
         from openprogram.interfaces.cli.commands.background_processes.remote_access import dispatch_remote_access
         sys.exit(dispatch_remote_access(args, args._cmd_parser))
+    if args.command == "share":
+        from openprogram.interfaces.cli.commands.conversations.shares import dispatch_share
+        sys.exit(dispatch_share(args, args._cmd_parser))
     if args.command == "voice":
         from openprogram.interfaces.cli.commands.capabilities.voice import dispatch_voice
         sys.exit(dispatch_voice(args, args._cmd_parser))
+    if args.command == "translate":
+        from openprogram.interfaces.cli.commands.capabilities.translate import cmd_translate
+        sys.exit(cmd_translate(args))
+    if args.command == "live-control":
+        from openprogram.interfaces.cli.commands.capabilities.live_control import dispatch_live_control
+        sys.exit(dispatch_live_control(args, args._cmd_parser))
     if args.command == "approvals":
         from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_approvals
         sys.exit(dispatch_approvals(args, args._cmd_parser))
@@ -1631,10 +1687,16 @@ _COMMAND_DISPATCH = {
     "mesh": _dispatch_domain_command,
     "usage": _dispatch_domain_command,
     "gateway": _dispatch_domain_command,
+    "board": _dispatch_domain_command,
+    "compare": _dispatch_domain_command,
+    "research": _dispatch_domain_command,
     "worktrees": _dispatch_domain_command,
     "goals": _dispatch_domain_command,
     "remote-access": _dispatch_domain_command,
+    "share": _dispatch_domain_command,
     "voice": _dispatch_domain_command,
+    "translate": _dispatch_domain_command,
+    "live-control": _dispatch_domain_command,
     "approvals": _dispatch_domain_command,
     "analytics": _dispatch_domain_command,
     "compliance": _dispatch_domain_command,
@@ -1657,13 +1719,19 @@ _COMMAND_DISPATCH = {
     "trash": _dispatch_maintenance_command,
     "features": _dispatch_maintenance_command,
     "backup": _dispatch_maintenance_command,
+    "storage": _dispatch_maintenance_command,
+    "uninstall": _dispatch_maintenance_command,
     "import": _dispatch_maintenance_command,
     "redaction": _dispatch_maintenance_command,
+    "gitlab": _dispatch_maintenance_command,
     "programs": _dispatch_catalog_command,
     "skills": _dispatch_catalog_command,
     "permissions": _dispatch_catalog_command,
     "plugins": _dispatch_catalog_command,
     "references": _dispatch_catalog_command,
+    "chat-link": _dispatch_catalog_command,
+    "knowledge": _dispatch_catalog_command,
+    "routines": _dispatch_catalog_command,
     "sessions": _dispatch_sessions_command,
     "execution": _dispatch_execution_command,
     "evals": _dispatch_execution_command,
@@ -1679,6 +1747,7 @@ _COMMAND_DISPATCH = {
     "status": _dispatch_worker_command,
     "worker": _dispatch_worker_command,
     "machines": _dispatch_integration_command,
+    "computers": _dispatch_integration_command,
     "channels": _dispatch_integration_command,
     "mcp": _dispatch_integration_command,
     "acp": _dispatch_agent_command,

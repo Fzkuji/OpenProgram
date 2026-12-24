@@ -4,6 +4,7 @@ import { Box, Text, useInput } from '../../../runtime/index';
 import { useColors } from '../../../theme/ThemeProvider.js';
 import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
 import type { BackendClient } from '../../../ws/client.js';
+import { tr } from '../../../i18n.js';
 
 export interface PanelProps {
   client: BackendClient;
@@ -33,7 +34,7 @@ export function PanelNote({ title, lines, tone = 'muted', onClose, onRetry }: {
       {lines.map((line, i) => (
         <Text key={i} color={tone === 'error' ? colors.error : colors.muted} backgroundColor={bg} wrap="wrap">{line}</Text>
       ))}
-      <Text color={colors.muted} backgroundColor={bg}>{onRetry ? 'enter try again · esc close' : 'esc close'}</Text>
+      <Text color={colors.muted} backgroundColor={bg}>{onRetry ? tr('enter try again · esc close', 'enter 重试 · esc 关闭') : tr('esc close', 'esc 关闭')}</Text>
     </Box>
   );
 }

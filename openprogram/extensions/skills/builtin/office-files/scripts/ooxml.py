@@ -31,6 +31,27 @@ def esc(text: object) -> str:
     return escape(clean, {'"': "&quot;"})
 
 
+#: What a file may take unpacked, and one part whose XML is read whole. A small archive can hold gigabytes of zeros.
+MAX_UNPACKED, MAX_XML = 512 * 1024 * 1024, 96 * 1024 * 1024
+
+
+def unpacked(archive: zipfile.ZipFile) -> dict[str, bytes]:
+    """The parts of an archive. Raises ValueError when they are too large to be worked on."""
+    held = [info for info in archive.infolist() if not info.is_dir()]
+    if sum(info.file_size for info in held) > MAX_UNPACKED or any(info.file_size > MAX_XML for info in held if info.filename.endswith((".xml", ".rels"))):
+        raise ValueError("the file is too large when it is unpacked")
+    return {info.filename: archive.read(info) for info in held}
+
+
+#: Said of a changed file whose original was signed.
+SIGNED = "the original is digitally signed, and its signature does not hold for the changed file: tell the user"
+
+
+def signed(parts: dict[str, bytes]) -> bool:
+    """Whether a Word, Excel or PowerPoint file has a digital signature."""
+    return any(re.fullmatch(r"_xmlsignatures/[^/]+\.xml", part) for part in parts)
+
+
 class Package:
     """The parts of an Office file with their content types and relationships."""
 

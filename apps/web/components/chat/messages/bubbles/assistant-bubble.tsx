@@ -55,6 +55,7 @@ import { TaskBlock } from "../execution/task-block";
 import { drawnState, lastTaskPart, layoutReply, type WorkItem } from "@/lib/chat/transcript/task-blocks";
 import { useRowTasks } from "@/lib/chat/transcript/use-row-tasks";
 import { shouldRenderTurnFiles } from "../turn-files/turn-files-presentation";
+import { savedRoutines } from "@/lib/routines/saved-routines";
 import { AssistantFileCards, sentFilePath } from "../attachments/assistant-file-cards";
 import { ProseFileLinks } from "./prose-file-links";
 import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
@@ -71,9 +72,11 @@ import { isAgentRunning, isLive, isSettled, isStopped } from "@/lib/chat/transcr
 import { agentFailure } from "@/lib/chat/transcript/agent-failure";
 import { toolSchemaError, toolSchemaErrorCopy } from "@/lib/chat/transcript/tool-schema-error";
 import { continuedRows, fallbackBlocks as flatBlocks, joinedReply } from "@/lib/chat/transcript/restart-continuation";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { useRowSessionId } from "../list/transcript-view-scope";
 
 const QuotaErrorCard = lazy(() => import("./quota-reply-card").then((m) => ({ default: m.QuotaErrorCard })));
+const RoutineCard = lazy(() => import("@/components/routines/routine-card").then((m) => ({ default: m.RoutineCard })));
 const LimitContinuation = lazy(() => import("./limit-continuation").then((m) => ({ default: m.LimitContinuation })));
 
 function SteeringInput({block, sessionId, viewKey}: {block: AssistantBlock; sessionId?: string; viewKey?: string}) {
@@ -116,6 +119,7 @@ function SteeringInput({block, sessionId, viewKey}: {block: AssistantBlock; sess
  * same execution rows as current chat, never a second runtime-card renderer. */
 function LegacyRuntimeTrace({ children: calls, sessionId }: { children: ChatMsg[]; sessionId?: string }) {
   const { text } = useTranslation();
+  const plain = useSimpleView();
   const blocks: AssistantBlock[] = calls.map((call) => ({
     type: "tool", tool: call.function || "call", tool_call_id: call.id,
     result: call.content || undefined, is_error: call.status === "error",
@@ -127,6 +131,7 @@ function LegacyRuntimeTrace({ children: calls, sessionId }: { children: ChatMsg[
       streaming={running}
       label={summarizeToolGroup(blocks, {
         text,
+        plain,
         active: running,
         runningIds: new Set(calls.filter((call) => isLive(call.status)).map((call) => call.id)),
       })}
@@ -201,6 +206,15 @@ export function errorHeadline(
   text: (en: string, zh: string) => string,
   rewindOffered: boolean,
 ): string | null {
+  const said = msg.errorDetail || msg.content || "";
+  if (said.includes("The disk is full, so the reply stopped here")) {
+    return text("The disk is full, so the reply stopped here. What it had done is saved. Free some space, then ask it to go on.",
+      "磁盘已满，回复在此停止，已完成的部分已保存。请先释放空间，然后让它继续。");
+  }
+  if (said.includes("The disk is full, so the reply could not go on")) {
+    return text("The disk is full, so the reply could not go on and its last part may not be saved. Free some space, then ask it to go on.",
+      "磁盘已满，回复无法继续，最后一部分可能没有保存。请先释放空间，然后让它继续。");
+  }
   const schemaError = toolSchemaError(msg.errorDetail, msg.content);
   if (schemaError) return toolSchemaErrorCopy(schemaError, text);
   const after = msg.errorRetryAfterS ? Math.ceil(msg.errorRetryAfterS) : 0;
@@ -392,6 +406,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   const answered = msg.status === "error" && (followed || continuedAfterLimit);
   const quotaCause = msg.status === "error" && msg.errorCause?.cause === "quota_exhausted" ? msg.errorCause : null;
   const { text } = useTranslation();
+  const plain = useSimpleView();
   const operationText = useSessionStore((s) =>
     !embedded && bubbleSessionId ? operationStatusText(s.runningTasks?.[bubbleSessionId], text) : null,
   );
@@ -521,6 +536,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
               const cardsOf = (items: WorkItem[]) => items.flatMap(({ i }) => owned.cards.get(blockKeys[i]) ?? []);
               const summaryOptions = (items: WorkItem[]) => ({
                 text,
+                plain,
                 active: activeExecution && items.some(({ i }) => i === lastBlockIdx),
                 runningIds: runningToolIds,
                 ...spawnFacts(cardsOf(items), text),
@@ -749,6 +765,9 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
           {showFiles ? (
             <AssistantFileCards msg={msg} sessionId={bubbleSessionId} attachments={outboundFiles} skip={placedFiles} />
           ) : null}
+          {streaming || embedded ? null : savedRoutines(msg.blocks).map((routine) => (
+            <Suspense key={routine.slug} fallback={null}><RoutineCard {...routine} /></Suspense>
+          ))}
           {!streaming && msg.id && shouldRenderTurnFiles(msg.turnFiles, msg.blocks) ? (
             <TurnFilesChips
               key={msg.id}

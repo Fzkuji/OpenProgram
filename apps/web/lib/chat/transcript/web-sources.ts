@@ -4,7 +4,7 @@
  * citations a text block carries. Pure, so stream handlers, the history
  * loader and the transcript rows share one reading.
  */
-import type { AssistantBlock, Citation } from "../../session-store/types.ts";
+import type { AssistantBlock, Citation } from "./model/rows.ts";
 
 export interface WebSource {
   url: string;

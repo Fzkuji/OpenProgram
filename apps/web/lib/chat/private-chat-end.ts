@@ -11,6 +11,7 @@
  * (openprogram/interfaces/server/server_runtime/private_chats.py).
  */
 import { isPrivateChat, setPrivateChat, subscribePrivateChats } from "@/lib/chat/private-chats";
+import { forgetComparisons } from "@/lib/chat/compare/compare-models";
 import { forgetSideQuestions } from "@/lib/chat/side-question";
 import { getSocket } from "@/lib/net/ws/socket";
 import { wsRequest } from "@/lib/net/ws/ws-request";
@@ -87,6 +88,7 @@ export function watchPrivateChats(): () => void {
     if (!ended) return;
     mine.delete(id);
     forgetSideQuestions(id);
+    forgetComparisons(id);
     if (ended === "deleted") setPrivateChat(id, false);
   };
   const look = () => {

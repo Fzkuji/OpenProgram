@@ -31,6 +31,7 @@ import {
   type ResolvedBindings as CoreResolved,
 } from '../../../web/lib/keybindings/core';
 import { ACTIONS, RESERVED_STROKES, keyMatches, terminalPlatform } from './table.js';
+import { tr } from '../i18n.js';
 
 export interface ResolvedBindings extends CoreResolved {
   /** The file the overrides came from, when it exists. */
@@ -58,7 +59,7 @@ export function resolveBindings(overrides: unknown): ResolvedBindings {
   const resolved: ResolvedBindings = coreResolve(overrides, options());
   for (const conflict of resolved.conflicts) {
     resolved.warnings.push(
-      `keybindings: ${formatTerminal(parseSequence(conflict.keys, "ctrl") ?? [])} is bound to both "${conflict.actions[0]}" and "${conflict.actions[1]}"`,
+      tr(`keybindings: ${formatTerminal(parseSequence(conflict.keys, "ctrl") ?? [])} is bound to both "${conflict.actions[0]}" and "${conflict.actions[1]}"`, `键盘快捷键：${formatTerminal(parseSequence(conflict.keys, "ctrl") ?? [])} 同时绑定到“${conflict.actions[0]}”和“${conflict.actions[1]}”`),
     );
   }
   return resolved;
@@ -69,7 +70,7 @@ export function readOverrides(path: string = keybindingsPath()): Overrides {
   if (!existsSync(path)) return {};
   const parsed = JSON.parse(readFileSync(path, 'utf8').replace(/^﻿/, ''));
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('the file must hold one object of action → key');
+    throw new Error(tr('the file must hold one object of action → key', '文件必须包含一个“操作 → 按键”的对象'));
   }
   return parsed as Overrides;
 }
@@ -82,7 +83,7 @@ export function loadBindings(path: string = keybindingsPath()): ResolvedBindings
     parsed = JSON.parse(readFileSync(path, 'utf8').replace(/^﻿/, ''));
   } catch (error) {
     const resolved = defaultBindings();
-    resolved.warnings.push(`keybindings: ${path} is not valid JSON (${(error as Error).message})`);
+    resolved.warnings.push(tr(`keybindings: ${path} is not valid JSON (${(error as Error).message})`, `键盘快捷键：${path} 不是有效的 JSON（${(error as Error).message}）`));
     resolved.source = path;
     return resolved;
   }

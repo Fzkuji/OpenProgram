@@ -24,6 +24,7 @@ from typing import Any, Iterable, Optional
 from openprogram.host._platform.filesystem import walk
 from openprogram.state.files.frontmatter import parse_frontmatter
 from openprogram.state.files.text_encoding import text_or_none
+from openprogram.state.store.project import folder_trust
 
 _log = logging.getLogger(__name__)
 
@@ -135,6 +136,12 @@ def choose(project_id: str, paths: Iterable[str], used: bool) -> list[str]:
     project_store.save_project_settings(project_id, settings)
     if chosen_paths(project_id) != settings.get(SETTING, []):
         raise OSError("the project's settings could not be saved")
+    if used:
+        from openprogram.state.store.project.current import folder_of
+
+        folder = folder_of(project_store.get_project(project_id))
+        for path in wanted if folder is not None else ():
+            folder_trust.agree_to(folder / path)
     return settings.get(SETTING, [])
 
 
@@ -149,7 +156,8 @@ def in_use() -> tuple[Optional[Path], list[RuleFile]]:
     folder = folder_of(project) if paths else None
     if folder is None:
         return None, []
-    return folder, [rule for rule in (read(folder, path) for path in paths) if rule is not None]
+    return folder, [rule for rule in (read(folder, path) for path in paths
+                                      if folder_trust.allows(folder / path, note=True)) if rule is not None]
 
 
 # --- which files a rule is for --------------------------------------------------

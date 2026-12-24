@@ -2,7 +2,7 @@
 
 Windows writes through ``windows/dictation.py``, a Mac through
 ``macos/dictation.py`` and Linux on X11 through ``linux/dictation.py``. Each
-offers the same three calls:
+offers the same calls:
 
 ``target()``
     ``{window, app, selection, selection_too_long, refused}`` of the window in front, before the box records.
@@ -10,6 +10,8 @@ offers the same three calls:
     ``{inserted, reason}``. Every reason leaves the text to the App, which copies it and says why.
 ``key_state(key)``
     A reading of whether a key is held down, so that a shortcut can be held while speaking.
+``selection_boxes()``
+    Where the selection is on the screen, for the toolbar for selected text; empty when that cannot be read.
 
 Where nothing can be written, as under Wayland, ``target`` gives ``None`` and
 ``insert`` gives the reason ``unsupported``.
@@ -40,6 +42,15 @@ def target() -> dict[str, Any] | None:
     return module.target() if module is not None else None
 
 
+def selection_boxes() -> list[tuple[float, ...]]:
+    module = _system()
+    try:
+        boxes = module.selection_boxes() if module is not None else []
+    except Exception:  # noqa: BLE001 - a program that does not report it, or an element that went away
+        return []
+    return [box for box in boxes if box[2] > 0 and box[3] > 0]
+
+
 def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = False) -> dict[str, Any]:
     module = _system()
     if module is None:
@@ -53,4 +64,4 @@ def key_state(key: str) -> Callable[[], bool] | None:
     return module.key_state(key) if module is not None else None
 
 
-__all__ = ["insert", "key_state", "target"]
+__all__ = ["insert", "key_state", "selection_boxes", "target"]

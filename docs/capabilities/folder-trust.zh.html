@@ -1,0 +1,53 @@
+<title>文件夹带有的文件</title>
+<meta name="description" content="打开的文件夹带有会向智能体下达指令或运行程序的文件时会发生什么，以及如何同意、拒绝或更改决定。">
+<meta name="covers" content="openprogram/state/store/project/folder_trust.py openprogram/state/store/project/git_programs.py openprogram/state/store/project/kept_document.py apps/web/components/folder-trust apps/cli/src/screens/repl/panels/TrustPanel.tsx">
+<h1>文件夹带有的文件</h1>
+<p>他人的文件夹（例如克隆的仓库）可能带有会向智能体下达指令，或不经询问就运行程序的文件。首次打开文件夹时，在您查看并同意之前，OpenProgram 不使用这些文件。</p>
+
+<h2 id="answer">查看文件并作出决定</h2>
+<ol>
+<li>把文件夹作为项目打开。如果它带有这类文件，消息框上方的提示会说明数量。您可以立即开始对话；这些文件不会被使用。</li>
+<li>选择<strong>查看文件</strong>。列表显示每个文件的内容和作用。较长的文件可以选择显示全部；您看不到、但智能体会读取的字符以 <code translate="no">[U+200B]</code> 的形式写出。</li>
+<li>作出决定。</li>
+</ol>
+<table class="grid">
+<thead><tr><th scope="col">决定</th><th scope="col">效果</th></tr></thead>
+<tbody>
+<tr><th scope="row">使用这些文件</th><td>从下一条消息起使用所选文件目前的内容。某个文件有改动或出现新文件时，该文件不使用并再次询问；其余文件继续使用。您从列表中排除的文件在改动之前不再询问</td></tr>
+<tr><th scope="row">始终信任此文件夹</th><td>使用所有文件，包括以后新增的。适合您自己的项目</td></tr>
+<tr><th scope="row">不使用</th><td>全部不使用，也不再询问</td></tr>
+<tr><th scope="row">以后再说</th><td>提示在下次启动前不再出现；文件仍不使用</td></tr>
+</tbody>
+</table>
+<p>没有这类文件的文件夹不会询问。此功能推出之前已有的项目保持信任。worktree 按其主文件夹的决定处理。</p>
+
+<h2 id="files">哪些文件</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">使用者</th><th scope="col">文件</th></tr></thead>
+<tbody>
+<tr><th scope="row">OpenProgram</th><td><a href="agents-md.zh.html"><code translate="no">AGENTS.md</code></a>、<code translate="no">CLAUDE.md</code>、<code translate="no">.openprogram/commands/</code> 中的斜杠命令、<code translate="no">.claude/agents/</code> 和 <code translate="no">.agents/agents/</code> 中的智能体、<code translate="no">.openprogram/plugins.json</code> 中的插件、<code translate="no">skills/</code> 中的<a href="skills.zh.html">技能</a>，以及其他智能体为新 worktree 准备的设置：<code translate="no">.cursor/worktrees.json</code>、<code translate="no">conductor.json</code>、<code translate="no">.codex/environments/</code></td></tr>
+<tr><th scope="row">外部智能体，当对话由它运行时</th><td>它的设置、hook、权限、MCP 服务器、命令、技能和规则，例如 <code translate="no">.claude/settings.json</code>、<code translate="no">.mcp.json</code>、<code translate="no">.codex/config.toml</code> 或 <code translate="no">.cursor/mcp.json</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li>在您同意之前，Claude Code 不使用这些文件，照常工作。Codex 不读取指令文件，但它的设置或技能等待您查看时不会启动；其他外部智能体在您决定之前不会启动。对话会说明涉及哪些文件。</li>
+<li>在“技能”页面信任的技能在这里也视为已同意，反之亦然。此功能推出之前已有的项目，其技能仍在“技能”页面等待信任。</li>
+<li>查看的是这些文件本身，不包括它们所指向的内容。hook 可以运行项目中的脚本，而该脚本以后有改动时不会询问。</li>
+<li>Git 可以启动 <code translate="no">.git/config</code> 中指定的程序。克隆的仓库没有这类设置，但解压得到的仓库可能有：OpenProgram 读取您没有整体信任的文件夹的状态时，不会启动其中指定的文件系统监视程序和过滤器。您或智能体运行的 Git 命令会启动它们。</li>
+<li>智能体遇到其他文件夹中等待您查看的 <code translate="no">AGENTS.md</code> 时，会得知该文件没有被使用，并可以在对话中说明。</li>
+<li><a href="project-commands.zh.html">项目命令</a>不属于这类文件：它们只在您启动时运行，或在您为新 worktree 选定了具体命令之后运行。</li>
+<li>您在项目设置中打开的规则文件视为已同意。</li>
+<li>智能体写入或更改 <code translate="no">AGENTS.md</code> 也算文件改动：在它生效之前，您会看到写入的内容。您在 App 的编辑器中保存的内容立即生效，除非您此前没有同意过该文件。</li>
+</ul>
+
+<h2 id="change">更改决定</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">App、浏览器或手机</th><td><strong>项目</strong> → 该项目 → <strong>设置</strong> → <strong>向智能体下达指令或运行程序的文件</strong>；对话中的 <code translate="no">/trust</code>；手机上也可在对话详情的<strong>命令</strong>中更改。<strong>重新查看</strong>会清除之前的决定</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.zh.html">终端聊天</a></th><td><code translate="no">/trust</code></td></tr>
+<tr><th scope="row">命令行</th><td>在文件夹中运行 <code translate="no">openprogram projects trust</code>；加上 <code translate="no">--yes</code>、<code translate="no">--always</code>、<code translate="no">--never</code> 或 <code translate="no">--reset</code> 则不再提问。<code translate="no">--yes --only FILE</code> 只使用该文件，不使用其余文件</td></tr>
+<tr><th scope="row">所有文件夹</th><td><strong>设置</strong> → <strong>权限</strong> → <strong>查看新文件夹中的文件</strong>可以关闭此功能</td></tr>
+</tbody>
+</table>
+<p><code translate="no">openprogram -p</code> 无法提问：它不使用这些文件，并在标准错误中列出它们。在每个文件夹都属于您的电脑上，例如构建服务器，请设置 <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code>。聊天渠道和 iPhone 应用没有查看步骤；请先在 App 或浏览器中作出决定。安装在另一台机器上的外部智能体会直接读取那里的文件，不经过查看。</p>

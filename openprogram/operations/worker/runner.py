@@ -1100,6 +1100,12 @@ def _after_bind() -> None:
         services_ready.mark_ready()
 
 
+def _keep_storage_limits() -> None:
+    from openprogram.operations.storage import limits
+
+    limits.apply()
+
+
 def _start_programs_watcher() -> None:
     """Watch for installed harnesses once the first page has loaded.
 
@@ -1240,7 +1246,7 @@ def run_foreground() -> int:
         try:
             from openprogram.state.store.session.files.tool_output_collection import start_daily
             from openprogram.operations.convert_records import any_left
-            start_daily(any_left)
+            start_daily(any_left, also=_keep_storage_limits)
         except Exception as exc:  # noqa: BLE001
             worker_print(f"tool output collection failed to start: {type(exc).__name__}")
 

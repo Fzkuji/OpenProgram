@@ -5,12 +5,19 @@ export function filterTasks(tasks, filter, search) {
   return tasks.filter((task) => {
     if (filter !== "all" && task.type !== filter) return false;
     if (!query) return true;
-    return [task.title, task.prompt, task.command, task.watch, task.reminder, task.cron]
+    return [task.title, task.prompt, task.command, task.watch, task.reminder, task.cron, ...eventTexts(task.event)]
       .filter(Boolean)
       .join(" ")
       .toLowerCase()
       .includes(query);
   });
+}
+
+/** What an event task looks at and its filter, for the search. */
+function eventTexts(event) {
+  if (!event) return [];
+  return [event.kind, event.path, event.url, event.repository, event.service?.server, event.channel,
+    event.from, event.subject, event.contains, event.pattern];
 }
 
 export function taskCounts(tasks) {
@@ -109,7 +116,8 @@ export function cronOccurrences(expression, start, end, limit = 200) {
  *  task runs at none of them, so it stays off the calendar until resumed:
  *  one paused six-hourly monitor would otherwise bury every day's real runs. */
 export function taskOccurrences(task, start, end, limit = 200) {
-  if (!task || task.type === "webhook" || task.enabled === false || limit <= 0) return [];
+  // The cron of an event task says when it looks, not when it runs.
+  if (!task || task.type === "webhook" || task.type === "event" || task.enabled === false || limit <= 0) return [];
   if (task.type === "once") {
     if (!task.run_at) return [];
     const at = new Date(task.run_at);
@@ -158,7 +166,7 @@ export function calendarEntries(tasks, start, end, { perTask = 200, total = 2000
 
 /** How many of the tasks the calendar can place (active, not webhooks). */
 export function calendarTaskCount(tasks) {
-  return tasks.filter((task) => task.type !== "webhook" && task.enabled !== false).length;
+  return tasks.filter((task) => task.type !== "webhook" && task.type !== "event" && task.enabled !== false).length;
 }
 
 /** How many tasks are webhooks (run when called, never placed on the calendar). */
@@ -166,10 +174,15 @@ export function calendarWebhookCount(tasks) {
   return tasks.filter((task) => task.type === "webhook").length;
 }
 
+/** How many tasks start on events; like webhooks they have no time on the calendar. */
+export function calendarEventCount(tasks) {
+  return tasks.filter((task) => task.type === "event").length;
+}
+
 /** How many non-webhook tasks are paused (stay off the calendar until resumed).
  *  Fired one-time tasks (ran / failed / missed) cannot be resumed and are excluded. */
 export function calendarPausedCount(tasks) {
-  return tasks.filter((task) => task.type !== "webhook" && taskState(task) === "paused").length;
+  return tasks.filter((task) => task.type !== "webhook" && task.type !== "event" && taskState(task) === "paused").length;
 }
 
 /** Counts of tasks hidden from the calendar, separated by reason. */
@@ -207,7 +220,7 @@ export function formFromTask(task) {
     type: task.type || "recurring",
     prompt: task.prompt || "",
     runAt,
-    cron: task.cron || "0 9 * * *",
+    cron: task.type === "event" ? task.cron || "" : task.cron || "0 9 * * *",
     memoryId: task.memory_refs?.[0]?.memory_id || "",
   };
   if (typeof task.reminder === "string") {
@@ -215,6 +228,10 @@ export function formFromTask(task) {
   }
   if (typeof task.command === "string") {
     form.command = task.command;
+  }
+  if (task.type === "event") {
+    form.event = { ...task.event };
+    form.body = typeof task.reminder === "string" ? "reminder" : "prompt";
   }
   if (task.type === "monitor" || typeof task.watch === "string") {
     form.watch = task.watch || "";
@@ -225,16 +242,21 @@ export function formFromTask(task) {
 /**
  * What the page sends for a form: everything for a new task; for an existing
  * one only what the server lets change (its type and the kind of its body stay).
- * @param {{title: string, type: string, prompt: string, reminder?: string, command?: string, runAt: string, cron: string, watch?: string}} form
+ * @param {{title: string, type: string, prompt: string, reminder?: string, command?: string, runAt: string, cron: string, watch?: string, event?: object, body?: string}} form
  * @param {{workspace_id: string, memory_id: string} | undefined} memoryRef
  * @param {{type?: string, prompt?: string, reminder?: string, command?: string, watch?: string} | null} [existing]
  */
 export function taskPayload(form, memoryRef, existing = null) {
   const schedule = form.type === "once"
     ? { run_at: form.runAt ? new Date(form.runAt).toISOString() : "" }
-    : { cron: form.cron };
+    : form.type === "event"
+      ? { event: Object.fromEntries(Object.entries(form.event ?? {}).filter(([, value]) => value !== undefined && value !== "" && value !== false)), cron: form.cron.trim() }
+      : { cron: form.cron };
   const memory_refs = memoryRef ? [{ workspace_id: memoryRef.workspace_id, memory_id: memoryRef.memory_id }] : [];
   const watch = typeof form.watch === "string" ? form.watch.trim() : "";
+  if (!existing && form.type === "event" && form.body === "reminder") {
+    return { title: form.title, type: form.type, reminder: form.reminder, ...schedule };
+  }
   if (!existing) {
     return {
       title: form.title,

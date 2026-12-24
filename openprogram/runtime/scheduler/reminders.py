@@ -76,9 +76,18 @@ def fire(entry: dict[str, Any], spec: dict[str, Any], event: dict[str, Any] | No
         payload["origin_execution_id"] = spec["origin_execution_id"]
     if event:
         payload["event"] = {"source": str(event.get("source") or ""), "text": str(event.get("text") or "")}
+        # What happened, for the person to read; a wake gets it inside the event's text, as data.
+        titles = [str(title) for title in event.get("titles") or []]
+        if titles:
+            payload["happened"] = titles[:5] + ([f"+{len(titles) - 5}"] if len(titles) > 5 else [])
     metadata = {"session": payload["session_id"]} if payload["session_id"] else {}
     get_event_bus().emit(make_event(EVENT, "system", payload, metadata))
     return payload
+
+
+def shown_text(payload: dict[str, Any]) -> str:
+    """The reminder as the person sees it: its message, and the titles of what it is about."""
+    return "\n".join([str(payload["message"]), *(f"• {title}" for title in payload.get("happened") or [])])
 
 
 def shown(notice_id: str) -> None:
@@ -284,6 +293,15 @@ def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
     # stays taken past the wait, the reminder is delivered without a turn.
     from openprogram.runtime.conversation.run_control.priority import pending_wake
 
+    automation = "reminder"
+    if payload.get("event"):
+        from openprogram.runtime.permissions.identity import FROM_EVENT
+        from openprogram.runtime.scheduler import event_sources, worker
+
+        worker.note_outside_text(session_id, payload["event"])
+        if payload["event"].get("source") in event_sources.KINDS:
+            automation = FROM_EVENT  # work from text the owner did not write, as in an event task's own run
+
     def allowed() -> bool:
         current = _session(session_id)
         return bool(current and not current.get("archived") and _origin_allows_wake(payload))
@@ -293,11 +311,11 @@ def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
         started = start_owner_turn_when_free(
             session_id, str(session.get("agent_id") or payload["agent_id"]), wake_text(payload),
             wait_s=WAKE_WAIT_S, poll_s=_POLL_S, name=f"reminder-{payload['task_id']}",
-            reason_code="reminder_activation_failed", on_done=done, automation="reminder",
+            reason_code="reminder_activation_failed", on_done=done, automation=automation,
             msg_id=owner, give_up_when=give_up)
     if started is None:
         _log.info("reminder delivered without waking the agent in %s", session_id)
-        _send_to_channel(session, f"⏰ {payload['message']}")
+        _send_to_channel(session, f"⏰ {shown_text(payload)}")
 
 
 def deliver(event: Any) -> None:
@@ -309,16 +327,16 @@ def deliver(event: Any) -> None:
     # Nobody reads an archived conversation; the reminder itself still arrives.
     wake = bool(payload.get("wake") and session and not session.get("archived")
                 and _origin_allows_wake(payload))
-    notify_unless_shown(event.id, "OpenProgram ⏰", payload["message"])
+    notify_unless_shown(event.id, "OpenProgram ⏰", shown_text(payload))
     emit_ws_frame({"type": "reminder", "data": {
-        **{key: value for key, value in payload.items() if key != "origin_execution_id"},
-        "id": event.id, "wake": wake,
+        **{key: value for key, value in payload.items() if key not in ("origin_execution_id", "happened")},
+        "message": shown_text(payload), "id": event.id, "wake": wake,
         "session_id": payload.get("session_id") if session else "",
     }})
     if wake:
         target, name = (lambda: _wake(payload, session)), "reminder-wake"
     else:
-        target, name = (lambda: _send_to_channel(session, f"⏰ {payload['message']}")), "reminder-send"
+        target, name = (lambda: _send_to_channel(session, f"⏰ {shown_text(payload)}")), "reminder-send"
     threading.Thread(target=target, name=name, daemon=True).start()
 
 

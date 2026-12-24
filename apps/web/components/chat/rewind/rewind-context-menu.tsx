@@ -14,6 +14,7 @@ import { MenuOptionContent } from "@/components/ui/menu/option-content";
 import { ITEM_TWO_LINE } from "@/components/ui/menu/menu-styles";
 import { useSessionStore, type ChatMsg } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { nativeMenus } from "@/lib/mobile/native-menu";
 import { forkFromMessage, requestRewind } from "@/lib/chat/rewind/rewind-actions";
 import { forkDisabledReason, isRewindable } from "@/lib/chat/rewind/rewind-logic";
@@ -31,6 +32,7 @@ export function RewindContextMenu({ msg, sessionId, enabled, children }: {
   children: ReactElement;
 }) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   const cause = useRewindDisabled(sessionId);
   const allowed = useRewindAllowed(sessionId);
   const forkCause = useForkDisabled(sessionId, msg.id);
@@ -62,7 +64,7 @@ export function RewindContextMenu({ msg, sessionId, enabled, children }: {
           onSelect={() => void forkFromMessage(sessionId, msg.id)}
         >
           <MenuOptionContent
-            label={text("Fork from here", "从这里分叉")}
+            label={simple ? text("New chat from here", "从这里开启新对话") : text("Fork from here", "从这里分叉")}
             description={forkReason ?? text("Starts a new conversation, keeps this one", "开启新对话，保留这段对话")}
           />
         </ContextMenuItem>

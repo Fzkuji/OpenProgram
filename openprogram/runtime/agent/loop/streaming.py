@@ -488,7 +488,8 @@ def _build_stream_dispatch(
 
             fallbacks = _compatible_fallback_models(
                 config, context, structured_plan,
-                _with_backups(config.backup_models, resolve_fallback_models(config.model)),
+                [] if config.only_this_model
+                else _with_backups(config.backup_models, resolve_fallback_models(config.model)),
                 resolve_api_provider_snapshot,
                 dispatch_snapshots,
             )

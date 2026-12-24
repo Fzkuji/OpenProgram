@@ -28,7 +28,7 @@ description: 一行说明什么时候该用它——模型靠这句话做匹配�
 <tr><th scope="row">项目</th><td><code translate="no">&lt;project&gt;/skills/</code>，给该项目的对话用；命令行用当前所在文件夹</td></tr>
 </tbody></table>
 <h3 id="project-skills">随项目而来的技能</h3>
-<p>项目的技能由写这个仓库的人编写，所以在你信任它之前，Agent 用不到它。从该项目的对话打开<strong>技能</strong>，点<strong>阅读并信任</strong>，读过原文后点<strong>信任这个技能</strong>。</p>
+<p>项目的技能由写这个仓库的人编写，所以在你信任它之前，Agent 用不到它。从该项目的对话打开<strong>技能</strong>，点<strong>阅读并信任</strong>，读过原文后点<strong>信任这个技能</strong>。首次打开的文件夹，<a href="folder-trust.zh.html">查看其中的文件</a>时也会询问它的技能。</p>
 <p>在终端里，在项目文件夹中运行 <code translate="no">openprogram skills trust &lt;name&gt;</code>。文件变化后（例如拉取之后），技能重新等待你的信任。<code translate="no">SKILL.md</code> 旁边的文件不检查。</p>
 <h3 id="built-in-skills">内置技能：Office 文件</h3>
 <p><code translate="no">office-files</code> 生成 Word、Excel、PowerPoint 和 PDF 文件：直接要一份报告、工作簿、演示文稿或 PDF。它的脚本不需要安装任何东西，能写 Word 的标题、列表、表格和页码，Excel 的公式、数字格式和图表，PowerPoint 的版式、图表和演讲者备注。</p>
@@ -52,20 +52,7 @@ description: 一行说明什么时候该用它——模型靠这句话做匹配�
 <tr><th scope="row"><code translate="no">/skill &lt;name&gt; [request]</code></th><td>运行一轮。模型先读文件再看你的请求，对话显示你输入的内容。<code translate="no">allowed-tools</code> 限制该轮工具。未知、歧义或被屏蔽的名字会收到回复，不运行。</td></tr>
 </tbody></table>
 <h2 id="把做过的事存成-routine">Routine</h2>
-<p>对 Agent 说“把这个存成 routine”“每周一 9 点做这个”或“以后就这样做”。<code translate="no">save_routine</code> 工具写入 <code translate="no">~/.openprogram/skills/routines/&lt;name&gt;/SKILL.md</code>：</p>
-<ul>
-<li>一行描述，下次能认出请求；</li>
-<li>实际做过的步骤，不看原对话也能重复；</li>
-<li>你的修正，作为优先于步骤的规则。</li>
-</ul>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>
-<tbody>
-<tr><th scope="row">定时</th><td>要求时，在同一对话建一个重复的<a href="reminders.zh.html">唤醒 Agent 的提醒</a>。每次以“Run the saved routine <code translate="no">routines/&lt;name&gt;</code>”开始。保存时的回复给出下次运行时间。</td></tr>
-<tr><th scope="row">修正</th><td>“下次去掉机器人账号”，运行中或事后都行。以同名保存会重写该技能、加入修正、保留定时；之前的修正保留。</td></tr>
-<tr><th scope="row">管理</th><td>普通技能：<code translate="no">openprogram skills list</code>、<code translate="no">/skill &lt;name&gt;</code>，也可手动编辑或删除文件。在<strong>任务</strong> → <strong>定时任务</strong>暂停或取消定时，或让 Agent 做。</td></tr>
-<tr><th scope="row">谁可以</th><td>只有所有者或替所有者工作的 Agent 能安排。</td></tr>
-</tbody></table>
+<p>做完的工作可以成为一个技能：对话菜单里的<strong>存为 routine</strong> 把输入、步骤和检查写入 <code translate="no">~/.openprogram/skills/routines/&lt;name&gt;/SKILL.md</code>。<strong>Routines</strong> 标签用来运行、修改、定时和分享它们：<a href="routines.zh.html">Routine</a>。</p>
 <h2 id="management-commands">命令</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">效果</th></tr></thead>

@@ -10,11 +10,11 @@ treats ``None`` as "recording is not enabled": the recording routes answer
 Members:
 
 - ``TAG``, ``MAX_SECONDS``, ``PURPOSES``, ``RecordingError``: the message
-  tag, the time limit, the purposes (``workflow``, ``context``) and the
+  tag, the time limit, the purposes (``workflow``, ``context``, ``routine``) and the
   error a missing or refused recording raises.
 - ``TOPIC``: the change topic a recording's status is signalled on, keyed
   by its id (:mod:`openprogram.host._platform.changes`).
-- ``start(purpose)``, ``get(id)``, ``active()``, ``directory_of(id)``:
+- ``start(purpose, source)``, ``get(id)``, ``active()``, ``discard(id)``, ``directory_of(id)``:
   the recording life cycle (``session``).
 - ``summary(directory)``, ``compose(directory)``, ``step_rows(directory)``:
   a finished recording as the composer card, the message text with its
@@ -45,8 +45,8 @@ class WorkflowRecordingService:
         return session.support()
 
     @staticmethod
-    def start(purpose: str = "workflow") -> session.Recording:
-        return session.start(purpose)
+    def start(purpose: str = "workflow", source: str = "screen") -> session.Recording:
+        return session.start(purpose, source=source)
 
     @staticmethod
     def get(recording_id: str) -> session.Recording | None:
@@ -55,6 +55,10 @@ class WorkflowRecordingService:
     @staticmethod
     def active() -> session.Recording | None:
         return session.active()
+
+    @staticmethod
+    def discard(recording_id: str) -> None:
+        session.discard(recording_id)
 
     @staticmethod
     def directory_of(recording_id: str) -> Path:

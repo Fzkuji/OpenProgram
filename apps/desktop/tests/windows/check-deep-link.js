@@ -48,15 +48,18 @@ assert.equal(parseOpenSessionArg(["OpenProgram", "--flag"]), null);
 // main.js: a session opens in an App window that has a page, otherwise with the next start URL.
 {
   const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "..", "main.js"), "utf8");
-  const code = ["appWindows", "openSessionInMainWindow"].map((name) => {
+  const code = ["fullWindows", "openSessionInMainWindow"].map((name) => {
     const start = source.indexOf(`function ${name}(`);
     assert.ok(start >= 0, name);
     return source.slice(start, source.indexOf("\n}\n", start) + 3);
   }).join("\n");
-  const open = (windows, helpers = []) => new Function("windows", "BrowserWindow", "OPEN_SESSION_ID", "isErrorPageUrl",
+  const made = [];
+  const open = (windows, helpers = [], ids = ["main"]) => new Function("windows", "BrowserWindow", "OPEN_SESSION_ID", "isErrorPageUrl",
+    "isSmallWindow", "app", "ensureMainWindow",
     `let pendingOpenSessionId = null;\n${code}\nopenSessionInMainWindow("s1"); return pendingOpenSessionId;`)(
-    new Map(windows.map((win, index) => [index ? `w${index}` : "main", { win }])),
-    { getAllWindows: () => [...helpers, ...windows] }, /^s\d$/, (url) => url === "error");
+    new Map(windows.map((win, index) => [ids[index] || `w${index}`, { id: ids[index] || `w${index}`, win }])),
+    { getAllWindows: () => [...helpers, ...windows] }, /^s\d$/, (url) => url === "error",
+    (id) => id.startsWith("window-small-"), { isReady: () => true }, () => { made.push("main"); });
   const win = (url) => ({
     sent: [], shown: false,
     isDestroyed: () => false, isMinimized: () => false, focus() {},
@@ -68,6 +71,11 @@ assert.equal(parseOpenSessionArg(["OpenProgram", "--flag"]), null);
   const loaded = make("http://127.0.0.1:18100/chat");
   assert.equal(open([loaded]), null);
   assert.deepEqual(loaded.sent, [["attention:open-session", "s1"]]);
+
+  const smallOne = make("http://127.0.0.1:18100/chat");
+  assert.deepEqual(made, []);
+  assert.equal(open([smallOne], [], ["window-small-1"]), "s1", "a small window keeps its conversation");
+  assert.deepEqual([smallOne.sent, made], [[], ["main"]], "the main window opens with it");
 
   const starting = make("");
   assert.equal(open([starting]), "s1", "a window with no page yet takes it with its start URL");

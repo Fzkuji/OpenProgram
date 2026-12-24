@@ -1,7 +1,7 @@
 <title>录制工作流</title>
 <meta name="description" content="在 Mac 上做一遍任务，OpenProgram 录下来，Agent 把它变成 Workflow。">
 <h1>录制工作流</h1>
-<p>在任意一个或多个应用里做一遍任务，聊天 Agent 把录制变成 Workflow。</p>
+<p>在任意一个或多个应用里做一遍任务，聊天 Agent 把录制变成 Workflow。网页上的任务可以在任何系统的 App 浏览器里<a href="../routines.zh.html#show-once">演示一遍</a>，结果是一个 routine。</p>
 <h2 id="before-you-start">需要</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">条件</th><th scope="col">说明</th></tr></thead>
@@ -39,7 +39,7 @@
 </tbody></table>
 <p class="note">存于 <code translate="no">~/.openprogram/recordings/&lt;id&gt;/</code>：<code translate="no">session.json</code>、<code translate="no">events.jsonl</code>（每步一行）、<code translate="no">images/</code>。发送时步骤列表和最多 12 张截图交给模型，和其他消息内容一样。随时可删文件夹，卡片会显示录制已不在。</p>
 <h2 id="recording-as-context">作为上下文的录制</h2>
-<p>用途是 <code translate="no">context</code> 而不是 <code translate="no">workflow</code> 时，Agent 只把它作为这条消息的上下文，除非你要求否则不写 Workflow。开始对话框按 Workflow 录制；<code translate="no">context</code> 来自 <code translate="no">POST /api/recordings</code>，内容 <code translate="no">{"purpose": "context"}</code>。</p>
+<p>用途是 <code translate="no">context</code> 而不是 <code translate="no">workflow</code> 时，Agent 只把它作为这条消息的上下文，除非你要求否则不写 Workflow。开始对话框按 Workflow 录制；<code translate="no">context</code> 来自 <code translate="no">POST /api/recordings</code>，内容 <code translate="no">{"purpose": "context"}</code>。用途 <code translate="no">routine</code> 要求写成 <a href="../routines.zh.html">routine</a>，“演示一遍”用的就是它。</p>
 <h2 id="tips">提示</h2>
 <ul>
 <li>一次录一个任务，从平时的起点开始。</li>

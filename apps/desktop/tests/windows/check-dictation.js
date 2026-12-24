@@ -106,7 +106,7 @@ async function main() {
 
   // Dictating: the box never takes the keyboard, and the text goes where the cursor is.
   await box.dictation.press("dictate");
-  assert.deepEqual(box.run(), { id: 1, mode: "dictate", app: "Notepad", selection: "", copied: false, refused: "" });
+  assert.deepEqual(box.run(), { id: 1, mode: "dictate", app: "Notepad", selection: "", copied: false, typed: false, refused: "" });
   assert.equal(box.window().url, "http://127.0.0.1:18200/menu-overlay/dictation");
   assert.equal(box.window().focusable, false);
   assert.deepEqual(box.log, ["showInactive"]);
@@ -149,6 +149,13 @@ async function main() {
   assert.deepEqual(box.posted, [["/api/dictation/insert",
     { text: "new text\n", window: 42, selection: "old text\n", paste: true }]]);
   assert.deepEqual(box.log.slice(2, 4), ["hide", "insert"]);
+
+  // From the toolbar for selected text: what it has read is used as it is, and the microphone waits for its button.
+  box = setup({ target: { selection: "read again" } });
+  await box.dictation.rewrite({ window: 7, app: "Word", selection: "given" });
+  assert.deepEqual([box.run().selection, box.run().app, box.run().typed], ["given", "Word", true]);
+  assert.equal(await box.insert("new"), null);
+  assert.equal(box.posted[0][1].window, 7);
 
   // Without a reported selection the copied text stands in, and the result is copied, not written.
   box = setup({ copied: "copied text" });

@@ -853,7 +853,8 @@ class AsyncSession:
         ``on_approval`` decides each approval: return ``True`` (approve
         once), ``False`` (deny), or a scope string such as ``"always"``.
         ``on_question`` returns the answer to a question, ``None`` to
-        decline it. Without either handler the turn runs non-interactively
+        decline it; the protected form for a password is declined without
+        asking it. Without either handler the turn runs non-interactively
         (``interactive=False``). ``on_text`` receives the reply's text as it
         streams. Other keywords are :meth:`send`'s.
         """
@@ -870,7 +871,8 @@ class AsyncSession:
                 else:
                     await event.deny()
             elif isinstance(event, ev.Question):
-                answer = await _maybe_await(on_question(event)) if on_question is not None else None
+                asks = on_question is not None and event.kind != ev.PROTECTED_FORM
+                answer = await _maybe_await(on_question(event)) if asks else None
                 if answer is None:
                     await event.decline()
                 else:

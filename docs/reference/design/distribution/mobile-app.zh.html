@@ -87,6 +87,7 @@
 <tr><th scope="row">权限审批与提问</th><td>以 Telegram 机器人消息配原生内联键盘（<code translate="no">replyInlineMarkup</code> 与 <code translate="no">messages.getBotCallbackAnswer</code>）渲染：点击允许一次、本对话允许、始终允许、选项或拒绝会通过 <code translate="no">execution.wait.answer</code> / <code translate="no">execution.wait.decline</code> 回传，并以“正在发送…”替换按钮。Worker 以 <code translate="no">generation</code> 读取等待的代次；仅在这两条命令中，也接受已发布版本使用的字段名 <code translate="no">wait_generation</code></td></tr>
 <tr><th scope="row">回答的结果</th><td><code translate="no">execution.command.updated</code> 按 <code translate="no">command_id</code> 对应到该命令并报告 accepted 或 applied 后，才显示为已处理。被拒绝或 30 秒内没有结果时，按钮连同原因一起恢复；电脑上已不再等待的请求显示为已结束，不带按钮。重新连接后，未得到结果的命令以同一 id 再次发送。这些命令和消息的字段来自生成的 <code translate="no">Wire</code> 类型（<a href="../ui/transcript-model/wire.zh.html#frame-definition">定义</a>）。</td></tr>
 <tr><th scope="row">对话设置、改动与文件</th><td>从话题/项目资料页或机器人命令（<code translate="no">/settings</code>、<code translate="no">/changes</code>、<code translate="no">/files</code>）推入 Telegram 原生 <code translate="no">ItemListController</code> 页面：切换执行器、模型、智能体、思考强度、权限与开关，查看工作区 Diff 与项目文件。OpenProgram 全局设置从 设置 → OpenProgram 设置 进入</td></tr>
+<tr><th scope="row">分享与导出</th><td><code translate="no">/share</code>、<code translate="no">/export</code> 和对话设置的最后两行：系统提示框询问<a href="../ui/share-by-link.zh.html">链接</a>包含什么、谁可以打开、有效期和密码，地址或导出的文件交给系统分享菜单</td></tr>
 <tr><th scope="row">语言</th><td>设置 → 语言 列出英文和简体中文；语言下载由 App 用自带的文案回答。系统是中文的手机一开始就是中文</td></tr>
 </tbody>
 </table>

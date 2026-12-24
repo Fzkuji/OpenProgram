@@ -1,0 +1,130 @@
+<title>A person's own computers</title>
+<meta name="description" content="How paired computers keep the same setup by a three-way comparison of items, and how a conversation moves between them with its record, files and project.">
+<h1>A person's own computers</h1>
+<p>Two paired computers can keep the same setup, and a conversation can move from one to the other. Both go directly between the two Workers, over the device credential of <a href="remote-openprogram.html">pairing</a>. For what a person does and sees, read <a href="../../../interfaces/your-computers.html">Your computers</a>.</p>
+
+<h2 id="who">Which computers, and who does the work</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
+<tbody>
+<tr><th scope="row">What is an own computer?</th><td>A machine of kind <code translate="no">openprogram</code>: this computer holds a device credential of it, with its owner's access. A computer known only to the mesh has the limited rights of a mesh node and is not one</td></tr>
+<tr><th scope="row">Which side works?</th><td>The one that holds the credential, in both directions. The other side only answers requests, so one pairing is enough and the two never work against each other</td></tr>
+<tr><th scope="row">Both hold a credential?</th><td>The side that turned it on first does the work; the other is refused with <code translate="no">other_side</code></td></tr>
+<tr><th scope="row">Who may start it?</th><td>The owner on this computer. The routes a page uses are not forwarded to another machine; the answering routes need the owner's scope</td></tr>
+</tbody>
+</table>
+
+<h2 id="parts">Parts</h2>
+<p>All of it is <code translate="no">openprogram/operations/own_computers/</code>; routes, command line and automatic runs call it.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Module</th><th scope="col">Work</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">items</code></th><td>What can be shared, read and written one item at a time, and why an item stays</td></tr>
+<tr><th scope="row"><code translate="no">sharing</code> <code translate="no">answers</code></th><td>Comparing, carrying out and undoing on the working side; the answers of the other one</td></tr>
+<tr><th scope="row"><code translate="no">conversation</code> <code translate="no">project_files</code></th><td>A conversation as one file, and the Git state or files of its project as another</td></tr>
+<tr><th scope="row"><code translate="no">departures</code> <code translate="no">arrivals</code> <code translate="no">moves</code></th><td>Handing over, receiving, and the move that joins the two</td></tr>
+<tr><th scope="row"><code translate="no">kept</code> <code translate="no">computer</code></th><td>The stored state; the requests to the other computer</td></tr>
+</tbody>
+</table>
+
+<h2 id="setup">The same setup</h2>
+<p>An item is one setting, one skill folder, one command file, one MCP server, one instruction file, one model service or one key. For each item the working side stores the digest both computers had last, the <em>base</em>. It then compares three values: here, there and base.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Changed since the base</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">Here only</th><td>Sent; a removal is a change too</td></tr>
+<tr><th scope="row">There only</th><td>Fetched</td></tr>
+<tr><th scope="row">On both, or no base and different</th><td>Waits for a choice. No time stamp decides, because the clocks of two computers differ</td></tr>
+<tr><th scope="row">No base and on one side only</th><td>Goes to the side without it, never a removal</td></tr>
+</tbody>
+</table>
+<p>Digests are compared first; contents go only for items that change. An item is written only if its digest is still the one that was compared, so a change made meanwhile is kept and waits for the next run.</p>
+<p>Removals wait for a look when there are more than ten, or three or more and none of their kind is left, because a lost folder looks like a removal. A comparison the person has seen carries them out.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Which settings</th><td>Every setting is in the shared or in the own list of <code translate="no">items</code>; a test fails for one that is in neither</td></tr>
+<tr><th scope="row">Two versions</th><td>Each side names the settings it knows. One that only the newer side has stays, so its absence is no removal</td></tr>
+<tr><th scope="row">A file that cannot be read</th><td>Its kind is left out of the run on both sides and named in <code translate="no">notices</code>; the base stays as it was</td></tr>
+<tr><th scope="row">Links</th><td>Nothing is written through a link in the skills or commands folder. <code translate="no">AGENTS.md</code> behind a link is written where it is kept</td></tr>
+<tr><th scope="row">Hooks</th><td>Stay when one names a program by a path that is not on the receiving side</td></tr>
+<tr><th scope="row">Secrets in items</th><td>An MCP server goes without its secret values, whose names are listed. A text that holds a recognized key stays until keys are shared</td></tr>
+<tr><th scope="row">Keys</th><td>Three conditions: chosen here, <code translate="no">own_computers.give_keys</code> on there, and https or loopback. The answering side checks its setting itself. Sign-ins are never offered: two computers renewing one sign-in would invalidate each other's</td></tr>
+<tr><th scope="row">Undo</th><td>Each run stores what it replaced, on each side for that side. Undo writes back only items that still have the value the run wrote, and marks them as kept different</td></tr>
+<tr><th scope="row">When</th><td>On connecting, five seconds after the last change of a shared topic, and every five minutes while connected. Without a pairing that shares, no task runs</td></tr>
+</tbody>
+</table>
+
+<h2 id="move">Moving a conversation</h2>
+<ol class="flow fig-narrow">
+  <li><strong>Plan</strong><small>What goes along, what stays, where the project can go; writes nothing</small></li>
+  <li><strong>Pack</strong><small>The conversation, and the commits the other side does not have</small></li>
+  <li><strong>Transfer</strong><small>Parts of 8 MB; a broken move goes on from the parts that arrived</small></li>
+  <li><strong>Place</strong><small>The conversation under a new id, then its project</small></li>
+  <li class="flow-end"><strong>Leave</strong><small>The source is archived and names the new place</small></li>
+</ol>
+<p>The source is archived only after the other side has confirmed. Finishing twice gives the same result, so a lost answer is asked for again, also by Cancel, which refuses when the conversation is there.</p>
+<p>What a finish that ended with its process left half made is removed by the next one. Trying again packs anew when a message or a file changed. If the source got new messages meanwhile, it is not archived, and the outcome says so.</p>
+
+<h3 id="conversation">The conversation</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Form</th><td>A ZIP file of record lines and stored files, by the export of the <a href="../runtime/README.html">record store</a>. Fields, spaces and documents are named in lists; anything else stays</td></tr>
+<tr><th scope="row">Folders in messages</th><td>The conversation's own file folder is replaced by a mark, and by the local folder with the local separator on arrival. Other paths stay as they were said</td></tr>
+<tr><th scope="row">What does not fit</th><td>A model, agent or permission mode the computer does not have is replaced by its default. The session of an outside agent stays; it gets the history as text</td></tr>
+<tr><th scope="row">The agent</th><td>Is told once, with the next message, the new computer, system and folder</td></tr>
+<tr><th scope="row">Coming back</th><td>The archived copy is removed only if the returning conversation contains every one of its messages</td></tr>
+</tbody>
+</table>
+
+<h3 id="project">The project</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Packing</th><td>A temporary bare repository borrows the objects of the project. Uncommitted and untracked files become a commit there, and a Git bundle takes it with the branch, without the commits the other side names. The project's index, refs and hooks are not touched</td></tr>
+<tr><th scope="row">Left out</th><td>Repositories inside the folder, stashes, other branches, and what Git ignores. More than 4 GB in uncommitted files is refused before anything is packed</td></tr>
+<tr><th scope="row">Ignored files by choice</th><td>Single files up to 1 MB, at most 40, and the project's own commands in <code translate="no">.openprogram</code>. They go in a package of their own, only over https or loopback, and are written only where no file is</td></tr>
+<tr><th scope="row">Trust</th><td>An answer about the project's own instructions and commands holds there for the files that came along. A project that was there keeps its answer about its other files</td></tr>
+<tr><th scope="row">Same project there</th><td>Found by the first commits of its history, not by folder name</td></tr>
+<tr><th scope="row"><code translate="no">forward</code></th><td>Only without changes there, on the same branch, and when its commit is an ancestor. Checked again right before writing</td></tr>
+<tr><th scope="row"><code translate="no">worktree</code></th><td>A new branch and folder beside the project</td></tr>
+<tr><th scope="row"><code translate="no">new</code></th><td>A new or empty folder, with the branch and the remote addresses without their credentials. A folder that exists and has content is refused</td></tr>
+<tr><th scope="row">Without Git</th><td>The files go as one commit, and the new folder has a Git history with that commit. Coming back, they replace the first folder only if nothing in it changed since</td></tr>
+</tbody>
+</table>
+<p>Uncommitted files are uncommitted again after arrival. Repository hooks and filters of the source are not taken over.</p>
+
+<h2 id="state">Stored state</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Place</th><th scope="col">Holds</th><th scope="col">In a backup</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">own-computers.json</code></th><td>Per computer: on or off, what is shared, the base digests, the last outcome</td><td>Yes</td></tr>
+<tr><th scope="row"><code translate="no">own-computers/runs</code></th><td>The last 20 runs, with what they replaced</td><td>No</td></tr>
+<tr><th scope="row"><code translate="no">own-computers/moves</code> <code translate="no">arriving</code> <code translate="no">leaving</code></th><td>Moves, kept for 30 days, and the parts under way, kept for seven</td><td>No</td></tr>
+<tr><th scope="row">Session fields</th><td><code translate="no">continued_on</code> and <code translate="no">continued_from</code></td><td>With the conversation</td></tr>
+</tbody>
+</table>
+
+<h2 id="decisions">Decisions</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Not chosen</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">An account or a storage service in between</th><td>OpenProgram runs no service, and a service would hold the contents</td></tr>
+<tr><th scope="row">The newest change wins</th><td>It loses the other change without a word, and clocks differ</td></tr>
+<tr><th scope="row">One conversation written on both computers</th><td>Running commands, files and permissions belong to one computer. To follow it live, open it on its computer</td></tr>
+<tr><th scope="row">Several conversations in one move</th><td>Each move decides where its project goes, and two conversations of one project would want the same place</td></tr>
+<tr><th scope="row">Further folders of a conversation</th><td>Each is a project with a place and changes of its own there. The plan names them, and they are added again there</td></tr>
+<tr><th scope="row">Agents a person made</th><td>Their memory, always-on work and chat apps belong to one computer, and would run twice</td></tr>
+<tr><th scope="row">Pushing a branch to the Git host</th><td>It needs a remote and publishes unfinished work</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">Implementation status</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
+<tbody>
+<tr><th scope="row">Implemented</th><td>The same setup and moved conversations, in the web page, the desktop App, the phone layout, the terminal interface and the command line</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="remote-openprogram.html">Remote OpenProgram machines</a> · <a href="../../../interfaces/your-computers.html">Your computers</a></p>

@@ -28,6 +28,19 @@ class Attachment(TypedDict):
     source_path: NotRequired[str]
 
 
+class CompareColumn(TypedDict):
+    # ``provider/model``.
+    model: str
+    effort: NotRequired[str]
+
+
+class CompareRequest(TypedDict):
+    """Two to four models that answer the message, each on a branch of its own."""
+
+    columns: list[CompareColumn]
+    tools: NotRequired[Literal["none", "read_only"]]
+
+
 class ChatCommand(TypedDict):
     """One message to an Agent. The Worker ignores a field it does not know."""
 
@@ -59,11 +72,14 @@ class ChatCommand(TypedDict):
     sandbox_enabled: NotRequired[bool]
     service_tier: NotRequired[str]
     additional_working_dirs: NotRequired[list[Any]]
+    # The knowledge collections chosen for a draft, by id. Sent with its first message.
+    knowledge: NotRequired[list[str]]
     # Settings of this turn only.
     turn_model: NotRequired[str]
     turn_effort: NotRequired[str]
     turn_permission_mode: NotRequired[str]
     turn_no_web: NotRequired[bool]
+    compare: NotRequired[CompareRequest]
     interaction: NotRequired[Literal["non-interactive"]]
     response_format: NotRequired[Any]
     max_iterations: NotRequired[int]
@@ -269,6 +285,35 @@ class CommandUpdate(TypedDict):
     type: NotRequired[Literal["execution.command.updated"]]
 
 
+class SecureFormField(TypedDict):
+    name: str
+    label: str
+    # ``password``, ``pin``, ``code``, or ``text`` for one that may be read on the screen.
+    kind: str
+    max_length: NotRequired[int]
+
+
+class SecureForm(TypedDict):
+    """What a protected form is for, read from the page or the command itself."""
+
+    target: Literal["page", "command"]
+    # Page: the host that gets the values, its page's address without its
+    # query, the title, whether they travel unencrypted, whether a program on
+    # this computer serves it, and the page around it when it is in a frame.
+    site: NotRequired[str]
+    address: NotRequired[str]
+    title: NotRequired[str]
+    insecure: NotRequired[bool]
+    local: NotRequired[bool]
+    embedded_in: NotRequired[str]
+    # Command: what runs, and the last line it wrote.
+    command: NotRequired[str]
+    asks: NotRequired[str]
+    # What the agent says it is for; everything else was read by OpenProgram.
+    reason: NotRequired[str]
+    fields: list[SecureFormField]
+
+
 class QuestionAsked(TypedDict):
     """An approval or a question that waits for the person."""
 
@@ -297,6 +342,9 @@ class QuestionAsked(TypedDict):
     reason: NotRequired[str]
     write_root: NotRequired[str]
     asked_by: NotRequired[str]
+    # kind "secure_input": who asks and which fields; its values go to
+    # ``POST /api/execution/wait/secure-input``, never into an answer.
+    secure_form: NotRequired[SecureForm]
     visual_id: NotRequired[str]
     takeover_url: NotRequired[str]
     takeover_reason: NotRequired[str]

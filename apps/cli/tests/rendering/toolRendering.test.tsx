@@ -98,6 +98,12 @@ describe('tool views', () => {
     ).toBe('Explored 2 files, 1 search');
   });
 
+  it('a running translation says so', () => {
+    const view = toolView(call({ tool: 'translate_document', status: 'running', input: '{"file_path":"/p/report.docx","language":"German"}' }));
+    expect(view.arg).toBe('/p/report.docx');
+    expect(texts(view.lines)).toEqual(['Translating…']);
+  });
+
   it('bash folds to three lines with an accurate count and the expand key', () => {
     const view = toolView(call({ input: '{"command":"seq 10"}', result: many(10) }), { expandKey: 'ctrl+o' });
     expect(view.arg).toBe('seq 10');

@@ -39,7 +39,7 @@ def test_markdown_is_the_default_format(client):
     r = client.get("/api/sessions/s1/export")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/markdown")
-    assert r.headers["content-disposition"] == 'attachment; filename="s1.md"'
+    assert r.headers["content-disposition"] == "attachment; filename=\"s1.md\"; filename*=UTF-8''Fake%20session.md"
     assert "# Fake session" in r.text
     assert "hello" in r.text
 
@@ -48,13 +48,13 @@ def test_html_format_returns_a_full_document(client):
     r = client.get("/api/sessions/s1/export", params={"format": "html"})
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/html")
-    assert r.headers["content-disposition"] == 'attachment; filename="s1.html"'
+    assert r.headers["content-disposition"] == "attachment; filename=\"s1.html\"; filename*=UTF-8''Fake%20session.html"
     assert r.text.startswith("<!DOCTYPE html>")
     assert "prefers-color-scheme" in r.text
 
 
 def test_unknown_format_is_rejected(client):
-    r = client.get("/api/sessions/s1/export", params={"format": "pdf"})
+    r = client.get("/api/sessions/s1/export", params={"format": "docx"})
     assert r.status_code == 400
 
 

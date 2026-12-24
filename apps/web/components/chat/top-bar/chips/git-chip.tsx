@@ -29,7 +29,10 @@
  *
  * A folder on a machine that keeps its own files (an SSH host, a WSL
  * distribution) is read by the git there (`machineId`), and its pull
- * requests are asked of GitHub by the `gh` there.
+ * requests are asked of GitHub by the `gh` there. A remote on a GitLab server
+ * has merge requests in the same places, with GitLab's words; for Bitbucket
+ * and Azure DevOps the menu says that they are not supported and opens the
+ * branch's page (`status.host`, lib/git/hosts.ts).
  *
  * A repository that git does not open because it belongs to another user,
  * as on a network share, keeps its segment: the menu then says why and has
@@ -59,6 +62,8 @@ import { notifyGitChanged, useGitRepoClaim, usePullRequestsOpener } from "./git-
 import { GROUP_LABEL, MENU_PANEL, MENU_SEPARATOR, MENU_TAG, itemCls } from "@/components/ui/menu/menu-styles";
 import { checksLabel, fixChecksPrompt, type PrChecks } from "@/lib/git/pr-checks";
 import { describeProblem, type Refusal } from "@/lib/git/github-problems";
+import { openInBrowser } from "@/lib/desktop/open-in-browser";
+import { capital, hostWords, isSupportedHost, type GitHost } from "@/lib/git/hosts";
 import type { PullRequestRepair } from "@/lib/git/pull-requests";
 import { findMachine, useMachines } from "@/lib/machines/store";
 import { ProblemCard } from "../pull-requests/problem-card";
@@ -144,8 +149,10 @@ export interface GitFolderStatus {
   worktrees?: GitWorktree[];
   default_branch?: string | null;
   has_remote?: boolean;
+  /** The service `origin` is on. */
+  host?: GitHost;
   gh_available?: boolean;
-  /** `gh` would take its token from macOS' keychain: it runs as the person asks only. */
+  /** `gh` or `glab` would take its token from macOS' keychain: it runs as the person asks only. */
   gh_asks_keychain?: boolean;
   branches?: string[];
   pr?: {
@@ -280,7 +287,7 @@ export function GitChip({
   const visible = useGitRepoClaim(id, status?.is_repo ? status.root ?? null : null, order, machineId);
   const openPullList = useCallback(() => { setOpen(false); setPullsOpen("list"); }, []);
   // Until the menu is read it is not known whether there is a remote; the window then says so.
-  usePullRequestsOpener(id, chatKey, order, visible && !blocked && status?.is_repo && status.has_remote !== false ? openPullList : null);
+  usePullRequestsOpener(id, chatKey, order, visible && !blocked && status?.is_repo && status.has_remote !== false && isSupportedHost(status.host) ? openPullList : null);
 
   function onOpenChange(next: boolean) {
     if (next) {
@@ -400,12 +407,19 @@ export function GitChip({
     setPullsOpen(null);
   }
 
+  const { isGitLab, one, many, mark, zh, gap } = hostWords(status?.host);
+  const supported = isSupportedHost(status?.host);
+
   function askAgentForPr() {
     const where = status?.repo_name ? ` in ${status.repo_name}` : "";
     draft(
       text(
-        `Commit the current changes${where} on a feature branch with a clear message, push it, and open a pull request with gh.`,
-        `把${status?.repo_name ? ` ${status.repo_name} 中` : ""}当前的修改提交到一个功能分支（写清楚提交信息），推送后用 gh 创建 pull request。`,
+        isGitLab
+          ? `Commit the current changes${where} on a feature branch with a clear message, and push it with the push options that open a merge request: git push -u origin HEAD -o merge_request.create -o merge_request.title="<title>"${status?.default_branch ? ` -o merge_request.target=${status.default_branch}` : ""}.`
+          : `Commit the current changes${where} on a feature branch with a clear message, push it, and open a pull request with gh.`,
+        isGitLab
+          ? `把${status?.repo_name ? ` ${status.repo_name} 中` : ""}当前的修改提交到一个功能分支（写清楚提交信息），并用会创建合并请求的推送选项推送：git push -u origin HEAD -o merge_request.create -o merge_request.title="<标题>"${status?.default_branch ? ` -o merge_request.target=${status.default_branch}` : ""}。`
+          : `把${status?.repo_name ? ` ${status.repo_name} 中` : ""}当前的修改提交到一个功能分支（写清楚提交信息），推送后用 gh 创建 pull request。`,
       ),
     );
   }
@@ -496,7 +510,7 @@ export function GitChip({
                 {dirty ? null : text("No uncommitted changes", "没有未提交的修改")}
                 {status.is_worktree ? <><br />{text(`Worktree · ${status.root}`, `Worktree · ${status.root}`)}</> : null}
                 <br />
-                {text("Click for branches, worktrees and pull requests", "点击切换分支、worktree 或创建 PR")}
+                {text(`Click for branches, worktrees and ${many}`, `点击切换分支、worktree 或创建${gap}${zh}`)}
               </>
             }
           />
@@ -655,10 +669,10 @@ export function GitChip({
             <MenuAction data-tip={openPr.title} onClick={() => openPulls(openPr.number ?? "list")}>
               <SolarIcon name="git-pull-request" size={16} fit="fill" className="opacity-70" />
               <span className="min-w-0 flex-1 truncate">
-                {text(`View pull request #${openPr.number ?? ""}`, `查看 PR #${openPr.number ?? ""}`)}
+                {text(`View ${one} ${mark}${openPr.number ?? ""}`, `查看${gap}${zh} ${mark}${openPr.number ?? ""}`)}
               </span>
             </MenuAction>
-          ) : (
+          ) : supported ? (
             <MenuAction
               className={cn(prBlocked && "pointer-events-auto cursor-default opacity-50")}
               blocked={Boolean(prBlocked)}
@@ -666,8 +680,18 @@ export function GitChip({
               onClick={() => !prBlocked && openPulls("new")}
             >
               <SolarIcon name="git-pull-request" size={16} fit="fill" className="opacity-70" />
-              <span className="min-w-0 flex-1 truncate">{text("Create pull request…", "创建 PR…")}</span>
+              <span className="min-w-0 flex-1 truncate">{text(`Create ${one}…`, `创建${gap}${zh}…`)}</span>
             </MenuAction>
+          ) : (
+            <>
+              <MenuAction onClick={() => { setOpen(false); openInBrowser(status.host!.url); }}>
+                <SolarIcon name="square-arrow-right-up" size={16} fit="fill" className="opacity-70" />
+                <span className="min-w-0 flex-1 truncate">{text(`Open the branch on ${status.host!.name}`, `在 ${status.host!.name} 上打开此分支`)}</span>
+              </MenuAction>
+              <div className="git-menu-note">
+                {text(`Pull requests on ${status.host!.name} are not supported here.`, `此处不支持 ${status.host!.name} 上的拉取请求。`)}
+              </div>
+            </>
           )}
           {status.gh_asks_keychain && !prBlocked ? (
             <>
@@ -675,21 +699,21 @@ export function GitChip({
                 <SolarIcon name="refresh" size={16} fit="fill" className="opacity-70" />
                 <span className="min-w-0 flex-1 truncate">
                   {status.pr === undefined
-                    ? text("Look up this branch's pull request", "查找此分支的 PR")
-                    : text("Look up the pull request again", "重新查找 PR")}
+                    ? text(`Look up this branch's ${one}`, `查找此分支的${gap}${zh}`)
+                    : text(`Look up the ${one} again`, `重新查找${gap}${zh}`)}
                 </span>
               </MenuAction>
               <div className="git-menu-note">
                 {status.pr === null
-                  ? text("No pull request found for this branch.", "没有找到此分支的 PR。")
-                  : text("The GitHub CLI reads its sign-in from the macOS keychain, so it runs only when you ask.",
-                    "GitHub CLI 会从 macOS 钥匙串读取登录信息，因此只在你要求时运行。")}
+                  ? text(`No ${one} found for this branch.`, `没有找到此分支的${gap}${zh}。`)
+                  : text(`The ${isGitLab ? "GitLab" : "GitHub"} CLI reads its sign-in from the macOS keychain, so it runs only when you ask.`,
+                    `${isGitLab ? "GitLab" : "GitHub"} CLI 会从 macOS 钥匙串读取登录信息，因此只在你要求时运行。`)}
               </div>
             </>
           ) : null}
-          {status.pr_problem && !prBlocked ? (
+          {status.pr_problem && !prBlocked && supported ? (
             <div className="git-menu-note">
-              {text(`Pull request not looked up: ${describeProblem(status.pr_problem, text).title}.`, `未能查找 PR：${describeProblem(status.pr_problem, text).title}。`)}
+              {text(`${capital(one)} not looked up: ${describeProblem(status.pr_problem, text).title}.`, `未能查找${gap}${zh}：${describeProblem(status.pr_problem, text).title}。`)}
             </div>
           ) : null}
           {openPr?.checks ? (
@@ -708,19 +732,19 @@ export function GitChip({
               <span className="min-w-0 flex-1 truncate">{text("Fix failing checks with the agent…", "让 agent 修复未通过的检查…")}</span>
             </MenuAction>
           ) : null}
-          {status.has_remote ? (
+          {status.has_remote && supported ? (
             <MenuAction onClick={() => openPulls("list")}>
               <SolarIcon name="git-pull-request" size={16} fit="fill" className="opacity-70" />
-              <span className="min-w-0 flex-1 truncate">{text("All pull requests…", "所有 PR…")}</span>
+              <span className="min-w-0 flex-1 truncate">{text(`All ${many}…`, `所有${gap}${zh}…`)}</span>
             </MenuAction>
           ) : null}
-          {dirty && !openPr ? (
+          {dirty && !openPr && supported ? (
             <MenuAction onClick={askAgentForPr}>
               <SolarIcon name="chat-round-dots" size={16} fit="fill" className="opacity-70" />
-              <span className="min-w-0 flex-1 truncate">{text("Commit & open PR with the agent…", "让 agent 提交并创建 PR…")}</span>
+              <span className="min-w-0 flex-1 truncate">{isGitLab ? text("Commit & open merge request with the agent…", "让 agent 提交并创建合并请求…") : text("Commit & open PR with the agent…", "让 agent 提交并创建 PR…")}</span>
             </MenuAction>
           ) : null}
-          {prBlocked && !openPr ? <div className="git-menu-note">{prBlocked}</div> : null}
+          {prBlocked && !openPr && supported ? <div className="git-menu-note">{prBlocked}</div> : null}
 
           {busy ? <div className="git-menu-note">{text("Working…", "处理中…")}</div> : null}
           {error ? (
@@ -775,6 +799,7 @@ export function GitChip({
           root={status.root ?? null}
           start={pullsOpen}
           branch={status.branch ?? null}
+          host={status.host}
           sessionId={sessionId ?? null}
           onDraft={draft}
           onChanged={() => notifyGitChanged(status.root)}

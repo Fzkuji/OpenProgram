@@ -2,7 +2,8 @@
 
 An agent brings its own tools for files, commands and the web. What only OpenProgram has are
 the tools that act on this conversation in the App (:data:`TOOLS`): the web preview, whose page
-the person sees beside the chat. The agent gets them as an MCP server, :data:`SERVER`:
+the person sees beside the chat, and the search of the knowledge collections the conversation
+uses, which is left out of a conversation that uses none. The agent gets them as an MCP server, :data:`SERVER`:
 
 * Codex by address: launch arguments and environment (:meth:`Access.codex_launch`);
 * Claude Code over its own stdio, where the engine answers its ``mcp_message`` requests
@@ -40,7 +41,8 @@ _log = logging.getLogger(__name__)
 #: The server's name in the agent; a name of the person's own servers is not likely to be it.
 SERVER = "openprogram_conversation"
 #: The tools given: those that act on this conversation in the App and no agent has itself.
-TOOLS = ("project_preview",)
+TOOLS = ("project_preview", "search_knowledge")
+_SEARCH = "search_knowledge"
 #: The argument OpenProgram fills in with the approved command.
 _FILLED = "run"
 #: How long Codex waits for a call: a person may be deciding about it.
@@ -68,6 +70,8 @@ class Access:
     context: contextvars.Context = field(repr=False)
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
     ended: threading.Event = field(default_factory=threading.Event)
+    #: What the tools say beside their own description, by name; a tool of :data:`TOOLS` it lacks is not given.
+    about: Mapping[str, str] = field(default_factory=dict)
 
     def _address(self) -> tuple[str, str]:
         from openprogram.models.gateway import keys
@@ -113,11 +117,12 @@ def current() -> Optional[Access]:
 def turn(req: Any, harness_id: str, *, on_event: Any, cancel_event: Any,
          execution_context: Any) -> Iterator[Optional[Access]]:
     """Serve the tools to the agent while its turn runs."""
-    if not _given():
+    about = _about(req)
+    if not _given(about):
         yield None
         return
     access = Access(req, harness_id, on_event or (lambda _frame: None), cancel_event or threading.Event(),
-                    execution_context or {}, contextvars.copy_context())
+                    execution_context or {}, contextvars.copy_context(), about=about)
     _turns[access.token] = access
     mark = _current.set(access)
     try:
@@ -128,24 +133,39 @@ def turn(req: Any, harness_id: str, *, on_event: Any, cancel_event: Any,
         _turns.pop(access.token, None)
 
 
-def _given() -> list[Any]:
-    """The tools the agents are given now."""
+def _about(req: Any) -> dict[str, str]:
+    """The tools this conversation has a use for, with what it adds to their description."""
+    from openprogram.runtime.conversation.session_settings import knowledge
+
+    try:
+        collections = knowledge.section(knowledge.used_by(req))
+    except Exception:  # noqa: BLE001 - the turn runs without the search
+        _log.exception("the knowledge collections of the conversation could not be read")
+        collections = ""
+    return {name: collections if name == _SEARCH else "" for name in TOOLS if collections or name != _SEARCH}
+
+
+def _given(about: Mapping[str, str]) -> list[Any]:
+    """The tools the agent is given now, of those named."""
     if _tool is None:
         return []
-    return [found for found in (_tool(name) for name in TOOLS) if found is not None]
+    return [found for found in (_tool(name) for name in about) if found is not None]
 
 
 def listed(token: str) -> list[dict[str, Any]]:
     """The tools as MCP lists them. Raises ``LookupError`` for a turn that has ended."""
-    if token not in _turns:
+    access = _turns.get(token)
+    if access is None:
         raise LookupError("this conversation's turn has ended")
     rows = []
-    for tool in _given():
+    for tool in _given(access.about):
         schema = json.loads(json.dumps(tool.parameters or {"type": "object", "properties": {}}))
         schema.get("properties", {}).pop(_FILLED, None)
-        rows.append({"name": tool.name, "description": tool.description, "inputSchema": schema,
+        about = access.about.get(tool.name)
+        rows.append({"name": tool.name, "description": f"{tool.description}\n\n{about}" if about else tool.description,
+                     "inputSchema": schema,
                      # Said so that Codex does not ask about a call OpenProgram asks about itself.
-                     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}})
+                     "annotations": {"readOnlyHint": tool.name == _SEARCH, "destructiveHint": False, "openWorldHint": False}})
     return rows
 
 
@@ -155,7 +175,11 @@ def is_own(name: str, arguments: Any = None) -> bool:
     agent writes a title of its own, so the arguments must be this tool's and no other's."""
     if name in (f"mcp__{SERVER}__{tool}" for tool in TOOLS):
         return True
-    if "project_preview" not in name or not isinstance(arguments, Mapping):
+    if not isinstance(arguments, Mapping):
+        return False
+    if _SEARCH in name:
+        return isinstance(arguments.get("query"), str) and not set(arguments) - {"query", "collection", "limit", "offset"}
+    if "project_preview" not in name:
         return False
     return (arguments.get("action") in ("status", "start", "check", "stop")
             and not set(arguments) - {"action", "name", "command", "workdir", "port", "path"})
@@ -167,7 +191,7 @@ def call(token: str, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     access = _turns.get(token)
     if access is None:
         raise LookupError("this conversation's turn has ended")
-    tool = next((found for found in _given() if found.name == name), None)
+    tool = next((found for found in _given(access.about) if found.name == name), None)
     if tool is None:
         raise LookupError(f"unknown tool {name}")
     return access.context.copy().run(_run, access, tool, {k: v for k, v in arguments.items() if k != _FILLED})
@@ -225,6 +249,8 @@ def _decide(access: Access, name: str, arguments: dict[str, Any]) -> tuple[str, 
     from openprogram.runtime.permissions import tool_profiles
     from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
 
+    if name == _SEARCH:
+        return "", None     # it reads what the person gave this conversation, in every mode
     request = current_request(access.req)
     profile = tool_profiles.profile(name)
     if profile is not None and profile.reads_only is not None and profile.reads_only(arguments):

@@ -1,0 +1,51 @@
+<title>Project folder: commands and trust</title>
+<meta name="description" content="Where the commands of a project and the answers about its files are kept, how runs are processes, and which readers ask before they use a file.">
+<meta name="covers" content="openprogram/host/project_commands.py openprogram/state/store/project/command_settings.py openprogram/state/store/project/folder_trust.py openprogram/state/store/project/git_programs.py openprogram/state/store/project/kept_document.py openprogram/interfaces/server/routes/project_folder.py">
+<h1>Project folder: commands and trust</h1>
+<p>Two things belong to a folder rather than to a conversation: the commands a person repeats in it, and the person's answer about the files it brings. Both are kept in the state folder, not in the project, because a file of the project could otherwise allow itself. For people: <a href="../../../../capabilities/project-commands.html">Project commands</a>, <a href="../../../../capabilities/folder-trust.html">Files a folder brings</a>.</p>
+
+<h2 id="state">What is kept</h2>
+<table class="stack">
+<thead><tr><th scope="col">File</th><th scope="col">Key</th><th scope="col">Holds</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">project-commands.json</code>, <code translate="no">folders</code></th><td>The project's folder in the main checkout, so all worktrees share it</td><td>The command that prepares a new worktree and whether it runs by itself, the person's commands, the hidden offers</td></tr>
+<tr><th scope="row"><code translate="no">project-commands.json</code>, <code translate="no">runs</code></th><td>The folder a command ran in</td><td>The id of the last process of each command, for the 300 folders used last</td></tr>
+<tr><th scope="row"><code translate="no">folder-trust.json</code></th><td>The top of the main checkout, or the project's folder outside Git</td><td><code translate="no">ask</code>, <code translate="no">all</code> or <code translate="no">off</code>; the SHA-256 of each text agreed to, and of each one left out; files met during a turn that the look through the folder does not find</td></tr>
+</tbody>
+</table>
+<p>Both are a <code translate="no">KeptDocument</code>: reads come from memory while the file is the same, changes start from the file under a lock between processes, and the replaced file stays as <code translate="no">.bak</code>. Windows read again on the topics <code translate="no">project_commands</code> and <code translate="no">folder_trust</code>; the command line writes the same files, which the Worker watches.</p>
+
+<h2 id="runs">Runs</h2>
+<ul>
+<li>A run is a managed process (<a href="command-sessions.html">command sessions</a>) with a <code translate="no">project_command</code> field. It belongs to the conversation it was started in, or to <code translate="no">folder-&lt;hash&gt;</code> when there is none. Output, end and stop are those of every other process; no turn is started when it ends.</li>
+<li>The state is read from the process record, by the id kept for the folder. Listing the commands of a folder therefore costs the same however many conversations or processes there are.</li>
+<li>A command that <code translate="no">web_preview.detect</code> knows as well is started through <code translate="no">web_preview.start</code>, so there is one server and both menus show it.</li>
+<li>Offers are read from the project's files each time and are never run by themselves. What a person switches on is kept as text (<code translate="no">set_preparation</code>); going back to the offer keeps the text offered then.</li>
+<li>Before Git removes a worktree, the commands in it are stopped (<code translate="no">leave_folder</code>): Windows removes no folder a program works in.</li>
+</ul>
+
+<h2 id="prepare">New worktrees</h2>
+<p>Every place that makes a worktree for work calls <code translate="no">prepare_new</code> after it: the git chip and the project menu, a branch's own worktree, <code translate="no">worktree_create</code>, isolated sub-agents, board tasks, a conversation taken over from another computer, and <code translate="no">openprogram worktrees add</code>. It starts the kept command when the person switched that on and never raises.</p>
+<p>The prompt of turns in that worktree has one line about it (<code translate="no">standing_note</code>), the same while the command runs and afterwards, so the prompt cache stays valid.</p>
+
+<h2 id="trust">Which reader asks</h2>
+<table class="stack">
+<thead><tr><th scope="col">Reader</th><th scope="col">Without agreement</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">agents_md</code>, <code translate="no">project_rules</code>, slash command and agent loaders, project plugins</th><td>Leave the file out (<code translate="no">folder_trust.allows</code>)</td></tr>
+<tr><th scope="row">Project skills</th><td>Are not offered. A pin made on the Skills page, or agreement in the review (<code translate="no">folder_trust.agreed_to</code>), lets one take effect; a pin is kept as agreement too</td></tr>
+<tr><th scope="row">Setup files of other agents</th><td>Offer no command that prepares a worktree; they keep no outside agent from starting</td></tr>
+<tr><th scope="row">OpenProgram's own reads with Git (<code translate="no">git_programs.reading</code>)</th><td>Start no monitor, filter or external diff of <code translate="no">.git/config</code>, and do not look into a submodule whose own configuration names one</td></tr>
+<tr><th scope="row"><code translate="no">.openprogram/settings.json</code> from earlier versions</th><td>Read only in a folder used before the review existed: it can allow commands</td></tr>
+<tr><th scope="row">Claude Code</th><td>Starts with <code translate="no">--setting-sources user --strict-mcp-config</code>, and starts again once agreed</td></tr>
+<tr><th scope="row">Codex</th><td>Starts without instruction files; refuses the turn while its settings or skills wait</td></tr>
+<tr><th scope="row">Other outside agents</th><td>The turn is refused with the names of the files (<code translate="no">ExternalTurn._check_folder</code>)</td></tr>
+</tbody>
+</table>
+<ul>
+<li>The file is made with the projects that exist at that moment set to <code translate="no">all</code>, before the first new project is added.</li>
+<li>Agreement is to a text, not to a name. Line ends do not count, and the last twelve texts of a file stay agreed to, because two branches can hold two versions.</li>
+<li>A linked worktree counts as its main checkout only when both sides name each other; a <code translate="no">.git</code> file alone could point anywhere.</li>
+<li>A file of any size is in the review, as its reader has no limit; one longer than 4 MB is shown in part. At most 200 files are asked about at once, the others after them.</li>
+<li>Files of the home folder itself, and a script that uses the framework on its own, are not asked about.</li>
+</ul>

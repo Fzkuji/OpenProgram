@@ -22,6 +22,7 @@ import { replyIdOf } from '../shownTurn.js';
 import type { TranscriptRows } from '../transcriptRows.js';
 import type { ChatResponseData, CompactionStep, ContextStats, StreamStep } from '../../../ws/client.js';
 import type { WsEventsCtx } from '../useWsEvents.js';
+import { tr } from '../../../i18n.js';
 
 /** The branch each conversation shows, from `session_loaded` and
  *  `branch_checked_out`. Every branch can run at once and a switch never
@@ -58,17 +59,17 @@ const tokens = (n: number | null | undefined): string | null =>
 /** The line a compaction's end leaves in the transcript. */
 export function compactionResultText(d: CompactionStep): string {
   if (d.type === 'compaction_failed') {
-    if (d.code === 'run_active') return d.error || 'Compaction refused: the branch is busy.';
-    if (d.cancelled) return 'Compaction stopped; context unchanged.';
-    return `Compaction failed${d.error ? `: ${d.error}` : '.'}`;
+    if (d.code === 'run_active') return d.error || tr('Compaction refused: the branch is busy.', '压缩被拒绝：分支正忙。');
+    if (d.cancelled) return tr('Compaction stopped; context unchanged.', '已停止压缩；上下文未更改。');
+    return tr(`Compaction failed${d.error ? `: ${d.error}` : '.'}`, `压缩失败${d.error ? `: ${d.error}` : '.'}`);
   }
-  if (d.no_op) return 'Nothing to compact.';
+  if (d.no_op) return tr('Nothing to compact.', '没有可压缩的内容。');
   const before = tokens(d.tokens_before);
   const after = tokens(d.tokens_after);
-  const covered = typeof d.summarised_count === 'number' ? `, ${d.summarised_count} messages summarized` : '';
+  const covered = typeof d.summarised_count === 'number' ? tr(`, ${d.summarised_count} messages summarized`, `，已摘要 ${d.summarised_count} 条消息`) : '';
   return before && after
-    ? `Context compacted: ${before} → ${after} tokens${covered}.`
-    : `Context compacted${covered}.`;
+    ? tr(`Context compacted: ${before} → ${after} tokens${covered}.`, `上下文已压缩：${before} → ${after} 个 token${covered}。`)
+    : tr(`Context compacted${covered}.`, `上下文已压缩${covered}。`);
 }
 
 export function handleChatResponse(
@@ -112,7 +113,7 @@ export function handleChatResponse(
   if (d.type === 'error' && typeof d.content === 'string') {
     c.transcript.hide(c.turn.replyId ?? replyIdOf(c.turn.messageId));
     c.transcript.close();
-    c.pushSystem(`error: ${d.content}`);
+    c.pushSystem(`${tr('error:', '错误：')} ${d.content}`);
     c.finishTurn();
     return;
   }
@@ -255,7 +256,7 @@ function handleStreamEvent(d: StreamStep, c: WsEventsCtx): void {
   }
   if (inner.type === 'tool_progress' && typeof inner.text === 'string') {
     // What a running call says of itself, on the line that names it.
-    const said = inner.text.slice(0, 50);
+    const said = tr(inner.text, inner.text_zh ?? inner.text).slice(0, 50);
     c.setActivity((a) => (a ? { ...a, verb: `Calling ${inner.tool ?? 'a tool'}`, detail: said } : a));
     return;
   }

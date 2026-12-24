@@ -26,7 +26,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from openprogram.state.identity_header import (
@@ -516,6 +516,8 @@ class Channel(abc.ABC):
         # ---- 房间层: 命令 / @提及门槛 / 限流 -----------------------------
         room_key = (self.platform_id, self.account_id, ch_msg.chat_id)
         verb = _room.command_verb(ch_msg.text)
+        if not verb:
+            self._tell_event_tasks(ch_msg, safe_display, stable_sender_id)
         if verb in ("/new", "/reset", "/activation", "/memory", "/stop", "/continue", "/pull-requests", "/help"):
             # 只能聊天的人不能改全群的设置, 也不能替全群清空对话或停掉任务.
             if in_room and group_level != "full":
@@ -531,6 +533,38 @@ class Channel(abc.ABC):
                 verb, ch_msg, peer_id, room_key, in_room,
             ), ch_msg.thread_id)
             return
+        if verb == "/routine":
+            if in_room and group_level != "full":
+                self._reply(peer_id, "你在这个群里只能聊天，不能查看或运行主人保存的 routine。", ch_msg.thread_id)
+                return
+            from openprogram.interfaces.channels.inbound._conversation import routine
+            answer, request = routine(
+                channel=self.platform_id, account_id=self.account_id,
+                peer_kind=ch_msg.chat_type, peer_id=peer_id, arg=_room.command_arg(ch_msg.text),
+            )
+            if not request:
+                self._reply(peer_id, answer, ch_msg.thread_id)
+                return
+            # save 和 run 是一轮普通对话: 命令换成它的正文, 和 @了机器人的消息一样往下走.
+            ch_msg, verb = replace(ch_msg, text=request, mentioned=True), ""
+        if verb in ("/research", "/deep-research"):
+            if in_room and group_level != "full":
+                self._reply(peer_id, "你在这个群里只能聊天，不能开始或查看研究。", ch_msg.thread_id)
+                return
+            from openprogram.interfaces.channels.inbound._conversation import research
+            words = _room.command_arg(ch_msg.text).lower().split()
+            if len(words) == 2 and words[0] == "report" and words[1] in ("md", "html", "pdf", "docx"):
+                self._send_report(ch_msg, peer_id, words[1])
+                return
+            answer, request = research(
+                channel=self.platform_id, account_id=self.account_id, peer_kind=ch_msg.chat_type,
+                peer_id=peer_id, user_display=safe_display, arg=_room.command_arg(ch_msg.text),
+            )
+            if not request:
+                self._reply(peer_id, answer, ch_msg.thread_id)
+                return
+            # 每个阶段都是一轮普通对话, 和 /routine run 一样往下走.
+            ch_msg, verb = replace(ch_msg, text=request, mentioned=True), ""
         # ambient: 群里没点名机器人的消息照样开启一轮, 但只是房间事件 ——
         # 最终回复不发进群, 不加确认表情, 不显示"正在输入".
         ambient = False
@@ -645,6 +679,36 @@ class Channel(abc.ABC):
             if not result.ok:
                 _log.warning("%s send failed: %s: %s",
                              tag, result.error_kind, result.error_detail)
+
+    def _tell_event_tasks(self, ch_msg, sender: str, sender_id: str) -> None:
+        """把放行的消息交给等待聊天消息的定时任务; 平时的回复照旧."""
+        from openprogram.runtime.scheduler import event_tasks
+        try:
+            event_tasks.chat_message({
+                "channel": self.platform_id, "account": self.account_id, "chat": ch_msg.chat_id,
+                "chat_type": ch_msg.chat_type, "from": sender, "from_id": sender_id, "text": ch_msg.text,
+                "id": ch_msg.message_id, "at": float(ch_msg.ts or time.time()),
+                "files": [file.name or file.mime or "file" for file in ch_msg.attachments],
+            })
+        except Exception:  # noqa: BLE001 - 任务启动失败不影响回复这条消息
+            _log.exception("[%s:%s] message not given to event tasks", self.platform_id, self.account_id)
+
+    def _send_report(self, ch_msg, peer_id: str, form: str) -> None:
+        """``/research report pdf``: 把研究报告作为文件发到这个聊天."""
+        import tempfile
+        from openprogram.interfaces.channels.inbound._conversation import research_file
+        with tempfile.TemporaryDirectory(prefix="openprogram-research-", ignore_cleanup_errors=True) as folder:
+            try:
+                path = research_file(channel=self.platform_id, account_id=self.account_id,
+                                     peer_kind=ch_msg.chat_type, peer_id=peer_id, form=form, folder=folder)
+            except Exception as e:  # noqa: BLE001 - 回给用户, 不让命令无声结束
+                _log.warning("[%s:%s] research report not made", self.platform_id, self.account_id, exc_info=True)
+                self._reply(peer_id, getattr(e, "zh", "") or f"报告没有生成：{e}", ch_msg.thread_id)
+                return
+            sent = self.send_file(peer_id, path, thread_id=ch_msg.thread_id or None)
+        if not sent:
+            self._reply(peer_id, f"报告文件没有发出：{sent.error_detail or sent.error_kind}。/research report 可以直接显示正文。",
+                        ch_msg.thread_id)
 
     def _room_command(self, verb: str, ch_msg, peer_id: str,
                       room_key: tuple[str, str, str], in_room: bool) -> str:

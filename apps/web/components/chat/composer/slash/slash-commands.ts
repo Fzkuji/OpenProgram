@@ -7,9 +7,16 @@
  */
 
 import { translateText } from "@/lib/i18n";
+import { setHidePersonal, setSimpleView } from "@/lib/interface-view/save";
+import { interfaceView } from "@/lib/interface-view/store";
 import { showToast } from "@/lib/format-utils/toast";
 import { openRewindPicker } from "@/lib/chat/rewind/rewind-actions";
+import { openProjectCommands } from "@/components/project-commands/open-commands";
+import { openFolderReview } from "@/lib/projects/open-folder-review";
 import { navigate } from "@/lib/nav/navigate";
+import { askToContinue } from "@/lib/own-computers/own-computers";
+import { openShareDialog } from "@/lib/share/shared-links";
+import { exportConversation, type ExportFormat } from "@/lib/chat/export-conversation";
 import { askSideQuestion, setSideQuestionsOpen } from "@/lib/chat/side-question";
 
 export interface SlashContext {
@@ -34,6 +41,8 @@ export interface SlashContext {
   newPrivateConversation: () => void;
   /** Start a voice conversation with this chat, or end the one it has. */
   toggleVoice: () => void;
+  /** Choose several models for this chat's next message, or give the choice up unless `keep`. */
+  toggleCompare: (keep: boolean) => void;
   setInput: (value: string, focus?: boolean) => void;
   /** Show `text` as a transient system row in this conversation. */
   showLocalReply: (text: string) => void;
@@ -68,6 +77,16 @@ const refuse = (en: string, zh: string): false => {
   showToast(translateText(en, zh), { tone: "warn" });
   return false;
 };
+
+/** `[on|off]`, and without it the other way round. */
+function switchTo(rest: string, name: string, now: boolean, set: (on: boolean) => Promise<void>): boolean {
+  const word = rest.trim().toLowerCase();
+  if (word && word !== "on" && word !== "off" && word !== "toggle") {
+    return refuse(`Usage: ${name} [on|off]`, `用法：${name} [on|off]`);
+  }
+  void set(word === "on" || (word !== "off" && !now));
+  return true;
+}
 
 const startFirst = () => refuse("Start a conversation first", "先开始一段对话再执行此命令");
 
@@ -112,12 +131,64 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       return true;
     },
   },
+  // The shared registry has both too (runtime/commands/interface_view.py);
+  // here they change this window at once and write nothing in the conversation.
+  {
+    name: "/simple-view",
+    args: "[on|off]",
+    description: "Tell steps in ordinary words and leave out branches, diffs, tool details and terminals",
+    run: (rest) => switchTo(rest, "/simple-view", interfaceView().simple, setSimpleView),
+  },
+  {
+    name: "/hide-personal",
+    args: "[on|off]",
+    description: "Cover your name, e-mail addresses, account labels and computer names on screen",
+    run: (rest) => switchTo(rest, "/hide-personal", interfaceView().hidePersonal, setHidePersonal),
+  },
   {
     name: "/context",
     description:
       "Show this conversation's input-token breakdown (messages / system / tools / per-tool)",
     run(_rest, { openContextPanel }) {
       openContextPanel?.();
+      return true;
+    },
+  },
+  {
+    name: "/share",
+    description: "Share this conversation by a link this computer serves",
+    run(_rest, { sessionId }) {
+      if (!sessionId) return startFirst();
+      openShareDialog({ kind: "conversation", sessionId });
+      return true;
+    },
+  },
+  {
+    name: "/continue-on",
+    description: "Continue this conversation on another of your computers, with its project",
+    run(_rest, { sessionId }) {
+      if (!sessionId) return startFirst();
+      askToContinue(sessionId);
+      return true;
+    },
+  },
+  {
+    name: "/computers",
+    description: "Keep the setup the same on your paired computers (Settings → Devices)",
+    run() {
+      navigate("/settings/machines");
+      return true;
+    },
+  },
+  {
+    name: "/export",
+    args: "[md|html|pdf]",
+    description: "Save this conversation as a file: Markdown (default), HTML or PDF",
+    run(rest, { sessionId }) {
+      const format = rest.trim().toLowerCase() || "md";
+      if (!sessionId) return startFirst();
+      if (!["md", "html", "pdf"].includes(format)) return refuse("Usage: /export [md|html|pdf]", "用法：/export [md|html|pdf]");
+      exportConversation(sessionId, format as ExportFormat);
       return true;
     },
   },
@@ -203,6 +274,16 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    name: "/compare",
+    args: "[message]",
+    description: "Send the next message to two to four models and go on from the reply you choose",
+    run(rest, { toggleCompare, setInput }) {
+      toggleCompare(Boolean(rest.trim()));
+      if (rest.trim()) setInput(rest.trim());
+      return true;
+    },
+  },
+  {
     // Runs beside a turn, so it neither waits for an idle chat nor is sent.
     name: "/btw",
     args: "[question]",
@@ -259,6 +340,21 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       }
       void openRewindPicker(sessionId);
       return true;
+    },
+  },
+  {
+    name: "/run",
+    args: "[command]",
+    description: "Run a command of this project, or choose one: start, test, build, prepare the folder",
+    run(rest) {
+      return openProjectCommands(rest.trim()) || refuse("Open a chat first", "请先打开一个对话");
+    },
+  },
+  {
+    name: "/trust",
+    description: "Review the files of this folder that instruct the agent or run programs",
+    run(_rest, { sessionId }) {
+      return openFolderReview(sessionId) || refuse("Open a chat first", "请先打开一个对话");
     },
   },
   {

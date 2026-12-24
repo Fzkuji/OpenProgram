@@ -65,7 +65,8 @@ def _resolve_source_repo(source_repo: str, session_id: Optional[str] = None) -> 
         "words). Helps when listing multiple worktrees in a session.\n"
         "  pr: open the worktree on a pull request's branch instead of "
         "base_ref — accepts a PR number (123), '#123', or a GitHub PR "
-        "URL. Fetches the PR's head via `gh pr view` (same-repo PR: "
+        "URL; on GitLab '!123' or a merge request's URL, fetched with "
+        "plain git. On GitHub fetches the PR's head via `gh pr view` (same-repo PR: "
         "direct branch fetch; fork PR: GitHub's pull/<n>/head ref) and "
         "checks it out on branch op/wt/pr-<n>-<id6>. Requires `gh`, "
         "authenticated (`gh auth login`). If a worktree already exists "
@@ -91,7 +92,7 @@ def worktree_create(
         base_ref: Starting ref. Defaults to ``HEAD``. Ignored when
             ``pr`` is set.
         label: Short slug used in the worktree directory name.
-        pr: PR number / ``#number`` / GitHub PR URL. Opens the
+        pr: PR number / ``#number`` / ``!number`` / PR URL. Opens the
             worktree on that PR's branch instead of ``base_ref``.
     """
     from openprogram.host.machines.remote import remote_fs
@@ -156,6 +157,9 @@ def worktree_create(
     if wt.include_synced:
         msg += f"\n.worktreeinclude: copied {len(wt.include_synced)} file(s): " \
                f"{', '.join(wt.include_synced)}"
+    from openprogram.host import project_commands
+    if prepared := project_commands.note_about(project_commands.prepare_new(wt.worktree_path), wt.worktree_path):
+        msg += f"\n{prepared}"
     if wt.include_failed:
         msg += f"\n.worktreeinclude: {len(wt.include_failed)} file(s) failed: " \
                f"{'; '.join(wt.include_failed)}"

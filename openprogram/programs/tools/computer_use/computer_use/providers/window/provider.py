@@ -101,6 +101,15 @@ def _allow_any_app_enabled() -> bool:
     return isinstance(settings, dict) and settings.get("allow_any_app") is True
 
 
+def any_app_waived(*names: str) -> bool:
+    """Whether ``computer_use.allow_any_app`` lets this application be operated without a question.
+
+    A browser holds the user's sign-ins and is asked about in any case, and a
+    refused application is never operated.
+    """
+    return _allow_any_app_enabled() and not _is_browser_app(*names) and not _is_refused_app(*names)
+
+
 def _is_browser_app(*values: str) -> bool:
     candidates = _app_candidates(*values)
     for item in candidates:
@@ -591,9 +600,7 @@ class AppProvider(Provider):
             key = self._key(self._computer(), app)
         except Exception:
             key = ""
-        if _is_browser_app(app, name, key) or _is_refused_app(app, name, key):
-            return False
-        return True
+        return any_app_waived(app, name, key)
 
     def approval(self, subject: dict, steps: Steps) -> Approval | None:
         if steps and all(action == "list_apps" for action, _ in steps):
@@ -719,4 +726,4 @@ registry.offer("local", providers)
 registry.offer("local", screen_providers)
 
 
-__all__ = ["ACTING", "AppProvider", "providers", "screen_providers"]
+__all__ = ["ACTING", "AppProvider", "any_app_waived", "providers", "screen_providers"]

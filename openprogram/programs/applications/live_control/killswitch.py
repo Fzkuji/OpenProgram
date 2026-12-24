@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-import sys
 import threading
 import time
 from typing import Callable
@@ -15,6 +14,8 @@ from openprogram.programs.tools.computer_use.computer_use.desktop.macos.skylight
     is_openprogram_synthetic,
 )
 
+from . import host
+
 _log = logging.getLogger(__name__)
 
 LIVE_CONTROL_EVENT_TAG = LIVE_CONTROL_EVENT_USER_DATA
@@ -24,6 +25,10 @@ SYNTHETIC_EVENT_TAGS = frozenset({LIVE_CONTROL_EVENT_TAG, COMPUTER_USE_EVENT_TAG
 _ESC_KEYCODE = 53
 # macOS virtual keycodes for Return (36), numpad Enter (76), and Space (49).
 CONFIRM_KEYCODES = frozenset({36, 76, 49})
+# The Windows virtual keys for Escape, Return (the numpad's too) and Space, as the codes above. Any other key only
+# says that the user is typing: its number means another key on macOS.
+_WINDOWS_KEYCODES = {0x1B: _ESC_KEYCODE, 0x0D: 36, 0x20: 49}
+_OTHER_KEY = -1
 CONFIRM_MIN_DISPLAY_S = 0.5
 PHYSICAL_INPUT_WINDOW_S = 1.5
 _MAX_CONSUMED_SEQS = 64
@@ -134,7 +139,10 @@ class PhysicalInputRecord:
 
 
 class PhysicalInputMonitor:
-    """Listen-only macOS CGEventTap subscriber for Esc x2, physical takeover, and physical confirmation."""
+    """Hears Esc x2, physical takeover and physical confirmation, without holding up an event.
+
+    macOS reports them through a listen-only CGEventTap, Windows through raw input.
+    """
 
     def __init__(
         self,
@@ -157,6 +165,7 @@ class PhysicalInputMonitor:
         self._last_click: PhysicalInputRecord | None = None
         self._last_confirm_key: PhysicalInputRecord | None = None
         self._consumed_seqs: set[int] = set()
+        self._last_input = float("-inf")
         self.last_error: str | None = None
 
     @property
@@ -185,6 +194,7 @@ class PhysicalInputMonitor:
         if user_data and self.is_synthetic(user_data):
             return
         ts = self._clock() if at is None else float(at)
+        self._last_input = ts
         if event_type == event_hub.LEFT_MOUSE_DOWN:
             with self._lock:
                 self._input_seq += 1
@@ -211,6 +221,10 @@ class PhysicalInputMonitor:
             if self.on_takeover is not None:
                 self.on_takeover("physical_input")
 
+    def quiet_seconds(self) -> float:
+        """For how long the user has touched neither the mouse nor the keyboard; endless before the first time."""
+        return self._clock() - self._last_input
+
     def consume_physical_approval(
         self,
         *,
@@ -231,7 +245,8 @@ class PhysicalInputMonitor:
                 False,
                 "physical_check_unavailable",
                 "Physical input verification is unavailable because the input monitor is not running. "
-                "Grant Accessibility permission in System Settings to approve confirmations.",
+                + ("Restart OpenProgram, then try again." if host.windows() else
+                   "Grant Accessibility permission in System Settings to approve confirmations."),
             )
         ts = self._clock() if now is None else float(now)
         if (ts - shown_at) < min_display_s:
@@ -289,16 +304,23 @@ class PhysicalInputMonitor:
 
     def _on_hub_event(self, ev: event_hub.InputEvent) -> None:
         keycode = ev.keycode if ev.kind == _KEY_DOWN else None
+        if keycode is not None and host.windows():
+            keycode = _WINDOWS_KEYCODES.get(keycode, _OTHER_KEY)
         self.handle_event(ev.kind, keycode=keycode, user_data=0, point=ev.point, at=ev.time)
 
     def start(self) -> bool:
-        if sys.platform != "darwin":
+        if host.windows():
+            from openprogram.programs.tools.computer_use.computer_use.desktop.windows import input_events
+            subscribe = input_events.subscribe
+        elif host.system() == "darwin":
+            subscribe = event_hub.subscribe
+        else:
             return False
         with self._lock:
             if self._subscription is not None and not self._subscription.closed:
                 return True
         try:
-            subscription = event_hub.subscribe(_MONITORED_KINDS, self._on_hub_event)
+            subscription = subscribe(_MONITORED_KINDS, self._on_hub_event)
         except event_hub.EventHubError as exc:
             self.last_error = exc.code
             return False

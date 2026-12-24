@@ -48,7 +48,7 @@ STOP_LOCK_WAIT_SECONDS = 5.0
 
 CHECK_IN_TOOLS = (
     "read", "grep", "glob", "list", "web_search", "web_fetch",
-    "read_conversation", "list_agents", "memory_search", "memory_get",
+    "read_conversation", "list_agents", "memory_search", "memory_get", "search_knowledge",
     "task_list", "open_work", "get_goal",
     "always_on_report", "always_on_schedule",
 )

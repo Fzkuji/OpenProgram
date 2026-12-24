@@ -28,7 +28,7 @@ def isolated_commands(monkeypatch: pytest.MonkeyPatch):
     yield
 
 
-@pytest.mark.parametrize("name", ["security-review", "commit-push-pr", "usage"])
+@pytest.mark.parametrize("name", ["security-review", "commit-push-pr", "translate", "usage"])
 def test_the_commands_are_local_built_ins(isolated_commands, name):
     result = invoke(f"/{name}")
     assert (result.ok, result.kind, result.command_name) == (True, "local", name)
@@ -44,6 +44,14 @@ def test_commit_push_pr_forbids_ai_attribution(isolated_commands):
     outcome = local_commands.run(local_commands.resolve("/commit-push-pr", "s1"), "s1")
     assert "gh pr create" in outcome.send_text
     assert "Do not add any AI attribution" in outcome.send_text
+
+
+def test_translate_hands_the_document_to_its_tool(isolated_commands, monkeypatch):
+    outcome = local_commands.run(local_commands.resolve("/translate report.docx German", "s1"), "s1")
+    assert "translate_document" in outcome.send_text and "(report.docx German)" in outcome.send_text
+    assert "the language I write in" in outcome.send_text and "openprogram translate FILE --to LANGUAGE" in outcome.send_text
+    monkeypatch.setattr("openprogram.state.settings.setting_value", lambda key: "French" if key == "documents.language" else "")
+    assert "translate into French" in local_commands.run(local_commands.resolve("/translate", "s1"), "s1").send_text
 
 
 def _ledger(tmp_path, now):

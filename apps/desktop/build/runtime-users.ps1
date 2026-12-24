@@ -6,12 +6,16 @@
 #   -Action remove  the uninstaller removes it; exit 10 and the store's size in GB
 #                   when no install uses the store any more, otherwise exit 0
 #   -Action delete  the uninstaller deletes the store, only when the owner ticked it
+#   -Action delete-data  the uninstaller deletes all of <state>, only after two
+#                   questions that name it; exit 1 when something stays, and 3
+#                   with their names, and nothing deleted, while other Apps are
+#                   connected: what they had before is saved in <state>
 #
 # The store is <state>\runtime: downloaded runtime versions that can be fetched
-# again. Conversations, settings and credentials live beside it in <state> and
-# are never touched here.
+# again. Conversations, settings and credentials live beside it in <state>, and
+# only delete-data touches them.
 param(
-    [Parameter(Mandatory = $true)][ValidateSet("add", "remove", "delete")][string]$Action,
+    [Parameter(Mandatory = $true)][ValidateSet("add", "remove", "delete", "delete-data")][string]$Action,
     [string]$InstallRoot = "",
     [string]$StateDir = ""
 )
@@ -49,6 +53,38 @@ function Write-Users($Rows) {
 
 if ($Action -eq "delete") {
     if (Test-Path -LiteralPath $Store) { Remove-Item -LiteralPath $Store -Recurse -Force -ErrorAction SilentlyContinue }
+    exit 0
+}
+
+if ($Action -eq "delete-data") {
+    $State = Split-Path -Parent $Store
+    # A link to a folder elsewhere, or a drive, is not a folder this program made.
+    $Item = Get-Item -LiteralPath $State -Force -ErrorAction SilentlyContinue
+    if ($null -eq $Item) { exit 0 }
+    if (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not (Split-Path -Parent $State)) { exit 1 }
+    # The gateway's record of the connected Apps (openprogram/models/gateway/stash.py): "~takeout" and what is
+    # kept beside a connection ("<id>#<name>" without files) name none.
+    $Stash = Join-Path $State "gateway\harness-stash.json"
+    if (Test-Path -LiteralPath $Stash -PathType Leaf) {
+        try {
+            $Kept = Get-Content -LiteralPath $Stash -Raw -Encoding UTF8 | ConvertFrom-Json
+            $Connected = @($Kept.PSObject.Properties | Where-Object {
+                $_.Name -ne "~takeout" -and ($_.Name -notlike "*#*" -or
+                    ($null -ne $_.Value -and @($_.Value.PSObject.Properties | ForEach-Object { $_.Name }) -contains "files"))
+            } | ForEach-Object { $_.Name })
+        } catch {
+            $Connected = @($Stash)
+        }
+        if ($Connected.Count -gt 0) {
+            [Console]::Write($Connected -join ", ")
+            exit 3
+        }
+    }
+    # rmdir deletes read-only files and removes a junction without entering it, which Remove-Item in
+    # Windows PowerShell does not promise. The prefix lets it reach paths past 260 characters.
+    $env:OPENPROGRAM_GOES = "\\?\$State"
+    & "$env:SystemRoot\System32\cmd.exe" /d /v:off /c 'rmdir /s /q "%OPENPROGRAM_GOES%"' 2>$null
+    if (Test-Path -LiteralPath $State) { exit 1 }
     exit 0
 }
 

@@ -21,15 +21,16 @@ _KINDS = {
     **dict.fromkeys(("read", "notebookread", "read_file", "view"), "read"),
     **dict.fromkeys(("edit", "multiedit", "str_replace", "write", "apply_patch", "notebookedit"), "edit"),
     **dict.fromkeys(("bash", "shell", "exec_command", "execute_code", "ptc_execute", "run_command"), "run"),
-    **dict.fromkeys(("grep", "glob", "search", "list", "ls", "find"), "look"),
+    **dict.fromkeys(("grep", "glob", "search", "list", "ls", "find", "search_knowledge"), "look"),
     **dict.fromkeys(("web_search", "websearch"), "web"),
     **dict.fromkeys(("web_fetch", "webfetch", "fetch"), "fetch"),
     **dict.fromkeys(("agent", "task"), "agent"),
+    "translate_document": "translate",
 }
 _NOW = {"read": "Reading", "edit": "Editing", "run": "Running", "look": "Searching", "web": "Searching the web for",
-        "fetch": "Fetching", "agent": "Agent:", "other": "Using"}
+        "fetch": "Fetching", "agent": "Agent:", "translate": "Translating", "other": "Using"}
 _DID = {"read": "Read", "edit": "Edited", "run": "Ran", "look": "Searched", "web": "Searched the web for",
-        "fetch": "Fetched", "agent": "Agent:", "other": "Used"}
+        "fetch": "Fetched", "agent": "Agent:", "translate": "Translated", "other": "Used"}
 _STEP_CELLS = 40
 #: Frames that change no line: their work is the answer itself or a plan.
 _PLANS = ("todo", "task_start", "task_step", "task_list")
@@ -64,11 +65,11 @@ def subject(tool: str, args: dict) -> str:
     keys = {"run": ("command", "cmd", "code"), "read": ("file_path", "path", "notebook_path"),
             "edit": ("file_path", "path", "notebook_path"), "look": ("pattern", "query", "path"),
             "web": ("query",), "fetch": ("url",), "agent": ("description", "prompt"),
-            "other": ()}[kind]
+            "translate": ("file_path",), "other": ()}[kind]
     value = next((args[key] for key in keys if isinstance(args.get(key), str) and args[key].strip()), "")
     if kind == "edit" and not value:
         return ", ".join(_short_path(path) for path in _patched(args))
-    if kind in ("read", "edit"):
+    if kind in ("read", "edit", "translate"):
         return _short_path(value) if value else ""
     if kind == "run":
         value = next((line for line in value.splitlines() if line.strip()), "")

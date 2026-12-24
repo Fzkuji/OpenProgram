@@ -13,7 +13,7 @@ import { openSession } from "@/lib/tabs/navigation/open-session";
 
 /** `step`: one step of the transcript a tap opened, which the desktop
  *  shows in the right panel's Details. */
-export type DetailsPage = "changes" | "pulls" | "files" | "activity" | "resources" | "step";
+export type DetailsPage = "changes" | "pulls" | "files" | "commands" | "activity" | "resources" | "step";
 
 export function pushUrl(url: string): void {
   if (window.location.pathname + window.location.search === url) return;

@@ -9,23 +9,36 @@ import {
   ArchiveRestore,
   Bug,
   Blocks,
+  BookText,
   Bot,
   Brain,
   CalendarDays,
   Code2,
   Cpu,
+  EyeOff,
   FolderKanban,
+  FolderKey,
+  CircleDot,
   GitPullRequest,
+  Repeat2,
+  HardDrive,
   History,
   Import,
+  LayoutList,
+  ListChecks,
   MessageSquare,
   MessageSquarePlus,
   Mic,
   Pin,
   Plug,
+  PictureInPicture2,
   Puzzle,
+  Server,
   Settings,
+  Share2,
   ShieldCheck,
+  Square,
+  SquareTerminal,
   Workflow,
   type LucideProps,
 } from "lucide-react";
@@ -47,13 +60,20 @@ import { activityTs, displayTitle } from "@/components/sidebar/sessions/helpers"
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
+import { showToast } from "@/lib/format-utils/toast";
+import { openProjectCommands } from "@/components/project-commands/open-commands";
+import { openFolderReview } from "@/lib/projects/open-folder-review";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import { agentName } from "@/lib/models/harnesses";
+import { askToContinue } from "@/lib/own-computers/own-computers";
+import { openShareDialog } from "@/lib/share/shared-links";
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { openReportProblem } from "@/lib/support/report-problem";
 import { pullRequestsOpener } from "@/components/chat/top-bar/chips/git-chip-registry";
 import { useTranslation } from "@/lib/i18n";
 import { navigate } from "@/lib/nav/navigate";
+import { toggleHidePersonal, toggleSimpleView } from "@/lib/interface-view/save";
+import { useHidePersonal, useSimpleView } from "@/lib/interface-view/store";
 import { useSessionStore, type AgenticFunction } from "@/lib/session-store";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { useFunctions } from "@/lib/abilities/functions-store";
@@ -62,10 +82,14 @@ import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function"
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
+import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { openNewChat, openNewPrivateChat, openSession } from "@/lib/tabs/navigation/open-session";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 import { indexPendingText } from "@/lib/chat/search-index-pending";
 import { parseSessionLink } from "@/lib/session-link";
+import { openRoutines, saveAsRoutine, showOnce } from "@/lib/routines/menu-actions";
+import { stopRecording, useRecordingStore } from "@/lib/recording/recording-store";
+import { useShowOnceAvailable } from "@/lib/recording/use-recording-available";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import {
   COMMAND_PALETTE_OPEN_EVENT,
@@ -126,7 +150,9 @@ const INDICATOR_DOT_CLASS: Record<PaletteSessionTone, string> = {
 };
 
 function HighlightText({ text, query }: { text: string; query: string }) {
-  if (!query) return <>{text}</>;
+  // Split into marks, a name could no longer be found and covered.
+  const hidePersonal = useHidePersonal();
+  if (!query || hidePersonal) return <>{text}</>;
   const segments = splitHighlightTokens(text, query);
   return (
     <>
@@ -352,30 +378,52 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     [functions, search],
   );
 
+  const simpleView = useSimpleView();
+  const hidePersonal = useHidePersonal();
   const activeChatKey = useSessionStore((s) => s.activeChatKey);
   const openPulls = pullRequestsOpener(activeChatKey ?? null);
+  const savedChat = useSessionStore((s) => (s.activeChatKey && s.conversations?.[s.activeChatKey] ? s.activeChatKey : null));
+  const canShowOnce = useShowOnceAvailable();
+  const recording = useRecordingStore((s) => Boolean(s.active));
+  const smallWindow = useSmallWindowAction();
   const pages: Array<{ id: string; label: string; path: string; icon: Icon; keywords?: string[]; open?: () => void }> = useMemo(
     () => [
       { id: "agents", label: t("nav.agents"), path: "/agents", icon: Bot },
       { id: "programs", label: text("Programs", "程序"), path: "/programs", icon: Code2, keywords: ["programs", "程序"] },
       { id: "skills", label: t("nav.skills"), path: "/skills", icon: Cpu },
       { id: "mcp", label: "MCP", path: "/mcp", icon: Plug, keywords: ["mcp", "connect", "services", "gmail", "calendar", "drive", "slack", "microsoft 365", "notion", "github", "连接", "服务", "邮件", "日历"] },
+      { id: "knowledge", label: t("nav.knowledge"), path: "/knowledge", icon: BookText, keywords: ["knowledge", "collections", "documents", "notes", "知识库", "资料", "文档", "笔记"] },
       { id: "plugins", label: text("Plugins", "插件"), path: "/plugins", icon: Puzzle, keywords: ["plugins", "插件"] },
       { id: "applications", label: text("Applications", "应用"), path: "/applications", icon: Blocks },
       { id: "projects", label: t("nav.projects"), path: "/projects", icon: FolderKanban },
+      { id: "project-board", label: text("Project board", "项目看板"), path: "/projects?tab=board", icon: ListChecks, keywords: ["board", "kanban", "tasks", "看板", "任务"] },
       { id: "history", label: t("nav.history"), path: "/history", icon: History },
       { id: "memory", label: t("nav.memory"), path: "/memory", icon: Brain },
       { id: "tasks", label: t("nav.tasks"), path: "/tasks", icon: CalendarDays },
       { id: "permissions", label: `${t("settings.title")} · ${t("settings.tab.permissions")}`, path: "/settings/permissions", icon: ShieldCheck, keywords: ["permissions", "access", "accessibility", "screen recording", "权限", "屏幕录制", "辅助功能"] },
       { id: "voice", label: `${t("settings.title")} · ${t("settings.tab.voice")}`, path: "/settings/voice", icon: Mic, keywords: ["voice", "microphone", "dictation", "read aloud", "speech", "语音", "麦克风", "听写", "朗读"] },
       { id: "backup", label: `${t("settings.title")} · ${t("settings.tab.backup")}`, path: "/settings/backup", icon: ArchiveRestore, keywords: ["backup", "restore", "备份", "恢复"] },
+      { id: "storage", label: `${t("settings.title")} · ${t("settings.tab.storage")}`, path: "/settings/storage", icon: HardDrive, keywords: ["storage", "disk", "space", "cache", "clear", "存储", "磁盘", "空间", "缓存", "清除"] },
+      { id: "shares", label: `${t("settings.title")} · ${t("settings.tab.shares")}`, path: "/settings/shares", icon: Share2, keywords: ["share", "link", "shared links", "views", "分享", "链接"] },
+      ...(savedChat ? [{ id: "share-chat", label: text("Share this chat by a link", "用链接分享此对话"), path: "", icon: Share2, keywords: ["share", "link", "publish", "分享", "链接"], open: () => openShareDialog({ kind: "conversation", sessionId: savedChat }) }] : []),
+      { id: "devices", label: `${t("settings.title")} · ${t("settings.tab.machines")}`, path: "/settings/machines", icon: Server, keywords: ["devices", "computers", "pair", "phone", "same setup", "sync", "设备", "电脑", "配对", "手机", "相同配置", "同步"] },
+      ...(savedChat ? [{ id: "continue-elsewhere", label: text("Continue this chat on another computer", "在另一台电脑上继续此对话"), path: "", icon: Server, keywords: ["continue", "move", "computer", "handoff", "继续", "移动", "电脑"], open: () => askToContinue(savedChat) }] : []),
       { id: "import", label: `${t("settings.title")} · ${t("settings.tab.import")}`, path: "/settings/import", icon: Import, keywords: ["import", "claude code", "codex", "cursor", "导入"] },
       { id: "hooks", label: `${t("settings.title")} · ${t("settings.tab.hooks")}`, path: "/settings/hooks", icon: Workflow, keywords: ["hooks", "events", "automation", "事件", "自动运行"] },
       { id: "settings", label: t("settings.title"), path: "/settings/general", icon: Settings },
+      { id: "simple-view", label: simpleView ? text("Switch to the full view", "切换到完整视图") : text("Switch to the simple view", "切换到简洁视图"), path: "", icon: LayoutList, keywords: ["simple view", "full view", "beginner", "interface", "简洁视图", "完整视图", "界面"], open: () => { void toggleSimpleView(); } },
+      { id: "hide-personal", label: hidePersonal ? text("Show personal information", "显示个人信息") : text("Hide personal information", "隐藏个人信息"), path: "", icon: EyeOff, keywords: ["privacy", "screen sharing", "name", "email", "account", "隐私", "共享屏幕", "姓名", "邮箱", "账号"], open: () => { void toggleHidePersonal(); } },
+      { id: "project-commands", label: text("Commands of this project", "此项目的命令"), path: "", icon: SquareTerminal, keywords: ["run", "start", "test", "build", "install", "prepare", "worktree", "运行", "启动", "测试", "构建", "安装", "准备"], open: () => { if (!openProjectCommands()) showToast(text("Open a chat first", "请先打开一个对话"), { tone: "warn" }); } },
+      { id: "folder-trust", label: text("Files this folder brings", "这个文件夹带有的文件"), path: "", icon: FolderKey, keywords: ["trust", "review", "agents.md", "hooks", "mcp", "信任", "查看", "指令"], open: () => { if (!openFolderReview(null)) showToast(text("Open a chat first", "请先打开一个对话"), { tone: "warn" }); } },
       { id: "report-problem", label: text("Report a problem", "报告问题"), path: "", icon: Bug, keywords: ["bug", "feedback", "diagnostics", "反馈", "诊断"], open: openReportProblem },
-      ...(openPulls ? [{ id: "pull-requests", label: text("Pull requests of this repository", "此仓库的拉取请求"), path: "", icon: GitPullRequest, keywords: ["pull requests", "github", "review", "merge", "pr", "拉取请求", "合并", "审阅"], open: openPulls }] : []),
+      { id: "routines", label: text("Routines", "Routines"), path: "", icon: Repeat2, keywords: ["routine", "repeat", "schedule", "workflow", "recurring", "重复", "定时", "流程"], open: () => openRoutines() },
+      ...(savedChat ? [{ id: "save-routine", label: text("Save this chat as a routine", "将此对话存为 routine"), path: "", icon: Repeat2, keywords: ["routine", "repeat", "重复", "流程"], open: () => saveAsRoutine(savedChat) }] : []),
+      ...(recording ? [{ id: "stop-recording", label: text("Stop recording", "停止录制"), path: "", icon: Square, keywords: ["record", "demonstrate", "finish", "录制", "演示", "结束"], open: stopRecording }] : []),
+      ...(canShowOnce && !recording ? [{ id: "show-once", label: text("Show a task once in the App's browser", "在 App 的浏览器里演示一遍"), path: "", icon: CircleDot, keywords: ["record", "routine", "demonstrate", "录制", "演示"], open: showOnce }] : []),
+      ...(smallWindow ? [{ id: "small-window", label: smallWindow.label, path: "", icon: PictureInPicture2, keywords: ["small window", "mini window", "always on top", "floating", "小窗口", "置顶", "悬浮"], open: () => smallWindow.run() }] : []),
+      ...(openPulls ? [{ id: "pull-requests", label: text("Pull requests of this repository", "此仓库的拉取请求"), path: "", icon: GitPullRequest, keywords: ["pull requests", "github", "merge requests", "gitlab", "review", "merge", "pr", "mr", "拉取请求", "合并请求", "合并", "审阅"], open: openPulls }] : []),
     ],
-    [t, text, openPulls],
+    [t, text, openPulls, simpleView, hidePersonal, savedChat, canShowOnce, recording, smallWindow],
   );
 
   const allMatchedNewSession = matchesPaletteTokens(

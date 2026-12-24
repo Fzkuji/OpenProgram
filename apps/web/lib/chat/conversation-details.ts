@@ -29,12 +29,20 @@ export interface BranchedFrom {
   msg_preview?: string | null;
 }
 
+/** It went on at another computer of the person, or came from one. */
+export interface Continued {
+  /** `machine_id` is "" where the other computer carried it over: this one cannot fetch it back. */
+  on?: { computer: string; machine_id?: string; session_id: string } | null;
+  from?: { computer: string; session_id: string } | null;
+}
+
 export interface ConversationDetails {
   head_id?: string | null;
   graph?: unknown[];
   context_stats?: Record<string, unknown> | null;
   spawned_branch?: SpawnedBranch | null;
   branched_from?: BranchedFrom | null;
+  continued?: Continued | null;
 }
 
 const NONE: ConversationDetails = {};
@@ -56,6 +64,7 @@ export function setConversationDetails(sessionId: string, given: ConversationDet
     context_stats: given.context_stats === undefined ? held.context_stats : given.context_stats,
     spawned_branch: same(held.spawned_branch, given.spawned_branch),
     branched_from: same(held.branched_from, given.branched_from),
+    continued: same(held.continued, given.continued),
   };
   useConversationDetails.setState(({ details }) => ({ details: { ...details, [sessionId]: next } }));
 }

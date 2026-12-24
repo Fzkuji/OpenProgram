@@ -84,7 +84,7 @@
 <li>Unavailable through remote application access. PDF viewing does not need it.</li>
 <li>A centered status shows preparation and opening. Closing during startup cancels; a failure offers <strong>Retry</strong>.</li>
 <li>Editing starts once the native editor is writable; autosaves. Tabs, split layouts and History keep the editor and its undo history. Closing waits for pending input; a failed write keeps the document for retry.</li>
-<li>History previews are read-only and restoring creates a new version. No semantic Office redlines. The download stays when the editor cannot load.</li>
+<li>History previews are read-only and restoring creates a new version. What a change made different can be shown as text, <a href="documents.html#result">marked in the content</a>. The download stays when the editor cannot load.</li>
 </ul>
 </details>
 <details>
@@ -113,7 +113,7 @@
 <details>
 <summary>Limits, notices and approval</summary>
 <ul>
-<li>Typing needs <code translate="no">bash(..., tty=true)</code> (pseudo-terminal, local backend; on Windows a pseudo console without a window, from version 10 1809). Without it stdin is closed, so a command waiting for input ends, and only the interrupt is accepted.</li>
+<li>Typing needs <code translate="no">bash(..., tty=true)</code> (pseudo-terminal, local backend; on Windows a pseudo console without a window, from version 10 1809). Without it stdin is closed, so a command waiting for input ends, and only the interrupt is accepted. A password a command asks for is typed by you, in a <a href="protected-input.html">protected form</a>.</li>
 <li>A call keeps up to 1 MiB of output: first and last halves when longer.</li>
 <li>A background command ending unseen sends the conversation a notice turn with command, exit code and last output, after any running turn. While a Goal runs, the notice goes into the Goal's next turn instead, since its turns follow each other with no gap. A command you stop sends none.</li>
 <li>Listed as <strong>Background terminal</strong> under Terminal in Resources, where you can watch and stop them, and in Activity. Record and output are deleted a day after it ends or its status became unknown.</li>
@@ -140,6 +140,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">web_search</code></th><td>Keywords to relevant URLs, multiple backends. Searches and fetches asked for in one message run together, up to four at a time.</td></tr>
 <tr><th scope="row"><code translate="no">web_fetch</code></th><td>URL to readable text; <code translate="no">trafilatura</code> gives cleaner extraction</td></tr>
+<tr><th scope="row"><code translate="no">research_plan</code>, <code translate="no">research_sources</code>, <code translate="no">research_report</code></th><td>Hand in the plan and the report of a <a href="research.html"><code translate="no">/research</code></a>, and give back the text of a source</td></tr>
 </tbody></table>
 <table class="stack fixed">
 <thead><tr><th scope="col">Backend</th><th scope="col">Setup</th></tr></thead>
@@ -190,10 +191,11 @@
 <tr><th scope="row"><code translate="no">read</code>, PowerPoint</th><td>.pptx, .ppt and .odp slide by slide: title, text, tables, chart values, names of pictures and speaker notes. <code translate="no">offset</code> and <code translate="no">limit</code> are slides</td></tr>
 <tr><th scope="row"><code translate="no">image_generate</code></th><td>Prompt to a saved image. One of OpenAI (<code translate="no">OPENAI_API_KEY</code>), Gemini (<code translate="no">GEMINI_API_KEY</code> or <code translate="no">GOOGLE_API_KEY</code>), fal (<code translate="no">FAL_KEY</code>), or an image model of any provider connected with an API key. With <code translate="no">image_paths</code> it edits: attach an image, or open one and choose <strong>Edit by description</strong>, and say what to change. The original stays; the result is a new file. Editing needs an API key of a provider whose image model takes images, such as <code translate="no">gpt-image-1</code> or a Gemini image model.</td></tr>
 <tr><th scope="row"><code translate="no">image_analyze</code></th><td>Describe or answer about an image, local path or URL. Any configured OpenAI, Anthropic or Gemini vision key.</td></tr>
+<tr><th scope="row"><code translate="no">translate_document</code></th><td>A whole .docx, .pptx, .xlsx or .pdf in another language, as a new file with the same layout. In parts, with your glossary; a stopped call goes on where it was. <a href="documents.html#translate">Translate a document</a></td></tr>
 <tr><th scope="row"><code translate="no">pdf</code></th><td>Extract text, with offset and limit paging. <code translate="no">pypdf</code>, bundled with the complete release.</td></tr>
 </tbody></table>
 <p class="note">Image tools return an error when the provider is unavailable, its request fails, or an image cannot be saved.</p>
-<p class="note">A file protected by a password is named as such. Formats older than Office 97 and .xlsb workbooks are read when LibreOffice or Microsoft Office (Windows) is installed; otherwise the answer says what to install. To make Office files, the agent uses the built-in <a href="skills.html#built-in-skills"><code translate="no">office-files</code> skill</a>.</p>
+<p class="note">A file protected by a password is named as such. Formats older than Office 97 and .xlsb workbooks are read when LibreOffice or Microsoft Office (Windows) is installed; otherwise the answer says what to install. To make Office files, the agent uses the built-in <a href="skills.html#built-in-skills"><code translate="no">office-files</code> skill</a>. To have one place of a file changed, <a href="documents.html#change">point at it in the viewer</a>.</p>
 <h2 id="session-and-collaboration">Session and collaboration</h2>
 <table class="stack">
 <thead><tr><th scope="col">Domain</th><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
@@ -225,15 +227,17 @@
 <tr><th scope="row"><code translate="no">program</code></th><td>Run a registered <a href="installing-programs.html">Program</a> by name, as a direct call of it would, or list them with what each one takes</td></tr>
 <tr><th scope="row"><code translate="no">mixture_of_agents</code></th><td>Ask N models in parallel, then synthesize; defaults take one per provider from the model registry, at least 2 needed. Error for unknown references, all references failing, or failed synthesis; success stands if some fail or its text says Error.</td></tr>
 <tr><th scope="row"><code translate="no">ask_user_question</code></th><td>Ask 1–N questions with options. Needs an interactive frontend; missing input infrastructure, invalid arrays and non-interactive contexts return tool errors.</td></tr>
+<tr><th scope="row"><code translate="no">request_secure_input</code></th><td>Have the person type a password, PIN or one-time code straight into a page of the built-in browser (<code translate="no">fields</code>, by their refs) or a command started with <code translate="no">tty=true</code> (<code translate="no">session_id</code>). Returns that it was filled in, never the value. <a href="protected-input.html">Sign-ins and passwords</a></td></tr>
 <tr><th scope="row"><code translate="no">chat_send</code></th><td>Post into the originating chat channel; hidden elsewhere. In an <a href="../integrations/channels.html#group-behavior">ambient group</a> the only way to speak; elsewhere a short note before long work. At most 5 per turn.</td></tr>
 <tr><th scope="row"><code translate="no">send_file</code></th><td>Attach a file for the person; each surface delivers it when the turn ends</td></tr>
 <tr><th scope="row"><code translate="no">exit_plan_mode</code></th><td>Leave Plan and restore the prior mode. Plan is entered from the selector; the model cannot enter it.</td></tr>
 <tr><th scope="row"><code translate="no">canvas</code></th><td>Write into named blocks of a markdown file. <code translate="no">set</code> with <code translate="no">content=""</code> clears; omitted content is an error. Explicit validation and process failures are errors; content beginning <code translate="no">Error:</code> stays successful.</td></tr>
 <tr><th scope="row"><code translate="no">memory_search</code>, <code translate="no">memory_get</code>, <code translate="no">memory_update</code></th><td>Search by meaning or exact string; get what exists, one file, section, block or a cited chat message; add or correct records. Recording the conversation happens in the background. One workspace per instance, shared by every agent and conversation, chat channels included: <a href="../integrations/channels.html#who-can-talk-to-your-bot">who can talk to your bot</a>.</td></tr>
+<tr><th scope="row"><code translate="no">search_knowledge</code></th><td>Search the <a href="knowledge.html">knowledge collections</a> of the conversation, or list their documents; each passage has its page, sheet or line. Listed while there is a collection.</td></tr>
 <tr><th scope="row"><code translate="no">worktree_create</code>, <code translate="no">worktree_merge</code>, <code translate="no">worktree_discard</code>, <code translate="no">worktree_list</code>, <code translate="no">worktree_keep</code></th><td>Git worktrees. <code translate="no">worktree_create</code> also opens a PR: <code translate="no">pr="123"</code>, <code translate="no">"#123"</code> or a URL, via <code translate="no">gh</code>. Needs git.</td></tr>
 <tr><th scope="row"><code translate="no">remind</code></th><td>Notify at a time or wake the agent: <a href="reminders.html">reminders</a></td></tr>
 <tr><th scope="row"><code translate="no">scheduler</code> (alias <code translate="no">cron</code>)</th><td>Register, list and delete recurring agent tasks</td></tr>
-<tr><th scope="row"><code translate="no">save_routine</code></th><td>Save this work as a skill: <a href="skills.html#save-work-as-a-routine">routines</a></td></tr>
+<tr><th scope="row"><code translate="no">save_routine</code></th><td>Save this work as a skill: <a href="routines.html">routines</a></td></tr>
 <tr><th scope="row"><code translate="no">skill</code></th><td>Load a skill's instructions into this turn: <a href="skills.html">skills</a></td></tr>
 <tr><th scope="row"><code translate="no">plugin</code></th><td>Guide, install and reload a plugin: <a href="plugins.html">plugins</a></td></tr>
 <tr><th scope="row"><code translate="no">create_goal</code>, <code translate="no">get_goal</code>, <code translate="no">update_goal</code></th><td>A persistent objective for this chat, only when explicitly asked: <a href="goal.html">Goal</a></td></tr>

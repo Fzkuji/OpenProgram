@@ -7,8 +7,9 @@ import logging
 import re
 import sys
 import time
-from typing import Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal
 
+from . import host
 from .commands import Command
 from .decider import Answer, Decider, LocalDecider, risk as risk_question
 from .frames import Frame
@@ -69,6 +70,41 @@ SAFE_COMBOS = (
     frozenset({"cmd", "shift", "tab"}),
     frozenset({"ctrl", "tab"}),
 )
+# On Windows a shortcut takes Ctrl or Alt; "cmd" is the Windows key and "opt" is Alt.
+WINDOWS_CONFIRM_COMBOS = (
+    frozenset({"opt", "f4"}),
+    frozenset({"ctrl", "f4"}),
+    frozenset({"ctrl", "w"}),
+    frozenset({"ctrl", "q"}),
+    frozenset({"ctrl", "return"}),
+    frozenset({"shift", "delete"}),
+    frozenset({"cmd", "l"}),
+    frozenset({"cmd", "r"}),
+    frozenset({"cmd", "x"}),
+)
+WINDOWS_SAFE_COMBOS = (
+    *(frozenset({"ctrl", key}) for key in ("a", "c", "f", "l", "r", "t", "z", "=", "-", "tab")),
+    frozenset({"ctrl", "shift", "t"}),
+    frozenset({"ctrl", "shift", "tab"}),
+    frozenset({"shift", "tab"}),
+    frozenset({"opt", "tab"}),
+    frozenset({"opt", "left"}),
+    frozenset({"opt", "right"}),
+    frozenset({"cmd"}),
+    frozenset({"cmd", "d"}),
+    frozenset({"cmd", "e"}),
+)
+# What destroys files, disks or settings when it is typed into cmd or PowerShell.
+WINDOWS_DENY_TEXT = re.compile(
+    r"(\b(?:del|erase)\b[^\n&|]*\s/[sq]\b|\b(?:rd|rmdir)\b[^\n&|]*\s/s\b|"
+    r"\b(?:remove-item|ri|rm|del|rd|rmdir)\b[^\n;|]*\s-r(?:ecurse)?\b|"
+    r"\bformat(?:\.com)?\s+[a-z]:|\bdiskpart\b|\breg(?:\.exe)?\s+delete\b|\bvssadmin\b[^\n]*\bdelete\b|"
+    r"\bbcdedit\b|\bcipher\s+/w|"
+    r"\b(?:iwr|irm|curl|wget|invoke-webrequest|invoke-restmethod)\b[^\n|]*\|\s*(?:iex|invoke-expression)\b|"
+    r"\b(?:iex|invoke-expression)\b[^\n]*\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\b|"
+    r"\bstart-process\b[^\n]*-verb\s+runas\b)",
+    re.I,
+)
 CHECK_VERBS = frozenset({"click", "double", "drag", "type", "press"})
 
 
@@ -79,6 +115,9 @@ class Verdict:
     risk: float | None = None
     decision_ms: float | None = None
     backend: str = ""
+    # Why the user is asked, for a client that says it in the user's language; ``detail`` is the button or the keys.
+    code: str = ""
+    detail: str = ""
 
 
 def normalized_score(answer: Answer, levels: int) -> float | None:
@@ -120,6 +159,25 @@ def _mac_control_name_at(cmd: Command, frame: Frame | None) -> str:
     return ""
 
 
+def _windows_control_name_at(cmd: Command, frame: Frame | None, elements: Any = None) -> str:
+    """The name of the control a click reaches: of the controls just read, else asked of UI Automation.
+
+    A browser engine answers a question about one point roughly, often with
+    the group around the button, so the list of controls comes first.
+    """
+    x, y = cmd.args.get("x"), cmd.args.get("y")
+    if frame is None or x is None or y is None:
+        return ""
+    try:
+        from . import windows_desktop
+        point = frame.to_screen_point(float(x), float(y))
+        known = elements.label_at(point) if elements is not None else ""
+        return known or windows_desktop.control_name_at(point)
+    except Exception:
+        _log.debug("control name lookup failed", exc_info=True)
+        return ""
+
+
 def _explicit_button_label(cmd: Command) -> str:
     for key in ("label", "element_label", "control_name"):
         val = cmd.args.get(key)
@@ -142,7 +200,11 @@ class SafetyGate:
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
         control_name_at: Callable[[Command, Frame | None], str | None] | None = None,
+        windows: bool | None = None,
     ) -> None:
+        self.windows = host.windows() if windows is None else windows
+        self._confirm_combos = CONFIRM_COMBOS + (WINDOWS_CONFIRM_COMBOS if self.windows else ())
+        self._safe_combos = WINDOWS_SAFE_COMBOS if self.windows else SAFE_COMBOS
         self.decider = decider
         self.fallback = LocalDecider()
         self.threshold = threshold
@@ -152,6 +214,8 @@ class SafetyGate:
         self.confirm = confirm
         self.live = live
         self.control_name_at = control_name_at
+        # The session's element tracker, which knows the controls of the window in use.
+        self.elements: Any = None
         self.held: set[str] = set()
         self._typed_buffer: str = ""
 
@@ -165,25 +229,29 @@ class SafetyGate:
         if cmd.verb == "type":
             typed = str(cmd.args.get("text") or "")
             combined = (self._typed_buffer + typed)[-ROLLING_TEXT_BUFFER_LIMIT:]
-            if DENY_TEXT.search(typed) or DENY_TEXT.search(combined):
+            if DENY_TEXT.search(typed) or DENY_TEXT.search(combined) or (
+                self.windows and WINDOWS_DENY_TEXT.search(combined)
+            ):
                 return Verdict("deny", "dangerous shell text")
             self._typed_buffer = combined
             return None
         if cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args.get("key") != "mouse"):
-            return Verdict("confirm", "persistent input or drag")
+            return Verdict("confirm", "persistent input or drag", code="drag" if cmd.verb == "drag" else "held",
+                           detail=str(cmd.args.get("key") or ""))
         if cmd.verb in ("click", "double"):
             label = _explicit_button_label(cmd)
             if label and SENSITIVE_BUTTON_TEXT.search(label):
-                return Verdict("confirm", f'sensitive button "{label}"')
+                return Verdict("confirm", f'sensitive button "{label}"', code="button", detail=label)
         if cmd.verb == "press":
             keys = {
                 k.removeprefix("right") if k.startswith("right") and k != "right" else k
                 for k in cmd.args.get("keys", [])
             }
             if {"cmd", "v"} <= keys or {"ctrl", "v"} <= keys:
-                return Verdict("confirm", "clipboard contents are unknown")
-            if any(combo <= keys for combo in CONFIRM_COMBOS):
-                return Verdict("confirm", f"irreversible key combo {'+'.join(cmd.args.get('keys', []))}")
+                return Verdict("confirm", "clipboard contents are unknown", code="clipboard")
+            if any(combo <= keys for combo in self._confirm_combos):
+                chord = "+".join(cmd.args.get("keys", []))
+                return Verdict("confirm", f"irreversible key combo {chord}", code="keys", detail=chord)
             if keys & {"return", "enter"}:
                 self._typed_buffer = (self._typed_buffer + "\n")[-ROLLING_TEXT_BUFFER_LIMIT:]
         return None
@@ -195,7 +263,7 @@ class SafetyGate:
             return False
         if cmd.verb == "press":
             keys = frozenset(cmd.args.get("keys", []))
-            return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
+            return not (keys <= SAFE_KEYS or keys in self._safe_combos)
         return True
 
     async def risk(self, cmd: Command, frame: Frame | None, context: str) -> tuple[float | None, float, str]:
@@ -236,12 +304,14 @@ class SafetyGate:
                     label = ""
             elif frame is not None and sys.platform == "darwin":
                 label = await asyncio.to_thread(_mac_control_name_at, cmd, frame)
+            elif frame is not None and self.windows and self.live:
+                label = await asyncio.to_thread(_windows_control_name_at, cmd, frame, self.elements)
             if label and SENSITIVE_BUTTON_TEXT.search(label):
-                return Verdict("confirm", f'sensitive button "{label}"')
+                return Verdict("confirm", f'sensitive button "{label}"', code="button", detail=label)
         if verdict is None and self.needs_risk_check(cmd):
             score, ms, backend = await self.risk(cmd, frame, context)
             if score is not None and score >= self.threshold:
-                return Verdict("confirm", f"risk {score:.2f} >= {self.threshold:.2f}", score, ms, backend)
+                return Verdict("confirm", f"risk {score:.2f} >= {self.threshold:.2f}", score, ms, backend, code="risk")
             return Verdict("allow", "", score, ms, backend)
         return verdict or Verdict("allow")
 
@@ -250,7 +320,8 @@ class SafetyGate:
             cmd.verb == "hold" or (self.held and cmd.verb in CHECK_VERBS | {"move", "scroll"})
         ):
             held_desc = ", ".join(sorted(self.held)) if self.held else "hold mouse"
-            return Verdict("confirm", f"held input: {held_desc}", verdict.risk, verdict.decision_ms, verdict.backend)
+            return Verdict("confirm", f"held input: {held_desc}", verdict.risk, verdict.decision_ms, verdict.backend,
+                           code="held", detail=held_desc)
         return verdict
 
     async def finalize(self, cmd: Command, verdict: Verdict) -> Verdict:

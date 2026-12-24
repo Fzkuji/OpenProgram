@@ -2,11 +2,13 @@
 
 Every request names a folder (``path``, with ``machine_id`` for one on another machine, whose
 ``gh`` is then the one that asks GitHub), and a pull request by ``number``
-except the list and what a new one starts with; every reply echoes them with
+except the list and what a new one starts with. A folder whose ``origin`` is on a GitLab server
+is answered with its merge requests in the same form, and ``host`` in the answer says so. Every reply echoes them with
 ``request_id`` and ``action``, by which the web matches it, and has ``ok``. A
 refusal has ``error``, in the words of ``gh`` where it was the one to refuse,
-and a ``code`` of :mod:`openprogram.state.worktree.github_problems` where a
-person can do something about it.
+and a ``code`` of :mod:`openprogram.state.worktree.github_problems` or
+:mod:`openprogram.state.worktree.gitlab_api` where a person can do something
+about it, with the ``host`` that refused.
 
     git_pull_requests           {"which"?, "words"?, "after"?} → {"pulls", "total", "after", "repository"}
     git_pull_request            {"threads"?}          → {"pull": {...}, "repair": {...}}
@@ -14,7 +16,7 @@ person can do something about it.
     git_pull_request_prepare    {"base"?}             → {"draft": {...}}
     git_pull_request_comment    {"body", "thread"?}   → {"url"}
     git_pull_request_thread     {"thread", "resolved"} → {"resolved"}
-    git_pull_request_review     {"verdict", "head", "body"?, "lines"?} → {"review"}
+    git_pull_request_review     {"verdict", "head", "body"?, "lines"?} → {"review", "sent"?, "problem"?}
     git_pull_request_edit       {"title", "body", "before"} → {"changed"}
     git_pull_request_state      {"open"}              → {"state"}
     git_pull_request_ready      {"draft"}             → {"is_draft"}
@@ -22,6 +24,8 @@ person can do something about it.
     git_pull_request_merge      {"method", "head", "when_ready"?, "cancel"?, "queue"?} → {"state"}
     git_pull_request_repair     {"on", "session_id"}  → {"repair": {...}}
 
+GitLab takes the comments of a review one by one: ``sent`` is how many on lines it has, and ``problem``
+why the rest was not taken. ``verdict`` ``unapprove`` takes an approval back there.
 A row of the list has ``repair`` where the automatic repair is on or ended
 without success. ``git_create_pr`` (:mod:`.folder_git`) creates one.
 

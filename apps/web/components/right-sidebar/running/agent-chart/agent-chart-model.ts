@@ -189,7 +189,7 @@ function itemsOf(run: ActivityRun, options: ChartOptions): Item[] {
 }
 
 const NOUNS: Record<string, [string, string]> = {
-  read: ["files", "个文件"], read_file: ["files", "个文件"], edit: ["files", "个文件"], edit_file: ["files", "个文件"], write: ["files", "个文件"], write_file: ["files", "个文件"], apply_patch: ["files", "个文件"],
+  read: ["files", "个文件"], read_file: ["files", "个文件"], edit: ["files", "个文件"], edit_file: ["files", "个文件"], write: ["files", "个文件"], write_file: ["files", "个文件"], apply_patch: ["files", "个文件"], translate_document: ["files", "个文件"],
   bash: ["commands", "条命令"], shell: ["commands", "条命令"], exec_command: ["commands", "条命令"],
 };
 
@@ -304,7 +304,7 @@ function doingNow(run: ActivityRun, options: ChartOptions): string {
 }
 
 const COMMANDS = new Set(["bash", "shell", "exec_command"]);
-const EDITS = new Set(["edit", "edit_file", "write", "write_file", "apply_patch"]);
+const EDITS = new Set(["edit", "edit_file", "write", "write_file", "apply_patch", "translate_document"]);
 
 /** What a finished run did, counted: commands, edits, sub-agents, and how many of them failed. */
 function workDone(run: ActivityRun, text: Translate): string {

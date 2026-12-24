@@ -1,0 +1,361 @@
+"""A conversation that goes on at another computer: history, files and project; coming back; what stands in the way."""
+from __future__ import annotations
+
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.support.computers import computers, pair
+
+
+def _db():
+    from openprogram.runtime.context.session_database import default_db
+    return default_db()
+
+
+def git(folder: str, *arguments: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=A", "-c", "user.email=a@example.com", "-C", folder, *arguments], capture_output=True, text=True, check=True).stdout.rstrip()
+
+
+def make_repository(folder: str, start: str | None = None) -> str:
+    Path(folder).parent.mkdir(parents=True, exist_ok=True)
+    if start:
+        subprocess.run(["git", "clone", "-q", start, folder], check=True)
+    else:
+        Path(folder).mkdir()
+        git(folder, "init", "-q", "-b", "main")
+        write(folder, {"code.txt": "one\n", ".gitignore": "*.env\n"})
+        git(folder, "add", ".")
+        git(folder, "commit", "-qm", "first")
+    from openprogram.state.store.project import project_store
+    return project_store.resolve_project(folder).id
+
+
+def write(folder: str, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (Path(folder) / name).write_text(text, encoding="utf-8", newline="\n")
+
+
+def make_conversation(session_id: str, project_id: str | None, texts: list[str]) -> None:
+    from openprogram.state.messages.attachment_markers import format_marker
+    from openprogram.state.store.session.files.held import hold
+
+    db = _db()
+    db.create_session(session_id, "main", title="Fix the parser", **({"project_id": project_id} if project_id else {}))
+    kept = hold(db._session_dir(session_id), b"a picture", name="shot.png", type="image/png", attached=True)
+    say(session_id, [f"{texts[0]}\n{format_marker('shot.png', str(kept), kept.stat().st_size, 'image/png')}", *texts[1:]])
+    db.update_session(session_id, thinking_effort="high", provider_override="nowhere", model_override="big-model", channel_note="x")
+
+
+def say(session_id: str, texts: list[str]) -> None:
+    for number, text in enumerate(texts):
+        _db().append_after_head(session_id, {"id": f"{session_id}-{time.time_ns()}-{number}", "role": ("user", "assistant")[number % 2],
+                                             "content": text})
+
+
+def seen(session_id: str) -> dict | None:
+    from openprogram.operations.own_computers.conversation import NoSuchConversation, fields
+    from openprogram.state.messages.attachment_markers import find_markers
+    from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for
+    try:
+        found = fields(session_id)
+    except NoSuchConversation:
+        return None
+    messages = _db().get_messages(session_id)
+    own = Path(_db()._session_dir(session_id))
+    files = [Path(path).read_bytes().decode() + ("" if Path(path).is_relative_to(own) else " of another place") for message in messages for _whole, _name, path in find_markers(message["content"])]
+    return {
+        "title": found["title"], "archived": bool(found.get("archived")), "on": found.get("continued_on"),
+        "from": found.get("continued_from"), "count": len(messages), "last": messages[-1]["content"], "files": files,
+        "folder": runtime_location_for(session_id, use_context=False)["workdir"], "effort": found.get("thinking_effort"),
+        "model": found.get("model_override"), "waits": found.get("pending_view_context"), "note": found.get("channel_note"),
+    }
+
+
+def listed() -> list[str]:
+    return sorted(row["id"] for row in _db().list_sessions(limit=None, include_archived=True))
+
+
+def folder_state(folder: str) -> dict:
+    return {"status": git(folder, "status", "--porcelain").splitlines(), "log": git(folder, "log", "--format=%s").splitlines(),
+            "branch": git(folder, "branch", "--show-current"), "files": sorted(path.name for path in Path(folder).iterdir() if path.name != ".git"),
+            "refs": git(folder, "for-each-ref", "--format=%(refname)", "refs/openprogram")}
+
+
+def leftovers() -> list[str]:
+    from openprogram.operations.own_computers import kept
+    return [f"{name}/{path.name}" for name in ("leaving", "arriving") for path in kept.folder(name).iterdir()
+            if not (path / "result.json").exists()]
+
+
+def break_uploads(times: int) -> None:
+    """The next parts are lost on their way, as when a laptop leaves the network."""
+    from openprogram.operations.own_computers import computer, moves
+
+    ask, left = computer.Computer.ask, [times]
+
+    def lossy(self, method, path, *more, **options):
+        if "/files/" in path and left[0]:
+            left[0] -= 1
+            raise computer.Away("offline", "Laptop cannot be reached.", name="Laptop")
+        return ask(self, method, path, *more, **options)
+    computer.Computer.ask = lossy
+    moves._TRIES = 1
+
+
+@pytest.fixture
+def two(tmp_path):
+    with computers(tmp_path, "Studio", "Laptop") as (studio, laptop):
+        yield studio, laptop, pair(studio, laptop)
+
+
+def moved(studio, body: dict, *, state: str = "done") -> dict:
+    status, move = studio.ask("POST", "/moves", body)
+    assert status == 200, move
+    return ended(studio, move["id"], state)
+
+
+def ended(studio, move_id: str, state: str = "done") -> dict:
+    until = time.monotonic() + 90
+    while True:
+        move = next(move for move in studio.ask("GET", "")[1]["moves"] if move["id"] == move_id)
+        if move["state"] != "running":
+            assert move["state"] == state, move
+            return move
+        assert time.monotonic() < until, move
+        time.sleep(0.05)
+
+
+def test_it_goes_on_there_with_its_project_and_comes_back(two, tmp_path):
+    studio, laptop, other = two
+    here, there = str(tmp_path / "work" / "parser"), str(tmp_path / "laptop work" / "parser")
+    project = studio.call(make_repository, here)
+    laptop.call(make_repository, there, here)
+    studio.call(write, here, {"code.txt": "two\n"})
+    git(here, "commit", "-qam", "second")
+    studio.call(write, here, {"code.txt": "three\n", "new.txt": "new\n", "secret.env": "K=1\n"})
+    studio.call(make_conversation, "local_a", project, ["look at this", "done"])
+
+    asked = {"session_id": "local_a", "machine_id": other}
+    status, plan = studio.ask("POST", "/moves/plan", asked)
+    assert status == 200 and plan["refused"] is None, plan
+    assert [choice["how"] for choice in plan["choices"]] == ["forward", "worktree", "new", "none"]
+    assert {note["code"] for note in plan["notes"]} == {"ignored", "model"} and "secret.env" in plan["notes"][0]["text"]
+    assert laptop.call(listed) == [] and laptop.call(leftovers) == [], "planning writes nothing"
+
+    move = moved(studio, {**asked, "choice": plan["choices"][0]})
+    gone, arrived = studio.call(seen, "local_a"), laptop.call(seen, move["new_session_id"])
+    assert gone["archived"] and gone["on"]["session_id"] == move["new_session_id"] and gone["on"]["computer"] == "Laptop"
+    assert (arrived["title"], arrived["count"], arrived["last"], arrived["files"]) == ("Fix the parser", 2, "done", ["a picture"])
+    assert (arrived["effort"], arrived["model"], arrived["note"], arrived["archived"]) == ("high", None, None, False)
+    assert arrived["from"]["computer"] == "Studio" and there in arrived["waits"]["own-computers"]
+    assert Path(arrived["folder"]) == Path(there)
+    state = laptop.call(folder_state, there)
+    assert state == {"status": [" M code.txt", "?? new.txt"], "log": ["second", "first"], "branch": "main", "refs": "",
+                     "files": [".gitignore", ".openprogram", "code.txt", "new.txt"]} | {"files": state["files"]}
+    assert "secret.env" not in state["files"] and folder_state(here)["status"] == [" M code.txt", "?? new.txt"]
+    assert studio.call(leftovers) == [] and laptop.call(leftovers) == []
+
+    # It went on there; the project here moved on by itself meanwhile, so the work comes back beside it.
+    laptop.call(say, move["new_session_id"], ["and now?", "ready"])
+    laptop.call(write, there, {"code.txt": "four\n"})
+    git(there, "commit", "-qam", "third")
+    back = {"session_id": move["new_session_id"], "machine_id": other, "way": "here"}
+    plan = studio.ask("POST", "/moves/plan", back)[1]
+    assert [choice["how"] for choice in plan["choices"]] == ["worktree", "new", "none"], "there are changes here"
+    returned = moved(studio, {**back, "choice": plan["choices"][0]})
+    final = studio.call(seen, returned["new_session_id"])
+    assert (final["count"], final["last"], final["files"]) == (4, "ready", ["a picture"])
+    beside = studio.call(folder_state, final["folder"])
+    assert beside["branch"] == "main-from-Laptop" and beside["log"] == ["third", "second", "first"] and beside["status"] == ["?? new.txt"]
+    assert folder_state(here)["status"] == [" M code.txt", "?? new.txt"] and Path(here, "code.txt").read_text() == "three\n"
+    assert studio.call(listed) == [returned["new_session_id"]], "the archived copy is in the one that came back"
+    assert laptop.call(seen, move["new_session_id"])["on"]["computer"] == "Studio"
+
+
+def test_a_folder_that_is_not_there_is_made_there(two, tmp_path):
+    studio, laptop, other = two
+    here = tmp_path / "work" / "notes"
+    here.mkdir(parents=True)
+    (here / "plan.txt").write_text("plan", encoding="utf-8")
+    (here / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    (here / "run.log").write_text("log", encoding="utf-8")
+    project = studio.call(_open_folder, str(here))
+    studio.call(make_conversation, "local_b", project, ["hello"])
+    asked = {"session_id": "local_b", "machine_id": other}
+    plan = studio.ask("POST", "/moves/plan", asked)[1]
+    assert [choice["how"] for choice in plan["choices"]] == ["new", "none"] and plan["notes"][0]["code"] == "plain"
+    taken = tmp_path / "taken"
+    taken.mkdir()
+    (taken / "mine.txt").write_text("mine")
+    failed = moved(studio, {**asked, "choice": {"how": "new", "path": str(taken)}}, state="failed")
+    assert failed["error"] == "folder_taken" and laptop.call(listed) == [] and [path.name for path in taken.iterdir()] == ["mine.txt"]
+    assert not studio.call(seen, "local_b")["archived"]
+    studio.ask("POST", f"/moves/{failed['id']}/cancel")
+    assert laptop.call(leftovers) == [] and studio.call(leftovers) == []
+
+    move = moved(studio, {**asked, "choice": {"how": "new", "path": str(tmp_path / "laptop work" / "notes")}})
+    arrived = laptop.call(seen, move["new_session_id"])
+    assert (Path(arrived["folder"]) / "plan.txt").read_text() == "plan"
+    assert (Path(arrived["folder"]) / "run.log").read_text() == "log", "without Git nothing is ignored"
+    # The folder here is as it was, so what was done there goes straight into it.
+    laptop.call(write, arrived["folder"], {"plan.txt": "better plan", "more.txt": "more"})
+    back = {"session_id": move["new_session_id"], "machine_id": other, "way": "here"}
+    plan = studio.ask("POST", "/moves/plan", back)[1]
+    assert plan["choices"][0]["how"] == "forward" and Path(plan["choices"][0]["path"]) == here
+    moved(studio, {**back, "choice": plan["choices"][0]})
+    assert (here / "plan.txt").read_text() == "better plan" and (here / "more.txt").read_text() == "more"
+    assert not (here / ".git").exists()
+
+
+def _open_folder(folder: str) -> str:
+    from openprogram.state.store.project import project_store
+    return project_store.resolve_project(folder).id
+
+
+def test_a_move_that_breaks_off_goes_on_and_one_that_cannot_says_why(two):
+    studio, laptop, other = two
+    studio.call(make_conversation, "local_c", None, ["hello", "hi"])
+    asked = {"session_id": "local_c", "machine_id": other}
+    assert [choice["how"] for choice in studio.ask("POST", "/moves/plan", asked)[1]["choices"]] == ["none"]
+    studio.call(break_uploads, 1)
+    failed = moved(studio, asked, state="failed")
+    assert failed["error"] == "offline" and not studio.call(seen, "local_c")["archived"]
+    # Restarted meanwhile: the files that were packed are still there.
+    studio.stop()
+    studio.start()
+    assert studio.ask("POST", f"/moves/{failed['id']}/again")[0] == 200
+    move = ended(studio, failed["id"])
+    assert laptop.call(seen, move["new_session_id"])["count"] == 2
+
+    # The copy here can be used after all; nothing changes there.
+    assert studio.ask("POST", "/stay", {"session_id": "local_c"})[0] == 200
+    again = studio.call(seen, "local_c")
+    assert not again["archived"] and again["on"] is None and laptop.call(seen, move["new_session_id"])
+
+    studio.call(make_private, "local_p")
+    plan = studio.ask("POST", "/moves/plan", {"session_id": "local_p", "machine_id": other})[1]
+    assert plan["refused"]["code"] == "private"
+    assert studio.ask("POST", "/moves", {"session_id": "local_p", "machine_id": other})[1]["code"] == "private"
+    assert studio.ask("POST", "/moves/plan", {"session_id": "nope", "machine_id": other})[0] == 404
+    laptop.stop()
+    status, said = studio.ask("POST", "/moves/plan", asked)
+    assert (status, said["code"], said["name"]) == (409, "offline", "Laptop")
+
+
+def test_files_git_ignores_go_along_when_named_and_the_files_there_stay(two, tmp_path):
+    studio, laptop, other = two
+    here, there = str(tmp_path / "work" / "parser"), str(tmp_path / "laptop work" / "parser")
+    project = studio.call(make_repository, here)
+    studio.call(write, here, {"AGENTS.md": "Be brief.\n"})
+    git(here, "add", ".")
+    git(here, "commit", "-qm", "with instructions")
+    laptop.call(make_repository, there, here)
+    laptop.call(write, there, {"local.env": "MINE=1\n"})
+    git(here, "init", "-q", "tools")
+    studio.call(write, here, {".env": "KEY=1\n", "local.env": "KEY=2\n", "tools/own.txt": "own"})
+    studio.call(agree, here)
+    studio.call(make_conversation, "local_i", project, ["hello"])
+    asked = {"session_id": "local_i", "machine_id": other}
+    plan = studio.ask("POST", "/moves/plan", asked)[1]
+    assert [row["path"] for row in plan["ignored_files"]] == [".env", "local.env"], "a file on its own can be chosen"
+    assert {note["code"] for note in plan["notes"]} == {"ignored", "nested", "model"}
+    assert laptop.call(allowed, there + "/AGENTS.md") is False
+    move = moved(studio, {**asked, "choice": {**plan["choices"][0], "ignored": [".env", "local.env", "../outside", "code.txt"]}})
+    assert move["project"]["ignored"] == {"written": [".env"], "kept": ["local.env"]} and move["project"]["how"] == "forward"
+    assert Path(there, ".env").read_text() == "KEY=1\n" and Path(there, "local.env").read_text() == "MINE=1\n"
+    assert not Path(there, "tools").exists() and git(there, "status", "--porcelain") == ""
+    # What was agreed to there holds for the files that came along, and for no other one.
+    laptop.call(write, there, {"CLAUDE.md": "x"})
+    assert laptop.call(allowed, there + "/AGENTS.md") is True and laptop.call(allowed, there + "/CLAUDE.md") is False
+
+
+def agree(folder: str) -> None:
+    from openprogram.state.store.project import folder_trust
+    folder_trust.decide(folder, "always")
+
+
+def allowed(path: str) -> bool:
+    from openprogram.state.store.project import folder_trust
+    return folder_trust.allows(path)
+
+
+def lose_the_answer() -> None:
+    """The conversation is made, and the answer that says so is lost."""
+    from openprogram.operations.own_computers import computer
+
+    ask, lost = computer.Computer.ask, []
+
+    def lossy(self, method, path, *more, **options):
+        said = ask(self, method, path, *more, **options)
+        if path.endswith("/finish") and not lost:
+            lost.append(path)
+            raise computer.Away("no_answer", "Laptop did not answer.", name="Laptop")
+        return said
+    computer.Computer.ask = lossy
+
+
+def end_while_placing() -> None:
+    """The next project is put in place, and OpenProgram ends right then."""
+    import os
+
+    from openprogram.operations.own_computers import project_files
+    project_files.keep_long_paths = lambda *_more: os._exit(1)
+
+
+def test_a_lost_answer_and_an_end_in_the_middle_make_no_second_copy(two, tmp_path):
+    studio, laptop, other = two
+    here = str(tmp_path / "work" / "parser")
+    project = studio.call(make_repository, here)
+    studio.call(make_conversation, "local_e", project, ["hello"])
+    studio.call(write, here, {"code.txt": "first try\n"})
+    asked = {"session_id": "local_e", "machine_id": other, "choice": {"how": "new", "path": str(tmp_path / "laptop work" / "parser")}}
+    laptop.call(end_while_placing)
+    failed = moved(studio, asked, state="failed")
+    laptop.start()
+    assert Path(asked["choice"]["path"]).is_dir() and len(laptop.call(listed)) == 1, "half of it is there"
+    # The files that changed since the first try are the ones that go along.
+    studio.call(write, here, {"code.txt": "second try\n"})
+    studio.call(lose_the_answer)
+    studio.ask("POST", f"/moves/{failed['id']}/again")
+    assert ended(studio, failed["id"], "failed")["error"] == "no_answer"
+    status, said = studio.ask("POST", f"/moves/{failed['id']}/cancel")
+    assert (status, said["code"]) == (409, "arrived"), "it cannot be taken back any more"
+    # Starting it anew is the same move, which only has to be marked here.
+    move = moved(studio, asked)
+    assert move["id"] == failed["id"] and laptop.call(listed) == [move["new_session_id"]]
+    arrived = laptop.call(seen, move["new_session_id"])
+    assert Path(arrived["folder"], "code.txt").read_text() == "second try\n" and arrived["count"] == 1
+    assert studio.call(seen, "local_e")["archived"]
+    assert not any(path.name == "openprogram-move" for path in (Path(arrived["folder"]) / ".git").iterdir())
+
+
+def test_what_was_added_after_a_lost_answer_leaves_both_copies(two):
+    studio, laptop, other = two
+    studio.call(make_conversation, "local_l", None, ["hello"])
+    studio.call(lose_the_answer)
+    failed = moved(studio, {"session_id": "local_l", "machine_id": other}, state="failed")
+    studio.call(say, "local_l", ["one more thing " * 5000])
+    studio.ask("POST", f"/moves/{failed['id']}/again")
+    move = ended(studio, failed["id"])
+    assert move["archived"] is False and not studio.call(seen, "local_l")["archived"], "the new message is only here"
+    assert laptop.call(listed) == [move["new_session_id"]] and laptop.call(seen, move["new_session_id"])["count"] == 1
+
+
+def test_a_new_try_takes_the_place_of_one_that_failed(two, tmp_path):
+    studio, laptop, other = two
+    studio.call(make_conversation, "local_n", None, ["hello"])
+    asked = {"session_id": "local_n", "machine_id": other}
+    studio.call(break_uploads, 1)
+    failed = moved(studio, asked, state="failed")
+    move = moved(studio, asked)
+    states = {row["id"]: row["state"] for row in studio.ask("GET", "")[1]["moves"]}
+    assert states == {failed["id"]: "cancelled", move["id"]: "done"} and len(laptop.call(listed)) == 1
+    assert laptop.call(leftovers) == [] and studio.call(leftovers) == []
+
+
+def make_private(session_id: str) -> None:
+    _db().create_session(session_id, "main", title="Private chat", private=True)
+    say(session_id, ["hush"])

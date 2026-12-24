@@ -143,18 +143,6 @@ function setFlags(id: string, fields: { pinned?: boolean; archived?: boolean; gr
   wsSend({ action: "update_session_flags", session_id: id, ...fields });
 }
 
-// The endpoint answers with Content-Disposition: attachment and rides
-// the same session cookie as every other call, so pointing the browser
-// at it downloads the file — no fetch/blob dance needed.
-function exportSession(id: string, format: "md" | "html") {
-  const a = document.createElement("a");
-  a.href = `/api/sessions/${encodeURIComponent(id)}/export?format=${format}`;
-  a.download = `${id}.${format}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
-
 // The chat takes a time between its new neighbours' (now, at the top),
 // so the list stays in time order: later activity elsewhere passes it,
 // and its own next activity ends the placement. Pinned rows come first
@@ -349,7 +337,6 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         success ? t("sidebar.link_copied") : `${t("sidebar.link_copy_failed")} ${url}`,
       ));
     },
-    exportAs: exportSession,
     remove(id) {
       const title = conversationOf(id)?.title || t("sidebar.untitled");
       askToDelete(
@@ -568,6 +555,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         ? [...collapsedProjects].filter((other) => other !== id) : [...collapsedProjects, id]));
     },
     open: (id) => router.push(`/projects?project=${encodeURIComponent(id)}`),
+    openBoard: (id) => router.push(`/projects?project=${encodeURIComponent(id)}&tab=board`),
     // ＋ on a group header creates a distinct provisional chat and records
     // this project against that chat key until its chat_ack arrives. Never a
     // reused draft: that one may already belong to another project.

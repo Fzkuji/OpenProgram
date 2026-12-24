@@ -33,6 +33,7 @@ const COMMAND_ICONS: Record<string, SolarIconName> = {
   "/memory": "book-2",
   "/task": "users-group-rounded",
   "/btw": "question-circle",
+  "/compare": "transfer-horizontal",
   "/voice": "microphone-2",
   "/merge": "git-pull-request",
   "/help": "question-circle",
@@ -42,6 +43,9 @@ const COMMAND_ICONS: Record<string, SolarIconName> = {
   "/goal": "target",
   "/persistent": "target",
   "/commit-message": "git-graph",
+  "/routine": "restart",
+  "/research": "book-2",
+  "/deep-research": "book-2",
 };
 const SOURCE_ICONS: Record<string, SolarIconName> = {
   skill: "stars",
@@ -171,6 +175,11 @@ function slashDescription(c: SlashCommand, text: (en: string, zh: string) => str
       return text(
         "Ask a side question: answered beside the running task and kept out of the conversation",
         "旁支提问：在运行中的任务旁边回答，不写入会话",
+      );
+    case "/compare":
+      return text(
+        "Send the next message to two to four models and go on from the reply you choose",
+        "把下一条消息发给两到四个模型，从你选择的回复继续",
       );
     case "/voice":
       return text(

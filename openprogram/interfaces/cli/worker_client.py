@@ -31,12 +31,14 @@ def require_backend_endpoint():
 
 def request(endpoint, method: str, path: str,
             body: Optional[dict] = None, *, exit_if_unreachable: bool = True,
-            timeout: float = 120.0) -> tuple[int, Any]:
+            timeout: float = 120.0, direct: bool = False) -> tuple[int, Any]:
     """Send one JSON request to ``endpoint``; return ``(status, payload)``.
 
     An HTTP error answers with its status and body; an unreachable
     worker exits with a message, or answers ``(0, None)`` when
     ``exit_if_unreachable`` is false (a command that can do without it).
+    ``direct`` leaves out the header a proxy adds: a route for this computer
+    alone refuses a request that carries one.
     """
     url = endpoint.base_url + path
     data: Optional[bytes] = None
@@ -44,8 +46,9 @@ def request(endpoint, method: str, path: str,
         "Accept": "application/json",
         "Authorization": endpoint.authorization_header,
         "Host": endpoint.host,
-        "X-Forwarded-Proto": endpoint.scheme,
     }
+    if not direct:
+        headers["X-Forwarded-Proto"] = endpoint.scheme
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"

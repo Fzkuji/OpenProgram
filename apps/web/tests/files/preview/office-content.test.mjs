@@ -5,7 +5,18 @@ import { installLoader, STUBS } from "../../_support/load.mjs";
 import { installDom, render } from "../../_support/dom.mjs";
 
 installLoader({
+  replace: {
+    // Without the measuring of a real page.
+    "/components/ui/popover.tsx": [
+      "import { createElement as h } from 'react';",
+      "export const Popover = ({ open, children }) => open ? h('div', null, children) : null;",
+      "export const PopoverAnchor = () => null;",
+      "export const PopoverContent = ({ children }) => h('div', { 'data-slot': 'popover-content' }, children);",
+      "export const PopoverTitle = ({ children }) => h('div', null, children);",
+    ].join("\n"),
+  },
   stubs: {
+    "@/lib/chat/resources/target-chat": "export const useDocumentChat = (from) => from ? { key: from, title: 'Quarter' } : null;",
     "@/lib/i18n": STUBS.i18n,
     "@/lib/documents/office-editor": [
       "export const OFFICE_EDITOR_DISABLED = 'office_editor_disabled';",
@@ -64,7 +75,7 @@ test("a workbook shows its sheets, values, formulas, comments and charts", async
   const view = await shown(h(OfficeFallbackPreview, { identity }));
   assert.equal(requests[0].url, "/api/documents/office-preview?project_id=p+1&path=a%2Fb.xlsx");
   const cells = [...view.container.querySelectorAll("tbody td")];
-  assert.deepEqual(cells.map((cell) => [cell.textContent, cell.title]), [["1,200", "=SUM(A2:A3)"], ["=NOW()", "=NOW()"]]);
+  assert.deepEqual(cells.map((cell) => [cell.textContent, cell.dataset.tip ?? ""]), [["1,200", "=SUM(A2:A3)"], ["=NOW()", "=NOW()"]]);
   assert.match(view.container.textContent, /B2 Ann: Why\?/);
   const sheets = [...view.container.querySelectorAll('[role="group"][aria-label="Sheets"] button')];
   assert.deepEqual(sheets.map((button) => button.getAttribute("aria-pressed")), ["false", "true"], "a hidden sheet is not the first one shown");
@@ -75,6 +86,29 @@ test("a workbook shows its sheets, values, formulas, comments and charts", async
   await view.act(async () => { sheets[0].click(); });
   assert.match(view.container.textContent, /hidden value[\s\S]*Only the first rows/);
   await view.unmount();
+});
+
+test("a link's sheet and row, and its slide, are the ones shown", async () => {
+  const prototype = window.HTMLElement.prototype, before = Object.getOwnPropertyDescriptor(prototype, "scrollIntoView");
+  const went = [];
+  Object.defineProperty(prototype, "scrollIntoView", { configurable: true, value() { went.push(this.dataset.row ?? this.dataset.slide); } });
+  try {
+    const sheet = (name) => ({ name, hidden: false, truncated: false, merged: [], comments: [], charts: [],
+      rows: [{ row: 1, cells: [{ text: "Head" }] }, { row: 7, cells: [{ text: `${name} seven` }] }] });
+    serve(() => answer({ kind: "xlsx", truncated: false, sheets: [sheet("First"), sheet("Costs")] }));
+    let view = await shown(h(OfficeFallbackPreview, { identity, place: { sheet: "Costs", row: 5 } }));
+    assert.match(view.container.textContent, /Costs seven/);
+    assert.deepEqual(went, ["5"], "an empty row between is drawn too");
+    await view.act(async () => { [...view.container.querySelectorAll('[role="group"] button')][0].click(); });
+    assert.match(view.container.textContent, /First seven/, "the person can still go to another sheet");
+    await view.unmount();
+    went.length = 0;
+    const slide = (index) => ({ index, title: `Slide title ${index}`, hidden: false, blocks: [], notes: "" });
+    serve(() => answer({ kind: "pptx", truncated: false, slides: [slide(1), slide(2), slide(3)] }));
+    view = await shown(h(OfficeFallbackPreview, { identity, place: { slide: 3 } }));
+    assert.deepEqual(went, ["3"]);
+    await view.unmount();
+  } finally { if (before) Object.defineProperty(prototype, "scrollIntoView", before); else delete prototype.scrollIntoView; }
 });
 
 test("the reason of a file without content is said, and only a failed request offers Retry", async () => {
@@ -163,4 +197,105 @@ test("the content stands in for an editor that does not start, and for formats t
     assert.equal(officeCapability(name), null, name);
   }
   assert.equal(fileCapabilities("graph.dot").preview, "download", "a Graphviz file has this suffix too");
+});
+
+globalThis.getComputedStyle ??= () => ({ overflowY: "visible" });
+window.getSelection = () => ({ isCollapsed: true, removeAllRanges() {}, toString: () => "" });
+const pointer = (type, target, init = {}) => {
+  const event = new window.Event(type, { bubbles: true, cancelable: true });
+  Object.assign(event, { button: 0, buttons: 1, clientX: 5, clientY: 5, pointerType: "mouse", shiftKey: false, ...init });
+  target.dispatchEvent(event);
+};
+const key = (target, name, init = {}) => {
+  const event = new window.Event("keydown", { bubbles: true, cancelable: true });
+  Object.assign(event, { key: name, altKey: false, metaKey: false, ctrlKey: false, shiftKey: false, ...init });
+  target.dispatchEvent(event);
+};
+const picked = (view) => [...view.container.querySelectorAll("[data-picked]")].map((item) => item.dataset.pick);
+const asker = () => {
+  const asked = [];
+  return { asked, requests: { openedFrom: "s1", typed: { read: () => "", keep() {} }, ask: async (...args) => { asked.push(args); return ""; } } };
+};
+
+test("a place is picked with a click, Shift and a click or the keys, and the request names it", async () => {
+  serve(() => answer({ kind: "docx", truncated: false, changeable: true, notes: [], blocks: [
+    { type: "heading", level: 1, text: "Title", place: "p1" }, { type: "paragraph", text: "One", place: "p2" },
+    { type: "table", rows: [["a", "b"]], places: [["p3", "p4"]] }, { type: "paragraph", text: "Two", place: "p5" }] }));
+  const { asked, requests } = asker();
+  const view = await shown(h(OfficeFallbackPreview, { identity: { ...identity, path: "a.docx" }, requests, asking: true }));
+  assert.match(view.container.textContent, /Click a paragraph/);
+  const at = (place) => view.container.querySelector(`[data-pick="${place}"]`);
+  const click = (place, init) => view.act(async () => { pointer("pointerdown", at(place), init); pointer("pointerup", at(place), init); await settle(); });
+  await click("p2");
+  assert.deepEqual(picked(view), ["p2"]);
+  await click("p5", { shiftKey: true });
+  assert.deepEqual(picked(view), ["p2", "p3", "p4", "p5"]);
+  await view.act(async () => { key(at("p5"), "Escape"); });
+  assert.deepEqual(picked(view), []);
+  await view.act(async () => { key(at("p5"), "ArrowUp"); });
+  assert.equal(at("p4").getAttribute("tabindex"), "0");
+  await view.act(async () => { key(at("p4"), "ArrowUp", { shiftKey: true }); });
+  assert.deepEqual(picked(view), ["p3", "p4"]);
+  await view.act(async () => { key(at("p3"), "Enter"); await settle(); });
+  const card = document.querySelector('[data-slot="popover-content"]');
+  assert.match(card.textContent, /Paragraphs 3–4[\s\S]*a\nb[\s\S]*Goes to “Quarter”/);
+  const field = card.querySelector("textarea");
+  await view.act(async () => { field[Object.keys(field).find((name) => name.startsWith("__reactProps"))].onChange({ target: { value: "Swap them" } }); });
+  await view.act(async () => { [...card.querySelectorAll("button")].find((item) => item.textContent === "Send").click(); await settle(); });
+  assert.equal(asked.length, 1);
+  assert.deepEqual([asked[0][0].place, asked[0][1], asked[0][2]], ["p3-p4", "Swap them", "send"]);
+  assert.deepEqual(picked(view), [], "the request is on its way");
+  await view.unmount();
+});
+
+test("a finger picks a range with two taps", async () => {
+  serve(() => answer({ kind: "docx", truncated: false, changeable: true, notes: [], blocks: ["p1", "p2", "p3"].map((place) => ({ type: "paragraph", text: place, place })) }));
+  const { requests } = asker();
+  const view = await shown(h(OfficeFallbackPreview, { identity: { ...identity, path: "a.docx" }, requests, asking: true }));
+  globalThis.requestAnimationFrame ??= (work) => setTimeout(work, 0);
+  const tap = (place) => view.act(async () => {
+    const target = view.container.querySelector(`[data-pick="${place}"]`);
+    for (const type of ["pointerdown", "pointerup"]) pointer(type, target, { pointerType: "touch" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  const range = () => [...document.querySelectorAll("button")].find((item) => item.textContent === "Select a range");
+  await tap("p1");
+  assert.ok(range());
+  await view.act(async () => { range().click(); });
+  assert.equal(range(), undefined);
+  await tap("p3");
+  assert.deepEqual(picked(view), ["p1", "p2", "p3"]);
+  await tap("p2");
+  assert.deepEqual(picked(view), ["p2"], "the next tap picks one place again");
+  await view.unmount();
+});
+
+test("a format that cannot be changed says so, and nothing is picked", async () => {
+  serve(() => answer({ ...documentOf("Hello"), changeable: false }));
+  const view = await shown(h(OfficeFallbackPreview, { identity: { ...identity, path: "a.doc" }, requests: asker().requests, asking: true }));
+  assert.match(view.container.textContent, /cannot be changed here/);
+  assert.equal(view.container.querySelector("[tabindex]"), null);
+  await view.unmount();
+});
+
+test("after a change the places that differ are marked, with what they said before", async () => {
+  const now = { kind: "docx", truncated: false, changeable: true, notes: [], blocks: [{ type: "paragraph", text: "One", place: "p1" }, { type: "paragraph", text: "2026", place: "p2" }] };
+  serve((_url, init) => answer(init.method === "POST" ? { ...now, blocks: [...now.blocks.slice(0, 1), { type: "paragraph", text: "2025" }, { type: "paragraph", text: "Gone" }] } : now));
+  const view = await shown(h(OfficeFallbackPreview, { identity: { ...identity, path: "a.docx" }, requests: asker().requests, before: new Blob(["x"]) }));
+  await view.act(settle);
+  assert.match(view.container.textContent, /2 places differ from before/);
+  assert.equal(requests.find((item) => item.init.method === "POST").url, "/api/documents/office-preview?path=a.docx&looks=true");
+  const marks = [...view.container.querySelectorAll("[data-changed]")].map((item) => item.textContent);
+  assert.deepEqual(marks, ["2026Before: 2025", "Removed: Gone"]);
+  await view.unmount();
+});
+
+test("a change of the look alone is marked where it is", async () => {
+  const now = { kind: "docx", truncated: false, changeable: true, notes: [], blocks: [{ type: "paragraph", text: "One", place: "p1" }, { type: "paragraph", text: "Two", place: "p2" }] };
+  serve((_url, init) => answer({ ...now, looks: { p1: "a", p2: init.method === "POST" ? "b" : "c" } }));
+  const view = await shown(h(OfficeFallbackPreview, { identity: { ...identity, path: "a.docx" }, requests: asker().requests, before: new Blob(["x"]) }));
+  await view.act(settle);
+  assert.match(view.container.textContent, /the look of 1 place was changed/);
+  assert.deepEqual([...view.container.querySelectorAll("[data-changed]")].map((item) => item.textContent), ["TwoIts look was changed."]);
+  await view.unmount();
 });

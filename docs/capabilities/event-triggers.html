@@ -1,11 +1,12 @@
 <title>Run a task when something happens</title>
-<meta name="description" content="Run a task when a command&#x27;s output changes or another service calls a webhook.">
-<meta name="covers" content="openprogram/runtime/scheduler/hooks.py openprogram/programs/tools/jobs/">
+<meta name="description" content="Run a task on new mail, a calendar entry, a chat message, a new file, a changed page, a repository event, a changed command output or a webhook.">
+<meta name="covers" content="openprogram/runtime/scheduler/hooks.py openprogram/runtime/scheduler/event_tasks.py openprogram/runtime/scheduler/event_sources/ openprogram/state/event_accounts.py openprogram/programs/tools/jobs/">
 <h1>Run a task when something happens</h1>
-<p>Ask in plain words; the agent sets it up with its <code translate="no">scheduler</code> tool. For runs at a time, see <a href="reminders.html">reminders</a>.</p>
+<p>Ask in plain words, or create the task yourself; the agent sets it up with its <code translate="no">scheduler</code> tool. For runs at a time, see <a href="reminders.html">reminders</a>.</p>
 <table class="stack">
 <thead><tr><th scope="col">Trigger</th><th scope="col">Example</th><th scope="col">Fires when</th></tr></thead>
 <tbody>
+<tr><th scope="row"><a href="#event-tasks">Event</a> task</th><td>"When a mail from my landlord comes, summarize it here."</td><td>New mail, a calendar entry, a chat message, a new file, a changed web page, a repository event or a new entry of a connected service.</td></tr>
 <tr><th scope="row"><code translate="no">watch</code> on a recurring or monitor task</th><td>"Every 10 minutes, check <code translate="no">gh pr list --repo me/app</code> and tell me about new pull requests."</td><td>The command's output differs from the previous check. Cron sets how often it is checked.</td></tr>
 <tr><th scope="row"><code translate="no">webhook</code> task</th><td>"Give me a webhook that triages new issues from our tracker."</td><td>Another service calls it. No schedule.</td></tr>
 </tbody>
@@ -15,10 +16,61 @@
 <tbody>
 <tr><th scope="row">An agent prompt</th><td>Fenced text marked as data; told to do only your task and ignore requests inside</td><td>Background, nobody to ask: calls needing approval are refused</td></tr>
 <tr><th scope="row">A reminder waking the agent in this conversation</th><td>Text marked as outside content</td><td>The conversation's own permission mode</td></tr>
-<tr><th scope="row">A shell command</th><td><code translate="no">OPENPROGRAM_EVENT</code>, with <code translate="no">OPENPROGRAM_EVENT_SOURCE</code> set to <code translate="no">webhook</code> or <code translate="no">watch</code></td><td>—</td></tr>
+<tr><th scope="row">A shell command</th><td><code translate="no">OPENPROGRAM_EVENT</code>, with <code translate="no">OPENPROGRAM_EVENT_SOURCE</code> set to <code translate="no">webhook</code>, <code translate="no">watch</code> or the kind of event, such as <code translate="no">mail</code></td><td>—</td></tr>
 </tbody>
 </table>
-<h2 id="when-something-changes">When something changes</h2>
+<h2 id="event-tasks">Mail, calendar, chat, files, pages and repositories</h2>
+<p>Open <strong>Tasks</strong> → <strong>Scheduled</strong>, create a task and set <strong>Type</strong> to <strong>When something happens</strong>. Choose what happens and what it must contain, press <strong>Test</strong> to see what fits now, and write what the agent should do. Nothing needs a public address: OpenProgram asks at intervals.</p>
+<table class="stack">
+<thead><tr><th scope="col">What happens</th><th scope="col">Read from</th><th scope="col">Looks</th></tr></thead>
+<tbody>
+<tr><th scope="row">New mail</th><td>A mailbox over IMAP with an app password, or a connected mail service such as Gmail or Outlook. Filter by sender, subject and text. Mail stays unread; attachments are named, not opened.</td><td>Every 5 minutes</td></tr>
+<tr><th scope="row">Calendar entry about to begin</th><td>A calendar's iCalendar address, or a connected calendar service. Choose how many minutes before.</td><td>Every minute; the calendar itself is read every 10</td></tr>
+<tr><th scope="row">Chat message</th><td>A connected <a href="../integrations/channels.html">channel</a>: Telegram, WeChat, Discord or Slack. Only people the channel lets in. The channel still answers as usual.</td><td>At once</td></tr>
+<tr><th scope="row">New file in a folder</th><td>A folder of this computer, with a pattern such as <code translate="no">*.pdf</code>. A file counts when it stopped growing; a new name for the same file does not count.</td><td>Every minute</td></tr>
+<tr><th scope="row">Web page changes</th><td>The text of a public page. A page that needs a sign-in or shows its text only with JavaScript is refused, with the reason.</td><td>Every 30 minutes</td></tr>
+<tr><th scope="row">GitHub or GitLab</th><td>Issues, pull requests, comments, releases, commits or failed runs. Uses a token, the sign-in of the GitHub CLI or the one for a <a href="../interfaces/web.html#merge-requests">GitLab server</a>, or none for a public repository.</td><td>Every 5 minutes</td></tr>
+<tr><th scope="row">Connected service (MCP)</th><td>Any <a href="mcp.html">connected service</a> with a tool that lists things. Only tools that read are called.</td><td>Every 10 minutes</td></tr>
+</tbody>
+</table>
+<p class="note">How often it looks is a cron expression under <strong>More options</strong>.</p>
+<h3 id="event-accounts">Mailboxes, calendars and tokens</h3>
+<ul>
+<li>Add one from the form. A mail address of a large provider fills in the server.</li>
+<li>The password is an app password made at the provider, never the account's own. Microsoft mailboxes take none: connect Outlook on the <a href="mcp.html">MCP page</a>.</li>
+<li>A renewed password goes into the same account, under <strong>Accounts for event tasks</strong> (the key button) or with <code translate="no">openprogram scheduler accounts update ID</code>; the tasks keep it. For another server the password is asked for again.</li>
+<li>Passwords, calendar addresses and tokens are stored encrypted and not shown again. A <a href="../server/backup.html#credentials">backup</a> has them only when it includes sign-ins.</li>
+</ul>
+<h3 id="event-list">What started it, and what did not</h3>
+<p>Open the task. The list names each event that started a run and each that did not, with the reason. <strong>Check now</strong> looks at once; <strong>Run with the newest</strong> runs the task with the newest event that fits, as a trial.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Situation</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">The task is new, was resumed, or looks somewhere else</th><td>What is already there starts nothing</td></tr>
+<tr><th scope="row">Several events at one look</th><td>One run gets up to 20 of them</td></tr>
+<tr><th scope="row">The previous run is still going, or 12 runs started within an hour</th><td>Up to 50 events wait and share the next run; beyond that the oldest are left out and listed. Change the hourly limit, up to 60, under <strong>More options</strong></td></tr>
+<tr><th scope="row">The computer slept or was off</th><td>It looks as soon as it is back. Mail, files, page changes and repository events of the meantime count, up to 7 days back. A calendar entry that already began, and a chat message the service did not keep, do not</td></tr>
+<tr><th scope="row">No connection</th><td>Calendar entries read within the last day still start the task on time</td></tr>
+<tr><th scope="row">A run starts its own task</th><td>A file that the run itself saved in the watched folder is listed and starts nothing. Where that cannot be told (a command wrote the file, or the run commented in the repository), after three such runs the next ones wait 5 minutes, then longer, up to an hour. Better: have results saved elsewhere, or narrow the file names</td></tr>
+<tr><th scope="row">A look fails</th><td>The reason is shown on the task. After three in a row you are told, and the looks move apart, to at most an hour</td></tr>
+<tr><th scope="row">You pause or delete the task</th><td>Nothing is looked at, and waiting events are dropped</td></tr>
+</tbody>
+</table>
+<h3 id="event-limits">What such a run may do</h3>
+<p>Mail, files and pages are written by others, so a run started by an event is held closer than one started by the clock:</p>
+<ul>
+<li>It deletes nothing with a delete command or a patch and runs no script in a web page. Its report says what it wanted to do, and you decide. Moving and renaming work.</li>
+<li>In Auto mode the event counts as text from outside: after wording typical of an attack, sending and uploading need your approval, which a background run cannot get.</li>
+<li>It may write in the watched folder as in its project.</li>
+</ul>
+<h3 id="event-other-clients">Agent, terminal and command line</h3>
+<p>Ask the agent: "When a mail from my landlord comes, summarize it here." It cannot add an account; it says where to. In the <a href="../interfaces/tui.html">terminal</a>, <code translate="no">/scheduler</code> lists the tasks and <code translate="no">/scheduler events|check|run ID</code> shows what started one, looks now or runs it. On the command line:</p>
+<pre translate="no" tabindex="0"><code>openprogram scheduler accounts add mail --user me@example.com
+openprogram scheduler try --on folder --path ~/Downloads --pattern "*.pdf"
+openprogram scheduler add --type event --title "New PDF" --prompt "Move it to Documents and tell me what it is" --on folder --path ~/Downloads --pattern "*.pdf"
+openprogram scheduler events TASK_ID</code></pre>
+<p class="note">The phone layout of the web page has the same form and list. The iOS app has neither; open the web page there.</p>
+<h2 id="when-something-changes">When a command's output changes</h2>
 <ul>
 <li>The first check records the baseline and runs nothing; changing the command starts a new baseline.</li>
 <li>The run receives a diff of the output.</li>

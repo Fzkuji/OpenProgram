@@ -23,6 +23,7 @@ import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../
 import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
 import type { PendingDecision, FormFieldSchema } from '../types.js';
 import { replyAction, rejectAction, type Answering } from '../questionDecision.js';
+import { tr } from '../../../i18n.js';
 
 type FieldValue = string | boolean;
 
@@ -114,7 +115,7 @@ export function FormPicker({ client, decision: q, onResolve }: FormPickerProps):
   const cRule = paint(colors.markdown.hr);
 
   const lines: string[] = [];
-  lines.push(cPB(fitCells('Fill in the form', innerWidth, false)));
+  lines.push(cPB(fitCells(tr('Fill in the form', '填写表单'), innerWidth, false)));
   lines.push(cRule('─'.repeat(innerWidth)));
   for (const l of wrapAnsi(q.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
     lines.push(cPB(l));
@@ -139,7 +140,7 @@ export function FormPicker({ client, decision: q, onResolve }: FormPickerProps):
   const above = off;
   const below = Math.max(0, names.length - off - visibleCount);
 
-  if (above > 0) lines.push(cM(`  ↑ ${above} more`));
+  if (above > 0) lines.push(cM(tr(`  ↑ ${above} more`, `  ↑ 另有 ${above} 项`)));
   for (let i = off; i < off + visibleCount; i++) {
     const name = names[i]!;
     const f = fields[name]!;
@@ -166,13 +167,13 @@ export function FormPicker({ client, decision: q, onResolve }: FormPickerProps):
       }
     }
   }
-  if (below > 0) lines.push(cM(`  ↓ ${below} more`));
+  if (below > 0) lines.push(cM(tr(`  ↓ ${below} more`, `  ↓ 另有 ${below} 项`)));
 
   lines.push('');
-  const footerFull = '↑↓ field · type/←→/space edit · enter submit · esc cancel';
+  const footerFull = tr('↑↓ field · type/←→/space edit · enter submit · esc cancel', '↑↓ 字段 · 输入/←→/space 编辑 · enter 提交 · esc 取消');
   const footer = stringWidth(footerFull) <= innerWidth
     ? footerFull
-    : '↑↓ field · edit · enter · esc';
+    : tr('↑↓ field · edit · enter · esc', '↑↓ 字段 · 编辑 · enter · esc');
   lines.push(cM(fitCells(footer, innerWidth, false)));
 
   return (

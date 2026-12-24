@@ -29,6 +29,23 @@ WINDOWS_CREDENTIAL_PROGRAMS = frozenset({
     "keymgr",
 })
 
+# Password managers on Windows, by program name.
+WINDOWS_PASSWORD_PROGRAMS = frozenset({
+    "1password",
+    "bitwarden",
+    "dashlane",
+    "enpass",
+    "keepass",
+    "keepassxc",
+    "keeperpasswordmanager",
+    "lastpass",
+    "nordpass",
+    "protonpass",
+    "proton pass",
+    "roboform",
+    "strongbox",
+})
+
 # All applications excluded from workflow recording and Live Control captures
 # and targets: OpenProgram itself, CREDENTIAL_BUNDLES, and password managers.
 SENSITIVE_BUNDLES = CREDENTIAL_BUNDLES | frozenset({
@@ -52,5 +69,11 @@ def hidden_from_capture(bundle: str, name: str = "", *, refused: frozenset[str] 
     return key.startswith(OWN_PREFIX) or key in SENSITIVE_BUNDLES or bool(names & refused)
 
 
+def hidden_on_windows(*names: str, refused: frozenset[str] = frozenset()) -> bool:
+    """The same for a Windows application, by its program's file name, its Start menu name or its application id."""
+    found = {name.strip().lower() for name in names if name and name.strip()}
+    return bool(found & (WINDOWS_CREDENTIAL_PROGRAMS | WINDOWS_PASSWORD_PROGRAMS | refused))
+
+
 __all__ = ["CREDENTIAL_BUNDLES", "OWN_PREFIX", "SENSITIVE_BUNDLES", "WINDOWS_CREDENTIAL_PROGRAMS",
-           "hidden_from_capture"]
+           "WINDOWS_PASSWORD_PROGRAMS", "hidden_from_capture", "hidden_on_windows"]

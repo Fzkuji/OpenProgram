@@ -30,9 +30,25 @@
 <tr><th scope="row">从会话标签页打开对话</th><td>复用该标签页，即使另一标签页也显示它。从其他类型页面可选已有会话标签页或新开。</td></tr>
 <tr><th scope="row">草稿、后台标题更新</th><td>导航和重新加载后保留。已删除的会话从所有历史中移除。</td></tr>
 <tr><th scope="row">关闭最后一个标签页</th><td>标签栏和中央保持空白；用加号按钮</td></tr>
-<tr><th scope="row">退出后重新打开</th><td>拖出的窗口带着标签页回到上次位置。已关闭的窗口保持关闭。位置不在任何显示器上时用默认位置。</td></tr>
+<tr><th scope="row">误关之后</th><td>按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>（Mac 上是 <kbd>Command</kbd>）或选择<strong>文件 → 重新打开关闭的标签页或窗口</strong>，恢复最近关闭的一个。窗口会带着标签页、未发送的文字和原来的位置回来。保留最近关闭的 10 个窗口，重启后也在。</td></tr>
+<tr><th scope="row">退出后重新打开</th><td>拖出的窗口带着标签页回到上次位置，关机或 App 崩溃之后也一样。已关闭的窗口在你重新打开前保持关闭。位置不在任何显示器上时用默认位置。</td></tr>
 </tbody>
 </table>
+<h2 id="small-window">在小窗口中保留对话</h2>
+<p>在对话或其标签页的菜单中、命令面板中选择<strong>在小窗口中打开</strong>，或选择<strong>文件 → 将对话移至小窗口或移回</strong>。对话会带着未发送的文字移到一个保持在其他程序上方的窗口，Windows、macOS 和 Linux 都可用。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">在小窗口中</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">标签栏右端的图钉按钮</th><td>允许窗口被其他程序遮住，或再次保持在上方</td></tr>
+<tr><th scope="row">旁边的按钮</th><td>把对话移回主窗口</td></tr>
+<tr><th scope="row">在别处再次打开</th><td>已有小窗口的对话会在那里显示到前面，从通知打开时也一样</td></tr>
+<tr><th scope="row">链接、文件和设置</th><td>在主窗口中打开，不会盖住这个对话。只剩小窗口时再次启动 App，主窗口也会打开</td></tr>
+<tr><th scope="row">位置和大小</th><td>可以随意拖动，App 重启后回到原处</td></tr>
+<tr><th scope="row">关闭窗口</th><td>对话保留，正在生成的回复继续。可用上面的方式重新打开窗口</td></tr>
+</tbody>
+</table>
+<p>可在<strong>设置 → 快捷键</strong>中为它设置按键。浏览器和手机上的页面不能保持在其他程序上方，因此没有这种窗口。</p>
+<p class="note">Linux 的 Wayland 不允许 App 让自己的窗口保持在上方。桌面环境提供该选项时，可在小窗口中按 <kbd>Alt</kbd>+<kbd>空格</kbd>，再选择<strong>总在最前</strong>。</p>
 <h2>移动和平铺窗格</h2>
 <p>把标签页向下拖出标签栏，或拖动窗格的 ••• 手柄，中央区域变成窗口总览。</p>
 <figure>
@@ -268,7 +284,7 @@
 <p class="note">macOS 第一次会要屏幕录制权限。Linux 的 Wayland 下系统会先问共享哪个屏幕，单击窗口取的是整个屏幕，因为 Wayland 不告诉应用其他窗口在哪里。</p>
 <p class="next">设计：<a href="../reference/design/ui/desktop/screenshots.zh.html">截图</a></p>
 <h2 id="quick-entry">快捷悬浮输入</h2>
-<p>在任何程序中按 <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>（Mac 上是 <kbd>Option</kbd>）打开一个小输入框，或选择 <strong>File → Quick Entry</strong>。为新对话选项目，或选一个最近对话，输入后按 <kbd>Enter</kbd>。按键在<strong>设置 → 快捷键</strong>中修改。</p>
+<p>在任何程序中按 <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>（Mac 上是 <kbd>Option</kbd>）打开一个小输入框，或选择 <strong>文件 → 快捷悬浮输入</strong>。为新对话选项目，或选一个最近对话，输入后按 <kbd>Enter</kbd>。按键在<strong>设置 → 快捷键</strong>中修改。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">一起发送</th><th scope="col">方式</th></tr></thead>
 <tbody>
@@ -277,7 +293,7 @@
 <tr><th scope="row">窗口的图片</th><td>在 Windows 上，按下图片按钮后附上。发送时截取，被其他窗口遮住的部分也包含。</td></tr>
 </tbody>
 </table>
-<p>在任何程序的光标处听写，或改写选中的文字，见<a href="voice-input.zh.html#any-program">语音输入</a>。</p>
+<p>在任何程序的光标处听写，或改写选中的文字，见<a href="voice-input.zh.html#any-program">语音输入</a>。翻译或解释选中的文字，见<a href="selection-toolbar.zh.html">选中文字工具栏</a>。从其他程序打开准备好的对话，见<a href="links.zh.html">链接</a>。一边说话或输入，一边让智能体操作屏幕，见<a href="../capabilities/live-control.zh.html">实时控制</a>。</p>
 <h2>会话资源</h2>
 <p>右侧栏的 <strong>资源</strong> 列出所选会话拥有的内容。分屏中点聊天，Files、Activity 和资源都切到它；点网页则保留上次的聊天。</p>
 <table class="stack fixed">

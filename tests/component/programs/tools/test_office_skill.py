@@ -555,3 +555,17 @@ def test_windows_draws_the_pages_and_the_process_ends(scripts, tmp_path):
     dict(scripts["convert"]._drawers())["Windows.Data.Pdf"](tmp_path / "a.pdf", tmp_path, 90, 40)
     with Image.open(tmp_path / "page-001.png") as page:
         assert abs(page.width / page.height - 1.5) < 0.02
+
+
+def test_the_viewer_is_told_the_look_of_each_place(scripts, tmp_path):
+    from openprogram.interfaces.server.routes.files.office_fallback import extract_office_preview
+
+    doc = scripts["word"].Document("X")
+    doc.text("Sales grew")
+    doc.save(tmp_path / "plain.docx")
+    bold = scripts["word"].Document("X")
+    bold.text("**Sales grew**")
+    bold.save(tmp_path / "bold.docx")
+    before, after = (extract_office_preview((tmp_path / name).read_bytes(), name, looks=True) for name in ("plain.docx", "bold.docx"))
+    assert before["blocks"] == after["blocks"] and before["looks"]["p1"] != after["looks"]["p1"]
+    assert "looks" not in extract_office_preview(tmp_path / "plain.docx")

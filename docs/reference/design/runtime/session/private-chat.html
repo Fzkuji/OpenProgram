@@ -28,6 +28,7 @@
 <tr><th scope="row">Claude Code's own memory</th><td>Off for its turns</td><td><code translate="no">CLAUDE_CODE_DISABLE_AUTO_MEMORY</code></td></tr>
 <tr><th scope="row">Codex's own memory</th><td>Neither read nor written for its threads</td><td><code translate="no">memories.use_memories</code>, <code translate="no">memories.generate_memories</code></td></tr>
 <tr><th scope="row">Side questions</th><td>In the window's memory, not in its storage</td><td><code translate="no">lib/chat/side-question.ts</code></td></tr>
+<tr><th scope="row">Models chosen for a comparison</th><td>Not remembered; the replies are branches of the chat</td><td><code translate="no">runtime/conversation/comparison.py</code></td></tr>
 <tr><th scope="row">Browser storage: drafts, queue, attachments, long pastes, view state</th><td>Not written; the ids alone are stored</td><td><code translate="no">lib/chat/private-chats.ts</code></td></tr>
 <tr><th scope="row">Terminal input history and drafts</th><td>Kept in the process; not written</td><td><code translate="no">apps/cli/src/screens/repl/usePrivateChat.ts</code></td></tr>
 <tr><th scope="row">Who wrote a file last</th><td>Kept: the path and the id of the conversation, no text</td><td><code translate="no">mutation-locks/</code></td></tr>

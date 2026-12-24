@@ -149,9 +149,10 @@ def enabled() -> bool:
 # ── a turn ended ───────────────────────────────────────────────────────
 
 def _own_turn(request: dict) -> bool:
-    """A turn of a conversation someone reads: not a check-in, a scheduled run or a sub-agent."""
+    """A turn of a conversation someone reads: not a check-in, a scheduled run, a sub-agent or
+    one model of a comparison, which says that it could not answer."""
     from openprogram.runtime.execution.projections.foreground import FOREGROUND_SOURCES
-    return not request.get("background") and request.get("source") in FOREGROUND_SOURCES | {"process_exit"}
+    return not request.get("background") and not request.get("compare") and request.get("source") in FOREGROUND_SOURCES | {"process_exit"}
 
 
 def _task(request: dict) -> str | None:

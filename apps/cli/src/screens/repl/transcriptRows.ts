@@ -21,6 +21,7 @@ import type { TodoItem, ToolCall, Turn, TurnBlock } from '../../components/Turn.
 import type { TranscriptPage } from '../../ws/client.js';
 import { toolKind } from '../../components/tools/toolView.js';
 import { editStartLine } from './wsHandlers/streamingHelpers.js';
+import { tr } from '../../i18n.js';
 
 /** What only this terminal knows of one block of a watched reply. */
 interface BlockNote {
@@ -104,15 +105,14 @@ function replyBlocks(row: ChatMsg, watched: Watched): TurnBlock[] {
 const isLimited = (row: ChatMsg): boolean => row.role === 'assistant' && isSettled(row.status)
   && (row.errorCause?.cause === 'quota_exhausted' || row.errorReason === 'rate_limit');
 
-const english = (text: string): string => text;
 
 /** The model Auto chose for a finished reply and why, and what failed before it answered. */
 function footnoteOf(row: ChatMsg): string | undefined {
   if (!isSettled(row.status) || !(row.autoChoice || row.modelSwitch?.length)) return undefined;
   const name = (ref: string | undefined): string => answeredBy(ref, undefined)?.name ?? ref ?? '';
-  const why = row.autoChoice ? `Auto: ${autoReason(row.autoChoice.why, english)}` : '';
+  const why = row.autoChoice ? `Auto${tr(':', '：')} ${autoReason(row.autoChoice.why, tr)}` : '';
   const others = row.modelSwitch?.length
-    ? switchLine(row.modelSwitch, row.status === 'error' ? null : row.modelRef ?? null, name, english) : '';
+    ? switchLine(row.modelSwitch, row.status === 'error' ? null : row.modelRef ?? null, name, tr) : '';
   return [others ? '' : name(row.modelRef), why, others].filter(Boolean).join(' · ');
 }
 

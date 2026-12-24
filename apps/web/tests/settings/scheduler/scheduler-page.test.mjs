@@ -129,7 +129,7 @@ test("a second visit draws the kept list before any read answers", async () => {
   await second.unmount();
 });
 
-test("an empty list offers three suggestions whose Use prefills the create form", async () => {
+test("an empty list offers suggestions whose Use prefills the create form", async () => {
   stubFetch([
     ["/api/scheduler/tasks", () => json(200, [])],
     ["/api/memory/refs", () => json(200, [])],
@@ -137,12 +137,12 @@ test("an empty list offers three suggestions whose Use prefills the create form"
   const view = await render(h(SchedulerPage));
   await view.act(settle);
   const uses = [...view.container.querySelectorAll("button")].filter((el) => /^Use /.test(el.getAttribute("aria-label") ?? ""));
-  assert.deepEqual(uses.map((el) => el.getAttribute("aria-label")), ["Use Daily brief", "Use Weekly review", "Use Follow-up monitor"]);
+  assert.deepEqual(uses.map((el) => el.getAttribute("aria-label")), ["Use Daily brief", "Use Weekly review", "Use Follow-up monitor", "Use Sort new files"]);
 
   await view.act(() => uses[2].click());
   assert.match(view.container.textContent, /Create scheduled task/);
   const type = view.container.querySelector('select[aria-label="Type"]');
-  assert.deepEqual([...type.querySelectorAll("option")].map((o) => o.value), ["once", "recurring", "monitor"], "the form creates the three task kinds");
+  assert.deepEqual([...type.querySelectorAll("option")].map((o) => o.value), ["once", "recurring", "event", "monitor"], "the form creates every kind but webhooks");
   assert.equal(type.value, "monitor");
   const inputs = [...view.container.querySelectorAll("input")].map((el) => el.value);
   assert.ok(inputs.includes("Follow-up monitor"));

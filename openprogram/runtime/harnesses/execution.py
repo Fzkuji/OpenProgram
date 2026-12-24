@@ -86,6 +86,28 @@ class ExternalTurn:
         if tracker and (restrictions := tracker.envelope.restricted_fields()):
             self._refuse("subagent restrictions " + ", ".join(restrictions))
 
+    def _check_folder(self, req, label: str) -> None:
+        """An outside agent reads the folder's own files by itself. Claude Code can leave them out, and
+        Codex its instruction files; any other agent does not start before the person agreed to them."""
+        from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for
+        from openprogram.state.store.project.folder_trust import pending_for_engine
+
+        if self.provider == "claude-code-harness":
+            return
+        folder = runtime_location_for(req.session_id, branch_id=getattr(req, "branch_id", None)).get("workdir")
+        files = pending_for_engine(str(folder), self.provider) if folder else []
+        if self.provider == "codex-harness":
+            files = [item for item in files if "/.codex/" in f"/{item.path}" or item.kind == "skill"]
+        if not files:
+            return
+        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+
+        shown = ", ".join(item.path for item in files[:4]) + (", ..." if len(files) > 4 else "")
+        raise LLMError(
+            message=f"{label} would use files of this folder that you have not agreed to: {shown}. "
+                    "Review them with /trust, then send the message again.",
+            provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
+
     def run_turn(
         self, *, req, history: list[dict], cancel_event, execution_context, continuation=None, **kwargs,
     ) -> tuple[str, dict, list[dict]]:
@@ -139,6 +161,8 @@ class ExternalTurn:
                 message=f"{engine.label} runs on this computer only, and this conversation's folder is on {there.name}. "
                         "Choose another agent in the Harness menu.",
                 provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
+        if there is None:
+            self._check_folder(req, engine.label)
         # The tools given act on a project folder of this computer.
         tools_given = host_tools.turn(
             req, harness, on_event=kwargs.get("on_event"), cancel_event=cancel_event,

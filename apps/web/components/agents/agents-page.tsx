@@ -7,6 +7,7 @@ import { AGENTS_KEY, readAgents, useAgents } from "@/lib/agents/agents-query";
 import { BotIcon, CheckIcon, MessageCircleIcon, PlusIcon, RocketIcon, SearchIcon, SettingsIcon } from "@/components/animated-icons";
 import { DelayedLoading, SkeletonBlock } from "@/components/ui/delayed-skeleton";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { KnowledgeUseSection } from "@/components/knowledge/knowledge-use-section";
 import { MANAGE_HEADER_SEARCH, ManageEmptyState, ManagePageHeader, managePageStyles } from "@/components/ui/manage-page";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SECTION_BAR } from "@/components/ui/capsule";
@@ -393,6 +394,7 @@ export function AgentsPage() {
           <div className={`${settingsStyles.pageBody} ${styles.editorBody}`}><fieldset className={styles.editorFields} disabled={busy}>
             <TabsContent className={styles.tabPanel} value="overview"><OverviewPanel draft={draft} update={updateDraft} text={text} catalog={models} dirty={dirty} /></TabsContent>
             {(["programs", "skills", "mcp"] as const).map((kind) => <TabsContent className={styles.tabPanel} value={kind} key={kind}><CapabilityPanel kind={kind} draft={draft} update={updateDraft} text={text} /></TabsContent>)}
+            <TabsContent className={styles.tabPanel} value="knowledge"><KnowledgeUseSection key={draft.id} kind="agents" member={draft.id} /></TabsContent>
             <TabsContent className={styles.tabPanel} value="memory"><MemoryPanel draft={draft} update={updateDraft} text={text} /></TabsContent>
             <TabsContent className={styles.tabPanel} value="context"><ContextPanel draft={draft} update={updateDraft} text={text} /></TabsContent>
             <TabsContent className={styles.tabPanel} value="always_on"><AlwaysOnPanel draft={draft} update={updateDraft} text={text} /></TabsContent>

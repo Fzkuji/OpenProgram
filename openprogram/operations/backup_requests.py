@@ -20,7 +20,6 @@ import errno
 import logging
 import os
 import re
-import sqlite3
 import tarfile
 import threading
 import time
@@ -30,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.disk_space import is_disk_full
 from openprogram.host._platform.filesystem import plain_path, read_json_or_none, write_json_atomic
 from openprogram.operations import backup
 
@@ -187,7 +187,6 @@ def make(include_credentials: bool, label: str | None, report: Callable[[dict[st
     return {"name": path.name, "size": info.st_size, "created_at": info.st_mtime, "kind": _kind(path.name)}
 
 
-_DISK_FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 _DENIED = {errno.EACCES, errno.EPERM, errno.EROFS}
 
 
@@ -202,10 +201,8 @@ def explain(exc: BaseException) -> BackupError:
     causes = [exc]
     while causes[-1].__cause__ is not None:
         causes.append(causes[-1].__cause__)
-    for one in causes:
-        if (getattr(one, "errno", None) in _DISK_FULL or getattr(one, "winerror", None) in (39, 112)
-                or isinstance(one, sqlite3.Error) and getattr(one, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_FULL):
-            return BackupError("disk_full", f"The disk that holds the backups is full: {folder}")
+    if is_disk_full(exc):
+        return BackupError("disk_full", f"The disk that holds the backups is full: {folder}")
     if not folder.is_dir():
         return BackupError("folder_missing", f"The backups folder does not exist or cannot be reached: {folder}")
     for one in causes:

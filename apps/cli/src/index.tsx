@@ -7,6 +7,7 @@ import { ThemeProvider } from './theme/ThemeProvider.js';
 import { parseTuiOptions } from './options.js';
 import { createTuiReadyHandshake } from './startupHandshake.js';
 import { exitNotice, runExitTasks } from './utils/exitTasks.js';
+import { tr } from './i18n.js';
 
 const {
   ws,
@@ -43,7 +44,7 @@ async function main(): Promise<void> {
 
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     process.stderr.write(
-      'OpenProgram TUI requires terminal stdin and stdout; use `openprogram --print` for pipelines.\n',
+      tr('OpenProgram TUI requires terminal stdin and stdout; use `openprogram --print` for pipelines.\n', 'OpenProgram TUI 需要终端的标准输入和输出；在管道中请使用 `openprogram --print`。\n'),
     );
     process.exitCode = 2;
     return;

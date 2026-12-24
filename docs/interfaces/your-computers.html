@@ -1,0 +1,135 @@
+<title>Your computers</title>
+<meta name="description" content="Use the same settings, skills, commands, MCP servers, instructions and model services on all your computers, and continue a conversation with its project on another one of them.">
+<meta name="covers" content="openprogram/operations/own_computers openprogram/interfaces/server/routes/identity/own_computers.py openprogram/interfaces/server/remote_machines/own_computers.py openprogram/interfaces/cli/commands/conversations/computers.py apps/web/components/own-computers apps/web/lib/own-computers apps/web/components/settings/devices/same-setup-section.tsx apps/web/components/settings/devices/same-setup-dialog.tsx apps/web/components/chat/messages/cards/continued-banner.tsx apps/cli/src/screens/repl/panels/ComputersPanel.tsx">
+<h1>Your computers</h1>
+<ol class="flow fig-narrow">
+  <li><strong>Pair the two</strong><small><a href="other-devices.html#add">Settings → Devices → Add device → Another computer</a></small></li>
+  <li><strong>Same setup</strong><small>See what differs, then let both have the same</small></li>
+  <li class="flow-end"><strong>Continue on another computer</strong><small>From the menu of a conversation</small></li>
+</ol>
+<p>Both computers need OpenProgram, and both have to be on while something goes from one to the other. It goes straight between them, through no service.</p>
+
+<h2 id="same-setup">Same setup</h2>
+<p>In <strong>Settings → Devices</strong>, switch on <strong>Same setup on your computers</strong> beside a computer. First you see every item that differs and what becomes of it. Nothing is changed until you choose <strong>Turn on</strong>.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">In the list</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>Goes to</strong> the other, <strong>Comes here</strong></th><td>Only one computer has it, or only one changed it since both had the same</td></tr>
+<tr><th scope="row"><strong>Different on both</strong></th><td>Choose this computer's or the other's. Without a choice it waits, and is marked <strong>Choose</strong> in Devices</td></tr>
+<tr><th scope="row"><strong>Removed</strong></th><td>One computer removed it since both had it</td></tr>
+<tr><th scope="row"><strong>Stays different</strong></th><td>It cannot be the same, with the reason, such as an MCP server whose program is not on the other computer; or you chose <strong>Keep different</strong></td></tr>
+</tbody>
+</table>
+<p>From then on it goes on by itself: when the two connect, a few seconds after a change of a setting, a skill or an MCP server here, and every five minutes for changes there and for files you edit yourself. Only the computer you turned it on at does this; the other one needs nothing.</p>
+
+<h2 id="what">What is shared</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Kind</th><th scope="col">Goes along</th><th scope="col">Stays on its computer</th></tr></thead>
+<tbody>
+<tr><th scope="row">Settings</th><td>How the agent works, memory, search, permission rules, hooks, keyboard shortcuts, voice, which tools and skills are switched off</td><td>Ports, sandbox, shell, backup, updates, desktop control, storage</td></tr>
+<tr><th scope="row">Skills, commands</th><td>Your own, with their files</td><td>Those of a project or a plugin</td></tr>
+<tr><th scope="row">MCP servers</th><td>Program or address, and options</td><td>Their secrets and sign-ins; servers of a project; programs the other computer does not have</td></tr>
+<tr><th scope="row">Instructions</th><td>Your <code translate="no">AGENTS.md</code> and output styles</td><td>Those of a project</td></tr>
+<tr><th scope="row">Model services</th><td>The ones you added by address</td><td>Their keys; services that run on that computer</td></tr>
+<tr><th scope="row">Keys</th><td>Off at first, see below</td><td>Sign-ins, always: each computer signs in for itself</td></tr>
+</tbody>
+</table>
+<p>Agents you made stay on their computer, because their memory, their always-on work and their chat apps belong to it. A skill or command that is a link to another place is not written through.</p>
+
+<h3 id="keys">Keys</h3>
+<p>API keys, and the secrets of MCP servers and services, go along only when all three are true:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Condition</th><th scope="col">Where</th></tr></thead>
+<tbody>
+<tr><th scope="row">You tick <strong>Keys</strong></th><td>In the list of what is shared</td></tr>
+<tr><th scope="row">The other computer allows it</th><td>There: <strong>Settings → Security → Let my paired computers copy the keys here</strong></td></tr>
+<tr><th scope="row">The connection is encrypted</th><td>By <a href="other-devices.html#ways-in">Anywhere</a>. On <strong>Same Wi-Fi</strong> alone keys stay where they are</td></tr>
+</tbody>
+</table>
+
+<h3 id="undo">Undo and turn off</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Doing</th><th scope="col">Happens</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>Undo</strong> beside a change in Devices</th><td>What it replaced is put back on both computers. What you changed since stays. Those items are then kept different, until you choose for them under <strong>Review</strong>. The last 20 changes can be undone</td></tr>
+<tr><th scope="row">Turn the switch off</th><td>Nothing is removed and nothing more is shared. Turned on again, you see the differences first</td></tr>
+<tr><th scope="row">The other computer is off</th><td>Changes wait until both are on</td></tr>
+<tr><th scope="row">More than 10 items would be removed at once, or three or more and none of their kind is left</th><td>They wait until you have seen them under <strong>Review</strong>, also after <strong>Sync now</strong></td></tr>
+<tr><th scope="row">A settings file is damaged on one computer</th><td>What it holds is changed on neither, and Devices says which file it is. The rest goes on</td></tr>
+</tbody>
+</table>
+
+<h2 id="continue">Continue a conversation on another computer</h2>
+<p>Choose <strong>Continue on another computer…</strong> in the menu of a conversation. For a conversation of a paired computer the row reads <strong>Continue on this computer…</strong> and brings it here. The dialog says what goes along, asks where the project goes, and lists what stays.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">The project there</th><th scope="col">Where the files go</th></tr></thead>
+<tbody>
+<tr><th scope="row">Is there, without changes of its own, on the same branch</th><td>Into the project, which is brought forward to your commit</td></tr>
+<tr><th scope="row">Is there, and has changes or went another way</th><td>Into a Git worktree beside it, on a branch such as <code translate="no">main-from-Studio</code>. Its own files stay untouched</td></tr>
+<tr><th scope="row">Is not there</th><td>Into a new folder you can name, with the history and the remotes</td></tr>
+<tr><th scope="row"><strong>Only the conversation</strong></th><td>The files stay; the conversation goes on without a project</td></tr>
+</tbody>
+</table>
+<p>Your commits go along, and so do uncommitted and untracked files, which are uncommitted again there. No file and no commit on the other computer is overwritten. A folder without Git is copied whole and has a Git history there, with one commit.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Goes along</th><th scope="col">Stays</th></tr></thead>
+<tbody>
+<tr><td>All messages and branches, attachments, tasks, the goal, the model, effort and permission mode</td><td>Deleted messages, running commands, terminals and sub-agents, scheduled tasks, open browser tabs, further folders</td></tr>
+<tr><td>The project's commits and uncommitted files, and files that Git ignores if you tick them, such as <code translate="no">.env</code></td><td>Folders that Git ignores, such as <code translate="no">node_modules</code>; other branches and stashes; Git repositories inside the folder; submodules and Git LFS files, which Git fetches there</td></tr>
+</tbody>
+</table>
+<p>Ignored files can be ticked up to 1 MB each, and only over an encrypted connection, because they often hold keys. A file of the same name that is there already stays.</p>
+<p>If the model or agent is not set up there, the conversation goes on with the one chosen on that computer. An outside agent such as Codex starts a session of its own there and is told what was said.</p>
+
+<h3 id="after">Afterwards</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">What you see</th></tr></thead>
+<tbody>
+<tr><th scope="row">The conversation there</th><td>Open at the same message, marked <strong>Continued from</strong> this computer. The agent is told the new folder once</td></tr>
+<tr><th scope="row">The one here</th><td>Archived, marked <strong>Continued on</strong> the other. <strong>Open it there</strong>, <strong>Bring back</strong>, or <strong>Use this copy</strong> after all</td></tr>
+<tr><th scope="row">Brought back</th><td>It takes the place of the archived one, which it contains whole</td></tr>
+</tbody>
+</table>
+<p>You can close the dialog while it is on its way; <strong>Settings → Devices</strong> shows how far it is, and a notice says when it is there.</p>
+<p>If the connection breaks, <strong>Try again</strong> goes on where it was, also after a restart, and takes the files as they are then. Until the conversation is there, <strong>Cancel</strong> leaves nothing on the other computer.</p>
+<p>A conversation cannot move while it is working, when it is private, when it has no message yet, or when it answers a chat app: those messages arrive at this computer.</p>
+
+<h2 id="places">In every client</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Client</th><th scope="col">Same setup</th><th scope="col">Continue a conversation</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web page, App, phone</th><td><strong>Settings → Devices</strong></td><td>The conversation's menu; on the phone, its title</td></tr>
+<tr><th scope="row"><a href="tui.html">Terminal chat</a></th><td><code translate="no">/computers</code></td><td><code translate="no">/continue-on</code></td></tr>
+<tr><th scope="row"><a href="cli.html">Command line</a></th><td><code translate="no">openprogram computers share</code></td><td><code translate="no">openprogram computers move ID</code></td></tr>
+</tbody>
+</table>
+<p>Start from the computer that has the other one in its Devices list: it holds the permission to reach it. To start from the other side as well, pair that way too. A phone has no project folders, so conversations go between computers only.</p>
+
+<h2 id="commands">Command line</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openprogram computers</code></th><td>The paired computers, the last changes, the conversations on their way</td></tr>
+<tr><th scope="row"><code translate="no">openprogram computers compare [NAME]</code></th><td>What differs; changes nothing</td></tr>
+<tr><th scope="row"><code translate="no">openprogram computers share [NAME]</code><span class="arg"><code translate="no">--share settings,skills</code> <code translate="no">--choose ID=here|there|apart</code> <code translate="no">--all here|there|apart</code></span></th><td>Shows it, asks, makes both the same and keeps them so</td></tr>
+<tr><th scope="row"><code translate="no">openprogram computers sync</code> <code translate="no">off</code> <code translate="no">undo [RUN]</code></th><td>Compare now, turn off, take a change back</td></tr>
+<tr><th scope="row"><code translate="no">openprogram computers move ID [NAME]</code><span class="arg"><code translate="no">--project forward|worktree|new|none</code> <code translate="no">--folder PATH</code> <code translate="no">--ignored FILE</code></span></th><td>Continue a conversation there; <code translate="no">fetch</code> brings one here</td></tr>
+<tr><th scope="row"><code translate="no">openprogram computers again ID</code> <code translate="no">cancel ID</code></th><td>Go on with a move that broke off, or give it up</td></tr>
+<tr><th scope="row"><code translate="no">openprogram computers stay ID</code></th><td>Use the copy here after all of a conversation that went on elsewhere</td></tr>
+</tbody>
+</table>
+<p class="note"><code translate="no">--yes</code> goes ahead without asking and <code translate="no">--json</code> prints the answer for a script.</p>
+
+<h2 id="troubles">When it does not work</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Message</th><th scope="col">What to do</th></tr></thead>
+<tbody>
+<tr><th scope="row">Cannot be reached</th><td>Wake the other computer and open OpenProgram there. Away from home, switch on <a href="other-devices.html#ways-in">Anywhere</a> on it</td></tr>
+<tr><th scope="row">Needs an update first</th><td>Update OpenProgram on the other computer</td></tr>
+<tr><th scope="row">Revoked this computer</th><td>Pair again</td></tr>
+<tr><th scope="row">Already keeps its setup the same</th><td>Same setup was turned on at the other computer. One of the two is enough</td></tr>
+<tr><th scope="row">The project is larger than 4 GB</th><td>Clone it on the other computer first; then only what it does not have goes along. Uncommitted files count too: let Git ignore large ones, or move the conversation alone</td></tr>
+<tr><th scope="row">The conversation is on the other computer already</th><td>Only the answer was lost. <strong>Try again</strong> marks the copy here; it makes no second one</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="other-devices.html">Other devices</a> · <a href="../server/backup.html">Backup</a> · <a href="../reference/design/integrations/own-computers.html">How it works</a></p>

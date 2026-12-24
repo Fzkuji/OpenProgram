@@ -39,10 +39,12 @@ import { harnessNote, machineNote, useHarness, useHarnessAgents, useHarnessPick 
 import { PhonePortal } from "@/components/phone/phone-portal";
 import { formatEffortLabel } from "@/lib/effort/effort-color";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { haptic } from "@/lib/mobile/bridge";
 import { navigate } from "@/lib/nav/navigate";
 import { SolarIcon } from "@/components/solar-icons";
 import { OPENPROGRAM_HARNESS, canEdit, canSetUp, harnessProvider, isHarnessProvider, listedModel, unavailable } from "@/lib/models/harnesses";
+import { openCompare } from "@/lib/chat/compare/compare-models";
 import { setSideQuestionsOpen, useSideQuestions } from "@/lib/chat/side-question";
 import { useScopedSessionId, useSessionScope } from "@/lib/session-store/session-scope";
 
@@ -50,6 +52,7 @@ import { useThinkingEffort } from "./effort/use-thinking-effort";
 import { useBoundSetComposerSettings } from "../state/use-composer-settings";
 import { usePrivateChat } from "../state/use-private-chat";
 import { useSessionAgentSettings } from "../state/use-session-agent-settings";
+import { useKnowledgeChoice } from "./toggles/use-knowledge-choice";
 import { useModelAvailability } from "./toggles/use-model-availability";
 import { usePermissionMode } from "./toggles/use-permission-mode";
 import { useSandboxToggle } from "./toggles/use-sandbox-toggle";
@@ -58,7 +61,8 @@ import { useUnattendedMode } from "./toggles/use-unattended-mode";
 import type { ControlsClusterProps } from "./controls-cluster";
 
 type Props = Pick<ControlsClusterProps,
-  | "onPickImages"
+  | "chat"
+  | "onPickImages" | "onResearch"
   | "webSearchEnabled" | "toggleWebSearch"
   | "fastEnabled" | "fastSupported" | "toggleFast"
   | "unattended" | "toggleUnattended"
@@ -84,7 +88,8 @@ export const PhoneComposerBar = memo(function PhoneComposerBar(props: Props) {
     return () => { props.onDangerChange?.(false); };
   }, [danger, props.onDangerChange]);
   const permissionLabel = permission.options.find((o) => o.value === permission.mode)?.label ?? permission.mode;
-  const showEffort = !!props.chatModel && !props.noEnabledModels && props.thinkingOptions.length > 0;
+  const simple = useSimpleView();
+  const showEffort = !simple && !!props.chatModel && !props.noEnabledModels && props.thinkingOptions.length > 0;
   const modelText = [
     model.label || text("Choose a model", "选择模型"),
     showEffort && props.thinking ? formatEffortLabel(props.thinking) : null,
@@ -166,6 +171,7 @@ export function PhoneNewChatSettings({ open, setOpen }: {
   setOpen: (open: boolean) => void;
 }) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   const sid = useScopedSessionId();
   const effort = useThinkingEffort();
   const chatAgent = useSessionAgentSettings().chat || NO_CHAT_AGENT;
@@ -188,7 +194,9 @@ export function PhoneNewChatSettings({ open, setOpen }: {
       open={open}
       setOpen={setOpen}
       heading={text("New chat", "新对话")}
+      chat={null}
       onPickImages={() => {}}
+      onResearch={() => {}}
       webSearchEnabled={webSearch}
       toggleWebSearch={toggleWebSearch}
       fastEnabled={fastEnabled}
@@ -210,7 +218,7 @@ export function PhoneNewChatSettings({ open, setOpen }: {
       model={model}
       permission={permission}
       permissionLabel={permissionLabel}
-      showEffort={!!chatAgent.model && !blocked && effort.options.length > 0}
+      showEffort={!simple && !!chatAgent.model && !blocked && effort.options.length > 0}
     />
   );
 }
@@ -338,12 +346,15 @@ function SettingsPage() {
 
 function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, heading, close, ...props }: Rows) {
   const { text } = useTranslation();
+  // The simple view leaves out the technical rows; one whose option is on stays.
+  const simple = useSimpleView();
   // The popup is open: read the harnesses its Harness row lists.
   const harness = useHarness(true);
   const agent = useChatAgent(() => {});
   const pickHarness = useHarnessPick(harness, () => {});
   const harnessAgents = useHarnessAgents(harness, () => {});
   const models = useModelChoices(model);
+  const knowledge = useKnowledgeChoice(true);
   const privateChat = usePrivateChat();
   // An outside agent refuses to run while the sandbox is on, so its switch stays reachable then.
   const sandboxBlocks = !!harness.harness && props.sandboxEnabled;
@@ -356,7 +367,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
         <Link slot="right" popupClose>{text("Done", "完成")}</Link>
       </Navbar>
       <List strong inset dividersIos>
-        <PickRow
+        {simple && !harness.harness ? null : <PickRow
           title="Harness"
           value={harness.harness ?? OPENPROGRAM_HARNESS}
           groups={[{ options: [
@@ -374,7 +385,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
             if (entry && (canSetUp(entry) || canEdit(entry))) close();
             void pickHarness(id, entry);
           }}
-        />
+        />}
         <PickRow title={text("Model", "模型")} value={models.value} current={models.current} groups={models.groups} onPick={models.pick} />
         {/* More efforts than a segmented control holds: a row under the model. */}
         {showEffort && efforts.length > 5 ? (
@@ -437,10 +448,10 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
         )}
       </List>
       <List strong inset dividersIos>
-        {props.fastSupported ? <ToggleRow title={text("Fast mode", "高速模式")} on={props.fastEnabled} flip={props.toggleFast} /> : null}
+        {props.fastSupported && (!simple || props.fastEnabled) ? <ToggleRow title={text("Fast mode", "高速模式")} on={props.fastEnabled} flip={props.toggleFast} /> : null}
         {/* An outside agent searches and runs commands its own way. */}
         {harness.harness ? null : <ToggleRow title={text("Web search", "网页搜索")} on={props.webSearchEnabled} flip={props.toggleWebSearch} />}
-        {props.sandboxAvailable && (!harness.harness || sandboxBlocks) ? <ToggleRow title={text("Sandbox", "沙箱")} note={sandboxBlocks ? text(
+        {props.sandboxAvailable && (!harness.harness || sandboxBlocks) && (!simple || props.sandboxEnabled) ? <ToggleRow title={text("Sandbox", "沙箱")} note={sandboxBlocks ? text(
           "This agent does not run while Sandbox is on.",
           "沙箱开启时，这个 Agent 不能运行。",
         ) : props.sandboxWritesOnly ? text(
@@ -453,6 +464,35 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
           <ToggleRow title={text("Private chat", "私密对话")} note={privateChat.detail} on={privateChat.on} flip={privateChat.toggle} />
         ) : null}
       </List>
+      {knowledge.available(harness.harness) && knowledge.collections.length ? (
+        <>
+          <BlockTitle>{text("Knowledge", "知识库")}</BlockTitle>
+          <List strong inset dividersIos>
+            <ToggleRow title={text("As the project and Agent", "跟随项目和智能体")} on={knowledge.choice === null}
+              flip={() => knowledge.choose(knowledge.choice === null ? knowledge.used.map((item) => item.id) : null)} />
+            {knowledge.collections.map((item) => (
+              <ToggleRow key={item.id} title={item.name} on={knowledge.used.some((used) => used.id === item.id)} flip={() => knowledge.toggle(item.id)} />
+            ))}
+            <ListItem link="#" title={text("Manage collections", "管理知识库")} onClick={() => { close(); navigate("/knowledge"); }} />
+          </List>
+        </>
+      ) : null}
+      {props.chat && !heading ? (
+        <List strong inset dividersIos>
+          <ListItem
+            link="#"
+            title={text("Compare models", "比较模型")}
+            footer={text("Your next message goes to two to four models. You choose the reply to go on with.", "下一条消息会发给两到四个模型，由你选择从哪条回复继续。")}
+            onClick={() => { close(); openCompare(props.chat!); }}
+          />
+          <ListItem
+            link="#"
+            title={text("In-depth research", "深度研究")}
+            footer={text("Your next message is a question to research: first a plan, then a report with numbered sources.", "下一条消息作为研究问题：先给出计划，再写出带编号来源的报告。")}
+            onClick={() => { close(); props.onResearch(); }}
+          />
+        </List>
+      ) : null}
       {privateChat.sessionId && !heading ? (
         <List strong inset dividersIos>
           <ListItem

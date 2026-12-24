@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * What somebody wrote on GitHub, and the pull request's own description with
+ * What somebody wrote on GitHub or GitLab, and the pull request's own description with
  * the form that changes it. The text is rendered as an untrusted document:
  * raw HTML shows as text, an image is a link to it, and a link opens in the
  * browser, not in the app.
@@ -13,13 +13,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { openInBrowser } from "@/lib/desktop/open-in-browser";
 import { Markdown } from "@/lib/format-utils/markdown";
+import { hostWords } from "@/lib/git/hosts";
 import type { PullRequest } from "@/lib/git/pull-requests";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { keptEdits, type KeptEdit } from "./kept-text";
-import { openOnGitHub } from "./problem-card";
 import type { Ask } from "./pull-request-detail";
 
 export function Prose({ source }: { source: string }) {
@@ -27,7 +28,7 @@ export function Prose({ source }: { source: string }) {
     const href = (event.target as Element).closest?.("a[href]")?.getAttribute("href");
     if (!href || href.startsWith("#")) return;
     event.preventDefault();
-    if (/^https?:\/\//i.test(href)) openOnGitHub(href);
+    if (/^https?:\/\//i.test(href)) openInBrowser(href);
   }
   return (
     <div className={cn(mdStyles.document, mdStyles.compact, "[overflow-wrap:anywhere]")} onClick={follow}>
@@ -45,6 +46,7 @@ export function DescriptionForm({ pull, ask, reread, onDone }: {
   onDone: () => void;
 }) {
   const { text } = useTranslation();
+  const { service } = hostWords(pull.host);
   const id = useId();
   const now = { title: pull.title, body: pull.body_source ?? "" };
   const [edit, setEdit] = useState<KeptEdit>(() => keptEdits.get(pull.url) ?? { ...now, before: now });
@@ -77,7 +79,7 @@ export function DescriptionForm({ pull, ask, reread, onDone }: {
       {moved ? (
         <div className="flex flex-wrap items-center gap-[8px] rounded-md border p-[10px]" role="status">
           <span className="min-w-0 flex-1 basis-[220px]">
-            {text("Title or text changed on GitHub after you began. Saving replaces them with yours.", "你开始编辑后，标题或说明在 GitHub 上有改动。保存会用你的文字替换它们。")}
+            {text(`Title or text changed on ${service} after you began. Saving replaces them with yours.`, `你开始编辑后，标题或说明在 ${service} 上有改动。保存会用你的文字替换它们。`)}
           </span>
           <Button type="button" size="sm" variant="elevated" disabled={busy} onClick={() => { keptEdits.forget(pull.url); setEdit({ ...now, before: now }); }}>
             {text("Start from the new text", "改用新的文字")}

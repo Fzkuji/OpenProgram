@@ -73,6 +73,54 @@ function parseOpenSessionArg(argv) {
   return null;
 }
 
+/** The longest address taken from another program; the page has its own limit for the message in it,
+ *  which is at most twelve characters here for one of the message. */
+const MAX_LINK = 200_000;
+
+/** `openprogram://new?…` as given, or null: the page reads what it asks for (apps/web/lib/chat/chat-link/new-chat-link.ts). */
+function newChatLink(value) {
+  if (typeof value !== "string" || value.length > MAX_LINK) return null;
+  try {
+    const parsed = new URL(value.trim());
+    const scheme = parsed.protocol.toLowerCase();
+    if (scheme !== "openprogram:" && scheme !== "openprogram-dev:") return null;
+    const named = [parsed.hostname, ...parsed.pathname.split("/")].filter(Boolean);
+    return named.length === 1 && named[0].toLowerCase() === "new" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Holds the links that prepare a new conversation until `start()`, when a page can receive them.
+ * The system gives one in the arguments of the App, of a second instance, or in macOS's `open-url` event.
+ * `deliver(link)` hands one to an App window.
+ */
+function createChatLinks({ argv = [], deliver }) {
+  const waiting = [];
+  let started = false;
+  async function flush() {
+    while (waiting.length) await deliver(waiting.shift());
+  }
+  function open(value) {
+    const link = newChatLink(value);
+    if (!link) return false;
+    waiting.push(link);
+    if (started) void flush().catch(() => { /* no window could be opened */ });
+    return true;
+  }
+  const add = (list) => open((Array.isArray(list) ? list : []).find((value) => newChatLink(value)));
+  add(argv);
+  return {
+    add,
+    open,
+    start() {
+      started = true;
+      return flush();
+    },
+  };
+}
+
 function registerProtocolClient(app, { scheme, isPackaged } = {}) {
   if (!isPackaged || !app || typeof app.setAsDefaultProtocolClient !== "function" || !scheme) {
     return false;
@@ -90,5 +138,7 @@ module.exports = {
   protocolSchemeForInstance,
   parseSessionFromUrl,
   parseOpenSessionArg,
+  newChatLink,
+  createChatLinks,
   registerProtocolClient,
 };

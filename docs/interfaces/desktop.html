@@ -30,9 +30,25 @@
 <tr><th scope="row">Conversation from a session tab</th><td>Reuses that tab, even if another tab shows it. From other page kinds, an existing session tab can be selected or a new one opened.</td></tr>
 <tr><th scope="row">Drafts, background title updates</th><td>Survive navigation and reload. Deleted sessions leave every history.</td></tr>
 <tr><th scope="row">Last tab closed</th><td>Tab bar and center stay empty; use the plus button</td></tr>
-<tr><th scope="row">Quit and reopen</th><td>Torn-off windows return with their tabs at their last place. Closed windows stay closed. Off-display places use the default.</td></tr>
+<tr><th scope="row">Closed by mistake</th><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> (<kbd>Command</kbd> on a Mac) or <strong>File → Reopen Closed Tab or Window</strong> brings back what was closed last. A window returns with its tabs, unsent text and place. The last 10 closed windows are kept, also after a restart.</td></tr>
+<tr><th scope="row">Quit and reopen</th><td>Torn-off windows return with their tabs at their last place, also after the computer was shut down or the App crashed. Closed windows stay closed until you reopen them. Off-display places use the default.</td></tr>
 </tbody>
 </table>
+<h2 id="small-window">A conversation in a small window</h2>
+<p>Choose <strong>Open in a small window</strong> in the menu of a conversation or its tab, in the command palette, or <strong>File → Move Conversation to a Small Window or Back</strong>. The conversation moves with its unsent text into a window that stays above other programs, on Windows, macOS and Linux.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">In the small window</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Pin at the right end of the tab bar</th><td>Lets the window go behind other programs, and keeps it above them again</td></tr>
+<tr><th scope="row">Button beside it</th><td>Moves the conversation back to the main window</td></tr>
+<tr><th scope="row">Opened again elsewhere</th><td>A conversation that already has a small window comes to the front there, also from a notification</td></tr>
+<tr><th scope="row">Links, files and settings</th><td>Open in the main window, never over this conversation. Start the App again when only the small window is left, and the main window opens too</td></tr>
+<tr><th scope="row">Place and size</th><td>Drag it where you like. It returns there after the App restarts</td></tr>
+<tr><th scope="row">Close it</th><td>The conversation stays, and a running reply goes on. Reopen the window as above</td></tr>
+</tbody>
+</table>
+<p>Give it a key under <strong>Settings → Keyboard shortcuts</strong>. In a browser and on the phone the page cannot stay above other programs, so there is no such window.</p>
+<p class="note">On Linux with Wayland an App may not keep its own window on top. Press <kbd>Alt</kbd>+<kbd>Space</kbd> in the small window and choose <strong>Always on Top</strong> where your desktop offers it.</p>
 <h2>Move and tile panes</h2>
 <p>Drag a tab down out of the strip, or a pane's ••• handle, and the center becomes a window overview.</p>
 <figure>
@@ -277,7 +293,7 @@
 <tr><th scope="row">A picture of the window</th><td>On Windows, when you press the picture button. It is taken when you send, also of the parts other windows cover.</td></tr>
 </tbody>
 </table>
-<p>To dictate at the cursor of any program, or have selected text rewritten, see <a href="voice-input.html#any-program">Voice input</a>.</p>
+<p>To dictate at the cursor of any program, or have selected text rewritten, see <a href="voice-input.html#any-program">Voice input</a>. To translate or explain it, see <a href="selection-toolbar.html">Toolbar for selected text</a>. To open a prepared conversation from another program, see <a href="links.html">Links</a>. To let the agent operate the screen while you speak or type, see <a href="../capabilities/live-control.html">Live Control</a>.</p>
 <h2>Session resources</h2>
 <p><strong>Resources</strong> in the right sidebar lists what the selected session owns. Clicking a chat in a split selects it for Files, Activity and Resources; clicking a webpage keeps the last chat.</p>
 <table class="stack fixed">

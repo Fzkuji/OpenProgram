@@ -11,6 +11,7 @@ import { mapTabPages } from "../navigation/page-history";
 import { sessionHistory } from "../navigation/session-history";
 import { commitCenterTabsState, focusAfterClose, focusOrCreate, independentTab } from "./core";
 import { requestFileSection } from "../panes/file-section-requests";
+import { parsePlace } from "@/lib/files/file-place";
 import type { CenterTab, CenterTabsState } from "./types";
 import { closedTabSessionIds, rememberClosedTab } from "./closed-tabs";
 
@@ -36,8 +37,13 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
       if ("url" in target) return committed;
       const destination = committed.tabs.find(tab => tab.id === filePreviewId(sessionId, target))!;
       const sequence = (state.fileSectionSequence ?? 0) + 1;
+      // A line is a jump of the tab, as in openFileTab; opened by the person without one, an earlier jump ends.
+      const line = section ? parsePlace(section)?.line : undefined;
       return { ...committed, fileSectionSequence: sequence,
-        fileSectionRequests: requestFileSection(state.fileSectionRequests, destination, section, sequence) };
+        ...(line || (!automatic && destination.scrollToLine) ? {
+          tabs: committed.tabs.map(tab => tab.id === destination.id ? { ...tab, scrollToLine: line, scrollSequence: line ? sequence : undefined } : tab),
+        } : {}),
+        fileSectionRequests: requestFileSection(state.fileSectionRequests, destination, line ? undefined : section, sequence) };
     });
     return opened;
   };
@@ -50,6 +56,7 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
     openFileTab: (projectId, path, options) =>
       set((s) => {
         const { section, beside, ...fileOptions } = options ?? {};
+        const line = options?.scrollToLine ?? (section ? parsePlace(section)?.line : undefined);
         const id = fileTabId(projectId, path);
         const opened = focusOrCreate(
           s,
@@ -73,15 +80,15 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
         return {
           ...opened,
           fileSectionSequence: sequence,
-          fileSectionRequests: requestFileSection(s.fileSectionRequests, destination, section, sequence),
+          fileSectionRequests: requestFileSection(s.fileSectionRequests, destination, line ? undefined : section, sequence),
           tabs: tabs.map((t) =>
             t.id === opened.activeId
               ? {
                 ...t,
                 diffSessionId: options?.diffSessionId,
                 diffMsgId: options?.diffMsgId,
-                scrollToLine: options?.scrollToLine,
-                scrollSequence: options?.scrollToLine ? sequence : undefined,
+                scrollToLine: line,
+                scrollSequence: line ? sequence : undefined,
                 highlightLines: options?.highlightLines,
               }
               : t,

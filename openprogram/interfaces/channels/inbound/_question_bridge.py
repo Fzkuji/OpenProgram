@@ -117,7 +117,8 @@ def _render_question(data: dict[str, Any]) -> str:
     schema = data.get("schema") or {}
 
     lines: list[str] = []
-    head = {"confirm": "需要确认", "approval": "⚠ 需要批准", "form": "需要填写"}.get(kind, "需要你的回答")
+    head = {"confirm": "需要确认", "approval": "⚠ 需要批准", "form": "需要填写",
+            "secure_input": "需要在 OpenProgram 中输入"}.get(kind, "需要你的回答")
     # A foreground sub-agent's request names it (approval._asker_metadata).
     asked_by = str(data.get("asked_by") or "").strip()
     lines.append(f"🤔 {head}" + (f" · {asked_by}" if asked_by else ""))
@@ -137,6 +138,15 @@ def _render_question(data: dict[str, Any]) -> str:
             if f.get("enum"):
                 extra = f" ({'/'.join(str(x) for x in f['enum'])})"
             lines.append(f"  • {label}{extra}")
+        lines.append("")
+        lines.append(answer_usage(qid, kind))
+        lines.append(f"拒绝：/decline {qid}")
+        return "\n".join(lines)
+
+    if kind == "secure_input":
+        # A chat keeps what is written in it, so nothing is typed here.
+        form = data.get("secure_form") or {}
+        lines.append(str(form.get("address") or form.get("command") or ""))
         lines.append("")
         lines.append(answer_usage(qid, kind))
         lines.append(f"拒绝：/decline {qid}")
@@ -167,6 +177,8 @@ def _render_question(data: dict[str, Any]) -> str:
 def answer_usage(qid: str, kind: str, *, options=(), multi: bool = False,
                  allow_custom: bool = True, questions=()) -> str:
     """The line that says how to answer; also sent when an answer is not understood."""
+    if kind == "secure_input":
+        return "请打开 OpenProgram（App 或网页）里的这个对话，在受保护的表单中输入。不要把密码或验证码发到聊天里。"
     if kind == "form":
         return f'回复：/answer {qid} {{"字段名":"值", …}}'
     if kind == "ask_many" and len(questions) > 1:

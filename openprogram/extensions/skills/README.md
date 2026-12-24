@@ -12,6 +12,7 @@ See ``docs/reference/design/integrations/extensions/skills-and-plugins.html`` se
 - **`discovery.py`** — Remote skill discovery
 - **`loader.py`** — The skill registry: one loader, one prompt renderer
 - **`remote_library.py`** — The Library shared between OpenPrograms: this one's skills told, another's taken in
+- **`routines.py`** — Routines: work that was done once, written down so that it can be repeated
 - **`tool.py`** — Built-in SkillTool
 - **`trust.py`** — Which SKILL.md texts may be opened, by the pins in ``extension-pins.json``
 - **`watcher.py`** — Skill directory watcher

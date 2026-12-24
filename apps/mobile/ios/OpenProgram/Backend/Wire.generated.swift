@@ -295,6 +295,30 @@ enum Wire {
         }
     }
 
+    struct CompareColumn {
+        var model: String
+        var effort: String?
+
+        var json: [String: Any] {
+            var json: [String: Any] = [:]
+            json["model"] = model
+            if let effort { json["effort"] = effort }
+            return json
+        }
+    }
+
+    struct CompareRequest {
+        var columns: [CompareColumn]
+        var tools: String?
+
+        var json: [String: Any] {
+            var json: [String: Any] = [:]
+            json["columns"] = columns.map(\.json)
+            if let tools { json["tools"] = tools }
+            return json
+        }
+    }
+
     struct ChatCommand {
         var text: String
         var sessionId: String?
@@ -318,10 +342,12 @@ enum Wire {
         var sandboxEnabled: Bool?
         var serviceTier: String?
         var additionalWorkingDirs: [Any]?
+        var knowledge: [String]?
         var turnModel: String?
         var turnEffort: String?
         var turnPermissionMode: String?
         var turnNoWeb: Bool?
+        var compare: CompareRequest?
         var interaction: String?
         var responseFormat: Any?
         var maxIterations: Int?
@@ -359,10 +385,12 @@ enum Wire {
             if let sandboxEnabled { json["sandbox_enabled"] = sandboxEnabled }
             if let serviceTier { json["service_tier"] = serviceTier }
             if let additionalWorkingDirs { json["additional_working_dirs"] = additionalWorkingDirs }
+            if let knowledge { json["knowledge"] = knowledge }
             if let turnModel { json["turn_model"] = turnModel }
             if let turnEffort { json["turn_effort"] = turnEffort }
             if let turnPermissionMode { json["turn_permission_mode"] = turnPermissionMode }
             if let turnNoWeb { json["turn_no_web"] = turnNoWeb }
+            if let compare { json["compare"] = compare.json }
             if let interaction { json["interaction"] = interaction }
             if let responseFormat { json["response_format"] = responseFormat }
             if let maxIterations { json["max_iterations"] = maxIterations }
@@ -553,6 +581,31 @@ enum Wire {
         var type: String? { return json["type"] as? String }
     }
 
+    struct SecureFormField {
+        let json: [String: Any]
+
+        var name: String? { return json["name"] as? String }
+        var label: String? { return json["label"] as? String }
+        var kind: String? { return json["kind"] as? String }
+        var maxLength: Int? { return json["max_length"] as? Int }
+    }
+
+    struct SecureForm {
+        let json: [String: Any]
+
+        var target: String? { return json["target"] as? String }
+        var site: String? { return json["site"] as? String }
+        var address: String? { return json["address"] as? String }
+        var title: String? { return json["title"] as? String }
+        var insecure: Bool? { return json["insecure"] as? Bool }
+        var local: Bool? { return json["local"] as? Bool }
+        var embeddedIn: String? { return json["embedded_in"] as? String }
+        var command: String? { return json["command"] as? String }
+        var asks: String? { return json["asks"] as? String }
+        var reason: String? { return json["reason"] as? String }
+        var fields: [SecureFormField]? { return (json["fields"] as? [[String: Any]]).map { $0.map { SecureFormField(json: $0) } } }
+    }
+
     struct QuestionAsked {
         let json: [String: Any]
 
@@ -579,6 +632,7 @@ enum Wire {
         var reason: String? { return json["reason"] as? String }
         var writeRoot: String? { return json["write_root"] as? String }
         var askedBy: String? { return json["asked_by"] as? String }
+        var secureForm: SecureForm? { return (json["secure_form"] as? [String: Any]).map { SecureForm(json: $0) } }
         var visualId: String? { return json["visual_id"] as? String }
         var takeoverUrl: String? { return json["takeover_url"] as? String }
         var takeoverReason: String? { return json["takeover_reason"] as? String }

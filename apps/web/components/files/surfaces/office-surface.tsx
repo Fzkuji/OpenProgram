@@ -4,18 +4,19 @@ import { FileText } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { officeCapability } from "@/lib/documents/file-formats";
 import { fileName } from "@/lib/files/prose-file-paths";
+import type { Place } from "@/lib/files/file-place";
+import type { DocumentRequests } from "../preview/place-request";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { useAppRouter } from "@/lib/nav/use-app-router";
-import { useEffect, useRef, useState, lazy, Suspense } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DocumentController } from "@/lib/files/document/document-controller";
 import { createBoundOfficeEditor, IncompleteReadError, OFFICE_EDITOR_DISABLED, officeHostAvailability, type OfficeEditorInstance } from "@/lib/documents/office-editor";
+import { OfficeContent } from "./office-content";
 import styles from "./document-window.module.css";
 import officeStyles from "./office-surface.module.css";
 import { buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-
-const OfficeFallbackPreview = lazy(() => import("../preview/office-fallback-preview").then((module) => ({ default: module.OfficeFallbackPreview })));
 
 /** Toolbar actions are the app's raised buttons (Undo / Review). */
 const BUTTON = cn(buttonVariants({ variant: "elevated", size: "xs" }), styles.button);
@@ -24,6 +25,11 @@ type OfficeSurfaceProps = {
   controller: DocumentController; bytes: Blob; path: string; readOnly: boolean; mode: "preview" | "edit";
   /** `bytes` are an earlier version, not what the path holds now. */
   earlier?: boolean;
+  /** The slide, or the sheet and row, a link names. ONLYOFFICE opens at its own first one; the content shown
+   *  without it goes there. */
+  place?: Place;
+  /** What the user picks in the content shown without ONLYOFFICE can be asked to change. */
+  requests?: DocumentRequests;
 };
 
 export function OfficeSurface(props: OfficeSurfaceProps) {
@@ -31,15 +37,7 @@ export function OfficeSurface(props: OfficeSurfaceProps) {
   return officeCapability(props.path) ? <OfficeEditorSurface {...props} /> : <div className="h-full overflow-auto"><OfficeContent {...props} /></div>;
 }
 
-/** What the file holds, read by the Worker; it works without ONLYOFFICE. */
-function OfficeContent({ controller, bytes, path, earlier }: Pick<OfficeSurfaceProps, "controller" | "bytes" | "path" | "earlier">) {
-  return <Suspense fallback={null}>
-    {/* Edits that wait to be saved are in the bytes and not on disk. */}
-    {earlier || !controller.identity || controller.hasLocalChanges?.() ? <OfficeFallbackPreview bytes={bytes} name={path} /> : <OfficeFallbackPreview identity={controller.identity} />}
-  </Suspense>;
-}
-
-function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier }: OfficeSurfaceProps) {
+function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier, place, requests }: OfficeSurfaceProps) {
   const { text } = useTranslation();
   const router = useAppRouter();
   const [needsInstall, setNeedsInstall] = useState(false);
@@ -154,7 +152,7 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier 
   const elsewhere = startupError && /^local_\w+_required$/.test(error);
   // Without the editor the content is shown below the bar that says why.
   const withContent = disabled || needsInstall || startupError;
-  const content = <div className="min-h-0 flex-1 overflow-auto"><OfficeContent controller={controller} bytes={bytes} path={path} earlier={earlier} /></div>;
+  const content = <div className="min-h-0 flex-1 overflow-auto"><OfficeContent controller={controller} bytes={bytes} path={path} earlier={earlier} place={place} requests={requests} /></div>;
   const bar = "flex flex-wrap items-center gap-2 border-b border-(--border-light) bg-(--bg-secondary) px-3 py-2 text-fs-xs";
   return <div className={`office-editor-surface relative flex h-full min-h-[320px] flex-col overflow-hidden`}>
     <div ref={host} data-office-editor="true" aria-busy={busy} hidden={withContent} className="min-h-0 flex-1"

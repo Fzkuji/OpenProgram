@@ -10,8 +10,9 @@
  * the cluster's contents.
  */
 import React, { memo, useRef } from "react";
+import { Columns2, Telescope } from "lucide-react";
 
-import { type AnimatedNavIconHandle } from "@/components/animated-icons";
+import { BookTextIcon, type AnimatedNavIconHandle } from "@/components/animated-icons";
 import { SolarIcon } from "@/components/solar-icons";
 
 import {
@@ -21,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
+import { toggleCompare, useCompare } from "@/lib/chat/compare/compare-models";
 import { useTranslation } from "@/lib/i18n";
 import { effortLevelColor, formatEffortLabel } from "@/lib/effort/effort-color";
 import { MENU_PANEL, MENU_SEPARATOR } from "@/components/ui/menu/menu-styles";
@@ -39,11 +41,14 @@ import {
   WebSearchIcon,
 } from "../icons";
 import { PlusMenuRow, ToolChip } from "./menu-pieces";
+import { KnowledgeMenu } from "./knowledge-menu";
+import { useKnowledgeChoice } from "./toggles/use-knowledge-choice";
 import { ThinkingEffortPill } from "./effort/thinking-effort-pill";
 import type { ThinkingOption } from "./effort/use-thinking-effort";
 import styles from "../composer.module.css";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { useLiveControlBar } from "@/lib/live-control/use-live-control-bar";
 import { useShortcutLabel } from "@/lib/keybindings/use-keybindings";
 
@@ -57,11 +62,15 @@ export interface ControlsClusterProps {
   /** Split-pane composers pass their bound session id so the agent badges
    *  get unique DOM ids; unbound keeps the legacy singleton ids. */
   bound: string | null;
+  /** The chat the composer writes to, created or not. */
+  chat: string | null;
   plusMenuOpen: boolean;
   setPlusMenuOpen(open: boolean): void;
   onPickImages(): void;
   /** Present where a demonstration can be recorded (desktop App on macOS). */
   onRecord?(): void;
+  /** Makes the draft the question of an in-depth research. */
+  onResearch(): void;
   /** The screenshot tool; only the desktop App has it. */
   onScreenshot?(): void;
   recordingActive?: boolean;
@@ -99,10 +108,12 @@ export interface ControlsClusterProps {
 // composer redraw (a keystroke, a settings frame).
 export const ControlsCluster = memo(function ControlsCluster({
   bound,
+  chat: compareChat,
   plusMenuOpen,
   setPlusMenuOpen,
   onPickImages,
   onRecord,
+  onResearch,
   onScreenshot,
   recordingActive = false,
   pendingImagesCount,
@@ -132,7 +143,9 @@ export const ControlsCluster = memo(function ControlsCluster({
   thinkingTriggerRef,
 }: ControlsClusterProps) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   const liveControl = useLiveControlBar(plusMenuOpen);
+  const comparing = useCompare((s) => Boolean(compareChat && s.setups[compareChat]));
   const plusIconRef = useRef<AnimatedNavIconHandle>(null);
   const effortIconRef = useRef<AnimatedNavIconHandle>(null);
   // An outside agent searches and runs commands its own way: no web search switch, and a sandbox
@@ -140,8 +153,11 @@ export const ControlsCluster = memo(function ControlsCluster({
   const chat = useSessionAgentSettings().chat;
   const outside = !!(chat?.harness ?? harnessOf(chat?.provider));
   const sandboxBlocks = outside && sandboxEnabled && sandboxAvailable;
+  const knowledge = useKnowledgeChoice(plusMenuOpen);
+  const searches = knowledge.available(chat?.harness ?? harnessOf(chat?.provider));
+  const chosenCollections = searches ? knowledge.choice?.length ?? 0 : 0;
   const anyToolActive =
-    (!outside && webSearchEnabled) || unattended || liveControl.open || sandboxBlocks || (!outside && sandboxEnabled && sandboxAvailable);
+    (!outside && webSearchEnabled) || chosenCollections > 0 || unattended || liveControl.open || sandboxBlocks || (!outside && sandboxEnabled && sandboxAvailable);
   const effortColor = effortLevelColor(thinkingOptions, thinking);
 
   return (
@@ -166,6 +182,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                     title={text("Options", "选项")}
                     detail={outside
                       ? text("Attach files", "添加文件")
+                      : simple ? text("Attach files, and turn web search on and off", "添加文件，开关网页搜索")
                       : text("Attach files, and turn web search or sandbox on and off", "添加文件，开关网页搜索或沙箱")}
                   />
                 }
@@ -218,6 +235,21 @@ export const ControlsCluster = memo(function ControlsCluster({
                     onSelect={() => onRecord()}
                   />
                 ) : null}
+                {compareChat ? (
+                  <PlusMenuRow
+                    active={comparing}
+                    icon={<Columns2 size={16} aria-hidden="true" />}
+                    label={text("Compare models", "比较模型")}
+                    trailing={<span className="text-fs-xs text-text-muted"><ActionKeyText action="chat.compareModels" /></span>}
+                    onSelect={() => toggleCompare(compareChat)}
+                  />
+                ) : null}
+                <PlusMenuRow
+                  active={false}
+                  icon={<Telescope size={16} aria-hidden="true" />}
+                  label={text("In-depth research", "深度研究")}
+                  onSelect={onResearch}
+                />
                 {/* Opens and closes the floating bar; checked while it is open. */}
                 {liveControl.available ? (
                   <PlusMenuRow
@@ -241,7 +273,9 @@ export const ControlsCluster = memo(function ControlsCluster({
                 />
                 )}
 
-                {outside && !sandboxBlocks ? null : <>
+                {searches ? <KnowledgeMenu knowledge={knowledge} /> : null}
+
+                {(outside && !sandboxBlocks) || (simple && !(sandboxEnabled && sandboxAvailable)) ? null : <>
                 <PlusMenuRow
                   active={sandboxEnabled && sandboxAvailable}
                   keepOpen
@@ -296,6 +330,19 @@ export const ControlsCluster = memo(function ControlsCluster({
                     label={text("Web Search", "网页搜索")}
                     on
                     onToggle={toggleWebSearch}
+                  />
+                </HoverTip>
+              )}
+              {chosenCollections > 0 && (
+                <HoverTip label={<TipBody title={text("Knowledge collections chosen", "已选择知识库")} detail={text(
+                  `This conversation searches ${chosenCollections} ${chosenCollections === 1 ? "collection" : "collections"} chosen for it. Click to use the collections of the project and Agent again.`,
+                  `此会话搜索为它选择的 ${chosenCollections} 个知识库。点击后重新跟随项目和智能体。`,
+                )} />}>
+                  <ToolChip
+                    icon={<BookTextIcon size={16} />}
+                    label={text("Knowledge", "知识库")}
+                    on
+                    onToggle={() => knowledge.choose(null)}
                   />
                 </HoverTip>
               )}
@@ -385,6 +432,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                     到里层按钮，HoverTip 看的是这个 div，所以拦不住。 */}
                 <div
                   ref={thinkingTriggerRef}
+                  data-technical=""
                   className={styles.effortControl}
                   aria-expanded={thinkingMenuOpen}
                 >

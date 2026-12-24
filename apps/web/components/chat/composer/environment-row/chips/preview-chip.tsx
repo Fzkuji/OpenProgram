@@ -166,6 +166,7 @@ function ChatPreviews({ sessionId, conversationId, chatKey }: {
       />}>
         <PopoverTrigger asChild>
           <button type="button" className={cn(buttonVariants({ variant: "elevated", size: "sm" }), "status-badge")}
+            data-technical={active ? undefined : ""}
             aria-label={text("Preview this web project", "预览这个网页项目")} data-preview-chip={active?.status ?? "idle"}>
             <SolarIcon name={active ? "window-frame" : "play"} size={16} fit="fill" aria-hidden="true" />
             <span className="badge-short">{label}</span>

@@ -206,6 +206,26 @@ def _pull_requests_command(session_ctx: dict, raw_args: str):
     return pull_requests_command(session_ctx, raw_args)
 
 
+def _routine_command(session_ctx, raw_args):
+    from openprogram.programs.tools.jobs.routine_command import routine_handler
+
+    return routine_handler(session_ctx, raw_args)
+
+
+def _knowledge_command(session_ctx: dict, raw_args: str):
+    """``/knowledge``: the knowledge collections."""
+    from openprogram.programs.tools.knowledge.collections.command import knowledge_handler
+
+    return knowledge_handler(session_ctx, raw_args)
+
+
+def _research_command(session_ctx: dict, raw_args: str):
+    """``/research``: in-depth research with a written report."""
+    from openprogram.programs.tools.knowledge.research.command import research_command
+
+    return research_command(session_ctx, raw_args)
+
+
 def _register_runtime_moments() -> None:
     from openprogram.host import runtime_facts, system_access
     from openprogram.runtime.agent.loop import hooks as loop_hooks
@@ -252,6 +272,28 @@ def _register_runtime_moments() -> None:
             "list the open pull requests of this repository, show one, "
             "or switch the automatic repair of its failed checks"),
         argument_hint="[all | mine | review | closed] [words] | number [repair on|off | ready | draft | close | reopen]",
+    )
+    for name in ("research", "deep-research"):
+        commands.register_shared_builtin(
+            name,
+            handler=_research_command,
+            description="research a question in depth: a plan to approve, then a report with numbered sources",
+            argument_hint="[--now] <question> | start | finish | plan … | limits minutes=30 cost=5 sources=60 | "
+                          "report [md|html|pdf|docx] [FILE] | cancel",
+        )
+    commands.register_shared_builtin(
+        "routine",
+        handler=_routine_command,
+        description="save this conversation's work as a routine, or list, run, schedule and share routines",
+        argument_hint="[save [notes] | run NAME [input=value] | show NAME | schedule NAME CRON | undo NAME | "
+                      "export NAME | import FILE | remove NAME]",
+    )
+    commands.register_shared_builtin(
+        "knowledge",
+        handler=_knowledge_command,
+        description="list, search, fill and update the knowledge collections, or choose those of this conversation",
+        argument_hint="[show NAME | add NAME FILE|FOLDER|URL | note NAME [text] | search WORDS | use NAME|none|default | "
+                      "update NAME | stop NAME | remove NAME [SOURCE] | restore NAME]",
     )
     import openprogram.extensions  # noqa: F401 -- fills the runtime's ports for skills and commands
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import asyncio
 import logging
+import os
 import threading
 import time
 import uuid
@@ -348,6 +349,30 @@ def dispatch_inbound(
         )
 
 
+def research_file(*, channel: str, account_id: str, peer_kind: str, peer_id: str, form: str, folder: str) -> str:
+    """``/research report pdf``: 把最近的报告写进 ``folder``, 返回文件路径; 没有报告或做不出来时抛出可以给用户看的
+    ``ResearchError``."""
+    from openprogram.host.resources.page_pdf import NoBrowser
+    from openprogram.programs.tools.knowledge.research import control, export
+    from openprogram.programs.tools.knowledge.research.state import ResearchError
+    route = _route(channel, account_id, {"kind": peer_kind or "direct", "id": str(peer_id)}, rotate=False)
+    if isinstance(route, str):
+        raise ResearchError(route)
+    item = control.current(route[1])
+    report = control.read_report(route[1], item["id"]) if item else None
+    if report is None:
+        raise ResearchError("This research has no report yet.", "这项研究还没有报告。")
+    try:
+        content = export.export(report, form, report.get("language") or "en")
+    except NoBrowser as exc:
+        raise ResearchError(str(exc), "生成 PDF 需要 Chrome、Edge 或 Chromium，运行 OpenProgram 的电脑上没有安装。"
+                                      "可以用 /research report html 得到网页。") from exc
+    path = os.path.join(folder, export.file_name(report, form))
+    with open(path, "wb") as file:
+        file.write(content)
+    return path
+
+
 def _channel_authority(
     channel: str, account_id: str, speaker_id: str, display: str, peer: dict,
     room_full_access: bool,
@@ -467,6 +492,44 @@ def pull_requests(*, channel: str, account_id: str, peer_kind: str, peer_id: str
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /pull-requests failed", channel, account_id)
         return f"[error] {type(e).__name__}: {e}"
+
+
+def routine(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg: str) -> tuple[str, str]:
+    """``/routine``: ``(回执, 交给模型的正文)``, 只有一个非空. 路由和 /stop 一样只读."""
+    route = _route(channel, account_id, {"kind": peer_kind or "direct", "id": str(peer_id)}, rotate=False)
+    if isinstance(route, str):
+        return route, ""
+    from openprogram.programs.tools.jobs.routine_command import routine_handler
+    try:
+        out = routine_handler({"session_id": route[1]}, arg)
+    except Exception as e:  # noqa: BLE001
+        _log.exception("[%s:%s] /routine failed", channel, account_id)
+        return f"[error] {type(e).__name__}: {e}", ""
+    return str(out.get("text") or ""), str(out.get("send_text") or "")
+
+
+def research(*, channel: str, account_id: str, peer_kind: str, peer_id: str, user_display: str, arg: str) -> tuple[str, str]:
+    """``/research``: ``(回执, 交给模型的正文)``, 只有一个非空.
+
+    会开启一轮的写法和普通消息一样路由 (到期就换新会话), 这样研究记录和随后那一轮在同一个会话里;
+    其余写法和 /stop 一样只读路由."""
+    from openprogram.programs.tools.knowledge.research.command import begins_question, research_command
+    peer = {"kind": peer_kind or "direct", "id": str(peer_id)}
+    begins = begins_question(arg) or arg.strip().lower() in ("start", "continue")
+    route = _route(channel, account_id, peer, rotate=begins)
+    if isinstance(route, str):
+        return route, ""
+    agent_id, session_key, _base = route
+    try:
+        if begins:
+            # 研究记录是会话的文档: 会话先建好, 才带着平台和联系人的信息.
+            _load_or_init_session(agent_id=agent_id, session_key=session_key, channel=channel,
+                                  account_id=account_id, peer=peer, user_display=user_display)
+        out = research_command({"session_id": session_key, "scoped": True}, arg)
+    except Exception as e:  # noqa: BLE001
+        _log.exception("[%s:%s] /research failed", channel, account_id)
+        return f"[error] {type(e).__name__}: {e}", ""
+    return str(out.get("text") or ""), str(out.get("send_text") or "")
 
 
 def _already_admitted(session_key: str, request_id: str) -> bool:
@@ -894,6 +957,8 @@ def _run_turn_core(
             STOPPED_REPLY
             if admission is not None
             and _stopped_on_request(adapter.store, admission.execution_id)
+            # A refusal for a full disk is a sentence for the sender as it stands.
+            else f"[error] {e}" if getattr(e, "code", None) == "disk_full"
             else f"[error] {type(e).__name__}: {e}"
         )
         if slot["execution_id"]:

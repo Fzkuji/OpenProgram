@@ -13,6 +13,7 @@
  *   Open in <editor>          (in the desktop app, at the line the chat names)
  *   Open in another editor ›  (when more than one is installed)
  *   Open in default app       (in the desktop app on this machine)
+ *   Share by link…            (an HTML page of this computer)
  *   ─
  *   Attach as context         (adds the file to the chat's message box)
  */
@@ -31,6 +32,7 @@ import {
 import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { appendToComposer } from "@/components/chat/messages/editing/quote-to-chat";
 import { copyText } from "@/lib/clipboard";
+import { openShareDialog } from "@/lib/share/shared-links";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
@@ -96,6 +98,9 @@ export function FilePathMenuContent({ path, line, sessionId, project, onOpen }: 
       {here ? <EditorContextItems path={path} line={line} /> : null}
       {here && canOpenInDefaultApp()
         ? <ContextMenuItem onSelect={() => void openDefault()}><MenuRow glyph="square-arrow-right-up" label={text("Open in default app", "用默认应用打开")} /></ContextMenuItem>
+        : null}
+      {here && sessionId && /\.html?$/i.test(path)
+        ? <ContextMenuItem onSelect={() => openShareDialog({ kind: "page", path, sessionId })}><MenuRow glyph="square-share-line" label={text("Share by link…", "用链接分享…")} /></ContextMenuItem>
         : null}
       {sessionId ? <>
         <ContextMenuSeparator />

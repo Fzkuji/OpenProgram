@@ -17,6 +17,29 @@ def _ensure_default_agent():
     return ensure_default_agent()
 
 
+def run_view_section() -> int:
+    """Ask what OpenProgram is mainly for; the answer picks the simple or the full view."""
+    from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
+    from openprogram.state.settings import set_setting, setting_value
+
+    options = {
+        "Everyday tasks: writing, files, research": "simple",
+        "Writing code": "full",
+        "Both": "full",
+    }
+    current = next(label for label, view in options.items() if view == setting_value("interface.view"))
+    picked = _choose_one("What do you mainly use OpenProgram for?", list(options), current)
+    if picked is None:
+        print("Cancelled.")
+        return 1
+    result = set_setting("interface.view", options[picked])
+    if result.get("error"):
+        print(f"Not saved: {result['error']}")
+        return 1
+    print(f"View: {result['value']}. Change it any time with /simple-view or in Settings > General.")
+    return 0
+
+
 def run_providers_section() -> int:
     """Provider setup — always interactive. Imports CLI logins, OAuth, or
     pasted API keys. QuickStart can't skip — at least one provider required.

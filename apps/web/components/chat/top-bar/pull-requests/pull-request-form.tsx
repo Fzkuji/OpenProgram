@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { SimpleSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { hostWords, type GitHost } from "@/lib/git/hosts";
 import type { PullRequestDraft } from "@/lib/git/pull-requests";
 import { useTranslation } from "@/lib/i18n";
 
@@ -21,19 +22,20 @@ import { keptDrafts, type KeptDraft } from "./kept-text";
 import { ProblemCard } from "./problem-card";
 
 /** Why no pull request can be created from here as things are. */
-function blocked(draft: PullRequestDraft, text: (en: string, zh: string) => string): string | null {
+function blocked(draft: PullRequestDraft, service: string, text: (en: string, zh: string) => string): string | null {
   if (!draft.branch) return text("Check out a branch first: this folder is on a single commit.", "请先切换到一个分支：此文件夹当前停在单个提交上。");
   if (!draft.has_remote) return text("This repository has no origin remote.", "此仓库没有 origin 远端。");
-  if (!draft.base) return text("GitHub has no other branch this one could go to. Create a feature branch and commit there.", "GitHub 上没有可以合并到的其他分支。请新建功能分支并在其中提交。");
+  if (!draft.base) return text(`${service} has no other branch this one could go to. Create a feature branch and commit there.`, `${service} 上没有可以合并到的其他分支。请新建功能分支并在其中提交。`);
   if (!draft.commits) return text(`${draft.branch} has no commits that ${draft.base} does not have.`, `${draft.branch} 没有 ${draft.base} 之外的提交。`);
   return null;
 }
 
-export function PullRequestForm({ path, machineId, draft, reading, onBase, onRetry, onCreate, onOpen, onCommit }: {
+export function PullRequestForm({ path, machineId, draft, host, reading, onBase, onRetry, onCreate, onOpen, onCommit }: {
   path: string;
   /** The machine `path` is on; not set for this one. */
   machineId?: string;
   draft: PullRequestDraft;
+  host?: GitHost | null;
   reading: boolean;
   /** Read what the pull request starts with for another base branch. */
   onBase: (base: string) => void;
@@ -45,6 +47,7 @@ export function PullRequestForm({ path, machineId, draft, reading, onBase, onRet
   onCommit: () => void;
 }) {
   const { text } = useTranslation();
+  const { service, one, mark, zh, gap } = hostWords(draft.host ?? host);
   const id = useId();
   const key = `${machineId ? `${machineId}\u0000` : ""}${path}\u0000${draft.branch ?? ""}`;
   const [kept] = useState(() => keptDrafts.get(key));
@@ -83,16 +86,16 @@ export function PullRequestForm({ path, machineId, draft, reading, onBase, onRet
     const { number } = draft.existing;
     return (
       <div className="flex flex-wrap items-center gap-[8px] py-[12px]">
-        <span className="min-w-0 flex-1">{text(`${draft.branch} already has an open pull request, #${number}.`, `${draft.branch} 已有打开的 PR #${number}。`)}</span>
-        <Button type="button" onClick={() => onOpen(number)}>{text(`Open #${number}`, `打开 #${number}`)}</Button>
+        <span className="min-w-0 flex-1">{text(`${draft.branch} already has an open ${one}, ${mark}${number}.`, `${draft.branch} 已有打开的${gap}${zh} ${mark}${number}。`)}</span>
+        <Button type="button" onClick={() => onOpen(number)}>{text(`Open ${mark}${number}`, `打开 ${mark}${number}`)}</Button>
       </div>
     );
   }
-  // Without gh or its sign-in nothing can be created.
-  if (draft.has_remote && ["gh_missing", "gh_signed_out"].includes(draft.problem?.code ?? "")) {
+  // Without gh or a sign-in, or at a service that is not supported, nothing can be created.
+  if (draft.has_remote && ["gh_missing", "gh_signed_out", "gl_signed_out", "gl_token_refused", "gl_untrusted", "gl_no_server", "host_unknown", "host_unsupported"].includes(draft.problem?.code ?? "")) {
     return <ProblemCard refusal={draft.problem!} busy={reading} onRetry={onRetry} />;
   }
-  const reason = blocked(draft, text);
+  const reason = blocked(draft, service, text);
   const commits = draft.commits_more ? `${draft.commits}+` : String(draft.commits);
   return (
     <form className="grid gap-[12px]" onSubmit={(event) => { event.preventDefault(); void create(); }}>
@@ -142,11 +145,11 @@ export function PullRequestForm({ path, machineId, draft, reading, onBase, onRet
             <Switch id={`${id}-draft`} checked={asDraft} disabled={busy} onCheckedChange={(on) => { setAsDraft(on); keep({ draft: on }); }} />
             <Label htmlFor={`${id}-draft`} className="min-w-0 flex-1">{text("Create as a draft", "创建为草稿")}</Label>
             <Button type="submit" disabled={busy || reading || !title.trim()}>
-              {busy ? text("Pushing and creating…", "正在推送并创建…") : asDraft ? text("Create draft", "创建草稿") : text("Create pull request", "创建 PR")}
+              {busy ? text("Pushing and creating…", "正在推送并创建…") : asDraft ? text("Create draft", "创建草稿") : text(`Create ${one}`, `创建${gap}${zh}`)}
             </Button>
           </div>
           <p className="text-fs-xs text-text-muted">
-            {text(`Pushes ${draft.branch} to origin and opens the pull request on GitHub. You can close it in this window.`, `会把 ${draft.branch} 推送到 origin 并在 GitHub 上打开 PR，之后可以在此窗口中关闭它。`)}
+            {text(`Pushes ${draft.branch} to origin and opens the ${one} on ${service}. You can close it in this window.`, `会把 ${draft.branch} 推送到 origin 并在 ${service} 上打开${gap}${zh}，之后可以在此窗口中关闭它。`)}
           </p>
         </>
       )}

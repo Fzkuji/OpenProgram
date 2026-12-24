@@ -47,6 +47,7 @@ SERVER = {
     "task _start_listeners": "opens the LAN and WSL listeners",
     "task _start_background_loops": "starts the loops below one after another",
     "task lan_listener.apply": "opens the LAN listener",
+    "task share_listener.apply": "opens the listener of shared links, while there is one",
     "call wsl_listener.start": "opens the WSL listener",
     "call first_page_served": "lets the Utility host's scheduled jobs begin",
     "call warm_all": "asks each engine for its models over its own process",

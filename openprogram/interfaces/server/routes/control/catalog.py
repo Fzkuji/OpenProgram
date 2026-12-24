@@ -9,6 +9,7 @@ INTERNAL_PREFIXES = (
     '/api/terminal/result',
     '/api/framework',
     '/api/execution/wait/answer',
+    '/api/execution/wait/secure-input',
     '/api/config',
     '/api/channels',
 )

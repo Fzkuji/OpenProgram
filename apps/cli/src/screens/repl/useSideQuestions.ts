@@ -8,6 +8,7 @@ import { useRef, useState } from 'react';
 import { switchCause } from '../../../../web/lib/models/auto-model.ts';
 import { askWorker } from '../../commands/controlRequests.js';
 import type { BackendClient } from '../../ws/client.js';
+import { tr } from '../../i18n.js';
 
 export interface SideQuestion {
   id: number;
@@ -26,17 +27,17 @@ const EARLIER = 6;
 /** `failure` is the model asked last and what stopped it, of a `failed` one. */
 export function sideQuestionError(code: string | undefined, failure?: { model?: string; error_reason?: string }): string {
   if (code === 'failed' && failure?.model && failure.error_reason) {
-    return `No answer: ${switchCause(failure.error_reason, failure.model.slice(failure.model.indexOf('/') + 1), (en) => en)}.`;
+    return tr(`No answer: ${switchCause(failure.error_reason, failure.model.slice(failure.model.indexOf('/') + 1), (en) => en)}.`, `没有回答：${switchCause(failure.error_reason, failure.model.slice(failure.model.indexOf('/') + 1), (en) => en)}。`);
   }
   switch (code) {
-    case 'stopped': return 'Stopped before the answer came.';
-    case 'no_conversation': return 'There is nothing in this conversation to ask about yet.';
-    case 'no_model': return 'No model is available. Choose one with /model first.';
-    case 'too_long': return 'The question is too long.';
-    case 'timeout': return 'The model did not answer in time.';
-    case 'disconnected': return 'Not connected to OpenProgram.';
-    case 'forbidden': return 'You may not write in this conversation.';
-    default: return 'The model gave no answer. Ask again.';
+    case 'stopped': return tr('Stopped before the answer came.', '在得到回答之前已停止。');
+    case 'no_conversation': return tr('There is nothing in this conversation to ask about yet.', '此会话中还没有可以提问的内容。');
+    case 'no_model': return tr('No model is available. Choose one with /model first.', '没有可用的模型。请先用 /model 选择。');
+    case 'too_long': return tr('The question is too long.', '问题过长。');
+    case 'timeout': return tr('The model did not answer in time.', '模型没有及时响应。');
+    case 'disconnected': return tr('Not connected to OpenProgram.', '未连接到 OpenProgram。');
+    case 'forbidden': return tr('You may not write in this conversation.', '你无权在此会话中写入。');
+    default: return tr('The model gave no answer. Ask again.', '模型没有给出回答。请重新提问。');
   }
 }
 

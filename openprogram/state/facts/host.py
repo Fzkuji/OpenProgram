@@ -28,6 +28,8 @@ FACTS = frozenset({
     "file_there",
     "read_violation",
     "command_runs",
+    "git_host_request",
+    "leave_folder",
 })
 
 
@@ -86,11 +88,32 @@ def command_runs(process_id: str) -> bool:
     return bool(provider(process_id)) if provider else False
 
 
+def leave_folder(folder: str) -> None:
+    """Stop the project commands that run in ``folder``, which is about to be removed."""
+    provider = _providers.get("leave_folder")
+    if provider is not None:
+        provider(folder)
+
+
+def git_host_request(method: str, url: str, headers: dict[str, str], body: bytes | None, *,
+                     certificate: str | None, timeout: float) -> tuple[int, dict[str, str], bytes]:
+    """A request to the API of a server that hosts repositories: its status,
+    headers and body. ``certificate`` is a file with the one a server of the
+    user's own is signed with. Raises ``ConnectionError`` when it did not answer
+    and ``ssl.SSLCertVerificationError`` when its certificate is not trusted."""
+    provider = _providers.get("git_host_request")
+    if provider is None:
+        raise ConnectionError("no request can be sent from here")
+    return provider(method, url, headers, body, certificate=certificate, timeout=timeout)
+
+
 __all__ = [
     "FACTS",
     "command_runs",
     "environment_refusal",
     "file_there",
+    "git_host_request",
+    "leave_folder",
     "machine",
     "project_machine",
     "read_violation",

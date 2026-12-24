@@ -60,7 +60,7 @@ from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
 from openprogram.state.facts import host as host_facts
 from openprogram.state.store.project import layout as project_layout
-from openprogram.state.store.project import registry
+from openprogram.state.store.project import command_settings, folder_trust, registry
 from openprogram.state.store.project.registry import ProjectStoreError
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 from openprogram.state.store.session.files.session_lock import registry_file_lock
@@ -430,11 +430,14 @@ class ProjectGit:
     # -- git plumbing --
 
     def _run(self, *args: str, check: bool = True, timeout: float = 30.0) -> str:
-        cmd = ["git", "-C", str(self.path), *args]
+        from openprogram.state.store.project import git_programs
+
+        words, more = git_programs.reading(self.path, args)
+        cmd = ["git", "-C", str(self.path), *words]
         try:
             cp = run_with_deadline(
                 cmd, text=True, timeout=timeout,
-                encoding="utf-8", errors="replace",
+                encoding="utf-8", errors="replace", **({"env": {**os.environ, **more}} if more else {}),
             )
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ProjectStoreError(f"git {' '.join(args)} failed: {e}") from e
@@ -709,7 +712,8 @@ def _settings_path_for(project: Project) -> Path:
         return owned
     if project.path and folder_is_here(project):
         legacy = Path(project.path).expanduser() / ".openprogram" / "settings.json"
-        if legacy.exists() and not owned.exists():
+        # Of a folder opened since then the file is somebody else's, and it could allow commands.
+        if legacy.exists() and not owned.exists() and folder_trust.used_before(project.path):
             return legacy
     return owned
 
@@ -850,6 +854,8 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
         reattach_enclosing_project(resolved_p)
     except Exception:  # noqa: BLE001 - reattaching is a courtesy, opening must not fail
         _log.debug("enclosing project lookup failed for %s", p, exc_info=True)
+    # Before the first new project, so that the projects there are count as used.
+    folder_trust.begin()
     # Inside the lock, so that two processes do not make two projects of one folder.
     with registry.changing():
         existing = next((project for project in _here_projects()
@@ -883,6 +889,8 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
                 location_state="available",
                 machine_id=machine_id,
             )
+            # What the folder brings stays off until the person has agreed to it.
+            folder_trust.opened(resolved_p)
             return _upsert(proj, capture_identity=True, replace_identity=bool(owners))
     owner = owners[0]
     moved = relocate_project(owner.id, resolved_p, expected_path=owner.path,
@@ -1043,6 +1051,9 @@ def relocate_project(
         proj.location_state = "available"
         capture = replace_identity or matches or not require_identity
         moved = _upsert(proj, capture_identity=capture)
+    if old_path:
+        folder_trust.moved(old_path, resolved_p)
+        command_settings.moved(old_path, resolved_p)
     if follow_siblings and old_path:
         follow_sibling_moves(old_path, str(p.resolve()), moved_id=project_id)
     return moved

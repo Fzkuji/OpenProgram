@@ -125,7 +125,9 @@ def _scan_local() -> list[PluginManifest]:
 def _scan_project(cwd: Path | None = None) -> list[PluginManifest]:
     out: list[PluginManifest] = []
     pin = paths.project_pins(cwd)
-    if not pin.is_file():
+    from openprogram.state.store.project import folder_trust
+
+    if not pin.is_file() or not folder_trust.allows(pin):
         return out
     try:
         data = json.loads(pin.read_text(encoding="utf-8"))

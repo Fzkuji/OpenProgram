@@ -185,6 +185,13 @@ BOUNDARY_MANIFEST = (
         call_counts=(("socket.create_connection", 1),),
     ),
     BoundaryExclusion(
+        path="runtime/scheduler/event_sources/mail.py",
+        boundary_owner="owner-control-plane",
+        reason="IMAP, not HTTP: only the owner names the mail server, and the connection goes to it over TLS or through the owner's proxy",
+        kinds=frozenset({"socket.create_connection"}),
+        call_counts=(("socket.create_connection", 2),),
+    ),
+    BoundaryExclusion(
         path="interfaces/cli/worker_client.py",
         boundary_owner="owner-control-plane",
         reason="owner CLI commands (mcp, execution, providers status) call the authenticated OpenProgram backend",
@@ -278,6 +285,13 @@ BOUNDARY_MANIFEST = (
         reason="pairing with and probing another OpenProgram the owner linked, on the addresses its own pairing link names, with no proxy or redirects",
         kinds=frozenset({"httpx.post", "httpx.get"}),
         call_counts=(("httpx.post", 1), ("httpx.get", 2)),
+    ),
+    BoundaryExclusion(
+        path="operations/own_computers/computer.py",
+        boundary_owner="owner-control-plane",
+        reason="the setup and the conversations of the owner's own computers, on the addresses its pairing names, with its device credential, no proxy in the local network and no redirects",
+        kinds=frozenset({"httpx.request"}),
+        call_counts=(("httpx.request", 1),),
     ),
     BoundaryExclusion(
         path="programs/tools/computer_use/computer_use/providers/paired.py",

@@ -153,7 +153,43 @@ enum OpenProgramHooksSetup {
         }
     }
 
+    /// Sharing and exporting ask the computer; the demo has none, so nothing answers there and the alert says so.
+    static func share(chatId: String) {
+        Task { @MainActor in
+            ShareAlert.share(chatId: chatId) { method, path, body, answer in
+                TelegramServer.shared.queue.async {
+                    // The copy of a long conversation with many files takes a while.
+                    TelegramServer.shared.world.connection.http(path, body: body, method: method, timeout: 300) { value in
+                        DispatchQueue.main.async { answer(value) }
+                    }
+                }
+            }
+        }
+    }
+
+    static func export(chatId: String) {
+        Task { @MainActor in
+            ShareAlert.export(chatId: chatId) { path, answer in
+                TelegramServer.shared.queue.async {
+                    TelegramServer.shared.world.connection.file(path, timeout: 300) { content, said in
+                        DispatchQueue.main.async { answer(content, said) }
+                    }
+                }
+            }
+        }
+    }
+
     static func open(command: String, chatId: String, projectId: String) {
+        switch command {
+        case "share":
+            Self.share(chatId: chatId)
+            return
+        case "export":
+            Self.export(chatId: chatId)
+            return
+        default:
+            break
+        }
         guard let context = currentAccountContext(),
               let navigationController = currentNavigationController() else {
             return

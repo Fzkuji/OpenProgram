@@ -108,6 +108,10 @@ class Block:
     indent: int = 0
     label: str = ""
     rows: list[list[str]] | None = None
+    #: Where it stands in the file, as the ``office-files`` skill's ``places`` names it (``p12``, ``slide3:p4``), or "".
+    place: str = ""
+    #: The same for each cell of a table.
+    places: list[list[str]] | None = None
 
 
 @dataclass
@@ -117,6 +121,8 @@ class Document:
     form: str
     blocks: list[Block]
     notes: list[str] = field(default_factory=list)
+    #: The place of each line of ``notes``.
+    note_places: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -124,6 +130,8 @@ class Slide:
     blocks: list[Block]
     notes: str = ""
     hidden: bool = False
+    #: The place of the speaker notes.
+    notes_place: str = ""
 
 
 class Deck(Protocol):
@@ -460,6 +468,22 @@ def _all(element: ET.Element | None, name: str) -> Iterator[ET.Element]:
     return (node for node in element.iter() if _name(node) == name) if element is not None else iter(())
 
 
+def _numbered(root: ET.Element | None) -> dict[int, int]:
+    """The number of each paragraph of a part, by its element. The skill's ``places`` counts them the same way."""
+    space = root.tag.rpartition("}")[0] if root is not None and isinstance(root.tag, str) else ""
+    # The paragraphs of a Word part have the namespace of its root, those of a slide the one of drawings.
+    word = _name(root) not in ("sld", "notes") if root is not None else False
+    found = (node for node in _all(root, "p") if (node.tag.rpartition("}")[0] == space) == word)
+    return {id(node): number for number, node in enumerate(found, 1)}
+
+
+def _place(prefix: str, numbers: list[int]) -> str:
+    if not numbers:
+        return ""
+    first, last = min(numbers), max(numbers)
+    return f"{prefix}p{first}" + (f"-p{last}" if last > first else "")
+
+
 def _number(text: str, default: int = 0) -> int:
     try:
         return int(text)
@@ -632,6 +656,20 @@ class _Word:
         self.restarts: dict[str, dict[int, int]] = {}
         for part in package.of_kind(self.part, "numbering"):
             self._read_numbering(package.tree(part))
+        #: The numbers of the paragraphs of the part that is read, and what stands before them in a place.
+        self.numbers: dict[int, int] = {}
+        self.prefix = ""
+
+    def _tree(self, part: str) -> ET.Element | None:
+        """A part whose paragraphs are read next."""
+        root = self.package.tree(part)
+        self.numbers = _numbered(root)
+        self.prefix = "" if part == self.part else posixpath.basename(part).removesuffix(".xml") + ":"
+        return root
+
+    def _place(self, node: ET.Element) -> str:
+        """The place of a paragraph, with those of the text boxes in it, or of a table's cell."""
+        return _place(self.prefix, [self.numbers[id(held)] for held in _all(node, "p") if id(held) in self.numbers])
 
     def _read_numbering(self, root: ET.Element | None) -> None:
         lists = {_attr(item, "abstractNumId"): {_number(_attr(level, "ilvl")): level for level in _all(item, "lvl")}
@@ -764,7 +802,8 @@ class _Word:
             if name == "p":
                 out += self._paragraph(node, part)
             elif name == "tbl":
-                out.append(Block(rows=self._rows(node, part)))
+                rows, places = self._rows(node, part)
+                out.append(Block(rows=rows, places=places))
             elif name not in self._SKIPPED and name not in ("del", "moveFrom"):
                 out += self.blocks(node, part)
         return out
@@ -774,20 +813,23 @@ class _Word:
         heading = self._heading(node, properties)
         level, label = self._label(properties)
         text = "\n".join(line.rstrip() for line in self.text(node, part).split("\n")).rstrip("\n")
-        return [Block(text, heading, level if label else 0, label)] if text else []
+        return [Block(text, heading, level if label else 0, label, place=self._place(node))] if text else []
 
-    def _rows(self, table: ET.Element, part: str) -> list[list[str]]:
-        rows = []
+    def _rows(self, table: ET.Element, part: str) -> tuple[list[list[str]], list[list[str]]]:
+        rows, places = [], []
         for row in self._inside(table, "tr"):
             cells: list[str] = []
+            named: list[str] = []
             for cell in self._inside(row, "tc"):
                 merged = _child(cell, "tcPr", "vMerge")
                 below = merged is not None and _attr(merged, "val", "continue") != "restart"
                 cells.append("" if below else flat(self.blocks(cell, part)))
                 wide = min(_number(_attr(_child(cell, "tcPr", "gridSpan"), "val"), 1), _WORD_COLUMNS)
                 cells += [""] * (wide - 1)
+                named += [self._place(cell)] + [""] * (wide - 1)
             rows.append(cells)
-        return rows
+            places.append(named)
+        return rows, places
 
     def _inside(self, element: ET.Element, name: str) -> Iterator[ET.Element]:
         """The rows of a table or the cells of a row, those in a content control too."""
@@ -799,29 +841,30 @@ class _Word:
 
     def _notes(self, kind: str, item: str) -> Iterator[tuple[ET.Element, str]]:
         for part in self.package.of_kind(self.part, kind):
-            for node in _all(self.package.tree(part), item):
+            for node in _all(self._tree(part), item):
                 if _attr(node, "type") in ("", "normal"):
                     yield node, flat(self.blocks(node, part))
 
     def document(self) -> Document:
-        root = self.package.tree(self.part)
+        root = self._tree(self.part)
         body = _child(root, "body")
         if body is None:
             raise Unreadable("it has no document part")
         blocks = self.blocks(body, self.part)
-        notes = [f"[^{_attr(node, 'id')}]: {text}" for node, text in self._notes("footnotes", "footnote")]
-        notes += [f"[^e{_attr(node, 'id')}]: {text}" for node, text in self._notes("endnotes", "endnote")]
-        notes += [f"[comment {_attr(node, 'id')}] {_attr(node, 'author')}: {text}"
+        notes = [(f"[^{_attr(node, 'id')}]: {text}", self._place(node)) for node, text in self._notes("footnotes", "footnote")]
+        notes += [(f"[^e{_attr(node, 'id')}]: {text}", self._place(node)) for node, text in self._notes("endnotes", "endnote")]
+        notes += [(f"[comment {_attr(node, 'id')}] {_attr(node, 'author')}: {text}", self._place(node))
                   for node, text in self._notes("comments", "comment")]
         for kind in ("header", "footer"):
-            texts = []
+            texts: dict[str, str] = {}
             for part in self.package.of_kind(self.part, kind):
-                tree = self.package.tree(part)
-                texts.append(flat(self.blocks(tree, part)) if tree is not None else "")
-            notes += [f"[page {kind}] {text}" for text in dict.fromkeys(texts) if text]
+                tree = self._tree(part)
+                if tree is not None and (text := flat(self.blocks(tree, part))):
+                    texts.setdefault(text, self._place(tree))
+            notes += [(f"[page {kind}] {text}", place) for text, place in texts.items()]
         if self.tracked:
-            notes.append("[the document has tracked changes; the text above reads as if all are accepted]")
-        return Document("Word document", blocks, notes)
+            notes.append(("[the document has tracked changes; the text above reads as if all are accepted]", ""))
+        return Document("Word document", blocks, [text for text, _place in notes], [place for _text, place in notes])
 
 
 def _wrapped(line: str) -> list[str]:
@@ -833,28 +876,43 @@ def _wrapped(line: str) -> list[str]:
     return [*out, line]
 
 
-def _document_page(document: Document, offset: int, limit: int, shown: str, path: str, warning: str | None) -> str:
-    from .read import numbered_page
-
+def document_lines(document: Document) -> list[str]:
+    """The document as Markdown lines, numbered from 1 as ``read`` shows them."""
     lines: list[str] = []
     for line in [*block_lines(document.blocks), *(["", *document.notes] if document.notes else [])]:
         if line or (lines and lines[-1]):  # one empty line at most between two blocks
             lines += _wrapped(line)
-    return numbered_page(lines, offset, limit, shown=f"{shown} ({document.form} as Markdown)", path=path,
+    return lines
+
+
+def _document_page(document: Document, offset: int, limit: int, shown: str, path: str, warning: str | None) -> str:
+    from .read import numbered_page
+
+    return numbered_page(document_lines(document), offset, limit, shown=f"{shown} ({document.form} as Markdown)", path=path,
                          warning=warning)
 
 
 # ---- PowerPoint -----------------------------------------------------------
 
 
-def _shape_blocks(shape: ET.Element) -> list[Block]:
+def _shape_blocks(shape: ET.Element, numbers: dict[int, int] | None = None, prefix: str = "") -> list[Block]:
     out = []
     for paragraph in _all(_child(shape, "txBody"), "p"):
         text = "".join(" " if _name(node) == "br" else node.text or "" for node in paragraph.iter()
                        if _name(node) in ("t", "br")).strip()
         if text:
-            out.append(Block(text, indent=_number(_attr(_child(paragraph, "pPr"), "lvl"))))
+            place = _place(prefix, [numbers[id(paragraph)]]) if numbers and id(paragraph) in numbers else ""
+            out.append(Block(text, indent=_number(_attr(_child(paragraph, "pPr"), "lvl")), place=place))
     return out
+
+
+def joined_place(blocks: list[Block]) -> str:
+    """One place for paragraphs that follow each other."""
+    held = [block.place for block in blocks if block.place]
+    if not held:
+        return ""
+    prefix = held[0].rpartition("p")[0]
+    return _place(prefix, [int(number) for place in held for number in re.findall(r"p(\d+)", place.removeprefix(prefix))])
 
 
 class _Slides:
@@ -870,19 +928,26 @@ class _Slides:
             raise Unreadable("it has no presentation part")
         self.parts = [package.target(main, _relation(item)) for item in _all(_child(root, "sldIdLst"), "sldId")]
         self.count = len(self.parts)
+        #: The numbers of the paragraphs of the slide that is read, and what stands before them in a place.
+        self.numbers: dict[int, int] = {}
+        self.prefix = ""
 
     def slide(self, number: int) -> Slide:
         part = self.parts[number - 1]
         root = self.package.tree(part)
         tree = _child(root, "cSld", "spTree")
-        notes = [block for sheet in self.package.of_kind(part, "notesSlide")
-                 for shape in _all(self.package.tree(sheet), "sp")
-                 if _attr(_child(shape, "nvSpPr", "nvPr", "ph"), "type") == "body" for block in _shape_blocks(shape)]
+        notes = []
+        for sheet in self.package.of_kind(part, "notesSlide"):
+            held = self.package.tree(sheet)
+            numbers = _numbered(held)
+            notes += [block for shape in _all(held, "sp") if _attr(_child(shape, "nvSpPr", "nvPr", "ph"), "type") == "body"
+                      for block in _shape_blocks(shape, numbers, f"notes{number}:")]
+        self.numbers, self.prefix = _numbered(root), f"slide{number}:"
         blocks = self._blocks(part, tree) if tree is not None else []
         for sheet in self.package.of_kind(part, "comments"):
             blocks += [Block(f"[comment] {one_line(text)}") for comment in _all(self.package.tree(sheet), "cm")
                        if (text := "".join(node.text or "" for node in comment.iter() if _name(node) in ("text", "t")))]
-        return Slide(blocks, "\n".join(block_lines(notes)), _attr(root, "show") in ("0", "false"))
+        return Slide(blocks, "\n".join(block_lines(notes)), _attr(root, "show") in ("0", "false"), joined_place(notes))
 
     def _blocks(self, part: str, tree: ET.Element) -> list[Block]:
         out: list[Block] = []
@@ -892,9 +957,9 @@ class _Slides:
                 kind = _attr(_child(node, "nvSpPr", "nvPr", "ph"), "type")
                 if kind in ("sldNum", "dt", "ftr"):
                     continue
-                texts = _shape_blocks(node)
+                texts = _shape_blocks(node, self.numbers, self.prefix)
                 if kind in ("title", "ctrTitle") and texts:
-                    out.append(Block(" ".join(block.text for block in texts), heading=1))
+                    out.append(Block(" ".join(block.text for block in texts), heading=1, place=joined_place(texts)))
                 else:
                     out += texts
             elif name == "pic":
@@ -902,9 +967,10 @@ class _Slides:
                 out.append(Block(f"[image: {_attr(label, 'descr') or _attr(label, 'name')}]"))
             elif name == "graphicFrame":
                 for table in _all(node, "tbl"):
-                    out.append(Block(rows=[[" / ".join(block.text for block in _shape_blocks(cell))
-                                            for cell in row if _name(cell) == "tc"]
-                                           for row in table if _name(row) == "tr"]))
+                    rows = [[_shape_blocks(cell, self.numbers, self.prefix) for cell in row if _name(cell) == "tc"]
+                            for row in table if _name(row) == "tr"]
+                    out.append(Block(rows=[[" / ".join(block.text for block in cell) for cell in row] for row in rows],
+                                     places=[[joined_place(cell) for cell in row] for row in rows]))
                 out += [Block(text) for text in _graphic(self.package, part, node)]
             elif name in ("grpSp", "AlternateContent", "Choice"):
                 out += self._blocks(part, node)

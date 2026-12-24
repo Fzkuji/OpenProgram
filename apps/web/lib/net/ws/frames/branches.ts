@@ -1,5 +1,6 @@
 import { useSessionStore } from "@/lib/session-store";
 import { currentBranchLists, expireBranchList } from "@/lib/chat/branch-lists";
+import { onComparisonChanged } from "@/lib/chat/compare/compare-models";
 import { useSessionHistory } from "@/lib/chat/history/session-history";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
@@ -92,6 +93,9 @@ export const branchFrames: FrameHandlers = {
   }),
   branches_list: ({ data: d }) => {
     onBranchesListMessage(d as never);
+  },
+  comparison_changed: ({ data: d }) => {
+    onComparisonChanged(d as never);
   },
   branch_checked_out: ({ data: d }) => {
     onBranchCheckedOut(d as never);

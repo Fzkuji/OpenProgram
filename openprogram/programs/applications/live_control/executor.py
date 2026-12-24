@@ -8,7 +8,7 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal
 
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
     hidden_from_capture,
@@ -16,11 +16,12 @@ from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import MacScreen
 from openprogram.programs.tools.computer_use.computer_use.routing import locks
 
-from .commands import Command, CoordinateSpace, to_frame_pixels
+from .commands import MUTATING, Command, CoordinateSpace, to_frame_pixels
 from .elements import ElementTracker, ResolvedTarget
 from .frames import Frame, crop_jpeg
 from .killswitch import LIVE_CONTROL_EVENT_TAG
 from .macos_capture import read_refused_apps
+from .programs import Program, ProgramApprovals
 
 _log = logging.getLogger(__name__)
 
@@ -153,13 +154,84 @@ class LiveExecutor:
         self._held_lock_guard = threading.Lock()
         self._held_stack: ExitStack | None = None
         self._epoch: int = 0
-        self._screen = MacScreen(event_tag=LIVE_CONTROL_EVENT_TAG)
-        self._screen._cg_provider = lambda: _cg_module()
+        # Set by the session: which programs may be operated, the question about one, what the user is told,
+        # and for how long the mouse and the keyboard have not been used.
+        self.programs: ProgramApprovals | None = None
+        self.ask_program: Callable[[Program], Awaitable[bool]] | None = None
+        self.on_notice: Callable[[str, str], None] | None = None
+        self.quiet_seconds: Callable[[], float] = lambda: float("inf")
+        # Returns while a window shows the session; a step is not sent before.
+        self.watched: Callable[[], Awaitable[Any]] | None = None
+        self._open_screen()
         self._last_pid: int | None = None
         self._last_window_id: int | None = None
         self._last_cursor: tuple[float, float] | None = None
         self._pending_inspect_jpeg: bytes | None = None
         self._pending_inspect_rect: tuple[int, int, int, int] | None = None
+
+    def _open_screen(self) -> None:
+        self._screen = MacScreen(event_tag=LIVE_CONTROL_EVENT_TAG)
+        self._screen._cg_provider = lambda: _cg_module()
+
+    def _notice(self, code: str, app: str = "") -> None:
+        if self.on_notice is not None:
+            self.on_notice(code, app)
+
+    def _program_for(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> Program | None:
+        """The program a step would operate, for the question asked before the first one; None to let the step
+        itself say why it is refused."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
+
+        screen = screen_backend()
+        if self.target_app:
+            return Program(0, self.target_app, self.target_app)
+        owner = None
+        if "ref" in cmd.args:
+            window = self.elements.peek_window() if self.elements is not None else None
+            if window is None or self._is_protected(window.bundle, window.pid, window.app_name):
+                return None
+            return Program(window.pid, window.app_name or window.bundle, f"pid:{window.pid}", (window.bundle,))
+        if cursor is not None:
+            owner = screen.owner_at(cursor)
+        elif self.mode != "drive" and self._last_pid is not None and hasattr(screen, "_owner"):
+            owner = screen._owner(self._last_pid)
+        else:
+            owner = screen.front()
+        if owner is None or owner.own or self._is_protected(owner.bundle, owner.pid, owner.name):
+            return None
+        return Program(owner.pid, owner.name or owner.bundle, f"pid:{owner.pid}", (owner.bundle,))
+
+    async def _program_refused(self, cmd: Command, frame: Frame | None,
+                               cursor: tuple[float, float] | None) -> ExecResult | None:
+        """Ask before the first step in a program; the refusal when the user or a rule does not allow it."""
+        if self.programs is None or self.ask_program is None or cmd.verb not in MUTATING or cmd.verb == "release":
+            return None
+        places = [cursor]
+        if cmd.verb == "drag":
+            # What is dragged can be let go in another program.
+            places.append(self._map_point(cmd.args["x2"], cmd.args["y2"], frame))
+        for place in places:
+            refused = await self._place_refused(cmd, frame, place)
+            if refused is not None:
+                return refused
+        return None
+
+    async def _place_refused(self, cmd: Command, frame: Frame | None,
+                             cursor: tuple[float, float] | None) -> ExecResult | None:
+        epoch = self._epoch
+        program = await asyncio.to_thread(self._program_for, cmd, frame, cursor)
+        if program is None or self.programs is None or self.ask_program is None:
+            return None
+        decision = await asyncio.to_thread(self.programs.decide, program)
+        if decision == "ask":
+            decision = "allow" if await self.ask_program(program) else "deny"
+        if self._epoch != epoch or self._should_stop():
+            return ExecResult(ok=False, via="permission", error="stopped", cursor=cursor)
+        if decision == "allow":
+            return None
+        self._notice("not_allowed", program.name)
+        return ExecResult(ok=False, via="permission", cursor=cursor,
+                          error=f"refused: the user has not allowed operating {program.name}")
 
     def _drive_screen(self, probe: Any) -> MacScreen:
         screen = self._screen
@@ -478,6 +550,11 @@ class LiveExecutor:
                     self.held.discard(str(cmd.args["key"]))
             return ExecResult(ok=True, via="dry-run", cursor=cursor)
 
+        if self.watched is not None:
+            await self.watched()
+        refused = await self._program_refused(cmd, frame, cursor)
+        if refused is not None:
+            return refused
         if self.mode == "drive":
             return await asyncio.to_thread(self._exec_drive, cmd, frame, cursor)
         return await asyncio.to_thread(self._exec_background, cmd, frame, cursor)

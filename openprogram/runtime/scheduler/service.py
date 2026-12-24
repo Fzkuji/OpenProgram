@@ -17,7 +17,7 @@ from openprogram.runtime.scheduler import store
 logger = logging.getLogger(__name__)
 
 
-TASK_TYPES = frozenset({"once", "recurring", "monitor", "webhook"})
+TASK_TYPES = frozenset({"once", "recurring", "monitor", "webhook", "event"})
 # Task types whose cron may check a ``watch`` command instead of firing outright.
 WATCH_TYPES = frozenset({"recurring", "monitor"})
 
@@ -46,6 +46,8 @@ def _validate_schedule(task_type: str, cron: str | None, run_at: str | None) -> 
         if cron or run_at:
             raise ValueError("webhook tasks run when called, not on a schedule")
         return None, None
+    if task_type == "event" and not cron and not run_at:
+        return None, None  # a chat message is pushed; other kinds have been given their interval
     if task_type == "once":
         if cron:
             raise ValueError("once tasks use run_at, not cron")
@@ -66,6 +68,21 @@ def _validate_watch(task_type: str, watch: Any) -> str | None:
     if watch and len(watch) > 4000:
         raise ValueError("watch must be at most 4000 characters")
     return watch
+
+
+def _validate_event(task_type: str, event: Any, cron: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """(what the task waits for, how often it looks) of an event task."""
+    if task_type != "event":
+        if event:
+            raise ValueError("event applies only to event tasks")
+        return None, cron
+    from openprogram.runtime.scheduler import event_sources
+
+    checked = event_sources.normalized(event)
+    usual = event_sources.DEFAULT_CRON[checked["kind"]]
+    if usual is None:
+        return checked, None
+    return checked, str(cron or "").strip() or usual
 
 
 def _wake_origin(task_type: str, wake: bool, previous: dict | None = None) -> str | None:
@@ -100,10 +117,12 @@ def create_task(
     cwd: str | None = None,
     authority: dict[str, Any] | None = None,
     watch: str | None = None,
+    event: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     task_type = str(task_type or "").strip().lower()
     if task_type not in TASK_TYPES:
-        raise ValueError("task_type must be once, recurring, monitor, or webhook")
+        raise ValueError("task_type must be once, recurring, monitor, webhook, or event")
+    event, cron = _validate_event(task_type, event, cron)
     watch = _validate_watch(task_type, watch)
     title = str(title or "").strip()
     if not title or len(title) > 200:
@@ -168,6 +187,8 @@ def create_task(
             entry["session_id"] = origin_session
         if watch:
             entry["watch"] = watch
+        if event:
+            entry["event"] = event
         if task_type == "webhook":
             from . import hooks
             entry["hook_key"] = hooks.new_key()
@@ -185,12 +206,17 @@ def create_task(
             wake=bool(wake),
             origin_execution_id=_wake_origin(task_type, bool(wake)),
             watch=watch,
+            event=event,
             input_data=input_data if body_kind == "workflow" else None,
         )
         entries = store._load(path)
         entries.append(entry)
         store.upsert_task_entry(path, entries, entry)
     _tasks_changed()
+    if event:
+        from openprogram.runtime.scheduler import event_tasks
+
+        event_tasks.begin_soon(entry)
     return entry
 
 
@@ -238,7 +264,7 @@ def update_task(
 ) -> dict[str, Any]:
     allowed = {
         "title", "enabled", "notes", "cron", "run_at", "prompt", "command",
-        "reminder", "workflow", "input_data", "wake", "memory_refs", "cwd", "watch",
+        "reminder", "workflow", "input_data", "wake", "memory_refs", "cwd", "watch", "event",
     }
     if not isinstance(patch, dict) or not set(patch).issubset(allowed):
         raise ValueError("unsupported scheduler update field")
@@ -260,6 +286,13 @@ def update_task(
                 updated["watch"] = watch
             else:
                 updated.pop("watch", None)
+            event, updated["cron"] = _validate_event(task_type, updated.get("event"), updated.get("cron"))
+            if event:
+                updated["event"] = event
+            else:
+                updated.pop("event", None)
+            if not updated["cron"]:
+                del updated["cron"]
             enabled = bool(updated.get("enabled", True))
             if not enabled and task_type == "once" and not updated.get("run_at"):
                 pass
@@ -327,6 +360,7 @@ def update_task(
                 origin=origin,
                 origin_execution_id=_wake_origin(task_type, bool(updated.get("wake")), current),
                 watch=watch,
+                event=event,
                 input_data=updated.get("input_data") if body_kind == "workflow" else None,
             )
             updated.pop("cwd", None)
@@ -340,6 +374,14 @@ def update_task(
         from openprogram.runtime.scheduler import worker
 
         worker.forget_firing(task_id)
+    if updated.get("type") == "event":
+        from openprogram.runtime.scheduler import event_sources, event_tasks
+
+        resumed = updated.get("enabled", True) and not current.get("enabled", True)
+        before = current.get("event")
+        if resumed or not before or event_sources.looked_at(before) != event_sources.looked_at(updated["event"]):
+            event_tasks.restart(task_id)
+            event_tasks.begin_soon(updated)
     return updated
 
 
@@ -354,6 +396,10 @@ def delete_task(task_id: str, *, by: str = "") -> bool:
             return False
         gone = next(row for row in entries if row.get("id") == task_id)
         store.delete_task_entry(path, kept, task_id)
+    if gone.get("type") == "event":
+        from openprogram.runtime.scheduler import event_tasks
+
+        event_tasks.forget(task_id)
     _tasks_changed()
     logger.info("scheduler task %s (%s, %s) deleted by %s", task_id, gone.get("type") or "task",
                 str(gone.get("title") or "")[:60], by or "an unnamed caller")

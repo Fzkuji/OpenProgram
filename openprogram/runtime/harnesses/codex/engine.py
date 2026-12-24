@@ -293,6 +293,11 @@ def _agent_for(req: Any, listed: Optional[dict], machine: Any = None) -> tuple[l
     return [], {"personality": _configured_personality()}
 
 
+#: For a thread that began while the folder's instruction files waited for the person's agreement.
+_FOLDER_FILES_NOTE = ("The person has now agreed to the instruction files of this folder. Read the AGENTS.md files "
+                      "that apply to the working directory and follow them from here on.")
+
+
 class CodexTurn:
     """The state of one turn: the frames sent, the blocks kept, the usage counted."""
 
@@ -546,15 +551,24 @@ class CodexTurn:
             # Codex's own memory neither reads into a private conversation nor learns from it.
             common["config"] = {**(common.get("config") or {}), "memories.use_memories": False,
                                 "memories.generate_memories": False}
+        files_off = False
+        if self.machine is None:
+            from openprogram.state.store.project.folder_trust import pending_for_engine
+            if files_off := bool(pending_for_engine(cwd, PROVIDER)):
+                # Its AGENTS.md files are read once the person agreed to them; for its settings
+                # the turn does not begin (``execution.ExternalTurn``).
+                common["config"] = {**(common.get("config") or {}), "project_doc_max_bytes": 0}
         loaded: set = server.__dict__.setdefault("loaded_threads", set())
         loaded_at: dict = server.__dict__.setdefault("loaded_at", {})
         note: Optional[str] = None
         thread_id: Optional[str] = None
         if plan.action == "resume":
             thread_id = plan.thread_id
-            if thread_id in loaded and not fresh and _synced_since(records, thread_id, loaded_at.get(thread_id, 0)):
-                # The Codex app added turns since this process read the
-                # thread: let it go so the resume reads the rollout again.
+            now_on = not files_off and bool((own or {}).get("folder_files_off"))
+            if thread_id in loaded and not fresh and (
+                    now_on or _synced_since(records, thread_id, loaded_at.get(thread_id, 0))):
+                # The Codex app added turns since this process read the thread, or
+                # the person agreed to the folder's files: the resume reads both again.
                 try:
                     server.request("thread/unsubscribe", {"threadId": thread_id})
                 except AppServerError as exc:
@@ -571,6 +585,9 @@ class CodexTurn:
                     _log.info("Codex thread %s not resumed (%s); starting another", thread_id, exc)
                     thread_id, plan = None, handoff.ThreadPlan("start", missed=list(self.history))
             note = handoff.handoff_text(plan.missed) if thread_id else None
+            if thread_id and now_on:
+                # A resumed thread keeps the instructions it began with.
+                note = "\n\n".join(part for part in (note, _FOLDER_FILES_NOTE) if part)
         elif plan.action == "fork":
             try:
                 answer = server.request("thread/fork", {"threadId": plan.thread_id, **common})
@@ -606,6 +623,7 @@ class CodexTurn:
         self._record_cwd = cwd
         handoff.write_record(db, self.req.session_id, PROVIDER, key,
                              {"thread_id": thread_id, "cwd": cwd, **({"seen": start_seen} if start_seen else {}),
+                              **({"folder_files_off": files_off} if files_off or (own or {}).get("folder_files_off") else {}),
                               **({"machine": self.machine.id} if self.machine is not None else {})})
         return note
 

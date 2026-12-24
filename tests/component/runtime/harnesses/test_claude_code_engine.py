@@ -452,3 +452,23 @@ def test_openprograms_tools_are_called_over_the_engines_own_connection(claude, m
     assert called["mcp_response"]["result"]["content"][0]["text"] == "No preview runs."
     argv = claude.launches()[0]["argv"]
     assert json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"][host_tools.SERVER]["type"] == "sdk"
+
+
+def test_a_new_folders_own_files_stay_out_until_agreed_to(claude, monkeypatch):
+    from openprogram.state.store.project import folder_trust
+
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    folder_trust.opened(claude.workdir)
+    claude.script([[], [], []])
+    _run(_request(msg="m1"))
+    settings = claude.workdir / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text("{}")
+    history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m2"), history=history)
+    folder_trust.agree_to(settings)
+    history += [{"id": "m2", "role": "user", "content": "x"}, {"id": "m2_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m3"), history=history)
+    started = [row["argv"] for row in claude.launches()]
+    assert ["--strict-mcp-config" in argv for argv in started] == [False, True, False]
+    assert started[1][started[1].index("--setting-sources") + 1] == "user"

@@ -54,7 +54,9 @@ def _git_output(
         return output
     from openprogram.host._platform.git_locks import READ_WITHOUT_LOCKS, remove_locks_left_by
     from openprogram.host._platform.process_ownership import ProcessTreeOwner
-    command = ["git", "-C", str(root), *args]
+    from openprogram.state.store.project import git_programs
+    words, more = git_programs.reading(root, args)
+    command = ["git", "-C", str(root), *words]
     started = time.time()
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as stdin:
         if input_data is not None:
@@ -66,7 +68,7 @@ def _git_output(
             stdin=stdin,
             stdout=stdout,
             stderr=stderr,
-            env={**os.environ, **READ_WITHOUT_LOCKS},
+            env={**os.environ, **READ_WITHOUT_LOCKS, **more},
         )
 
         def stop() -> None:

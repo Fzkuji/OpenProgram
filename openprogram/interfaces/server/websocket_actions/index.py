@@ -56,6 +56,9 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "chat", "compact", "operation.cancel", "retry_function", "rewind", "rewind_list",
         "rewind_marks", "rewind_redo", "rewind_undo", "sandbox", "set_conversation_channel",
     ),
+    "compare": (
+        "compare_options", "compare_retry", "compare_state", "compare_stop", "compare_take",
+    ),
     "context_commits": (
         "get_context_commit_detail", "list_context_commits",
     ),

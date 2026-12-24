@@ -104,7 +104,8 @@ function RecordingBar() {
     recorder.current = null;
     // Give the last phrases a moment to be transcribed and filed.
     const deadline = new Promise((resolve) => setTimeout(resolve, 5000));
-    await Promise.race([Promise.all([...pending.current]), deadline]);
+    // So are the last steps in the App's browser.
+    await Promise.race([Promise.all([...pending.current, desktopBridge()?.recording?.flush?.().catch(() => false)]), deadline]);
     try {
       const response = await fetch(`/api/recordings/${id}/stop`, { method: "POST" });
       const body = await response.json().catch(() => ({})) as RecordingReply;
@@ -181,6 +182,9 @@ function RecordingBar() {
       clearTimeout(reopen);
     };
   }, [finish, id, stop]);
+
+  // Stop was chosen in the App (the command palette, the Routines tab).
+  useEffect(() => desktopBridge()?.recording?.onStopAsked?.(() => { void stop(); }), [stop]);
 
   const narrate = useCallback((wav: Blob) => {
     const t = Math.max(0, Math.round(now() - wavMs(wav)));

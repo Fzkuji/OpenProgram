@@ -54,12 +54,16 @@ _BUILTIN_SPECS: list[tuple[str, tuple[str, ...], str, str]] = [
     ("compact", (), "[tokens]",
      "compress conversation history (optionally keep this many recent tokens)"),
     ("btw", (), "<question>", "ask a side question about the conversation; it is not part of it"),
+    ("compare", (), "<message> | take N",
+     "send a message to the models compared last, and go on from reply N; `openprogram compare -h` names others"),
     ("context", (), "", "show token distribution across context window"),
     ("rewind", (), "[n]", "roll back code + conversation to a chosen point"),
     ("sandbox", (), "",
      "toggle system sandbox (restrict bash to cwd writes only)"),
     ("profile", (), "[name]",
      "show or switch active profile (restart required to switch)"),
+    ("run", (), "[name]", "list the commands of this project, or run one: start, test, build, prepare"),
+    ("trust", (), "", "review the files of this folder that instruct the agent or run programs"),
     ("clear", (), "", "clear the screen"),
     ("quit", ("q", "exit"), "", "exit"),
 ]
@@ -142,7 +146,11 @@ def _handle_slash(cmd: str, console, rt,
                 res.raw_args,
             )
             if isinstance(out, dict) and out.get("text"):
-                console.print(str(out["text"]))
+                console.print(str(out["text"]), markup=False)
+            if isinstance(out, dict) and out.get("send_text") and agent is not None and session_id:
+                # The command goes on as a message of the conversation (/research, /routine run).
+                from openprogram.interfaces.cli.repl.turn import _run_turn_with_history
+                _run_turn_with_history(agent, session_id, str(out["send_text"]), console=console)
             return bool(isinstance(out, dict) and out.get("exit"))
         console.print(
             f"[yellow]/{res.command_name} has no local implementation "
@@ -329,10 +337,45 @@ _LOCAL_ACTIONS = {
     ),
     "compact": lambda args, console, rt, agent, sid: _handle_compact(args, console, sid),
     "btw": lambda args, console, rt, agent, sid: _handle_side_question(args, console, sid),
+    "compare": lambda args, console, rt, agent, sid: _handle_compare(args, console, sid),
     "context": lambda args, console, rt, agent, sid: _handle_context(console, agent, sid),
     "rewind": lambda args, console, rt, agent, sid: _handle_rewind(args, console, sid),
     "sandbox": lambda args, console, rt, agent, sid: _handle_sandbox(console),
+    "run": lambda args, console, rt, agent, sid: _handle_run(args, console, agent, sid),
+    "trust": lambda args, console, rt, agent, sid: _handle_trust(sid),
 }
+
+
+def _handle_trust(session_id: str) -> bool:
+    from openprogram.interfaces.cli.commands.conversations.project_folder import in_chat
+
+    in_chat("trust", str(_project_folder(session_id)))
+    return False
+
+
+def _handle_run(args: list[str], console, agent, session_id: str) -> bool:
+    """``/run [name]``; the agent is asked about a failure when the person says so."""
+    from openprogram.host import project_commands
+    from openprogram.interfaces.cli.commands.conversations.project_folder import in_chat
+
+    folder, name = str(_project_folder(session_id)), " ".join(args)
+    in_chat("run", folder, name)
+    if not name or agent is None or not session_id:
+        return False
+    listed = project_commands.listed(folder)
+    runs = {row["name"].lower(): row["run"] for row in listed["commands"]}
+    run = runs.get(name.lower()) or (name.lower() == "prepare" and (listed["prepare"] or {}).get("run")) or None
+    if run is None or run["status"] != "failed":
+        return False
+    try:
+        wanted = console.input("Ask the agent about this failure? [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        console.print()
+        return False
+    if wanted and (question := project_commands.question(folder, run["name"])):
+        from openprogram.interfaces.cli.repl.turn import _run_turn_with_history
+        _run_turn_with_history(agent, session_id, question, console=console)
+    return False
 
 
 
@@ -385,6 +428,21 @@ def _handle_side_question(args: list[str], console, session_id: str) -> bool:
         console.print(Text(f"The model gave no answer: {exc}", style="red"))
     else:
         console.print(Text(said))
+    return False
+
+
+def _handle_compare(args: list[str], console, session_id: str) -> bool:
+    """One message to several models, through the Worker (``openprogram compare``)."""
+    from argparse import Namespace
+
+    from openprogram.interfaces.cli.commands.conversations.compare import dispatch_compare
+
+    if not args:
+        console.print("[yellow]Usage: /compare <message>, then /compare take N[/]")
+        return False
+    place = int(args[1]) if len(args) == 2 and args[0].lower() == "take" and args[1].isdigit() else None
+    dispatch_compare(Namespace(message=None if place else " ".join(args), models=None, tools=None, session=session_id,
+                               take=place, again=None, estimate=False, json=False, in_chat=True), None)
     return False
 
 

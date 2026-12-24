@@ -57,6 +57,37 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_proj_settings.add_argument("--set", dest="set_pairs", action="append", default=[], metavar="KEY=VALUE", help="Set a project setting as KEY=VALUE (repeatable)")
     p_proj_settings.add_argument("--json", action="store_true", help="Emit JSON")
 
+    p_proj_commands = proj_sub.add_parser(
+        "commands", help="Show or change the commands of a project: start, test, build, and what prepares a new worktree")
+    p_proj_commands.add_argument("--path", default=None, help="The project's folder (default: this one)")
+    p_proj_commands.add_argument("--add", nargs=2, metavar=("NAME", "COMMAND"), default=None, help="Add a command, or change yours of that name")
+    p_proj_commands.add_argument("--below", default="", metavar="FOLDER", help="With --add: the folder in the project it starts in")
+    p_proj_commands.add_argument("--remove", action="append", default=None, metavar="NAME", help="Remove your command, or hide an offered one")
+    p_proj_commands.add_argument("--show-hidden", action="store_true", help="Show the hidden commands again")
+    p_proj_commands.add_argument("--prepare", default=None, metavar="COMMAND", help='What prepares a new worktree; "" for nothing, auto for what the project\'s files say')
+    p_proj_commands.add_argument("--prepare-new", choices=("on", "off"), default=None, help="Run it by itself in every new worktree")
+    p_proj_commands.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_proj_run = proj_sub.add_parser("run", help="Run a command of the project and show its output; its exit code is this one's")
+    p_proj_run.add_argument("name", help="Name of the command, as `projects commands` lists it")
+    p_proj_run.add_argument("--path", default=None, help="The project's folder (default: this one)")
+
+    p_proj_prepare = proj_sub.add_parser("prepare", help="Run what prepares a folder or worktree, such as installing its packages")
+    p_proj_prepare.add_argument("path", nargs="?", default=None, help="The folder (default: this one)")
+
+    p_proj_trust = proj_sub.add_parser(
+        "trust", help="Review the files of a folder that instruct the agent or run programs, and say whether they are used")
+    p_proj_trust.add_argument("path", nargs="?", default=None, help="The folder (default: this one)")
+    p_trust_answer = p_proj_trust.add_mutually_exclusive_group()
+    p_trust_answer.add_argument("--yes", dest="answer", action="store_const", const="files", default="", help="Use the files as they are now")
+    p_trust_answer.add_argument("--always", dest="answer", action="store_const", const="always", help="Use every file, later ones too")
+    p_trust_answer.add_argument("--never", dest="answer", action="store_const", const="off", help="Use none and do not ask")
+    p_trust_answer.add_argument("--reset", dest="answer", action="store_const", const="reset", help="Forget the answer and ask again")
+    p_proj_trust.add_argument("--only", action="append", default=None, metavar="FILE",
+                              help="With --yes: use this file (repeatable) and leave the others out")
+    p_proj_trust.add_argument("--agent", default="", metavar="HARNESS", help="Also the files an outside agent reads there, such as claude-code or codex")
+    p_proj_trust.add_argument("--json", action="store_true", help="Emit JSON")
+
     # ---- harnesses ---------------------------------------------------------
     p_harnesses = sub.add_parser(
         "harnesses",
@@ -175,9 +206,11 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_m_auto.add_argument("--json", action="store_true", help="Emit JSON")
 
     # ---- scheduler ---------------------------------------------------------
+    from openprogram.interfaces.cli.commands.background_processes.event_tasks import add_event_options, add_verbs
+
     p_scheduler = sub.add_parser(
         "scheduler",
-        help="Manage scheduled tasks (once, recurring, monitor, webhook)",
+        help="Manage scheduled tasks (once, recurring, monitor, event, webhook)",
     )
     sch_sub = p_scheduler.add_subparsers(dest="scheduler_verb", metavar="verb")
 
@@ -190,15 +223,16 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
 
     p_s_add = sch_sub.add_parser("add", help="Create a scheduled task")
     p_s_add.add_argument("--title", required=True, help="Task title")
-    p_s_add.add_argument("--type", dest="task_type", required=True, choices=["once", "recurring", "monitor", "webhook"], help="Schedule kind")
+    p_s_add.add_argument("--type", dest="task_type", required=True, choices=["once", "recurring", "monitor", "event", "webhook"], help="Schedule kind")
     p_s_add.add_argument("--prompt", default=None, help="Agent prompt to execute")
     p_s_add.add_argument("--command", dest="command_text", default=None, help="Shell command to execute")
     p_s_add.add_argument("--reminder", default=None, help="Reminder message to deliver")
-    p_s_add.add_argument("--cron", default=None, help="Five-field cron expression or macro (for recurring/monitor)")
+    p_s_add.add_argument("--cron", default=None, help="Five-field cron expression or macro (for recurring/monitor; for event, how often to look)")
     p_s_add.add_argument("--run-at", default=None, help="ISO-8601 timestamp with timezone (for once)")
     p_s_add.add_argument("--cwd", default=None, help="Working directory for the task")
     p_s_add.add_argument("--notes", default="", help="Optional notes")
     p_s_add.add_argument("--watch", default=None, help="Watch pre-check shell command")
+    add_event_options(p_s_add)
     p_s_add.add_argument("--disabled", action="store_true", help="Create the task in disabled state")
     p_s_add.add_argument("--json", action="store_true", help="Emit JSON")
 
@@ -213,6 +247,7 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_s_update.add_argument("--cwd", default=None, help="Updated working directory")
     p_s_update.add_argument("--notes", default=None, help="Updated notes")
     p_s_update.add_argument("--watch", default=None, help="Updated watch command")
+    add_event_options(p_s_update)
     p_s_update.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_s_enable = sch_sub.add_parser("enable", help="Enable a scheduled task")
@@ -226,6 +261,7 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_s_remove = sch_sub.add_parser("remove", help="Delete a scheduled task")
     p_s_remove.add_argument("task_id", help="Scheduled task ID")
     p_s_remove.add_argument("--json", action="store_true", help="Emit JSON")
+    add_verbs(sch_sub)
 
     # ---- mesh --------------------------------------------------------------
     p_mesh = sub.add_parser(
@@ -304,7 +340,7 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
 
 
 def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
-    """Register ``usage``, ``gateway``, ``worktrees``, ``goals``, ``remote-access``, and ``voice`` subparsers."""
+    """Register ``usage``, ``gateway``, ``worktrees``, ``goals``, ``remote-access``, ``share`` and ``voice`` subparsers."""
     # ---- usage -------------------------------------------------------------
     p_usage = sub.add_parser(
         "usage",
@@ -425,6 +461,116 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     p_wt_keep.add_argument("worktree_id", help="Worktree ID")
     p_wt_keep.add_argument("--json", action="store_true", help="Emit JSON")
 
+    # ---- compare -----------------------------------------------------------
+    p_compare = sub.add_parser(
+        "compare",
+        help="Send one message to two to four models, see the replies with time, tokens and cost, go on from one",
+        description="Send one message to two to four models. Each reply is a branch of one conversation.",
+    )
+    p_compare.add_argument("message", nargs="?", default=None,
+        help="The message; '-' reads stdin, and piped stdin is appended to a given text. "
+             "Left out with --session, the replies of its newest comparison are shown again")
+    p_compare.add_argument("--model", dest="models", action="append", metavar="PROVIDER/MODEL[=EFFORT]", default=None,
+        help="A model, with its thinking effort; give it two to four times (default: the models of the last comparison)")
+    p_compare.add_argument("--tools", choices=("none", "read-only"), default=None,
+        help="Tools the models may use (default: the setting compare.tools, at first none). Tools that change something are never offered: every model would make the same change")
+    p_compare.add_argument("--session", metavar="ID", default=None,
+        help="Ask in this conversation (default: a new one for the current folder)")
+    p_compare.add_argument("--take", type=int, metavar="N", default=None,
+        help="Go on from reply N of the newest comparison of --session; the others stay as branches")
+    p_compare.add_argument("--again", type=int, metavar="N", default=None,
+        help="Ask the model of reply N of the newest comparison of --session again; with one --model, that model in its place")
+    p_compare.add_argument("--estimate", action="store_true", help="Print about what it costs and send nothing")
+    p_compare.add_argument("--json", action="store_true", help="Emit JSON")
+
+    # ---- research ----------------------------------------------------------
+    p_research = sub.add_parser(
+        "research",
+        help="Research a question in depth and write a report with numbered sources",
+        description="Research a question in depth. The report goes to standard output or into --output; progress goes to "
+                    "standard error. With --session and no question, show or go on with the research of a conversation.",
+    )
+    p_research.add_argument("question", nargs="?", default=None,
+        help="What to find out; '-' reads stdin, and piped stdin is appended to a given text")
+    p_research.add_argument("--session", metavar="ID", default=None,
+        help="The conversation (default for a question: a new one for the current folder)")
+    p_research.add_argument("--plan", action="store_true", help="Only write the plan; --session ID --start goes on with it")
+    p_research.add_argument("--minutes", type=float, metavar="N", default=None, help="Time limit; 0 for none")
+    p_research.add_argument("--cost", type=float, metavar="USD", default=None, help="Cost limit in US dollars; 0 for none")
+    p_research.add_argument("--sources", type=int, metavar="N", default=None, help="How many sources to read at most; 0 for no limit")
+    p_research.add_argument("--output", metavar="FILE", default=None, help="Write the report to this file: .md, .html, .pdf or .docx")
+    p_research.add_argument("--format", choices=("md", "html", "pdf", "docx"), default=None,
+        help="Format of the report (default: by the ending of --output, otherwise md)")
+    p_research_next = p_research.add_mutually_exclusive_group()
+    p_research_next.add_argument("--start", action="store_true", help="Begin the planned research of --session, or go on with a stopped one")
+    p_research_next.add_argument("--finish", action="store_true", help="Stop searching and write the report from what was read")
+    p_research_next.add_argument("--cancel", action="store_true", help="End the research of --session without a report")
+    p_research.add_argument("--model", metavar="PROVIDER/MODEL", default=None, help="Model for this run")
+    p_research.add_argument("--effort", metavar="LEVEL", default=None, help="Thinking effort for this run")
+    p_research.add_argument("--json", action="store_true", help="Emit JSON")
+
+    # ---- board -------------------------------------------------------------
+    p_board = sub.add_parser(
+        "board",
+        help="Show and work the board of a project: its tasks, who works on them, their results",
+    )
+    board_sub = p_board.add_subparsers(dest="board_verb", metavar="verb")
+
+    def board_verb(name: str, help: str, *, task: bool = False) -> argparse.ArgumentParser:
+        p_verb = board_sub.add_parser(name, help=help)
+        if task:
+            p_verb.add_argument("task", nargs="?", default=None, help="Task id, as the board shows it")
+        # Suppressed defaults keep what was given before the verb.
+        p_verb.add_argument("--project", default=argparse.SUPPRESS,
+                            help="Project id, name or folder (default: the current folder's)")
+        p_verb.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Emit JSON")
+        return p_verb
+
+    p_board.add_argument("--project", default=None, help="Project id, name or folder (default: the current folder's)")
+    p_board.add_argument("--json", action="store_true", help="Emit JSON")
+    p_b_show = board_verb("show", "Show the board, or one task with its result", task=True)
+    p_b_show.add_argument("--all", action="store_true", help="Also list every finished and every removed task")
+    p_b_add = board_verb("add", "Add a task")
+    p_b_edit = board_verb("edit", "Change a task that is not being worked on", task=True)
+    p_b_add.add_argument("title", help="What is to be done")
+    p_b_edit.add_argument("--title", default=None, help="New title")
+    for p_verb in (p_b_add, p_b_edit):
+        p_verb.add_argument("--details", default=None, help="What the agent needs to know")
+        p_verb.add_argument("--agent", default=None, help="Agent or outside agent that does it (default: the default Agent)")
+        p_verb.add_argument("--after", action="append", default=None, metavar="TASK",
+                            help="Task it waits for; repeat for more" + (" (\"\" for none)" if p_verb is p_b_edit else ""))
+    p_b_add.add_argument("--part-of", default=None, metavar="TASK", help="Task it is a part of")
+    p_b_add.add_argument("--in-project-folder", action="store_true",
+                         help="Work in the project folder itself instead of a git worktree")
+    p_b_edit.add_argument("--worktree", choices=["on", "off"], default=None, help="Work in a git worktree of its own")
+    board_verb("move", "Put a task before another one, or last", task=True).add_argument(
+        "--before", default=None, metavar="TASK", help="The task it goes directly before")
+    board_verb("split", "Divide a task into parts", task=True).add_argument(
+        "parts", nargs="+", help="Titles of the parts")
+    board_verb("start", "Start a task in a conversation of its own", task=True).add_argument(
+        "--ready", action="store_true", help="Start every task that is ready")
+    board_verb("stop", "Stop the work on a task, or take it out of the queue", task=True).add_argument(
+        "--all", action="store_true", help="Stop everything on the board")
+    board_verb("accept", "Accept a finished task and merge its changes", task=True).add_argument(
+        "--no-merge", action="store_true", help="Keep the changes on their git branch instead")
+    board_verb("send-back", "Tell the agent of a finished task what is missing", task=True).add_argument(
+        "note", nargs="+", help="What is missing")
+    board_verb("continue", "Go on with a task that was stopped, interrupted or failed", task=True)
+    board_verb("done", "Mark a task as done without a run", task=True).add_argument("--note", default=None, help="What came of it")
+    board_verb("reopen", "Put a finished task back to do", task=True)
+    board_verb("remove", "Take a task off the board; restore brings it back", task=True)
+    board_verb("restore", "Bring a removed task back", task=True)
+    board_verb("delete", "Delete a removed task for good", task=True)
+    p_b_plan = board_verb("plan", "Let an agent split a goal into tasks and follow them")
+    p_b_plan.add_argument("goal", help="What is to be reached")
+    p_b_plan.add_argument("--agent", default=None, help="Agent that coordinates")
+    p_b_settings = board_verb("settings", "Show or change the limits of the board")
+    p_b_settings.add_argument("--parallel", type=int, default=None, metavar="N", help="Tasks at the same time (1-20)")
+    p_b_settings.add_argument("--budget", default=None, metavar="USD", help='Cost limit in US dollars, or "none"')
+    p_b_settings.add_argument("--auto-start", choices=["on", "off"], default=None, help="Start ready tasks by themselves")
+    p_b_settings.add_argument("--agent-accepts", choices=["on", "off"], default=None,
+                              help="Let the coordinating agent accept finished tasks")
+
     # ---- goals -------------------------------------------------------------
     p_goals = sub.add_parser(
         "goals",
@@ -480,6 +626,48 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     p_r_set.add_argument("--anywhere", choices=["on", "off"], default=None, help="Enable or disable Anywhere remote tunnel")
     p_r_set.add_argument("--json", action="store_true", help="Emit JSON")
 
+    # ---- share -------------------------------------------------------------
+    p_share = sub.add_parser(
+        "share",
+        help="Links to a copy of a conversation or a page, which this computer serves while it is on",
+    )
+    share_sub = p_share.add_subparsers(dest="share_verb", metavar="verb")
+
+    p_sh_conversation = share_sub.add_parser("conversation", help="Share a conversation, whole or up to a message")
+    p_sh_conversation.add_argument("session_id", metavar="conversation", help="Id or title of the conversation")
+    p_sh_conversation.add_argument("--up-to", default="", metavar="MESSAGE",
+                                   help="The last message to share: its number in the export, or its id")
+    p_sh_conversation.add_argument("--files", action="store_true", help="With the files its messages name")
+    p_sh_conversation.add_argument("--tools", action="store_true", help="With tool calls and their output")
+    p_sh_conversation.add_argument("--thinking", action="store_true", help="With the model's thinking")
+    p_sh_conversation.add_argument("--language", choices=["en", "zh"], default=None, help="Language of the page around the messages")
+
+    p_sh_page = share_sub.add_parser("page", help="Share an HTML page and the files it names")
+    p_sh_page.add_argument("file", help="The HTML file")
+    p_sh_page.add_argument("--folder", action="store_true",
+                           help="With every file of the page's folder, for a page that finds its files while it runs")
+
+    p_sh_list = share_sub.add_parser("list", help="Show the links, who can open them, until when, and how often they were opened")
+
+    p_sh_change = share_sub.add_parser("change", help="Change who can open a link, for how long, or its password")
+    p_sh_update = share_sub.add_parser("update", help="Make the copy again from the conversation or page as it is now")
+    p_sh_end = share_sub.add_parser("end", help="End a link, or every link with --all")
+    for command in (p_sh_change, p_sh_update, p_sh_end):
+        command.add_argument("share_id", metavar="link", nargs="?" if command is p_sh_end else None,
+                             help="Id of the link from 'share list', or the address itself")
+    p_sh_end.add_argument("--all", action="store_true", dest="all_links", help="End every link")
+    for command in (p_sh_conversation, p_sh_page, p_sh_change):
+        changes = command is p_sh_change
+        command.add_argument("--network", choices=["lan", "tailnet", "both"], default=None if changes else "lan",
+                             help="Who can open it: this local network" + ("" if changes else " (default)")
+                                  + ", your own tailnet (Tailscale), or both")
+        command.add_argument("--for", dest="duration", default=None if changes else "1d", metavar="TIME",
+                             help="How long from now, such as 1h, 7d or 'forever'" + ("" if changes else " (default 1d)"))
+        command.add_argument("--password", action="store_true", help="Ask for a password here, which a visitor has to give")
+    p_sh_change.add_argument("--no-password", action="store_true", help="Take the password away")
+    for command in (p_sh_conversation, p_sh_page, p_sh_list, p_sh_change, p_sh_update, p_sh_end):
+        command.add_argument("--json", action="store_true", help="Emit JSON")
+
     # ---- voice -------------------------------------------------------------
     p_voice = sub.add_parser(
         "voice",
@@ -517,6 +705,34 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
 
     p_v_rm = v_sub.add_parser("remove-models", help="Delete downloaded local voice models")
     p_v_rm.add_argument("--json", action="store_true", help="Emit JSON")
+
+    # ---- translate ---------------------------------------------------------
+    p_translate = sub.add_parser(
+        "translate",
+        help="Translate a Word, PowerPoint, Excel or PDF file into another language",
+        description="Writes a new file beside the original, such as report.de.docx, with the same styles, layout, pictures and "
+                    "formulas. A PDF becomes a Word file. The texts go to the model in parts; Ctrl+C stops, and the same command "
+                    "goes on where it was.",
+    )
+    p_translate.add_argument("file", help="The .docx, .pptx, .xlsx or .pdf file")
+    p_translate.add_argument("--to", metavar="LANGUAGE", default=None,
+                             help="The language, as a name or a code: German, zh-CN. Without it, the one in the setting documents.language")
+    p_translate.add_argument("--glossary", metavar="FILE", default=None,
+                             help="A text file with one `term = translation` on each line, added to the setting documents.glossary")
+    p_translate.add_argument("--output", metavar="FILE", default=None, help="Name of the new file; it must not exist")
+    p_translate.add_argument("--model", metavar="PROVIDER/MODEL", default=None, help="The model to use instead of the one used last")
+    p_translate.add_argument("--json", action="store_true", help="Emit JSON")
+
+    # ---- live-control ------------------------------------------------------
+    p_live = sub.add_parser(
+        "live-control",
+        help="See whether Live Control operates this computer, or stop it",
+        description="Live Control operates the desktop while you speak or type. It starts in the desktop App, which shows "
+                    "what it does and asks before it operates a program for the first time.",
+    )
+    live_sub = p_live.add_subparsers(dest="live_control_verb", metavar="verb")
+    for verb, help_text in (("status", "Show whether a session is on and what it does"), ("stop", "End the session at once")):
+        live_sub.add_parser(verb, help=help_text).add_argument("--json", action="store_true", help="Emit JSON")
 
     # ---- approvals ---------------------------------------------------------
     p_approvals = sub.add_parser(
@@ -658,10 +874,16 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     return (
         p_usage,
         p_gateway,
+        p_board,
+        p_compare,
+        p_research,
         p_worktrees,
         p_goals,
         p_remote,
+        p_share,
         p_voice,
+        p_translate,
+        p_live,
         p_approvals,
         p_analytics,
         p_compliance,

@@ -1,0 +1,65 @@
+<title>Live Control</title>
+<meta name="description" content="Speak or type while the agent looks at your screen and operates it: start and stop, hints on the screen, what it asks, and what it never operates.">
+<meta name="covers" content="openprogram/programs/applications/live_control/ apps/desktop/main/windows/live-control-bar.js apps/desktop/main/worker/display-overlays.js apps/web/components/chat/composer/live-control/ apps/web/components/settings/sections/live-control-section.tsx openprogram/interfaces/cli/commands/capabilities/live_control.py">
+<h1>Live Control</h1>
+<p>Speak or type while the agent looks at your screen and operates it, and change your mind in the middle of a step. It runs in the desktop App on macOS and on Windows 10 version 2004 or later. A model that reads pictures has to be connected.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">To</th><th scope="col">Do this</th></tr></thead>
+<tbody>
+<tr><th scope="row">Start it</th><td>Choose <strong>Live Control</strong> in the <strong>+</strong> menu of the input box or in the menu of the tray icon. For a shortcut that works in any program, set <strong>Start or stop Live Control</strong> under <strong>Settings → Keyboard shortcuts</strong></td></tr>
+<tr><th scope="row">Give an instruction</th><td>The input box now floats over the other programs. Type into it, or press its microphone and speak. Drag it aside by its handle</td></tr>
+<tr><th scope="row">Change course</th><td>Say or type the next thing. The step in progress ends first</td></tr>
+<tr><th scope="row">Pause</th><td>The pause button of the bar. The border turns to the warning colour, and nothing is sent until you resume</td></tr>
+<tr><th scope="row">Stop</th><td>Press <kbd>Esc</kbd> twice in any program, except on Windows in one that runs as administrator; close the bar, use the shortcut or the tray icon again, or run <code translate="no">openprogram live-control stop</code>. Keys and buttons that were held are released</td></tr>
+</tbody>
+</table>
+<p>On Windows a border marks the display it works on for as long as Live Control is on, also while it is paused. The border and the hints do not take clicks, and they are left out of screenshots and recordings.</p>
+
+<h2 id="how-it-operates">How it operates a program</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Way</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Without your pointer</th><td>The usual way. Your pointer and the window you work in stay as they are. On Windows some programs, browsers among them, take only real input: such a window comes to the front for a moment, once you have not touched the mouse and the keyboard for a moment, and focus goes back</td></tr>
+<tr><th scope="row">With the real pointer and keyboard</th><td>Offered when a step cannot be done otherwise, for this session only. Move the mouse or press a key, and it pauses. <strong>Take back mouse</strong> in the bar returns to the usual way</td></tr>
+<tr><th scope="row">Only hints</th><td>It marks where to click and operates nothing. The desktop App draws the hints. Choose it under <strong>Settings → Voice → Live Control → On the screen</strong></td></tr>
+</tbody>
+</table>
+
+<h2 id="what-it-asks">What it asks, and what it never operates</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">First step in a program</th><td>It asks whether it may operate the program. <strong>Allow</strong> holds until Live Control ends, <strong>Always allow</strong> adds a <a href="permissions.html">permission rule</a>, the same one <a href="computer-use.html">computer use</a> follows. Remove it under <strong>Settings → Permissions</strong>. With full access as the default permission mode it does not ask</td></tr>
+<tr><th scope="row">Deleting, sending, closing, pasting</th><td>It asks again, for this step alone, and only a real click or key press answers. No answer within 15 seconds counts as no</td></tr>
+<tr><th scope="row">Password managers and password fields</th><td>Never operated. Their windows are black in the picture the model gets</td></tr>
+<tr><th scope="row">A program that runs as administrator (Windows)</th><td>Windows drops the input of other programs, so nothing is sent and the bar says that this step is yours</td></tr>
+<tr><th scope="row">Locked screen, User Account Control</th><td>No program can read or operate these. The bar asks you to unlock the screen or answer the prompt</td></tr>
+<tr><th scope="row">The place to click lies under the bar</th><td>Nothing is sent, and the bar asks you to drag it aside</td></tr>
+<tr><th scope="row">Dragging something into another program</th><td>It asks about both programs</td></tr>
+</tbody>
+</table>
+
+<h2 id="screen-and-voice">The picture and the voice</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
+<tbody>
+<tr><th scope="row">What the model sees</th><td>A picture of the display with the window you work in, taken again when it changes. Pictures stay in memory and are not stored</td></tr>
+<tr><th scope="row">Which model</th><td>The one named in the bar; click its name for another. <strong>Settings → Voice → Live Control</strong> sets what hears you</td></tr>
+<tr><th scope="row">No microphone</th><td>The bar says so, and typing works all the same</td></tr>
+<tr><th scope="row">The live voice connection fails</th><td>The bar says why, what you say is transcribed and sent as text instead, and typing works all the same</td></tr>
+<tr><th scope="row">OpenProgram restarts</th><td>The task ends. The bar starts again and asks you to repeat the instruction</td></tr>
+<tr><th scope="row">The App or its bar closes</th><td>No further step is sent, and the session ends after 20 seconds at the latest</td></tr>
+</tbody>
+</table>
+
+<h2 id="elsewhere">Browser, phone, terminal and Linux</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">What is there</th></tr></thead>
+<tbody>
+<tr><th scope="row">A browser on the same computer</th><td>Live Control in the page itself, without the floating bar. The border and the hints are drawn by the App and appear while it is open too. Keep the page in front to answer a question</td></tr>
+<tr><th scope="row">Command line</th><td><code translate="no">openprogram live-control status</code> and <code translate="no">stop</code>. There is no <code translate="no">start</code>: a terminal shows neither the border nor the questions</td></tr>
+<tr><th scope="row">Phone, terminal interface</th><td>None. Only someone in front of the screen can watch it and take over, so only this computer may start it. From a phone, let a conversation use <a href="computer-use.html">computer use</a>, which asks there</td></tr>
+<tr><th scope="row">Linux</th><td>None. Under Wayland a program can neither read nor operate the windows of others; under X11, <a href="computer-use.html">computer use</a> works in a conversation</td></tr>
+</tbody>
+</table>
+<p class="next">Next: <a href="computer-use.html">Computer use</a>, <a href="../interfaces/voice-input.html">Voice input</a></p>

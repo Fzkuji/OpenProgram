@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FETCH_LIMIT_MS, backendBase, backendFetch, backendRequest } from './backend.js';
 import type { BackendClient } from '../ws/client.js';
+import { tr } from '../i18n.js';
 
 const MAX_REASON = 300;
 
@@ -17,7 +18,9 @@ function reasonOf(status: number, body: unknown): WorkerRequestError {
   const fields = body && typeof body === 'object' ? body as Record<string, unknown> : {};
   const detail = fields.detail && typeof fields.detail === 'object' ? fields.detail as Record<string, unknown> : {};
   const code = plainText(fields.code) || plainText(detail.code);
-  const said = plainText(fields.error) || plainText(fields.detail) || plainText(detail.message) || code;
+  const refusal = fields.error && typeof fields.error === 'object' ? fields.error as Record<string, unknown> : {};
+  const chinese = tr('', plainText(fields.message_zh) || plainText(refusal.message_zh) || plainText(detail.message_zh));
+  const said = chinese || plainText(fields.error) || plainText(refusal.message) || plainText(fields.detail) || plainText(detail.message) || code;
   return new WorkerRequestError(said || `HTTP ${status}`, status, code || plainText(fields.error), fields);
 }
 
@@ -36,11 +39,11 @@ export async function workerJson<T>(
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
     });
   } catch {
-    throw new WorkerRequestError(limit.aborted ? 'no answer in time' : 'not connected to OpenProgram', 0, limit.aborted ? 'timeout' : 'disconnected');
+    throw new WorkerRequestError(limit.aborted ? tr('no answer in time', '没有及时响应') : tr('not connected to OpenProgram', '未连接到 OpenProgram'), 0, limit.aborted ? 'timeout' : 'disconnected');
   }
   const answer: unknown = await response.json().catch(() => undefined);
   if (!response.ok) throw reasonOf(response.status, answer);
-  if (!answer || typeof answer !== 'object') throw new WorkerRequestError('the answer could not be read', response.status, 'unreadable');
+  if (!answer || typeof answer !== 'object') throw new WorkerRequestError(tr('the answer could not be read', '无法读取响应'), response.status, 'unreadable');
   return answer as T;
 }
 

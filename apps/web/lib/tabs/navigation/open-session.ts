@@ -7,6 +7,8 @@ import { hasPendingFirstAck } from "@/lib/chat/send/pending-user-text";
 import { forgetBranchList } from "@/lib/chat/branch-lists";
 import { forgetConversationDetails } from "@/lib/chat/conversation-details";
 import { forgetSessionGoal } from "@/lib/chat/goal-state";
+import { forgetSessionResearch } from "@/lib/research/research-state";
+import { forgetComparisons } from "@/lib/chat/compare/compare-models";
 import { forgetSideQuestions } from "@/lib/chat/side-question";
 import { forgetQueuedSends, parkQueuedSends } from "@/lib/chat/send/send-queue";
 import { releaseSubAgentTranscripts } from "@/lib/chat/transcript/sub-agent-transcripts";
@@ -121,7 +123,9 @@ export function forgetSessionAndRefocus(sessionId: string, options?: { alreadyRe
   forgetConversationDetails(sessionId);
   forgetBranchList(sessionId);
   forgetSessionGoal(sessionId);
+  forgetSessionResearch(sessionId);
   forgetSideQuestions(sessionId);
+  forgetComparisons(sessionId);
   // Before the store changes, so nothing queued is sent to it. The chat may
   // be missing from the loaded part of the list and still have state here.
   if (!options?.alreadyRemoved) {
@@ -162,6 +166,7 @@ export function forgetMissingSession(sessionId: string): void {
   forgetConversationDetails(sessionId);
   forgetBranchList(sessionId);
   forgetSessionGoal(sessionId);
+  forgetSessionResearch(sessionId);
   const store = useSessionStore.getState();
   const draft = store.composerDrafts[sessionId];
   store.removeConversation(sessionId);

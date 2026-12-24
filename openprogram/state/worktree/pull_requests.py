@@ -1,5 +1,10 @@
 """The pull requests of a folder's GitHub repository, read and changed with ``gh``.
 
+A folder whose ``origin`` is on a GitLab server is answered by the functions of
+the same names in :mod:`.merge_requests`, in the same form; the arguments are
+checked here for both. Bitbucket and Azure DevOps are refused with the address
+of the branch's page (:func:`.git_hosts.unsupported`).
+
 * :func:`list_open` — a page of the open pull requests, last changed first,
   each with counts of its checks: all of them, the signed-in person's own, or
   those that wait for their review; or of the closed and merged ones.
@@ -34,9 +39,9 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-from openprogram.state.worktree import folder_git
+from openprogram.state.worktree import folder_git, git_hosts
 from openprogram.state.worktree.folder_git import FolderGitError
 
 _READ_TIMEOUT = 30
@@ -165,7 +170,7 @@ _repositories: dict[str, tuple[float, tuple[str, str, str]]] = {}
 def _gh(root: str, *args: str, stdin: str | None = None, timeout: float = _READ_TIMEOUT) -> str:
     gh = folder_git._which_gh()
     if not gh:
-        raise folder_git.gh_missing()
+        raise git_hosts.explained(git_hosts.of_folder(root), folder_git.gh_missing())
     try:
         proc = folder_git._run([gh, *args], timeout, cwd=root, data=stdin)
     except subprocess.TimeoutExpired as exc:
@@ -173,7 +178,7 @@ def _gh(root: str, *args: str, stdin: str | None = None, timeout: float = _READ_
     except OSError as exc:
         raise FolderGitError(str(exc)) from exc
     if proc.returncode:
-        raise folder_git.gh_refusal(proc, f"gh {' '.join(args[:2])}")
+        raise git_hosts.explained(git_hosts.of_folder(root), folder_git.gh_refusal(proc, f"gh {' '.join(args[:2])}"))
     return proc.stdout
 
 
@@ -191,6 +196,21 @@ def _graphql(root: str, host: str, query: str, variables: dict[str, Any], timeou
                       stdin=json.dumps({"query": query, "variables": variables}), timeout=timeout)
     data = answer.get("data") if isinstance(answer, dict) else None
     return data if isinstance(data, dict) else {}
+
+
+def _gitlab(root: str) -> git_hosts.GitHost | None:
+    """The GitLab server the checkout's ``origin`` is on, or None: then ``gh`` is asked."""
+    place = git_hosts.of_folder(root)
+    if not git_hosts.is_supported(place):
+        raise git_hosts.unsupported(place, folder_git.checked_out(root))
+    return place if place.kind == git_hosts.GITLAB else None
+
+
+def _merge_requests() -> Any:
+    # Imported where a folder is on GitLab; it uses this module's checks of arguments.
+    from openprogram.state.worktree import merge_requests
+
+    return merge_requests
 
 
 def _number(value: object) -> int:
@@ -288,6 +308,8 @@ def list_open(path: object, *, which: object = "all", words: object = "", after:
     root = folder_git._require_repo(path)
     if which not in _WHICH:
         raise FolderGitError("choose which pull requests: all, mine, review or closed")
+    if gitlab := _gitlab(root):
+        return _merge_requests().list_open(gitlab, root, which=which, words=words, after=after)
     host, owner, name = _repository(root)
     # Quoted, so that they are words and never a term that names another repository.
     title = " ".join(re.sub(r"[\"\\]", " ", words).split())[:200] if isinstance(words, str) else ""
@@ -321,6 +343,8 @@ def list_open(path: object, *, which: object = "all", words: object = "", after:
 def read_checks(path: object, number: object) -> dict[str, Any]:
     """State, head commit and checks of one pull request."""
     root = folder_git._require_repo(path)
+    if gitlab := _gitlab(root):
+        return _merge_requests().read_checks(gitlab, root, _number(number))
     data = _gh_json(root, "pr", "view", str(_number(number)), "--json",
                     "number,url,title,state,headRefName,headRefOid,baseRefName,isCrossRepository,statusCheckRollup")
     return {
@@ -389,6 +413,8 @@ def read(path: object, number: object, *, threads: object = _THREAD_PAGE) -> dic
     """One pull request with everything its page shows; ``threads`` is how
     many of its review threads, the newest ones."""
     root, num = folder_git._require_repo(path), _number(number)
+    if gitlab := _gitlab(root):
+        return _merge_requests().read(gitlab, root, num, threads=threads)
     wanted = threads if isinstance(threads, int) and not isinstance(threads, bool) and threads > 0 else _THREAD_PAGE
     data = _gh_json(
         root, "pr", "view", str(num), "--json",
@@ -441,6 +467,8 @@ def changes(path: object, number: object, *, page: object = 1) -> dict[str, Any]
     None is a file GitHub gives none for: a binary or a very large one, or one
     that was only renamed."""
     root, num = folder_git._require_repo(path), _number(number)
+    if gitlab := _gitlab(root):
+        return _merge_requests().changes(gitlab, root, num, page=page)
     at = page if isinstance(page, int) and not isinstance(page, bool) and page > 0 else 1
     data = _gh_json(root, "pr", "view", str(num), "--json", "url,headRefOid,changedFiles")
     host, owner, name = repository_of(data.get("url"))
@@ -460,9 +488,10 @@ def changes(path: object, number: object, *, page: object = 1) -> dict[str, Any]
     }
 
 
-def _template(root: str) -> str:
-    """The repository's pull request template, or nothing."""
-    names = [f"{folder}/{name}" for folder in (".github", ".", "docs") for name in _TEMPLATES]
+def _template(root: str, *, gitlab: bool = False) -> str:
+    """The repository's template of a pull request or, for GitLab, of a merge request; or nothing."""
+    names = ([f".gitlab/merge_request_templates/{name}.md" for name in ("Default", "default")] if gitlab
+             else [f"{folder}/{name}" for folder in (".github", ".", "docs") for name in _TEMPLATES])
     if folder_git.machine_name():
         files = " ".join(shlex.quote(name) for name in names)
         script = f'for f in {files}; do [ -f "$f" ] && exec cat -- "$f"; done; :'
@@ -487,39 +516,52 @@ def _bases(root: str, default: str | None, branch: str | None) -> list[str]:
     return ([default] if default and default != branch else []) + [name for name in names if name != default]
 
 
+class Offered(NamedTuple):
+    """What the commits of a branch give a new pull request."""
+
+    title: str
+    text: str
+    commits: int
+
+
+def offered(root: str, base: str | None, branch: object) -> Offered:
+    """One commit gives the title and text; of several, the branch's name is the
+    title and their subjects are the text. Counted is what ``base`` has not."""
+    commits: list[tuple[str, str]] = []
+    if base:
+        code, out, _err = folder_git._read(
+            root, "log", "--reverse", f"--max-count={_MAX_COMMITS}", "--no-merges", "-z", "--format=%s%x1f%b",
+            f"origin/{base}..HEAD", "--")
+        if code:
+            code, out, _err = folder_git._read(
+                root, "log", "--reverse", f"--max-count={_MAX_COMMITS}", "--no-merges", "-z", "--format=%s%x1f%b",
+                f"{base}..HEAD", "--")
+        if not code:
+            pairs = (row.partition("\x1f") for row in out.split("\0") if row.strip())
+            commits = [(subject.strip(), body.strip()) for subject, _sep, body in pairs]
+    if len(commits) == 1:
+        return Offered(*commits[0], 1)
+    title = re.sub(r"[-_]+", " ", str(branch or "").rsplit("/", 1)[-1]).strip().capitalize() if commits else ""
+    return Offered(title, "\n".join(f"- {subject}" for subject, _body in commits), len(commits))
+
+
 def prepare(path: object, *, base: object = None) -> dict[str, Any]:
     """What a new pull request of the folder's branch would start with.
 
-    One commit gives the title and text; of several, the branch's name is the
-    title and their subjects are the text. The repository's template, when it
-    has one, is the text instead. ``commits`` counts what ``base`` has not.
-    ``existing`` is the open pull request the branch already has, and
-    ``problem`` why GitHub could not be asked for it.
+    The commits give title and text (:func:`offered`); the repository's
+    template, when it has one, is the text instead. ``commits`` counts what
+    ``base`` has not. ``existing`` is the open pull request the branch already
+    has, and ``problem`` why GitHub or GitLab could not be asked for it.
     """
     root = folder_git._require_repo(path)
+    gitlab = _gitlab(root)
     status = folder_git.folder_status(root)
     if status.get("error"):
         raise FolderGitError(status["error"])
     branch, default = status.get("branch"), status.get("default_branch")
     bases = _bases(root, default, branch) if status.get("has_remote") else []
     chosen = base if isinstance(base, str) and base in bases else (bases or [None])[0]
-    commits: list[tuple[str, str]] = []
-    if chosen:
-        code, out, _err = folder_git._read(
-            root, "log", "--reverse", f"--max-count={_MAX_COMMITS}", "--no-merges", "-z", "--format=%s%x1f%b",
-            f"origin/{chosen}..HEAD", "--")
-        if code:
-            code, out, _err = folder_git._read(
-                root, "log", "--reverse", f"--max-count={_MAX_COMMITS}", "--no-merges", "-z", "--format=%s%x1f%b",
-                f"{chosen}..HEAD", "--")
-        if not code:
-            pairs = (row.partition("\x1f") for row in out.split("\0") if row.strip())
-            commits = [(subject.strip(), body.strip()) for subject, _sep, body in pairs]
-    if len(commits) == 1:
-        title, text = commits[0]
-    else:
-        title = re.sub(r"[-_]+", " ", str(branch or "").rsplit("/", 1)[-1]).strip().capitalize() if commits else ""
-        text = "\n".join(f"- {subject}" for subject, _body in commits)
+    title, text, commits = offered(root, chosen, branch)
     existing, problem = None, None
     if branch and status.get("has_remote"):
         try:
@@ -531,8 +573,8 @@ def prepare(path: object, *, base: object = None) -> dict[str, Any]:
     changes = status.get("changes") or {}
     return {
         "branch": branch, "has_remote": bool(status.get("has_remote")), "base": chosen, "bases": bases,
-        "title": title, "body": _template(root) or text, "commits": len(commits),
-        "commits_more": len(commits) >= _MAX_COMMITS,
+        "title": title, "body": _template(root, gitlab=gitlab is not None) or text, "commits": commits,
+        "commits_more": commits >= _MAX_COMMITS, "host": status.get("host"),
         "uncommitted": int(changes.get("files") or 0) + int(changes.get("outside") or 0),
         "existing": existing, "problem": problem,
     }
@@ -543,6 +585,8 @@ def create(
 ) -> dict[str, Any]:
     """Push the folder's branch and open its pull request with this title and text."""
     root = folder_git._require_repo(path)
+    if _gitlab(root):
+        return folder_git.create_pull_request(root, base=base, title=title if title is not None else "", body=body, draft=draft)
     _host, owner, _name = _repository(root)
     return folder_git.create_pull_request(
         root, base=base, title=title if title is not None else "", body=body, draft=draft, repository_owner=owner)
@@ -551,6 +595,8 @@ def create(
 def comment(path: object, number: object, body: object) -> dict[str, Any]:
     """Write to the pull request's conversation."""
     root, num, text = folder_git._require_repo(path), _number(number), _written(body)
+    if gitlab := _gitlab(root):
+        return _merge_requests().comment(gitlab, root, num, text)
     out = _gh(root, "pr", "comment", str(num), "--body-file", "-", stdin=text, timeout=_WRITE_TIMEOUT)
     return {"url": out.strip() or None}
 
@@ -595,7 +641,10 @@ def review(
 ) -> dict[str, Any]:
     """Approve the commit ``head``, ask for changes to it, or only comment, with
     ``lines``, comments on lines of its diff. GitHub wants a text for a request
-    of changes, and for a comment without ``lines``."""
+    of changes, and for a comment without ``lines``. On GitLab ``unapprove``
+    takes the own approval back; GitHub has no such step."""
+    if verdict == "unapprove" and (gitlab := _gitlab(root := folder_git._require_repo(path))):
+        return _merge_requests().unapprove(gitlab, root, _number(number))
     if verdict not in _VERDICTS:
         raise FolderGitError("choose a verdict: approve, request_changes or comment")
     text = body.strip() if isinstance(body, str) else ""
@@ -603,6 +652,8 @@ def review(
     if not text and (verdict == "request_changes" or (verdict == "comment" and not threads)):
         raise FolderGitError("the review needs a text")
     root, num, commit = folder_git._require_repo(path), _number(number), _head(head)
+    if gitlab := _gitlab(root):
+        return _merge_requests().review(gitlab, root, num, verdict=str(verdict), head=commit, body=text, threads=threads)
     host, pull = _identity(root, num)
     data = _graphql(root, host, _REVIEW, {
         "pull": pull, "commit": commit, "event": _VERDICTS[str(verdict)], "body": text or None, "threads": threads,
@@ -619,6 +670,8 @@ def edit(path: object, number: object, *, title: object, body: object, before: o
         raise FolderGitError("the pull request needs a title")
     if not isinstance(body, str) or not isinstance(before, dict):
         raise FolderGitError("the text and what it was before are required")
+    if gitlab := _gitlab(root):
+        return _merge_requests().edit(gitlab, root, num, title=title, body=body, before=before)
     now = _gh_json(root, "pr", "view", str(num), "--json", "id,url,title,body,headRefName")
     if (now.get("title") or "", now.get("body") or "") != (before.get("title"), before.get("body")):
         raise FolderGitError("the title or the text was changed on GitHub meanwhile", code="text_moved")
@@ -637,6 +690,8 @@ def set_open(path: object, number: object, *, to_open: object) -> dict[str, Any]
     if not isinstance(to_open, bool):
         raise FolderGitError("say whether to close or to reopen it")
     root, num = folder_git._require_repo(path), _number(number)
+    if gitlab := _gitlab(root):
+        return _merge_requests().set_open(gitlab, root, num, to_open=to_open)
     _gh(root, "pr", "reopen" if to_open else "close", str(num), timeout=_WRITE_TIMEOUT)
     now = read_checks(root, num)
     folder_git._invalidate_pr_cache(root, str(now["branch"]))
@@ -646,15 +701,20 @@ def set_open(path: object, number: object, *, to_open: object) -> dict[str, Any]
 def set_draft(path: object, number: object, *, draft: bool) -> dict[str, Any]:
     """Mark a draft ready for review, or turn the pull request back into one."""
     root, num = folder_git._require_repo(path), _number(number)
+    if gitlab := _gitlab(root):
+        return _merge_requests().set_draft(gitlab, root, num, draft=draft)
     _gh(root, "pr", "ready", str(num), *(["--undo"] if draft else []), timeout=_WRITE_TIMEOUT)
     folder_git._invalidate_pr_cache(root, str(read_checks(root, num)["branch"]))
     return {"is_draft": draft}
 
 
 def update_branch(path: object, number: object, *, head: object) -> dict[str, Any]:
-    """Merge the base branch into the pull request's branch on GitHub, when
-    its head is still ``head``. The checkout here is not touched."""
+    """Merge the base branch into the pull request's branch on GitHub, or
+    rebase it on GitLab, when its head is still ``head``. The checkout here is
+    not touched."""
     root, num, commit = folder_git._require_repo(path), _number(number), _head(head)
+    if gitlab := _gitlab(root):
+        return _merge_requests().update_branch(gitlab, root, num, head=commit)
     host, pull = _identity(root, num)
     _graphql(root, host, _UPDATE_BRANCH, {"pull": pull, "commit": commit}, timeout=_WRITE_TIMEOUT)
     return {"updated": True}
@@ -663,6 +723,8 @@ def update_branch(path: object, number: object, *, head: object) -> dict[str, An
 def reply(path: object, number: object, thread: object, body: object) -> dict[str, Any]:
     """Answer a review thread."""
     root, num, text = folder_git._require_repo(path), _number(number), _written(body)
+    if gitlab := _gitlab(root):
+        return _merge_requests().reply(gitlab, root, num, thread, text)
     host, thread_id = _own_thread(root, num, thread)
     data = _graphql(root, host, _REPLY, {"thread": thread_id, "body": text}, timeout=_WRITE_TIMEOUT)
     written = (data.get("addPullRequestReviewThreadReply") or {}).get("comment") or {}
@@ -672,6 +734,8 @@ def reply(path: object, number: object, thread: object, body: object) -> dict[st
 def resolve(path: object, number: object, thread: object, *, resolved: bool) -> dict[str, Any]:
     """Resolve a review thread, or reopen it."""
     root, num = folder_git._require_repo(path), _number(number)
+    if gitlab := _gitlab(root):
+        return _merge_requests().resolve(gitlab, root, num, thread, resolved=resolved)
     host, thread_id = _own_thread(root, num, thread)
     name = "resolveReviewThread" if resolved else "unresolveReviewThread"
     data = _graphql(root, host, _RESOLVE % name, {"thread": thread_id}, timeout=_WRITE_TIMEOUT)
@@ -691,6 +755,9 @@ def merge(
     branch stays, or goes as the repository's own setting says.
     """
     root, num = folder_git._require_repo(path), _number(number)
+    if gitlab := _gitlab(root):
+        return _merge_requests().merge(gitlab, root, num, method=method, head=head, when_ready=when_ready,
+                                       cancel=cancel, queue=queue)
     if cancel and queue:
         host, pull = _identity(root, num)
         _graphql(root, host, _LEAVE_QUEUE, {"pull": pull}, timeout=_WRITE_TIMEOUT)
@@ -707,6 +774,6 @@ def merge(
 
 
 __all__ = [
-    "changes", "comment", "create", "edit", "list_open", "merge", "prepare", "read", "read_checks", "reply",
+    "changes", "comment", "create", "edit", "list_open", "merge", "offered", "prepare", "read", "read_checks", "reply",
     "repository_of", "resolve", "review", "set_draft", "set_open", "update_branch",
 ]

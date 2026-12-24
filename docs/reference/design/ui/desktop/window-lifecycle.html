@@ -2,7 +2,7 @@
 <meta name="description" content="Why the desktop shell has one main window and how launch, Dock clicks and second copies reach it.">
 <h1>Desktop window lifecycle</h1>
 
-<p>One process, one main window. Torn-off windows are extra and short-lived.</p>
+<p>One process, one main window. Torn-off and small windows are extra.</p>
 
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 186" role="img" aria-label="Three events, app ready, macOS activate and second-instance, all go through ensureMainWindow, which holds at most one in-flight create and yields one main window.">
@@ -39,17 +39,39 @@
 <tr><th scope="row">Main was destroyed</th><td>Create one</td></tr>
 <tr><th scope="row">Second OS process</th><td>Quit; the first handles the click</td></tr>
 <tr><th scope="row">Only hidden helper windows left</th><td>Counts as no window: create a main. Off macOS they are destroyed when the last App window closes, so the App quits</td></tr>
-<tr><th scope="row">Torn-off window</th><td>Not a main: own id, no persisted bounds</td></tr>
+<tr><th scope="row">Torn-off window</th><td>Not a main: own id, reopened at the next start when it was open at quit. <code translate="no">session-windows.json</code> is also written five seconds after such a window opened, moved or closed, since a shutdown of Windows and a crash end the App without <code translate="no">before-quit</code></td></tr>
+<tr><th scope="row">Only small windows left</th><td>A second launch or a Dock click creates a main beside them</td></tr>
+<tr><th scope="row">Closed by the user</th><td>Its tabs, page storage and place are kept, so <strong>Reopen Closed Tab or Window</strong> brings it back</td></tr>
 </tbody>
 </table>
+
+<h2 id="small-window">Small windows</h2>
+<p>A small window is a torn-off window whose id starts with <code translate="no">window-small-</code>: 420 × 640, placed at the upper right of the screen, above other windows, and in the phone layout because it is narrow.</p>
+<p>The conversation goes there and back by the <a href="window-tab-transfer.html">tab transfer</a>, so its draft and attachments move too. One conversation has at most one small window; asking again brings that one to the front.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">Pages opened from the system, from a notification or by a link go to another window</th><td>They would cover the conversation it was opened for</td></tr>
+<tr><th scope="row">Closing keeps the last 10 windows in <code translate="no">closed-windows.json</code></th><td>A window emptied by moving its last tab away is not a closed window and is not kept</td></tr>
+<tr><th scope="row">Page storage of windows that are neither open nor kept is deleted at start</th><td>Each window has its own storage keys, which would pile up</td></tr>
+<tr><th scope="row">No pin under Wayland</th><td>The protocol has no request for it; the pin says so</td></tr>
+</tbody>
+</table>
+
+<h2 id="selection-toolbar">Toolbar for selected text</h2>
+<p>The App asks the Worker for the next selection and waits up to 15 seconds for the answer, then asks again. The Worker reads the mouse button and the pointer only while such a request waits, so nothing runs while the toolbar is off or the App is closed.</p>
+<p>A drag or a double click makes it read the selection of the program in front through the same functions as dictation: UI Automation on Windows, the accessibility interface on macOS, AT-SPI under X11. Programs on the user's list are left out before anything is read.</p>
+<p>A drag of a scroll bar or of a window leaves the selection as it was. When text and window are those of the last answer, the mouse must have begun or ended beside the lines of the selection, whose place the same interfaces report. What happens on the toolbar's own window does not count.</p>
+<p>The window never takes the keyboard when the mouse opened it, since the program would lose its selection. Two requests to the model start from its page; the rest leads on to the dictation box and Quick Entry, which receive the text already read.</p>
 
 <h2>Code</h2>
 <dl class="pairs">
 <dt><code translate="no">windows.get("main")</code></dt><dd>The live main</dd>
 <dt><code translate="no">createMainWindowGate({ windows, createWindow })</code></dt><dd>Returns <code translate="no">ensureMainWindow</code>, the only entry that creates or reuses it</dd>
-<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, appWindows, onReady })</code></dt><dd>Takes the single-instance lock (not with <code translate="no">singleInstance: false</code>, an update trial's separate instance) and wires the events. <code translate="no">onReady</code> (IPC, menu, theme) runs once, before the first <code translate="no">ensureMainWindow()</code>. <code translate="no">appWindows</code> lists the main and torn-off windows; <code translate="no">getAllWindows()</code> also holds Quick Entry and the screenshot overlays, which hide after use and stay loaded.</dd>
+<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, appWindows, onReady })</code></dt><dd>Takes the single-instance lock (not with <code translate="no">singleInstance: false</code>, an update trial's separate instance) and wires the events. <code translate="no">onReady</code> (IPC, menu, theme) runs once, before the first <code translate="no">ensureMainWindow()</code>. <code translate="no">appWindows</code> lists the main and torn-off windows; <code translate="no">getAllWindows()</code> also holds Quick Entry and the screenshot overlays, which hide after use and stay loaded. <code translate="no">fullWindows</code> leaves out the small ones.</dd>
 <dt><code translate="no">closeHiddenWindows(BrowserWindow, appWindows)</code></dt><dd>Destroys those hidden windows once no App window is open, on Windows and Linux; a pinned screenshot is visible and keeps the App running</dd>
 <dt><code translate="no">createWindow({ detached: true })</code></dt><dd>The tear-off path</dd>
+<dt><code translate="no">small-window.js</code>, <code translate="no">closed-windows.js</code>, <code translate="no">selection-toolbar.js</code></dt><dd>In the same folder; each has its check in <code translate="no">apps/desktop/tests/windows/</code></dd>
 </dl>
 <p class="note"><code translate="no">apps/desktop/main/windows/window-lifecycle.js</code>, <code translate="no">apps/desktop/main.js</code>. Harness: <code translate="no">apps/desktop/tests/windows/check-window-lifecycle.js</code>.</p>
 

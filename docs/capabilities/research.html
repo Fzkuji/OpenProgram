@@ -1,0 +1,79 @@
+<title>In-depth research</title>
+<meta name="description" content="Research a question with a plan you approve, limits for time, cost and sources, and a report whose numbered sources are the ones that were read.">
+<h1>In-depth research</h1>
+<p>Give a question to <code translate="no">/research</code>. The agent writes a plan, you change or start it, and you get a report whose numbered sources are the pages and files that were really read.</p>
+<ol class="flow">
+  <li><strong>Question</strong><small>up to three questions back</small></li>
+  <li><strong>Plan</strong><small>you change it and start</small></li>
+  <li><strong>Search and read</strong><small>within your limits</small></li>
+  <li class="flow-end"><strong>Report</strong><small>numbered sources, marks, export</small></li>
+</ol>
+<h2 id="begin">Begin a research</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web, desktop</th><td><strong>+ → In-depth research</strong> puts <code translate="no">/research</code> before what you typed. Write the question, attach files if they belong to it, and send it. While a reply is being written it waits in the queue.</td></tr>
+<tr><th scope="row">Phone layout</th><td>The conversation's settings above the input box → <strong>In-depth research</strong></td></tr>
+<tr><th scope="row">Terminal interface</th><td><code translate="no">/research &lt;question&gt;</code>. <code translate="no">/deep-research</code> is the same command.</td></tr>
+<tr><th scope="row">Command line</th><td><code translate="no">openprogram research "question" --output report.docx</code>. Without <code translate="no">--output</code> the report goes to standard output as Markdown.</td></tr>
+<tr><th scope="row">Chat channels</th><td><code translate="no">/research &lt;question&gt;</code>, then <code translate="no">/research start</code> and <code translate="no">/research report</code>. <code translate="no">/research report docx</code> (<code translate="no">pdf</code>, <code translate="no">md</code>, <code translate="no">html</code>) sends the report into the chat as a file. In a group only people with full access can use it. WeChat and Telegram run without the research tools: plan and report are the replies themselves.</td></tr>
+</tbody>
+</table>
+<p>The research runs in the conversation, with the Agent, model and permissions chosen there. The report's topic stays open: ask on below it, or ask for a changed report, which becomes a new version. A message of the research that you retry or edit takes the research along to its new branch; an edited question begins a new research there.</p>
+<h2 id="plan">Change the plan</h2>
+<p>The plan stands above the input box: a title and the questions the report answers. <strong>Change…</strong> edits them and the limits; so does an ordinary message such as "leave out prices". <strong>Start research</strong> begins.</p>
+<p class="note">To begin without seeing a plan, write <code translate="no">/research --now &lt;question&gt;</code>, or switch off <strong>Show the plan before researching</strong> in the settings.</p>
+<h2 id="progress">Follow, limit and stop it</h2>
+<p>While the agent works, the line above the input box names what it searches or reads, and the searches, sources, time and cost, each against its limit.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Action</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>Limits…</strong></th><td>Changes time, sources and cost, also during the research. At a limit the agent stops searching and writes the report, which names the limit.</td></tr>
+<tr><th scope="row"><strong>Write the report now</strong></th><td>Ends the search; the report is written from what was read</td></tr>
+<tr><th scope="row">Stop button, <kbd>Esc</kbd></th><td>Ends the reply. Then <strong>Continue</strong>, <strong>Write the report</strong> or <strong>End</strong>. What was read is kept.</td></tr>
+<tr><th scope="row">Restart, failed reply</th><td>The research shows as stopped, with the reason, and continues the same way</td></tr>
+</tbody>
+</table>
+<p>Time counts while the agent works, not while the plan waits. The cost is what the models cost at list prices; writing the report comes on top. "≥" before the cost means that a model without a known price took part.</p>
+<h2 id="report">Read the report</h2>
+<p><strong>Open the report</strong> shows its page. Later, the conversation's menu opens it again (<strong>Research report</strong>).</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Shows</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>Contents</strong></th><td>The headings; click one to go there</td></tr>
+<tr><th scope="row"><strong>Sources</strong></th><td>The sources the report cites, in order. <strong>What was read</strong> shows the text the agent had. Those read but not cited follow.</td></tr>
+<tr><th scope="row">Mark <strong>no source</strong></th><td>A statement without a source, or with a number of something that was never read</td></tr>
+<tr><th scope="row">Mark <strong>figure not in the source</strong></th><td>A figure in the sentence that the cited source does not contain</td></tr>
+<tr><th scope="row">Mark <strong>own conclusion</strong></th><td>What the agent concludes itself</td></tr>
+<tr><th scope="row"><strong>Save as</strong></th><td>Word, PDF, Markdown or web page, with sources and marks. A PDF is made with Chrome, Edge or Chromium; without one, save the web page and print it from a browser.</td></tr>
+<tr><th scope="row"><strong>Delete</strong></th><td>Deletes the reports and the source texts, not the conversation</td></tr>
+</tbody>
+</table>
+<p class="note">The marks are found by comparing text. They show where to look, not whether a statement is true: a cited sentence can still misread its source.</p>
+<p>A source is a page or file whose text the agent received: also a file you attached and a document of a <a href="knowledge.html">knowledge collection</a>. A search result alone is none, nor is a page only seen in a browser or on the screen.</p>
+<p>A page read by the model provider's own search counts as an excerpt, one an outside agent opened without passing on its text as opened; both are labelled.</p>
+<h2 id="models">Models and agents</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">The Agent has</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web search and web fetch</th><td>Everything on this page</td></tr>
+<tr><th scope="row">No web search</th><td>It works from addresses and files you name; the line above the input box says so</td></tr>
+<tr><th scope="row">No web fetch</th><td>Only what the search cites counts as a source; said the same way</td></tr>
+<tr><th scope="row">Neither</th><td>No report from memory. Switch on <strong>Web Search</strong> in the + menu, or choose another Agent.</td></tr>
+<tr><th scope="row">Claude Code, Codex and other outside agents</th><td>They search with their own tools. Their plan and report are their replies, which OpenProgram takes over.</td></tr>
+</tbody>
+</table>
+<h2 id="commands">Commands and settings</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">/research</code></th><td>Where the research stands</td></tr>
+<tr><th scope="row"><code translate="no">/research start</code>, <code translate="no">continue</code>, <code translate="no">finish</code>, <code translate="no">cancel</code></th><td>Begin, go on, write the report from what was read, end without a report</td></tr>
+<tr><th scope="row"><code translate="no">/research plan 2 &lt;question&gt;</code></th><td>Change question 2; also <code translate="no">plan add</code>, <code translate="no">plan remove 2</code>, <code translate="no">plan title</code></td></tr>
+<tr><th scope="row"><code translate="no">/research limits minutes=30 cost=5 sources=60</code></th><td>Change the limits; 0 removes one</td></tr>
+<tr><th scope="row"><code translate="no">/research report trams.pdf</code></th><td>Write the report to a file in the project folder; without a name, show it</td></tr>
+<tr><th scope="row"><code translate="no">openprogram research --session ID</code></th><td>The research of a conversation; with <code translate="no">--start</code>, <code translate="no">--finish</code> or <code translate="no">--output FILE</code> it goes on or is saved</td></tr>
+</tbody>
+</table>
+<p>The defaults are in <strong>Settings → Web Search → Research</strong>: the plan, the questions back, 30 minutes, 5 US dollars and 60 sources. The search backends are on the same page.</p>
+<p class="note">Plan, reports and source texts are part of the conversation: they are backed up, moved to the trash and deleted with it. In a private chat they go when the chat closes.</p>

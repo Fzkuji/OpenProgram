@@ -27,6 +27,7 @@ import { toggleReading, useReadAloud } from "@/lib/voice/read-aloud";
 import { SPOKEN_LANGUAGES, type SpokenLanguage } from "@/lib/voice/spoken-languages";
 import { chooseSystemVoice, useSystemVoice } from "@/lib/voice/system-voice";
 import { SettingsDropdown, type DropdownOption } from "./general-section";
+import { LiveControlSection } from "./live-control-section";
 import { MicrophoneSetting } from "./microphone-setting";
 import { ApiKey } from "../providers/auth/api-key";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
@@ -300,6 +301,7 @@ export function VoiceSettings() {
           ))}
         </SettingsSection>
       ) : null}
+      <LiveControlSection />
 
       {speech ? (
         <SettingsSection

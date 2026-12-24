@@ -1,0 +1,24 @@
+/* The places of a document that can be picked, the picked ones, and what a change left different. */
+.pickable [data-pick] { cursor: pointer; border-radius: var(--radius-xs); outline-offset: 2px; }
+.pickable td[data-pick] { cursor: cell; border-radius: 0; outline-offset: -1px; }
+.pickable [data-pick]:hover:not(:has([data-pick]:hover)):not([data-picked]) { background: var(--bg-hover); }
+.pickable [data-pick]:focus-visible { outline: 1.5px solid var(--focus-ring); }
+.pickable [data-picked] { outline: 1.5px solid var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 10%, transparent); }
+.pickable td[data-picked] { user-select: none; }
+
+.offer {
+  position: fixed; z-index: var(--z-popover); display: inline-flex; padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--text-bright) 14%, var(--surface-popover));
+  border-radius: var(--radius-md); background: var(--surface-popover); box-shadow: var(--shadow-popover);
+}
+.words {
+  margin: 0; max-height: 5.5em; overflow: auto; padding-inline-start: 8px; border-inline-start: 2px solid var(--border-light);
+  font-size: var(--fs-xs); color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+.changed { background: color-mix(in srgb, var(--accent-green) 14%, transparent); box-shadow: -3px 0 0 var(--accent-green); }
+td.changed { box-shadow: inset 0 0 0 1px var(--accent-green); }
+.was { display: block; font-size: var(--fs-xs); color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Words that are selected are those of the document, not what it said before. */
+.pickable .was { user-select: none; }
+.removed { margin: 0; padding-inline-start: 8px; box-shadow: -3px 0 0 var(--accent-red); font-size: var(--fs-xs); color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }

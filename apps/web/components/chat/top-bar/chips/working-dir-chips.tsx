@@ -28,6 +28,7 @@ import { useFolderPickerOn } from "@/components/machines/open-folder-on";
 import { findMachine, machineKeepsFiles, projectFolderHere, projectMachineId, useMachines } from "@/lib/machines/store";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/changes";
 import { listSessionProjects, peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
@@ -350,6 +351,7 @@ const WorkingDirPill = memo(function WorkingDirPill({
   updateWorkingDirs: (update: (dirs: string[]) => string[]) => void;
 }) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   const remove = () => updateWorkingDirs((dirs) => dirs.filter((d) => d !== dir));
   return (
     <FolderEditorMenu path={folderHere ? dir : null}>
@@ -390,7 +392,7 @@ const WorkingDirPill = memo(function WorkingDirPill({
         </HoverTip>
       </span>
       <GitChip
-        path={folderHere || gitMachine ? dir : null}
+        path={!simple && (folderHere || gitMachine) ? dir : null}
         machineId={gitMachine}
         order={index + 1}
         onUseFolder={(next) => updateWorkingDirs((dirs) => dirs.map((d) => (d === dir ? next : d)))}

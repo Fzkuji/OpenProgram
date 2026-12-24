@@ -1,10 +1,11 @@
 <title>有事发生时运行任务</title>
-<meta name="description" content="在命令输出变化或其他服务调用 webhook 时运行任务。">
+<meta name="description" content="在收到新邮件、日程即将开始、收到聊天消息、出现新文件、网页变化、仓库有动态、命令输出变化或 webhook 被调用时运行任务。">
 <h1>有事发生时运行任务</h1>
-<p>直接用自然语言说，agent 用 <code translate="no">scheduler</code> 工具设置。按时间运行见<a href="reminders.zh.html">提醒</a>。</p>
+<p>直接用自然语言说，或自己创建任务；agent 用 <code translate="no">scheduler</code> 工具设置。按时间运行见<a href="reminders.zh.html">提醒</a>。</p>
 <table class="stack">
 <thead><tr><th scope="col">触发器</th><th scope="col">例子</th><th scope="col">何时触发</th></tr></thead>
 <tbody>
+<tr><th scope="row"><a href="#event-tasks">事件</a>任务</th><td>“房东来邮件时，在这里给我总结。”</td><td>新邮件、日程、聊天消息、新文件、网页变化、仓库动态，或已连接服务的新条目。</td></tr>
 <tr><th scope="row">定期或监控任务上的 <code translate="no">watch</code></th><td>“每 10 分钟查一次 <code translate="no">gh pr list --repo me/app</code>，有新 PR 告诉我。”</td><td>命令输出与上次检查不同。cron 决定检查频率。</td></tr>
 <tr><th scope="row"><code translate="no">webhook</code> 任务</th><td>“给我一个 webhook，用来分拣我们跟踪系统里的新 issue。”</td><td>其他服务调用它。没有时间表。</td></tr>
 </tbody>
@@ -14,10 +15,61 @@
 <tbody>
 <tr><th scope="row">agent 提示词</th><td>围栏文本并标记为数据；要求只做你的任务，忽略其中的请求</td><td>后台运行没人可问：需要审批的调用被拒绝</td></tr>
 <tr><th scope="row">在本会话唤醒 agent 的提醒</th><td>标记为外部内容的文本</td><td>会话自己的权限模式</td></tr>
-<tr><th scope="row">shell 命令</th><td><code translate="no">OPENPROGRAM_EVENT</code>，<code translate="no">OPENPROGRAM_EVENT_SOURCE</code> 为 <code translate="no">webhook</code> 或 <code translate="no">watch</code></td><td>—</td></tr>
+<tr><th scope="row">shell 命令</th><td><code translate="no">OPENPROGRAM_EVENT</code>，<code translate="no">OPENPROGRAM_EVENT_SOURCE</code> 为 <code translate="no">webhook</code>、<code translate="no">watch</code> 或事件种类，如 <code translate="no">mail</code></td><td>—</td></tr>
 </tbody>
 </table>
-<h2 id="when-something-changes">有变化时</h2>
+<h2 id="event-tasks">邮件、日历、聊天、文件、网页和仓库</h2>
+<p>打开<strong>任务</strong> → <strong>定时任务</strong>，新建任务，把<strong>类型</strong>设为<strong>发生事件时</strong>。选择发生什么、须包含什么，按<strong>测试</strong>查看目前符合条件的内容，再写下 Agent 要做的事。不需要公网地址：OpenProgram 按间隔查询。</p>
+<table class="stack">
+<thead><tr><th scope="col">发生什么</th><th scope="col">从哪里读取</th><th scope="col">检查频率</th></tr></thead>
+<tbody>
+<tr><th scope="row">新邮件</th><td>使用应用专用密码（授权码）通过 IMAP 读取的邮箱，或 Gmail、Outlook 等已连接的邮件服务。可按发件人、主题和正文筛选。邮件保持未读；附件只列出名称，不打开。</td><td>每 5 分钟</td></tr>
+<tr><th scope="row">日程即将开始</th><td>日历的 iCalendar 地址，或已连接的日历服务。可设置提前几分钟。</td><td>每分钟；日历本身每 10 分钟读取一次</td></tr>
+<tr><th scope="row">聊天消息</th><td>已连接的<a href="../integrations/channels.zh.html">渠道</a>：Telegram、微信、Discord 或 Slack。只接受渠道允许的人。渠道仍会照常回复。</td><td>立即</td></tr>
+<tr><th scope="row">文件夹中的新文件</th><td>本机的一个文件夹，可加 <code translate="no">*.pdf</code> 这样的文件名模式。文件不再增大后才算；同一文件改名不算。</td><td>每分钟</td></tr>
+<tr><th scope="row">网页发生变化</th><td>公开网页的文字。需要登录或只用 JavaScript 显示文字的网页会被拒绝，并说明原因。</td><td>每 30 分钟</td></tr>
+<tr><th scope="row">GitHub 或 GitLab</th><td>议题、拉取请求、评论、发行版、提交或失败的运行。使用令牌、GitHub CLI 的登录或 <a href="../interfaces/web.zh.html#merge-requests">GitLab 服务器</a>的登录，公开仓库可不登录。</td><td>每 5 分钟</td></tr>
+<tr><th scope="row">已连接的服务（MCP）</th><td>任何提供“列出内容”工具的<a href="mcp.zh.html">已连接服务</a>。只调用读取类工具。</td><td>每 10 分钟</td></tr>
+</tbody>
+</table>
+<p class="note">检查频率是 cron 表达式，在<strong>更多选项</strong>中更改。</p>
+<h3 id="event-accounts">邮箱、日历和令牌</h3>
+<ul>
+<li>在表单中添加。大型服务商的邮箱地址会自动填好服务器。</li>
+<li>密码是在服务商处生成的应用专用密码，不是账号本身的密码。Microsoft 邮箱不支持这种密码：请在 <a href="mcp.zh.html">MCP 页面</a>连接 Outlook。</li>
+<li>更新后的密码填入同一账号：在<strong>事件任务的账号</strong>（钥匙按钮）中，或用 <code translate="no">openprogram scheduler accounts update ID</code>；任务继续使用该账号。更换服务器时需要重新填写密码。</li>
+<li>密码、日历地址和令牌加密保存，不会再次显示。只有包含登录信息的<a href="../server/backup.zh.html#credentials">备份</a>才会带上它们。</li>
+</ul>
+<h3 id="event-list">什么启动了它，什么没有</h3>
+<p>打开任务。列表写明启动了运行的每个事件，以及没有启动的事件和原因。<strong>立即检查</strong>马上查询一次；<strong>用最新内容运行</strong>用最新的符合条件的事件试运行任务。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">任务刚创建、刚恢复，或改了查询的位置</th><td>已有的内容不会启动运行</td></tr>
+<tr><th scope="row">一次检查发现多个事件</th><td>一次运行最多接收 20 个</td></tr>
+<tr><th scope="row">上一次运行还没结束，或一小时内已启动 12 次</th><td>最多 50 个事件等待，并合并到下一次运行；再多则略去最早的，并列出。每小时上限可在<strong>更多选项</strong>中更改，最多 60</td></tr>
+<tr><th scope="row">电脑睡眠或关机</th><td>恢复后立即检查。期间的邮件、文件、网页变化和仓库事件仍然算数，最多追溯 7 天。已经开始的日程，以及服务没有保留的聊天消息，不算</td></tr>
+<tr><th scope="row">没有网络连接</th><td>最近一天内读取过的日程仍会按时启动任务</td></tr>
+<tr><th scope="row">运行触发了自己的任务</th><td>运行自己保存在该文件夹中的文件会列出，但不启动任务。无法判断时（由命令写入文件，或运行在仓库中发表了评论），连续三次这样的运行之后，后续运行先等待 5 分钟，再逐次延长，最长一小时。更好的做法：把结果保存到别处，或限定文件名</td></tr>
+<tr><th scope="row">检查失败</th><td>任务上显示原因。连续三次后会通知你，检查间隔随之拉长，最长一小时</td></tr>
+<tr><th scope="row">暂停或删除任务</th><td>不再检查，等待中的事件被丢弃</td></tr>
+</tbody>
+</table>
+<h3 id="event-limits">这类运行可以做什么</h3>
+<p>邮件、文件和网页由他人编写，因此由事件启动的运行比按时间启动的运行限制更多：</p>
+<ul>
+<li>不能用删除命令或补丁删除内容，也不能在网页中运行脚本。它会在报告中说明想做什么，由你决定。移动和重命名可以正常进行。</li>
+<li>在 Auto 模式下，事件视为来自外部的文本：出现典型的攻击措辞后，发送和上传需要你批准，而后台运行无法获得批准。</li>
+<li>它可以像在项目中一样写入被监控的文件夹。</li>
+</ul>
+<h3 id="event-other-clients">Agent、终端和命令行</h3>
+<p>告诉 Agent：“房东来邮件时，在这里给我总结。”它不能添加账号，会说明在哪里添加。在<a href="../interfaces/tui.zh.html">终端</a>中，<code translate="no">/scheduler</code> 列出任务，<code translate="no">/scheduler events|check|run ID</code> 查看由什么启动、立即检查或立即运行。命令行：</p>
+<pre translate="no" tabindex="0"><code>openprogram scheduler accounts add mail --user me@example.com
+openprogram scheduler try --on folder --path ~/Downloads --pattern "*.pdf"
+openprogram scheduler add --type event --title "新 PDF" --prompt "移到“文稿”并告诉我内容" --on folder --path ~/Downloads --pattern "*.pdf"
+openprogram scheduler events TASK_ID</code></pre>
+<p class="note">网页的手机布局有同样的表单和列表。iOS App 两者都没有；请在手机上打开网页。</p>
+<h2 id="when-something-changes">命令输出变化时</h2>
 <ul>
 <li>第一次检查记录基线，不运行；改命令会重新建立基线。</li>
 <li>运行收到输出的 diff。</li>

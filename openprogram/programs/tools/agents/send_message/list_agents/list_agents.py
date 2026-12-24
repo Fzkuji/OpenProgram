@@ -231,6 +231,11 @@ def _branch_task(db, sid: str, head: str) -> str:
         task = service.get_task(str(task_id))
         if task is None:
             return "deleted"
+        if task.get("event"):
+            from openprogram.runtime.scheduler import event_sources
+
+            return ", ".join([str(task.get("title") or task_id), f"when {event_sources.told(task['event'])}",
+                              *(() if task.get("enabled", True) else ("paused",))])
         parts = [str(task.get("title") or task_id), str(task.get("cron") or task.get("run_at") or task.get("type") or "")]
         if not task.get("enabled", True):
             parts.append("paused")

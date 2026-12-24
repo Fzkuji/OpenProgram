@@ -194,6 +194,8 @@ export function HarnessBadge({ id }: { id: string }) {
             type="button"
             id={id}
             data-control="harness"
+            // OpenProgram's own engine needs no mention in the simple view; another agent's does.
+            data-technical={state.harness ? undefined : ""}
             className={cn(buttonVariants({ variant: "elevated", size: "sm" })) + " runtime-badge agent-badge"}
           >
             <HarnessMark harness={state.harness} />

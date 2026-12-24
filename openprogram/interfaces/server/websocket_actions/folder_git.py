@@ -15,7 +15,8 @@ request to it; only a page from before ``git_folder_pull_request`` asks so.
     out  {"type": "git_folder_pull_request",
           "data": {"path", "branch", "pr": {...} | null, "asks_keychain"?: true, "problem"?: {"error", "code"?}}}
 
-``problem`` is why GitHub was not asked or did not answer; ``pr`` then says
+``pr`` is a merge request where the folder's ``origin`` is on a GitLab server, which
+``status.host`` names. ``problem`` is why GitHub or GitLab was not asked or did not answer; ``pr`` then says
 nothing. ``pr.repair`` is the state of its automatic repair, where that is on or ended
 without success. ``asked`` says that the person asked for it. Without it nothing is looked up
 where ``gh`` would take its token from macOS' keychain (``asks_keychain``).
@@ -96,14 +97,14 @@ async def handle_git_folder_status(ws, cmd: dict) -> None:
 
 
 async def handle_git_folder_pull_request(ws, cmd: dict) -> None:
-    from openprogram.state.worktree import folder_git
+    from openprogram.state.worktree import folder_git, git_hosts
 
     path, branch = cmd.get("path"), cmd.get("branch")
     asked = cmd.get("asked") is True
 
     def read() -> dict[str, Any]:
-        # A menu that opened is not the person asking for what gh keeps in their keychain.
-        if not asked and folder_git.gh_asks_keychain():
+        # A menu that opened is not the person asking for what gh or glab keeps in their keychain.
+        if not asked and folder_git.asks_keychain(git_hosts.of_folder(path)):
             return {"pr": None, "asks_keychain": True}
         try:
             pr = folder_git.open_pull_request(path, branch)
@@ -153,9 +154,16 @@ async def handle_git_switch_branch(ws, cmd: dict) -> None:
 async def handle_git_create_worktree(ws, cmd: dict) -> None:
     from openprogram.state.worktree import folder_git
 
-    await _mutation(ws, cmd, "git_worktree_created", lambda: {
-        "worktree": folder_git.create_worktree(cmd.get("path"), cmd.get("branch")),
-    })
+    def create() -> dict[str, Any]:
+        made = folder_git.create_worktree(cmd.get("path"), cmd.get("branch"))
+        if not _machine_id(cmd):
+            from openprogram.interfaces.server.routes.project_folder import prepare_worktree
+
+            # The window shows the run in the commands of the folder that opens.
+            prepare_worktree("", made["path"])
+        return {"worktree": made}
+
+    await _mutation(ws, cmd, "git_worktree_created", create)
 
 
 def _ws_authority(ws: Any) -> dict[str, Any] | None:

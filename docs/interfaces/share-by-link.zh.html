@@ -1,0 +1,99 @@
+<title>用链接分享与导出</title>
+<meta name="description" content="把会话或智能体制作的页面的副本用链接发给别人，由这台电脑提供；选择包含哪些内容、谁能打开、有效期多长，随时结束；也可以把会话保存为 PDF、HTML 或 Markdown。">
+<meta name="covers" content="openprogram/operations/sharing openprogram/interfaces/server/share_app.py openprogram/interfaces/server/share_listener.py openprogram/interfaces/server/routes/files/shares.py openprogram/interfaces/server/routes/files/export.py openprogram/interfaces/cli/commands/conversations/shares.py openprogram/host/resources/page_pdf.py openprogram/state/store/session/reading/export_page.py apps/web/components/share apps/web/components/settings/sections/shared-links-settings.tsx apps/web/lib/share">
+<h1>用链接分享与导出</h1>
+<ol class="flow fig-narrow">
+  <li><strong>选择“分享”</strong><small>在会话菜单中、回复下方，或 HTML 预览上方</small></li>
+  <li><strong>生成链接</strong><small>包含哪些内容、谁能打开、有效期、密码</small></li>
+  <li class="flow-end"><strong>发送地址</strong><small>或让手机扫描二维码</small></li>
+</ol>
+<p>链接打开的是由这台电脑生成并提供的<strong>副本</strong>。只有这台电脑开机且 OpenProgram 正在运行时，链接才能打开。OpenProgram 不会把任何内容发布到互联网，也不会把副本发送给任何服务。</p>
+
+<h2 id="share">分享</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">入口</th><th scope="col">分享的内容</th></tr></thead>
+<tbody>
+<tr><th scope="row">会话菜单中的<strong>用链接分享…</strong>（<code translate="no">S</code>）、会话列表、手机上的<strong>详情</strong>，或 <code translate="no">/share</code></th><td>整个会话</td></tr>
+<tr><th scope="row">回复下方的<strong>分享到此处</strong></th><td>截至这条回复的会话</td></tr>
+<tr><th scope="row">HTML 文件预览上方的<strong>用链接分享</strong>，或回复中该文件的菜单</th><td>页面及其引用的文件</td></tr>
+<tr><th scope="row"><a href="tui.zh.html">终端聊天</a>中的 <code translate="no">/share</code></th><td>会话；同一面板还会列出链接，并可结束链接</td></tr>
+<tr><th scope="row"><code translate="no">openprogram share conversation "Trip plan"</code><span class="arg"><code translate="no">openprogram share page site/index.html</code></span></th><td>在终端中完成同样的操作（<a href="#command-line">命令行</a>）</td></tr>
+</tbody>
+</table>
+<p class="note">桌面 App 和浏览器（包括手机浏览器）提供相同的功能。在 iOS 应用中，在会话里发送 <code translate="no">/share</code>，或用 <code translate="no">/settings</code> 打开会话设置；页面请在其他客户端中分享。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">选项</th><th scope="col">默认值</th></tr></thead>
+<tbody>
+<tr><th scope="row">文件、工具调用、思考过程</th><td>不包含。不包含文件时，消息中只显示文件名</td></tr>
+<tr><th scope="row">谁可以打开</th><td><strong>当前网络</strong>：同一 Wi-Fi 或有线网络中的设备。<strong>我的 Tailscale 网络</strong>：你自己装有 Tailscale 的设备，在哪里都可以</td></tr>
+<tr><th scope="row">有效期</th><td>1 天；最长 30 天（命令行中最长一年），或直到你手动结束</td></tr>
+<tr><th scope="row">密码</th><td>无，或 4 至 200 个字符。设置密码后，访问者必须先输入密码才能看到内容；十二小时后或换一台设备时需要重新输入</td></tr>
+</tbody>
+</table>
+<p class="note">在当前网络中，地址是 <code translate="no">http://</code>，同一网络中的其他人可能读到传输的内容，请只在信任的网络中使用；通过 Tailscale 网络时，传输由 Tailscale 加密。</p>
+
+<h2 id="visitor">访问者能得到什么</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">项目</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">能做什么</th><td>只能阅读。链接不能写入、不能发送消息，也不能访问其他会话、App 或这台电脑上的文件</td></tr>
+<tr><th scope="row">地址</th><td>随机生成，共 32 个字符，使用单独的端口。其中不含你的登录信息，也不设置 cookie</td></tr>
+<tr><th scope="row">凭据</th><td>OpenProgram 能识别的 API 密钥、token 和密码，它为模型服务保存的密钥，以及<strong>设置 → 模型服务 → 已隐去的密钥</strong>中的值，都会从消息和文本文件中移除，对话框会说明移除了多少处。发送地址之前请自己读一遍副本：由普通词语组成的密码无法识别，图片、PDF、Office 文件和压缩包中的凭据也无法识别</td></tr>
+<tr><th scope="row">始终不包含</th><td>隐藏文件、名称表明含有凭据的文件（例如 <code translate="no">id_rsa</code> 或 <code translate="no">credentials.json</code>），超过 100 MB 的文件、超过 32 MB 的文本，以及其他会话的文件。对话框会说明有多少个</td></tr>
+<tr><th scope="row">之后的更改</th><td>选择<strong>更新副本</strong>之前不会出现在副本中。更新后地址不变</td></tr>
+</tbody>
+</table>
+
+<h2 id="pages">页面和小型网页应用</h2>
+<p>页面会带上它引用的文件：图片、样式、脚本、模块，以及脚本用固定名称加载的数据。如果页面在运行时才拼出文件名，例如构建产物（<code translate="no">dist/index.html</code>），请打开<strong>包含所在文件夹的全部内容</strong>。项目之外的文件不会包含在内。</p>
+<p>页面在访问者的浏览器中运行，与该地址上的其他内容相互隔离。它用 <code translate="no">localStorage</code> 保存的内容在访问者关闭页面后消失。需要自己的服务器程序的网页应用不能这样分享，因为链接只能读取文件；要在自己的设备上使用，请用<a href="other-devices.zh.html">任何地方</a>。</p>
+
+<h2 id="manage">查看、更改和结束链接</h2>
+<p><strong>设置 → 分享链接</strong>列出每个链接、谁能打开、有效期和打开次数。<strong>显示</strong>中有地址、二维码和副本中的文件。菜单可以更新副本，更改谁能打开、有效期和密码，或结束链接；<strong>全部结束</strong>会结束所有链接。终端聊天中 <code translate="no">/share</code> 的面板提供相同的操作。</p>
+<p>如果在生成副本时关闭对话框，则不会产生链接。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">链接被结束或到期</th><td>地址显示一个说明链接打不开的页面，副本被删除</td></tr>
+<tr><th scope="row">你删除了会话</th><td>它的链接也会结束</td></tr>
+<tr><th scope="row">OpenProgram 重启</th><td>链接在原地址重新可用</td></tr>
+<tr><th scope="row">这台电脑连接到另一个网络</th><td>链接在新网络中获得新地址，请发送新地址。其间链接标记为<strong>当前无法打开</strong></td></tr>
+<tr><th scope="row">备份或迁移到另一台电脑</th><td>不包含链接</td></tr>
+</tbody>
+</table>
+
+<h2 id="troubles">链接打不开时</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">现象</th><th scope="col">处理方法</th></tr></thead>
+<tbody>
+<tr><th scope="row">另一台设备完全找不到页面</th><td>它必须在同一网络中；访客 Wi-Fi 常常会隔离设备。在 Windows 上，如果防火墙阻止了端口，对话框会显示放行端口的命令</td></tr>
+<tr><th scope="row">无法选择<strong>我的 Tailscale 网络</strong></th><td>在这台电脑上连接 Tailscale 应用，或在<strong>设置 → 设备</strong>中开启<strong>任何地方</strong>。使用“任何地方”时，链接只能从你的 Tailscale 网络中的设备打开，不能从互联网打开</td></tr>
+<tr><th scope="row"><strong>没有可供链接使用的端口</strong></th><td>另一个程序占用了 18190 起的端口。OpenProgram 会自动重试</td></tr>
+<tr><th scope="row">私密对话，或另一台电脑上的会话</th><td>私密对话不能分享。另一台电脑上的会话请在那台电脑的 OpenProgram 中分享</td></tr>
+</tbody>
+</table>
+
+<h2 id="command-line">命令行</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openprogram share conversation ID</code><span class="arg"><code translate="no">--up-to N</code> <code translate="no">--files</code> <code translate="no">--tools</code> <code translate="no">--thinking</code></span></th><td>按 ID 或标题分享会话；可只到导出文件中编号为 N 的消息</td></tr>
+<tr><th scope="row"><code translate="no">openprogram share page FILE</code><span class="arg"><code translate="no">--folder</code></span></th><td>分享 HTML 页面</td></tr>
+<tr><th scope="row"><code translate="no">--network lan|tailnet|both</code><span class="arg"><code translate="no">--for 1h|7d|forever</code> <code translate="no">--password</code></span></th><td>两者都适用。密码通过提示输入，或从标准输入读取，因此不会留在命令历史中</td></tr>
+<tr><th scope="row"><code translate="no">openprogram share list</code></th><td>列出链接及其 ID</td></tr>
+<tr><th scope="row"><code translate="no">openprogram share change|update|end ID</code><span class="arg"><code translate="no">openprogram share end --all</code></span></th><td>更改访问方式、重新生成副本、结束链接</td></tr>
+</tbody>
+</table>
+
+<h2 id="export">改为导出文件</h2>
+<p>会话菜单中的<strong>导出</strong>把会话保存为文件，包含工具调用，不含已知凭据。HTML 和 PDF 中包含消息里的图片，单张最大 10 MB，合计最大 40 MB；其他文件只列出名称。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">格式</th><th scope="col">说明</th><th scope="col">命令</th></tr></thead>
+<tbody>
+<tr><th scope="row">Markdown</th><td>纯文本，适合笔记和其他程序</td><td><code translate="no">openprogram sessions export ID</code></td></tr>
+<tr><th scope="row">HTML</th><td>一个文件，任何浏览器都能打开</td><td><code translate="no">--format html</code></td></tr>
+<tr><th scope="row">PDF</th><td>适合打印和邮件。由已安装的 Chrome、Edge 或 Chromium 生成，不打开窗口；没有这些浏览器或未能生成时，App 会打开打印对话框，也可以保存为 PDF</td><td><code translate="no">--format pdf</code></td></tr>
+</tbody>
+</table>
+<p>在消息框和终端聊天中，<code translate="no">/export</code> 作用相同：<code translate="no">/export pdf</code>；在终端中还可以指定文件名：<code translate="no">/export plan.html</code>。在 iOS 应用中，<code translate="no">/export</code> 会询问格式，然后打开系统分享菜单。</p>
+<p class="next"><a href="other-devices.zh.html">在其他设备上使用 OpenProgram</a> · <a href="web.zh.html">网页界面</a> · <a href="../server/backup.zh.html">备份</a></p>

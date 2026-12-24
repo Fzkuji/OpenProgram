@@ -46,7 +46,7 @@ MODES = (CODE_AND_CONVERSATION, CONVERSATION, CODE)
 JOB_RUNNING_MESSAGE = "A background task started in this conversation is still running."
 NO_CODE_RESTORE_MESSAGE = "Code can no longer be restored to this message."
 ARCHIVED_MESSAGE = "An archived conversation can't be rewound."
-_WRITE_TOOLS = {"write", "edit", "apply_patch", "notebook_edit"}
+_WRITE_TOOLS = {"write", "edit", "apply_patch", "notebook_edit", "translate_document"}
 
 
 def _active_chain(index, down_to: str | None = None) -> list:

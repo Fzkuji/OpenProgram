@@ -3,7 +3,7 @@
 /**
  * History, organised by project. Left rail: the projects, grouped like the
  * sidebar (Pinned → Active → Collapsible Hidden). Right: the selected
- * project's Chats, Workbenches, Memory, Settings and Info. Same-page
+ * project's Chats, Board, Workbenches, Memory, Settings and Info. Same-page
  * switching, synced to `?project=&tab=` URL parameters.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -50,6 +50,7 @@ import { generateAllProjectLogos, generateProjectLogo, useProjectLogoCapabilitie
 import { ProjectEditor, type EditableProject } from "@/components/sidebar/projects/project-editor";
 import { ProjectIcon } from "./project-icon";
 import { Button } from "@/components/ui/button";
+import { ProjectBoard } from "./board/project-board";
 import { ProjectWorkbenches } from "@/components/workbench/project-workbenches";
 import { CHOSEN_OPTION, SECTION_BAR, SECTION_GROOVE, SECTION_OPTION } from "@/components/ui/capsule";
 import { SectionSlide } from "@/components/ui/section-slide";
@@ -61,8 +62,11 @@ import { conversationRows } from "@/lib/session-store/conversation-table";
 import { activityTs } from "@/lib/session-store/conversation-views";
 import { PermissionsSection } from "./permissions-section";
 import { ComputerUseAppsSection } from "./computer-use-apps-section";
+import { KnowledgeUseSection } from "@/components/knowledge/knowledge-use-section";
 import { RuleFilesSection } from "./rule-files-section";
 import { ProjectConfigSection } from "./project-config-section";
+import { CommandsSection } from "./commands-section";
+import { FolderTrustRow } from "@/components/folder-trust/folder-trust-row";
 import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
 import {
   buildHistoryUrl,
@@ -93,7 +97,7 @@ interface Project extends EditableProject {
 /** The History page's project rail; its header shows the toggle. */
 export const PROJECTS_RAIL = "projects";
 
-const PROJECT_TABS: ProjectTab[] = ["chats", "workbenches", "memory", "settings", "info"];
+const PROJECT_TABS: ProjectTab[] = ["chats", "board", "workbenches", "memory", "settings", "info"];
 
 /** Settings and Info scroll inside the panel, under fixed head and tabs, on
     the Settings page's blocks and the Chats tab's 24px edge. */
@@ -825,6 +829,8 @@ export function ProjectsPage({
                     >
                       {tk === "chats"
                         ? <>{text("Chats", "会话")} <span className={shared.tabCountQuiet}>{projectChatCount(selected)}</span></>
+                        : tk === "board"
+                        ? text("Board", "看板")
                         : tk === "workbenches"
                           ? text("Workbenches", "工作台")
                           : tk === "memory"
@@ -858,6 +864,8 @@ export function ProjectsPage({
                   />
                 )}
 
+                {tab === "board" && <ProjectBoard key={selected.id} projectId={selected.id} query={query} />}
+
                 {tab === "workbenches" && (
                   selectedProblem === "missing" ? (
                     <ManageEmptyState
@@ -888,7 +896,10 @@ export function ProjectsPage({
                 {tab === "settings" && (
                   <div className={TAB_SCROLL}>
                     <ProjectConfigSection projectId={selected.id} />
+                    {selected.is_default ? null : <CommandsSection projectId={selected.id} />}
+                    {selected.is_default ? null : <FolderTrustRow key={selected.id} target={{ project_id: selected.id }} />}
                     <RuleFilesSection projectId={selected.id} />
+                    <KnowledgeUseSection key={`knowledge-${selected.id}`} kind="projects" member={selected.id} />
                     <ComputerUseAppsSection projectId={selected.id} />
                     <PermissionsSection projectId={selected.id} />
                   </div>

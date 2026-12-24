@@ -27,6 +27,7 @@ import { BrowserResourceProjection } from "@/lib/browser/browser-resource-projec
 import { usePathname } from "next/navigation";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { ContextCommitTimeline } from "./context-commit-timeline";
 import {
   sidebarNavIconClass,
@@ -99,7 +100,9 @@ export const RightSidebar = memo(function RightSidebar() {
   const storedView = viewOf(useSessionStore((s) => s.rightDock.view));
   const nodeSelected = useSessionStore((s) => s.nodeSelected);
   const isNodeView = storedView === VIEW_DETAIL || storedView === VIEW_CONTEXT;
-  const view = isNodeView && !nodeSelected ? VIEW_FILES : storedView;
+  // The simple view has no Activity; the stored view holds again in the full one.
+  const simple = useSimpleView();
+  const view = (isNodeView && !nodeSelected) || (simple && storedView === VIEW_RUNNING) ? VIEW_FILES : storedView;
   const setRightDockOpen = useSessionStore((s) => s.setRightDockOpen);
   const setRightDockView = useSessionStore((s) => s.setRightDockView);
   const pathname = usePathname();
@@ -375,6 +378,7 @@ export const RightSidebar = memo(function RightSidebar() {
           <span className={sidebarNavLabelClass}>{text("Files", "文件")}</span>
         </div>
         <div
+          data-technical=""
           className={
             sidebarNavItemClass +
             " right-nav-item rail-row relative" +

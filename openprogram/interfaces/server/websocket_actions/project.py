@@ -891,6 +891,8 @@ async def handle_project_operation(ws, cmd: dict):
                 project = await asyncio.to_thread(
                     projects.create_project_worktree, project_id, cmd.get("path"), cmd.get("branch"),
                     progress=progress, cancel=cancel)
+                from openprogram.interfaces.server.routes.project_folder import prepare_worktree
+                await asyncio.to_thread(prepare_worktree, "", project.path, files_of=project_id)
             except projects.WorktreeStopped:
                 result["stopped"] = True
                 raise

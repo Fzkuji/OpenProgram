@@ -737,6 +737,25 @@ test("a slash command while a request waits is a command, not the reply", async 
   assert.equal(host.commands.length, 0, "no wait answer was posted");
 });
 
+test("while a protected form is open nothing typed in the box is sent, queued or steered", async () => {
+  host.sessions.pendingDecisions = [{ id: "d1", kind: "secure_input", sessionId: "A", executionId: "exec-A", expectedVersion: 3 }];
+  running();
+  for (const runningMessageMode of ["steer", "queue"]) {
+    await composer("hunter2", { runningMessageMode }).submit();
+  }
+  await composer("hunter2", { isRunning: false }).submit();
+  assert.equal(queueFor("A").length, 0);
+  assert.deepEqual([host.commands, host.frames, host.draftWrites], [[], [], []], "the text stays in the box");
+  // An older question of the same conversation would otherwise take the text as its answer.
+  host.sessions.pendingDecisions = [{ id: "q0", kind: "ask", sessionId: "A", executionId: "exec-A", expectedVersion: 3 },
+    ...host.sessions.pendingDecisions];
+  await composer("hunter2", { isRunning: false }).submit();
+  assert.deepEqual([host.commands, host.frames, host.draftWrites], [[], [], []]);
+  const probe = slashProbe();
+  await composer("/stop", { slash: probe.slash }).submit();
+  assert.equal(probe.calls.length, 1, "commands still run");
+});
+
 test("a command that could not run keeps the draft", async () => {
   const probe = slashProbe("failed");
   await composer("/compact", { slash: probe.slash, isRunning: false }).submit();

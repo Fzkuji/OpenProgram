@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import asyncio
 
+from openprogram.host._platform.disk_space import is_disk_full
+
 from .message_input import MessageRefused
 
 _log = logging.getLogger(__name__)
@@ -18,6 +20,9 @@ def _keep(session_id: str, raw: bytes, name: str, media_type: str | None = None)
     try:
         return hold(default_db()._session_dir(session_id), raw, name=name, type=media_type, attached=True)
     except (OSError, StoreError) as exc:
+        from openprogram.state import disk_room
+        if is_disk_full(exc):
+            raise MessageRefused(disk_room.CODE, f"The disk is full, so {name} cannot be saved") from exc
         raise MessageRefused("attachment_refused", f"Cannot save attachment: {name}") from exc
 
 

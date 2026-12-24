@@ -15,6 +15,7 @@ imports modules of this package for routes before it binds its port.
 - **`conversation_changes.py`** — Telling a conversation's windows that its resources list changed
 - **`desktop_link.py`** — The link between the core and the desktop windows a client keeps open
 - **`native_window.py`** — The native app window an Agent operates, for the conversation's preview
+- **`page_pdf.py`** — An HTML page printed to a PDF, by a browser that shows no window
 - **`pinned.py`** — Resources a person added to a conversation by hand
 - **`registry.py`** — Capability validation and dispatch; providers retain execution authority
 - **`session.py`** — Session-attributed resource uses reported by integrations, not host discovery

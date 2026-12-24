@@ -7,6 +7,7 @@ walk) and ``run_configure_menu`` (pick-loop) need the same metadata.
 from __future__ import annotations
 
 from openprogram.interfaces.cli.setup_sections.sections import (
+    run_view_section,
     run_providers_section,
     run_model_section,
     run_tools_section,
@@ -27,6 +28,10 @@ from openprogram.interfaces.cli.setup_sections.backend import run_backend_sectio
 # Advanced   = detail knobs with sane defaults, plus channel bots which
 #   are an opt-in "let external users talk to my agent" feature.
 _QUICKSTART_SECTIONS = [
+    ("view", "What you use OpenProgram for",
+     "Sets how much the windows show. The simple view tells steps in ordinary "
+     "words and leaves out branches, diffs and terminals.",
+     run_view_section),
     ("providers", "Connect LLM provider(s)",
      "Import existing CLI logins (Claude Code / Codex / Gemini / GH CLI), "
      "or add API keys. At least one provider is required.",
@@ -109,7 +114,7 @@ def _print_intro() -> None:
         body = Text()
         body.append("Welcome to OpenProgram.\n\n", style="bold bright_blue")
         body.append(
-            "  ▸ QuickStart — provider login, model, reasoning "
+            "  ▸ QuickStart — what you use it for, provider login, model, reasoning "
             "effort, optional chat channels\n"
             "  ▸ Advanced   — everything in QuickStart, plus tool toggles, "
             "skills, TTS, Web UI port, memory backend, profile, terminal "
@@ -131,7 +136,7 @@ def _print_intro() -> None:
         print("=" * 60)
         print("  OpenProgram setup")
         print("=" * 60)
-        print("  QuickStart — provider/model/effort/channels")
+        print("  QuickStart — view/provider/model/effort/channels")
         print("  Advanced   — + tools/skills/tts/ui/memory/profile/backend")
         print("All prompts use arrow keys + Enter.")
         print("Ctrl+C to exit; partial progress is saved.")
@@ -183,7 +188,7 @@ def _print_summary() -> None:
 def _mode_select() -> str | None:
     from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
     options = [
-        "QuickStart   — provider / model / effort / channels",
+        "QuickStart   — view / provider / model / effort / channels",
         "Advanced     — QuickStart + tools / skills / tts / ui / memory / profile / backend",
     ]
     picked = _choose_one("Setup mode:", options, options[0])

@@ -7,6 +7,8 @@ import {
   Bot,
   ChartNoAxesColumn,
   Brain,
+  Ellipsis,
+  HardDrive,
   History,
   Import,
   Keyboard,
@@ -16,6 +18,7 @@ import {
   RadioTower,
   Server,
   Search,
+  Share2,
   ShieldCheck,
   SlidersHorizontal,
   Workflow,
@@ -24,6 +27,7 @@ import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import styles from "./settings-page.module.css";
 import { useTranslation } from "@/lib/i18n";
+import { useHidePersonal, useSimpleView } from "@/lib/interface-view/store";
 import { ensureMachines } from "@/lib/machines/store";
 import { mobileBridge } from "@/lib/mobile/bridge";
 import { runPrefetchQueue } from "@/lib/settings/idle-slices";
@@ -32,11 +36,15 @@ import { prefetchSystemPage } from "@/lib/settings/system-page-queries";
 import { prefetchSettings } from "@/lib/prefs/settings-cache";
 import { versionsQuery } from "@/lib/settings/versions";
 import { ChromeIcon } from "../animated-icons";
+import { Button } from "../ui/button";
 import { ManagePageHeader } from "../ui/manage-page";
 import { RailGroupLabel, RailItem, RailSearch, RailSplit, RailToggle, SecondaryRail } from "../ui/secondary-rail";
 import { filterSettingsGroups } from "./settings-nav-search";
 
-export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "backup" | "hooks" | "general" | "permissions" | "appearance" | "versions";
+export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "shares" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "backup" | "storage" | "hooks" | "general" | "permissions" | "appearance" | "versions";
+
+/** Pages about how the Agent is wired, which the simple view lists on request. */
+const TECHNICAL_TABS: ReadonlySet<SettingsTab> = new Set(["features", "keyboard", "harnesses", "hooks", "search"]);
 
 /** Keeps the pre-rail storage key, `settingsNavOpen`. */
 const SETTINGS_RAIL = "settings";
@@ -83,6 +91,7 @@ export function SettingsTabsLayout({
     if (pathname.startsWith("/settings/harnesses")) return "harnesses";
     if (pathname.startsWith("/settings/search")) return "search";
     if (pathname.startsWith("/settings/machines")) return "machines";
+    if (pathname.startsWith("/settings/shares")) return "shares";
     if (pathname.startsWith("/settings/channels")) return "channels";
     if (pathname.startsWith("/settings/browser")) return "browser";
     if (pathname.startsWith("/settings/features")) return "features";
@@ -91,6 +100,7 @@ export function SettingsTabsLayout({
     if (pathname.startsWith("/settings/memory")) return "memory";
     if (pathname.startsWith("/settings/import")) return "import";
     if (pathname.startsWith("/settings/backup")) return "backup";
+    if (pathname.startsWith("/settings/storage")) return "storage";
     if (pathname.startsWith("/settings/permissions")) return "permissions";
     if (pathname.startsWith("/settings/hooks")) return "hooks";
     if (pathname.startsWith("/settings/general")) return "general";
@@ -130,6 +140,7 @@ export function SettingsTabsLayout({
       label: text("Computers and connections", "电脑与连接"),
       tabs: [
         { id: "machines" as const, href: "/settings/machines", label: t("settings.tab.machines"), Icon: Server },
+        { id: "shares" as const, href: "/settings/shares", label: t("settings.tab.shares"), Icon: Share2 },
         { id: "browser" as const, href: "/settings/browser", label: t("settings.tab.browser"), Icon: ChromeIcon },
         { id: "channels" as const, href: "/settings/channels", label: t("settings.tab.channels"), Icon: RadioTower },
       ],
@@ -139,12 +150,21 @@ export function SettingsTabsLayout({
       tabs: [
         { id: "import" as const, href: "/settings/import", label: t("settings.tab.import"), Icon: Import },
         { id: "backup" as const, href: "/settings/backup", label: t("settings.tab.backup"), Icon: ArchiveRestore },
+        { id: "storage" as const, href: "/settings/storage", label: t("settings.tab.storage"), Icon: HardDrive },
         { id: "versions" as const, href: "/settings/versions", label: t("settings.tab.versions"), Icon: History },
       ],
     },
   ];
 
-  const visibleGroups = filterSettingsGroups(groups, searchQuery);
+  // The simple view lists the ordinary pages, the open one, and with a
+  // search every page that matches; the last row lists all of them.
+  const simple = useSimpleView();
+  const [showAll, setShowAll] = useState(false);
+  const shortened = simple && !showAll && !searchQuery.trim();
+  const visibleGroups = filterSettingsGroups(groups, searchQuery)
+    .map((group) => shortened
+      ? { ...group, tabs: group.tabs.filter((tab) => tab.id === active || !TECHNICAL_TABS.has(tab.id)) } : group)
+    .filter((group) => group.tabs.length > 0);
 
   return (
     <div className="main">
@@ -186,6 +206,19 @@ export function SettingsTabsLayout({
                 ))}
               </Fragment>
             ))}
+            {shortened ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="mt-2 w-full justify-start overflow-hidden text-text-muted"
+                aria-label={text("Show all settings", "显示全部设置")}
+                onClick={() => setShowAll(true)}
+              >
+                <Ellipsis aria-hidden="true" />
+                <span className="truncate">{text("Show all settings", "显示全部设置")}</span>
+              </Button>
+            ) : null}
           </SecondaryRail>
           <div className="p-[0] min-w-0 min-h-0 flex flex-col">{children}</div>
         </RailSplit>
@@ -203,13 +236,14 @@ function PhoneSettingsProfile() {
     return () => window.clearTimeout(timer);
   }, []);
   const name = computer?.name || "OpenProgram";
-  const line = computer
+  const hidden = useHidePersonal();
+  const line = hidden ? text("Personal information hidden", "个人信息已隐藏") : computer
     ? computer.via === "lan" ? text("Same Wi-Fi", "同一 Wi-Fi") : text("Anywhere", "远程")
     : text("This computer", "本机");
   return (
     <div className="phone-settings-profile" aria-hidden="true">
-      <span className="phone-settings-avatar">{[...name.trim()][0]?.toUpperCase() ?? "?"}</span>
-      <span className="phone-settings-name">{name}</span>
+      <span className="phone-settings-avatar" data-personal="">{[...name.trim()][0]?.toUpperCase() ?? "?"}</span>
+      <span className="phone-settings-name" data-personal={computer?.name ? "" : undefined}>{name}</span>
       <span className="phone-settings-line">{line}</span>
     </div>
   );

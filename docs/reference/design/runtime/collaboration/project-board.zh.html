@@ -1,0 +1,46 @@
+<title>项目看板：设计</title>
+<meta name="description" content="项目任务的唯一记录、任务如何运行和结束，以及状态如何保持正确。">
+<meta name="covers" content="openprogram/programs/tools/planning/work_board openprogram/state/store/project/work_board.py openprogram/interfaces/server/routes/project_board.py">
+<h1>项目看板：设计</h1>
+<p>使用方法见<a href="../../../../capabilities/project-board.zh.html">项目看板</a>。本页列出组成部分以及它们之间的规则。</p>
+
+<h2>组成部分</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">职责</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">state/store/project/work_board.py</code></th><td>记录：每个项目一个 SQLite 文件，包含任务、顺序、依赖、事件、领取和限制。添加第一个任务时创建</td></tr>
+<tr><th scope="row"><code translate="no">work_board/tasks.py</code></th><td>不需要 Worker 的修改：添加、编辑、排序、拆分、移除、限制。拒绝以带代码的 <code translate="no">BoardError</code> 返回</td></tr>
+<tr><th scope="row"><code translate="no">work_board/runs.py</code></th><td>启动、结束、停止、验收、退回、队列和协调智能体</td></tr>
+<tr><th scope="row"><code translate="no">work_board/service.py</code></th><td>供客户端使用的唯一接口：<code translate="no">view</code> 和 <code translate="no">act</code>。把保存的状态转换为显示的状态</td></tr>
+<tr><th scope="row"><code translate="no">work_board_manage</code></th><td>以工具形式向智能体提供相同操作，作用于会话所属的项目。外部执行者的领取操作使用相同的任务</td></tr>
+</tbody>
+</table>
+<p>网页、终端界面和命令行调用 <code translate="no">/api/projects/ID/board</code>。每次修改都会发出主题 <code translate="no">project_board</code>，打开的窗口随后重新读取看板。</p>
+
+<h2>任务在哪里运行</h2>
+<table class="grid">
+<thead><tr><th scope="col">启动者</th><th scope="col">运行方式</th><th scope="col">结果去向</th></tr></thead>
+<tbody>
+<tr><th scope="row">用户，或自动启动</th><td>独立的会话，使用工作树管理器创建的工作树</td><td>看板</td></tr>
+<tr><th scope="row">智能体</th><td>该智能体的后台子智能体，使用它的权限和限制</td><td>看板，并通知该智能体</td></tr>
+<tr><th scope="row">自己接手任务的智能体</th><td>该智能体自己的会话</td><td>看板，在智能体报告时写入</td></tr>
+</tbody>
+</table>
+
+<h2>规则</h2>
+<ul>
+<li><strong>只启动一次</strong>：状态、依赖和运行中的任务数在标记启动的同一个事务中检查。两个窗口不能重复启动同一任务。</li>
+<li><strong>运行结束</strong>：钩子 <code translate="no">execution_terminal</code> 按会话查找任务，找到后才执行后续工作。Worker 停止期间忽略该钩子。</li>
+<li><strong>遗漏的结束</strong>：读取看板时，把运行中的任务与执行记录比较。这样可以在重启或删除会话后更正状态，Worker 启动时不做额外工作。同一次读取还会继续处理队列，收回已过期的认领，并把 Worker 结束时仍在打开会话的任务标记为已中断。</li>
+<li><strong>拆分的部分</strong>：已拆分的任务等待它的各个部分，各个部分等待原任务所等待的任务。会让某个部分等待其所属任务的依赖与其他循环一样被拒绝。</li>
+<li><strong>费用</strong>：同一看板的运行共用一个<a href="agent-collaboration.zh.html">子智能体限制</a>计数器，每次模型请求前检查。</li>
+<li><strong>验收</strong>：先合并；发生冲突时，项目和任务都保持原样。含有提交或改动的工作树不会自动删除（<code translate="no">holds_work</code>）；验收时，只有已合并或没有内容的工作树才会删除。</li>
+<li><strong>API 密钥</strong>：具有 <code translate="no">projects:write</code> 的密钥可以修改任务，但不能启动、停止、验收或修改限制，因为工作以计算机所有者的身份运行。即使开启自动启动，它添加、编辑或拆分的任务也会等待用户。认领接口拒绝修改看板正在运行的任务，也拒绝看板自用的元数据。</li>
+</ul>
+
+<h2>实现状态</h2>
+<ul>
+<li>iOS 应用没有看板，只显示任务的会话；网页的手机布局提供完整看板。</li>
+<li>外部智能体在一轮结束时报告用量，因此费用上限在该轮之前和之后有效，在该轮进行中无效。</li>
+<li>一个看板属于一个项目。没有跨项目视图，任务没有截止日期；这些由<a href="../../../../capabilities/reminders.zh.html">提醒</a>和定时任务提供。</li>
+</ul>

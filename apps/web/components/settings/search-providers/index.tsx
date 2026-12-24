@@ -5,11 +5,13 @@
  * Tavily, Exa, DuckDuckGo. Originally a 526-line single file;
  * split into one file per subcomponent for maintainability.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { LayoutGroup } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
 
 import { SettingsPage } from "../settings-ui";
+import { SchemaSettings } from "../sections/schema-settings";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import styles from "../providers/provider-pane.module.css";
 import { Button } from "@/components/ui/button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
@@ -38,6 +40,23 @@ export function SearchProvidersSection() {
   const [search, setSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [segment, setSegment] = useState<"backends" | "research">("backends");
+  // ?show=research opens that segment: links to the research settings come here.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("show") !== "research") return;
+    url.searchParams.delete("show");
+    window.history.replaceState(window.history.state, "", url);
+    setSegment("research");
+  }, []);
+  const subnav = (
+    <Tabs value={segment} onValueChange={(value) => setSegment(value as typeof segment)}>
+      <TabsList aria-label={text("Section", "分区")}>
+        <TabsTrigger value="backends" className="px-3">{text("Search backends", "搜索后端")}</TabsTrigger>
+        <TabsTrigger value="research" className="px-3">{text("Research", "研究")}</TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
 
   // Until a row is picked: the configured default, then the first available
   // backend, then the first row. Picking ``list[0]`` blindly lands on Tavily
@@ -91,9 +110,23 @@ export function SearchProvidersSection() {
 
   const selected = providers.find((p) => p.id === selectedId);
 
+  if (segment === "research") return (
+    <SettingsPage
+      title={t("settings.tab.search")}
+      description={text(
+        "For /research: a plan, a report with numbered sources, and what each research may spend at most. The change holds for the next one.",
+        "用于 /research：先计划，再写带编号来源的报告，并限制每次研究的用量。修改对下一次研究生效。",
+      )}
+      subnav={subnav}
+    >
+      <SchemaSettings group="Research" />
+    </SettingsPage>
+  );
+
   return (
     <SettingsPage
       title={t("settings.tab.search")}
+      subnav={subnav}
       description={text(
         "Pick which backend handles web_search calls. Most need an API key; DuckDuckGo needs none and answers when no other backend does.",
         "选择由哪个后端处理 web_search 调用。多数需要 API key；DuckDuckGo 不需要，其他后端都没有结果时用它。",

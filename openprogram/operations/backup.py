@@ -66,6 +66,7 @@ _log = logging.getLogger(__name__)
 # Keep this list in sync with docs/server/backup.html when it changes.
 INCLUDED: tuple[str, ...] = (
     "memory",  # memory workspace (core.md, topics, timeline, ...)
+    "knowledge",  # knowledge collections: their sources, notes and the text of their web pages
     "session_aliases.json",
     "config.json",  # main configuration
     "cli-config.json",
@@ -125,6 +126,9 @@ INCLUDED: tuple[str, ...] = (
     "sandboxes.sqlite",  # durable managed sandbox lease registry
     "object_store",  # local filesystem object storage blobs when local backend is active
     "extension-pins.json",  # extension supply-chain SHA-256 trust pins
+    "project-commands.json",  # the commands a person set for each project folder
+    "folder-trust.json",  # which folders' own files take effect, by the person's answer
+    "own-computers.json",  # what is shared with each paired computer, and what both had last
     "audit_siem_outbox.db",  # durable SIEM audit delivery outbox
 )
 
@@ -139,6 +143,7 @@ CREDENTIAL_ENTRIES: tuple[str, ...] = (
     "plugin-options",
     "web_push",
     "gateway",
+    "event_accounts.json",  # mailboxes, calendar addresses and tokens that event tasks read
     "api_keys.json",
     "api_keys.db",
     "secrets",
@@ -160,7 +165,10 @@ REGENERATED: tuple[str, ...] = (
     "file_operations.jsonl", "file_operations.lock",  # retry receipts, seven days
     "processes.db", "session-resources.db", "session-resources.changed", "active",  # what is running now
     "limit_continuations.json",  # conversations that go on when a usage limit resets
+    "translations",  # what unfinished translations of documents have done, fourteen days
+    "own-computers",  # conversations on their way to or from a paired computer, and what the last runs replaced
     "opened-files.json",  # files opened from the Explorer: paths of this computer, outside every project
+    "shares",  # links this computer serves and their copies: a restored one would open again
     "private-chats.json",  # sessions of ended private chats that are still to be deleted
     "state_adapter.db",  # pluggable local KV/lock/counter state cache
     "catalog.sqlite", "catalog.lock", "search.sqlite", "search.lock",  # made from conversations/ again
@@ -195,8 +203,9 @@ _MANIFEST_NAME = "backup-manifest.json"
 
 # Never archived, even if nested inside an included entry.
 # ``.trash`` holds deleted conversations that are being emptied, and
-# ``topics.sqlite`` the words of the Topic files beside it.
-_SKIP_NAMES = frozenset({"node_modules", "__pycache__", ".DS_Store", ".trash", "topics.sqlite"})
+# ``topics.sqlite`` the words of the Topic files beside it, and
+# ``knowledge-index.sqlite`` the passages of a collection's sources.
+_SKIP_NAMES = frozenset({"node_modules", "__pycache__", ".DS_Store", ".trash", "topics.sqlite", "knowledge-index.sqlite"})
 _SKIP_SUFFIXES = (".lock", ".pid", ".port", ".log", ".sock", "-wal", "-shm", "-journal")
 _SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _RECORD_NAME = "record.sqlite"  # a conversation, see openprogram.state.store.record

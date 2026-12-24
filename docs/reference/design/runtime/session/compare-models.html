@@ -1,0 +1,61 @@
+<title>Compared models</title>
+<meta name="description" content="How one message goes to several models: the turns, what is stored on the messages, and how one reply is taken over.">
+<meta name="covers" content="openprogram/runtime/conversation/comparison.py openprogram/interfaces/server/websocket_actions/compare.py apps/web/lib/chat/compare apps/web/components/chat/compare">
+<h1>Compared models</h1>
+<p>A message with the field <code translate="no">compare</code> is answered by two to four models. Use: <a href="../../../../models/compare-models.html">Compare models</a>.</p>
+
+<h2 id="turns">Turns</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Column</th><th scope="col">What runs</th></tr></thead>
+<tbody>
+<tr><th scope="row">First</th><td>An ordinary turn on the branch the message is sent to, with this column's model and effort. Draft, queue, attachments, project, private chat and acknowledgement are those of any message</td></tr>
+<tr><th scope="row">Each other</th><td>A turn on a new side branch (<code translate="no">side_branch</code>, <code translate="no">advance_head=False</code>): the same message after the same predecessor (<code translate="no">append_on_new_branch</code>). The branch is named after the model and stores its model and effort</td></tr>
+</tbody>
+</table>
+<p>So the run slot of each branch, cancellation, the usage ledger, recovery after a restart, deletion, export and the transcript publisher need nothing of their own.</p>
+<p>The columns start after the first turn is launched; one whose start fails keeps the reason, and the first is not affected. Until its turn is admitted a column reads as <code translate="no">running</code> (<code translate="no">comparison.starting</code>, held in the process), and a stop reaches it there.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">No other model takes over (<code translate="no">only_this_model</code>)</th><td>A reply of another model under this one's name would make the comparison wrong. Other credentials of the same provider are still tried</td></tr>
+<tr><th scope="row">Tools off, or the reading tools of the Agent (<code translate="no">tools_override</code>)</th><td>Turns that write would change the same files at the same time</td></tr>
+<tr><th scope="row">Memory is written from the first column only</th><td>The person said it once</td></tr>
+<tr><th scope="row">Every column gets the speed tier, application note and response format of the first (<code translate="no">_also_sent</code>), and none gets the open pages</th><td>Models that are asked different things cannot be compared</td></tr>
+<tr><th scope="row">A message with pictures is refused when a model reads none (<code translate="no">compare_pictures</code>)</th><td>The reply would be about a message that model did not see</td></tr>
+<tr><th scope="row">The effort is always explicit</th><td>A turn without one takes the conversation's, which another model may not have</td></tr>
+</tbody>
+</table>
+
+<h2 id="stored">Stored</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Where</th><th scope="col">What</th></tr></thead>
+<tbody>
+<tr><th scope="row">First column's message, <code translate="no">metadata.compare</code></th><td><code translate="no">id</code> (this message), <code translate="no">tools</code>, <code translate="no">columns</code> with <code translate="no">model</code>, <code translate="no">effort</code>, <code translate="no">msg_id</code>, <code translate="no">branch_id</code> and <code translate="no">error</code> of each, <code translate="no">taken</code> (place of the reply gone on from)</td></tr>
+<tr><th scope="row">Other columns' messages</th><td><code translate="no">id</code> and <code translate="no">tools</code></td></tr>
+<tr><th scope="row">Settings <code translate="no">compare.models</code>, <code translate="no">compare.tools</code></th><td>The last choice, offered first the next time; not written from a private chat</td></tr>
+</tbody>
+</table>
+<p>Status, times, tokens and cost are not stored again: <code translate="no">comparison.state</code> reads them from the messages, runs and usage of these columns, whatever the length of the conversation. A run that a restart cut off is followed to the turn that continues it: its reply, texts and usage are the column's. A reply that is not in the conversation is <code translate="no">gone</code>.</p>
+
+<h2 id="actions">Actions</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Action</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">compare_options</code></th><td>Models with price, picture support and efforts, the columns offered first, the tokens of the conversation. With <code translate="no">columns</code> also the models named there, enabled or not</td></tr>
+<tr><th scope="row"><code translate="no">compare_state</code></th><td>The columns, with <code translate="no">texts</code> also the replies. Without <code translate="no">message_id</code>, the newest comparison within the last 200 messages of the branch shown</td></tr>
+<tr><th scope="row"><code translate="no">compare_stop</code></th><td>Cancels one column's execution or all</td></tr>
+<tr><th scope="row"><code translate="no">compare_retry</code></th><td>A new turn on a new branch in that column, also with another model. When the conversation stood at the replaced reply, the new branch is selected. The branch of a failed attempt is deleted, unless it holds the message that names the comparison or is the one shown. Asked twice at once, it runs once (<code translate="no">run_active</code>)</td></tr>
+<tr><th scope="row"><code translate="no">compare_take</code></th><td>Selects the column's branch and records <code translate="no">taken</code>. Model and effort are those of the branch</td></tr>
+</tbody>
+</table>
+<p>The broadcast <code translate="no">comparison_changed</code> names a comparison whose columns changed; a client that shows it reads the state again. The end of a turn is not broadcast this way: the web page reads the state every five seconds while a model answers.</p>
+
+<h2 id="clients">Clients</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Client</th><th scope="col">How it shows the columns</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web</th><td>Under the message (<code translate="no">comparison-columns.tsx</code>). The column on the branch shown draws the conversation's own row; another one reads its branch as the view of a sub-agent does. The ordinary reply row is hidden while the columns are open</td></tr>
+<tr><th scope="row">Terminal, command line</th><td>Ask for the state with the texts once a second while a model answers</td></tr>
+<tr><th scope="row">iOS</th><td>The branch shown, as an ordinary reply</td></tr>
+</tbody>
+</table>

@@ -20,10 +20,13 @@ import { useChatFilesHere, useProjectFolderHere } from "@/lib/files/files-here";
 import { OpenInEditorButton, useOpenInEditor, type EditorTarget } from "../open-in-editor";
 import { openHtmlPage, projectFileAbsolutePath } from "@/lib/files/open-html-page";
 import { fileName, isAbsolutePath } from "@/lib/files/prose-file-paths";
+import { parsePlace, placeText, type Place } from "@/lib/files/file-place";
 import { rawFileUrl, absRawFileUrl } from "@/lib/files/files-shared";
 import { convertOfficeDocument } from "@/lib/documents/office-editor";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { OfficeContent } from "./office-content";
 import { OfficeSurface } from "./office-surface";
+import { useDocumentRequests } from "./document-requests";
 import { convertRasterToPng } from "@/lib/documents/raster-format";
 import { PdfSurface } from "./pdf-surface";
 import { RasterSurface } from "./raster-surface";
@@ -84,6 +87,7 @@ interface PromptDialogState {
 }
 
 function DocumentToolbarActions({
+  requestItems,
   showConvertOffice,
   officeFormat,
   convertOfficeDisabled,
@@ -106,6 +110,8 @@ function DocumentToolbarActions({
   historyOpen,
   onToggleHistory,
 }: {
+  /** Asking for a change and a translation (document-requests.tsx). */
+  requestItems: MoreItem[];
   showConvertOffice: boolean;
   officeFormat?: string;
   convertOfficeDisabled: boolean;
@@ -159,6 +165,7 @@ function DocumentToolbarActions({
     });
   }
   if (!secondaryInline) {
+    overflowItems.push(...requestItems);
     const hasConvert = overflowItems.length > 0;
     overflowItems.push({
       key: "refresh",
@@ -221,6 +228,10 @@ function DocumentToolbarActions({
       <div className="ml-auto flex shrink-0 items-center gap-1 md:ml-0">
         {secondaryInline && (
           <>
+            {requestItems.map(({ key, label, icon: Icon, checked, disabled, onSelect }) => <button key={key} type="button" className={styles.iconButton}
+              disabled={disabled} aria-pressed={checked} aria-label={label} data-tip={label} onClick={onSelect}>
+              {Icon ? <Icon size={14} aria-hidden /> : null}<span className="sr-only">{label}</span>
+            </button>)}
             <button type="button" className={styles.iconButton} disabled={refreshDisabled}
               aria-label={text("Refresh", "刷新")} data-tip={text("Refresh", "刷新")}
               onClick={onRefresh} {...refreshIconHandlers}>
@@ -319,13 +330,22 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const selectionRequest = useRef(0);
   const sectionNavigationRef = useRef(sectionNavigation);
   useEffect(() => { sectionNavigationRef.current = sectionNavigation; }, [sectionNavigation]);
+  // The place a link names (a page, a slide, a sheet and row): the reader goes there, or its number is shown.
+  const [place, setPlace] = useState<{ file: string; sequence: number; at: Place } | null>(null);
+  const placeFile = `${projectId}\n${path}\n${sessionId ?? ""}`;
+  const shownPlace = place?.file === placeFile ? place : null;
+  const shownCell = useMemo(() => (shownPlace?.at.cell ? { at: shownPlace.at.cell } : undefined), [shownPlace]);
   const answerSectionRequest = useEffectEvent(() => {
     if (!sectionNavigation) return;
     selectionRequest.current++;
     setSelected(null);
     setMode(restingMode);
     if (!state.snapshot && state.status === "error") sectionNavigation.consume(sectionNavigation.request.sequence);
-    if (!isMarkdownPath(path) || state.snapshot?.binary) {
+    const at = parsePlace(sectionNavigation.request.fragment);
+    if (at) {
+      setPlace({ file: placeFile, sequence: sectionNavigation.request.sequence, at });
+      sectionNavigation.consume(sectionNavigation.request.sequence);
+    } else if (!isMarkdownPath(path) || state.snapshot?.binary) {
       setError(text("Section not found.", "未找到章节。"));
       sectionNavigation.consume(sectionNavigation.request.sequence);
     }
@@ -449,6 +469,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     const absolute = readOnly ? path : await projectFileAbsolutePath(projectId, path);
     return absolute && isAbsolutePath(absolute) ? absolute : null;
   }
+
+  const documentRequests = useDocumentRequests({ controller, state, projectId, path, sessionId, readOnly, savedPath: savedDiskPath,
+    openedFrom: previewSessionId ?? sessionId, active: (isOffice || isPdf) && !selected, report: (problem) => setError(problem || null) });
 
   // Another program and a page read the file from this computer's disk.
   const folderHere = useProjectFolderHere(projectId);
@@ -678,6 +701,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         <span className={styles.sep} aria-hidden />
       </div>}
       <DocumentToolbarActions
+        requestItems={documentRequests.items}
         showConvertOffice={!readOnly && Boolean(office?.conversionRequired) && !selected}
         officeFormat={office?.format}
         convertOfficeDisabled={!currentBytes || converting}
@@ -701,7 +725,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         onToggleHistory={() => { if (historyOpen) setHistoryOpen(false); else void openHistory(); }}
       />
     </PreviewToolbar>
-    {state.externalChanged && <div className={styles.updateNotice} role="status">
+    {documentRequests.bar}
+    {documentRequests.dialog}
+    {state.externalChanged && !documentRequests.followed && <div className={styles.updateNotice} role="status">
       {text("File changed. Refresh to load the latest version.", "文件已修改。点击刷新加载最新版本。")}
       {controller.hasLocalChanges() && <span>{text("Your local edits are preserved.", "本地编辑已保留。")}</span>}
     </div>}
@@ -713,6 +739,10 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         <button type="button" className={BUTTON} disabled={!state.draft} onClick={exportDraft}>{text("Export draft", "导出草稿")}</button>
         <button type="button" className={BUTTON} disabled={!state.draft} onClick={() => void discard()}>{text("Discard draft", "丢弃草稿")}</button>
       </span>}
+    </div>}
+    {shownPlace && !(isPdf && shownPlace.at.page) && <div className={styles.subtoolbar} role="status">
+      <span>{text(`The link points to ${placeText(shownPlace.at, text)}.`, `链接指向${placeText(shownPlace.at, text)}。`)}</span>
+      <button type="button" className={styles.toolButton} onClick={() => setPlace(null)}>{text("Close", "关闭")}</button>
     </div>}
     {selected && <div className={styles.subtoolbar}>
       <span>{selected.disk ? text("Disk version", "磁盘版本") : text("History version", "历史版本")}</span>
@@ -797,7 +827,10 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         </Suspense>
       </div>}
 
-      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><OfficeSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" earlier /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
+      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} page={shownPlace?.at.page} pageSequence={shownPlace?.sequence} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload requests={documentRequests.requests} asking={documentRequests.asking} before={documentRequests.asking ? documentRequests.before : undefined} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="relative h-full min-h-0 overflow-hidden" hidden={Boolean(selected)}><div className="h-full min-h-0 overflow-auto" inert={documentRequests.asking}><OfficeSurface requests={documentRequests.requests} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} place={shownPlace?.at} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>
+        {/* The editor keeps its place behind the content that is picked from. */}
+        {documentRequests.asking && <div className="absolute inset-0 z-(--z-sticky) overflow-auto bg-(--bg-primary)"><OfficeContent key={state.editorRevision} controller={controller} bytes={currentBytes} path={path}
+          place={shownPlace?.at} requests={documentRequests.requests} asking before={documentRequests.before} /></div>}</div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" earlier /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
         snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? `${styles.splitPane} grid grid-cols-2 h-full min-h-0 overflow-hidden` : "h-full min-h-0 overflow-auto"}>
       {!isRaster && editorOpened && (!otherEncoding || isSvg) && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
         {fixedText && isSvg ? (
@@ -830,6 +863,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
             editedBytes.current = controller.currentDraft();
           } : undefined}
           inDocumentWindow
+          cell={shownCell}
           svgSource={isSvg ? content : undefined}
           snapshot={snapshot} sourceBlob={isMedia ? undefined : currentBytes} savedPath={savedImagePath} /> : null}
       </div>

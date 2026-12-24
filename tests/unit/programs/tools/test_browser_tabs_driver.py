@@ -142,6 +142,9 @@ class _Page:
     def title(self):
         return "Form"
 
+    def evaluate_handle(self, script):
+        return script
+
 
 def test_a_ref_whose_element_was_rendered_again_is_found_by_role_and_name(driver, monkeypatch):
     tab = tabs.Tab(id="t1", window_id="main", tab_id="a", roles={"e4": ("button", "Next")})
@@ -545,6 +548,28 @@ def test_a_script_on_an_element_runs_on_its_locator(driver, monkeypatch):
     assert driver._operate(tab, "evaluate", {"element": "e3", "script": "(el) => el.value"})["result"] == "v"
     assert driver._operate(tab, "evaluate", {"script": "1 + 1"})["result"] == "2"
     assert [item if isinstance(item, str) else item[0] for item in ran] == ["aria-ref=e3", "element", "page"]
+
+
+def test_a_document_an_agents_script_ran_in_is_known_until_the_next_one():
+    class _Same(_Page):
+        same = True
+
+        def evaluate(self, script, before):
+            if self.same is None:
+                raise RuntimeError("Execution context was destroyed")
+            return self.same
+
+    page, watch = _Same(), tabs._Watch(documents=2, first=2)
+    assert not tabs._still_scripted(page, watch)
+    watch.scripted = "the document"
+    assert tabs._still_scripted(page, watch)
+    page.same = None
+    assert not tabs._still_scripted(page, watch) and watch.scripted is None
+    # Run before the App was connected to again: only a new document clears it.
+    watch.scripted = True
+    assert tabs._still_scripted(page, watch)
+    watch.documents += 1
+    assert not tabs._still_scripted(page, watch)
 
 
 def test_a_list_of_actions_holds_its_tab_until_it_ends(driver, monkeypatch):

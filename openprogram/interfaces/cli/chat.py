@@ -962,6 +962,11 @@ def run_cli_chat(oneshot: str | None = None,
         agent_id=getattr(agent, "id", "") or "",
         session_id=session_id,
     )
+    from openprogram.interfaces.cli.commands.conversations.project_folder import notice
+    from openprogram.interfaces.cli.repl.handlers import _project_folder
+
+    if left_out := notice(str(_project_folder(session_id)), "/trust"):
+        console.print(left_out, style="yellow", markup=False)
 
     while True:
         try:

@@ -9,6 +9,7 @@ handler) carries it out. Keeps this module trivially testable.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -59,7 +60,9 @@ def invoke(
     if s.startswith("/"):
         s = s[1:]
     # Split off args from the (possibly tagged) head.
-    head, _, rest = s.partition(" ")
+    # The arguments can begin on the next line, as in a pasted question.
+    named = re.match(r"(\S+)(?:\s(.*))?\Z", s, re.DOTALL)
+    head, rest = (named[1], named[2] or "") if named else (s, "")
     if project is None and session_id:
         from openprogram.state.store.project.current import current_folder
 

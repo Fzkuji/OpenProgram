@@ -1,6 +1,10 @@
 /** The panel that has the input's place, opened by a command (commands/workCommands.ts). */
 import React from 'react';
 import { BackupPanel } from './BackupPanel.js';
+import { BoardPanel } from './BoardPanel.js';
+import { ComparePanel, type CompareChoice, type CompareView } from './ComparePanel.js';
+import { CommandsPanel } from './CommandsPanel.js';
+import { ComputersPanel } from './ComputersPanel.js';
 import { ImportPanel } from './ImportPanel.js';
 import type { PanelProps } from './panel.js';
 import type { GivesBack, Reloads } from './RewindPanel.js';
@@ -8,13 +12,23 @@ import { PreviewPanel } from './PreviewPanel.js';
 import { PullRequestsPanel } from './PullRequestsPanel.js';
 import { RewindPanel } from './RewindPanel.js';
 import { RunningPanel } from './RunningPanel.js';
+import { SharePanel } from './SharePanel.js';
+import { StoragePanel } from './StoragePanel.js';
 import { FinishSignInPanel, ServicesPanel } from './ServicesPanel.js';
+import { TrustPanel } from './TrustPanel.js';
 
 export type OpenPanel =
   | { kind: 'side_question' }
+  | { kind: 'compare'; view: CompareView; messageId?: string }
   | { kind: 'running' }
   | { kind: 'preview' }
+  | { kind: 'commands' }
+  | { kind: 'trust' }
   | { kind: 'backup' }
+  | { kind: 'computers'; moving?: boolean }
+  | { kind: 'board'; projectId: string }
+  | { kind: 'storage' }
+  | { kind: 'share' }
   | { kind: 'rewind' }
   | { kind: 'import' }
   | { kind: 'services'; name?: string }
@@ -23,14 +37,22 @@ export type OpenPanel =
 
 /** Every panel but the side question, whose state the screen holds. `write` puts
  *  text into the input, `giveBack` a message with its files, and `reload` reads the
- *  conversation again and keeps the line it is given. */
-export function PanelHost({ panel, write, giveBack, reload, ...props }: PanelProps & {
+ *  conversation again and keeps the line it is given; `open` shows another one. */
+export function PanelHost({ panel, write, giveBack, reload, open, compare, ...props }: PanelProps & {
   panel: Exclude<OpenPanel, { kind: 'side_question' }>; write: (text: string) => void; giveBack: GivesBack; reload: Reloads;
+  open: (sessionId: string) => void; compare: CompareChoice;
 }) {
   switch (panel.kind) {
+    case 'compare': return <ComparePanel {...props} {...compare} view={panel.view} messageId={panel.messageId} />;
     case 'running': return <RunningPanel {...props} />;
     case 'preview': return <PreviewPanel {...props} />;
+    case 'commands': return <CommandsPanel {...props} write={write} />;
+    case 'trust': return <TrustPanel {...props} />;
     case 'backup': return <BackupPanel {...props} />;
+    case 'computers': return <ComputersPanel {...props} moving={panel.moving} />;
+    case 'board': return <BoardPanel {...props} projectId={panel.projectId} write={write} open={open} />;
+    case 'share': return <SharePanel {...props} />;
+    case 'storage': return <StoragePanel {...props} />;
     case 'rewind': return props.sessionId ? <RewindPanel {...props} sessionId={props.sessionId} giveBack={giveBack} reload={reload} /> : null;
     case 'import': return <ImportPanel {...props} />;
     case 'services': return <ServicesPanel {...props} name={panel.name} />;

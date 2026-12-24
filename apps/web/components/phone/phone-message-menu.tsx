@@ -16,6 +16,7 @@ import { armNativePress, nativeMenus } from "@/lib/mobile/native-menu";
 import { Actions, ActionsButton, ActionsGroup, ActionsLabel } from "framework7-react";
 import { haptic } from "@/lib/mobile/bridge";
 import { useTranslation } from "@/lib/i18n";
+import { interfaceView } from "@/lib/interface-view/store";
 
 import { PhonePortal } from "./phone-portal";
 
@@ -40,6 +41,8 @@ export function actionsOf(message: HTMLElement): Action[] {
 
 /** The model that answered, and why Auto chose it, as the bar under the reply names it. */
 function modelOf(message: HTMLElement): string {
+  // The simple view does not draw that name under the reply either.
+  if (interfaceView().simple) return "";
   const named = [...message.querySelectorAll<HTMLElement>(".message-actions-footer .message-model")]
     .find((label) => label.closest(".message, .bot-row") === message);
   return named?.textContent?.trim() ?? "";

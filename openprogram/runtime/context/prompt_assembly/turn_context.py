@@ -75,8 +75,9 @@ MOVABLE_SECTIONS = ("environment", "chat_surface", "agents_md", "memory", "open_
 #: their calls are refused) come after the Pages. The deferred-tool catalog
 #: (``deferred_catalog``) comes last, after the memory section, so a change
 #: of one never moves the other. The devices computer_use can operate
-#: (``devices``) come before it.
-BESIDE_ONLY_SECTIONS = ("pages", "tool_availability", "devices", "deferred_catalog")
+#: (``devices``) come before it. The knowledge collections the conversation
+#: uses (``knowledge``) come after the tools it cannot use.
+BESIDE_ONLY_SECTIONS = ("pages", "tool_availability", "knowledge", "devices", "deferred_catalog")
 #: On a user node: why the ``session.context`` hooks were asked with it.
 SESSION_HOOKS_ASKED = "session_hooks_asked"
 #: The section that lists the tools this turn cannot use.
@@ -404,6 +405,9 @@ class Section:
 _LEADS = {
     "pages": ("These are the browser Pages open now. This replaces any earlier list of open Pages.",
               "No browser Pages are open now. Any earlier list of open Pages no longer applies."),
+    "knowledge": (
+        "These are the knowledge collections of this conversation. This replaces any earlier list of them.",
+        "This conversation uses no knowledge collection now. Any earlier list of them no longer applies."),
     TOOL_AVAILABILITY: (
         "These tools stay listed but cannot be used now; a call of one is refused. "
         "This replaces any earlier list of unavailable tools.",

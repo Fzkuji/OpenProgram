@@ -27,6 +27,7 @@ export function branchSettingsPatch(
     fast: settings.service_tier === "priority",
     fastByModel: sameBranch ? { ...(current.fastByModel ?? {}) } : {},
     sandbox: typeof settings.sandbox === "boolean" ? settings.sandbox : undefined,
+    knowledge: Array.isArray(settings.knowledge) ? settings.knowledge.filter((id): id is string => typeof id === "string") : undefined,
     // A missing permission snapshot must not inherit a different branch's bypass.
     ...(permission ?? (sameBranch || (known && current.permission_version !== undefined) ? {} : { permission_mode: "", effective_permission: undefined, permission_version: 0 })),
   };
@@ -50,6 +51,7 @@ export function storedBranchSettings(settings: Record<string, unknown>): Record<
     web_search: settings.web_search,
     service_tier: settings.service_tier,
     sandbox: settings.sandbox_enabled,
+    knowledge: settings.knowledge,
     ...(state && typeof state === "object" ? { permission_mode: state.mode, permission_version: state.version } : {}),
   };
 }

@@ -189,19 +189,22 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 </details>
 
 <h2 id="data-and-removal">移除</h2>
+<p><code translate="no">openprogram uninstall</code> 移除终端安装：停止后台服务并取消登录时启动，让已接入的应用恢复自己的设置，然后移除命令和已下载的版本（仍有 App 使用这些版本时会保留）。</p>
+<p>它会询问是否保留数据，并写出所在的文件夹；默认保留，只加 <code translate="no">--yes</code> 时也会保留。删除数据需要输入 <code translate="no">DELETE</code>，或使用 <code translate="no">--remove-data</code>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">安装方式</th><th scope="col">删除</th></tr></thead>
 <tbody>
-<tr><th scope="row">先断开已接入的应用</th><td>运行 <code translate="no">openprogram gateway disconnect-all</code>：Claude Desktop、Claude Code 和其他接入 OpenProgram 模型的应用会恢复自己的设置和登录。卸载 Windows App 时会自动完成这一步</td></tr>
+<tr><th scope="row">先断开已接入的应用</th><td>运行 <code translate="no">openprogram gateway disconnect-all</code>：Claude Desktop、Claude Code 和其他接入 OpenProgram 模型的应用会恢复自己的设置和登录。<code translate="no">openprogram uninstall</code> 和卸载 Windows App 时会自动完成这一步</td></tr>
 <tr><th scope="row">macOS App</th><td><code translate="no">OpenProgram.app</code></td></tr>
-<tr><th scope="row">Windows App</th><td>在<strong>已安装的应用</strong>中卸载。卸载时会询问是否同时删除 <code translate="no">%APPDATA%\openprogram-desktop</code>。未保存的文件修改、未发送的消息、书签、外观和 App 的其他偏好设置、浏览历史以及浏览器标签页里的登录状态只保存在这里。同一用户安装的另一个 OpenProgram App 也使用这个文件夹。默认选“否”，静默卸载会保留这个文件夹。资源管理器菜单中的<strong>用 OpenProgram 打开</strong>和登录启动项会被移除。</td></tr>
+<tr><th scope="row">Windows App</th><td>在<strong>已安装的应用</strong>中卸载。卸载时会询问是否保留 <code translate="no">%USERPROFILE%\.openprogram</code> 中的数据，再次确认后才会删除；另一个安装还在使用这个文件夹时不询问，直接保留。有应用未能断开时也会保留并给出提示。所有默认选项都会保留数据，静默卸载也是如此。资源管理器菜单中的<strong>用 OpenProgram 打开</strong>和登录启动项会被移除</td></tr>
+<tr><th scope="row">Windows 上 App 自己的文件夹</th><td>卸载程序还会询问是否删除 <code translate="no">%APPDATA%\openprogram-desktop</code>。未保存的文件修改、未发送的消息、书签、外观和 App 的其他偏好设置、浏览历史以及浏览器标签页里的登录状态只保存在这里。同一用户安装的另一个 OpenProgram App 也使用这个文件夹。</td></tr>
 <tr><th scope="row">Linux deb</th><td><code translate="no">sudo apt remove openprogram-desktop</code></td></tr>
 <tr><th scope="row">Linux AppImage</th><td><code translate="no">.AppImage</code> 文件</td></tr>
-<tr><th scope="row">macOS、Linux 终端安装</th><td><code translate="no">~/.local/bin/openprogram</code> 和 <code translate="no">~/.openprogram/runtime/cli</code></td></tr>
-<tr><th scope="row">Windows 终端安装</th><td>先运行 <code translate="no">openprogram worker uninstall</code>，再运行 <code translate="no">openprogram stop</code>。删除 <code translate="no">%LOCALAPPDATA%\OpenProgram\bin</code> 和 <code translate="no">%USERPROFILE%\.openprogram\runtime</code>，并把前一个文件夹从用户 <code translate="no">PATH</code> 中去掉。Windows App 还装着时保留 <code translate="no">runtime</code>：它从同一个文件夹运行。</td></tr>
-<tr><th scope="row">用户数据</th><td>备份后显式清除 <code translate="no">~/.openprogram</code></td></tr>
+<tr><th scope="row">macOS、Linux 终端安装</th><td><code translate="no">openprogram uninstall</code></td></tr>
+<tr><th scope="row">Windows 终端安装</th><td><code translate="no">openprogram uninstall</code>。命令本身从 <code translate="no">%USERPROFILE%\.openprogram\runtime</code> 中的版本运行，所以它们在命令结束几秒后删除；Windows App 还装着时会保留，它从同一个文件夹运行。</td></tr>
+<tr><th scope="row">用户数据</th><td><code translate="no">openprogram uninstall --remove-data</code>；如果 App 没有自己的命令，请在移除 App 之前运行。也可以<a href="../server/backup.zh.html">备份</a>后自行删除 <code translate="no">~/.openprogram</code></td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">~/.openprogram</code> 存放配置、会话、日志、Program 和缓存。替换或移除应用不会删除它。</p>
+<p class="note"><code translate="no">~/.openprogram</code> 存放配置、会话、日志、Program 和缓存。替换应用不会删除它，移除应用时只有在你确认后才会删除。其他 <a href="profiles.zh.html">profile</a> 的文件夹始终保留。<a href="../server/storage.zh.html">存储</a>页显示其中的内容。</p>
 
 <p class="next"><a href="upgrade.zh.html">升级</a> · <a href="profiles.zh.html">多实例与 Profile</a>：隔离的状态目录</p>

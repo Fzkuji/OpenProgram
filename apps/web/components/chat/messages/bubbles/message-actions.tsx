@@ -11,7 +11,7 @@ import { useActionIconAnimation } from "./use-action-icon-animation";
  * then per role: a user message has Edit (a new version of the message,
  * files untouched), Rewind to here (lib/chat/rewind/rewind-actions.ts) and
  * Fork from here; a reply has
- * Read aloud (lib/voice/read-aloud.ts), Regenerate and Pin as chapter (which pins the turn above it: the pin is
+ * Read aloud (lib/voice/read-aloud.ts), Share up to here (a link, lib/share/shared-links.ts), Add to a collection (a note, lib/knowledge/note-from-reply.ts), Regenerate and Pin as chapter (which pins the turn above it: the pin is
  * stored on that turn's user message, lib/chat/transcript/chapter-pin.ts);
  * last the `< N/M >` sibling-version navigator. Quoting is the
  * text selection's (editing/quote-to-chat.tsx); copying the conversation
@@ -31,7 +31,7 @@ import {
 } from "react";
 
 import { selectRow, selectViewRows, useSessionStore, type ChatMsg } from "@/lib/session-store";
-import { useTranslation } from "@/lib/i18n";
+import { translateText, useTranslation } from "@/lib/i18n";
 import { showToast } from "@/lib/format-utils/toast";
 import { copyText } from "@/lib/clipboard";
 import { copiedParts, rememberCopiedMessage } from "@/lib/chat/clipboard/copied-message";
@@ -47,7 +47,7 @@ import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { formatMessageTimestampParts } from "@/lib/chat/transcript/message-time";
 import { turnUserMessageId } from "@/lib/chat/transcript/chapter";
 import { setTurnChapter } from "@/lib/chat/transcript/chapter-pin";
-import { GitFork, Square, Volume2 } from "lucide-react";
+import { BookPlus, GitFork, Share, Square, Volume2 } from "lucide-react";
 import { toggleReading, useReadAloud } from "@/lib/voice/read-aloud";
 import {
   BookmarkIcon,
@@ -57,8 +57,13 @@ import {
   SquarePenIcon,
   UndoIcon,
 } from "@/components/animated-icons";
+import { useSimpleView } from "@/lib/interface-view/store";
+import { openReplyNote } from "@/lib/knowledge/note-from-reply";
+import { openShareDialog } from "@/lib/share/shared-links";
+import { isLive } from "@/lib/chat/transcript/model/row-status";
 import { useRowSessionId } from "../list/transcript-view-scope";
 import { errorDetailText } from "@/lib/net/error-text";
+import { diskFullRefusal } from "@/lib/settings/disk-full";
 import { useQuery } from "@tanstack/react-query";
 import { answeredBy, autoLabel, autoReason, classLabel } from "@/lib/models/auto-model";
 import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
@@ -82,6 +87,8 @@ export const SVG = {
   undo: <UndoIcon />,
   fork: <GitFork aria-hidden />,
   pin: <BookmarkIcon />,
+  share: <Share aria-hidden />,
+  note: <BookPlus aria-hidden />,
   speak: <Volume2 aria-hidden />,
   stopSpeaking: <Square aria-hidden />,
   chevL: (
@@ -106,6 +113,7 @@ const SYMBOLS = new Map<unknown, string>([
   [SVG.undo, "arrow.uturn.backward"],
   [SVG.fork, "arrow.triangle.branch"],
   [SVG.pin, "bookmark"],
+  [SVG.share, "square.and.arrow.up"],
   [SVG.speak, "speaker.wave.2"],
   [SVG.stopSpeaking, "stop"],
 ]);
@@ -118,8 +126,8 @@ function postJson(url: string, body: unknown): Promise<unknown> {
   }).then((r) => {
     if (!r.ok) {
       return r.json().then((e) => {
-        const reply = e as { error?: unknown; detail?: unknown } | null;
-        throw new Error(errorDetailText(reply?.error ?? reply?.detail, r.statusText));
+        const reply = e as { error?: unknown; detail?: unknown; code?: unknown } | null;
+        throw new Error(diskFullRefusal(reply?.code, translateText) ?? errorDetailText(reply?.error ?? reply?.detail, r.statusText));
       });
     }
     return r.json();
@@ -243,7 +251,7 @@ function ModelName({ modelRef, autoChoice, failed }: { modelRef: string; autoCho
   const detail = autoChoice ? tr(`${why}. ${modelRef}, class ${classLabel(autoChoice.tier, tr)}`, `${why}。${modelRef}，等级：${classLabel(autoChoice.tier, tr)}`) : modelRef;
   return (
     <HoverTip label={<TipBody title={failed ? tr(`Sent to ${by.name}`, `已发给 ${by.name}`) : tr(`Answered by ${by.name}`, `由 ${by.name} 回答`)} detail={detail} />}>
-      <span className="message-model" data-message-model={modelRef} tabIndex={0}>{why ? `${by.name} · ${why}` : by.name}</span>
+      <span className="message-model" data-technical="" data-message-model={modelRef} tabIndex={0}>{why ? `${by.name} · ${why}` : by.name}</span>
     </HoverTip>
   );
 }
@@ -299,6 +307,8 @@ export function MessageActions({
 }) {
   const { text: tr } = useTranslation();
   const sessionId = useRowSessionId(sessionIdOverride);
+  const simple = useSimpleView();
+  const isPrivate = useSessionStore((s) => Boolean(sessionId && s.conversations?.[sessionId]?.private));
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   // The server refuses a retry while a turn runs. One boolean, so the frames
@@ -403,7 +413,10 @@ export function MessageActions({
       });
   }
 
-  const total = msg.siblingTotal ?? 0;
+  // The other models of a comparison are versions of its message too: they
+  // are switched in its columns (compare/comparison-columns.tsx).
+  const versions = msg.siblingTotal ?? 0;
+  const total = msg.compare && versions <= (msg.compare.columns?.length ?? 4) ? 0 : versions;
   const idx = msg.siblingIndex ?? 0;
 
   return (
@@ -429,7 +442,8 @@ export function MessageActions({
           onClick={retry}
         />
       ) : null}
-      {turnUserId ? (
+      {/* A chapter that is pinned can be unpinned in either view. */}
+      {turnUserId && (!simple || chapterPinned) ? (
         <ActionButton
           icon={SVG.pin}
           title={chapterPinned ? tr("Unpin chapter", "取消章节") : tr("Pin as chapter", "钉为章节")}
@@ -450,12 +464,28 @@ export function MessageActions({
         />
       ) : null}
       {rewindable ? <RewindButton sessionId={sessionId!} msg={msg} /> : null}
-      {sent && !forkCause ? (
+      {sent && !forkCause && !simple ? (
         <ActionButton
           icon={SVG.fork}
           title={tr("Fork from here", "从这里分叉")}
           detail={tr("Starts a new conversation from this point. This one stays as it is.", "从这里开启新对话，这段对话保持不变。")}
           onClick={() => void forkFromMessage(sessionId!, msg.id)}
+        />
+      ) : null}
+      {msg.role === "assistant" && sessionId && !isPrivate && !isLive(msg.status) ? (
+        <ActionButton
+          icon={SVG.share}
+          title={tr("Share up to here", "分享到此处")}
+          detail={tr("A link to a copy of the conversation up to this reply.", "生成一个链接，打开截至这条回复的会话副本。")}
+          onClick={() => openShareDialog({ kind: "conversation", sessionId, messageId: msg.id })}
+        />
+      ) : null}
+      {msg.role === "assistant" && sessionId && !isPrivate && !isLive(msg.status) && msg.content?.trim() ? (
+        <ActionButton
+          icon={SVG.note}
+          title={tr("Add to a collection", "添加到知识库")}
+          detail={tr("Keeps this reply as a note that conversations can search.", "把这条回复保存为会话可以搜索的笔记。")}
+          onClick={() => openReplyNote(copiedParts(msg.content || "").text)}
         />
       ) : null}
       {total > 1 ? (

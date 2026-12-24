@@ -757,7 +757,7 @@ function PhoneProjects() {
           <List strong inset dividersIos>
             <ListItem link title={text("Tasks", "任务")} onClick={() => navigate("/tasks")} />
             <ListItem link title={t("nav.agents")} onClick={() => navigate("/agents")} />
-            <ListItem link title={text("Programs & Skills", "程序与技能")} onClick={() => navigate("/programs")} />
+            <ListItem link title={text("Programs, Skills & Knowledge", "程序、技能与知识库")} onClick={() => navigate("/programs")} />
             <ListItem link title={text("Applications", "应用")} onClick={() => navigate("/applications")} />
             <ListItem link title={text("Memory", "记忆")} onClick={() => navigate("/memory")} />
             {!mobileBridge() ? (

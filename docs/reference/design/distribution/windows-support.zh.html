@@ -125,7 +125,7 @@
 <tr><th scope="row">继承的句柄</th><td>Node 启动 launcher 时打开了句柄继承，所以它先关掉除标准句柄以外所有继承来的句柄。否则 App 的 DevTools 监听 socket 会在 Worker 的整个生命里一直开着，重新打开的 App 拿不到这个端口</td></tr>
 <tr><th scope="row">从终端安装种子</th><td>Windows 的 <code translate="no">tar.exe</code> 按 ANSI 代码页读参数，所以安装程序在目标目录里运行它，只给它一条到压缩包的 ASCII 相对路径；profile 文件夹含代码页之外的字符（英文 Windows 上的中文用户名）也能正常解包，装好后留在 PATH 上的 <code translate="no">openprogram</code> 命令在这样的文件夹里、任何控制台代码页下都能运行。<code translate="no">tar.exe</code> 按 <code translate="no">System32</code> 路径调用</td></tr>
 <tr><th scope="row">安装钩子</th><td>全新安装在安装前不运行 PowerShell。覆盖一个有 <code translate="no">OpenProgram.exe</code> 和 <code translate="no">resources\app.asar</code> 的安装时，先停掉其下的进程，只有它们一直不退才中止安装。每个钩子把脚本文本交给 <code translate="no">powershell.exe -Command</code>，路径放在环境变量里：执行策略只管脚本文件，而组策略设的执行策略 <code translate="no">-ExecutionPolicy Bypass</code> 也绕不过。发布门禁在只允许签名脚本的组策略下安装</td></tr>
-<tr><th scope="row">卸载</th><td>卸载 App 时先请 Worker 停止，再移除它的登录任务；升级和重装两样都不做。状态文件夹原样保留：对话、设置和版本库。Worker 停不下来也不阻止卸载，原地运行的卸载程序自身不在被结束的进程之内</td></tr>
+<tr><th scope="row">卸载</th><td>卸载 App 时先请 Worker 停止，再移除它的登录任务；升级和重装两样都不做。状态文件夹会保留，除非在两次询问中选择删除（<a href="../runtime/reliability/storage.zh.html#uninstall">删除数据</a>）；版本库单独询问。Worker 停不下来也不阻止卸载，原地运行的卸载程序自身不在被结束的进程之内</td></tr>
 <tr><th scope="row">卸载时的 App 数据</th><td><code translate="no">openprogram://</code> 注册指向本安装文件夹时一并删除。卸载程序询问是否删除 <code translate="no">%APPDATA%\openprogram-desktop</code>：未保存的文件修改、未发送的消息、书签、外观和 App 的其他偏好设置、浏览历史以及浏览器标签页里的登录状态只保存在这里，同一用户安装的另一个 OpenProgram App 也使用它。默认选“否”；静默卸载会保留</td></tr>
 <tr><th scope="row">应用标识</th><td>外壳在打开任何窗口前设置应用 ID <code translate="no">ai.openprogram.desktop</code>，即安装器写在开始菜单快捷方式上的那个。通知、任务栏按钮及其固定项都归属这个 ID</td></tr>
 <tr><th scope="row">更新器</th><td>通过 <code translate="no">openprogram upgrade --json</code> 接收封存版本。只有 App 无法从外壳层取新外壳时才提供 <code translate="no">OpenProgram-&lt;version&gt;-win-&lt;arch&gt;.exe</code>（或 <code translate="no">-unsigned.exe</code>）。运行中 App 的签名决定更新线：仅未签名构建接受 NotSigned；已签名 App 要求 Valid 且发布者相同，并异步校验。失败时删除候选。见<a href="automatic-updates.zh.html">自动更新</a></td></tr>
@@ -252,7 +252,8 @@
 <tr><th scope="row">电脑操作：<code translate="no">code</code></th><td>可用</td><td>不提供</td><td>不提供</td></tr>
 <tr><th scope="row">录制某个应用的声音</th><td>ScreenCaptureKit</td><td>WASAPI 进程回环</td><td><code translate="no">parec</code> 与 <code translate="no">pactl</code>；没有则拒绝</td></tr>
 <tr><th scope="row">从截图读文字</th><td>Vision</td><td>电脑操作：装了 tesseract 就用，否则没有。截图工具：<code translate="no">Windows.Media.Ocr</code></td><td>装了 tesseract 就用，否则没有</td></tr>
-<tr><th scope="row">工作流录制、实时控制</th><td>可用</td><td>拒绝：仅 macOS</td><td>拒绝：仅 macOS</td></tr>
+<tr><th scope="row">工作流录制</th><td>可用</td><td>App 的浏览器；其他程序仅 macOS</td><td>App 的浏览器；其他程序仅 macOS</td></tr>
+<tr><th scope="row"><a href="../integrations/computer-use/live-control.zh.html#windows">实时控制</a></th><td>可用</td><td>Windows 10 2004 及以上可用；不能操作以管理员身份运行的程序，也不能操作锁屏和用户帐户控制窗口</td><td>拒绝</td></tr>
 <tr><th scope="row">会议</th><td>麦克风和电脑声音；区分说话人</td><td>相同，通过 WASAPI 进程回环，需 Windows 10 2004 或更高版本</td><td>只有麦克风；会议状态里写明电脑声音不支持</td></tr>
 <tr><th scope="row">没有 App 窗口时的通知</th><td>运行时应用包，否则 <code translate="no">osascript</code></td><td>通过 Windows PowerShell 发出的 toast，显示它的名字</td><td><code translate="no">notify-send</code>；没有就不发</td></tr>
 <tr><th scope="row">凭据</th><td>profile 里的 JSON 文件，权限 <code translate="no">0600</code>；不用钥匙串</td><td>同样的文件，沿用 profile 继承的 ACL；不用凭据管理器</td><td>同样的文件，权限 <code translate="no">0600</code>；不用 libsecret</td></tr>
@@ -274,7 +275,7 @@
 <p>Assistant 和 Butler 让 Worker 在所有窗口关闭后继续运行，所以 App 把它显示在菜单栏（macOS）或通知区域（Windows、Linux），用系统原生菜单：</p>
 <ul>
 <li>一行状态，来自健康检查，每 10 秒刷新。</li>
-<li><strong>Open OpenProgram</strong> 和 <strong>Take Screenshot</strong>；macOS 上还有 <strong>Live Control</strong>。</li>
+<li><strong>Open OpenProgram</strong> 和 <strong>Take Screenshot</strong>；macOS 和 Windows 上还有 <strong>Live Control</strong>，开启期间显示为 <strong>Stop Live Control</strong>。</li>
 <li><strong>Stop background</strong>：像切换版本时那样停止 Worker，然后退出，因为 App 的窗口会再把它启动起来。</li>
 </ul>
 <p>菜单文字使用 App 的语言：页面把它告诉 <code translate="no">apps/desktop/main/app-language.js</code>，后者为下次启动保存。关闭窗口和 Quit 的行为不变，也不多问。图标是单色的 App 图标 <code translate="no" data-claim="example">apps/desktop/main/worker/tray/trayTemplate.png</code>；没有这个文件就不创建托盘。Windows 任务栏为深色时改用白色的 <code translate="no">trayLight.png</code>；左键单击打开 App，右键打开菜单。</p>

@@ -88,7 +88,9 @@ function pinsAndStartsAtLogin() {
     assert.equal(other.invoke("app:start-at-login", true), null);
     assert.deepEqual(other.calls, []);
   }
-  assert.equal(shell({ shell: { platform: "linux" } }).invoke("window:pin", true), false);
+  const pinned = (available) => shell({ shell: { platform: "linux", pins: { available, has: () => false, set() {} } }, app: { on() {} } });
+  assert.equal(pinned(true).invoke("window:pin", true), true);
+  assert.equal(pinned(false).invoke("window:pin", true), null, "Wayland leaves the pin to the user");
 }
 
 async function reopensPinned() {
@@ -142,7 +144,7 @@ function mainWiresThem() {
   assert.match(main, /registerAttentionIpc\(\);\n\s+registerAppShell\(\);/);
   assert.match(main, /initDeferredDesktopServices\(\);\n\s+void openPaths\.start\(\)/);
   assert.match(main, /openPaths\.add\(argv\);/);
-  assert.match(main, /appLanguage\.onChange\(\(\) => \{ workerTray\?\.render\?\.\(\); \}\);/);
+  assert.match(main, /appLanguage\.onChange\(\(\) => \{ buildMenu\(\); workerTray\?\.render\?\.\(\); \}\);/);
   // The wait pages speak the chosen language, not the system's.
   const source = /\nfunction errorPageUrl\([\s\S]*?\n\}\n/.exec(main)[0];
   for (const [chosen, title] of [["zh", "正在恢复备份"], ["en", "Restoring the backup"]]) {

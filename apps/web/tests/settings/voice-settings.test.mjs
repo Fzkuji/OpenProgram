@@ -9,11 +9,12 @@ import { installDom, render } from "../_support/dom.mjs";
 installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
+    "@/lib/live-control/use-live-control-bar": "export const useLiveControlAvailable = () => false;",
     "next/link": "import { createElement as h } from 'react'; export default ({ href, children, ...rest }) => h('a', { href, ...rest }, children);",
   },
   replace: {
     "/components/ui/select.tsx": "import { createElement as h } from 'react'; export const SimpleSelect = ({ value, onValueChange, options, size, ...rest }) => h('select', { value, onChange: () => {}, ref: (node) => { if (node) node.pick = onValueChange; }, ...rest }, options.map((o) => h('option', { key: o.value, value: o.value }, o.label)));",
-    "/components/ui/confirm-dialog.tsx": "import { createElement as h } from 'react'; export const ConfirmDialog = ({ onConfirm }) => h('button', { type: 'button', 'data-confirm': '', onClick: onConfirm }, 'sure');",
+    "/components/ui/confirm-dialog.tsx": "import { createElement as h } from 'react'; export const confirmAction = async () => true; export const ConfirmDialog = ({ onConfirm }) => h('button', { type: 'button', 'data-confirm': '', onClick: onConfirm }, 'sure');",
     "/lib/voice/read-aloud.ts": "export const useReadAloud = (pick) => pick({ id: null, sounding: false }); export const toggleReading = async (id, text) => { globalThis.__read = text; };",
     "/lib/voice/recorder.ts": "export const FRAME_MS = 64; export class VoiceRecorder { constructor(callbacks) { this.callbacks = callbacks; globalThis.__recorder = this; } async start() { if (globalThis.__micError) throw globalThis.__micError; } cancel() { this.released = true; } }",
   },

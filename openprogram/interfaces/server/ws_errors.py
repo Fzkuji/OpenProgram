@@ -37,6 +37,7 @@ _WIRE_FIELDS = frozenset({
 })
 _MESSAGES = {
     "handler_error": "Action failed",
+    "disk_full": "The disk is full, so this could not be saved. Free some space, then try again",
     "invalid_request": "Invalid request",
     "cursor_not_on_branch": "That part of the conversation is no longer on this branch",
     "unknown_action": "Unknown action",

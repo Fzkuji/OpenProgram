@@ -9,6 +9,7 @@ import type { QuestionAsked, WaitAnswerCommand, WaitDeclineCommand } from '../..
 import type { BackendClient } from '../../ws/client.js';
 import { errorText, workerJson } from '../../utils/workerApi.js';
 import type { PendingDecision } from './types.js';
+import { tr } from '../../i18n.js';
 
 /** Map a question.asked frame's `data` to a PendingDecision, or null if
  *  it carries no id (malformed). Mirrors use-ws.ts's enqueue mapping. */
@@ -39,6 +40,7 @@ export function decisionFromFrame(
     questions: Array.isArray(data.questions)
       ? (data.questions as PendingDecision['questions'])
       : undefined,
+    ...(data.secure_form ? { secureForm: data.secure_form } : {}),
   };
 }
 
@@ -61,10 +63,10 @@ export const approve = (scope: string): { answer: string; scope: string } => ({ 
 /** What an approval asks. The Worker words it in Chinese (permissions/approvals/). */
 export function approvalPrompt(prompt: string): string {
   const [, tool] = /^允许执行 (.+)？$/.exec(prompt) ?? [];
-  if (tool) return ['bash', 'shell', 'exec_command'].includes(tool) ? 'Run this command?' : `Run ${tool}?`;
-  if (/^允许 .+ 在沙箱外执行？$/.test(prompt)) return 'Run this command outside the sandbox?';
-  if (prompt === '批准这个计划？') return 'Approve this plan?';
-  if (prompt === '允许额外权限？') return 'Allow more access?';
+  if (tool) return ['bash', 'shell', 'exec_command'].includes(tool) ? tr('Run this command?', '运行此命令？') : tr(`Run ${tool}?`, `运行 ${tool}？`);
+  if (/^允许 .+ 在沙箱外执行？$/.test(prompt)) return tr('Run this command outside the sandbox?', '在沙箱之外运行此命令？');
+  if (prompt === '批准这个计划？') return tr('Approve this plan?', '批准此计划？');
+  if (prompt === '允许额外权限？') return tr('Allow more access?', '允许更多访问权限？');
   return prompt;
 }
 
@@ -92,7 +94,11 @@ export function rejectAction(decision: PendingDecision, reason?: string): WaitDe
 
 export type AnswerCommand = WaitAnswerCommand | WaitDeclineCommand;
 /** What the pickers send an answer with. */
-export interface Answering { send: (command: AnswerCommand) => void }
+export interface Answering {
+  send: (command: AnswerCommand) => void;
+  /** Writes a line of the terminal's own into the conversation. */
+  say?: (text: string) => void;
+}
 
 /** How long the Worker's receipt of an answer is waited for. */
 const RECEIPT_MS = 60_000;
@@ -118,12 +124,12 @@ export function sendAnswer(
     workerJson<{ questions: QuestionAsked[] }>(`/api/questions${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''}`).then(
       ({ questions }) => {
         const open = decisionFromFrame(questions.find((one) => one.id === decision.id));
-        if (!open) { say('The request has ended. Your answer was not taken.'); return; }
-        say('OpenProgram did not take the answer. Look at the request and answer again.');
+        if (!open) { say(tr('The request has ended. Your answer was not taken.', '请求已结束，你的回答未被采用。')); return; }
+        say(tr('OpenProgram did not take the answer. Look at the request and answer again.', 'OpenProgram 未接受该回答。请查看请求后重新回答。'));
         reopen(open);
       },
       (error) => {
-        say(`OpenProgram did not take the answer (${errorText(error)}). Answer again.`);
+        say(tr(`OpenProgram did not take the answer (${errorText(error)}). Answer again.`, `OpenProgram 未接受该回答（${errorText(error)}）。请重新回答。`));
         reopen(decision);
       },
     );

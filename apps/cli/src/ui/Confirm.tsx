@@ -14,6 +14,7 @@
  */
 import React from 'react';
 import { Select } from './Select.js';
+import { tr } from '../i18n.js';
 
 export interface ConfirmProps {
   title: string;
@@ -31,7 +32,7 @@ export interface ConfirmProps {
 
 export const Confirm: React.FC<ConfirmProps> = ({
   title, defaultYes = true, onConfirm, onCancel,
-  yesLabel = 'Yes', noLabel = 'No',
+  yesLabel = tr('Yes', '是'), noLabel = tr('No', '否'),
 }) => {
   const options: Array<{ label: string; value: 'yes' | 'no' }> = defaultYes
     ? [{ label: yesLabel, value: 'yes' }, { label: noLabel, value: 'no' }]

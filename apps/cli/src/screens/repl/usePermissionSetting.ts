@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { BackendClient, SessionLoadedEnvelope } from '../../ws/client.js';
 import type { PermissionMode } from './types.js';
+import { tr } from '../../i18n.js';
 
 type Branch = string | null;
 type Snapshot = { mode: PermissionMode; version: number };
@@ -71,14 +72,14 @@ export function usePermissionSetting(
     const timer = setTimeout(() => {
       if (pending.current?.id !== id) return;
       pending.current = null;
-      reportRef.current('Permission update was not confirmed. Reconnect and retry.');
+      reportRef.current(tr('Permission update was not confirmed. Reconnect and retry.', '权限更改未得到确认。请重新连接后重试。'));
     }, WRITE_TIMEOUT_MS);
     timer.unref?.();
     pending.current = { id, timer, wanted: next };
     if (!client.sendNow({ action: 'set_permission', session_id: session, mode: next, expected_version: version,
       request_id: id, ...(branch ? { branch_id: branch } : { expected_branch_id: null }) })) {
       settleWrite();
-      reportRef.current('Permission update was not sent. Check the connection.');
+      reportRef.current(tr('Permission update was not sent. Check the connection.', '权限更改未发送。请检查连接。'));
     }
   }, [client, prefix, settleWrite]);
 
@@ -104,7 +105,7 @@ export function usePermissionSetting(
       if (event.type === 'error' && event.action === 'set_permission' && event.session_id === sessionId) {
         if (event.request_id && event.request_id === pending.current?.id) {
           settleWrite();
-          reportRef.current('Permission update refused: this client is not authorized to change it.');
+          reportRef.current(tr('Permission update refused: this client is not authorized to change it.', '权限更改被拒绝：此客户端无权更改。'));
         } else if (event.request_id === readId.current) readId.current = undefined;
         return;
       }
@@ -127,7 +128,7 @@ export function usePermissionSetting(
       if (value.error) {
         if (!ownRead && !ownWrite) return;
         if (value.error === 'session_not_found' && branch === null) unstored.current = true;
-        else reportRef.current(`Permission update: ${value.error}`);
+        else reportRef.current(tr(`Permission update: ${value.error}`, `权限更改：${value.error}`));
       }
       // Another window can change a branch that is not shown here, and a
       // change that names none says nothing about this one.
@@ -168,7 +169,7 @@ export function usePermissionSetting(
     }
     if (pending.current) { pending.current.wanted = pick(pending.current.wanted); return; }
     if (client.getState() !== 'connected' || branch === undefined || !snapshot) {
-      reportRef.current('Permission settings are unavailable. Reconnect or wait for session loading.');
+      reportRef.current(tr('Permission settings are unavailable. Reconnect or wait for session loading.', '权限设置不可用。请重新连接，或等待会话加载。'));
       return;
     }
     write(sessionId, branch, pick(snapshot.mode), snapshot.version);

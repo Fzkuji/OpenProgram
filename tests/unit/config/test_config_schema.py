@@ -10,7 +10,7 @@ def test_mcp_exposed_tools_missing_config_is_default_empty(monkeypatch):
 
     row = _setting("mcp_server.exposed_tools")
 
-    assert row == {
+    assert {key: value for key, value in row.items() if not key.endswith("_zh")} == {
         "key": "mcp_server.exposed_tools",
         "group": "MCP server",
         "label": "Exposed Runtime tools",
@@ -47,12 +47,17 @@ def test_mcp_exposed_tools_validates_before_persistence(monkeypatch):
     assert len(saved) == 1
 
 
-def test_every_setting_the_web_shows_has_its_label_and_help_in_chinese():
+def test_every_setting_has_its_label_and_help_in_chinese():
+    from pathlib import Path
+    import re
+
     from openprogram.state import settings
-    # The groups SchemaSettings renders: General, Model Services and Third-Party Harnesses.
-    shown = [s for s in settings.SETTINGS if s.group in ("Ports", "Models", "Harnesses")]
-    assert shown
-    for spec in shown:
-        assert spec.label_zh and spec.help_zh, spec.key
+    # The web shows some groups from these rows, the terminal interface all of them.
+    for spec in settings.SETTINGS:
+        assert spec.label_zh and (spec.help_zh or not spec.help), spec.key
+    panel = Path(__file__).parents[3] / "apps/cli/src/components/SettingsPanel.tsx"
+    names = panel.read_text(encoding="utf-8").split("GROUPS_ZH", 1)[1].split("};", 1)[0]
+    named = {a or b for a, b in re.findall(r"^  (?:'([^']+)'|(\w+)): ", names, re.M)}
+    assert {spec.group for spec in settings.SETTINGS} - named == set()
     row = _setting("ui.web_port")
     assert row["label_zh"] == "前端端口" and row["help_zh"]

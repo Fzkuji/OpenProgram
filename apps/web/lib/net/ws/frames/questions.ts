@@ -28,6 +28,8 @@ function decision(asked: Record<string, unknown>, sessionId: string): PendingDec
     writeRoot: text(asked.write_root),
     schema: asked.schema && typeof asked.schema === "object" ? (asked.schema as PendingDecision["schema"]) : undefined,
     questions: Array.isArray(asked.questions) ? (asked.questions as PendingDecision["questions"]) : undefined,
+    ...(asked.secure_form && typeof asked.secure_form === "object"
+      ? { secureForm: asked.secure_form as PendingDecision["secureForm"], expiresAt: Number(asked.expires_at) || undefined } : {}),
   };
 }
 

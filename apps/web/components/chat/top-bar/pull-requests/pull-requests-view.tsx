@@ -1,14 +1,15 @@
 "use client";
 
 /**
- * The pull requests of a folder's GitHub repository: the open or the closed
- * ones, one of them with its checks, comments and merge, and the form of a
- * new one. The
+ * The pull requests of a folder's GitHub repository, or the merge requests of
+ * its GitLab project (lib/git/hosts.ts has the words of each): the open or
+ * the closed ones, one of them with its checks, comments and merge, and the
+ * form of a new one. The
  * dialog of the git menu (./pull-requests-dialog.tsx) and the phone's
  * Details (components/phone/phone-details.tsx) show it; each gives the
  * elements of its title and description. It is read when it opens, after an
  * action, on Refresh and when the window comes back to the front; it does
- * not poll. The worker asks GitHub through `gh`
+ * not poll. The worker asks GitHub through `gh`, and a GitLab server itself
  * (websocket_actions/pull_requests.py).
  */
 import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
@@ -17,15 +18,17 @@ import { SolarIcon } from "@/components/solar-icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Turning } from "@/components/ui/spinner";
+import { openInBrowser } from "@/lib/desktop/open-in-browser";
 import { showToast } from "@/lib/format-utils/toast";
 import { describeProblem, type Refusal } from "@/lib/git/github-problems";
+import { capital, hostWords, type GitHost } from "@/lib/git/hosts";
 import { findMachine, useMachines } from "@/lib/machines/store";
 import type { PullRequest, PullRequestDraft, PullRequestFilter, PullRequestPage, PullRequestRepair } from "@/lib/git/pull-requests";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 
 import type { KeptDraft } from "./kept-text";
-import { openOnGitHub, ProblemCard } from "./problem-card";
+import { ProblemCard } from "./problem-card";
 import { PullRequestDetail, type Ask } from "./pull-request-detail";
 import { PullRequestForm } from "./pull-request-form";
 import { PullRequestList } from "./pull-request-list";
@@ -42,7 +45,7 @@ const THREADS = 100;
 /** The list, the form of a new pull request, or the one with this number. */
 export type PullRequestPlace = "list" | "new" | number;
 
-type Reply<T> = (T & { ok?: boolean; error?: string; code?: string; detail?: string; command?: string; verification?: Verification }) | null;
+type Reply<T> = (T & { ok?: boolean; error?: string; code?: string; detail?: string; command?: string; host?: GitHost; verification?: Verification }) | null;
 interface Verification { failures?: { checker?: string; issues?: string[] }[] }
 
 export interface PullRequestsProps {
@@ -53,6 +56,8 @@ export interface PullRequestsProps {
   root: string | null;
   /** The folder's branch: its pull request is marked in the list. */
   branch: string | null;
+  /** The service of the folder's remote, as its git status has it; until it is known, what is read says it. */
+  host?: GitHost | null;
   /** The conversation the automatic repair runs in; null before the first message. */
   sessionId: string | null;
   /** What it opens with. */
@@ -65,7 +70,7 @@ export interface PullRequestsProps {
 }
 
 export function PullRequestsView({
-  path, machineId, root, branch, sessionId, start = "list", onDraft, onChanged, onOpenSession, Title, Description, actions,
+  path, machineId, root, branch, host: given, sessionId, start = "list", onDraft, onChanged, onOpenSession, Title, Description, actions,
 }: PullRequestsProps & {
   Title: ComponentType<{ className?: string; children: ReactNode }>;
   Description: ComponentType<{ className?: string; children: ReactNode }>;
@@ -103,7 +108,7 @@ export function PullRequestsView({
     if (!reply) return { done: null, refusal: { error: text("No reply from the worker.", "后端没有响应。") } };
     const failures = reply.verification?.failures?.map((row) => [row.checker, ...(row.issues ?? [])].filter(Boolean).join(": ")).join("\n");
     return { done: null, refusal: {
-      error: reply.error || text("The request failed.", "请求失败。"), code: reply.code, detail: failures || reply.detail, command: reply.command,
+      error: reply.error || text("The request failed.", "请求失败。"), code: reply.code, detail: failures || reply.detail, command: reply.command, ...(reply.host ? { host: reply.host } : {}),
       ...(machineId ? { machine: machineName } : {}),
     } };
   }, [path, machineId, machineName, text]);
@@ -177,13 +182,16 @@ export function PullRequestsView({
     action: string, payload: Record<string, unknown>, replyType?: string, wait?: number,
   ): Promise<T | null> => {
     setRefused(null);
-    const { done, refusal } = await request<T>(action, payload, replyType, wait);
+    const { done, refusal: no } = await request<T>(action, payload, replyType, wait);
+    // A review of which GitLab took only the first comments is an answer that says what refused the rest.
+    const refusal = no ?? (done as { problem?: Refusal } | null)?.problem ?? null;
     if (refusal === null) return done;
     if (!mounted.current) {
       showToast(describeProblem(refusal, text).title, { tone: "error" });
       return null;
     }
     setRefused(refusal);
+    if (done) return done;
     // What is shown is out of date: the commit, the checks or the base branch moved.
     if (["head_moved", "conflicts", "behind", "rules_unmet", "text_moved", "pull_not_open"].includes(refusal.code ?? "")) void read();
     return null;
@@ -205,16 +213,19 @@ export function PullRequestsView({
     const done = await act<{ url: string; number: number | null }>("git_create_pr", { ...made }, "git_pr_created", CREATE_WAIT_MS);
     if (!done) return false;
     onChanged();
-    if (!mounted.current) showToast(text(`Pull request #${done.number ?? ""} was created`, `已创建 PR #${done.number ?? ""}`));
+    if (!mounted.current) showToast(text(`${capital(named.one)} ${named.mark}${done.number ?? ""} was created`, `已创建${named.gap}${named.zh} ${named.mark}${done.number ?? ""}`));
     else if (done.number) show(done.number);
-    else { openOnGitHub(done.url); show("list"); }
+    else { openInBrowser(done.url); show("list"); }
     return true;
   }
 
+  const host = unread?.host ?? pull?.host ?? draft?.host ?? page?.host ?? given;
+  const named = hostWords(host);
+  const { service, mark, many, one, zh, zhLong, gap } = named;
   const shown = place === "list" ? page : place === "new" ? draft : pull;
-  const heading = place === "list" ? text("Pull requests", "拉取请求") : place === "new" ? text("New pull request", "新建拉取请求")
-    : pull ? `${pull.title} #${pull.number}` : `#${place}`;
-  const about = place === "list" ? page?.repository ?? text("Pull requests of this folder's repository", "此文件夹所在仓库的 PR")
+  const heading = place === "list" ? text(capital(many), zhLong) : place === "new" ? text(`New ${one}`, `新建${zhLong}`)
+    : pull ? `${pull.title} ${mark}${pull.number}` : `${mark}${place}`;
+  const about = place === "list" ? page?.repository ?? text(`${capital(many)} of this folder's repository`, `此文件夹所在仓库的${gap}${zh}`)
     : place === "new" ? text("From this folder's branch", "来自此文件夹的分支")
       : pull ? text(`${pull.author || "deleted account"} wants to merge ${pull.branch} into ${pull.base}`, `${pull.author || "已删除的账号"} 想把 ${pull.branch} 合并到 ${pull.base}`) : "";
 
@@ -233,7 +244,7 @@ export function PullRequestsView({
           ) : null}
           {pull?.is_draft ? <Badge variant="muted">{text("draft", "草稿")}</Badge> : null}
           {pull ? (
-            <Button type="button" variant="ghost" size="icon-sm" onClick={() => openOnGitHub(pull.url)} aria-label={text("Open on GitHub", "在 GitHub 上打开")}>
+            <Button type="button" variant="ghost" size="icon-sm" onClick={() => openInBrowser(pull.url)} aria-label={text(`Open on ${service}`, `在 ${service} 上打开`)}>
               <SolarIcon name="square-arrow-right-up" size={16} fit="fill" />
             </Button>
           ) : null}
@@ -250,6 +261,7 @@ export function PullRequestsView({
         {place === "list" && (page || !unread) ? (
           <PullRequestList
             page={page}
+            host={host}
             which={which}
             words={words}
             branch={branch}
@@ -267,6 +279,7 @@ export function PullRequestsView({
             path={path}
             machineId={machineId}
             draft={draft}
+            host={host}
             reading={reading}
             onBase={(base) => void read({ base })}
             onRetry={() => void read(draft.base ? { base: draft.base } : {})}
@@ -297,7 +310,7 @@ export function PullRequestsView({
         ) : null}
         {reading && !shown ? (
           <p className="py-[24px] text-center text-text-muted" role="status">
-            {place === "new" ? text("Reading the branch…", "正在读取分支…") : text("Asking GitHub…", "正在向 GitHub 查询…")}
+            {place === "new" ? text("Reading the branch…", "正在读取分支…") : host ? text(`Asking ${service}…`, `正在向 ${service} 查询…`) : text("Loading…", "正在加载…")}
           </p>
         ) : null}
       </div>

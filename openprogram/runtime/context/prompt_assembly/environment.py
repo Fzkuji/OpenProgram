@@ -70,7 +70,16 @@ def worktree_notice(cwd: str) -> str:
     return (f"Isolated worktree: this work runs in a git worktree of {wt.source_repo} on branch "
             f"{wt.branch_name}. The checkout at {wt.source_repo} stays as it is until the person "
             "merges this work. Paths into that checkout from earlier messages name the same files "
-            "here by their relative path; re-read a file here before editing it.")
+            "here by their relative path; re-read a file here before editing it." + _prepared(cwd))
+
+
+def _prepared(cwd: str) -> str:
+    try:
+        from openprogram.host.project_commands import standing_note
+        note = standing_note(cwd)
+    except Exception:
+        return ""
+    return f" {note}" if note else ""
 
 
 def _remote_environment_lines(env: Any, tools: Optional[list]) -> list[str]:

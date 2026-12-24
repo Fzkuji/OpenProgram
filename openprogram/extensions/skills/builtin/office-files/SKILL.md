@@ -1,13 +1,13 @@
 ---
 name: office-files
-description: Make, change or convert Word, Excel, PowerPoint and PDF files (.docx, .xlsx, .pptx, .pdf; old .doc, .xls, .ppt). Use it whenever the user wants a document, spreadsheet, slide deck or PDF as a file.
+description: Make, change or convert Word, Excel, PowerPoint and PDF files (.docx, .xlsx, .pptx, .pdf; old .doc, .xls, .ppt). Use it whenever the user wants a document, spreadsheet, slide deck or PDF as a file, or a change at a place in one.
 category: documents
 version: 1
 ---
 
 # Word, Excel, PowerPoint and PDF files
 
-The scripts in `scripts/` need only Python's standard library, so nothing has to be installed. Work in this order:
+The scripts in `scripts/` need only Python's standard library, and those for PDF also `pypdf`, which `execute_code` has, so nothing has to be installed. Work in this order:
 
 1. Read what the user gave you. `read` shows the content of Word, Excel, PowerPoint, OpenDocument, RTF and PDF files, the formats of Office 97 to 2003 too; `cells="Sheet1!A1:F40"` picks a part of a workbook.
 2. Write the content first: the message, the sections, the real numbers. Never fill a gap with invented data; say what is missing.
@@ -93,11 +93,44 @@ deck.save("sales.pptx")
 
 - From a Word, Excel or PowerPoint file: `convert.to_pdf("report.docx", "report.pdf")`. It uses Microsoft Office on Windows, else LibreOffice.
 - From a page you design: write one HTML file with `@page { size: A4; margin: 2cm }`, `break-inside: avoid` on tables and figures and the fonts of the computer, then `convert.to_pdf("report.html", "report.pdf")`. It uses Edge, Chrome or Chromium. This works without any Office program.
-- To join, split, rotate or fill PDFs use `pypdf`, which `execute_code` has. `pypdf` cannot change the text of a page: change the source and convert again.
+- To join, split, rotate or fill PDFs use `pypdf`. To change words on a page see "Change one place"; for more than a few sentences change the source and convert again.
+- To make a Word file of a PDF: `pdf_to_word.convert("in.pdf", "out.docx")`. It takes over headings, paragraphs, lists, tables and pictures, not the look of the pages, and returns what it left out.
+
+## Change one place
+
+The user points at a place in the file viewer, or you look for it. A place is written the same everywhere: `p12` or `p12-p14` in a Word document, `header1:p2`, `footnotes:p3` or `comments:p1` in its other parts, `slide3:p4`, `slide3` or `notes3:p1` in a presentation, `'Sheet 1'!B2:D5` in a workbook. Change that place and nothing else.
+
+```python
+import places
+places.find("in.docx", "third quarter")                          # [("p12", "Sales in the third quarter ..."), ...]
+places.read("in.docx", "p12-p14")                                # [("p12", text), ...]
+places.change("in.docx", "out.docx", {"p12": "The new text."}, expected={"p12": "The text the user saw."})
+places.change("in.xlsx", "out.xlsx", {"Data!B2": 1300, "Data!C2:C4": [["=B2*2"], ["=B3*2"], ["=B4*2"]]})
+places.format("in.docx", "out.docx", {"p12": {"bold": True, "only": "new"}, "p13": {"align": "center", "size": 14}})
+```
+
+- A paragraph takes a text, a list of texts (as many paragraphs), None (it is deleted) or `places.Xml(...)`, whose present state `places.xml(file, place)` shows. Words that stay keep their format. Give all changes of one file in one call: the numbers are those of the file before it.
+- `expected` stops the change when the place says something else by now. Then read it again and look for the words.
+- A cell takes a number, a text, True or False, a date, a formula with `=` or None. Formulas are calculated again.
+- A look has `bold`, `italic`, `underline`, `color`, `size`, `font`, `align` and `only`; a cell also `fill` and `number`.
+
+```python
+import pdf_places
+pdf_places.read("in.pdf", 3)                                     # the paragraphs of page 3
+pdf_places.replace("in.pdf", "out.pdf", 3, "the old words", "the new words", near=(72, 411))
+```
+
+`replace` sets the paragraph again in its own room and font. It says why when it cannot: a scanned page, a password, an author who forbids changes, a text that is too long for the place. `near` is needed only when the words occur more than once on the page. Several changes go one after the other, each from the file the last one wrote.
+
+Both read the new file again and raise an error, without a file, when something is wrong. Then publish it under the same name with `write(file_path="report.docx", source_path="out.docx")`: the file viewer shows what changed, and the user can undo it. When the report says that the original is signed, ask the user before you publish the changed file.
+
+## Translate a document
+
+Use the tool `translate_document`, or `openprogram translate FILE --to LANGUAGE` where you do not have it. It keeps layout, pictures and formulas, uses the user's glossary and writes a new file. Do not translate a whole document yourself. For a part of one, translate the text and use `places.change`.
 
 ## Change an existing file
 
-Keep what the user has: its styles, layout and everything you were not asked about. Never rebuild a file from its text.
+Keep what the user has: its styles, layout and everything you were not asked about. Never rebuild a file from its text. For words and cells use "Change one place"; this is for everything else.
 
 ```python
 import ooxml

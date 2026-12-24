@@ -256,7 +256,7 @@
 <tr><th scope="row">Locks</th><td>Advisory locks serialize cooperating writers only. Windows closes handles lacking delete sharing before replacement and revalidates; no OS conditional replace.</td></tr>
 <tr><th scope="row">Read first</th><td>Models read originals, then generate staged versions. Binary reads return type and byte count. New files need no prior read.</td></tr>
 <tr><th scope="row">Callers</th><td>Generators call this path; text tools keep write, edit and apply_patch and share prepare, commit and abort. <code translate="no">CheckpointStore</code> owns state; Review and summaries are projections.</td></tr>
-<tr><th scope="row">Not provided</th><td>Word tracked changes, PPT visual diffs, Office semantic diffs, remote stores (these need conditional writes and verifiable version IDs before claiming recovery), full-disk scans, polling, plugin registry</td></tr>
+<tr><th scope="row">Not provided</th><td>Word tracked changes, PPT visual diffs, differences of the look of Office files (<a href="../programs/documents.html#window">those of the text</a> are shown), remote stores (these need conditional writes and verifiable version IDs before claiming recovery), full-disk scans, polling, plugin registry</td></tr>
 </tbody>
 </table>
 </details>
@@ -621,7 +621,7 @@
 <tr><th scope="row">Cache, drafts</th><td><code translate="no">files-shared.ts</code>, IndexedDB, tab lifecycle</td><td>Only clean LRU entries evicted. Dirty drafts survive reload, tab and project changes. Quota failure keeps old drafts atomically and shows a notice.</td><td>Collaboration, remote sync</td></tr>
 <tr><th scope="row">Filtered Review</th><td><code translate="no">turn_files/</code>, <code translate="no">ReviewTabPane</code></td><td>Categories cover all pages. Changes invalidate cursors and diffs. Later index or worktree changes report stale.</td><td>New fact sources</td></tr>
 <tr><th scope="row">Single entry path</th><td>File module call graph</td><td>No global queues, id-less actions, direct <code translate="no">turn_file_diff</code> UI calls or legacy fallbacks</td><td>Hidden compatibility switches</td></tr>
-<tr><th scope="row">Documents</th><td><code translate="no">write</code>, sessions, history</td><td>DOCX and PPTX versioned; byte-identical undo and reapply; external changes conflict; failed writes keep targets; text writes still valid</td><td>Office diffs</td></tr>
+<tr><th scope="row">Documents</th><td><code translate="no">write</code>, sessions, history</td><td>DOCX and PPTX versioned; byte-identical undo and reapply; external changes conflict; failed writes keep targets; text writes still valid</td><td>Differences of the look</td></tr>
 <tr><th scope="row">Each format</th><td><code translate="no">FileViewer</code>, <code translate="no">DocumentWindow</code></td><td>Real files, not fabricated binaries: edit, write back, reopen, recover. Concurrent edits, interrupted writes, corruption, oversized files, cancel, offline, project moves, legacy history.</td><td>Partial-format success</td></tr>
 <tr><th scope="row">PDF</th><td>Under the real shell policy</td><td>Nonblank selectable pages, clipboard cases, sidebar, zoom, search, read-only history, annotations persisted and read by a separate decoder, failure retention, external fetch refused, same checks without native <code translate="no">toHex</code> and <code translate="no">Math.sumPrecise</code> in page and worker</td><td>A permissive harness is not installed-App evidence</td></tr>
 <tr><th scope="row">Crash</th><td>Every intent phase</td><td>Ends committed, rolled back or per-path <code translate="no">recovery_required</code>; never false commit or external overwrite</td><td></td></tr>
@@ -635,7 +635,7 @@
 <tr><th scope="row">Built</th><td>Journal, Undo, Revert, code-and-conversation Rewind, three Review scopes, query snapshots, request identity, durable mutations, bounded cache, drafts, unified file window, History, format adapters, optional Office install, document publication</td></tr>
 <tr><th scope="row" id="pdf-reading-status">PDF</th><td>Reader, annotations and runtime compatibility built</td></tr>
 <tr><th scope="row" id="markdown-reading-status">Markdown</th><td>Rendering and heading navigation built; installed-App acceptance pending</td></tr>
-<tr><th scope="row">Not built</th><td>Project unlink and its draft cleanup; Office semantic diffs; remote conditional storage</td></tr>
+<tr><th scope="row">Not built</th><td>Project unlink and its draft cleanup; remote conditional storage</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="../../ui/chat/chat-turn-visual-spec.html">Chat turn visual specification</a></p>

@@ -54,6 +54,10 @@ _LOCAL_ONLY_PATHS = frozenset(
         "/api/sessions/unarchive",
         "/api/sessions/delete",
         "/api/computer-use/call",
+        # A link is served by the computer that made it; one that names another computer's conversation is refused.
+        "/api/shares",
+        # This computer compares and moves itself, also for a conversation that is on the other one.
+        "/api/own-computers",
     }
 )
 _LOCAL_ONLY_PREFIXES = (
@@ -61,6 +65,8 @@ _LOCAL_ONLY_PREFIXES = (
     "/api/devices/",
     "/api/app-import/",
     "/api/remote-access",
+    "/api/shares/",
+    "/api/own-computers/",
 )
 _IGNORED_SESSION_SEGMENTS = frozenset({"archive", "unarchive", "delete", "import"})
 

@@ -31,6 +31,22 @@ def _result(value: dict) -> JSONResponse:
     return JSONResponse(value, status_code=409 if value.get("error_code") == "CONFLICT" else 503)
 
 
+def _is_scoped(request: Request) -> bool:
+    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+    state = request.scope.get("state")
+    authority = state.get("authority") if isinstance(state, dict) else None
+    return isinstance(authority, dict) and authority.get("speaker_kind") in SCOPED_SPEAKER_KINDS
+
+
+def _publish_for_person(project_id: str, path: str, raw: bytes, **how: Any) -> dict:
+    """Save what the owner wrote in the editor. A file that instructs the agent stays agreed to with it."""
+    from openprogram.state.store.project import folder_trust
+
+    with folder_trust.edited_by_person(resolve_document(project_id, path)[0]):
+        return DocumentHistory().publish(project_id, path, raw, **how)
+
+
 def _files_write_refusal(request: Request) -> JSONResponse | None:
     """The 403 for a scoped caller (an API key, an OIDC, SAML or OAuth client, a mesh
     peer) whose scopes lack ``files:write``. Every other caller passes: the owner's
@@ -192,7 +208,8 @@ def register(app):
             there = await asyncio.to_thread(_remote_save, project_id, path, raw, baseline)
             if there is not None:
                 return _result(there)
-            result = await asyncio.to_thread(DocumentHistory().publish, project_id, path, raw,
+            publish = DocumentHistory().publish if _is_scoped(request) else _publish_for_person
+            result = await asyncio.to_thread(publish, project_id, path, raw,
                 editor_id=request.headers.get("x-editor-id", "manual"),
                 baseline_revision=baseline, idempotency_key=key,
                 close=request.headers.get("x-history-close") == "true")
@@ -244,14 +261,14 @@ def register(app):
             return _error(DocumentHistoryError("document restore could not be confirmed", "RECOVERY_REQUIRED"))
 
     @router.get("/api/documents/office-preview")
-    async def get_office_preview(path: str, project_id: str = "", session_id: str = ""):
+    async def get_office_preview(path: str, project_id: str = "", session_id: str = "", looks: bool = False):
         def load_preview():
             from .office_fallback import extract_office_preview
             if project_id:
                 from openprogram.interfaces.server.websocket_actions.files.remote import content
                 there = _on_its_machine(project_id, lambda remote: content(remote, path)[0])
                 if there is not None:
-                    return extract_office_preview(there, path)
+                    return extract_office_preview(there, path, looks=looks)
                 target, _ = resolve_document(project_id, path)
             else:
                 from openprogram.state import attachments
@@ -261,11 +278,11 @@ def register(app):
                 )
                 if target is None:
                     raise HTTPException(status_code=403, detail="path not allowed")
-            return extract_office_preview(target)
+            return extract_office_preview(target, looks=looks)
         return await _office_preview(load_preview)
 
     @router.post("/api/documents/office-preview")
-    async def post_office_preview(request: Request, path: str):
+    async def post_office_preview(request: Request, path: str, looks: bool = False):
         """The preview of the bytes sent: an earlier version of a file, which no path names."""
         try:
             raw = await _raw_body(request)
@@ -274,7 +291,7 @@ def register(app):
 
         def load_preview():
             from .office_fallback import extract_office_preview
-            return extract_office_preview(raw, path)
+            return extract_office_preview(raw, path, looks=looks)
         return await _office_preview(load_preview)
 
     async def _office_preview(load_preview: Callable[[], dict]):

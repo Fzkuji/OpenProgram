@@ -60,6 +60,7 @@ import type {
   ThinkingEffort,
 } from './types.js';
 import { PERMISSION_MODES, PERMISSION_LABELS } from './types.js';
+import { LANGUAGES, languageName, languageSetting, setLanguage, tr, type LanguageSetting } from '../../i18n.js';
 
 const THINKING_EFFORTS: ThinkingEffort[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 
@@ -148,16 +149,16 @@ const localRemaining = (limit: number | null, ...used: Array<number | null>): nu
 };
 
 const displayRemaining = (value: number | null | undefined): string =>
-  value === undefined ? 'Unknown' : value === null ? 'Unlimited' : String(value);
+  value === undefined ? tr('Unknown', '未知') : value === null ? tr('Unlimited', '无限制') : String(value);
 
 const usd = (value: number | null | undefined): string =>
-  value === undefined ? 'Unknown' : value === null ? 'Unlimited' : `$${value.toFixed(2)}`;
+  value === undefined ? tr('Unknown', '未知') : value === null ? tr('Unlimited', '无限制') : `$${value.toFixed(2)}`;
 
 export function formatJobResource(resource: JobResourceView | undefined): string[] {
   const canonical = resource?.resource;
   const reason = resource?.execution?.reason_code;
   if (!resource || !canonical || canonical.resource_state === 'legacy/unmetered') {
-    return ['Unmetered', ...(typeof reason === 'string' ? [`Reason: ${reason}`] : [])];
+    return [tr('Unmetered', '未计量'), ...(typeof reason === 'string' ? [tr(`Reason: ${reason}`, `原因：${reason}`)] : [])];
   }
   const { usage } = canonical;
   const unknownEvents = Math.max(
@@ -171,29 +172,42 @@ export function formatJobResource(resource: JobResourceView | undefined): string
       : Math.max(0, Number(usage.cost_usd.limit)
         - Number(usage.cost_usd.actual) - Number(usage.cost_usd.reserved));
   const cost = usage.cost_usd?.known !== true || unknownEvents
-    ? `Unknown${unknownEvents ? ` (${unknownEvents} event${unknownEvents === 1 ? '' : 's'})` : ''}`
-    : `local ${usd(localCost)} · shared ${usd(
+    ? tr(`Unknown${unknownEvents ? tr(` (${unknownEvents} event${unknownEvents === 1 ? '' : 's'})`, `（${unknownEvents} 个事件）`) : ''}`, `未知${unknownEvents ? tr(` (${unknownEvents} event${unknownEvents === 1 ? '' : 's'})`, `（${unknownEvents} 个事件）`) : ''}`)
+    : tr(`local ${usd(localCost)} · shared ${usd(
         usage.shared_remaining?.cost_usd == null
           ? null : Number(usage.shared_remaining.cost_usd),
-      )}`;
+      )}`, `本地 ${usd(localCost)} · 共享 ${usd(
+        usage.shared_remaining?.cost_usd == null
+          ? null : Number(usage.shared_remaining.cost_usd),
+      )}`);
   const lines = [
-    `State: ${canonical.resource_state}`,
-    `Tokens: local ${displayRemaining(localRemaining(
+    tr(`State: ${canonical.resource_state}`, `状态：${canonical.resource_state}`),
+    tr(`Tokens: local ${displayRemaining(localRemaining(
       usage.tokens?.limit ?? null,
       usage.tokens?.actual ?? null,
       usage.tokens?.reserved ?? null,
-    ))} · shared ${displayRemaining(usage.shared_remaining?.tokens)}`,
-    `Cost: ${cost}`,
-    `Runtime: ${displayRemaining(localRemaining(
+    ))} · shared ${displayRemaining(usage.shared_remaining?.tokens)}`, `Token：本地 ${displayRemaining(localRemaining(
+      usage.tokens?.limit ?? null,
+      usage.tokens?.actual ?? null,
+      usage.tokens?.reserved ?? null,
+    ))} · 共享 ${displayRemaining(usage.shared_remaining?.tokens)}`),
+    tr(`Cost: ${cost}`, `费用：${cost}`),
+    tr(`Runtime: ${displayRemaining(localRemaining(
       usage.runtime_seconds?.limit ?? null,
       usage.runtime_seconds?.used ?? null,
-    ))}${usage.runtime_seconds?.limit == null ? '' : 's'}`,
-    `Idle: ${displayRemaining(localRemaining(
+    ))}${usage.runtime_seconds?.limit == null ? '' : 's'}`, `运行时间：${displayRemaining(localRemaining(
+      usage.runtime_seconds?.limit ?? null,
+      usage.runtime_seconds?.used ?? null,
+    ))}${usage.runtime_seconds?.limit == null ? '' : 's'}`),
+    tr(`Idle: ${displayRemaining(localRemaining(
       usage.idle_seconds?.limit ?? null,
       usage.idle_seconds?.used ?? null,
-    ))}${usage.idle_seconds?.limit == null ? '' : 's'}`,
+    ))}${usage.idle_seconds?.limit == null ? '' : 's'}`, `空闲：${displayRemaining(localRemaining(
+      usage.idle_seconds?.limit ?? null,
+      usage.idle_seconds?.used ?? null,
+    ))}${usage.idle_seconds?.limit == null ? '' : 's'}`),
   ];
-  if (typeof reason === 'string' && reason) lines.push(`Reason: ${reason}`);
+  if (typeof reason === 'string' && reason) lines.push(tr(`Reason: ${reason}`, `原因：${reason}`));
   return lines;
 }
 
@@ -219,18 +233,18 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
 
   if (pickerKind === 'harness') {
     const items: PickerItem<string>[] = [
-      { label: 'openprogram (built-in)', description: 'Native OpenProgram harness', value: 'openprogram' },
+      { label: tr('openprogram (built-in)', 'openprogram（内置）'), description: tr('Native OpenProgram harness', 'OpenProgram 自带的 harness'), value: 'openprogram' },
       ...harnessesList.map((h) => ({
         label: h.label || h.id,
         description: h.installed || h.error
-          ? `${h.installed ? 'installed · ' : ''}${signInState(h)}${h.permissionPreset ? ` · ${h.permissionPreset}` : ''}`
-          : `not installed${h.setup ? '; choose it to see how to install it' : ''}`,
+          ? `${h.installed ? tr('installed · ', '已安装 · ') : ''}${signInState(h)}${h.permissionPreset ? ` · ${h.permissionPreset}` : ''}`
+          : tr(`not installed${h.setup ? tr('; choose it to see how to install it', '；选择它可查看安装方法') : ''}`, `未安装${h.setup ? tr('; choose it to see how to install it', '；选择它可查看安装方法') : ''}`),
         value: h.id,
       })),
     ];
     return (
       <Picker
-        title="Execution Harness"
+        title={tr("Execution Harness", '执行 harness')}
         items={items}
         onSelect={(item) => {
           setPickerKind(null);
@@ -245,7 +259,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     const visible = projectsList.filter((p) => !p.hidden);
     return (
       <Picker
-        title="Move Session to Project"
+        title={tr("Move Session to Project", '将会话移至项目')}
         items={visible.map((p) => ({
           label: p.name + (p.is_default ? ' *' : ''),
           description: p.path || p.id,
@@ -263,7 +277,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'jobs') {
     return (
       <Picker
-        title="Jobs"
+        title={tr("Jobs", '任务')}
         items={jobsList.map((job) => ({
           label: job.subject || job.id,
           description: formatJobResource(job.resource)[0],
@@ -278,24 +292,24 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'job_detail') {
     if (!selectedJob) return null;
     const rows: PickerItem<string>[] = [
-      { label: 'Status', description: selectedJob.status, value: 'info' },
+      { label: tr('Status', '状态'), description: selectedJob.status, value: 'info' },
       ...(selectedJob.resource?.event_cursor
-        ? [{ label: 'Cursor', description: String(selectedJob.resource.event_cursor.next_sequence), value: 'info' }]
+        ? [{ label: tr('Cursor', '游标'), description: String(selectedJob.resource.event_cursor.next_sequence), value: 'info' }]
         : []),
       ...formatJobResource(selectedJob.resource).map((line) => {
-        const split = line.indexOf(':');
+        const split = line.search(/[:：]/);
         return split < 0
           ? { label: line, value: 'info' }
           : { label: line.slice(0, split), description: line.slice(split + 1).trim(), value: 'info' };
       }),
       ...(['completed', 'cancelled', 'errored'].includes(selectedJob.status)
         ? []
-        : [{ label: 'Stop job', description: 'cancel.user', value: 'stop' }]),
-      { label: 'Back', value: 'back' },
+        : [{ label: tr('Stop job', '停止任务'), description: 'cancel.user', value: 'stop' }]),
+      { label: tr('Back', '返回'), value: 'back' },
     ];
     return (
       <Picker
-        title={`Job ${selectedJob.id}`}
+        title={tr(`Job ${selectedJob.id}`, `任务 ${selectedJob.id}`)}
         items={rows}
         onSelect={(item) => {
           if (item.value === 'stop') {
@@ -329,6 +343,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
         ctx.setPendingDecisions((arr) => [open, ...arr.filter((p) => p.id !== open.id)]);
         setPickerKind('question');
       }, pushSystem),
+      say: pushSystem,
     };
     return buildQuestionPicker(answering, decision, (id) => {
       ctx.setPendingDecisions((arr) => {
@@ -344,11 +359,12 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
       <SettingsPanel
         rows={settingsRows}
         actions={[
-          { label: 'Model', command: '/model', hint: 'switch model' },
-          { label: 'Thinking effort', command: '/effort', hint: 'off … xhigh' },
-          { label: 'Permission mode', command: '/permissions', hint: 'bypass … plan' },
-          { label: 'Theme', command: '/theme', hint: 'live preview' },
-          { label: 'Claude accounts', command: '/login', hint: 'add · switch · rename · remove' },
+          { label: tr('Model', '模型'), command: '/model', hint: tr('switch model', '切换模型') },
+          { label: tr('Thinking effort', '思考强度'), command: '/effort', hint: 'off … xhigh' },
+          { label: tr('Permission mode', '权限模式'), command: '/permissions', hint: 'bypass … plan' },
+          { label: tr('Theme', '主题'), command: '/theme', hint: tr('live preview', '实时预览') },
+          { label: tr('Language', '语言'), command: '/language', hint: languageName(languageSetting()) },
+          { label: tr('Claude accounts', 'Claude 账号'), command: '/login', hint: tr('add · switch · rename · remove', '添加 · 切换 · 重命名 · 移除') },
         ]}
         onSet={(key, value) => client.send({ action: 'set_setting', key, value })}
         onRun={(cmd) => onSubmit(cmd)}
@@ -365,7 +381,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     }));
     return (
       <Picker
-        title="Commands"
+        title={tr("Commands", '命令')}
         items={items}
         onSelect={(it) => {
           setPickerKind(null);
@@ -383,17 +399,17 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     const rows = helpRows(ctx.keybindings ?? defaultBindings());
     const changeable = new Set(rows.filter((row) => !row.reserved).map((row) => row.id));
     const shortcuts: PickerItem<string>[] = [
-      { label: '/', description: 'commands and completion', value: 'slash' },
-      { label: '@', description: 'attach a workspace file · an image or PDF path attaches the file', value: 'file' },
+      { label: '/', description: tr('commands and completion', '命令和补全'), value: 'slash' },
+      { label: '@', description: tr('attach a workspace file · an image or PDF path attaches the file', '附加工作区文件 · 图片或 PDF 路径会附加该文件'), value: 'file' },
       ...rows.map((row) => ({
         label: row.keys,
-        description: `${row.description}${row.changed ? ' · changed' : ''}${row.reserved ? ' · fixed' : ''}`,
+        description: `${row.description}${row.changed ? tr(' · changed', ' · 已更改') : ''}${row.reserved ? tr(' · fixed', ' · 固定') : ''}`,
         value: row.id,
       })),
     ];
     return (
       <Picker
-        title="Keyboard shortcuts · enter to change"
+        title={tr("Keyboard shortcuts · enter to change", '键盘快捷键 · enter 更改')}
         items={shortcuts}
         onSelect={(item) => {
           if (!changeable.has(item.value) || !ctx.setRecordingAction) { setPickerKind(null); return; }
@@ -430,12 +446,12 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'branch') {
     const items: PickerItem<string>[] = ctx.branchesList.map((b) => ({
       label: b.name + (b.active ? '  (HEAD)' : ''),
-      description: b.is_named ? 'named' : undefined,
+      description: b.is_named ? tr('named', '已命名') : undefined,
       value: b.head_msg_id,
     }));
     return (
       <Picker
-        title="Switch branch — Enter to checkout"
+        title={tr("Switch branch — Enter to checkout", '切换分支 — enter 检出')}
         items={items}
         onSelect={(item) => {
           setPickerKind(null);
@@ -449,12 +465,12 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'agent') {
     const items: PickerItem<string>[] = agentsList.map((a) => ({
       label: a.name || a.id,
-      description: a.default ? `${a.id} · default` : a.id,
+      description: a.default ? tr(`${a.id} · default`, `${a.id} · 默认`) : a.id,
       value: a.id,
     }));
     return (
       <Picker
-        title="Switch agent"
+        title={tr("Switch agent", '切换 Agent')}
         items={items}
         onSelect={(it) => {
           client.send({ action: 'set_default_agent', id: it.value });
@@ -469,16 +485,16 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'effort') {
     const items: PickerItem<ThinkingEffort>[] = THINKING_EFFORTS.map((effort) => ({
       label: effort,
-      description: effort === thinkingEffort ? 'current' : undefined,
+      description: effort === thinkingEffort ? tr('current', '当前') : undefined,
       value: effort,
     }));
     return (
       <Picker
-        title="Set thinking effort"
+        title={tr("Set thinking effort", '设置思考强度')}
         items={items}
         onSelect={(it) => {
           setThinkingEffort(it.value);
-          pushSystem(`Thinking effort set to ${it.value}.`);
+          pushSystem(tr(`Thinking effort set to ${it.value}.`, `思考强度已设为 ${it.value}。`));
           setPickerKind(null);
         }}
         onCancel={() => setPickerKind(null)}
@@ -498,11 +514,11 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     }));
     return (
       <Picker
-        title="Set permission mode"
+        title={tr("Set permission mode", '设置权限模式')}
         items={items}
         onSelect={(it) => {
           setPermissionMode(it.value);
-          pushSystem(`Permission mode change requested: ${it.value}.`);
+          pushSystem(tr(`Permission mode change requested: ${it.value}.`, `已请求更改权限模式：${it.value}。`));
           setPickerKind(null);
         }}
         onCancel={() => setPickerKind(null)}
@@ -543,13 +559,13 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'context_search') {
     return (
       <LineInput
-        label="Search past context"
-        hint="Search saved session messages. Pick a result to paste it into the prompt."
+        label={tr("Search past context", '搜索以往上下文')}
+        hint={tr("Search saved session messages. Pick a result to paste it into the prompt.", '搜索已保存的会话消息。选择一条结果，将其粘贴到输入框。')}
         initial={contextSearchQuery}
         onSubmit={(value) => {
           const query = value.trim();
           if (!query) {
-            pushSystem('Search query required.');
+            pushSystem(tr('Search query required.', '请输入搜索内容。'));
             return;
           }
           setContextSearchQuery(query);
@@ -569,8 +585,8 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'context_search_results') {
     const items: PickerItem<SearchResultRow>[] = searchResults.map((r) => {
       const source = r.session_source ? `[${r.session_source}] ` : '';
-      const title = r.session_title || r.session_id || 'session';
-      const role = r.role ? `[${r.role}]` : '[message]';
+      const title = r.session_title || r.session_id || tr('session', '会话');
+      const role = r.role ? `[${r.role}]` : tr('[message]', '[消息]');
       return {
         label: `${role} ${source}${title}`.slice(0, 60),
         description: r.preview,
@@ -579,7 +595,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     });
     return (
       <Picker
-        title={`Search "${contextSearchQuery}"`}
+        title={tr(`Search "${contextSearchQuery}"`, `搜索“${contextSearchQuery}”`)}
         items={items}
         onSelect={(it) => {
           const text = (it.value.content || it.value.preview || '').trim();
@@ -600,12 +616,29 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     );
   }
 
+  if (pickerKind === 'language') {
+    return (
+      <Picker
+        title={tr('Language of this terminal interface', '此终端界面的语言')}
+        items={LANGUAGES.map((value): PickerItem<LanguageSetting> => ({
+          value, label: languageName(value), description: value === languageSetting() ? tr('current', '当前') : undefined,
+        }))}
+        onSelect={(it) => {
+          setPickerKind(null);
+          setLanguage(it.value);
+          pushSystem(tr(`Language of this terminal interface: ${languageName(it.value)}.`, `此终端界面的语言：${languageName(it.value)}。`));
+        }}
+        onCancel={() => setPickerKind(null)}
+      />
+    );
+  }
+
   if (pickerKind === 'theme') {
     return (
       <ThemePicker
         onDone={(setting) => {
           setPickerKind(null);
-          pushSystem(`Theme set to ${setting}.`);
+          pushSystem(tr(`Theme set to ${setting}.`, `主题已设为 ${setting}。`));
         }}
         onCancel={() => setPickerKind(null)}
       />
@@ -616,7 +649,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     const items = conversationItems(conversations, Date.now() / 1000);
     return (
       <Picker
-        title="Resume a session"
+        title={tr("Resume a session", '恢复会话')}
         items={items}
         maxVisible={40}
         labelShare={0.6}

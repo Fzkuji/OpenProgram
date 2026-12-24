@@ -4,7 +4,7 @@
  * blocks already in the transcript; no model call. Design:
  * docs/reference/design/ui/chat/tool-group-summary.html.
  */
-import type { AssistantBlock, TurnFileSummary } from "../../../../lib/session-store/types.ts";
+import type { AssistantBlock, TurnFileSummary } from "../../../../lib/chat/transcript/model/rows.ts";
 import { SPAWNING_TOOL_NAMES } from "../../../../lib/chat/transcript/owned-children.ts";
 import { isTaskTool } from "../../../../lib/chat/transcript/task-blocks.ts";
 import { isAgentLive } from "../../../../lib/chat/transcript/model/row-status.ts";
@@ -12,6 +12,7 @@ import { parseToolArgs, presentTool } from "./tool-presentation.ts";
 import { GUI_TOOL_NAMES, isGuiToolCall } from "./gui-tool-view.ts";
 import { USER_BROWSERS } from "../../../../lib/computer-use/browsers.ts";
 import { callStep, callTarget, machineLabel, resultFailed } from "../../../../lib/computer-use/computer-use-call.ts";
+import { plainPast, plainPresent } from "../../../../lib/interface-view/plain-words.ts";
 
 type Text = (en: string, zh: string) => string;
 type Args = Record<string, unknown>;
@@ -51,6 +52,8 @@ export interface ToolGroupOptions {
   turnFiles?: TurnFileSummary;
   /** Every block of the turn, in order; lets a group see earlier groups. */
   turnBlocks?: AssistantBlock[];
+  /** The simple view: ordinary words, and no line counts. */
+  plain?: boolean;
 }
 
 /** Above this many lines on either side the edit diff falls back to plain line counts. */
@@ -59,7 +62,7 @@ export const LINE_DIFF_CAP = 2000;
 type Kind =
   | "command" | "create" | "edit" | "delete" | "read" | "list" | "search"
   | "websearch" | "fetch" | "browser" | "agent" | "peer" | "imagegen" | "imageanalyze"
-  | "todo" | "ask" | "memory" | "program" | "skill" | "gui" | "computer" | "other";
+  | "translate" | "todo" | "ask" | "memory" | "program" | "skill" | "gui" | "computer" | "other";
 
 interface Bucket {
   kind: Kind;
@@ -275,9 +278,10 @@ function kindOf(tool: string, text: Text, args: Args = {}): Kind {
   if (AGENT.has(tool)) return "agent";
   if (tool === "image_generate") return "imagegen";
   if (tool === "image_analyze") return "imageanalyze";
+  if (tool === "translate_document") return "translate";
   // Calls stored before tasks existed; task_start / task_step never reach here.
   if (tool.startsWith("todo_")) return "todo";
-  if (tool === "ask_user_question") return "ask";
+  if (tool === "ask_user_question" || tool === "request_secure_input") return "ask";
   if (tool.startsWith("memory_")) return "memory";
   if (tool === "program") return "program";
   if (tool === "skill") return "skill";
@@ -396,15 +400,17 @@ function display(kind: Kind, target: string): string {
   if (kind === "other") return toolWords(target);
   if (kind === "fetch") return host(target);
   if (kind === "search") return quote(target);
-  if (kind === "create" || kind === "edit" || kind === "delete" || kind === "read") return basename(target);
+  if (kind === "create" || kind === "edit" || kind === "delete" || kind === "read" || kind === "translate") return basename(target);
   return target;
 }
 
-function pastPhrase(bucket: Bucket, text: Text): string {
+function pastPhrase(bucket: Bucket, text: Text, plain = false): string {
   const n = bucketCount(bucket);
   const calls = bucket.calls;
   const one = single(bucket);
   const named = one !== undefined ? display(bucket.kind, one) : undefined;
+  const words = plain && plainPast({ kind: bucket.kind, calls, count: n, named }, text);
+  if (words) return words;
   switch (bucket.kind) {
     case "command":
       return calls === 1 ? text("ran a command", "运行了 1 条命令") : text(`ran ${calls} commands`, `运行了 ${calls} 条命令`);
@@ -452,6 +458,9 @@ function pastPhrase(bucket: Bucket, text: Text): string {
       return calls === 1 ? text("generated an image", "生成了 1 张图片") : text(`generated ${calls} images`, `生成了 ${calls} 张图片`);
     case "imageanalyze":
       return calls === 1 ? text("analyzed an image", "分析了 1 张图片") : text(`analyzed ${calls} images`, `分析了 ${calls} 张图片`);
+    case "translate":
+      return named ? text(`translated ${named}`, `翻译了 ${named}`)
+        : n === 1 ? text("translated a document", "翻译了 1 个文档") : text(`translated ${n} documents`, `翻译了 ${n} 个文档`);
     case "todo":
       return text("updated todos", "更新了待办");
     case "ask":
@@ -474,8 +483,10 @@ function pastPhrase(bucket: Bucket, text: Text): string {
   }
 }
 
-function presentPhrase(bucket: Bucket, text: Text): string {
+function presentPhrase(bucket: Bucket, text: Text, plain = false): string {
   const t = bucket.running ? display(bucket.kind, bucket.running) : "";
+  const words = plain && plainPresent({ kind: bucket.kind, named: t }, text);
+  if (words) return words;
   switch (bucket.kind) {
     case "command": return text("running a command", "正在运行命令");
     case "create": return t ? text(`creating ${t}`, `正在创建 ${t}`) : text("creating a file", "正在创建文件");
@@ -493,6 +504,7 @@ function presentPhrase(bucket: Bucket, text: Text): string {
     case "peer": return text("messaging another conversation", "正在给另一个会话发消息");
     case "imagegen": return text("generating an image", "正在生成图片");
     case "imageanalyze": return text("analyzing an image", "正在分析图片");
+    case "translate": return t ? text(`translating ${t}`, `正在翻译 ${t}`) : text("translating a document", "正在翻译文档");
     case "todo": return text("updating todos", "正在更新待办");
     case "ask": return text("asking a question", "正在提问");
     case "memory": return text("accessing memory", "正在读写记忆");
@@ -526,9 +538,11 @@ function operatesApp(args: Args): boolean {
   return callTarget(args).family === "window" && !!pick(callStep(args), "app");
 }
 
-function targetOf(kind: Kind, tool: string, args: Args, text: Text): string {
+function targetOf(kind: Kind, tool: string, args: Args, text: Text, plain = false): string {
   switch (kind) {
-    case "read": return filePath(args) ?? "";
+    case "command": return plain ? pick(args, "description") ?? "" : "";
+    case "read":
+    case "translate": return filePath(args) ?? "";
     case "search": return pick(args, "pattern", "query", "regex", "glob", "symbol") ?? "";
     case "fetch": return pick(args, "url") ?? "";
     case "agent": return "";
@@ -572,7 +586,7 @@ function capitalise(s: string): string {
  *  in progress. Task bookkeeping calls say nothing here: the task block
  *  shows them. */
 function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
-  const { text, active = false, runningIds, spawnNames = [], spawnStates = [], spawnHeads = [], sessionId, turnFiles } = options;
+  const { text, plain, active = false, runningIds, spawnNames = [], spawnStates = [], spawnHeads = [], sessionId, turnFiles } = options;
   const blocks = all.filter((b) => !isTaskTool(b));
   const turn = options.turnBlocks ?? blocks;
   const buckets = new Map<Kind, Bucket>();
@@ -631,7 +645,7 @@ function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
       if (to) messaged.add(to.slice(to.lastIndexOf(":") + 1));
       else spawnBlocks++;
     } else if (kind === "agent") spawnBlocks++;
-    const value = targetOf(kind, tool, args, text);
+    const value = targetOf(kind, tool, args, text, plain);
     if (value) target.targets.add(value);
     else if (kind !== "agent") target.anonymous++;
     if (value && kind === "computer" && tool === "computer_use" && !operatesApp(args)) {
@@ -660,20 +674,20 @@ function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
  *  agent-list.module.css"); "" when no call is in progress. */
 export function livePhrase(blocks: AssistantBlock[], options: ToolGroupOptions): string {
   const { live } = groupFacts(blocks, options);
-  return live ? presentPhrase(live, options.text) : "";
+  return live ? presentPhrase(live, options.text, options.plain) : "";
 }
 
 /** Summarise one folded group of thinking and tool blocks. */
 export function summarizeToolGroup(all: AssistantBlock[], options: ToolGroupOptions): ToolGroupSummary {
-  const { text, active = false, spawnStates = [], turnFiles } = options;
+  const { text, plain, active = false, spawnStates = [], turnFiles } = options;
   const { blocks, turn, ordered, live, thinking, failed } = groupFacts(all, options);
-  const phrases = ordered.filter((b) => b !== live).map((b) => pastPhrase(b, text));
-  if (live) phrases.push(presentPhrase(live, text) + "…");
+  const phrases = ordered.filter((b) => b !== live).map((b) => pastPhrase(b, text, plain));
+  if (live) phrases.push(presentPhrase(live, text, plain) + "…");
   let label: string;
   if (phrases.length > 0) label = capitalise(phrases.join(text(", ", "，")));
   else if (thinking > 0) label = active ? text("Thinking…", "思考中…") : text("Thought", "思考");
-  else label = text("Execution", "执行过程");
+  else label = plain ? text("Steps", "步骤") : text("Execution", "执行过程");
   const states = spawnStatusNote(spawnStates, text);
   if (states) label += " · " + states;
-  return { label, failed, ...badge(blocks, turn, turnFiles) };
+  return { label, failed, ...(plain ? { added: null, removed: null } : badge(blocks, turn, turnFiles)) };
 }

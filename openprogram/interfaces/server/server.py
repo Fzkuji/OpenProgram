@@ -1311,9 +1311,13 @@ def create_app(*, owner_auth=None, port: int = 18100):
             def load():
                 from openprogram.interfaces.server import lan_listener, wsl_listener
                 from openprogram.interfaces.server.remote_machines.links import run_remote_machines
-                return lan_listener, wsl_listener, run_remote_machines
+                from openprogram.state.paths import get_state_dir
+                share_listener = None
+                if (get_state_dir() / "shares" / "shares.json").is_file():
+                    from openprogram.interfaces.server import share_listener
+                return lan_listener, wsl_listener, run_remote_machines, share_listener
 
-            lan_listener, wsl_listener, run_remote_machines = await asyncio.to_thread(load)
+            lan_listener, wsl_listener, run_remote_machines, share_listener = await asyncio.to_thread(load)
             if checkpoint_stop.is_set():
                 return
             bg_tasks.append(asyncio.create_task(run_remote_machines(checkpoint_stop)))
@@ -1321,6 +1325,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
             if _app.state.owner_auth is not None and lan_listener.configured():
                 from openprogram.host._platform.asyncio import run_in_background
                 run_in_background(lan_listener.apply(_app.state.owner_auth, _app), what="starting the LAN listener")
+            if share_listener is not None:
+                # Shared links open again after a restart.
+                from openprogram.host._platform.asyncio import run_in_background
+                run_in_background(share_listener.apply(port), what="opening the shared links")
             started_listeners["wsl"] = wsl_listener
             if _app.state.owner_auth is not None:
                 # WSL distros under NAT reach the gateway at Windows' address on the WSL network
@@ -1408,6 +1416,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     await lan_listener.stop(_app.state.owner_auth)
                 if wsl_listener is not None:
                     await wsl_listener.stop(_app.state.owner_auth)
+            share_listener = sys.modules.get("openprogram.interfaces.server.share_listener")
+            if share_listener is not None:
+                await share_listener.stop()
             lag_watch.stop()
             collection_watch.stop()
             if full_collections is not None:
@@ -1645,6 +1656,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     _routes_workdir.register(app)
     from openprogram.interfaces.server.routes import projects as _routes_projects
     _routes_projects.register(app)
+    from openprogram.interfaces.server.routes import project_board as _routes_project_board
+    _routes_project_board.register(app)
+    from openprogram.interfaces.server.routes import project_folder as _routes_project_folder
+    _routes_project_folder.register(app)
 
     # @file mention support — composer search + single-file read.
     from openprogram.interfaces.server.routes.files import file_search as _routes_file_search
@@ -1691,6 +1706,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Durable Goal projection and pause/edit/resume/cancel actions.
     from openprogram.interfaces.server.routes.execution import goal as _routes_goal
     _routes_goal.register(app)
+    from openprogram.interfaces.server.routes.execution import research as _routes_research
+    _routes_research.register(app)
     # The continuation a usage limit's reset starts: read, cancel, continue.
     from openprogram.interfaces.server.routes.execution import limit_continuation as _routes_limit_continuation
     _routes_limit_continuation.register(app)
@@ -1754,6 +1771,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Settings > Backup, and the diagnostic file of a problem report.
     from openprogram.interfaces.server.routes.settings import backups as _routes_backups
     _routes_backups.register(app)
+    from openprogram.interfaces.server.routes.settings import storage as _routes_storage
+    _routes_storage.register(app)
     from openprogram.interfaces.server.routes.settings import project_snapshots as _routes_project_snapshots
     _routes_project_snapshots.register(app)
 
@@ -1761,13 +1780,25 @@ def create_app(*, owner_auth=None, port: int = 18100):
     from openprogram.interfaces.server.routes.settings import app_import as _routes_app_import
     _routes_app_import.register(app)
 
+    # Settings > Devices: the same setup on the person's computers, and conversations that move between them.
+    from openprogram.interfaces.server.routes.identity import own_computers as _routes_own_computers
+    _routes_own_computers.register(app)
+
     # Secrets hidden from model providers: the chat's list, Settings > Model Services > Behavior.
     from openprogram.interfaces.server.routes.settings import request_redaction as _routes_request_redaction
     _routes_request_redaction.register(app)
 
+    # GitLab servers and the sign-in at each: Settings > General > Git hosting, the merge request window.
+    from openprogram.interfaces.server.routes.settings import git_hosting as _routes_git_hosting
+    _routes_git_hosting.register(app)
+
     # Keyboard shortcuts: the keybindings.json the terminal UI reads too.
     from openprogram.interfaces.server.routes.settings import keybindings as _routes_keybindings
     _routes_keybindings.register(app)
+
+    # The names a window covers while personal information is hidden (interface.hide_personal).
+    from openprogram.interfaces.server.routes.settings import interface_view as _routes_interface_view
+    _routes_interface_view.register(app)
 
     # Recording a demonstration: start, stop, narration and screenshots.
     from openprogram.interfaces.server.routes.execution import recordings as _routes_recordings
@@ -1784,6 +1815,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Dictation in any program: where the cursor is, the text written there, the selection rewritten.
     from openprogram.interfaces.server.routes import dictation as _routes_dictation
     _routes_dictation.register(app)
+
+    # The App's toolbar for text selected in any program: waits for a selection, translates and explains it.
+    from openprogram.interfaces.server.routes import selection as _routes_selection
+    _routes_selection.register(app)
 
     # Streamable HTTP MCP server transport (POST/GET/DELETE /v1/mcp, /api/mcp/http),
     # OAuth 2.1 PRM/AS/DCR/PKCE endpoints, and A2A v0.3/v1.0 agent federation routes.
@@ -1847,7 +1882,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     from openprogram.interfaces.server.routes.execution import session_agent as _routes_session_agent
     _routes_session_agent.register(app)
 
-    # /api/sessions/{id}/export — download a session as Markdown / HTML
+    # Links that open a copy of a conversation or a page: the owner's calls (share_app.py is the visitor's side).
+    from openprogram.interfaces.server.routes.files import shares as _routes_shares
+    _routes_shares.register(app)
+    # /api/sessions/{id}/export — download a session as Markdown, HTML or PDF
     from openprogram.interfaces.server.routes.files import export as _routes_export
     _routes_export.register(app)
 
@@ -1873,6 +1911,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # /api/skills/* — Skills management
     from openprogram.interfaces.server.routes.catalog import skills as _routes_skills
     _routes_skills.register(app)
+
+    # /api/routines/* — saved routines: run, change, schedule, share
+    from openprogram.interfaces.server.routes.catalog import routines as _routes_routines
+    _routes_routines.register(app)
+
+    # /api/knowledge/* — knowledge collections: their sources, updates, search and use
+    from openprogram.interfaces.server.routes.catalog import knowledge as _routes_knowledge
+    _routes_knowledge.register(app)
 
     # /api/playbooks/* — Distilled procedural playbooks & telemetry (Wave 22B)
     from openprogram.interfaces.server.routes.catalog import playbooks as _routes_playbooks

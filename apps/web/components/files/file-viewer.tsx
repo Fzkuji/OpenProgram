@@ -78,6 +78,7 @@ export function FileViewer({
   sessionId,
   mdRendered = true,
   line,
+  cell,
   sectionNavigation,
   draft,
   onDraftChange,
@@ -102,6 +103,8 @@ export function FileViewer({
   /** Text files: opens the source at this line. The file is then a working
    *  file, whose lines move, so it is read again rather than from memory. */
   line?: number;
+  /** Notebooks: the preview goes to this cell, counted from 1. */
+  cell?: { at: number };
   sectionNavigation?: FileSectionNavigation;
   /** The pane's editor buffer. When set (together with onDraftChange)
    *  the text body renders as the editable gutter+textarea and — for
@@ -208,6 +211,7 @@ export function FileViewer({
       richFormat={format.richFormat}
       rendered={mdRendered}
       inDocumentWindow={inDocumentWindow}
+      cell={cell}
       sectionNavigation={sectionNavigation}
       draft={draft}
       onDraftChange={onDraftChange}
@@ -226,6 +230,7 @@ function TextViewer({
   richFormat,
   rendered,
   line,
+  cell,
   inDocumentWindow = false,
   sectionNavigation,
   draft,
@@ -242,6 +247,7 @@ function TextViewer({
   richFormat: ReturnType<typeof describeFileFormat>["richFormat"];
   rendered: boolean;
   line?: number;
+  cell?: { at: number };
   inDocumentWindow?: boolean;
   sectionNavigation?: FileSectionNavigation;
   draft?: string;
@@ -387,7 +393,7 @@ function TextViewer({
         return (
           <div className={previewStyles.preview}>
             <Suspense fallback={null}>
-              <NotebookPreview source={activeText} fallback={fallback} />
+              <NotebookPreview source={activeText} fallback={fallback} cell={cell} />
             </Suspense>
           </div>
         );

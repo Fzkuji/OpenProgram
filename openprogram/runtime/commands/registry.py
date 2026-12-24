@@ -302,11 +302,12 @@ def register_shared_builtins() -> None:
 
     from .directory_references import references_builtin_handler
     from .hooks import hooks_builtin_handler
+    from .interface_view import hide_personal_builtin_handler, simple_view_builtin_handler
     from .keybindings import keybindings_builtin_handler
     from .terminal_setup import terminal_setup_handler
     from .usage_report import usage_builtin_handler
     from .vim_mode import vim_builtin_handler
-    from .workflow_prompts import commit_push_pr_handler, deep_research_handler, security_review_handler
+    from .workflow_prompts import commit_push_pr_handler, security_review_handler, translate_handler
 
     for name, handler, description, hint in (
         ("terminal-setup", terminal_setup_handler,
@@ -315,8 +316,9 @@ def register_shared_builtins() -> None:
          "review the current changes for security vulnerabilities", "[focus]"),
         ("commit-push-pr", commit_push_pr_handler,
          "commit the current changes, push them and open a pull request", "[notes]"),
-        ("deep-research", deep_research_handler,
-         "run a multi-source deep-research investigation and write a cited report", "[topic]"),
+        ("translate", translate_handler,
+         "translate a Word, PowerPoint, Excel or PDF file into another language, as a new file", "[FILE] [LANGUAGE]"),
+
         ("usage", usage_builtin_handler,
          "report token use and cost over the last days", "[DAYS]"),
         ("references", references_builtin_handler,
@@ -327,6 +329,10 @@ def register_shared_builtins() -> None:
          "[on N | off N | remove N]"),
         ("vim", vim_builtin_handler,
          "turn Vim keybindings for the message input on or off", "[on|off]"),
+        ("simple-view", simple_view_builtin_handler,
+         "tell steps in ordinary words and leave out branches, diffs, tool details and terminals", "[on|off]"),
+        ("hide-personal", hide_personal_builtin_handler,
+         "cover your name, e-mail addresses, account labels and computer names on screen", "[on|off]"),
         ("keybindings", keybindings_builtin_handler,
          "show or change keyboard shortcuts",
          "[set ACTION KEYS | add ACTION KEYS | remove ACTION | reset ACTION|all]"),

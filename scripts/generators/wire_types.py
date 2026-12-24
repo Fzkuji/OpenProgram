@@ -31,13 +31,13 @@ SENT = (
     commands.NoPayload, commands.ContinuePayload, commands.SteerPayload, commands.ForkPayload,
     commands.RetryPayload, commands.WaitAnswerPayload, commands.WaitDeclinePayload,
     *_EXECUTION_COMMANDS, commands.CancelRequestCommand,
-    frames.ClientIdentity, frames.Attachment, frames.ChatCommand,
+    frames.ClientIdentity, frames.Attachment, frames.CompareColumn, frames.CompareRequest, frames.ChatCommand,
 )
 #: What the Worker sends, without the frame around it.
 RECEIVED = (
     frames.ServerIdentity, frames.FirstRead, frames.ChatAck, frames.ChatRefusal, frames.AccessRefusal, frames.TurnUsage,
     frames.TurnResult, frames.TurnError, frames.CommandState, frames.EventCursor, frames.CommandUpdate,
-    frames.QuestionAsked, frames.QuestionReplied, frames.QuestionRejected, frames.HistoryFragment,
+    frames.SecureFormField, frames.SecureForm, frames.QuestionAsked, frames.QuestionReplied, frames.QuestionRejected, frames.HistoryFragment,
 )
 FRAMES = (
     frames.ChatAckFrame, frames.ChatRefusalFrame, frames.TurnResultFrame, frames.TurnErrorFrame,
@@ -185,6 +185,9 @@ def _swift_received(record: type) -> list[str]:
         name = f"{_NESTING}var {_swift_name(key)}: {_swift_type(kind)}?"
         if is_typeddict(kind):
             read = f'(json["{key}"] as? [String: Any]).map {{ {kind.__name__}(json: $0) }}'
+        elif get_origin(kind) is list and is_typeddict(get_args(kind)[0]):
+            item = get_args(kind)[0].__name__
+            read = f'(json["{key}"] as? [[String: Any]]).map {{ $0.map {{ {item}(json: $0) }} }}'
         elif kind is Any:
             read = f'json["{key}"]'
         else:

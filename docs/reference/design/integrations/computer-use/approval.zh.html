@@ -38,7 +38,7 @@
 <thead class="sr"><tr><th scope="col">项</th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row">页面脚本</th><td>页面脚本（<code translate="no">evaluate</code>）是操作浏览器的一部分。</td></tr>
-<tr><th scope="row">拒绝</th><td>这一轮由所有者以外的人发起时（外部 MCP 客户端、别人设置的 agent 或定时任务）它被拒绝，理由 <code translate="no">IDENTITY_PAGE_SCRIPT</code>，并提示模型改用页面动作。从代码里运行的脚本在那里、以及依据非所有者所写文字工作的回合（交接、自动 Goal 回合）里，以同样的话被拒绝（<code translate="no">code._no_scripts</code>）。</td></tr>
+<tr><th scope="row">拒绝</th><td>这一轮由所有者以外的人发起时（外部 MCP 客户端、别人设置的 agent 或定时任务）它被拒绝，理由 <code translate="no">IDENTITY_PAGE_SCRIPT</code>，并提示模型改用页面动作。从代码里运行的脚本在那里、以及依据非所有者所写文字工作的回合（交接、自动 Goal 回合、由事件启动的运行）里，以同样的话被拒绝（<code translate="no">code._no_scripts</code>）。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

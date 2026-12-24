@@ -93,6 +93,15 @@ SECRET_INVENTORY = (
         "unlink",
     ),
     SecretInventoryEntry(
+        "event_accounts",
+        "event_accounts.json",
+        ("accounts.*.secret",),
+        "openprogram.state.event_accounts.add",
+        "persistent",
+        "include_on_opt_in",
+        "clear_field",
+    ),
+    SecretInventoryEntry(
         "web_runtime_token",
         "web/token",
         ("$",),

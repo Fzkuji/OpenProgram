@@ -319,6 +319,11 @@ if os.environ.get("OPENPROGRAM_TEST_LIVE") != "1":
     # (tests/component/worker/test_utility_host.py).
     os.environ["OPENPROGRAM_UTILITY_HOST"] = "off"
 
+    # Projects are made of the test's own folders, whose files take effect at
+    # once. The question about a new folder's files has tests of its own
+    # (tests/unit/state/test_folder_trust.py), which take this away.
+    os.environ["OPENPROGRAM_TRUST_FOLDERS"] = "1"
+
     # The Codex adapter speaks the ChatGPT backend's WebSocket before HTTP;
     # the tests' fakes of the backend speak HTTP, and a test never reaches
     # the network. The socket's own tests turn it back on.
@@ -807,7 +812,7 @@ def _subprocess_entry_stays_in_its_test():
     from openprogram.runtime.execution import worker_calls
 
     worker_calls.use_worker_calls(None)
-    questions._send_live_question_to_parent = None
+    questions.send_live_questions_to_parent(None)
 
 
 @pytest.fixture(autouse=True)

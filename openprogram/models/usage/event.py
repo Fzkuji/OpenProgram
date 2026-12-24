@@ -68,6 +68,8 @@ CALL_KIND_NAMES: dict[str, tuple[str, str]] = {
     "hook": ("Hooks", "Hook"),
     "mcp": ("MCP servers", "MCP 服务器"),
     "project_logo": ("Project logos", "项目图标"),
+    "selection": ("Text selected in other programs", "其他程序中选中的文字"),
+    "document_translation": ("Translating documents", "翻译文档"),
     "thinking_translate": ("Translating thinking", "翻译思考内容"),
 }
 

@@ -50,14 +50,18 @@ function NotSent({ msg, sessionId, withFiles }: { msg: ChatMsg; sessionId?: stri
   const { text } = useTranslation();
   const uncertain = msg.errorReason === "unconfirmed" || msg.errorReason === "disconnected";
   const conflict = msg.errorReason === "request_conflict";
-  const label = conflict
+  const diskFull = msg.errorReason === "disk_full";
+  const label = diskFull
+    ? text("Not sent: the disk is full. Free some space, for example in Settings, Storage, then try again.",
+      "未发送：磁盘已满。请先释放空间（例如在“设置”的“存储”里），然后重试。")
+    : conflict
     ? text("Not sent. This request ID was used for a different message.", "未发送。此请求 ID 已用于另一条消息。")
     : uncertain ? text("Delivery unconfirmed", "发送结果待确认")
       : sendRefusalNotice(msg.errorReason, text) ?? text("Not sent", "未发送");
   return (
     <div className="user-not-sent" role="status">
       <CircleAlert size={14} aria-hidden="true" />
-      <span>{label}{msg.errorDetail ? `: ${msg.errorDetail}` : ""}</span>
+      <span>{label}{msg.errorDetail && !diskFull ? `: ${msg.errorDetail}` : ""}</span>
       {sessionId && !withFiles && !conflict ? (
         <button
           type="button"

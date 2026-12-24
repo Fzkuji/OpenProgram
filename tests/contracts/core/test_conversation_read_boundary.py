@@ -80,7 +80,7 @@ CONTENT = frozenset({
 #: Methods that change a conversation. What decides on a write reads what the
 #: write is conditional on (``compare_and_set_*``), so these open it.
 WRITE = frozenset({
-    "append_after_head", "append_message", "append_messages",
+    "append_after_head", "append_message", "append_messages", "append_on_new_branch",
     "assign_project", "bump_branch_turns", "carry_branch_entry", "change_operations", "change_state_line", "clear_session_field", "compare_and_set_head",
     "compare_and_set_session_dict", "create_session", "delete_branch_name", "delete_branch_tail", "delete_nodes",
     "delete_session", "drop_message", "ensure_branch_config", "mark_merged", "merge_node", "merge_node_metadata",

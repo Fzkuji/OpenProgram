@@ -244,6 +244,9 @@ def _isolated_worktree(session_id: str, label: str, job_id: str):
         )
     except WorktreeError as exc:
         return None, f"[agent error] {exc}"
+    # The sub-agent's prompt says that it runs (``project_commands.standing_note``).
+    from openprogram.host.project_commands import prepare_new
+    prepare_new(wt.worktree_path)
     return wt, None
 
 
@@ -656,6 +659,8 @@ def _create_standalone_session(
         values["permission_rules"] = narrowed["permission_rules"]
     if isinstance(narrowed["sandbox_enabled"], bool):
         values["sandbox_enabled"] = narrowed["sandbox_enabled"]
+    if parent_cfg.get("knowledge") is not None:
+        values["knowledge"] = list(parent_cfg["knowledge"])
     if values:
         db.update_branch_config(new_sid, None, values)
 

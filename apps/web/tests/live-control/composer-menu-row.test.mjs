@@ -20,6 +20,7 @@ installLoader({
       export const ToolChip = () => null;
       export const PlusMenuRow = ({ active, label, trailing, onSelect }) =>
         createElement("button", { "data-row": label, "data-active": String(active), onClick: onSelect }, label, trailing);`,
+    "./knowledge-menu": "export const KnowledgeMenu = () => null;",
     "@/components/ui/dropdown-menu": `
       import { createElement } from "react";
       const Pass = ({ children }) => createElement("div", null, children);
@@ -347,7 +348,7 @@ for (const [surface, approve] of [["chat", "Allow"], ["HUD", "Confirm"]]) {
       await view.act(() => last.send(physical));
       for (const [code, message] of [
         ["physical_input_required", /click to confirm with your mouse/],
-        ["physical_check_unavailable", /Grant Accessibility permission/],
+        ["physical_check_unavailable", /Grant Accessibility permission|cannot detect the mouse and keyboard/],
       ]) {
         await view.act(() => button(approve).click());
         await view.act(() => posts.at(-1).resolve(Response.json({ code, error: "rejected" }, { status: 403 })));

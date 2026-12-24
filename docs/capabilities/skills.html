@@ -28,7 +28,7 @@ The body is free-form markdown: procedures, rule checklists, examples...</code><
 <tr><th scope="row">Project</th><td><code translate="no">&lt;project&gt;/skills/</code>, for the conversations of that project; on the command line, the folder you are in</td></tr>
 </tbody></table>
 <h3 id="project-skills">Skills that come with a project</h3>
-<p>A project's skill is written by whoever wrote the repository, so the agent is not offered it until you trust it. Open <strong>Skills</strong> from the project's conversation, choose <strong>Read and trust</strong>, read the text and choose <strong>Trust this skill</strong>.</p>
+<p>A project's skill is written by whoever wrote the repository, so the agent is not offered it until you trust it. Open <strong>Skills</strong> from the project's conversation, choose <strong>Read and trust</strong>, read the text and choose <strong>Trust this skill</strong>. In a folder you open for the first time, the <a href="folder-trust.html">review of its files</a> asks about its skills too.</p>
 <p>In a terminal, run <code translate="no">openprogram skills trust &lt;name&gt;</code> in the project's folder. When the file changes, for example after a pull, the skill waits for your trust again. Files beside <code translate="no">SKILL.md</code> are not checked.</p>
 <h3 id="built-in-skills">Built-in skill: Office files</h3>
 <p><code translate="no">office-files</code> makes Word, Excel, PowerPoint and PDF files: ask for a report, a workbook, a slide deck or a PDF. Its scripts need no installation. They write Word headings, lists, tables and page numbers; Excel formulas, number formats and charts; PowerPoint layouts, charts and speaker notes.</p>
@@ -52,20 +52,7 @@ The body is free-form markdown: procedures, rule checklists, examples...</code><
 <tr><th scope="row"><code translate="no">/skill &lt;name&gt; [request]</code></th><td>Runs one turn. The model reads the file before your request; the conversation shows what you typed. <code translate="no">allowed-tools</code> limits that turn. An unknown, ambiguous or blocked name gets a reply and no turn runs.</td></tr>
 </tbody></table>
 <h2 id="save-work-as-a-routine">Routines</h2>
-<p>Tell the agent "save this as a routine", "do this every Monday at 9", or "from now on do it like this". Its <code translate="no">save_routine</code> tool writes <code translate="no">~/.openprogram/skills/routines/&lt;name&gt;/SKILL.md</code>:</p>
-<ul>
-<li>a one-line description, so it recognizes the next request;</li>
-<li>the steps actually taken, repeatable without the original conversation;</li>
-<li>your corrections, as rules that win over the steps.</li>
-</ul>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Behaviour</th></tr></thead>
-<tbody>
-<tr><th scope="row">Schedule</th><td>If asked, a repeating <a href="reminders.html">reminder that wakes the agent</a> in the same conversation. Each run starts "Run the saved routine <code translate="no">routines/&lt;name&gt;</code>". The save reply gives the next run.</td></tr>
-<tr><th scope="row">Correct</th><td>"Leave out the bot accounts next time", during a run or after. Saving under the same name rewrites that skill with the correction and keeps the schedule; earlier corrections stay.</td></tr>
-<tr><th scope="row">Manage</th><td>An ordinary skill: <code translate="no">openprogram skills list</code>, <code translate="no">/skill &lt;name&gt;</code>, or edit or delete the file. Pause or cancel the schedule on <strong>Tasks</strong> → <strong>Scheduled</strong>, or ask.</td></tr>
-<tr><th scope="row">Who</th><td>Only the owner, or an agent working for the owner, can schedule one.</td></tr>
-</tbody></table>
+<p>Finished work can become a skill of its own: <strong>Save as routine</strong> in a conversation's menu writes its inputs, steps and checks to <code translate="no">~/.openprogram/skills/routines/&lt;name&gt;/SKILL.md</code>. The <strong>Routines</strong> tab runs, changes, schedules and shares them: <a href="routines.html">Routines</a>.</p>
 <h2 id="management-commands">Commands</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>

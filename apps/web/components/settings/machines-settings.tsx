@@ -51,6 +51,7 @@ import { SettingsPage, SettingsSection } from "./settings-ui";
 import { AccessSection, host as extractHost, useWays } from "./devices/access-section";
 import { AddDeviceDialog } from "./devices/add-device-dialog";
 import { machineRequest, readPairedDevices, TEST_WAIT_MS, type PairedDevice, type Text } from "./devices/device-requests";
+import { SameSetupSection } from "./devices/same-setup-section";
 import { ManualDeviceDialog } from "./devices/manual-device-dialog";
 import { openPermissionsSettings } from "@/lib/access/open-permissions-settings";
 import { permissionsReady, switchable } from "./devices/this-computer-dialog";
@@ -354,6 +355,8 @@ export function MachinesSettings() {
           </div>
         ))}
       </SettingsSection>
+
+      <SameSetupSection />
 
       <AccessSection ways={ways} change={changeWays} />
 

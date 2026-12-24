@@ -102,6 +102,20 @@ def target() -> dict[str, Any]:
     return {**found, "selection": "" if too_long else selected, "selection_too_long": too_long, "refused": refused}
 
 
+def selection_boxes() -> list[tuple[float, ...]]:
+    """Where the selection is on the screen, as one ``(x, y, width, height)``; empty when the application does not say."""
+    ax = _access()
+    element = _focused(ax) if ax is not None else None
+    chosen = _attribute(ax, element, "AXSelectedTextRange") if element is not None else None
+    if chosen is None:
+        return []
+    code, value = ax.AXUIElementCopyParameterizedAttributeValue(element, "AXBoundsForRange", chosen, None)
+    if code != 0 or value is None:
+        return []
+    found, box = ax.AXValueGetValue(value, ax.kAXValueCGRectType, None)
+    return [(box.origin.x, box.origin.y, box.size.width, box.size.height)] if found else []
+
+
 def key_state(key: str) -> Callable[[], bool] | None:
     """A reading of whether ``key``, the last part of an Electron accelerator, is held down; None for another key."""
     from .keyboard import UNMAPPED_KEYCODE, character_key
@@ -181,6 +195,9 @@ def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = Fal
             return refused(reason)
         if selection and _selected(ax, element) != selection:
             return refused("selection-changed")
+        if selection and "\n" in text and owner.bundle.lower() in frameworks._SHELL_BUNDLES:
+            # It would go to the prompt, where a line break runs it.
+            return refused("not-pasted")
         try:
             if not paste and "\n" not in text and len(text) <= MAX_TYPED_CHARS:
                 driver.type(text)
@@ -194,4 +211,4 @@ def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = Fal
     return {"inserted": True, "reason": ""}
 
 
-__all__ = ["insert", "key_state", "target"]
+__all__ = ["insert", "key_state", "selection_boxes", "target"]

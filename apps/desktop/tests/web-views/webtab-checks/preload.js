@@ -244,6 +244,7 @@ function checkPreloadTabTransfer() {
   transfer.destinationUndone("tok", true);
   transfer.cancel("tok");
   transfer.detach("tok");
+  transfer.detach("tok", true);
   transfer.claimPending("transfer-window");
   transfer.pendingTerminal("transfer-window");
   // Objects built inside the preload VM have that realm's prototypes;
@@ -259,7 +260,8 @@ function checkPreloadTabTransfer() {
     ["tab-transfer:source-removed", "tok", { ok: true, sourceEmpty: false }],
     ["tab-transfer:destination-undone", "tok", true],
     ["tab-transfer:cancel", "tok"],
-    ["tab-transfer:detach", "tok"],
+    ["tab-transfer:detach", "tok", false],
+    ["tab-transfer:detach", "tok", true],
     ["tab-transfer:claim-pending", "transfer-window"],
     ["tab-transfer:pending-terminal", "transfer-window"],
   ]);

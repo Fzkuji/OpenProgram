@@ -172,6 +172,14 @@ def test_create_worktree_lands_beside_the_repo(repo: Path) -> None:
         folder_git.create_worktree(str(repo), "feat/wt")
 
 
+def test_create_worktree_copies_the_files_the_include_list_names(repo: Path) -> None:
+    (repo / ".worktreeinclude").write_text(".env\n")
+    (repo / ".env").write_text("KEY=1\n")
+    (repo / "other.log").write_text("x\n")
+    target = Path(folder_git.create_worktree(str(repo), "feat/env")["path"])
+    assert (target / ".env").read_text() == "KEY=1\n" and not (target / "other.log").exists()
+
+
 def test_create_worktree_checks_out_files_past_the_windows_path_limit(repo: Path) -> None:
     from openprogram.host._platform.filesystem import deep_directory
 

@@ -293,7 +293,9 @@ class ProcessStore:
                       detached=0,
                       # The supervisor's doorbell (``channel.py``); private,
                       # never in ``public_record``.
-                      notify_port=None, notify_token=None)
+                      notify_port=None, notify_token=None,
+                      # Whether the supervisor types a private value (``channel.type_private``).
+                      private_input=False)
         with self.connect() as db:
             db.execute("INSERT INTO processes(id,session_id,execution_id,record) VALUES(?,?,?,?)",
                        (record["id"], session_id, execution_id, json.dumps(record)))

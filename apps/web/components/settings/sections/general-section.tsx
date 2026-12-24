@@ -7,7 +7,8 @@ import { useId, type CSSProperties } from "react";
 
 import { useTranslation, type Locale } from "@/lib/i18n";
 import { Switch } from "@/components/ui/switch";
-import { setUserProfile, useUserProfile, type UserProfilePrefs } from "@/lib/prefs/user-profile";
+import { useHidePersonal } from "@/lib/interface-view/store";
+import { setUserProfile, useSavedUserProfile, type UserProfilePrefs } from "@/lib/prefs/user-profile";
 import {
   Avatar,
   AvatarPicker,
@@ -17,11 +18,14 @@ import { DesktopAttentionSection } from "./desktop-attention-section";
 import { CodeEditorSetting } from "./code-editor-setting";
 import { DesktopStartupSection } from "./desktop-startup-section";
 import { DesktopTerminalSection } from "./desktop-terminal-section";
+import { GitHostingSection } from "./git-hosting-section";
 import { WebPushSection } from "./web-push-section";
 import { SchemaSettings } from "./schema-settings";
+import { SelectionToolbarSection } from "./selection-toolbar-section";
 import { SimpleSelect } from "@/components/ui/select";
 import { setComposerPredictions, useComposerPredictions } from "@/lib/prefs/composer-predictions";
 import { Input } from "@/components/ui/input";
+import { InterfaceSettings } from "@/components/interface-view/interface-settings";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
 
 export type DropdownOption<T extends string> = {
@@ -72,8 +76,9 @@ const PROFILE_COLORS = [
 
 /** The local user's name and avatar, shown at the bottom of the sidebar. */
 function UserSection() {
-  const { t } = useTranslation();
-  const profile = useUserProfile();
+  const { t, text } = useTranslation();
+  const hidden = useHidePersonal();
+  const profile = useSavedUserProfile();
   const nameId = useId();
 
   function update(next: Partial<UserProfilePrefs>) {
@@ -91,7 +96,7 @@ function UserSection() {
   return (
     <SettingsSection title={t("general.section.you")}>
       <SettingsRow label={t("general.profile.preview")}>
-        <span className="inline-flex items-center gap-2.5">
+        <span className="inline-flex items-center gap-2.5" data-personal="" aria-label={hidden ? text("Hidden", "已隐藏") : undefined}>
           <Avatar
             size={40}
             name={profile.name}
@@ -111,24 +116,32 @@ function UserSection() {
       <SettingsRow label={t("general.profile.name")} htmlFor={nameId}>
         <Input
           id={nameId}
+          data-personal=""
           value={profile.name}
           maxLength={32}
           placeholder={t("general.you.name.placeholder")}
           onChange={(e) => update({ name: e.target.value.slice(0, 32) })}
         />
       </SettingsRow>
-      <SettingsRow label={t("general.avatar")} stacked>
-        <AvatarPicker
-          value={profile.avatar}
-          onChange={(avatar: AvatarConfig) => update({ avatar })}
-          name={profile.name}
-          letterBg={profile.color}
-          letterText={profile.initial}
-          onLetterBgChange={(color) => update({ color })}
-          onLetterTextChange={updateInitial}
-          colors={PROFILE_COLORS}
+      {hidden ? (
+        <SettingsRow
+          label={t("general.avatar")}
+          description={text("Hidden while personal information is hidden on screen.", "在屏幕上隐藏个人信息时不显示。")}
         />
-      </SettingsRow>
+      ) : (
+        <SettingsRow label={t("general.avatar")} stacked>
+          <AvatarPicker
+            value={profile.avatar}
+            onChange={(avatar: AvatarConfig) => update({ avatar })}
+            name={profile.name}
+            letterBg={profile.color}
+            letterText={profile.initial}
+            onLetterBgChange={(color) => update({ color })}
+            onLetterTextChange={updateInitial}
+            colors={PROFILE_COLORS}
+          />
+        </SettingsRow>
+      )}
     </SettingsSection>
   );
 }
@@ -149,6 +162,7 @@ export function GeneralSection() {
           />
         </SettingsRow>
 
+        <InterfaceSettings />
         <SettingsRow
           label={text("Next-message suggestions", "下一句输入建议")}
           description={text(
@@ -169,9 +183,15 @@ export function GeneralSection() {
 
       <SchemaSettings group="Sessions" title={text("Sessions", "会话")} />
 
+      <SchemaSettings group="Documents" title={text("Documents", "文档")} />
+
+      <GitHostingSection />
+
       <DesktopTerminalSection />
 
       <DesktopStartupSection />
+
+      <SelectionToolbarSection />
 
       <DesktopAttentionSection />
 

@@ -2,7 +2,7 @@
 
 import { Eye, EyeOff } from "lucide-react";
 import { PreviewToolbar, ToolbarButton, ToolbarSpacer } from "./toolbar/preview-toolbar";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { Markdown } from "@/lib/format-utils/markdown";
 import markdownStyles from "./markdown-preview.module.css";
@@ -109,8 +109,13 @@ function NotebookCodeCell({
 /** Safe Jupyter Notebook (`.ipynb`) renderer: Markdown cells use `escapeRawHtml`
  *  with shared document typography, code cells show execution counts + syntax
  *  highlighting + copy, and image outputs render via data URI `<img>`. */
-export function NotebookPreview({ source, fallback }: { source: string; fallback: React.ReactNode }) {
+export function NotebookPreview({ source, fallback, cell: asked }: {
+  source: string; fallback: React.ReactNode;
+  /** The cell a link names, counted from 1; each request is an object of its own. */
+  cell?: { at: number };
+}) {
   const { text } = useTranslation();
+  const list = useRef<HTMLDivElement>(null);
   const [showOutputs, setShowOutputs] = useState(true);
   const parsed = useMemo(() => {
     try {
@@ -121,6 +126,9 @@ export function NotebookPreview({ source, fallback }: { source: string; fallback
       return null;
     }
   }, [source]);
+  useEffect(() => {
+    if (asked && parsed) list.current?.children[asked.at - 1]?.scrollIntoView({ block: "start" });
+  }, [asked, parsed]);
 
   if (!parsed) {
     return (
@@ -152,7 +160,7 @@ export function NotebookPreview({ source, fallback }: { source: string; fallback
           pressed={!showOutputs} onClick={() => setShowOutputs((v) => !v)} />
       </PreviewToolbar>
       <div className="min-h-0 flex-1 overflow-auto p-4">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+        <div ref={list} className="mx-auto flex w-full max-w-4xl flex-col gap-3">
           {cells.map((cell, index) => {
             const body = joinLines(cell.source);
             if (cell.cell_type === "markdown") {

@@ -47,6 +47,7 @@ installLoader({
       "export const DialogFooter = DialogContent;",
     ].join("\n"),
     "/components/mcp/mcp-edit-dialog.tsx": "export const EditDialog = () => null;",
+    "/components/routines/routines-list.tsx": "export const RoutinesList = (props) => { globalThis.__routinesProps = props; return 'the routines'; };",
     "/components/ui/confirm-dialog.tsx": "export const confirmAction = async () => true;",
   },
 });
@@ -157,6 +158,16 @@ describe("Skills list switches", () => {
     }));
     assert.equal(view.container.querySelector('#skills-panel-tab-browse')?.getAttribute("aria-selected"), "true");
   });
+});
+
+test("the Routines tab searches and imports routines", async () => {
+  globalThis.__skills = [];
+  view = await render(createElement(SkillsPage, { activeTab: "routines", onTabChange() {} }));
+  assert.match(view.container.textContent, /the routines/);
+  assert.equal(globalThis.__routinesProps.importing, false);
+  await click(view, [...view.container.querySelectorAll("button")].find((node) => node.textContent.includes("Import a routine")));
+  assert.equal(globalThis.__routinesProps.importing, true);
+  assert.ok(![...view.container.querySelectorAll("button")].some((node) => node.textContent.includes("Add skill")));
 });
 
 describe("MCP page actions", () => {

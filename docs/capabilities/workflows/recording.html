@@ -1,7 +1,7 @@
 <title>Record a workflow</title>
 <meta name="description" content="Do a task once on your Mac while OpenProgram records it, and the agent turns it into a Workflow.">
 <h1>Record a workflow</h1>
-<p>Do a task once in any application or several, and the chat agent turns the recording into a Workflow.</p>
+<p>Do a task once in any application or several, and the chat agent turns the recording into a Workflow. For a task on web pages, on any system, <a href="../routines.html#show-once">show it once</a> in the App's browser: the result is a routine.</p>
 <h2 id="before-you-start">Needs</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Requirement</th><th scope="col">Detail</th></tr></thead>
@@ -39,7 +39,7 @@
 </tbody></table>
 <p class="note">Stored in <code translate="no">~/.openprogram/recordings/&lt;id&gt;/</code>: <code translate="no">session.json</code>, <code translate="no">events.jsonl</code> (one line per step), <code translate="no">images/</code>. Sending gives the model the step list and up to 12 screenshots, like other message content. Delete a folder any time; its card then says the recording is gone.</p>
 <h2 id="recording-as-context">Recording as context</h2>
-<p>With purpose <code translate="no">context</code> instead of <code translate="no">workflow</code>, the agent uses it only as context for that message and writes no Workflow unless asked. The start dialog records for a Workflow; <code translate="no">context</code> comes from <code translate="no">POST /api/recordings</code> with <code translate="no">{"purpose": "context"}</code>.</p>
+<p>With purpose <code translate="no">context</code> instead of <code translate="no">workflow</code>, the agent uses it only as context for that message and writes no Workflow unless asked. The start dialog records for a Workflow; <code translate="no">context</code> comes from <code translate="no">POST /api/recordings</code> with <code translate="no">{"purpose": "context"}</code>. Purpose <code translate="no">routine</code> asks for a <a href="../routines.html">routine</a> and is what showing a task once uses.</p>
 <h2 id="tips">Tips</h2>
 <ul>
 <li>One task per recording, from its usual starting point.</li>

@@ -70,6 +70,8 @@
 <tr><th scope="row">Open PR</th><td>"View pull request #N" opens it in the window; its checks and the state of its automatic repair under it</td></tr>
 <tr><th scope="row">None</th><td>"Create pull request…" opens the window at the form of a new one</td></tr>
 <tr><th scope="row">Disabled</th><td>With the reason: no <code translate="no">origin</code>, detached HEAD, or on the default branch</td></tr>
+<tr><th scope="row"><code translate="no">origin</code> on a GitLab server</th><td>The same rows with "merge request" and <code translate="no">!N</code></td></tr>
+<tr><th scope="row"><code translate="no">origin</code> on Bitbucket or Azure DevOps</th><td>"Open the branch on …" and a note that pull requests there are not supported; no other row of this group</td></tr>
 <tr><th scope="row">GitHub not reached</th><td>A note with the reason; an answer read before stays. No <code translate="no">gh</code> or sign-in is not read as "no pull request"</td></tr>
 <tr><th scope="row"><code translate="no">gh</code> keeps its sign-in in macOS' keychain</th><td>"Look up this branch's pull request" and the reason. The menu does not look it up as it opens: <code translate="no">gh</code> then runs only on this row and in the window</td></tr>
 <tr><th scope="row">Uncommitted changes</th><td>"Commit &amp; open PR with the agent…" adds an instruction below the draft in the composer, unsent</td></tr>
@@ -97,7 +99,27 @@
 <tr><th scope="row">Refusals</th><td><code translate="no">github_problems.py</code> names the reason in what <code translate="no">gh</code> and git print: not installed, signed out, single sign-on, no network, request limit, no or several repositories, no right, a moved commit, unmet rules, a rejected push. The window shows its own sentence with the next step and, below it, the program's words.</td></tr>
 </tbody>
 </table>
-<p class="note">Terminal and channels: <code translate="no">/pull-requests</code> (<code translate="no">operations/pull_request_command.py</code>) lists, shows one, switches the repair, ready or draft, and closed or open. In the terminal interface <code translate="no">/pr</code> opens a panel on the same actions as the window, with the changes, the merge and the machine of the folder. Comments are left to <code translate="no">gh</code> there. There is no <code translate="no">openprogram</code> subcommand: a shell has <code translate="no">gh</code>, and the repair needs a conversation.</p>
+<p class="note">Terminal and channels: <code translate="no">/pull-requests</code> (<code translate="no">operations/pull_request_command.py</code>) lists, shows one, switches the repair, ready or draft, and closed or open. In the terminal interface <code translate="no">/pr</code> opens a panel on the same actions as the window, with the changes, the merge and the machine of the folder. Comments are left to <code translate="no">gh</code> there.</p>
+<p class="note">A shell has <code translate="no">gh</code>, and the repair needs a conversation, so <code translate="no">openprogram</code> has no subcommand for them; <code translate="no">openprogram gitlab</code> is for the servers, the sign-in and the log of a job.</p>
+
+<h3 id="gitlab">GitLab</h3>
+<p>One interface for both services. <code translate="no">git_hosts.py</code> says which service <code translate="no">origin</code> is on, without the network. Each function of <code translate="no">pull_requests.py</code> checks its arguments and then calls <code translate="no">gh</code> or the function of the same name in <code translate="no">merge_requests.py</code>, which answers in the same form.</p>
+<p>GitLab's additions are <code translate="no">blocker</code>, <code translate="no">approvals_left</code>, <code translate="no">pipeline</code>, <code translate="no">merge_style</code>, <code translate="no">approved_by_you</code> and <code translate="no">upstream</code>, the address to fetch from when <code translate="no">origin</code> is a fork. <code translate="no">host</code> in every answer and refusal lets the clients choose the words (<code translate="no">apps/web/lib/git/hosts.ts</code>).</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Which server</th><td>gitlab.com; an entry of <code translate="no">gitlab.servers</code> in <code translate="no">config.json</code>, by its web address or by another host remotes name; a host that begins with <code translate="no">gitlab</code>; a host <code translate="no">glab</code> is signed in to. Any other server is asked of <code translate="no">gh</code>, which knows GitHub Enterprise, and when that knows nothing either, the person is asked.</td></tr>
+<tr><th scope="row">Request</th><td><code translate="no">gitlab_api.py</code>: with the token kept here, else through <code translate="no">glab api</code> where the folder is, else without a sign-in. The first goes out from this computer through the managed client (<code translate="no">git_host_http.py</code>, consumer <code translate="no">forge.gitlab.owner</code>), also to a private network, over https only. A redirect to another server is not followed, and a certificate given for a server may be the server's own or its authority's. Scheduled tasks that watch a project ask in the same way.</td></tr>
+<tr><th scope="row">Token</th><td>In the credential store (<code translate="no">secrets.db</code>, workspace <code translate="no">git-hosting</code>, which no sandbox is given), tried before it is kept. <code translate="no">gitlab.accounts</code> has the user, scopes and expiry, never the token. A backup has it only with credentials.</td></tr>
+<tr><th scope="row">Certificate</th><td><code translate="no">forge/certificates/</code> in the state directory; without one, <code translate="no">http.sslCAInfo</code> of Git or <code translate="no">ca_cert</code> of <code translate="no">glab</code>. The system's certificates are always trusted beside it.</td></tr>
+<tr><th scope="row">Reads</th><td>REST, which every server has. GraphQL adds the pipelines of a list and the counts of changed lines; where it does not answer they are missing and the rest stays. Project and account are kept for a minute.</td></tr>
+<tr><th scope="row">Draft</th><td>GitLab knows a draft by its title. The prefix is not shown, an edit keeps it, and ready or draft adds or removes it.</td></tr>
+<tr><th scope="row">Merge</th><td>The commit on screen is named (<code translate="no">sha</code>). The reason comes from <code translate="no">detailed_merge_status</code>; one that has no sentence here points to the page. Closed and merged ones are one list, read from all of them with the open ones left out.</td></tr>
+<tr><th scope="row">Review</th><td>The verdict first, so that a refused one sends nothing, then the comments on lines, then the text. An answer with <code translate="no">problem</code> says after how many the server refused. A line that did not change is sent with both its numbers, which the version of the diff at that commit gives.</td></tr>
+<tr><th scope="row">Push</th><td>Git's own sign-in. When it has none for an https remote, the token answers through a credential helper for this server alone, in the environment of that one command.</td></tr>
+<tr><th scope="row">Repair</th><td>A binding with the provider <code translate="no">gitlab</code>, its repository named with the host. The turn names the jobs and <code translate="no">openprogram gitlab log</code>, which reads a log with the same sign-in; it has the end of the first three logs, because its shell may be in the sandbox or on another machine. A pipeline of an earlier commit does not count, and reasons of the runner (<code translate="no">RUNNER_FAILURE</code>) do not count.</td></tr>
+</tbody>
+</table>
 
 <h3>Errors</h3>
 <table class="stack fixed">
@@ -155,4 +177,4 @@
 </details>
 
 <h2>Implementation status</h2>
-<p>Implemented, except: pull, push and fetch controls; ahead/behind against the default branch when there is no upstream.</p>
+<p>Implemented, except: pull requests of Bitbucket and Azure DevOps; pull, push and fetch controls; ahead/behind against the default branch when there is no upstream.</p>

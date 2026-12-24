@@ -35,6 +35,7 @@ import {
 import { getSocket } from "@/lib/net/ws/socket";
 import { rowToShow } from "@/lib/chat/history/row-to-show";
 import { updateSessionGoal, type GoalState } from "@/lib/chat/goal-state";
+import { updateSessionResearch, type Research } from "@/lib/research/research-state";
 import { useTaskStore } from "@/lib/chat/transcript/task-blocks";
 import { setWelcomeVisible } from "../helpers";
 import { followShownChannel } from "@/lib/channels/channel-health";
@@ -496,8 +497,9 @@ export function loadSessionData(data: LegacyConv): void {
   }
   // A slow session load must not overwrite a newer HTTP or live Goal update.
   try {
-    const loaded = data as { goal?: GoalState | null };
+    const loaded = data as { goal?: GoalState | null; research?: Research | null };
     if (loaded.goal !== undefined) updateSessionGoal(id, loaded.goal);
+    if (loaded.research !== undefined) updateSessionResearch(id, loaded.research);
   } catch { /* defensive */ }
   const loadedPlans = (data as { todo_plans?: unknown }).todo_plans;
   if (Array.isArray(loadedPlans)) useTaskStore.getState().setAll(id, loadedPlans);

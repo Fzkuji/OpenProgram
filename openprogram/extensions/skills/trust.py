@@ -6,7 +6,10 @@ A pin names one text by its SHA-256. Three kinds of source have them:
   that the person has read it. It may be opened only while a pin names
   exactly this text, and only the person makes that pin (:func:`trust`, from
   the Skills page or ``openprogram skills trust``). It is never made on
-  opening, on installing or in the ``warn`` mode below.
+  opening, on installing or in the ``warn`` mode below. No pin is needed in a
+  folder the person trusts as a whole, nor for a text they agreed to in the
+  review of a folder's files (``folder_trust``); trusting a skill on the
+  Skills page answers that review too.
 * ``remote-cache`` — pinned when it is installed or updated, which the
   person asks for; one installed before pins existed is pinned as it is
   first opened.
@@ -44,6 +47,10 @@ def refusal(skill: Any, sha256: str, *, first_opening: bool = False) -> str | No
         return None
     store, key = _store(), pin_key(skill)
     if skill.source == "project":
+        from openprogram.state.store.project import folder_trust
+
+        if folder_trust.agreed_to(skill.path):
+            return None
         pin = store.get_pin("skill", key)
         if pin is None:
             return (f"skill {skill.name!r} comes with the project and is not trusted yet; "
@@ -69,10 +76,18 @@ def trust(skill: Any) -> None:
     """Pin the text ``skill`` was read with; the person's decision only."""
     if pinned(skill.source):
         _store().record_pin("skill", pin_key(skill), skill.sha256, source=skill.source)
+    if skill.source == "project":
+        from openprogram.state.store.project import folder_trust
+
+        folder_trust.agree_to(skill.path)
 
 
 def withdraw(skill: Any) -> bool:
     """Take the pin away; False when there was none."""
+    if skill.source == "project":
+        from openprogram.state.store.project import folder_trust
+
+        folder_trust.take_back(skill.path)
     return _store().remove_pin("skill", pin_key(skill))
 
 

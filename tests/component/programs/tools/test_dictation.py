@@ -126,6 +126,14 @@ def test_rewritten_text_replaces_only_what_was_selected(desktop):
     assert len(desktop.done) == 2
 
 
+@pytest.mark.parametrize("terminal", ["CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass"])
+def test_text_selected_in_a_terminal_is_never_replaced_by_lines_it_would_run(desktop, terminal):
+    desktop.window_class, desktop.element, desktop.selected = terminal, Element(TEXT), "old"
+    assert dictation.insert("new\nrm", window=42, selection="old", paste=True) == {"inserted": False, "reason": "not-pasted"}
+    assert desktop.done == []
+    assert dictation.insert("new", window=42, selection="old", paste=True)["inserted"], "one line waits at the prompt"
+
+
 def test_text_waits_until_the_shortcut_is_released(desktop, monkeypatch):
     monkeypatch.setattr(dictation, "RELEASE_SECONDS", 0.05)
     monkeypatch.setattr(win32._user32(), "GetAsyncKeyState", lambda _vk: -0x8000)

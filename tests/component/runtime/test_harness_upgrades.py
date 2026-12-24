@@ -15,7 +15,7 @@ import pytest
 
 
 # ---------------------------------------------------------------------------
-# B1: Docs Researcher specialist & /deep-research workflow command
+# B1: Docs Researcher specialist
 # ---------------------------------------------------------------------------
 
 def test_docs_researcher_specialist_is_readonly_and_installs(tmp_path, monkeypatch):
@@ -37,34 +37,6 @@ def test_docs_researcher_specialist_is_readonly_and_installs(tmp_path, monkeypat
         assert saved is not None
         assert saved.name == expected_name
         assert saved.always_on["enabled"] is False
-
-
-def test_deep_research_slash_command_dispatches_and_renders(monkeypatch):
-    from openprogram.runtime.commands import registry
-    from openprogram.runtime.commands.dispatch import invoke
-    from openprogram.runtime.conversation.turn_admission import local_commands
-    import openprogram.extensions.plugins.commands as plugin_adapter
-    import openprogram.extensions.skills.commands as skill_adapter
-
-    monkeypatch.setattr(registry, "_buckets", {source: {} for source in registry.SOURCE_ORDER})
-    monkeypatch.setattr(registry, "_aliases", {source: {} for source in registry.SOURCE_ORDER})
-    monkeypatch.setattr(registry, "_loaded", False)
-    monkeypatch.setattr(registry, "load_user", lambda: [])
-    monkeypatch.setattr(registry, "load_project", lambda cwd=None: [])
-    monkeypatch.setattr(plugin_adapter, "sync_into_registry", lambda: None)
-    monkeypatch.setattr(skill_adapter, "sync_into_registry", lambda: None)
-    registry.reload()
-
-    invoked = invoke("/deep-research distributed consensus")
-    assert (invoked.ok, invoked.kind, invoked.command_name) == (True, "local", "deep-research")
-    outcome = local_commands.run(
-        local_commands.resolve("/deep-research distributed consensus", "s1"),
-        "s1",
-    )
-    assert outcome.send_text
-    assert "(distributed consensus)" in outcome.send_text
-    assert "docs-researcher" in outcome.send_text
-    assert "Do not modify workspace files" in outcome.send_text
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import type { BackendClient, PermissionMode } from '../../ws/client.js';
+import { tr } from '../../i18n.js';
 
 export interface REPLProps {
   client: BackendClient;
@@ -65,11 +66,11 @@ export const PERMISSION_MODES: PermissionMode[] =
   ['bypass', 'auto', 'ask', 'plan'];
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
-  bypass: 'Bypass permissions',
-  auto: 'Auto',
-  ask: 'Manual',
-  plan: 'Plan',
-  acceptEdits: 'Accept edits',
+  get bypass() { return tr('Bypass permissions', '跳过权限确认'); },
+  get auto() { return tr('Auto', '自动'); },
+  get ask() { return tr('Manual', '手动'); },
+  get plan() { return tr('Plan', '计划'); },
+  get acceptEdits() { return tr('Accept edits', '接受编辑'); },
 };
 
 export interface Activity {
@@ -101,7 +102,7 @@ export interface Activity {
  */
 export type PickerKind =
   | null
-  | 'model' | 'resume' | 'agent' | 'harness' | 'project' | 'channel' | 'channel_account' | 'theme' | 'effort'
+  | 'model' | 'resume' | 'agent' | 'harness' | 'project' | 'channel' | 'channel_account' | 'theme' | 'language' | 'effort'
   // Permission tier picker, numbered like the web menu.
   | 'permission'
   | 'branch'
@@ -133,7 +134,7 @@ export interface PendingDecision {
   executionId: string;
   waitGeneration: number;
   expectedVersion: number;
-  kind: 'ask' | 'confirm' | 'approval' | 'form' | 'ask_many';
+  kind: 'ask' | 'confirm' | 'approval' | 'form' | 'ask_many' | 'secure_input';
   prompt: string;
   options: string[];
   multi: boolean;
@@ -155,6 +156,8 @@ export interface PendingDecision {
   /** ask_many-only: a packed group of questions answered one screen with
    *  prev/next switching, submitted together as a list. runtime.ask_many. */
   questions?: AskOne[];
+  /** secure_input-only: the page or command that asks, and the fields. */
+  secureForm?: import('../../ws/wire.generated.js').SecureForm;
 }
 
 /** One question inside an ask_many group. */

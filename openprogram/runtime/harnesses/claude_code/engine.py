@@ -206,6 +206,7 @@ class ClaudeTurn:
         self.machine = machines.of_turn(req, PROVIDER, self.model_id)
         self.session_id: Optional[str] = None
         self.cwd: Optional[str] = None
+        self.files_off: Optional[bool] = None  # the folder's own files wait for the person's agreement
         self.own: list[str] = []
         self.last_message: Optional[str] = None
         self.streamed: set[str] = set()
@@ -426,12 +427,24 @@ class ClaudeTurn:
                 return False
         return False
 
+    def _folder_files_off(self) -> bool:
+        """Whether the folder brings files for Claude Code that the person has not agreed to."""
+        if self.machine is not None or not self.cwd:
+            return False
+        if self.files_off is None:
+            from openprogram.state.store.project.folder_trust import pending_for_engine
+            self.files_off = bool(pending_for_engine(self.cwd, PROVIDER))
+        return self.files_off
+
     def _launch(self, binary: str, session_args: list[str], agent: Optional[str]) -> list[str]:
         model, effort, mode = self._wanted()
         argv = [*client.stream_args(binary), *session_args]
         if self._needs_bypass_flag(mode):
             argv.append("--allow-dangerously-skip-permissions")
         argv += ["--permission-mode", mode]
+        if self._folder_files_off():
+            # Neither the folder's settings, hooks and instructions nor its MCP servers, until the person agreed.
+            argv += ["--setting-sources", "user", "--strict-mcp-config"]
         from openprogram.runtime.harnesses import host_tools
         if host_tools.current() is not None:
             # A server of the kind ``sdk`` is spoken to over this process's own stdio.
@@ -468,12 +481,15 @@ class ClaudeTurn:
 
     def _env(self) -> Optional[dict[str, str]]:
         """What the process gets beside its usual environment."""
+        # A process started without the folder's files is started again once they may be read.
+        held = {"OPENPROGRAM_FOLDER_FILES": "off"} if self._folder_files_off() else {}
         if self._gateway_ref():
             # on OpenProgram's model the launch file blanks any key of its own;
             # the marker restarts a process moving onto, off or along the gateway
-            return self._gateway_marker()
+            return {**self._gateway_marker(), **held}
         if self.machine is None:
-            return account.key_env(self.config_dir, self.cwd)
+            env = account.key_env(self.config_dir, self.cwd)
+            return {**(env or {}), **held} if held else env
         return account.key_env_there(self.machine, str(self.cwd))
 
     def _process(self, binary: str, session_args: list[str], agent: Optional[str],

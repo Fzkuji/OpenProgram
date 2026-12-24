@@ -1,0 +1,79 @@
+<title>深度研究</title>
+<meta name="description" content="研究一个问题：先确认计划，限制时间、费用和来源数量，得到的报告中带编号的来源都是实际阅读过的。">
+<h1>深度研究</h1>
+<p>把问题交给 <code translate="no">/research</code>。Agent 先写计划，由你修改并开始，最后得到一份报告，其中带编号的来源都是实际阅读过的网页和文件。</p>
+<ol class="flow">
+  <li><strong>问题</strong><small>最多反问三个问题</small></li>
+  <li><strong>计划</strong><small>由你修改并开始</small></li>
+  <li><strong>搜索和阅读</strong><small>不超过你的上限</small></li>
+  <li class="flow-end"><strong>报告</strong><small>编号来源、标记、导出</small></li>
+</ol>
+<h2 id="begin">开始研究</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">方法</th></tr></thead>
+<tbody>
+<tr><th scope="row">网页、桌面 App</th><td><strong>+ → 深度研究</strong>会在已输入的文字前加上 <code translate="no">/research</code>。写好问题，需要时附加文件，然后发送。正在回复时，它会在队列中等待。</td></tr>
+<tr><th scope="row">手机布局</th><td>输入框上方的对话设置 → <strong>深度研究</strong></td></tr>
+<tr><th scope="row">终端界面</th><td><code translate="no">/research &lt;问题&gt;</code>。<code translate="no">/deep-research</code> 是同一个命令。</td></tr>
+<tr><th scope="row">命令行</th><td><code translate="no">openprogram research "问题" --output report.docx</code>。不写 <code translate="no">--output</code> 时，报告以 Markdown 写到标准输出。</td></tr>
+<tr><th scope="row">聊天渠道</th><td><code translate="no">/research &lt;问题&gt;</code>，然后 <code translate="no">/research start</code> 和 <code translate="no">/research report</code>。<code translate="no">/research report docx</code>（或 <code translate="no">pdf</code>、<code translate="no">md</code>、<code translate="no">html</code>）把报告作为文件发到聊天中。群聊中只有拥有完全访问权限的人可以使用。微信和 Telegram 中没有研究工具，计划和报告就是回复本身。</td></tr>
+</tbody>
+</table>
+<p>研究在对话中进行，使用该对话选择的 Agent、模型和权限。写完报告后可以继续追问，也可以要求修改报告，修改后的报告成为新版本。重试或编辑研究中的消息时，研究会随之转到新分支；编辑研究问题则在新分支上开始一项新的研究。</p>
+<h2 id="plan">修改计划</h2>
+<p>计划显示在输入框上方：标题，以及报告要回答的问题。<strong>修改…</strong>可以编辑它们和上限，也可以直接发消息，例如“不用写价格”。<strong>开始研究</strong>启动研究。</p>
+<p class="note">不想先看计划时，写 <code translate="no">/research --now &lt;问题&gt;</code>，或在设置中关闭<strong>研究前先显示计划</strong>。</p>
+<h2 id="progress">查看进度、限制和停止</h2>
+<p>Agent 工作时，输入框上方显示它正在搜索或阅读的内容，以及搜索次数、来源数量、时间和费用，并与各自的上限对照。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">操作</th><th scope="col">效果</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>上限…</strong></th><td>修改时间、来源数量和费用，研究过程中也可以改。达到上限时，Agent 停止搜索并写报告，报告会写明是哪个上限。</td></tr>
+<tr><th scope="row"><strong>现在写报告</strong></th><td>结束搜索，根据已阅读的内容写报告</td></tr>
+<tr><th scope="row">停止按钮、<kbd>Esc</kbd></th><td>结束回复。之后可以<strong>继续</strong>、<strong>写报告</strong>或<strong>结束</strong>。已阅读的内容会保留。</td></tr>
+<tr><th scope="row">重启、回复失败</th><td>研究显示为已停止并写明原因，可以用同样的方式继续</td></tr>
+</tbody>
+</table>
+<p>时间只计算 Agent 工作的时间，不包括计划等待的时间。费用是模型按标价计算的费用，写报告的费用另计。费用前的“≥”表示有价格未知的模型参与。</p>
+<h2 id="report">阅读报告</h2>
+<p><strong>打开报告</strong>显示报告页面。以后可以从对话菜单再次打开（<strong>研究报告</strong>）。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>目录</strong></th><td>各级标题，点击后跳转</td></tr>
+<tr><th scope="row"><strong>来源</strong></th><td>报告引用的来源，按顺序编号。<strong>阅读的正文</strong>显示 Agent 当时得到的文字。之后列出已阅读但未引用的来源。</td></tr>
+<tr><th scope="row">标记<strong>无来源</strong></th><td>没有来源的陈述，或者引用的编号从未阅读过</td></tr>
+<tr><th scope="row">标记<strong>来源中没有此数字</strong></th><td>句子中的数字没有出现在所引用的来源里</td></tr>
+<tr><th scope="row">标记<strong>自行推断</strong></th><td>Agent 自己得出的结论</td></tr>
+<tr><th scope="row"><strong>另存为</strong></th><td>Word、PDF、Markdown 或网页，包含来源和标记。生成 PDF 需要 Chrome、Edge 或 Chromium；没有时可以保存为网页，再用浏览器打印。</td></tr>
+<tr><th scope="row"><strong>删除</strong></th><td>删除报告和来源正文，不删除对话</td></tr>
+</tbody>
+</table>
+<p class="note">标记通过比较文字得出，只说明哪里需要核对，不说明陈述是否正确：有来源的句子仍可能误读来源。</p>
+<p>来源是指 Agent 得到了正文的网页或文件，也包括你附加的文件和<a href="knowledge.zh.html">知识库</a>中的文档。仅有搜索结果不算来源，只在浏览器或屏幕上看到的页面也不算。</p>
+<p>由模型服务商的搜索阅读的网页记为摘录，外部 Agent 打开但没有给出正文的网页记为已打开，两者都会注明。</p>
+<h2 id="models">模型和 Agent</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Agent 的工具</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">有网页搜索和网页读取</th><td>本页所述的全部功能</td></tr>
+<tr><th scope="row">没有网页搜索</th><td>根据你给出的网址和文件研究，输入框上方会说明</td></tr>
+<tr><th scope="row">没有网页读取</th><td>只有搜索引用的内容算作来源，同样会说明</td></tr>
+<tr><th scope="row">两者都没有</th><td>不会凭记忆写报告。请在 + 菜单中打开<strong>网页搜索</strong>，或选择其他 Agent。</td></tr>
+<tr><th scope="row">Claude Code、Codex 等外部 Agent</th><td>使用它们自己的工具搜索。它们的计划和报告就是回复，由 OpenProgram 读取。</td></tr>
+</tbody>
+</table>
+<h2 id="commands">命令和设置</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">命令</th><th scope="col">效果</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">/research</code></th><td>查看研究进行到哪一步</td></tr>
+<tr><th scope="row"><code translate="no">/research start</code>、<code translate="no">continue</code>、<code translate="no">finish</code>、<code translate="no">cancel</code></th><td>开始、继续、根据已阅读的内容写报告、结束且不写报告</td></tr>
+<tr><th scope="row"><code translate="no">/research plan 2 &lt;问题&gt;</code></th><td>修改第 2 个问题；另有 <code translate="no">plan add</code>、<code translate="no">plan remove 2</code>、<code translate="no">plan title</code></td></tr>
+<tr><th scope="row"><code translate="no">/research limits minutes=30 cost=5 sources=60</code></th><td>修改上限，0 表示取消</td></tr>
+<tr><th scope="row"><code translate="no">/research report trams.pdf</code></th><td>把报告写入项目文件夹中的文件；不写文件名时直接显示</td></tr>
+<tr><th scope="row"><code translate="no">openprogram research --session ID</code></th><td>查看某个对话的研究；加上 <code translate="no">--start</code>、<code translate="no">--finish</code> 或 <code translate="no">--output FILE</code> 可以继续或保存</td></tr>
+</tbody>
+</table>
+<p>默认值在<strong>设置 → 网页搜索 → 研究</strong>中：是否先显示计划、是否反问、30 分钟、5 美元和 60 个来源。搜索后端也在这个页面。</p>
+<p class="note">计划、报告和来源正文属于对话：随对话一起备份、移入回收站和删除。私密对话关闭时一并删除。</p>

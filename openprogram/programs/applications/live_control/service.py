@@ -1,10 +1,11 @@
 """The ``live_control`` service exposed to server routes via ``services.lookup``."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
-from . import macos_capture, session
+from . import host, session
 from .executor import InputMode
 
 _log = logging.getLogger(__name__)
@@ -127,6 +128,9 @@ def _available_models() -> dict[str, list[dict[str, str]]]:
     try:
         from openprogram.models.providers.catalog.models import get_models
         for m in get_models():
+            # The planner is shown the screen: a model that reads no pictures cannot use it.
+            if "image" not in (getattr(m, "input", None) or ("image",)):
+                continue
             ref = f"{m.provider}/{m.id}"
             planners.append({"id": ref, "name": m.name or ref, "provider": m.provider})
     except Exception:
@@ -150,7 +154,7 @@ class LiveControlService:
 
     @staticmethod
     def support() -> dict[str, Any]:
-        return macos_capture.support()
+        return host.support()
 
     @staticmethod
     def active() -> session.LiveControlSession | None:
@@ -170,12 +174,13 @@ class LiveControlService:
 
     @staticmethod
     def status() -> dict[str, Any]:
-        sup = macos_capture.check_access()
+        sup = host.check_access()
         cur = session.active()
         return {
             "available": bool(sup.get("available")),
             "reason": sup.get("reason") or "",
             "capability": sup.get("capability"),
+            "code": sup.get("code"),
             "default_mode": saved_default_mode(),
             "active": cur.snapshot() if cur is not None else None,
             "models": _available_models(),
@@ -193,6 +198,8 @@ class LiveControlService:
         drive_consent: bool = False,
         realtime_model: str | None = None,
         ambient_filter: bool = False,
+        conversation: str = "",
+        continues: str = "",
         require_access: bool = True,
         **test_overrides: Any,
     ) -> session.LiveControlSession:
@@ -204,16 +211,23 @@ class LiveControlService:
         if transport not in ("cascaded", "realtime"):
             raise session.LiveControlError(f"Unsupported transport {transport!r}.", code="invalid_transport", status_code=400)
         if require_access:
-            sup = macos_capture.check_access()
+            sup = await asyncio.to_thread(host.check_access)
             if not sup.get("available"):
                 raise session.LiveControlError(
                     str(sup.get("reason") or "Permission required."),
                     capability=sup.get("capability"),
+                    **({"code": sup["code"]} if sup.get("code") else {}),
                     status_code=409,
                 )
         if not planner_model:
-            models = _available_models()["planners"]
+            models = (await asyncio.to_thread(_available_models))["planners"]
             planner_model = _pick_default_planner(models)
+            if not planner_model and require_access:
+                raise session.LiveControlError(
+                    "Live Control needs a model that reads pictures. Connect one under Settings > Model services.",
+                    code="no_model",
+                    status_code=409,
+                )
         sess = session.LiveControlSession(
             mode=resolved_mode,
             transport=transport,
@@ -224,13 +238,19 @@ class LiveControlService:
             drive_consent=drive_consent,
             realtime_model=realtime_model,
             ambient_filter=ambient_filter,
+            conversation=conversation,
             **test_overrides,
         )
         session.register_session(sess)
+        before = session.get(continues) if continues else None
+        if before is not None:
+            # The microphone was switched on or off, which takes a new session. For the user it is still the same.
+            sess.programs.adopt(before.programs)
         try:
             await sess.start()
-        except Exception:
-            session.clear_active(sess.id)
+        except BaseException:
+            # Reading the screen, the border and the input listener may have started already.
+            await sess.stop(reason="start_failed")
             raise
         return sess
 

@@ -89,4 +89,4 @@ def test_summary_counts_steps_without_narration(tmp_path):
     folder = _recording(tmp_path, events, images=["images/0001.jpg"])
     info = describe.summary(folder)
     assert info == {"id": "abc123", "purpose": "workflow", "steps": 2, "duration_ms": 48300, "images": 1,
-                    "end_reason": "done", "path": str(folder)}
+                    "end_reason": "done", "path": str(folder), "source": "screen"}

@@ -17,7 +17,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from openprogram.host.security import remote_access as ways
-from openprogram.interfaces.server.owner_auth import OwnerAuthState
+from openprogram.interfaces.server import share_app
+from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.routes.identity import remote_access as routes
 
 PUBLIC = "https://openprogram-mac.tail1234.ts.net"
@@ -356,3 +357,37 @@ def test_pairing_opens_anywhere_first_in_a_browser_and_keeps_lan(monkeypatch, si
     assert parse_link(link).routes == (PUBLIC, lan)
     assert parse_link(result["links"][lan]).routes == (lan, PUBLIC)
     manager.stop()
+
+
+# -- shared links ---------------------------------------------------------------
+
+def test_a_shared_link_is_answered_only_for_what_the_sidecar_marks(monkeypatch, sidecar):
+    """Through Anywhere the internet reaches the same listener as the tailnet: only the mark tells them apart."""
+    manager, spawned = sidecar
+    auth = _auth()
+    ways.set_anywhere_configured(True)
+    manager.start(18100, auth.allow_origins)
+    mark = spawned[0].options["env"][ways._TAILNET_MARK_VARIABLE]
+    spawned[0].say(state="running", url=PUBLIC)
+    _until(manager.address)
+    assert manager.tailnet_address() == "", "a sidecar that marks nothing cannot serve links"
+    spawned[0].say(state="running", url=PUBLIC, marks_tailnet="yes")
+    _until(manager.tailnet_address)
+
+    async def links(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"the copy"})
+    monkeypatch.setattr(share_app, "_builtin", links)
+    # A refused request looks for the agent it came from, which starts processes: here they are the sidecar's fakes.
+    monkeypatch.setattr("openprogram.models.gateway.agents.reasonix_wsl.distros", lambda: [])
+    app = FastAPI()
+    app.add_middleware(OwnerAuthMiddleware, auth_state=auth)
+    client = TestClient(app, base_url=PUBLIC)
+
+    assert client.get("/share/token/", headers={ways.TAILNET_HEADER: mark}).text == "the copy"
+    for headers in ({}, {ways.TAILNET_HEADER: "guess"}, {ways.TAILNET_HEADER: ""}):
+        assert client.get("/share/token/", headers=headers).text != "the copy"
+    # The mark opens links and nothing else.
+    assert client.get("/api/sessions", headers={ways.TAILNET_HEADER: mark}).status_code in (401, 403)
+    manager.stop()
+    assert client.get("/share/token/", headers={ways.TAILNET_HEADER: mark}).text != "the copy"

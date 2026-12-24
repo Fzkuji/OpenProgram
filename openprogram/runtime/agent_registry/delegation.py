@@ -32,7 +32,7 @@ from openprogram.runtime.agent_registry import manager
 # writer for the default isolation rule.
 WRITE_TOOLS = frozenset({
     "write", "edit", "apply_patch", "bash", "exec", "shell", "execute_code",
-    "ptc_execute", "write_stdin", "project_preview", "notebook_edit",
+    "ptc_execute", "write_stdin", "project_preview", "notebook_edit", "translate_document",
 })
 ROSTER_MAX = 30
 

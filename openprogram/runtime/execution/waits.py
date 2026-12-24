@@ -98,12 +98,14 @@ class WaitStatus(str, Enum):
 _TERMINAL_WAIT_STATUSES = frozenset({
     WaitStatus.RESOLVED, WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED,
 })
-_WAIT_KINDS = frozenset({"ask", "confirm", "approval", "form", "ask_many", "system_access", "human_takeover"})
+_WAIT_KINDS = frozenset({"ask", "confirm", "approval", "form", "ask_many", "system_access", "human_takeover", "secure_input"})
 _HUMAN_TAKEOVER_ACTIONS = frozenset({"handback", "resume", "completed", "cancel"})
 _MAX_WAIT_REQUEST_BYTES = 256 * 1024
 _MAX_WAIT_ANSWER_BYTES = 64 * 1024
 _APPROVAL_ANSWERS = frozenset({"approve", "allow", "允许", "yes", "是"})
 _APPROVAL_SCOPES = frozenset({"once", "session", "always", "always_path"})
+#: The whole answer kept for a protected form (``approvals/secure_input.py``): that it was filled in.
+SECURE_INPUT_ANSWER = {"status": "filled"}
 _CONFIRM_ANSWERS = frozenset({"确认", "取消", "yes", "no", "y", "n", "true", "false", "ok" , "是", "否"})
 
 
@@ -184,6 +186,8 @@ def question_frame_data(wait: WaitRecord, *, session_id: str | None,
         **({"write_root": request["write_root"]} if request.get("write_root") else {}),
         # A foreground sub-agent's card in its caller's conversation names it.
         **({"asked_by": request["asked_by"]} if request.get("asked_by") else {}),
+        # kind="secure_input": the page or command that asks, and the fields.
+        **({"secure_form": request["secure_form"]} if request.get("secure_form") else {}),
         **({"visual_id": request["visual_id"]} if request.get("visual_id") else {}),
         **({"takeover_url": request["takeover_url"]} if request.get("takeover_url") else {}),
         **({"takeover_reason": request["takeover_reason"]} if request.get("takeover_reason") else {}),
@@ -654,6 +658,12 @@ class DurableWaitStore:
                 if not isinstance(question, Mapping):
                     raise cls._invalid_answer("ask_many question is invalid")
                 cls._validate_choice(answer[index], question, label=f"ask_many[{index}]")
+            return
+        if kind == "secure_input":
+            # What the person typed is never part of an answer: it goes to the
+            # page or command alone (``POST /api/execution/wait/secure-input``).
+            if answer != SECURE_INPUT_ANSWER:
+                raise cls._invalid_answer("a protected form is filled in on its own form, not by an answer")
             return
         if kind == "system_access":
             raise cls._invalid_answer("system access waits cannot be answered")

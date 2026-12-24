@@ -78,6 +78,11 @@ describe('handleChatResponse', () => {
       event: { type: 'tool_progress', tool: 'tracker__sync', tool_call_id: 'c1', text: '45/100 · Reading issues' },
     }, ctx, vi.fn());
     expect(activity).toMatchObject({ verb: 'Calling tracker__sync', detail: '45/100 · Reading issues' });
+    handleChatResponse({
+      type: 'stream_event', session_id: 'session-1',
+      event: { type: 'tool_progress', tool: 'translate_document', tool_call_id: 'c2', text: 'Translated 40 % (2 of 5 parts)', text_zh: '已翻译 40%' },
+    }, ctx, vi.fn());
+    expect(activity).toMatchObject({ detail: 'Translated 40 % (2 of 5 parts)' });
   });
 
   it('commits local command output and finishes the turn', () => {

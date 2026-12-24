@@ -25,6 +25,8 @@ final class TelegramWaitItem {
     var allowCustom: Bool
     var requiredCapabilities: [String]
     var targetApp: String?
+    /// The page or command that asks for a password, a PIN or a code, and its fields.
+    var secureForm: Wire.SecureForm?
     var createdAt: Int32
     var selectedOptions = Set<Int>()
     /// The command carrying the answer, until the computer reports its result.
@@ -65,7 +67,9 @@ final class TelegramWaitItem {
         self.askedBy = dict["asked_by"] as? String
         self.options = Self.parseOptions(dict["options"])
         self.multi = (dict["multi"] as? Bool) ?? false
-        self.allowCustom = (dict["allow_custom"] as? Bool) ?? true
+        self.secureForm = (dict["secure_form"] as? [String: Any]).map { Wire.SecureForm(json: $0) }
+        // A reply typed into the chat goes to the agent, so it never answers a protected form.
+        self.allowCustom = self.secureForm == nil && ((dict["allow_custom"] as? Bool) ?? true)
         if let reqCaps = dict["required_capabilities"] as? [String], !reqCaps.isEmpty {
             self.requiredCapabilities = reqCaps
         } else if let caps = dict["capabilities"] as? [[String: Any]] {
@@ -126,6 +130,20 @@ final class TelegramWaitItem {
             reason = zh ? "这台电脑上没有该任务，或这台手机无权访问" : "this computer does not have the task, or this phone may not access it"
         case "stale_version":
             reason = zh ? "任务状态已变化" : "the task has changed since"
+        case "secure_input_incomplete":
+            reason = zh ? "请填写每一项" : "every field needs a value"
+        case "secure_input_too_long":
+            reason = zh ? "有一项超过了允许的长度" : "one entry is longer than its field takes"
+        case "secure_input_not_text":
+            reason = zh ? "每一项只能是一行文字" : "an entry is one line of text"
+        case "secure_input_busy":
+            reason = zh ? "agent 正在操作这个页面，请稍后再试" : "the agent is using this page right now, try again in a moment"
+        case "secure_input_moved_on":
+            reason = zh ? "提问之后页面或命令已经变化，没有填入任何内容" : "the page or the command has changed since the question, so nothing was filled in"
+        case "secure_input_failed":
+            reason = zh ? "页面或命令没有接受输入" : "the page or the command did not take it"
+        case "secure_input_unavailable":
+            reason = zh ? "发出请求的运行已经结束" : "the run that asked has ended"
         case "unauthorized", "forbidden":
             reason = zh ? "这台手机没有权限" : "this phone is not authorized"
         default:
@@ -224,7 +242,15 @@ final class TelegramWaitItem {
                 lines.append("```\n\(clipped)\n```")
             }
         } else {
-            let header = zh ? "**智能体提问**" : "**Agent Question**"
+            let site = self.secureForm?.site ?? ""
+            let header: String
+            if self.secureForm == nil {
+                header = zh ? "**智能体提问**" : "**Agent Question**"
+            } else if site.isEmpty {
+                header = zh ? "**命令需要受保护的输入**" : "**A Command Asks for Protected Input**"
+            } else {
+                header = zh ? "**\(site) 需要受保护的输入**" : "**\(site) Asks for Protected Input**"
+            }
             lines.append(header)
             if let askedBy = self.askedBy, !askedBy.isEmpty {
                 lines.append(zh ? "来自：\(askedBy)" : "From: \(askedBy)")
@@ -234,6 +260,14 @@ final class TelegramWaitItem {
             }
             if !self.detail.isEmpty {
                 lines.append(self.detail)
+            }
+            if let form = self.secureForm {
+                if let place = form.address ?? form.command, !place.isEmpty {
+                    lines.append("`\(place)`")
+                }
+                if self.acceptsAnswer {
+                    lines.append(zh ? "_请用下面的按钮填写。发到聊天里的文字会交给 agent。_" : "_Use the button below. Text sent to the chat goes to the agent._")
+                }
             }
             if self.acceptsAnswer && self.allowCustom {
                 lines.append(zh ? "_可直接回复自定义内容_" : "_Send a message to type a custom reply_")
@@ -301,6 +335,14 @@ final class TelegramWaitItem {
                 }
             }
             var footer: [Api.KeyboardInlineButton] = []
+            if self.secureForm != nil {
+                footer.append(.keyboardInlineButton(.init(
+                    flags: 1 << 10,
+                    style: .keyboardButtonStyle(.init(flags: 1 << 0, icon: nil)),
+                    text: zh ? "填写" : "Fill In",
+                    type: .inlineButtonTypeCallback(.init(flags: 0, data: Buffer(data: Data("opw:\(self.id):form".utf8))))
+                )))
+            }
             if self.multi {
                 footer.append(.keyboardInlineButton(.init(
                     flags: 1 << 10,
@@ -421,6 +463,18 @@ extension TelegramServer {
                 let summary = chosen.joined(separator: ", ")
                 world.answerWait(wait, in: chat, answer: chosen, summary: summary)
                 replyWithResult()
+            case "form":
+                if let form = wait.secureForm {
+                    DispatchQueue.main.async {
+                        SecureFormAlert.show(form) { values in
+                            world.queue.async {
+                                world.fillWait(wait, in: chat, values: values, summary: zh ? "已填入，未保存" : "Filled in; not saved")
+                                self?.sync(chat)
+                            }
+                        }
+                    }
+                }
+                reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: 0, message: nil, url: nil, cacheTime: 0)))))
             case "decline":
                 world.declineWait(wait, in: chat, summary: zh ? "已拒绝" : "Declined")
                 replyWithResult()

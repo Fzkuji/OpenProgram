@@ -96,6 +96,8 @@ def try_handle_question_command(
     if service.executions.path != store.path:
         service = RuntimeControlService(store, AttemptStore(store), DriverRegistry())
     declined, value = verb == "/decline", None
+    if q.kind == "secure_input" and not declined:
+        return _not_understood(q)
     if not declined:
         raw = parts[2].strip() if len(parts) > 2 else ""
         if not raw:

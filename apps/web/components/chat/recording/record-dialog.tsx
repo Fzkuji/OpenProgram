@@ -30,8 +30,11 @@ function readMicPref(): boolean {
   }
 }
 
-/** The setup's state and Start. `onStarted` runs once the recording is live. */
-export function useRecordSetup(composer: string, onStarted: () => void, onNavigateToPermissions?: () => void) {
+/** The setup's state and Start. `onStarted` runs once the recording is live.
+ *  With `browser` the App's browser is recorded instead of the whole computer:
+ *  it runs then too and answers with the new chat the recording is for. */
+export function useRecordSetup(composer: string, onStarted: () => void, onNavigateToPermissions?: () => void,
+  browser?: () => string) {
   const { text } = useTranslation();
   const [mic, setMic] = useState(readMicPref);
   const [devices, setDevices] = useState<{ value: string; label: string }[]>([]);
@@ -63,7 +66,7 @@ export function useRecordSetup(composer: string, onStarted: () => void, onNaviga
     } catch {
       /* the choice is only a convenience */
     }
-    const failed = await startRecording(composer, { mic: narration, deviceId: deviceId || undefined });
+    const failed = await startRecording(composer, { mic: narration, deviceId: deviceId || undefined, browser });
     setBusy(false);
     if (failed) {
       setError(failed);
@@ -88,7 +91,31 @@ export function useRecordSetup(composer: string, onStarted: () => void, onNaviga
     onNavigateToPermissions?.();
   };
 
-  const rows = [
+  const narrationRow = {
+    icon: <Mic className="size-4" />,
+    title: text("Your narration", "你的讲解"),
+    detail: text("Transcribed to text as you speak. The audio is not kept.", "边说边转成文字，不保存音频。"),
+  };
+  const rows = browser ? [
+    {
+      icon: <MousePointerClick className="size-4" />,
+      title: text("What you do on web pages", "你在网页上的操作"),
+      detail: text("Pages you open, controls you press and what you enter, in the App's web tabs you look at.",
+        "你查看的 App 网页标签里打开的页面、按下的控件和填写的内容。"),
+    },
+    {
+      icon: <Camera className="size-4" />,
+      title: text("Pictures of the page", "页面截图"),
+      detail: text("At a click, so the agent sees what was there.", "在点击时截取，让 agent 看到当时的页面。"),
+    },
+    narrationRow,
+    {
+      icon: <EyeOff className="size-4" />,
+      title: text("Never recorded", "不会记录"),
+      detail: text("Passwords, one-time codes, card numbers, and anything outside these web tabs.",
+        "密码、一次性验证码、卡号，以及这些网页标签以外的任何内容。"),
+    },
+  ] : [
     {
       icon: <MousePointerClick className="size-4" />,
       title: text("Clicks, keys and typed text", "点击、按键和输入的文字"),
@@ -99,11 +126,7 @@ export function useRecordSetup(composer: string, onStarted: () => void, onNaviga
       title: text("Screenshots", "截图"),
       detail: text("After clicks and Return, without OpenProgram's own windows.", "在点击和回车之后截取，不含 OpenProgram 自己的窗口。"),
     },
-    {
-      icon: <Mic className="size-4" />,
-      title: text("Your narration", "你的讲解"),
-      detail: text("Transcribed to text as you speak. The audio is not kept.", "边说边转成文字，不保存音频。"),
-    },
+    narrationRow,
     {
       icon: <EyeOff className="size-4" />,
       title: text("Never recorded", "不会记录"),

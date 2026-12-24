@@ -28,6 +28,7 @@ import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import { centerTabStripEntries } from "@/lib/tabs/center-tab-groups";
 import { dragCoordinator } from "@/lib/tabs/transfer/tab-drag-coordinator";
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
+import { ToMainButton } from "./to-main-button";
 import { WindowPin } from "./window-pin";
 import { MainMenu } from "./main-menu";
 import { PhoneDrawerButton } from "../../layout/phone-drawer-button";
@@ -557,7 +558,8 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
       >
         {phone ? <SquarePen size={20} strokeWidth={1.8} /> : <Plus size={16} />}
       </button>
-      {!phone ? (
+      {/* A narrow desktop window hides its tabs but keeps them, so it lists them when there are several. */}
+      {!phone || (tabs.length > 1 && desktopBridge()) ? (
         <TabListMenu
           entries={stripEntries}
           tabs={tabs}
@@ -588,6 +590,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
       {/* Main menu (Chrome's ⋮) owns the reserved column at the right
          end of the strip; the ＋ above is therefore free to sit
          naturally after the last tab. */}
+      <ToMainButton />
       <WindowPin />
       <MainMenu />
       {tabMenu ? (

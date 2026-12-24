@@ -63,6 +63,8 @@ _log = logging.getLogger(__name__)
 
 
 CONFIG_FILENAME = "mcp_servers.json"
+#: Signalled when the stored servers changed; ``mcp`` is about the running ones.
+CONFIG_TOPIC = "mcp.configuration"
 
 LOCAL = "local"
 HTTP = "http"
@@ -531,6 +533,9 @@ def save_configs_revision(
     result = _private_atomic_update(
         path, update, root=root, expected_revision=expected_revision
     )
+    from openprogram.host._platform import changes
+
+    changes.signal(CONFIG_TOPIC)
     return result.revision
 
 

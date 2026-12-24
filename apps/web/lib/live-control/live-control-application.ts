@@ -29,6 +29,13 @@ export function resolveInitialLiveControlMode(
   return DEFAULT_LIVE_CONTROL_MODE;
 }
 
+/** A step the server did not send: a code (live-control-text.ts) and the program it was for. */
+export interface LiveControlNotice {
+  code: string;
+  app: string;
+  at: number;
+}
+
 export interface LiveControlStep {
   command: string;
   verb: string;
@@ -46,6 +53,14 @@ export interface LiveControlConfirmation {
   command: string;
   reason: string;
   risk?: number | null;
+  /** Why a single step is asked about (live-control-text.ts), and the button or the keys it is about. */
+  code?: string;
+  detail?: string;
+  /** "program": whether Live Control may operate `app` at all, asked before its first step there. */
+  kind?: "program";
+  app?: string;
+  /** Whether a permission rule can keep the answer for later sessions. */
+  can_always?: boolean;
   deadline_at: number;
   timeout_s: number;
 }
@@ -67,6 +82,7 @@ export interface LiveControlSnapshot {
   steps: LiveControlStep[];
   pending_confirmations: LiveControlConfirmation[];
   needs_drive?: LiveControlNeedsDrive | null;
+  notice?: LiveControlNotice | null;
   last_timing?: { total_ms?: number } | null;
   frames_captured?: number;
 }

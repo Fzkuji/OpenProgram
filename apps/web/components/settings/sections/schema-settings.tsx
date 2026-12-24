@@ -91,7 +91,7 @@ export function SchemaSettings({
       {rows.map((r) => (
         <SettingsRow
           key={r.key}
-          stacked={isJsonField(r)}
+          stacked={isJsonField(r) || r.key === GLOSSARY}
           label={labelOf(r, text)}
           description={<Description row={r} status={status[r.key]} />}
         >
@@ -101,6 +101,9 @@ export function SchemaSettings({
     </SettingsSection>
   );
 }
+
+/** One term on each line. */
+const GLOSSARY = "documents.glossary";
 
 /** The stored list names what is left out; its switches here show what may be used. */
 function labelOf(row: SettingRow, text: ReturnType<typeof useTranslation>["text"]): string {
@@ -192,6 +195,22 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
         className="min-h-20 font-mono"
         onBlur={(e) => {
           if (e.target.value !== initial) onSave(row.key, e.target.value);
+        }}
+      />
+    );
+  }
+  if (row.key === GLOSSARY) {
+    const terms = String(row.value ?? "");
+    return (
+      <Textarea
+        key={terms}
+        aria-label={text(row.label, row.label_zh || row.label)}
+        spellCheck={false}
+        defaultValue={terms}
+        placeholder={text("Umsatz = revenue", "Umsatz = 营业收入")}
+        className="min-h-20"
+        onBlur={(e) => {
+          if (e.target.value !== terms) onSave(row.key, e.target.value);
         }}
       />
     );

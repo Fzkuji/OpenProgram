@@ -2,6 +2,8 @@
 import { subscribeScreenshots } from "./bridge-screenshot";
 import { subscribeOpenPath } from "./bridge-open-path";
 import { subscribeQuickEntry } from "./bridge-quick-entry";
+import { forgetLostWindows } from "../window-storage";
+import { openChatLink } from "@/lib/chat/chat-link/open-chat-link";
 import { agentCanAccessWebTab } from "../../browser/web-tab/web-page-management";
 /**
  * Desktop bridge — typed accessor for the Electron preload API
@@ -97,6 +99,7 @@ export function installDesktopMenuHandlers(): void {
   subscribeScreenshots(bridge);
   // Before Quick Entry, whose subscription tells the App that this page listens.
   subscribeOpenPath(bridge);
+  bridge.onChatLink?.((link) => { void openChatLink(link); });
   // From the dictation box and its notifications (apps/desktop/main/windows/dictation.js).
   bridge.onOpenSettings?.((page) => { if (/^[a-z-]{1,40}$/.test(page)) navigate(`/settings/${page}`); });
   subscribeQuickEntry(bridge);
@@ -590,6 +593,7 @@ export function installDesktopMenuHandlers(): void {
     useCenterTabs.subscribe(reconcileNativeResources);
     reconcileNativeResources();
     reregisterDesktopWindow(bridge);
+    void forgetLostWindows(bridge).catch(() => { /* the next start tries again */ });
     void restoreRetainedWebViews(bridge, { tabIds: startupWebTabIds, wantedOnly: true }).then(
       () => reregisterDesktopWindow(bridge),
     );

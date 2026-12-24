@@ -811,6 +811,8 @@ def test_killswitch_cancels_lock_wait_within_200ms_and_dry_run_skips_locks(monke
             start_capture=False,
             start_input_tap=False,
         )
+        # Which program it is was asked before: this is about the wait for the lock.
+        session.executor.ask_program = None
         tripped_at = [0.0]
 
         async def scenario():

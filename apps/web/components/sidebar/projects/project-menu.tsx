@@ -14,6 +14,7 @@ import { MoreHorizontal } from "lucide-react";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { pinnedProjectIds, setProjectPinned, useRecentsView, setRecentsView } from "@/lib/prefs/recents-view";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -33,13 +34,14 @@ import { LOCAL_ID, projectFolderHere, useMachines } from "@/lib/machines/store";
 import { generateProjectLogo, useProjectLogoCapabilities } from "@/lib/projects/project-logo";
 
 const item = itemCls(false) + " " + MENU_ITEM_STATES;
-export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: {
+export function ProjectMenu({project, children, onOpen, onOpenBoard, onNewSession, onSaved}: {
   project: EditableProject;
   /** `open` is whether the menu is open, for the row's own marks. */
   children: (trigger: ReactNode, open: boolean) => ReactNode;
-  onOpen: () => void; onNewSession: () => void; onSaved: (project:EditableProject) => void;
+  onOpen: () => void; onOpenBoard?: () => void; onNewSession: () => void; onSaved: (project:EditableProject) => void;
 }) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   const view = useRecentsView();
   const menu = useSidebarMenu();
   const open = menu.open;
@@ -88,6 +90,7 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
     menu.show(event, [
       { id: "new-chat", label: text("New chat", "新会话"), onSelect: onNewSession },
       { id: "open", label: text("Open project", "打开项目"), onSelect: onOpen },
+      ...(onOpenBoard ? [{ id: "board", label: text("Open board", "打开看板"), onSelect: onOpenBoard }] : []),
       { id: "pin", label: pinned ? text("Unpin", "取消置顶") : text("Pin", "置顶"), onSelect: togglePin },
       { id: "edit", label: text("Edit project", "编辑项目"), onSelect: () => setEditing(true) },
       ...(canGenerateLogo ? [{ id: "generate-logo", label: generatingLogo ? text("Generating logo…", "生成 Logo 中…") : logoLabel, onSelect: () => { void generateLogo(); } }] : []),
@@ -97,7 +100,7 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
       ] },
       ...(folderHere ? [
         { id: "reveal", label: text("Reveal in file manager", "在文件管理器中显示"), separatorBefore: true, onSelect: revealFolder },
-        { id: "worktree", label: text("Create permanent worktree", "创建持久 worktree"), onSelect: () => setOperation("create_project_worktree") },
+        ...(simple ? [] : [{ id: "worktree", label: text("Create permanent worktree", "创建持久 worktree"), onSelect: () => setOperation("create_project_worktree") }]),
       ] : []),
       { id: "archive", label: text("Archive chats", "归档聊天"), separatorBefore: !folderHere, onSelect: () => setOperation("archive_project_chats") },
       ...(!project.is_default ? [{ id: "remove", label: text("Remove project", "移除项目"), onSelect: () => setOperation("remove_project") }] : []),
@@ -112,6 +115,7 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
       <DropdownMenuContent side="bottom" align="start" sideOffset={4} onCloseAutoFocus={event=>event.preventDefault()} className={MENU_PANEL+" "+styles.menu+" min-w-[220px]"}>
         <DropdownMenuItem className={item} onSelect={onNewSession}><MenuRow glyph="pen-new-square" label={text("New chat", "新会话")}/></DropdownMenuItem>
         <DropdownMenuItem className={item} onSelect={onOpen}><MenuRow glyph="folder-open" iconClassName="text-[var(--folder-color)]" label={text("Open project", "打开项目")}/></DropdownMenuItem>
+        {onOpenBoard&&<DropdownMenuItem className={item} onSelect={onOpenBoard}><MenuRow glyph="checklist" label={text("Open board", "打开看板")}/></DropdownMenuItem>}
         <DropdownMenuItem className={item} onSelect={togglePin}><MenuRow glyph="pin" label={pinned?text("Unpin", "取消置顶"):text("Pin", "置顶")}/></DropdownMenuItem>
         <DropdownMenuItem className={item} onSelect={()=>setEditing(true)}><MenuRow glyph="pen" label={text("Edit project", "编辑项目")}/></DropdownMenuItem>
         {canGenerateLogo && (
@@ -135,7 +139,7 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
         <DropdownMenuSeparator className={MENU_SEPARATOR}/>
         {folderHere&&<DropdownMenuItem className={item} onSelect={revealFolder}><MenuRow glyph="folder-path-connect" label={text("Reveal in file manager", "在文件管理器中显示")}/></DropdownMenuItem>}
         {folderHere&&project.path&&<EditorDropdownItem path={project.path} folder/>}
-        {folderHere&&<DropdownMenuItem className={item} onSelect={()=>setOperation("create_project_worktree")}><MenuRow glyph="git-branch" label={text("Create permanent worktree", "创建持久 worktree")}/></DropdownMenuItem>}
+        {folderHere&&!simple&&<DropdownMenuItem className={item} onSelect={()=>setOperation("create_project_worktree")}><MenuRow glyph="git-branch" label={text("Create permanent worktree", "创建持久 worktree")}/></DropdownMenuItem>}
         <DropdownMenuItem className={item} onSelect={()=>setOperation("archive_project_chats")}><MenuRow glyph="archive" label={text("Archive chats", "归档聊天")}/></DropdownMenuItem>
         {!project.is_default&&<DropdownMenuItem className={item} onSelect={()=>setOperation("remove_project")}><MenuRow glyph="close-circle" label={text("Remove project", "移除项目")}/></DropdownMenuItem>}
       </DropdownMenuContent>

@@ -81,6 +81,11 @@ def _runs(base: Path) -> list[Path]:
     return runs
 
 
+def runs(base: Path) -> list[Path]:
+    """The run folders the trash holds now."""
+    return _runs(deep_directory(base))
+
+
 def _folders(path: Path) -> list[Path]:
     try:
         return [child for child in path.iterdir()

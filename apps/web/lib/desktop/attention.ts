@@ -10,6 +10,7 @@
 // desktop shell every call is a no-op.
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { translateText } from "@/lib/i18n";
+import { withoutPersonal } from "@/lib/interface-view/personal-cover";
 import { hasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
 import { useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
 import { useSessionStore } from "@/lib/session-store";
@@ -73,8 +74,8 @@ export function reportAttention(event: AttentionEvent): boolean {
   seen.add(event.key);
   attention.notify({
     key: event.key,
-    title: event.title || sessionTitle(event.sessionId),
-    body: bodyFor(event),
+    title: withoutPersonal(event.title || sessionTitle(event.sessionId)),
+    body: withoutPersonal(bodyFor(event)),
     sessionId: event.sessionId,
     ...(URGENT_KINDS.has(event.kind) ? { urgent: true } : {}),
   });

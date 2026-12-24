@@ -468,6 +468,13 @@ def set_disabled_names(disabled: Iterable[str]) -> None:
     write_json_atomic(_switches_path(), {"disabled": sorted(disabled)})
 
 
+def replace_disabled_names(disabled: Iterable[str]) -> None:
+    """Make these the names switched off, in one step with every :func:`switch`."""
+    path = _switches_path()
+    with advisory_lock(path.with_name(f"{path.name}.lock")):
+        set_disabled_names(set(disabled))
+
+
 def switch(name: str, enabled: bool | None = None) -> bool:
     """Switch one skill on or off (without ``enabled``, the other way) and
     return which. Read and write are one step: two switches at once, from

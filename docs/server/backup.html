@@ -73,6 +73,7 @@
 <thead class="sr"><tr><th scope="col">Included</th><th scope="col">Holds</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">memory/</code>, <code translate="no">projects/</code></th><td>Memory, and projects with their settings and memory</td></tr>
+<tr><th scope="row"><code translate="no">knowledge/</code></th><td><a href="../capabilities/knowledge.html">Knowledge collections</a>: their sources, notes and copied files. The search index is built again.</td></tr>
 <tr><th scope="row"><code translate="no">session_aliases.json</code>, <code translate="no">revisions.jsonl</code></th><td>Chat names, Workflow versions</td></tr>
 <tr><th scope="row"><code translate="no">config.json</code>, <code translate="no">cli-config.json</code></th><td>Configuration</td></tr>
 <tr><th scope="row"><code translate="no">agents/</code>, <code translate="no">agents.json</code></th><td>Agent definitions</td></tr>
@@ -106,7 +107,7 @@
 <table class="grid">
 <thead><tr><th scope="col">Data</th><th scope="col">Default</th><th scope="col"><code translate="no">--include-credentials</code></th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">auth/</code>, <code translate="no">mcp_tokens/</code>, <code translate="no">plugin-options/</code>, <code translate="no">web_push/</code>, <code translate="no">gateway/</code>, profile AuthStore and <code translate="no">.env</code> files, Channel <code translate="no">channels/*/credentials.json</code></th><td class="deny">Left out</td><td class="ask">Archived, plaintext</td></tr>
+<tr><th scope="row"><code translate="no">auth/</code>, <code translate="no">mcp_tokens/</code>, <code translate="no">plugin-options/</code>, <code translate="no">web_push/</code>, <code translate="no">gateway/</code>, <code translate="no">event_accounts.json</code>, profile AuthStore and <code translate="no">.env</code> files, Channel <code translate="no">channels/*/credentials.json</code></th><td class="deny">Left out</td><td class="ask">Archived, plaintext</td></tr>
 <tr><th scope="row"><code translate="no">config.json[api_keys]</code>; MCP env, header, bearer-token and OAuth client-secret fields</th><td class="review">Removed, rest of file kept</td><td class="ask">Archived, plaintext</td></tr>
 <tr><th scope="row">Web runtime token, pending Channel pairing codes, the Tailscale node key in <code translate="no">tailnet/</code></th><td class="deny">Left out</td><td class="deny">Left out</td></tr>
 </tbody>

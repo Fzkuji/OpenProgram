@@ -1,4 +1,12 @@
-"""work_board_manage & team_coordinate — persistent DAG work board and agent team coordination."""
+"""work_board_manage & team_coordinate — the project's board of tasks and agent team coordination.
+
+``work_board_manage`` has two groups of actions on the same tasks. The board's
+own (``board``, ``add``, ``start``, ``take`` …; ``tasks`` and ``runs``) are for
+agents of this project's conversations: a started task runs as a sub-agent and
+its result waits to be accepted. The lease actions (``claim``, ``heartbeat``,
+``transition`` …) are for workers that keep their own loop and hold a task
+under a lease.
+"""
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -6,13 +14,29 @@ import json
 from typing import Any
 
 from openprogram.programs._host.runtime import ToolReturn, function
+from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.conversation.peer_agents.team_coordinator import (
     TeamMember,
     team_coordinator_for_project,
 )
 from openprogram.state.store.project.work_board import work_board_for_project
 
+_TASK_ACTIONS = (
+    "board",
+    "add",
+    "edit",
+    "move",
+    "split",
+    "start",
+    "take",
+    "report",
+    "accept",
+    "send_back",
+    "remove",
+    "restore",
+)
 _BOARD_ACTIONS = (
+    *_TASK_ACTIONS,
     "create",
     "list",
     "list_ready",
@@ -45,9 +69,82 @@ def _err(msg: str) -> ToolReturn:
     return ToolReturn(text=f"[work_board error] {msg}", is_error=True)
 
 
+def _board_text(view: dict[str, Any]) -> str:
+    """The board as an agent reads it: a line per task, with its result while it waits."""
+    limits = view["limits"]
+    budget = f" of ${limits['budget_usd']:.2f}" if limits["budget_usd"] else ""
+    lines = [f"Board of project {view['project']['name']}: {view['running']} of {limits['max_parallel']} tasks running, "
+             f"${view['spent_usd']:.2f}{budget} spent. "
+             + ("The coordinator accepts finished tasks." if limits["agent_accepts"] else "The person accepts finished tasks.")]
+    for row in view["items"]:
+        if row["state"] == "removed":
+            continue
+        line = f"- {row['id']} [{row['state']}] {row['title']}"
+        if row["agent"]:
+            line += f" (agent: {row['agent']})"
+        if row["parent_id"]:
+            line += f" (part of {row['parent_id']})"
+        if row["waiting_for"]:
+            line += f" (waits for {', '.join(row['waiting_for'])})"
+        lines.append(line)
+        if row["problem_text"]:
+            lines.append(f"    problem: {row['problem_text'][:300]}")
+        if row["state"] == "review" and row["result"]:
+            lines.append(f"    result: {row['result'][:600]}")
+    if len(lines) == 1:
+        lines.append("It has no tasks yet.")
+    return "\n".join(lines)
+
+
+def _task_action(act: str, project_id: str, own_project: str, args: dict[str, Any]) -> ToolReturn:
+    from openprogram.programs.tools.planning.work_board import runs, service, tasks
+
+    if act in ("start", "take", "report") and project_id != own_project:
+        return _err(f"{act} works on the board of this conversation's project only")
+    if act == "board":
+        view = service.view(project_id)
+        return ToolReturn(text=_board_text(view), is_error=False, json_data=view)
+    item_id = str(args.get("item_id") or "")
+    if act == "start":
+        item, started = runs.start_for_agent(project_id, item_id)
+        return ToolReturn(text=f"Task {item.item_id} runs.\n{started}", is_error=False,
+                          json_data={"item_id": item.item_id, "execution_id": item.execution_id})
+    board = tasks.board_of(project_id)
+    try:
+        if act == "take":
+            feedback = str(tasks.item_of(board, item_id).metadata.get("feedback") or "")
+            item = runs.take(project_id, item_id)
+            return ToolReturn(text=f"You work on task {item.item_id}.\n\n{runs.task_text(board, item, feedback=feedback)}\n"
+                                   "Call report with the result when you are done.",
+                              is_error=False, json_data={"item_id": item.item_id})
+        if act == "report":
+            item = runs.report(project_id, item_id, str(args.get("note") or args.get("description") or ""))
+        elif act == "accept":
+            item = runs.accept(project_id, item_id, by_agent=True)
+        elif act == "send_back":
+            item = runs.send_back_for_agent(project_id, item_id, str(args.get("note") or ""))
+        elif act == "add":
+            item = tasks.add(board, args, made_by=str(args.get("made_by") or "agent"))
+        elif act == "remove" and tasks.item_of(board, item_id).status in ("review", "done"):
+            return _err("the person decides about a finished task")
+        else:
+            args = {**args, "made_by": args.get("made_by") or "agent"}
+            item = {"edit": tasks.edit, "move": tasks.move, "split": tasks.split, "remove": tasks.remove,
+                    "restore": tasks.restore}[act](board, args)
+    finally:
+        tasks.changed(project_id)
+    if act in ("add", "edit", "split", "remove", "restore"):
+        runs.pump_soon(project_id)
+    parts = [known.item_id for known in board.list_items() if known.parent_id == item.item_id] if act == "split" else []
+    said = {"add": "Added", "edit": "Changed", "move": "Moved", "split": f"Split into {', '.join(parts)}:", "report": "Reported on",
+            "accept": "Accepted", "send_back": "Sent back", "remove": "Removed", "restore": "Restored"}[act]
+    return ToolReturn(text=f"{said} task {item.item_id} ({item.title}).", is_error=False,
+                      json_data={"item_id": item.item_id, "status": item.status, **({"parts": parts} if parts else {})})
+
+
 def _work_board_impl(
     action: str,
-    project_id: str = "default",
+    project_id: str = "",
     item_id: str = "",
     title: str = "",
     description: str = "",
@@ -59,10 +156,29 @@ def _work_board_impl(
     note: str = "",
     to_owner_id: str = "",
     lease_seconds: float = 300.0,
+    agent: str | None = None,
+    worktree: bool | None = None,
+    parent_id: str = "",
+    before_id: str = "",
+    parts: list[str] | None = None,
 ) -> ToolReturn:
+    from openprogram.programs.tools.planning.work_board import tasks
+    from openprogram.runtime.execution.run_control import get_current_session_id
+
     act = (action or "").strip().lower()
     if act not in _BOARD_ACTIONS:
         return _err(f"action must be one of {', '.join(_BOARD_ACTIONS)}")
+    session_id = get_current_session_id()
+    own_project = tasks.project_of(session_id)
+    project_id = (project_id or "").strip() or own_project
+    if act in _TASK_ACTIONS:
+        try:
+            return _task_action(act, project_id, own_project, {
+                "item_id": item_id, "title": title or None, "description": description or None, "note": note,
+                "depends_on": depends_on, "agent": agent, "worktree": worktree, "parent_id": parent_id,
+                "before_id": before_id, "parts": parts, "made_by": session_id})
+        except (KeyError, ValueError, RuntimeError) as exc:
+            return _err(str(exc))
     try:
         board = work_board_for_project(project_id)
         if act == "create":
@@ -90,6 +206,8 @@ def _work_board_impl(
 
         if not item_id.strip():
             return _err(f"{act} requires item_id")
+        if act in ("transition", "handoff") and (refusal := tasks.lease_refusal(board, item_id.strip())):
+            return _err(refusal)
         if act == "claim":
             if not owner_id.strip():
                 return _err("claim requires owner_id")
@@ -203,14 +321,21 @@ def _team_coordinate_impl(
 @function(
     name="work_board_manage",
     description=(
-        "Manage the persistent project work-board DAG and leases across sessions/agents "
-        "(create, list, list_ready, claim, heartbeat, transition, handoff, reclaim_expired, summary)."
+        "The board of this project: the tasks of a larger piece of work, with their order, dependencies, state and "
+        "results. The person sees it on the project's Board page. Use it when the person asks for the board or wants "
+        "work split into tasks that several agents do; for the steps of your own turn use the todo list. "
+        "board shows it. add (title, description, depends_on, agent, parent_id), edit, move (before_id), split (parts), "
+        "remove, restore change tasks. start runs a ready task as a sub-agent of yours, in a git worktree when it can; "
+        "its result comes back to you as a notice. take: you do the task yourself in this conversation; report (note) ends it. "
+        "A finished task waits for the person to accept it, unless the board lets you accept and send_back (note). "
+        "Workers with leases of their own use create, list, list_ready, claim, heartbeat, transition, handoff, "
+        "reclaim_expired, summary."
     ),
     toolset=["core"],
 )
 def work_board_manage(
     action: str,
-    project_id: str = "default",
+    project_id: str = "",
     item_id: str = "",
     title: str = "",
     description: str = "",
@@ -222,8 +347,14 @@ def work_board_manage(
     note: str = "",
     to_owner_id: str = "",
     lease_seconds: float = 300.0,
+    agent: str | None = None,
+    worktree: bool | None = None,
+    parent_id: str = "",
+    before_id: str = "",
+    parts: list[str] | None = None,
 ) -> ToolReturn:
-    """Inspect or mutate persistent project work-board items."""
+    """The tasks of the project's board. ``project_id`` is this conversation's project when it is left out;
+    ``worktree`` false lets a task work in the project folder itself."""
     return _work_board_impl(
         action,
         project_id=project_id,
@@ -238,7 +369,18 @@ def work_board_manage(
         note=note,
         to_owner_id=to_owner_id,
         lease_seconds=lease_seconds,
+        agent=agent,
+        worktree=worktree,
+        parent_id=parent_id,
+        before_id=before_id,
+        parts=parts,
     )
+
+
+# Reading the board is a read: it needs no review, and it may run beside others.
+tool_profiles.register("work_board_manage", tool_profiles.ToolProfile(
+    reads_only=lambda args: str((args or {}).get("action") or "").strip().lower() in ("board", "list", "list_ready", "summary"),
+))
 
 
 @function(

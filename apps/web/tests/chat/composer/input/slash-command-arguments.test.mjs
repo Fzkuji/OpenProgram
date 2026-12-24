@@ -2,12 +2,14 @@
 // false, which the menu reports as "failed" and the box keeps its text.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { installLoader } from "../../../_support/load.mjs";
+import { installLoader, STUBS } from "../../../_support/load.mjs";
 
 const toasts = [];
 installLoader({ stubs: {
   "@/lib/format-utils/toast": "export const showToast = (text, o) => globalThis.__toasts.push([text, o.tone]);",
-  "@/lib/i18n": "export const translateText = (en) => en;",
+  "@/lib/i18n": STUBS.i18n,
+  "@/lib/interface-view/save": "export const setSimpleView = (on) => globalThis.__views.push(['simple', on]), setHidePersonal = (on) => globalThis.__views.push(['hide', on]);",
+  "@/lib/interface-view/store": "export const interfaceView = () => ({ simple: true, hidePersonal: false });",
   "@/lib/chat/rewind/rewind-actions": "export const openRewindPicker = () => {};",
   "@/lib/nav/navigate": "export const navigate = () => {};",
 } });
@@ -29,6 +31,16 @@ function run(name, rest, context = {}) {
 test("/skill without a name warns and keeps the draft", () => {
   assert.deepEqual(run("/skill", "  "), { ok: false, sent: [], toasts: ["warn"] });
   assert.deepEqual(run("/skill", " review ").sent, ["/skill review"]);
+});
+
+test("/simple-view and /hide-personal toggle, or set what is said, without a message", () => {
+  const views = (globalThis.__views = []);
+  for (const [name, rest] of [["/simple-view", ""], ["/simple-view", " On "], ["/hide-personal", ""], ["/hide-personal", "off"]]) {
+    assert.deepEqual(run(name, rest).sent, []);
+  }
+  assert.deepEqual(views, [["simple", false], ["simple", true], ["hide", true], ["hide", false]]);
+  assert.deepEqual(run("/hide-personal", "perhaps"), { ok: false, sent: [], toasts: ["warn"] });
+  assert.equal(views.length, 4);
 });
 
 test("/task without a prompt warns and keeps the draft", () => {

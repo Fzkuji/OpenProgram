@@ -29,6 +29,8 @@ from typing import Any
 
 from openprogram.host._platform.asyncio import run_in_background
 
+from .own_computers import while_connected
+
 _log = logging.getLogger(__name__)
 
 #: Seconds between attempts while a machine cannot be reached.
@@ -574,6 +576,7 @@ async def _session(machine_id: str, socket) -> None:
     loop = asyncio.get_running_loop()
     ready = False
     reconcile: asyncio.Task | None = None
+    setup: asyncio.Task | None = None
 
     async def ask() -> None:
         # Omit the cursor and limit to request the complete catalog (the
@@ -640,6 +643,7 @@ async def _session(machine_id: str, socket) -> None:
                     continue
                 ready = True
                 reconcile = asyncio.create_task(reconcile_lists())
+                setup = asyncio.create_task(while_connected(machine_id))
                 if machine is not None:
                     _note(machine, True, route_of(machine_id))
                     run_in_background(asyncio.to_thread(_note_host, machine, (frame.get("server") or {}).get("host")),
@@ -713,6 +717,9 @@ async def _session(machine_id: str, socket) -> None:
         if reconcile is not None:
             reconcile.cancel()
             await asyncio.gather(reconcile, return_exceptions=True)
+        if setup is not None:
+            setup.cancel()
+            await asyncio.gather(setup, return_exceptions=True)
 
 
 async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> None:

@@ -1,4 +1,4 @@
-// Frameless transparent floating Composer / Live Control window (macOS).
+// Frameless transparent floating Composer / Live Control window (macOS and Windows).
 //
 // Supports two lifecycles:
 // 1. Legacy HUD (`open` / `toggle` / `close`) kept for compatibility.
@@ -127,6 +127,9 @@ function animateWindowBounds(win, from, to, durationMs, onDone) {
   return timer;
 }
 
+/** Where Live Control can operate the desktop. */
+const SUPPORTED_PLATFORMS = new Set(["darwin", "win32"]);
+
 function createLiveControlBar({
   BrowserWindow,
   ipcMain,
@@ -139,6 +142,12 @@ function createLiveControlBar({
   // Sends to a window whose page may still be loading (quick-entry.js).
   deliver = async () => false,
   onCloseSession = null,
+  // The bar opened or closed (the tray's check mark).
+  onChange = null,
+  // The system-wide shortcut of Settings → Keyboard shortcuts; `onShortcutRefused` hears of one another program holds.
+  app = null,
+  globalShortcut = null,
+  onShortcutRefused = null,
   platform = process.platform,
   morphMs = MORPH_MS,
   fadeMs = FADE_MS,
@@ -155,12 +164,16 @@ function createLiveControlBar({
   let restoringMainWin = null;
   let homeComposerBounds = null;
   let homeExitNotified = false;
+  // Other windows whose page started Live Control while the bar was open: they are told of its end too.
+  const waitingPages = new Set();
   let activeMorphTimer = null;
   let activeFadeTimer = null;
   let readyFallbackTimer = null;
   let pendingReveal = null;
   let pendingResizeHeight = null;
   let exitingFloating = false;
+  let registeredAccelerator = null;
+  let refusedAccelerator = null;
 
   function isOpen() {
     return Boolean(bar && !bar.isDestroyed());
@@ -185,6 +198,33 @@ function createLiveControlBar({
       clearTimeout(readyFallbackTimer);
       readyFallbackTimer = null;
     }
+  }
+
+  function floatAbove(win) {
+    if (platform === "win32") {
+      // Above the border of the display (main/worker/display-overlays.js) and full-screen programs. Left out of
+      // the pictures the model gets, which show what lies under the bar.
+      win.setAlwaysOnTop(true, "screen-saver", 1);
+      win.setContentProtection?.(true);
+    } else {
+      win.setAlwaysOnTop(true, "floating");
+    }
+  }
+
+  function changed() {
+    try { onChange?.(isOpen()); } catch { /* the bar does not depend on it */ }
+    if (isOpen()) return;
+    for (const page of waitingPages) {
+      try { if (!page.isDestroyed?.()) page.send("live-control:floating-exited"); } catch { /* the window has closed */ }
+    }
+    waitingPages.clear();
+  }
+
+  /** A bar whose page crashed shows nothing and stops nothing: it closes, which ends the session. */
+  function closeWhenCrashed(win) {
+    win.webContents?.on?.("render-process-gone", () => {
+      if (!win.isDestroyed?.()) win.destroy?.();
+    });
   }
 
   function draftExitPayload() {
@@ -235,7 +275,7 @@ function createLiveControlBar({
   }
 
   function open(event, options = {}) {
-    if (platform !== "darwin") return false;
+    if (!SUPPORTED_PLATFORMS.has(platform)) return false;
     if (isOpen()) {
       if (typeof bar.showInactive === "function") bar.showInactive();
       return true;
@@ -280,12 +320,14 @@ function createLiveControlBar({
         ],
       },
     });
-    win.setAlwaysOnTop(true, "floating");
+    floatAbove(win);
     if (platform === "darwin" && typeof win.setVisibleOnAllWorkspaces === "function") {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
     if (typeof win.setMenuBarVisibility === "function") win.setMenuBarVisibility(false);
     bar = win;
+    changed();
+    closeWhenCrashed(win);
     win.once("ready-to-show", () => {
       if (!win.isDestroyed()) {
         if (typeof win.showInactive === "function") win.showInactive();
@@ -295,6 +337,7 @@ function createLiveControlBar({
     win.on("closed", () => {
       if (bar === win) bar = null;
       if (closingBar === win) closingBar = null;
+      changed();
       if (typeof onCloseSession === "function") {
         try { void onCloseSession(); } catch { /* best-effort cleanup */ }
       }
@@ -304,9 +347,10 @@ function createLiveControlBar({
   }
 
   function enterFloating(event, options = {}) {
-    if (platform !== "darwin") return false;
+    if (!SUPPORTED_PLATFORMS.has(platform)) return false;
     if (isOpen()) {
       if (typeof bar.show === "function") bar.show();
+      if (event?.sender && event.sender !== homeMainWin?.webContents) waitingPages.add(event.sender);
       return true;
     }
     clearMorphTimer();
@@ -425,12 +469,14 @@ function createLiveControlBar({
     win.webContents?.on?.("dom-ready", () => {
       if (!win.isDestroyed?.()) win.webContents?.setZoomFactor?.(currentZoom);
     });
-    win.setAlwaysOnTop(true, "floating");
+    floatAbove(win);
     if (platform === "darwin" && typeof win.setVisibleOnAllWorkspaces === "function") {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
     if (typeof win.setMenuBarVisibility === "function") win.setMenuBarVisibility(false);
     bar = win;
+    changed();
+    closeWhenCrashed(win);
 
     const revealFloatingWindow = () => {
       if (floatingRevealed || bar !== win || win.isDestroyed?.() || exitingFloating) {
@@ -494,6 +540,7 @@ function createLiveControlBar({
       if (pendingReveal === revealFloatingWindow) pendingReveal = null;
       if (bar === win) bar = null;
       if (closingBar === win) closingBar = null;
+      changed();
       floatingMode = false;
       floatingRevealed = false;
       exitingFloating = false;
@@ -621,7 +668,7 @@ function createLiveControlBar({
   }
 
   function toggle(event, options) {
-    if (platform !== "darwin") return false;
+    if (!SUPPORTED_PLATFORMS.has(platform)) return false;
     if (isOpen()) {
       close();
       return false;
@@ -629,6 +676,43 @@ function createLiveControlBar({
     open(event, options);
     return true;
   }
+
+  /**
+   * Start Live Control in the conversation the main window shows, or end it:
+   * the tray's item and the shortcut. The session ends at once, before the
+   * bar has gone back to its place.
+   */
+  async function startOrStop() {
+    if (!SUPPORTED_PLATFORMS.has(platform)) return false;
+    if (isOpen()) {
+      try { void onCloseSession?.(); } catch { /* the closing window ends it too */ }
+      close();
+      return false;
+    }
+    const context = await ensureMainWindow?.();
+    return deliver(context?.win, "live-control:toggle-inline");
+  }
+
+  function registerShortcut(accelerator) {
+    if (registeredAccelerator) {
+      try { globalShortcut?.unregister(registeredAccelerator); } catch { /* released by the system */ }
+    }
+    registeredAccelerator = null;
+    if (!accelerator || !globalShortcut) return false;
+    try {
+      if (globalShortcut.register(accelerator, () => { void startOrStop().catch(() => {}); })) {
+        registeredAccelerator = accelerator;
+        refusedAccelerator = null;
+        return true;
+      }
+    } catch { /* a key Electron cannot register */ }
+    if (refusedAccelerator !== accelerator) {
+      refusedAccelerator = accelerator;
+      onShortcutRefused?.(accelerator);
+    }
+    return false;
+  }
+  app?.on?.("will-quit", () => registerShortcut(null));
 
   function resize(height) {
     if (!isOpen()) return false;
@@ -726,7 +810,9 @@ function createLiveControlBar({
     resize(height);
   });
 
-  return { open, enterFloating, exitFloating, close, toggle, resize, isOpen, openSession, ownsSender };
+  return {
+    open, enterFloating, exitFloating, close, toggle, resize, isOpen, openSession, ownsSender, registerShortcut, startOrStop,
+  };
 }
 
 module.exports = {

@@ -1,5 +1,5 @@
 <title>事件触发器</title>
-<meta name="description" content="Scheduler 任务的 watch 和 webhook 触发器：什么会启动运行、HTTP 路由如何应答、外部文本如何到达运行。">
+<meta name="description" content="Scheduler 任务的事件、watch 和 webhook 触发器：什么会启动运行、HTTP 路由如何应答、外部文本如何到达运行。">
 <h1>事件触发器</h1>
 
 <table class="stack">
@@ -10,6 +10,26 @@
 <tr><th scope="row">事件来源</th><td><code translate="no">watch</code></td><td><code translate="no">webhook</code></td></tr>
 <tr><th scope="row">事件文本</th><td>命令和统一 diff，最多 6,000 字符</td><td>请求体（JSON 时美化），有 <code translate="no">X-GitHub-Event</code> 时加前缀，最多 8,000 字符</td></tr>
 <tr><th scope="row">信任</th><td colspan="2">两者都复用任务的签名执行规格。事件文本是不可信数据。</td></tr>
+</tbody>
+</table>
+
+<h2>事件任务</h2>
+<p>类型为 <code translate="no">event</code> 的任务带有签名的 <code translate="no">event</code>：<code translate="no">kind</code> 以及该种类要读取的内容。<code translate="no">event_sources</code> 每个种类一个模块，返回一次检查得到的条目；<code translate="no">event_tasks</code> 决定如何处理。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">设计</th></tr></thead>
+<tbody>
+<tr><th scope="row">检查</th><td><code translate="no">_tick</code> 按 cron 或漏掉的检查判断任务是否到期，在线程中启动 <code translate="no">event_tasks.look</code>。同一任务同时只有一次检查，跨进程由文件锁保证。调度器只为下一次到期的检查唤醒；没有事件任务时不运行任何东西</td></tr>
+<tr><th scope="row">已知条目</th><td>第一次检查是基线。之后与它比较：邮件用 UID；文件夹用路径、大小和时间，并按路径所在的磁盘分别记录；网页用文字行；其余用 id。在仓库的列表中，一整页里排在最后一个已知条目之后的内容是旧条目，不是新条目。暂停或更换查询位置会重新开始</td></tr>
+<tr><th scope="row">等待中的事件</th><td>新条目写入 <code translate="no">&lt;id&gt;.waiting.json</code>，一次运行最多取 20 个、24,000 个字符。上一次运行未结束、超过每小时上限或运行被拒绝时继续等待。最多 50 个</td></tr>
+<tr><th scope="row">聊天</th><td><code translate="no">Channel._tell_event_tasks</code> 在渠道的访问检查之后交出消息；不按间隔查询</td></tr>
+<tr><th scope="row">已连接的服务</th><td>只有声明了 <code translate="no">readOnlyHint</code> 或名称表明是读取的工具才会被调用。参数中的 <code translate="no">{now}</code>、<code translate="no">{now+24h}</code> 和 <code translate="no">{today}</code> 替换为调用时的时间</td></tr>
+<tr><th scope="row">触发自己任务的运行</th><td>对于运行期间发现的文件，<code translate="no">_not_by_own_runs</code> 读取该任务最近三次运行记录的文件更改。对于文件夹和仓库，<code translate="no">_chain_after</code> 还会统计只发现上一次运行期间内容、且都出自同一人的连续运行；从第三次起，<code translate="no">_chain_pause</code> 让下一次运行依次等待 5、10、20、40、60 分钟。<strong>立即检查</strong>不受此等待影响</td></tr>
+<tr><th scope="row">权限</th><td>轮次带有 <code translate="no">automation="event"</code>，因此 <code translate="no">identity.outside_text</code> 拒绝破坏性删除和页面脚本，其子 Agent 也一样。<code translate="no">note_outside_text</code> 把事件写入会话的污点记录，供 Auto 模式读取。被监控的文件夹是该轮次的工作文件夹之一</td></tr>
+<tr><th scope="row">较早的版本</th><td>间隔保存为 <code translate="no">look_cron</code>：没有事件任务的版本会运行任何带 <code translate="no">cron</code> 的条目，因此退回该版本后任务保持静止</td></tr>
+<tr><th scope="row">失败</th><td>每种失败都有英文和中文说明。连续第三次通过运行失败的通知告知；之后检查间隔拉长，最长一小时</td></tr>
+<tr><th scope="row">账号</th><td><code translate="no">state/event_accounts.py</code>：加密文件；API 不返回机密。添加时先登录一次。已保存的机密不会发送给填写时以外的服务器</td></tr>
+<tr><th scope="row">状态</th><td><code translate="no">&lt;schedule dir&gt;/events/</code>：<code translate="no">&lt;id&gt;.json</code>（上次检查，最近 60 条记录）、<code translate="no">&lt;id&gt;.seen.json</code>、<code translate="no">&lt;id&gt;.waiting.json</code>；随任务删除</td></tr>
+<tr><th scope="row">API</th><td>仅限所有者：<code translate="no">/api/scheduler/event-sources</code>、<code translate="no">/event-sources/try</code>、<code translate="no">/tasks/{id}/events</code>、<code translate="no">/check</code>、<code translate="no">/run</code>、<code translate="no">/event-accounts</code></td></tr>
 </tbody>
 </table>
 
@@ -66,6 +86,7 @@
 <tr><th scope="row">任务类型、<code translate="no">watch</code>、钩子密钥</th><td><code translate="no">openprogram/runtime/scheduler/service.py</code></td></tr>
 <tr><th scope="row">签名规格</th><td><code translate="no">openprogram/programs/tools/jobs/cron/cron.py</code></td></tr>
 <tr><th scope="row">检查、传递</th><td><code translate="no">openprogram/runtime/scheduler/worker.py</code></td></tr>
+<tr><th scope="row">事件任务</th><td><code translate="no">openprogram/runtime/scheduler/event_tasks.py</code>、<code translate="no">openprogram/runtime/scheduler/event_sources/</code>、<code translate="no">openprogram/state/event_accounts.py</code>、<code translate="no">openprogram/interfaces/server/routes/execution/event_tasks.py</code>、<code translate="no">apps/web/components/scheduler/event-task-*.ts(x)</code></td></tr>
 <tr><th scope="row">Webhook 校验、限流</th><td><code translate="no">openprogram/runtime/scheduler/hooks.py</code></td></tr>
 <tr><th scope="row">路由</th><td><code translate="no">openprogram/interfaces/server/routes/execution/scheduler.py</code></td></tr>
 <tr><th scope="row">免登录</th><td><code translate="no">openprogram/interfaces/server/owner_auth.py</code></td></tr>

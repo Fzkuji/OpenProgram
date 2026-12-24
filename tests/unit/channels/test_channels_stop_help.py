@@ -167,7 +167,47 @@ def test_pull_requests_answers_for_the_conversation_of_the_chat(monkeypatch) -> 
     assert "/pull-requests" in channel.sent[1][1]
 
 
-@pytest.mark.parametrize("command", ["/stop", "/continue", "/pull-requests 7 close", "/help"])
+def test_routine_is_answered_at_once_and_a_run_becomes_a_turn(monkeypatch) -> None:
+    from openprogram.extensions.skills import routines
+
+    turns: list[str] = []
+    monkeypatch.setattr(_conversation, "dispatch_inbound", lambda **options: turns.append(options["user_text"]))
+    monkeypatch.setattr(_room, "activation", lambda *args: "mention")
+    _set_group_level(monkeypatch, "full")
+    routines.save(routines.Routine("Invoice", "Bills a client.", [routines.Input("client")], ["Bill {client}."]))
+    channel = _FakeChannel()
+    channel._dispatch_and_reply(_direct("/routine"))
+    assert "invoice (client=…)" in channel.sent[0][1] and turns == []
+    channel._dispatch_and_reply(_group("/routine run invoice client=Ada"))
+    assert len(channel.sent) == 1 and turns[0].endswith("Inputs:\n- client: Ada")
+
+
+def test_research_begins_a_turn_and_its_report_comes_as_a_file(monkeypatch) -> None:
+    from openprogram.programs.tools.knowledge.research import command, control, export
+
+    turns, sent, created = [], [], []
+    monkeypatch.setattr(_conversation, "dispatch_inbound", lambda **options: turns.append(options["user_text"]))
+    monkeypatch.setattr(_conversation, "_load_or_init_session", lambda **options: created.append(options["session_key"]) or ({}, []))
+    monkeypatch.setattr(command, "research_command", lambda context, raw: (
+        {"send_text": f"Research: {raw}"} if command.begins_question(raw) else {"text": f"{context['scoped']} status"}))
+    channel = _FakeChannel()
+    channel._dispatch_and_reply(_direct("/research How many trams?"))
+    assert turns == ["Research: How many trams?"] and created == [SESSION] and channel.sent == []
+    channel._dispatch_and_reply(_direct("/deep-research"))
+    assert channel.sent == [("701", "True status")] and created == [SESSION]
+
+    monkeypatch.setattr(control, "current", lambda _session: {"id": "r"})
+    monkeypatch.setattr(control, "read_report", lambda _session, _id: {"title": "Trams", "language": "en"})
+    monkeypatch.setattr(export, "export", lambda _report, form, _language: form.encode())
+    channel.send_file = lambda target, path, thread_id=None: sent.append((target, path[-10:], open(path, "rb").read())) or SendResult.success()
+    channel._dispatch_and_reply(_direct("/research report docx"))
+    assert sent == [("701", "Trams.docx", b"docx")] and len(channel.sent) == 1
+    monkeypatch.setattr(control, "read_report", lambda _session, _id: None)
+    channel._dispatch_and_reply(_direct("/research report pdf"))
+    assert "还没有报告" in channel.sent[1][1]
+
+
+@pytest.mark.parametrize("command", ["/stop", "/continue", "/pull-requests 7 close", "/routine", "/research trams", "/help"])
 def test_group_member_without_full_access_is_refused(command, monkeypatch) -> None:
     _no_dispatch(monkeypatch)
     _set_group_level(monkeypatch, "chat")

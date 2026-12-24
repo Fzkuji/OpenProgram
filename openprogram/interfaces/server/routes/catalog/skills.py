@@ -507,6 +507,11 @@ def register(app):
                 content={"error": f"cannot delete skill from source '{s.source}'"},
                 status_code=400,
             )
+        if s.source == "user" and s.path_segments[0] == "routines":
+            # With its schedule, which would go on asking for a skill that is gone.
+            from openprogram.extensions.skills.routines import end_schedule
+
+            end_schedule(s.leaf)
         delete_files(s)
         withdraw(s)
         _emit("skills:changed", {"name": name})

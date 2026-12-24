@@ -14,12 +14,13 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { Bug, Radio } from "lucide-react";
+import { Bug, EyeOff, LayoutList, Radio } from "lucide-react";
+import { toggleHidePersonal, toggleSimpleView } from "@/lib/interface-view/save";
+import { useHidePersonal, useSimpleView } from "@/lib/interface-view/store";
 import { useAppRouter } from "@/lib/nav/use-app-router";
 import { useUserProfile } from "@/lib/prefs/user-profile";
 import { useTranslation } from "@/lib/i18n";
-import { useLiveControlAvailable } from "@/lib/live-control/use-live-control-bar";
-import { useLiveControlStore } from "@/lib/live-control/live-control-store";
+import { useLiveControlBar } from "@/lib/live-control/use-live-control-bar";
 import { openReportProblem } from "@/lib/support/report-problem";
 import { Avatar } from "@/components/avatar/avatar";
 import {
@@ -48,10 +49,12 @@ export function UserMenuFooter() {
   const [open, setOpen] = useState(false);
   const router = useAppRouter();
   const { t, text } = useTranslation();
-  const hasLiveControl = useLiveControlAvailable();
+  const liveControl = useLiveControlBar(open);
   // The footer is the local account chip → show the User profile
   // (name + avatar from /settings/general → User), not the agent's.
   const profile = useUserProfile();
+  const simple = useSimpleView();
+  const hidePersonal = useHidePersonal();
   const escapeCloseRef = useRef(false);
   const settingsIconRef = useRef<AnimatedNavIconHandle>(null);
   const docsIconRef = useRef<AnimatedNavIconHandle>(null);
@@ -119,7 +122,8 @@ export function UserMenuFooter() {
             />
             <span className={`[flex:1_1_auto] min-w-0 flex flex-col items-start ml-[12px] pr-[4px] user-menu-footer-info`}>
               <span className={styles.name}>{profile.name}</span>
-              <span className={styles.subtitle}>{t("user.local_instance")}</span>
+              <span className={styles.subtitle}>{hidePersonal
+                ? text("Personal information hidden", "个人信息已隐藏") : t("user.local_instance")}</span>
             </span>
             <ChevronsUpDownIcon
               ref={chevronIconRef}
@@ -156,14 +160,29 @@ export function UserMenuFooter() {
               label={t("user.settings")}
             />
           </DropdownMenuItem>
-          {hasLiveControl ? (
+          <DropdownMenuItem className={menuItemClass} onSelect={() => { void toggleSimpleView(); }}>
+            <MenuRow
+              icon={<LayoutList size={16} aria-hidden="true" />}
+              label={text("Simple view", "简洁视图")}
+              checked={simple}
+            />
+          </DropdownMenuItem>
+          <DropdownMenuItem className={menuItemClass} onSelect={() => { void toggleHidePersonal(); }}>
+            <MenuRow
+              icon={<EyeOff size={16} aria-hidden="true" />}
+              label={text("Hide personal information", "隐藏个人信息")}
+              keys={hidePersonal ? undefined : "app.hidePersonal"}
+              checked={hidePersonal}
+            />
+          </DropdownMenuItem>
+          {liveControl.available ? (
             <DropdownMenuItem
               className={menuItemClass}
-              onSelect={() => { void useLiveControlStore.getState().toggle(); }}
+              onSelect={liveControl.toggle}
             >
               <MenuRow
                 icon={<Radio size={16} aria-hidden="true" />}
-                label={text("Live Control", "实时控制")}
+                label={liveControl.open ? text("Stop Live Control", "结束实时控制") : text("Live Control", "实时控制")}
               />
             </DropdownMenuItem>
           ) : null}

@@ -28,11 +28,12 @@
 <tr><th scope="row"><code translate="no">question.asked</code>, reconnect snapshots</th><td>Canonical targets</td></tr>
 <tr><th scope="row"><code translate="no">useWaitAnswer</code></th><td>Execution commands and acknowledgement state</td></tr>
 <tr><th scope="row"><code translate="no">QuestionMode</code></th><td>Answer fields, navigation, request-scoped in-memory drafts. One keyed card each for <code translate="no">ask</code>, <code translate="no">confirm</code>, <code translate="no">ask_many</code>, <code translate="no">form</code>, <code translate="no">approval</code>.</td></tr>
+<tr><th scope="row"><code translate="no">SecureForm</code></th><td>The card of <code translate="no">secure_input</code>. Its values are in the component and in one request, in no draft, store or receipt: <a href="../../runtime/operations/user-input-requests.html#protected-form">protected form</a></td></tr>
 <tr><th scope="row"><code translate="no">PendingDecisionPanels</code></th><td>Pending placement above each composer, split panes included</td></tr>
 <tr><th scope="row"><code translate="no">DecisionOutputs</code></th><td>Terminal receipts in the message stream</td></tr>
 </tbody>
 </table>
-<p class="note">New questions do not autofocus. Several questions stay independently addressable in stable order. Layout: <a href="composer-interaction-prototype.html">composer interaction layout</a>.</p>
+<p class="note">New questions do not autofocus. A protected form does while nothing is being typed elsewhere, because the message box sends to the agent; that box sends nothing while the form is open. Several questions stay independently addressable in stable order. Layout: <a href="composer-interaction-prototype.html">composer interaction layout</a>.</p>
 
 <h2>Delivery</h2>
 <table class="stack fixed">
@@ -47,6 +48,7 @@
 </tbody>
 </table>
 <p>Submitted receipts keep the question-and-answer layout, use field titles and show readable values, not JSON. Forms submit field objects. Approval cards keep their scopes, operation details and explicit allow or deny; asking a question does not authorize an operation.</p>
+<p>In the <a href="../interface-view.html">simple view</a> an approval also says what allowing it means and how long each answer holds, and labels every argument; the request itself stays whole.</p>
 <p>A sub-agent's approval names it in a badge in the title row; the conversation's own agent's has none. The Worker's one wording for a tool approval is shown in the reader's language: "Run this command?" for a shell command, "Run <em>tool</em>?" otherwise.</p>
 <p>Receipts are in-memory presentation state, not Workflow checkpoints: a refresh reloads canonical pending questions. Requests stay bound to their session, execution, generation and version across tabs. Backend Workflow questions continue in the original process, and predeclared Agent waits keep their continuation contract.</p>
 

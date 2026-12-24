@@ -147,7 +147,7 @@ def _page_script(what: str) -> Refusal:
 
 def outside_text(name: str, args: Any) -> Refusal:
     return Refusal("identity", "IDENTITY_OUTSIDE_TEXT", describe(name, args),
-                   "this work came from text the owner did not write (a handoff or an automatic Goal), "
+                   "this work came from text the owner did not write (a handoff, an automatic Goal or an event), "
                    "so page scripts and destructive deletes do not run in it",
                    "say what you wanted to do and why in your report or final message, so the owner can do it")
 

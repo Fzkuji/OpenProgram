@@ -6,6 +6,7 @@
 
 - **`backend_endpoint.py`** — Reaching the active Web backend from a client process
 - **`credential_mask.py`** — The one masked shape every surface shows for a stored credential
+- **`git_host_http.py`** — One request to the API of a GitLab server
 - **`http_proxy.py`** — Proxy configuration diagnostics for explicit policy-proxy setup
 - **`outbound_settings.py`** — The owner's outbound URL policy as stored in ``config.json``
 - **`remote_access.py`** — Where other devices reach this computer's OpenProgram: the local network and anywhere

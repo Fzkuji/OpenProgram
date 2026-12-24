@@ -82,7 +82,8 @@ def handle_turn_error(
     """Fold/record the error, finalize the failed turn, build the result with its close."""
     from openprogram.runtime.conversation.run_control import raise_if_worker_stopping
     raise_if_worker_stopping()
-    e = exc
+    from openprogram.state.disk_room import in_words
+    e = in_words(exc)
     from openprogram.models.providers.structured_output import (
         StructuredOutputError,
         StructuredOutputGenerationError,

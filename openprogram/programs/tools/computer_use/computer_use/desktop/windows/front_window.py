@@ -49,15 +49,12 @@ def _description(exe: str) -> str:
     return ctypes.wstring_at(value.value, length.value).split("\0", 1)[0].strip()
 
 
-def selected_text(hwnd: int) -> str:
-    """The text selected in the focused element as it stands there, while ``hwnd`` is still the window in front.
-
-    One character more than ``MAX_SELECTION_CHARS`` marks a longer selection.
-    """
+def _selected_ranges(hwnd: int) -> list[Any]:
+    """The text ranges selected in the focused element, while ``hwnd`` is still the window in front."""
     automation, module = win32._uia()
     focused = automation.GetFocusedElement()
     if not focused or focused.CurrentIsPassword or int(win32._user32().GetForegroundWindow() or 0) != hwnd:
-        return ""
+        return []
     pattern = None
     # A caret inside a document can put the focus on an element whose ancestor holds the text.
     for _ in range(6):
@@ -69,11 +66,25 @@ def selected_text(hwnd: int) -> str:
         if not focused:
             break
     if pattern is None:
-        return ""
+        return []
     ranges = pattern.GetSelection()
-    parts = [str(ranges.GetElement(i).GetText(MAX_SELECTION_CHARS + 1) or "") for i in range(ranges.Length)]
+    return [ranges.GetElement(i) for i in range(ranges.Length)]
+
+
+def selected_text(hwnd: int) -> str:
+    """The text selected in the focused element as it stands there, while ``hwnd`` is still the window in front.
+
+    One character more than ``MAX_SELECTION_CHARS`` marks a longer selection.
+    """
+    parts = [str(each.GetText(MAX_SELECTION_CHARS + 1) or "") for each in _selected_ranges(hwnd)]
     text = "\n".join(part for part in parts if part).replace("\r\n", "\n").replace("\r", "\n")
     return text[:MAX_SELECTION_CHARS + 1]
+
+
+def selection_boxes(hwnd: int) -> list[tuple[float, ...]]:
+    """Where the visible lines of the selection are on the screen, each as ``(x, y, width, height)``."""
+    numbers = [float(n) for each in _selected_ranges(hwnd) for n in (each.GetBoundingRectangles() or ())]
+    return [tuple(numbers[i:i + 4]) for i in range(0, len(numbers) - 3, 4)]
 
 
 def _selection(hwnd: int) -> str:
@@ -81,9 +92,9 @@ def _selection(hwnd: int) -> str:
     return text if len(text) <= MAX_SELECTION_CHARS else text[:MAX_SELECTION_CHARS] + "\n…"
 
 
-def within(timeout: float, read: Callable[[], str]) -> str | None:
+def within(timeout: float, read: Callable[[], Any]) -> Any:
     """What ``read`` finds out about another application; ``None`` when it fails or takes longer than ``timeout``."""
-    found: list[str] = []
+    found: list[Any] = []
 
     def run() -> None:
         # An element that went away, or an application without UI Automation, has nothing to answer.
@@ -119,4 +130,4 @@ def front_window(exclude_pid: int = 0) -> dict[str, Any] | None:
     return {"id": hwnd, "pid": pid, "app": app_name(hwnd), "title": win32._text(hwnd), "selection": selection(hwnd)}
 
 
-__all__ = ["app_name", "front_window", "selected_text", "selection", "within"]
+__all__ = ["app_name", "front_window", "selected_text", "selection", "selection_boxes", "within"]

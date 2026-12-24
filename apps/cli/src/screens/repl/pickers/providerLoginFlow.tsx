@@ -24,6 +24,7 @@ import {
   submitLogin,
   cancelLogin,
 } from '../../../utils/providerAccounts.js';
+import { tr } from '../../../i18n.js';
 
 interface Prompt {
   message: string;
@@ -83,7 +84,7 @@ export function ProviderLoginFlow({
         for (const ev of d.events ?? []) {
           if (ev.type === 'open_url' && ev.url) {
             openInBrowser(ev.url);
-            setLines((l) => [...l, `Opened ${ev.url}`]);
+            setLines((l) => [...l, tr(`Opened ${ev.url}`, `已打开 ${ev.url}`)]);
           } else if (ev.type === 'progress') {
             setLines((l) => [...l, String(ev.message ?? '')]);
           } else if (ev.type === 'code') {
@@ -102,8 +103,8 @@ export function ProviderLoginFlow({
           onDone({
             ok: !!d.ok,
             message: d.ok
-              ? `Signed in${d.label || d.name ? `: ${d.label || d.name}` : ''}.`
-              : (d.error || 'Login failed.'),
+              ? tr(`Signed in${d.label || d.name ? `: ${d.label || d.name}` : ''}.`, `已登录${d.label || d.name ? `: ${d.label || d.name}` : ''}。`)
+              : (d.error || tr('Login failed.', '登录失败。')),
           });
           return;
         }
@@ -114,12 +115,12 @@ export function ProviderLoginFlow({
     };
 
     void (async () => {
-      setLines([`Starting ${label}…`]);
+      setLines([tr(`Starting ${label}…`, `正在启动 ${label}…`)]);
       const r = await startLogin(providerId, method, accountLabel);
       if (cancelled) return;
       if (r.error || !r.session) {
         finishedRef.current = true;
-        onDone({ ok: false, message: r.error || 'Could not start the login.' });
+        onDone({ ok: false, message: r.error || tr('Could not start the login.', '无法开始登录。') });
         return;
       }
       sessionRef.current = r.session;
@@ -201,10 +202,10 @@ export function ProviderLoginFlow({
               <Text color={colors.primary} backgroundColor={colors.surface.subtle}>█</Text>
             </Box>
           </Box>
-          <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">enter submit · esc cancel</Text>
+          <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">{tr('enter submit · esc cancel', 'enter 提交 · esc 取消')}</Text>
         </>
       ) : (
-        <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">working… · esc cancel</Text>
+        <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">{tr('working… · esc cancel', '处理中… · esc 取消')}</Text>
       )}
     </Box>
   );

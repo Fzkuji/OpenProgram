@@ -15,6 +15,9 @@ The control loop sleeps until something wakes it, never on a tick:
   exit and the end of its output;
 * a stop, interrupt or stdin row: its writer connects to this supervisor's
   doorbell (``channel.Doorbell``) after inserting it;
+* a value the person typed into the protected form: it comes over the
+  doorbell itself, is typed at once and is stored nowhere; the output pump
+  leaves it out of the record where the terminal echoes it;
 * a blocked stdin write: the pipe becoming writable (POSIX), or the console
   having taken it (Windows, ``TerminalProcess``);
 * the end of a stop's five-second grace, the one deadline.
@@ -289,7 +292,9 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
         store.update(process_id, status="running", pid=proc.pid,
                      pid_identity=process_identity(proc.pid), supervisor_pid=os.getpid(),
                      supervisor_start=process_identity(os.getpid()),
-                     notify_port=bell.port, notify_token=bell.token)
+                     notify_port=bell.port, notify_token=bell.token,
+                     # The doorbell takes a private value (``channel.type_private``).
+                     private_input=terminal is not None or ctl_w is not None)
         _announce_ready()
 
         def keep(chunk):
@@ -419,12 +424,32 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
                     acted = True
             return acted, write_blocked
 
+        def type_private_values():
+            """Type the values brought over the doorbell, each with the Enter key."""
+            for conn, value in bell.private_values():
+                if stopping_at is not None or write_offsets or (terminal is None and ctl_w is None):
+                    bell.answer(conn, False)
+                    continue
+                pump.hide(value.encode("utf-8"))
+                if terminal is not None:
+                    terminal.write(value + "\n", done=lambda conn=conn: bell.answer(conn, True))
+                    continue
+                # The Enter key is a carriage return; the terminal turns it into the
+                # end of a line unless the program reads single keys.
+                typed = (value + "\r").encode("utf-8")
+                try:
+                    # Short enough that a pipe takes all of it or, being full, nothing.
+                    bell.answer(conn, os.write(proc.stdin.fileno(), typed) == len(typed))
+                except OSError:
+                    bell.answer(conn, False)
+
         selector = selectors.DefaultSelector()
         selector.register(wake.read, selectors.EVENT_READ)
         bell.register(selector)
         watching_stdin = False
         while members_alive():
             acted, write_blocked = apply_commands()
+            type_private_values()
             # Only a read that worked says so; one that fails raises.
             if stopping_at is None and store.get(process_id) is None:
                 begin_stop()

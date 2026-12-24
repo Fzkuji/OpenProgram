@@ -485,8 +485,35 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }.resume()
     }
 
-    /// One of the computer's HTTP calls; `body` makes it a POST.
-    func http(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 20, completion: @escaping (Any?) -> Void) {
+    /// A file the computer makes for a call, with the name it gives it; nil with the reason when it makes none.
+    func file(_ path: String, timeout: TimeInterval, completion: @escaping (Data?, String) -> Void) {
+        let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+        guard let target = self.answering, let url = URL(string: target.origin + path) else {
+            completion(nil, zh ? "没有连接到电脑。" : "Not connected to the computer.")
+            return
+        }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
+        let queue = self.queue
+        ComputerStore.session.dataTask(with: request) { data, response, error in
+            let http = response as? HTTPURLResponse
+            let content = http.map { (200 ..< 300).contains($0.statusCode) } == true ? data : nil
+            var said = error?.localizedDescription ?? "HTTP \(http?.statusCode ?? 0)"
+            if content != nil {
+                let named = (http?.value(forHTTPHeaderField: "Content-Disposition") ?? "").components(separatedBy: "filename*=UTF-8''")
+                said = named.count > 1 ? (named[1].components(separatedBy: ";")[0].removingPercentEncoding ?? "").replacingOccurrences(of: "/", with: " ") : ""
+            } else if let reply = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] {
+                said = (zh ? reply["message_zh"] as? String : nil) ?? reply["error"] as? String ?? reply["detail"] as? String ?? said
+            }
+            let answer = said
+            queue.async {
+                completion(content, answer)
+            }
+        }.resume()
+    }
+
+    /// One of the computer's HTTP calls; `body` makes it a POST, unless `method` says otherwise.
+    func http(_ path: String, body: [String: Any]? = nil, method: String? = nil, timeout: TimeInterval = 20, completion: @escaping (Any?) -> Void) {
         guard let target = self.answering, let url = URL(string: target.origin + path) else {
             completion(nil)
             return
@@ -497,6 +524,9 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        if let method {
+            request.httpMethod = method
         }
         let queue = self.queue
         ComputerStore.session.dataTask(with: request) { data, response, error in

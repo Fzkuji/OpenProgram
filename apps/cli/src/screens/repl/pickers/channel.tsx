@@ -19,6 +19,7 @@ import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
 import { findExistingAlias, randomLocalId } from '../helpers.js';
 import type { PickerCtx } from '../pickerRouter.js';
 import type { PickerKind } from '../types.js';
+import { tr } from '../../../i18n.js';
 
 type ChannelKind =
   | 'channel' | 'channel_account' | 'channel_action'
@@ -42,11 +43,11 @@ const ChannelQrWaitCard: React.FC<{
       width={width}
       flexShrink={0}
     >
-      <Text bold color={colors.primary}>Scan to log in to {chosenChannel}</Text>
-      <Text color={colors.channelQr.hint}>Open WeChat on your phone → tap [+] → "Scan QR"</Text>
-      {qrAscii ? <Text>{qrAscii}</Text> : <Text color={colors.channelQr.hint}>Loading QR…</Text>}
+      <Text bold color={colors.primary}>{tr('Scan to log in to ', '扫码登录 ')}{chosenChannel}</Text>
+      <Text color={colors.channelQr.hint}>{tr('Open WeChat on your phone → tap [+] → "Scan QR"', '打开手机微信 → 点击 [+] → “扫一扫”')}</Text>
+      {qrAscii ? <Text>{qrAscii}</Text> : <Text color={colors.channelQr.hint}>{tr('Loading QR…', '正在加载二维码…')}</Text>}
       <Text color={colors.channelQr.status}>{qrStatus ?? ''}</Text>
-      <Text color={colors.channelQr.hint}>(esc to cancel)</Text>
+      <Text color={colors.channelQr.hint}>{tr('(esc to cancel)', '（esc 取消）')}</Text>
     </Box>
   );
 };
@@ -73,13 +74,13 @@ export function buildChannelPicker(
       label: ch,
       description:
         channelAccounts.filter((a) => a.channel === ch).length > 0
-          ? `${channelAccounts.filter((a) => a.channel === ch).length} account(s) configured`
-          : 'no account yet',
+          ? tr(`${channelAccounts.filter((a) => a.channel === ch).length} account(s) configured`, `已配置 ${channelAccounts.filter((a) => a.channel === ch).length} 个账号`)
+          : tr('no account yet', '还没有账号'),
       value: ch,
     }));
     return (
       <Picker
-        title="Choose a channel"
+        title={tr("Choose a channel", '选择渠道')}
         items={items}
         onSelect={(it) => {
           setChosenChannel(it.value);
@@ -101,10 +102,10 @@ export function buildChannelPicker(
         sessionAliasesRef.current,
         chosenChannel ?? '', a.account_id ?? '', '*',
       );
-      const status = a.configured ? 'logged in' : 'not configured';
+      const status = a.configured ? tr('logged in', '已登录') : tr('not configured', '未配置');
       return {
         label: a.account_id ?? '',
-        description: bound ? `${status} · already bound → ${bound}` : status,
+        description: bound ? tr(`${status} · already bound → ${bound}`, `${status} · 已绑定 → ${bound}`) : status,
         value: a.account_id ?? '',
       };
     });
@@ -113,12 +114,12 @@ export function buildChannelPicker(
     const items: PickerItem<string>[] = [
       ...accountItems,
       isTokenChannel
-        ? { label: '+ Register new', description: 'paste a bot token to add an account', value: '__register__' }
-        : { label: '+ Register new', description: 'scan a WeChat QR code in this TUI', value: '__register_wechat__' },
+        ? { label: tr('+ Register new', '+ 注册新账号'), description: tr('paste a bot token to add an account', '粘贴 bot token 以添加账号'), value: '__register__' }
+        : { label: tr('+ Register new', '+ 注册新账号'), description: tr('scan a WeChat QR code in this TUI', '在此终端中扫描微信二维码'), value: '__register_wechat__' },
     ];
     return (
       <Picker
-        title={`Pick a ${chosenChannel} account`}
+        title={tr(`Pick a ${chosenChannel} account`, `选择 ${chosenChannel} 账号`)}
         items={items}
         onSelect={(it) => {
           if (it.value === '__register__') {
@@ -137,8 +138,8 @@ export function buildChannelPicker(
           // an empty SessionDB row.
           const targetConvId = conversationId ?? `local_${randomLocalId()}`;
           const okMsg =
-            `✅ Bound this conversation to ${chosenChannel}:${it.value}. ` +
-            `Every inbound message lands here. Tweak via /bindings.`;
+            tr(`✅ Bound this conversation to ${chosenChannel}:${it.value}. `, `✅ 已将此会话绑定到 ${chosenChannel}:${it.value}。`) +
+            tr(`Every inbound message lands here. Tweak via /bindings.`, '所有收到的消息都会进入这里。用 /bindings 调整。');
           // Detect overwrite ahead of time. Server's attach() does
           // return ``replaced`` so we *would* learn post-hoc — but
           // the user has zero chance to say no at that point.
@@ -188,26 +189,26 @@ export function buildChannelPicker(
     // — useful for "I want all my wechat replies in this TUI session".
     const items: PickerItem<string>[] = [
       {
-        label: 'Bind ALL inbound to this conversation',
+        label: tr('Bind ALL inbound to this conversation', '将所有收到的消息绑定到此会话'),
         description: conversationId
-          ? `Every ${chosenChannel}:${chosenAccount} message → current chat`
-          : `Every ${chosenChannel}:${chosenAccount} message → a fresh chat (auto-created)`,
+          ? tr(`Every ${chosenChannel}:${chosenAccount} message → current chat`, `${chosenChannel}:${chosenAccount} 的所有消息 → 当前会话`)
+          : tr(`Every ${chosenChannel}:${chosenAccount} message → a fresh chat (auto-created)`, `${chosenChannel}:${chosenAccount} 的所有消息 → 新会话（自动创建）`),
         value: '__catchall__',
       },
       {
-        label: 'Bind a specific peer to this conversation',
-        description: 'You will be prompted for the peer id (wxid_xxx etc.)',
+        label: tr('Bind a specific peer to this conversation', '将特定对象绑定到此会话'),
+        description: tr('You will be prompted for the peer id (wxid_xxx etc.)', '接下来需要输入对象 ID（wxid_xxx 等）'),
         value: '__peer__',
       },
       {
-        label: 'Show existing bindings',
-        description: 'List + remove rules later',
+        label: tr('Show existing bindings', '显示现有绑定'),
+        description: tr('List + remove rules later', '以后可列出和移除规则'),
         value: '__list__',
       },
     ];
     return (
       <Picker
-        title={`Bind ${chosenChannel}:${chosenAccount} how?`}
+        title={tr(`Bind ${chosenChannel}:${chosenAccount} how?`, `如何绑定 ${chosenChannel}:${chosenAccount}？`)}
         items={items}
         onSelect={(it) => {
           if (it.value === '__list__') {
@@ -227,8 +228,8 @@ export function buildChannelPicker(
             // SessionDB row.
             const targetConvId = conversationId ?? `local_${randomLocalId()}`;
             const okMsg =
-              `✅ Bound ${chosenChannel}:${chosenAccount} (catch-all) → current conversation. ` +
-              `Channel worker will route every inbound message here.`;
+              tr(`✅ Bound ${chosenChannel}:${chosenAccount} (catch-all) → current conversation. `, `✅ 已将 ${chosenChannel}:${chosenAccount}（全部消息）绑定到当前会话。`) +
+              tr(`Channel worker will route every inbound message here.`, '渠道 Worker 会将收到的每条消息转到这里。');
             const existing = findExistingAlias(
               sessionAliasesRef.current,
               chosenChannel ?? '', chosenAccount ?? '', '*',
@@ -275,17 +276,17 @@ export function buildChannelPicker(
   if (kind === 'channel_peer_input') {
     return (
       <LineInput
-        label={`Peer ID for ${chosenChannel}:${chosenAccount}`}
-        hint="e.g. wxid_xxxx for WeChat. The bot's worker log shows them once messages arrive."
+        label={tr(`Peer ID for ${chosenChannel}:${chosenAccount}`, `${chosenChannel}:${chosenAccount} 的对象 ID`)}
+        hint={tr("e.g. wxid_xxxx for WeChat. The bot's worker log shows them once messages arrive.", '例如微信的 wxid_xxxx。收到消息后，Worker 日志中会显示。')}
         onSubmit={(v) => {
           const peerId = v.trim();
           if (!peerId) {
-            pushSystem('peer id required.');
+            pushSystem(tr('peer id required.', '请输入对象 ID。'));
             return;
           }
           const targetConvId = conversationId ?? `local_${randomLocalId()}`;
           const okMsg =
-            `✅ Bound ${chosenChannel}:${chosenAccount}:${peerId} → current conversation.`;
+            tr(`✅ Bound ${chosenChannel}:${chosenAccount}:${peerId} → current conversation.`, `✅ 已将 ${chosenChannel}:${chosenAccount}:${peerId} 绑定到当前会话。`);
           const existing = findExistingAlias(
             sessionAliasesRef.current,
             chosenChannel ?? '', chosenAccount ?? '', peerId,
@@ -333,18 +334,18 @@ export function buildChannelPicker(
     return (
       <Picker
         title={
-          `${p.channel}:${p.account_id}:${p.peer_id} is already bound to ` +
-          `${p.existingSessionId}. Replace with ${p.session_id}?`
+          tr(`${p.channel}:${p.account_id}:${p.peer_id} is already bound to `, `${p.channel}:${p.account_id}:${p.peer_id} 已绑定到`) +
+          tr(`${p.existingSessionId}. Replace with ${p.session_id}?`, ` ${p.existingSessionId}。替换为 ${p.session_id}？`)
         }
         items={[
           {
-            label: 'Replace existing binding',
+            label: tr('Replace existing binding', '替换现有绑定'),
             description: `${p.existingSessionId} → ${p.session_id}`,
             value: '__yes__',
           },
           {
-            label: 'Cancel',
-            description: 'Keep the existing binding, do nothing',
+            label: tr('Cancel', '取消'),
+            description: tr('Keep the existing binding, do nothing', '保留现有绑定，不做更改'),
             value: '__no__',
           },
         ]}
@@ -361,8 +362,8 @@ export function buildChannelPicker(
             pushSystem(p.successMessage);
           } else {
             pushSystem(
-              `Cancelled. ${p.channel}:${p.account_id}:${p.peer_id} ` +
-              `still bound to ${p.existingSessionId}.`,
+              tr(`Cancelled. ${p.channel}:${p.account_id}:${p.peer_id} `, `已取消。${p.channel}:${p.account_id}:${p.peer_id} `) +
+              tr(`still bound to ${p.existingSessionId}.`, `仍绑定到 ${p.existingSessionId}。`),
             );
           }
           setPendingAttach(null);
@@ -372,8 +373,8 @@ export function buildChannelPicker(
         }}
         onCancel={() => {
           pushSystem(
-            `Cancelled. ${p.channel}:${p.account_id}:${p.peer_id} ` +
-            `still bound to ${p.existingSessionId}.`,
+            tr(`Cancelled. ${p.channel}:${p.account_id}:${p.peer_id} `, `已取消。${p.channel}:${p.account_id}:${p.peer_id} `) +
+            tr(`still bound to ${p.existingSessionId}.`, `仍绑定到 ${p.existingSessionId}。`),
           );
           setPendingAttach(null);
           setPickerKind(null);

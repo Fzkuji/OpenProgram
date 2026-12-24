@@ -205,11 +205,12 @@ function cueNativeAction(data: unknown): void {
 
 /** Hand the controlled window's place to the desktop shell's control
  *  overlay. With action cues off, only the end of control goes through, so
- *  an overlay already up still comes down. */
+ *  an overlay already up still comes down. The border of a display Live
+ *  Control works on is no cue: it shows for as long as the session is on. */
 function showNativeControl(data: unknown): void {
   const control = data as Partial<NativeControl> | null;
   if (!control || typeof control.session_id !== "string" || !control.session_id || !Number.isInteger(control.window_id)) return;
-  if (control.active === true) {
+  if (control.active === true && !control.border) {
     if (!showActionsEnabled()) return;
     activeControlSessions.add(control.session_id);
   } else {

@@ -227,7 +227,7 @@ function QueueRow({ row, sessionId, movable, onMove }: {
   const held = ["cancelled", "ended", "withdrawn"].includes(row.steerError ?? "");
   const canRetry = onBranch && !locked && !row.attachmentsPending && row.deliveryReason !== "request_conflict" && (row.deliveryError || held);
   const canSteer = Boolean(row.steerCommand) || (
-    onBranch && !row.recording && !row.attachmentsPending && !row.deliveryError && !held && !mayBeRunning(row.request)
+    onBranch && !row.recording && !row.compare && !row.attachmentsPending && !row.deliveryError && !held && !mayBeRunning(row.request)
   );
   const steerLabel = row.steerCommand
     ? text("Retry delivery confirmation", "重试确认发送结果")
@@ -257,6 +257,9 @@ function QueueRow({ row, sessionId, movable, onMove }: {
         {state.tag}
       </span>
       {hasFiles && <span className={styles.files}><Paperclip size={12} aria-hidden="true" />{fileCount}</span>}
+      {row.compare && <span className={styles.tag} data-tone="next" data-tip={row.compare.columns.map(({ model }) => model).join(", ")}>
+        {text(`${row.compare.columns.length} models`, `${row.compare.columns.length} 个模型`)}
+      </span>}
       <button type="button" className={styles.text} aria-expanded={expanded}
         aria-keyshortcuts={movable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
         onClick={() => { if (!dragged.current) setExpanded(!expanded); }}

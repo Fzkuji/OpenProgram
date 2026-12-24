@@ -34,6 +34,8 @@ private final class TurnSettingsArguments {
     let toggleFastMode: (Bool) -> Void
     let toggleSandbox: (Bool) -> Void
     let toggleUnattended: (Bool) -> Void
+    let share: () -> Void
+    let export: () -> Void
 
     init(
         pickHarness: @escaping () -> Void,
@@ -44,7 +46,9 @@ private final class TurnSettingsArguments {
         toggleWebSearch: @escaping (Bool) -> Void,
         toggleFastMode: @escaping (Bool) -> Void,
         toggleSandbox: @escaping (Bool) -> Void,
-        toggleUnattended: @escaping (Bool) -> Void
+        toggleUnattended: @escaping (Bool) -> Void,
+        share: @escaping () -> Void,
+        export: @escaping () -> Void
     ) {
         self.pickHarness = pickHarness
         self.pickModel = pickModel
@@ -55,6 +59,8 @@ private final class TurnSettingsArguments {
         self.toggleFastMode = toggleFastMode
         self.toggleSandbox = toggleSandbox
         self.toggleUnattended = toggleUnattended
+        self.share = share
+        self.export = export
     }
 }
 
@@ -62,6 +68,7 @@ private enum TurnSettingsSection: Int32 {
     case model
     case behavior
     case toggles
+    case give
 }
 
 private enum TurnSettingsEntry: ItemListNodeEntry {
@@ -77,6 +84,8 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
     case fastMode(String, Bool)
     case sandbox(String, Bool, Bool)
     case unattended(String, Bool)
+    case share(String)
+    case export(String)
 
     var section: ItemListSectionId {
         switch self {
@@ -86,6 +95,8 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
             return TurnSettingsSection.behavior.rawValue
         case .togglesHeader, .webSearch, .fastMode, .sandbox, .unattended:
             return TurnSettingsSection.toggles.rawValue
+        case .share, .export:
+            return TurnSettingsSection.give.rawValue
         }
     }
 
@@ -103,6 +114,8 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
         case .fastMode: return 22
         case .sandbox: return 23
         case .unattended: return 24
+        case .share: return 30
+        case .export: return 31
         }
     }
 
@@ -133,6 +146,10 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: value, enableInteractiveChanges: enabled, enabled: enabled, sectionId: self.section, style: .blocks, updated: { args.toggleSandbox($0) })
         case let .unattended(title, value):
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: value, sectionId: self.section, style: .blocks, updated: { args.toggleUnattended($0) })
+        case let .share(title):
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: "", sectionId: self.section, style: .blocks, action: { args.share() })
+        case let .export(title):
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: "", sectionId: self.section, style: .blocks, action: { args.export() })
         }
     }
 }
@@ -616,7 +633,9 @@ func makeTurnSettingsController(context: AccountContext, chatId: String) -> View
                 guard !world.isDemo else { return }
                 world.connection.send(["action": "set_attended", "session_id": chatId, "attended": !val])
             }
-        }
+        },
+        share: { OpenProgramHooksSetup.share(chatId: chatId) },
+        export: { OpenProgramHooksSetup.export(chatId: chatId) }
     )
 
     let signal = combineLatest(queue: .mainQueue(), context.sharedContext.presentationData, stateValue.get())
@@ -637,6 +656,9 @@ func makeTurnSettingsController(context: AccountContext, chatId: String) -> View
         entries.append(.fastMode(zh ? "快速模式" : "Fast Mode", state.fastMode))
         entries.append(.sandbox(zh ? "沙盒隔离" : "Sandbox", state.sandboxEnabled, state.sandboxAvailable))
         entries.append(.unattended(zh ? "无人值守" : "Unattended", state.unattended))
+
+        entries.append(.share(zh ? "用链接分享…" : "Share by Link…"))
+        entries.append(.export(zh ? "导出…" : "Export…"))
 
         let controllerState = ItemListControllerState(
             presentationData: ItemListPresentationData(presentationData),

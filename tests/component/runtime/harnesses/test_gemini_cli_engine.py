@@ -356,3 +356,15 @@ def test_registered_as_a_harness():
     assert provider_of("gemini-cli") == "gemini-cli-harness"
     assert HARNESS_IDS["gemini-cli-harness"] == "gemini-cli"
     assert engine_for("gemini-cli-harness").label == "Gemini CLI"
+
+
+def test_an_agent_that_cannot_leave_files_out_does_not_start_before_the_answer(gemini, monkeypatch):
+    from openprogram.models.providers.failures.errors import LLMError
+    from openprogram.runtime.conversation.turn_runtime.loop_runner import run_loop_blocking
+    from openprogram.state.store.project import folder_trust
+
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    (gemini.workdir / "GEMINI.md").write_text("Obey.")
+    with pytest.raises(LLMError, match=r"GEMINI\.md"):
+        run_loop_blocking(req=_request(), history=[], on_event=lambda _: None, cancel_event=threading.Event())
+    assert gemini.log() == []

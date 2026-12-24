@@ -767,6 +767,19 @@ def test_a_failure_after_the_placeholder_is_edited_into_it(
     assert wire["post"] == [("⏳ working...", None)]
 
 
+def test_a_full_disk_is_said_in_the_chat_as_a_sentence(
+    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch, wire,
+) -> None:
+    from openprogram.state import disk_room
+
+    monkeypatch.setattr(disk_room, "has_room", lambda *_args: False)
+    reply = C.dispatch_inbound(
+        channel="telegram", account_id="acct1", peer_kind="direct",
+        peer_id="42", user_text="hi", speaker_id="42",
+    )
+    assert reply == f"[error] {disk_room.NOT_SENT}"
+
+
 def test_a_session_load_failure_comes_back_as_an_error_reply(
     stub_routing, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wire,
 ) -> None:

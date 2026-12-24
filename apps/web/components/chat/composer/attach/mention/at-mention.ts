@@ -94,12 +94,15 @@ function findPlainAtToken(value: string, cursor: number): AtToken | null {
  *  quoted (``@"a b/c.md"``) and runs to the closing quote. */
 const SUBMIT_TOKEN_RE = /(^|\s)@(?:"([^"\n]+)"|([^\s@"][^\s@]*))/g;
 
+/** Also for texts that must not mention anything (lib/chat/chat-link/new-chat-link.ts). */
+export { SUBMIT_TOKEN_RE as MENTION_TOKEN };
+
 /** At most this many distinct paths are looked up per message. */
 export const MAX_MENTION_RESOLVES = 20;
 
 /** Ranges a mention never expands in: pasted blocks and ``` fences, where
  *  ``@Override`` / ``@dataclass`` are code, not file references. */
-function quietRanges(text: string): Array<[number, number]> {
+export function quietRanges(text: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   const add = (open: string, close: string, fromLineStart: boolean) => {
     let i = 0;

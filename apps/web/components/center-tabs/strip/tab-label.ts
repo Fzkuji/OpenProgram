@@ -10,13 +10,14 @@ const pageLabels: Record<string, [string, string]> = {
   applications: ["Applications", "应用"], chats: ["History", "历史"],
   projects: ["Projects", "项目"], memory: ["Memory", "记忆"],
   history: ["History", "历史"], tasks: ["Tasks", "任务"],
+  research: ["Research", "研究"],
   settings: ["Settings", "设置"],
 };
 const settingsLabels: Record<string, [string, string]> = {
   general: ["General", "通用"], appearance: ["Appearance", "外观"], providers: ["Model Services", "模型服务"],
   channels: ["Channels", "消息渠道"], browser: ["Browser", "浏览器"],
   memory: ["Memory", "记忆"], machines: ["Machines", "机器"], voice: ["Voice", "语音"],
-  import: ["Import", "导入"], backup: ["Backup", "备份"], versions: ["Versions and Updates", "版本与更新"],
+  import: ["Import", "导入"], backup: ["Backup", "备份"], storage: ["Storage", "存储"], versions: ["Versions and Updates", "版本与更新"],
   search: ["Web Search", "网页搜索"], usage: ["Token Usage", "Token 用量"],
   harnesses: ["Third-Party Clients", "第三方客户端"],
   auth: ["Accounts", "账户"],

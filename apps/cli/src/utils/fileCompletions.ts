@@ -4,6 +4,7 @@ import { access, readdir } from 'fs/promises';
 import { homedir } from 'os';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'path';
 import { backendBase, backendFetch } from './backend.js';
+import { tr } from '../i18n.js';
 
 export interface FileMatch {
   /** Path relative to cwd, e.g. "src/index.tsx". */
@@ -172,11 +173,11 @@ export interface FoundFiles {
 function searchProblem(code: string | undefined, detail = ''): string | undefined {
   switch (code) {
     case undefined: return undefined;
-    case 'LIMIT_EXCEEDED': return 'too many files to list them all; type the path';
-    case 'TIMEOUT': return 'the folder takes too long to list; type the path';
-    case 'UNREACHABLE': return `the machine with this folder cannot be reached${detail ? `: ${detail}` : ''}`;
-    case 'NOT_FOUND': return 'this folder is no longer there';
-    default: return `the files could not be listed${detail ? `: ${detail}` : ''}`;
+    case 'LIMIT_EXCEEDED': return tr('too many files to list them all; type the path', '文件过多，无法全部列出；请输入路径');
+    case 'TIMEOUT': return tr('the folder takes too long to list; type the path', '列出此文件夹耗时过长；请输入路径');
+    case 'UNREACHABLE': return tr(`the machine with this folder cannot be reached${detail ? `: ${detail}` : ''}`, `无法连接到此文件夹所在的电脑${detail ? `: ${detail}` : ''}`);
+    case 'NOT_FOUND': return tr('this folder is no longer there', '此文件夹已不存在');
+    default: return tr(`the files could not be listed${detail ? `: ${detail}` : ''}`, `无法列出文件${detail ? `: ${detail}` : ''}`);
   }
 }
 

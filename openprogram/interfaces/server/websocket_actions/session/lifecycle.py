@@ -91,6 +91,21 @@ async def end_pull_request_repairs(*session_ids: str) -> None:
         _log.warning("pull request repairs of deleted sessions not ended", exc_info=True)
 
 
+async def end_shared_links(*session_ids: str) -> None:
+    """The links that show the deleted conversations end with them."""
+    def listener():
+        from openprogram.state.paths import get_state_dir
+
+        if not (get_state_dir() / "shares" / "shares.json").is_file():
+            return None
+        from openprogram.interfaces.server import share_listener
+        return share_listener
+
+    share_listener = await asyncio.to_thread(listener)
+    if share_listener is not None:
+        await share_listener.conversations_deleted(*session_ids)
+
+
 async def delete_session_now(session_id: str) -> None:
     """Delete a conversation in this Worker, for every surface that deletes.
 
@@ -138,6 +153,7 @@ async def delete_session_now(session_id: str) -> None:
         except Exception:
             _log.warning("cleanup failed for deleted session %s", session_id, exc_info=True)
     await end_pull_request_repairs(session_id)
+    await end_shared_links(session_id)
     try:
         _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
     except Exception:
@@ -536,6 +552,7 @@ async def handle_clear_sessions(ws, cmd: dict):
             except Exception as e:
                 _s._log(f"[clear_sessions] delete {cid}: {e}")
     _remove_conversation_instances(*deleted)
+    await end_shared_links(*deleted)
 
     # 删完回发一次真实列表（应为空），让发起方立刻看到清空结果，不靠刷新。
     await handle_list_sessions(ws, {})

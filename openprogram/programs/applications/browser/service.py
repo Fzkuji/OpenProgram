@@ -14,6 +14,8 @@ Members:
 - ``open_tab(url)``: open a web tab for the running conversation.
 - ``authorized_page(arguments, window_id)``: the App tab an interface
   command names, checked against the App, for a native presentation command.
+- ``open_fields(tab, fields, agent)``: the fields of a tab the person fills in
+  through the protected form (``approvals/secure_input.py``).
 - ``extension``: the user's own browsers, behind
   ``computer_use(type="browser", app=...)`` (``connect``,
   ``installed_browsers``, ``status``, ``label``, ``engine``, ``Unavailable``,
@@ -84,6 +86,25 @@ def authorized_page(arguments: Mapping[str, Any], window_id: str):
     yield {**descriptor, "session_id": session_id}
 
 
+def open_fields(tab: Any, fields: list[dict[str, str]], agent: str):
+    """The text fields of an App tab the person fills in through the protected form
+    (``secure_fields.py``); ``ValueError`` when the running turn may not use that page."""
+    from openprogram.host.resources.providers.builtin import _require_tool
+
+    # Which page the person is asked about is an act on it, as for the screen tool.
+    _require_tool("computer_use")
+    try:
+        form = tabs.driver().open_fields(tab, fields, _session(), agent)
+    except tabs.BrowserError as exc:
+        from openprogram.programs.tools.computer_use.computer_use.providers.browser.built_in import render
+        raise ValueError(render(exc.result())) from None
+    refused = _site_refusal(form.url)
+    if refused:
+        tabs.driver().close_fields(form)
+        raise ValueError(refused)
+    return form
+
+
 class BrowserService:
     """The built-in browser, as the core reaches it."""
 
@@ -92,6 +113,7 @@ class BrowserService:
     extension = extension
 
     open_tab = staticmethod(open_tab)
+    open_fields = staticmethod(open_fields)
     authorized_page = staticmethod(authorized_page)
 
 

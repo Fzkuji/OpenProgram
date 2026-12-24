@@ -5,9 +5,12 @@ import { BackendClient } from '../ws/client.js';
 import type { ForkPayload, RetryPayload, SteerPayload } from '../ws/wire.generated.js';
 import type { PermissionMode, PickerKind, ThinkingEffort } from '../screens/repl/types.js';
 import { allSlashCommands } from './registry.js';
+import { padCells } from '../theme/paint.js';
+import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { askWorker } from './controlRequests.js';
 import { cancelSignIn, connectServer, serverLine, serverText, signInAgain, type McpServer } from './mcpConnect.js';
 import { backendBase, backendFetch, openInBrowser, webUiUrls } from '../utils/backend.js';
+import { LANGUAGES, languageName, languageSetting, setLanguage, tr, type LanguageSetting } from '../i18n.js';
 
 /** An execution command typed as a slash command, with its payload. */
 type ExecutionRequest =
@@ -73,26 +76,26 @@ export interface SlashContext {
 }
 
 const helpText = (): string => {
-  const lines = ['Available commands:'];
+  const lines = [tr('Available commands:', '可用命令：')];
   for (const c of allSlashCommands()) {
     const tag = c.source ? ` [${c.source}]` : '';
-    lines.push(`  /${c.name.padEnd(14)} ${c.description}${tag}`);
+    lines.push(`  /${padCells(c.name, 14)} ${c.description}${tag}`);
   }
   return lines.join('\n');
 };
 
-const attachUsage = (
-  'Usage: /attach <channel> <account> <peer>\n' +
-  '  channel : wechat | telegram | discord | slack\n' +
-  '  account : the account_id you registered (e.g. "default", "work")\n' +
-  '  peer    : the channel-side user/chat id (wxid_xxx, chat_id, …)\n' +
+const attachUsage = () => (
+  tr('Usage: /attach <channel> <account> <peer>\n', '用法：/attach <channel> <account> <peer>\n') +
+  tr('  channel : wechat | telegram | discord | slack\n', '  channel : wechat | telegram | discord | slack\n') +
+  tr('  account : the account_id you registered (e.g. "default", "work")\n', '  account : 注册的 account_id（例如 "default"、"work"）\n') +
+  tr('  peer    : the channel-side user/chat id (wxid_xxx, chat_id, …)\n', '  peer    : 渠道侧的用户或聊天 ID（wxid_xxx、chat_id 等）\n') +
   '\n' +
-  'After attach, that peer\'s inbound messages route into the current\n' +
-  'session instead of the agent.session_scope default.'
+  tr('After attach, that peer\'s inbound messages route into the current\n', '绑定后，该对象的消息会进入当前会话，') +
+  tr('session instead of the agent.session_scope default.', '而不是按 agent.session_scope 的默认方式分配。')
 );
 
-const detachUsage = (
-  'Usage: /detach <channel> <account> <peer>'
+const detachUsage = () => (
+  tr('Usage: /detach <channel> <account> <peer>', '用法：/detach <channel> <account> <peer>')
 );
 
 /** Small shell-like tokenizer: quotes group arguments while Windows path
@@ -144,7 +147,7 @@ async function projectNamed(client: BackendClient, wanted: string): Promise<{ id
     projects.filter((project) => project.path && same(resolve(project.path), folder)),
     projects.filter((project) => project.name === wanted),
   ]) if (found.length === 1) return { ids: [found[0]!.id] };
-  return { error: `'${wanted}' is no project here. /project lists them.` };
+  return { error: tr(`'${wanted}' is no project here. /project lists them.`, `这里没有名为“${wanted}”的项目。/project 可列出项目。`) };
 }
 
 const requestError = (error: unknown): string =>
@@ -177,7 +180,7 @@ const ALIASES: Record<string, string> = {
   permission: 'permissions',
 };
 
-const THINKING_EFFORTS: ThinkingEffort[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+export const THINKING_EFFORTS: ThinkingEffort[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 
 const normalizeThinkingEffort = (raw: string): ThinkingEffort | null => {
   const v = raw.toLowerCase();
@@ -240,16 +243,16 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
 
     case 'new': {
       ctx.newSession();
-      ctx.pushSystem('Started a new session.');
+      ctx.pushSystem(tr('Started a new session.', '已开始新会话。'));
       return true;
     }
 
     case 'steer': {
       const message = args.join(' ').trim();
       if (!message) {
-        ctx.pushSystem('Usage: /steer <instruction>');
+        ctx.pushSystem(tr('Usage: /steer <instruction>', '用法：/steer <instruction>'));
       } else if (!ctx.submitExecutionCommand?.('steer', { message })) {
-        ctx.pushSystem('Steer unavailable: no current execution version.');
+        ctx.pushSystem(tr('Steer unavailable: no current execution version.', '无法使用 steer：没有当前执行版本。'));
       }
       return true;
     }
@@ -257,20 +260,20 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'retry': {
       const checkpoint_id = args[0];
       if (!ctx.submitExecutionCommand?.('retry', checkpoint_id ? { checkpoint_id } : {})) {
-        ctx.pushSystem('Retry unavailable: no current execution version.');
+        ctx.pushSystem(tr('Retry unavailable: no current execution version.', '无法重试：没有当前执行版本。'));
       }
       return true;
     }
 
     case 'fork': {
       if (args.length !== 3) {
-        ctx.pushSystem('Usage: /fork <checkpoint-id> <manifest-id> <proof-hash>');
+        ctx.pushSystem(tr('Usage: /fork <checkpoint-id> <manifest-id> <proof-hash>', '用法：/fork <checkpoint-id> <manifest-id> <proof-hash>'));
         return true;
       }
       if (!ctx.submitExecutionCommand?.('fork', {
         checkpoint_id: args[0]!, manifest_id: args[1]!, proof_hash: args[2]!,
       })) {
-        ctx.pushSystem('Fork unavailable: no current execution version.');
+        ctx.pushSystem(tr('Fork unavailable: no current execution version.', '无法使用 fork：没有当前执行版本。'));
       }
       return true;
     }
@@ -279,7 +282,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'unattended': {
       // Toggle whether the agent may ask you questions on this session.
       const conv = ctx.currentConversation;
-      if (!conv) { ctx.pushSystem('No active session.'); return true; }
+      if (!conv) { ctx.pushSystem(tr('No active session.', '没有活动会话。')); return true; }
       const on = cmd === 'attended'
         ? (args[0] !== 'off')   // /attended [on|off], default on
         : false;                // /unattended
@@ -289,9 +292,9 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
 
     case 'session': {
       const lines = [
-        `agent          : ${ctx.currentAgent ?? '—'}`,
-        `model          : ${ctx.currentModel ?? '—'}`,
-        `conversation   : ${ctx.currentConversation ?? '(new)'}`,
+        tr(`agent          : ${ctx.currentAgent ?? '—'}`, `Agent          ：${ctx.currentAgent ?? '—'}`),
+        tr(`model          : ${ctx.currentModel ?? '—'}`, `模型           ：${ctx.currentModel ?? '—'}`),
+        tr(`conversation   : ${ctx.currentConversation ?? '(new)'}`, `会话           ：${ctx.currentConversation ?? '(new)'}`),
       ];
       // slash commands run silently — no user echo
       ctx.pushSystem(lines.join('\n'));
@@ -303,7 +306,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         ctx.client.send({ action: 'get_job', job_id: args[0] });
       } else {
         const conv = ctx.currentConversation;
-        if (!conv) { ctx.pushSystem('No active session.'); return true; }
+        if (!conv) { ctx.pushSystem(tr('No active session.', '没有活动会话。')); return true; }
         ctx.client.send({
           action: 'list_jobs',
           session_id: conv,
@@ -316,14 +319,14 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'agents': {
       // slash commands run silently — no user echo
       ctx.client.send({ action: 'list_agents' });
-      ctx.pushSystem('Listing agents… (see sidebar update once received)');
+      ctx.pushSystem(tr('Listing agents… (see sidebar update once received)', '正在列出 Agent…（收到后显示在侧栏）'));
       return true;
     }
 
     case 'connections': {
       // slash commands run silently — no user echo
       ctx.client.send({ action: 'list_channel_bindings' });
-      ctx.pushSystem('Listing channel bindings…');
+      ctx.pushSystem(tr('Listing channel bindings…', '正在列出渠道绑定…'));
       return true;
     }
 
@@ -336,14 +339,14 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       ctx.client.send({
         action: cmd === 'aliases' ? 'list_session_aliases' : 'list_sessions',
       });
-      ctx.pushSystem(`Requested ${cmd}.`);
+      ctx.pushSystem(tr(`Requested ${cmd}.`, `已请求 ${cmd}。`));
       return true;
     }
 
     case 'attach': {
       // slash commands run silently — no user echo
       if (args.length < 3) {
-        ctx.pushSystem(attachUsage);
+        ctx.pushSystem(attachUsage());
         return true;
       }
       const [channel, account_id, peer] = args as [string, string, string];
@@ -362,9 +365,9 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       });
       ctx.pushSystem(
         ctx.currentConversation
-          ? `Attached ${channel}:${account_id}:${peer} → ${ctx.currentConversation}`
-          : `Attached ${channel}:${account_id}:${peer}. Open a chat or wait for ` +
-            `inbound — the session will materialize on first message.`,
+          ? tr(`Attached ${channel}:${account_id}:${peer} → ${ctx.currentConversation}`, `已绑定 ${channel}:${account_id}:${peer} → ${ctx.currentConversation}`)
+          : tr(`Attached ${channel}:${account_id}:${peer}. Open a chat or wait for `, `已绑定 ${channel}:${account_id}:${peer}。请打开一个会话，或等待`) +
+            tr(`inbound — the session will materialize on first message.`, '收到消息，首条消息到达时会创建会话。'),
       );
       return true;
     }
@@ -372,12 +375,12 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'detach': {
       // slash commands run silently — no user echo
       if (args.length < 3) {
-        ctx.pushSystem(detachUsage);
+        ctx.pushSystem(detachUsage());
         return true;
       }
       const [channel, account_id, peer] = args as [string, string, string];
       ctx.client.send({ action: 'detach_session', channel, account_id, peer });
-      ctx.pushSystem(`Detached ${channel}:${account_id}:${peer}`);
+      ctx.pushSystem(tr(`Detached ${channel}:${account_id}:${peer}`, `已解除绑定 ${channel}:${account_id}:${peer}`));
       return true;
     }
 
@@ -393,7 +396,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       }
       const id = args[0]!;
       ctx.client.send({ action: 'set_default_agent', id });
-      ctx.pushSystem(`Set default agent → ${id}`);
+      ctx.pushSystem(tr(`Set default agent → ${id}`, `默认 Agent 已设为 ${id}`));
       return true;
     }
 
@@ -414,33 +417,33 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       // to custom_models in ~/.agentic/config.json. Next /model picker
       // will include the newly fetched models.
       if (args.length < 1) {
-        ctx.pushSystem('Usage: /fetch-models <provider>  (e.g. anthropic, google, openai)');
+        ctx.pushSystem(tr('Usage: /fetch-models <provider>  (e.g. anthropic, google, openai)', '用法：/fetch-models <provider>（例如 anthropic、google、openai）'));
         return true;
       }
       const provider = args[0]!;
       const base = backendBase();
-      ctx.pushSystem(`Fetching models for ${provider}...`);
+      ctx.pushSystem(tr(`Fetching models for ${provider}...`, `正在获取 ${provider} 的模型…`));
       void backendFetch(`${base}/api/providers/${encodeURIComponent(provider)}/fetch-models`, {
         method: 'POST',
       })
         .then((r) => r.json())
         .then((d: any) => {
           if (d?.error) {
-            ctx.pushSystem(`Fetch failed: ${d.error}`);
+            ctx.pushSystem(tr(`Fetch failed: ${d.error}`, `获取失败：${d.error}`));
           } else {
             ctx.pushSystem(
-              `${provider}: fetched ${d.fetched} models, added ${d.added} new ` +
-              `(total custom: ${d.total_custom})`,
+              tr(`${provider}: fetched ${d.fetched} models, added ${d.added} new `, `${provider}：获取到 ${d.fetched} 个模型，新增 ${d.added} 个`) +
+              tr(`(total custom: ${d.total_custom})`, `（自定义模型共 ${d.total_custom} 个）`),
             );
           }
         })
-        .catch((e) => ctx.pushSystem(`Fetch error: ${e}`));
+        .catch((e) => ctx.pushSystem(tr(`Fetch error: ${e}`, `获取出错：${e}`)));
       return true;
     }
 
     case 'effort': {
       if (!ctx.setThinkingEffort) {
-        ctx.pushSystem('/effort is not available in this screen.');
+        ctx.pushSystem(tr('/effort is not available in this screen.', '此界面不能使用 /effort。'));
         return true;
       }
       if (args.length < 1) {
@@ -449,17 +452,17 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       }
       const effort = normalizeThinkingEffort(args[0]!);
       if (!effort) {
-        ctx.pushSystem(`Unknown effort '${args[0]}'. Use one of: ${THINKING_EFFORTS.join(', ')}`);
+        ctx.pushSystem(tr(`Unknown effort '${args[0]}'. Use one of: ${THINKING_EFFORTS.join(', ')}`, `未知的思考强度“${args[0]}”。可用值：${THINKING_EFFORTS.join(', ')}`));
         return true;
       }
       ctx.setThinkingEffort(effort);
-      ctx.pushSystem(`Thinking effort set to ${effort}.`);
+      ctx.pushSystem(tr(`Thinking effort set to ${effort}.`, `思考强度已设为 ${effort}。`));
       return true;
     }
 
     case 'permissions': {
       if (!ctx.setPermissionMode) {
-        ctx.pushSystem('/permissions is not available in this screen.');
+        ctx.pushSystem(tr('/permissions is not available in this screen.', '此界面不能使用 /permissions。'));
         return true;
       }
       if (args.length < 1) {
@@ -468,11 +471,11 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       }
       const mode = normalizePermissionMode(args[0]!);
       if (!mode) {
-        ctx.pushSystem(`Unknown permission mode '${args[0]}'. Use one of: ${PERMISSION_MODE_NAMES.join(', ')}`);
+        ctx.pushSystem(tr(`Unknown permission mode '${args[0]}'. Use one of: ${PERMISSION_MODE_NAMES.join(', ')}`, `未知的权限模式“${args[0]}”。可用值：${PERMISSION_MODE_NAMES.join(', ')}`));
         return true;
       }
       ctx.setPermissionMode(mode);
-      ctx.pushSystem(`Permission mode change requested: ${mode}.`);
+      ctx.pushSystem(tr(`Permission mode change requested: ${mode}.`, `已请求更改权限模式：${mode}。`));
       return true;
     }
 
@@ -507,7 +510,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         query,
         limit: 50,
       } as never);
-      ctx.pushSystem(`Searching for "${query}"…`);
+      ctx.pushSystem(tr(`Searching for "${query}"…`, `正在搜索“${query}”…`));
       // Picker opens when the search_results envelope arrives — see
       // ws/client.ts handler for that frame type.
       return true;
@@ -519,7 +522,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       //   `openprogram channels accounts rm`, 现在 TUI 直接做.
       if (args[0] === 'rm' || args[0] === 'remove' || args[0] === 'delete') {
         if (args.length < 3) {
-          ctx.pushSystem('Usage: /channel rm <channel> <account_id>');
+          ctx.pushSystem(tr('Usage: /channel rm <channel> <account_id>', '用法：/channel rm <channel> <account_id>'));
           return true;
         }
         const [, channel, account_id] = args as [string, string, string];
@@ -528,7 +531,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           channel,
           account_id,
         } as never);
-        ctx.pushSystem(`Removing ${channel}:${account_id}...`);
+        ctx.pushSystem(tr(`Removing ${channel}:${account_id}...`, `正在移除 ${channel}:${account_id}…`));
         return true;
       }
       // No-arg: multi-step picker → channel → account → bind action.
@@ -539,7 +542,23 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
 
     case 'bell': {
       const on = ctx.toggleBell();
-      ctx.pushSystem(`Terminal bell on long turns: ${on ? 'on' : 'off'}`);
+      ctx.pushSystem(tr(`Terminal bell on long turns: ${on ? 'on' : 'off'}`, `长时间任务完成时响铃：${on ? 'on' : 'off'}`));
+      return true;
+    }
+
+    case 'language': {
+      const name = args[0]?.toLowerCase();
+      if (!name) {
+        ctx.openPicker('language');
+        return true;
+      }
+      const chosen = { 中文: 'zh', chinese: 'zh', english: 'en', 英文: 'en', 自动: 'auto' }[name] ?? name;
+      if (!LANGUAGES.includes(chosen as LanguageSetting)) {
+        ctx.pushSystem(tr(`Unknown language '${args[0]}'. Usage: /language [en|zh|auto]`, `未知语言“${args[0]}”。用法：/language [en|zh|auto]`));
+        return true;
+      }
+      setLanguage(chosen as LanguageSetting);
+      ctx.pushSystem(tr(`Language of this terminal interface: ${languageName(languageSetting())}.`, `此终端界面的语言：${languageName(languageSetting())}。`));
       return true;
     }
 
@@ -554,8 +573,8 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       const ok = ctx.setTheme?.(name) ?? false;
       ctx.pushSystem(
         ok
-          ? `Theme set to ${name}.`
-          : `Unknown theme '${name}'. Try /theme to pick from a list.`,
+          ? tr(`Theme set to ${name}.`, `主题已设为 ${name}。`)
+          : tr(`Unknown theme '${name}'. Try /theme to pick from a list.`, `未知主题“${name}”。用 /theme 从列表中选择。`),
       );
       return true;
     }
@@ -571,7 +590,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json() as { settings?: SettingRow[] };
         const row = (data.settings ?? []).find((s) => s.key === 'agent.output_style');
-        if (!row) throw new Error('agent.output_style is not available on this server');
+        if (!row) throw new Error(tr('agent.output_style is not available on this server', '此服务器不提供 agent.output_style'));
         return { value: String(row.value ?? 'default'), choices: row.choices ?? [] };
       };
       if (args.length < 1) {
@@ -579,12 +598,14 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           .then(({ value, choices }) => {
             const names = choices.length ? choices : [value];
             ctx.pushSystem(
-              `Output style (how replies are written):\n${names
+              tr(`Output style (how replies are written):\n${names
                 .map((n) => `${n === value ? '●' : '○'} ${n}`)
-                .join('\n')}\n\nSwitch with /style <name>.`,
+                .join('\n')}\n\nSwitch with /style <name>.`, `输出风格（回复的写作方式）：\n${names
+                .map((n) => `${n === value ? '●' : '○'} ${n}`)
+                .join('\n')}\n\n用 /style <name> 切换。`),
             );
           })
-          .catch((error) => ctx.pushSystem(`Style list failed: ${requestError(error)}`));
+          .catch((error) => ctx.pushSystem(tr(`Style list failed: ${requestError(error)}`, `无法获取风格列表：${requestError(error)}`)));
         return true;
       }
       const wanted = args[0]!;
@@ -592,7 +613,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         .then(async ({ choices }) => {
           if (choices.length && !choices.includes(wanted)) {
             ctx.pushSystem(
-              `Unknown style '${wanted}'. Available: ${choices.join(', ')}`,
+              tr(`Unknown style '${wanted}'. Available: ${choices.join(', ')}`, `未知风格“${wanted}”。可用：${choices.join(', ')}`),
             );
             return;
           }
@@ -607,11 +628,11 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           }
           ctx.pushSystem(
             wanted === 'default'
-              ? 'Output style set to default (no extra guidance).'
-              : `Output style set to ${wanted}. Applies from the next turn.`,
+              ? tr('Output style set to default (no extra guidance).', '输出风格已设为默认（无附加说明）。')
+              : tr(`Output style set to ${wanted}. Applies from the next turn.`, `输出风格已设为 ${wanted}，从下一轮起生效。`),
           );
         })
-        .catch((error) => ctx.pushSystem(`Style change failed: ${requestError(error)}`));
+        .catch((error) => ctx.pushSystem(tr(`Style change failed: ${requestError(error)}`, `更改风格失败：${requestError(error)}`)));
       return true;
     }
 
@@ -622,8 +643,8 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
 
     case 'export': {
       ctx.exportTranscript(args[0]).then(
-        (path) => ctx.pushSystem(`Exported transcript → ${path}`),
-        (e: Error) => ctx.pushSystem(`Export failed: ${e.message}`),
+        (path) => ctx.pushSystem(tr(`Exported transcript → ${path}`, `会话记录已导出到 ${path}`)),
+        (e: Error) => ctx.pushSystem(tr(`Export failed: ${e.message}`, `导出失败：${e.message}`)),
       );
       return true;
     }
@@ -631,7 +652,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'cost': {
       // Token + cost stats live in the BottomBar; surface the latest here.
       ctx.pushSystem(
-        'Current token usage is shown on the bottom bar. ↓ input, ↑ output.',
+        tr('Current token usage is shown on the bottom bar. ↓ input, ↑ output.', '当前 token 用量显示在底栏。↓ 输入，↑ 输出。'),
       );
       return true;
     }
@@ -644,19 +665,19 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         const urls = webUiUrls();
         if (urls) {
           openInBrowser(urls.bootstrap);
-          ctx.pushSystem(`Web UI: ${urls.display}`);
+          ctx.pushSystem(tr(`Web UI: ${urls.display}`, `网页界面：${urls.display}`));
         } else {
-          ctx.pushSystem('Could not determine the web UI URL — no verified backend endpoint.');
+          ctx.pushSystem(tr('Could not determine the web UI URL — no verified backend endpoint.', '无法确定 Web UI 的地址：没有已验证的后端端点。'));
         }
       } catch (e) {
-        ctx.pushSystem(`/web failed: ${(e as Error).message}`);
+        ctx.pushSystem(tr(`/web failed: ${(e as Error).message}`, `/web 失败：${(e as Error).message}`));
       }
       return true;
     }
 
     case 'init': {
       if (!ctx.submitChat) {
-        ctx.pushSystem('Init is unavailable in this terminal session.');
+        ctx.pushSystem(tr('Init is unavailable in this terminal session.', '此终端会话不能使用 init。'));
         return true;
       }
       ctx.submitChat(INIT_PROMPT);
@@ -708,17 +729,17 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           }
           const text = (out.stdout ?? '').trimEnd();
           if (!text) {
-            ctx.pushSystem('No working-tree changes.');
+            ctx.pushSystem(tr('No working-tree changes.', '工作树没有更改。'));
             return;
           }
           const lines = text.split('\n');
           const cap = 400;
           const shown = lines.slice(0, cap).join('\n');
-          const tail = lines.length > cap ? `\n… (+${lines.length - cap} more lines)` : '';
+          const tail = lines.length > cap ? tr(`\n… (+${lines.length - cap} more lines)`, `\n…（另有 ${lines.length - cap} 行）`) : '';
           ctx.pushSystem(`${shown}${tail}`);
         });
       } catch (e) {
-        ctx.pushSystem(`/diff failed: ${(e as Error).message}`);
+        ctx.pushSystem(tr(`/diff failed: ${(e as Error).message}`, `/diff 失败：${(e as Error).message}`));
       }
       return true;
     }
@@ -741,7 +762,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'context': {
       const conv = ctx.currentConversation;
       if (!conv) {
-        ctx.pushSystem('No conversation yet: the context is empty.');
+        ctx.pushSystem(tr('No conversation yet: the context is empty.', '还没有会话：上下文为空。'));
         return true;
       }
       void backendFetch(`${backendBase()}/api/sessions/${encodeURIComponent(conv)}/context`)
@@ -750,13 +771,13 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           if (!response.ok || data.error) throw new Error(data.error ?? data.detail ?? `HTTP ${response.status}`);
           ctx.pushSystem(contextBreakdownText(data));
         })
-        .catch((error) => ctx.pushSystem(`Context failed: ${requestError(error)}`));
+        .catch((error) => ctx.pushSystem(tr(`Context failed: ${requestError(error)}`, `读取上下文失败：${requestError(error)}`)));
       return true;
     }
 
     case 'review': {
       if (!ctx.submitChat) {
-        ctx.pushSystem('Review is unavailable in this terminal session.');
+        ctx.pushSystem(tr('Review is unavailable in this terminal session.', '此终端会话不能使用 review。'));
         return true;
       }
       const target = args.join(' ').trim();
@@ -778,80 +799,80 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
             if (!response.ok) throw new Error(data.error ?? data.detail ?? `HTTP ${response.status}`);
             ctx.pushSystem(render(data));
           })
-          .catch((error) => ctx.pushSystem(`${label} failed: ${requestError(error)}`));
+          .catch((error) => ctx.pushSystem(tr(`${label} failed: ${requestError(error)}`, `${label}失败：${requestError(error)}`)));
       };
       if (verb === 'status') {
-        report('Memory status', backendFetch(`${base}/status`), (data) =>
-          `Memory status\n${JSON.stringify(data, null, 2)}`);
+        report(tr('Memory status', '读取记忆状态'), backendFetch(`${base}/status`), (data) =>
+          tr(`Memory status\n${JSON.stringify(data, null, 2)}`, `记忆状态\n${JSON.stringify(data, null, 2)}`));
         return true;
       }
       if (verb === 'list') {
-        report('Memory list', backendFetch(`${base}/topics`), (data) => {
+        report(tr('Memory list', '读取记忆列表'), backendFetch(`${base}/topics`), (data) => {
           const topics = Array.isArray(data) ? data : [];
           return topics.length
-            ? `Memory topics:\n${topics.map((topic) => `• ${topic.path}${topic.title ? ` — ${topic.title}` : ''}`).join('\n')}`
-            : 'Memory topics: none.';
+            ? tr(`Memory topics:\n${topics.map((topic) => `• ${topic.path}${topic.title ? ` — ${topic.title}` : ''}`).join('\n')}`, `记忆主题：\n${topics.map((topic) => `• ${topic.path}${topic.title ? ` — ${topic.title}` : ''}`).join('\n')}`)
+            : tr('Memory topics: none.', '记忆主题：无。');
         });
         return true;
       }
       if (verb === 'recall' || verb === 'search') {
         const query = [path, ...rest].filter(Boolean).join(' ');
         if (!query) {
-          ctx.pushSystem('Usage: /memory recall <query>');
+          ctx.pushSystem(tr('Usage: /memory recall <query>', '用法：/memory recall <query>'));
           return true;
         }
         report(
-          'Memory recall',
+          tr('Memory recall', '检索记忆'),
           backendFetch(`${base}/refs?q=${encodeURIComponent(query)}&limit=8`),
           (data) => {
             const rows = Array.isArray(data) ? data : [];
             return rows.length
               ? rows.map((row) => `--- topics/${row.topic_path}#^${row.memory_id}\n${row.content}`).join('\n\n')
-              : `No memories matched ${JSON.stringify(query)}.`;
+              : tr(`No memories matched ${JSON.stringify(query)}.`, `没有与 ${JSON.stringify(query)} 匹配的记忆。`);
           },
         );
         return true;
       }
       if (verb === 'show') {
         if (!path) {
-          ctx.pushSystem('Usage: /memory show <topic-path|core>');
+          ctx.pushSystem(tr('Usage: /memory show <topic-path|core>', '用法：/memory show <topic-path|core>'));
           return true;
         }
         const url = path === 'core'
           ? `${base}/core`
           : `${base}/topics/${encodeURIComponent(path)}`;
-        report('Memory show', backendFetch(url), (data) =>
-          `Memory ${path}\n\n${String(data.content ?? '')}`);
+        report(tr('Memory show', '显示记忆'), backendFetch(url), (data) =>
+          tr(`Memory ${path}\n\n${String(data.content ?? '')}`, `记忆 ${path}\n\n${String(data.content ?? '')}`));
         return true;
       }
       if (verb === 'edit' || verb === 'set') {
         const content = rest.join(' ');
         if (!path || !content) {
-          ctx.pushSystem('Usage: /memory edit <topic-path|core> <content> (quote content with spaces; use alt+enter for newlines)');
+          ctx.pushSystem(tr('Usage: /memory edit <topic-path|core> <content> (quote content with spaces; use alt+enter for newlines)', '用法：/memory edit <topic-path|core> <content>（内容含空格时加引号；换行用 alt+enter）'));
           return true;
         }
         const url = path === 'core'
           ? `${base}/core`
           : `${base}/topics/${encodeURIComponent(path)}`;
         report(
-          'Memory edit',
+          tr('Memory edit', '编辑记忆'),
           backendFetch(url, {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ content }),
           }),
-          (data) => `Memory ${path} saved.${data.warning ? `\nWarning: ${data.warning}` : ''}`,
+          (data) => tr(`Memory ${path} saved.${data.warning ? tr(`\nWarning: ${data.warning}`, `\n警告：${data.warning}`) : ''}`, `记忆 ${path} 已保存。${data.warning ? tr(`\nWarning: ${data.warning}`, `\n警告：${data.warning}`) : ''}`),
         );
         return true;
       }
-      ctx.pushSystem('Usage: /memory [status|list|recall|show|edit]');
+      ctx.pushSystem(tr('Usage: /memory [status|list|recall|show|edit]', '用法：/memory [status|list|recall|show|edit]'));
       return true;
     }
 
     case 'compact': {
       const session_id = ctx.currentConversation;
       if (!session_id) {
-        ctx.pushSystem('No active session to compact.');
+        ctx.pushSystem(tr('No active session to compact.', '没有可压缩的活动会话。'));
         return true;
       }
       ctx.client.send({ action: 'compact', session_id });
@@ -870,10 +891,10 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
             (result) => `${result.optional && result.status !== 'granted' ? 'i' : result.ok ? '✓' : '✗'} ${result.label} - ${result.detail}`,
           );
           ctx.pushSystem(
-            `Doctor report\n\n${results.join('\n')}\n\n${data.all_ok ? 'All checks passed.' : 'Some checks failed.'}`,
+            tr(`Doctor report\n\n${results.join('\n')}\n\n${data.all_ok ? tr('All checks passed.', '所有检查均已通过。') : tr('Some checks failed.', '部分检查未通过。')}`, `诊断报告\n\n${results.join('\n')}\n\n${data.all_ok ? tr('All checks passed.', '所有检查均已通过。') : tr('Some checks failed.', '部分检查未通过。')}`),
           );
         })
-        .catch((error) => ctx.pushSystem(`Doctor check failed: ${requestError(error)}`));
+        .catch((error) => ctx.pushSystem(tr(`Doctor check failed: ${requestError(error)}`, `诊断失败：${requestError(error)}`)));
       return true;
     }
 
@@ -887,15 +908,15 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
             const data = await response.json() as { servers?: McpServer[] };
             const servers = data.servers ?? [];
             ctx.pushSystem(servers.length
-              ? `MCP servers:\n${servers.map(serverLine).join('\n')}`
-              : 'MCP servers: none configured. /mcp connect lists services to connect.');
+              ? tr(`MCP servers:\n${servers.map(serverLine).join('\n')}`, `MCP 服务器：\n${servers.map(serverLine).join('\n')}`)
+              : tr('MCP servers: none configured. /mcp connect lists services to connect.', 'MCP 服务器：尚未配置。/mcp connect 可列出可连接的服务。'));
           })
-          .catch((error) => ctx.pushSystem(`MCP list failed: ${requestError(error)}`));
+          .catch((error) => ctx.pushSystem(tr(`MCP list failed: ${requestError(error)}`, `无法获取 MCP 列表：${requestError(error)}`)));
         return true;
       }
       if (verb === 'show') {
         if (!name) {
-          ctx.pushSystem('Usage: /mcp show <name>');
+          ctx.pushSystem(tr('Usage: /mcp show <name>', '用法：/mcp show <name>'));
           return true;
         }
         void backendFetch(`${base}/${encodeURIComponent(name)}`)
@@ -903,41 +924,41 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             ctx.pushSystem(serverText(await response.json() as McpServer));
           })
-          .catch((error) => ctx.pushSystem(`MCP show failed: ${requestError(error)}`));
+          .catch((error) => ctx.pushSystem(tr(`MCP show failed: ${requestError(error)}`, `显示 MCP 服务器失败：${requestError(error)}`)));
         return true;
       }
       if (verb === 'restart' || verb === 'enable' || verb === 'disable') {
         if (!name) {
-          ctx.pushSystem(`Usage: /mcp ${verb} <name>`);
+          ctx.pushSystem(tr(`Usage: /mcp ${verb} <name>`, `用法：/mcp ${verb} <name>`));
           return true;
         }
         if (verb !== 'disable') {
-          const done = verb === 'restart' ? 'restarted' : 'enabled';
+          const done = verb === 'restart' ? tr('restarted', '已重新启动') : tr('enabled', '已启用');
           void connectServer(name, { path: `/api/mcp/servers/${encodeURIComponent(name)}/${verb}`, method: 'POST' }, ctx.pushSystem, done);
           return true;
         }
         void backendFetch(`${base}/${encodeURIComponent(name)}/${verb}`, { method: 'POST' })
           .then((response) => {
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            ctx.pushSystem(`MCP server ${name} ${verb}d.`);
+            ctx.pushSystem(tr(`MCP server ${name} ${verb}d.`, `MCP 服务器 ${name}：已停用。`));
           })
-          .catch((error) => ctx.pushSystem(`MCP ${verb} failed for ${name}: ${requestError(error)}`));
+          .catch((error) => ctx.pushSystem(tr(`MCP ${verb} failed for ${name}: ${requestError(error)}`, `对 ${name} 执行 MCP ${verb} 失败：${requestError(error)}`)));
         return true;
       }
       if (verb === 'cancel') {
         if (name) void cancelSignIn(name, ctx.pushSystem);
-        else ctx.pushSystem('Usage: /mcp cancel <name>  (stop waiting for a sign-in)');
+        else ctx.pushSystem(tr('Usage: /mcp cancel <name>  (stop waiting for a sign-in)', '用法：/mcp cancel <name>（停止等待登录）'));
         return true;
       }
       if (verb === 'signin') {
         if (name) void signInAgain(name, ctx.pushSystem);
-        else ctx.pushSystem('Usage: /mcp signin <name>  (sign in again, also with another account)');
+        else ctx.pushSystem(tr('Usage: /mcp signin <name>  (sign in again, also with another account)', '用法：/mcp signin <name>（重新登录，也可换用其他账号）'));
         return true;
       }
       if (verb === 'add') {
         if (!name) {
-          ctx.pushSystem('Usage: /mcp add <name> <command> [args…] [--env KEY=VALUE] [--timeout N] [--disabled]\n'
-            + '       /mcp add <name> <https://address> [--bearer TOKEN] [--disabled]   a remote server; without a token it signs in in the browser');
+          ctx.pushSystem(tr('Usage: /mcp add <name> <command> [args…] [--env KEY=VALUE] [--timeout N] [--disabled]\n', '用法：/mcp add <name> <command> [args…] [--env KEY=VALUE] [--timeout N] [--disabled]\n')
+            + tr('       /mcp add <name> <https://address> [--bearer TOKEN] [--disabled]   a remote server; without a token it signs in in the browser', '      /mcp add <name> <https://address> [--bearer TOKEN] [--disabled]   远程服务器；没有 token 时在浏览器中登录'));
           return true;
         }
         const command: string[] = [];
@@ -959,7 +980,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
             const item = args[++i]!;
             const split = item.indexOf('=');
             if (split <= 0) {
-              ctx.pushSystem(`Invalid --env value: ${item}. Expected KEY=VALUE.`);
+              ctx.pushSystem(tr(`Invalid --env value: ${item}. Expected KEY=VALUE.`, `--env 的值无效：${item}。应为 KEY=VALUE。`));
               return true;
             }
             env[item.slice(0, split)] = item.slice(split + 1);
@@ -968,16 +989,16 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           }
         }
         if (!command.length || !Number.isFinite(timeout) || timeout <= 0) {
-          ctx.pushSystem('MCP add requires a command and a positive --timeout.');
+          ctx.pushSystem(tr('MCP add requires a command and a positive --timeout.', '/mcp add 需要一个命令，且 --timeout 应为正数。'));
           return true;
         }
         const isRemote = isAddress(command[0]);
         if (isRemote && command.length > 1) {
-          ctx.pushSystem(`Not added: nothing but options follows an address, and here ${command.slice(1).join(' ')} does.`);
+          ctx.pushSystem(tr(`Not added: nothing but options follows an address, and here ${command.slice(1).join(' ')} does.`, `未添加：地址后面只能跟选项，而这里还有 ${command.slice(1).join(' ')}。`));
           return true;
         }
         if (token && !isRemote) {
-          ctx.pushSystem('Not added: --bearer is for an address. Write an option of the command after the command.');
+          ctx.pushSystem(tr('Not added: --bearer is for an address. Write an option of the command after the command.', '未添加：--bearer 只用于地址。命令自己的选项请写在命令之后。'));
           return true;
         }
         void connectServer(name, {
@@ -991,14 +1012,14 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       if (verb === 'edit') {
         const [field, ...values] = args.slice(2);
         if (!name || !field || !values.length) {
-          ctx.pushSystem('Usage: /mcp edit <name> <command|timeout|tool-timeout|enabled|keep-running|idle-minutes|url|env|project|cwd> <value…>\n'
-            + 'project takes a name or a folder, or `all`; cwd, tool-timeout and idle-minutes take `default` too.');
+          ctx.pushSystem(tr('Usage: /mcp edit <name> <command|timeout|tool-timeout|enabled|keep-running|idle-minutes|url|env|project|cwd> <value…>\n', '用法：/mcp edit <name> <command|timeout|tool-timeout|enabled|keep-running|idle-minutes|url|env|project|cwd> <value…>\n')
+            + tr('project takes a name or a folder, or `all`; cwd, tool-timeout and idle-minutes take `default` too.', 'project 接受名称、文件夹或 `all`；cwd、tool-timeout 和 idle-minutes 也接受 `default`。'));
           return true;
         }
         let body: Record<string, unknown> | null = null;
         if (field === 'project') {
           void projectNamed(ctx.client, values.join(' ')).then((project) => {
-            if ('error' in project) ctx.pushSystem(`MCP edit failed for ${name}: ${project.error}`);
+            if ('error' in project) ctx.pushSystem(tr(`MCP edit failed for ${name}: ${project.error}`, `编辑 MCP 服务器 ${name} 失败：${project.error}`));
             else void connectServer(name, { path: `/api/mcp/servers/${encodeURIComponent(name)}`, method: 'PATCH', body: { projects: project.ids } }, ctx.pushSystem, 'updated');
           });
           return true;
@@ -1022,7 +1043,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           if (split > 0) body = { env: { [values[0]!.slice(0, split)]: values[0]!.slice(split + 1) } };
         }
         if (!body || (/timeout$|^idle/.test(field) && seconds !== null && !(Number.isFinite(seconds) && seconds > 0))) {
-          ctx.pushSystem(`Invalid MCP edit field/value: ${field} ${values.join(' ')}`);
+          ctx.pushSystem(tr(`Invalid MCP edit field/value: ${field} ${values.join(' ')}`, `MCP 编辑字段或值无效：${field} ${values.join(' ')}`));
           return true;
         }
         void connectServer(name, { path: `/api/mcp/servers/${encodeURIComponent(name)}`, method: 'PATCH', body }, ctx.pushSystem, 'updated');
@@ -1030,18 +1051,18 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       }
       if (verb === 'remove' || verb === 'rm' || verb === 'delete') {
         if (!name) {
-          ctx.pushSystem(`Usage: /mcp ${verb} <name>`);
+          ctx.pushSystem(tr(`Usage: /mcp ${verb} <name>`, `用法：/mcp ${verb} <name>`));
           return true;
         }
         void backendFetch(`${base}/${encodeURIComponent(name)}`, { method: 'DELETE' })
           .then((response) => {
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            ctx.pushSystem(`MCP server ${name} removed.`);
+            ctx.pushSystem(tr(`MCP server ${name} removed.`, `已移除 MCP 服务器 ${name}。`));
           })
-          .catch((error) => ctx.pushSystem(`MCP remove failed for ${name}: ${requestError(error)}`));
+          .catch((error) => ctx.pushSystem(tr(`MCP remove failed for ${name}: ${requestError(error)}`, `移除 MCP 服务器 ${name} 失败：${requestError(error)}`)));
         return true;
       }
-      ctx.pushSystem('Usage: /mcp [list|show|connect|add|edit|remove|restart|enable|disable|signin|finish|cancel] [name]');
+      ctx.pushSystem(tr('Usage: /mcp [list|show|connect|add|edit|remove|restart|enable|disable|signin|finish|cancel] [name]', '用法：/mcp [list|show|connect|add|edit|remove|restart|enable|disable|signin|finish|cancel] [name]'));
       return true;
     }
 
@@ -1050,7 +1071,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       // which terminal the TUI is in. Without "apply" it only lists changes.
       const python = process.env.OPENPROGRAM_CLI_PYTHON;
       if (!python) {
-        ctx.pushSystem('Run `openprogram terminal-setup` in this terminal.');
+        ctx.pushSystem(tr('Run `openprogram terminal-setup` in this terminal.', '请在此终端运行 `openprogram terminal-setup`。'));
         return true;
       }
       const cliArgs = ['-m', 'openprogram', 'terminal-setup'];
@@ -1060,7 +1081,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       execFile(python, cliArgs, { timeout: 30_000 }, (error, stdout, stderr) => {
         const text = `${stdout}${stderr}`.trim()
           .replace(/`openprogram terminal-setup --apply( --terminal (\S+))?`/, (_m, _g, name) => `/terminal-setup apply${name ? ` ${name}` : ''}`);
-        ctx.pushSystem(text || (error ? `/terminal-setup failed: ${error.message}` : ''));
+        ctx.pushSystem(text || (error ? tr(`/terminal-setup failed: ${error.message}`, `/terminal-setup 失败：${error.message}`) : ''));
       });
       return true;
     }
@@ -1068,15 +1089,15 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'copy': {
       const text = ctx.lastAssistantText?.();
       if (!text) {
-        ctx.pushSystem('Nothing to copy yet.');
+        ctx.pushSystem(tr('Nothing to copy yet.', '还没有可复制的内容。'));
         return true;
       }
       ctx.copyToClipboard?.(text)
         .then((ok) => {
-          ctx.pushSystem(ok ? 'Copied last assistant reply to clipboard.' : 'Clipboard backend not found.');
+          ctx.pushSystem(ok ? tr('Copied last assistant reply to clipboard.', '已将最近一条回复复制到剪贴板。') : tr('Clipboard backend not found.', '未找到剪贴板程序。'));
         })
         .catch((e) => {
-          ctx.pushSystem(`Copy failed: ${(e as Error).message}`);
+          ctx.pushSystem(tr(`Copy failed: ${(e as Error).message}`, `复制失败：${(e as Error).message}`));
         });
       return true;
     }
@@ -1103,11 +1124,11 @@ export const INIT_PROMPT = [
 export function contextBreakdownText(d: Record<string, any>): string {
   const n = (key: string) => Math.max(0, Number(d[key]) || 0);
   const rows: [string, number][] = [
-    ['System prompt', n('system_prompt') + n('skills')],
-    ['Tools', n('tools_schema') + n('tools_deferred_catalog') + n('mcp_tools') + n('mcp_tools_deferred')],
-    ['Memory', n('memory')],
-    ['Conversation', n('messages')],
-    ['Unclassified', n('unclassified')],
+    [tr('System prompt', '系统提示词'), n('system_prompt') + n('skills')],
+    [tr('Tools', '工具'), n('tools_schema') + n('tools_deferred_catalog') + n('mcp_tools') + n('mcp_tools_deferred')],
+    [tr('Memory', '记忆'), n('memory')],
+    [tr('Conversation', '会话'), n('messages')],
+    [tr('Unclassified', '未分类'), n('unclassified')],
   ];
   const used = n('total_used') || rows.reduce((sum, [, tokens]) => sum + tokens, 0);
   const window = n('window') || n('context_window');
@@ -1118,10 +1139,10 @@ export function contextBreakdownText(d: Record<string, any>): string {
     const filled = Math.max(0, Math.min(10, Math.round((tokens / window) * 10)));
     return `  ${'█'.repeat(filled)}${'░'.repeat(10 - filled)}`;
   };
-  const width = Math.max(...rows.map(([label]) => label.length));
+  const width = Math.max(...rows.map(([label]) => stringWidth(label)));
   const head = window
-    ? `Context: ${fmt(used)} of ${fmt(window)} tokens${share(used)}${d.model ? ` · ${d.model}` : ''}`
-    : `Context: ${fmt(used)} tokens${d.model ? ` · ${d.model}` : ''}`;
+    ? tr(`Context: ${fmt(used)} of ${fmt(window)} tokens${share(used)}${d.model ? ` · ${d.model}` : ''}`, `上下文：${fmt(used)}/${fmt(window)} 个 token${share(used)}${d.model ? ` · ${d.model}` : ''}`)
+    : tr(`Context: ${fmt(used)} tokens${d.model ? ` · ${d.model}` : ''}`, `上下文：${fmt(used)} 个 token${d.model ? ` · ${d.model}` : ''}`);
 
   const out: string[] = [head];
   if (window > 0) {
@@ -1140,7 +1161,7 @@ export function contextBreakdownText(d: Record<string, any>): string {
 
   for (const [label, tokens] of rows) {
     if (tokens <= 0) continue;
-    out.push(`  ${label.padEnd(width)}  ${fmt(tokens).padStart(9)}${share(tokens)}${miniBar(tokens)}`);
+    out.push(`  ${padCells(label, width)}  ${fmt(tokens).padStart(9)}${share(tokens)}${miniBar(tokens)}`);
   }
   return out.join('\n');
 }

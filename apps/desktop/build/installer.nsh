@@ -109,11 +109,13 @@
 ; A real uninstall, not the old copy that an upgrade or a reinstall removes
 ; first (electron-builder passes that one --updated). The worker and its logon
 ; task run from the version store in the user's state directory, so they would
-; outlive the App. Stop them here. The state directory is left as it is:
-; conversations, settings and the version store are the user's to keep or
-; delete. A worker that will not stop does not block the uninstall.
+; outlive the App. Stop them here. What the state directory holds, the version
+; store and the user's data, goes only when the user says so. A worker that
+; will not stop does not block the uninstall.
 ; The openprogram:// registration, the Explorer menu entries and the start at
 ; sign-in go with the App; the App's own data goes only when the user says so.
+; Each question is in Chinese where Windows is. electron-builder has makensis read
+; the scripts as UTF-8 (-INPUTCHARSET UTF8).
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     DetailPrint "Stopping the OpenProgram background worker..."
@@ -125,16 +127,64 @@
     ${endif}
     ; The last install that used the downloaded runtime versions offers to
     ; delete them. The answer defaults to No, and a silent uninstall keeps
-    ; them; ~\.openprogram's conversations, settings and credentials stay.
+    ; them.
     !insertmacro openProgramHook runtime-users.ps1 "-Action remove"
     Pop $0
     Pop $1
+    StrCpy $2 $0
     ${if} $0 == 10
-      MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "No other OpenProgram install uses the downloaded runtime versions (about $1 GB).$\r$\n$\r$\nAlso delete them? Your conversations, settings and credentials are kept." /SD IDNO IDNO keep_runtime
+      ${if} $LANGUAGE != 2052
+      ${andif} $LANGUAGE != 1028
+        MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "No other OpenProgram install uses the downloaded runtime versions (about $1 GB).$\r$\n$\r$\nAlso delete them? Your conversations, settings and credentials are a separate question." /SD IDNO IDNO keep_runtime
+      ${else}
+        MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "没有其他 OpenProgram 安装在使用已下载的运行时版本（约 $1 GB）。$\r$\n$\r$\n是否一并删除？对话、设置和凭据会另外询问。" /SD IDNO IDNO keep_runtime
+      ${endif}
         !insertmacro openProgramHook runtime-users.ps1 "-Action delete"
         Pop $0
         Pop $1
       keep_runtime:
+    ${endif}
+    ; The user's own data, asked about twice and kept by default and in a silent
+    ; uninstall. Another install that uses the same folder keeps it without a
+    ; question.
+    ${if} ${FileExists} "$PROFILE\.openprogram\*.*"
+      ${if} $2 != 10
+      ${andif} ${FileExists} "$PROFILE\.openprogram\runtime\current"
+        DetailPrint "$PROFILE\.openprogram is kept: another OpenProgram install uses it."
+      ${else}
+        ${if} $LANGUAGE != 2052
+        ${andif} $LANGUAGE != 1028
+          MessageBox MB_YESNO|MB_ICONQUESTION "Keep your OpenProgram data in this folder?$\r$\n$\r$\n$PROFILE\.openprogram$\r$\n$\r$\nIt holds your conversations with their files, Memory, settings, credentials, installed programs and backups. OpenProgram finds them again when you install it later.$\r$\n$\r$\nYes keeps it. No deletes it, after one more question." /SD IDYES IDYES keep_data
+        ${else}
+          MessageBox MB_YESNO|MB_ICONQUESTION "是否保留此文件夹中的 OpenProgram 数据？$\r$\n$\r$\n$PROFILE\.openprogram$\r$\n$\r$\n其中有你的对话及其文件、记忆、设置、凭据、已安装的程序和备份。以后重新安装时，OpenProgram 会继续使用它们。$\r$\n$\r$\n选择“是”会保留。选择“否”会在再次确认后删除。" /SD IDYES IDYES keep_data
+        ${endif}
+        ${if} $LANGUAGE != 2052
+        ${andif} $LANGUAGE != 1028
+          MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONEXCLAMATION "Delete everything in $PROFILE\.openprogram now? It cannot be recovered." /SD IDNO IDNO keep_data
+        ${else}
+          MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONEXCLAMATION "现在删除 $PROFILE\.openprogram 中的所有内容？删除后无法恢复。" /SD IDNO IDNO keep_data
+        ${endif}
+          DetailPrint "Deleting $PROFILE\.openprogram..."
+          !insertmacro openProgramHook runtime-users.ps1 "-Action delete-data"
+          Pop $0
+          Pop $1
+          ${if} $0 == 3
+            ${if} $LANGUAGE != 2052
+            ${andif} $LANGUAGE != 1028
+              MessageBox MB_OK|MB_ICONEXCLAMATION "$PROFILE\.openprogram is kept. These Apps still use OpenProgram's models, and their own settings are saved in that folder: $1$\r$\n$\r$\nTo disconnect them, install OpenProgram again and run: openprogram gateway disconnect-all" /SD IDOK
+            ${else}
+              MessageBox MB_OK|MB_ICONEXCLAMATION "$PROFILE\.openprogram 已保留。以下 App 仍在使用 OpenProgram 的模型，它们原来的设置保存在该文件夹中：$1$\r$\n$\r$\n如需断开连接，请重新安装 OpenProgram 并运行：openprogram gateway disconnect-all" /SD IDOK
+            ${endif}
+          ${elseif} $0 != 0
+            ${if} $LANGUAGE != 2052
+            ${andif} $LANGUAGE != 1028
+              MessageBox MB_OK|MB_ICONEXCLAMATION "Some files in $PROFILE\.openprogram are in use and were not deleted. Delete the folder yourself." /SD IDOK
+            ${else}
+              MessageBox MB_OK|MB_ICONEXCLAMATION "$PROFILE\.openprogram 中有些文件正在使用，未能删除。请自行删除该文件夹。" /SD IDOK
+            ${endif}
+          ${endif}
+        keep_data:
+      ${endif}
     ${endif}
     ; The App registers openprogram:// for the user each time it starts, so a
     ; second install, or another program, may own the key by now. It is
@@ -162,7 +212,12 @@
       SetShellVarContext current
     ${endif}
     ${if} ${FileExists} "$APPDATA\openprogram-desktop\*.*"
-      MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "Also delete the data that the OpenProgram App keeps in this folder?$\r$\n$\r$\n$APPDATA\openprogram-desktop$\r$\n$\r$\nIt holds unsaved file edits, unsent messages, bookmarks, appearance and other App preferences, the window layout, browsing history and the sign-ins in browser tabs. They cannot be recovered. Another OpenProgram App installed for you uses the same folder.$\r$\n$\r$\nConversations, provider settings and credentials in $PROFILE\.openprogram are kept." /SD IDNO IDNO keep_app_data
+      ${if} $LANGUAGE != 2052
+      ${andif} $LANGUAGE != 1028
+        MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "Also delete the data that the OpenProgram App keeps in this folder?$\r$\n$\r$\n$APPDATA\openprogram-desktop$\r$\n$\r$\nIt holds unsaved file edits, unsent messages, bookmarks, appearance and other App preferences, the window layout, browsing history and the sign-ins in browser tabs. They cannot be recovered. Another OpenProgram App installed for you uses the same folder.$\r$\n$\r$\nConversations, provider settings and credentials in $PROFILE\.openprogram are a separate question." /SD IDNO IDNO keep_app_data
+      ${else}
+        MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "是否一并删除 OpenProgram App 保存在此文件夹中的数据？$\r$\n$\r$\n$APPDATA\openprogram-desktop$\r$\n$\r$\n其中有未保存的文件编辑、未发送的消息、书签、外观等 App 偏好设置、窗口布局、浏览历史，以及浏览器标签页中的登录信息。删除后无法恢复。为你安装的另一个 OpenProgram App 也使用这个文件夹。$\r$\n$\r$\n$PROFILE\.openprogram 中的对话、模型服务设置和凭据会另外询问。" /SD IDNO IDNO keep_app_data
+      ${endif}
         RMDir /r "$APPDATA\openprogram-desktop"
       keep_app_data:
     ${endif}

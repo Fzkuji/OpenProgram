@@ -184,6 +184,7 @@ _ADDED_REQUEST_DEFAULTS = {
     "last_round_text": "", "resumes_message_id": None, "automation": None,
     "recall_query": None, "detached": False, "starts_goal": False,
     "channel_origin": None, "limit_continuation": None, "auto_choice": None, "model_switch": None,
+    "compare": None,
 }
 
 
@@ -407,6 +408,9 @@ class CanonicalAgentEntry:
         client_request_fingerprint: str | None = None,
         write_message: Callable[[], None] | None = None,
     ) -> CanonicalAgentAdmission:
+        from openprogram.state import disk_room
+        if not disk_room.has_room_for_a_turn():
+            raise AgentDriverError(disk_room.CODE, disk_room.NOT_SENT)
         payload = normalize_agent_turn_payload(turn_payload)
         supplied_session = (
             payload["request"].get("session_id")

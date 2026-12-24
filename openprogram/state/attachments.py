@@ -289,6 +289,9 @@ def readable_roots(session_id: str | None = None) -> list[Path]:
     # A file the user opened from the Explorer, outside every project.
     from openprogram.state import opened_files
     roots.extend(opened_files.readable())
+    # The files of a knowledge collection, which a reply links to.
+    from openprogram.state.knowledge.collections import viewer_paths
+    roots.extend(viewer_paths())
     return roots
 
 

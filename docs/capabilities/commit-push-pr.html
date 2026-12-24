@@ -1,8 +1,8 @@
 <title>Commit, push, PR</title>
 <meta name="description" content="Commit, push and open a pull request with the agent or in a form, then follow its checks, reviews and merge.">
-<meta name="covers" content="openprogram/runtime/commands/commit_message.py openprogram/runtime/commands/workflow_prompts.py openprogram/operations/pull_request_command.py">
+<meta name="covers" content="openprogram/runtime/commands/commit_message.py openprogram/runtime/commands/workflow_prompts.py openprogram/operations/pull_request_command.py openprogram/operations/git_hosting.py">
 <h1>Commit, push, PR</h1>
-<p>From uncommitted changes to a merged pull request. Everything on GitHub goes through the GitHub CLI: install <a href="https://cli.github.com"><code translate="no">gh</code></a> and run <code translate="no">gh auth login</code> once.</p>
+<p>From uncommitted changes to a merged pull request. Everything on GitHub goes through the GitHub CLI: install <a href="https://cli.github.com"><code translate="no">gh</code></a> and run <code translate="no">gh auth login</code> once. For GitLab, sign in with an access token in the window, or with <code translate="no">openprogram gitlab sign-in</code>; pull requests are <a href="../interfaces/web.html#merge-requests">merge requests</a> there.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Need</th><th scope="col">Use</th></tr></thead>
 <tbody>

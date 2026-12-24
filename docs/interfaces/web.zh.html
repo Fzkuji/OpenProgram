@@ -19,12 +19,13 @@
 <tr><th scope="row"><code translate="no">/agents</code></th><td>创建、配置、开始对话：模型、能力、记忆、上下文</td></tr>
 <tr><th scope="row"><code translate="no">/applications</code></th><td>从本地文件夹安装；打开、启用、从新标签页隐藏、更新、卸载</td></tr>
 <tr><th scope="row"><code translate="no">/tasks</code></th><td><strong>收件箱</strong>：所有对话里常驻 Agent 的报告和定时任务的结果，先是等你决定的，然后是新的。<strong>定时任务</strong>：一次性、循环、监控任务和<a href="../capabilities/reminders.zh.html">提醒</a>，按类型筛选，列表或<a href="../capabilities/reminders.zh.html#calendar-view">日历</a>；暂停、恢复、删除</td></tr>
-<tr><th scope="row"><code translate="no">/chats</code>、<code translate="no">/history</code></th><td>项目列表，主目录项目在最前；每个项目有聊天、记忆、设置、信息标签</td></tr>
+<tr><th scope="row"><code translate="no">/chats</code>、<code translate="no">/history</code></th><td>项目列表，主目录项目在最前；每个项目有聊天、<a href="../capabilities/project-board.zh.html">看板</a>、工作台、记忆、设置、信息标签</td></tr>
 <tr><th scope="row"><code translate="no">/memory</code></th><td>打开记忆标签的 History：wiki、日志、核心记忆</td></tr>
 <tr><th scope="row"><code translate="no">/projects</code></th><td>打开聊天标签的 History；设置里有项目权限规则和默认值</td></tr>
 <tr><th scope="row"><code translate="no">/programs</code></th><td>Abilities 中心：Programs 目录，含 Tools 和 Applications 两个根（调用树、图）</td></tr>
-<tr><th scope="row"><code translate="no">/skills</code></th><td>已安装的 SKILL.md，发现、创建；详情页</td></tr>
+<tr><th scope="row"><code translate="no">/skills</code></th><td>已安装的 SKILL.md，发现、创建；详情页。<strong>Routines</strong>：运行、定时和分享<a href="../capabilities/routines.zh.html">已保存的工作</a></td></tr>
 <tr><th scope="row"><code translate="no">/plugins</code></th><td>已安装、发现（市场）、问题</td></tr>
+<tr><th scope="row"><code translate="no">/knowledge</code></th><td><a href="../capabilities/knowledge.zh.html">知识库</a>：来源、已读取的内容、试搜索，以及使用者</td></tr>
 <tr><th scope="row"><code translate="no">/mcp</code></th><td>从目录添加、编辑配置、各服务状态</td></tr>
 <tr><th scope="row"><code translate="no">/settings</code></th><td>进入 <code translate="no">/settings/general</code></td></tr>
 </tbody>
@@ -32,10 +33,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设置分组</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">个人</th><td>通用（语言、建议、代码编辑器、用户、启动、通知、网页服务）、权限（含这台电脑的系统权限）、功能、外观、快捷键</td></tr>
+<tr><th scope="row">个人</th><td>通用（语言、<a href="simple-view.zh.html">简洁视图、隐藏个人信息</a>、建议、代码编辑器、用户、<a href="#merge-requests">Git 托管服务</a>、启动、通知、网页服务）、权限（含这台电脑的系统权限）、功能、外观、快捷键</td></tr>
 <tr><th scope="row">模型与能力</th><td>模型服务（<a href="../models/README.zh.html">模型</a>、凭据、路由、行为）、Token 用量（<strong>导出 CSV</strong> 保存当前时段的调用，每次一行，含 UTC 时间，最多 50,000 行）、<a href="../models/third-party-harnesses.zh.html">第三方客户端</a>、<a href="../capabilities/hooks.zh.html">Hook</a>、记忆、网页搜索、语音</td></tr>
-<tr><th scope="row">电脑与连接</th><td>设备、浏览器、消息渠道</td></tr>
-<tr><th scope="row">数据</th><td>导入（<a href="../reference/session-import.zh.html#setup">其他应用的配置</a>和对话）、<a href="../server/backup.zh.html#app">备份</a>（含项目快照）、版本与更新（应用版本和更新、保留的版本、报告问题）</td></tr>
+<tr><th scope="row">电脑与连接</th><td>设备、<a href="share-by-link.zh.html">分享链接</a>（谁能打开、打开次数、结束链接）、浏览器、消息渠道</td></tr>
+<tr><th scope="row">数据</th><td>导入（<a href="../reference/session-import.zh.html#setup">其他应用的配置</a>和对话）、<a href="../server/backup.zh.html#app">备份</a>（含项目快照）、<a href="../server/storage.zh.html">存储</a>（磁盘占用、清除、按大小排列的会话）、版本与更新（应用版本和更新、保留的版本、报告问题）</td></tr>
 </tbody>
 </table>
 <details>
@@ -85,7 +86,7 @@
 <tr><th scope="row">Cmd+N</th><td>新聊天</td></tr>
 <tr><th scope="row">Cmd+Shift+N</th><td>新建<a href="#private-chat">私密对话</a></td></tr>
 <tr><th scope="row">Cmd+T、Cmd+W</th><td>新标签页、关闭标签页</td></tr>
-<tr><th scope="row">Cmd+Shift+T</th><td>重新打开刚关闭的标签页</td></tr>
+<tr><th scope="row">Cmd+Shift+T</th><td>重新打开刚关闭的标签页；桌面 App 中也包括刚关闭的窗口</td></tr>
 <tr><th scope="row">Cmd+Shift+] Cmd+Shift+[</th><td>下一个、上一个标签页</td></tr>
 <tr><th scope="row">Cmd+1 … Cmd+8、Cmd+9</th><td>该标签页、最后一个</td></tr>
 <tr><th scope="row">Cmd+Option+U</th><td>侧栏切到动态，再按切回</td></tr>
@@ -156,6 +157,9 @@
 <tr><th scope="row">斜杠命令</th><td>运行中或等待请求时按命令运行。<code translate="no">/compact</code>、<code translate="no">/rewind</code> 要求等待或先停止；<code translate="no">/task</code>、<code translate="no">/merge</code>、<code translate="no">/skill</code> 排到下一轮。</td></tr>
 <tr><th scope="row" id="side-question">旁支提问</th><td>点停止左边的按钮、按 Ctrl+;（macOS 上是 ⌘;）或输入 <code translate="no">/btw 问题</code>。会话的模型立刻在输入框上方的卡片里回答，自己不使用工具。它读取会话、正在写的回复，以及每次工具调用的摘录。正在运行的任务继续进行，问题和回答都不写入会话。由第三方 Harness 运行的会话，由您上次使用的模型回答。</td></tr>
 <tr><th scope="row">之前的旁支提问</th><td>每条回答都写明由哪个模型给出。<strong>停止</strong>结束等待太久的提问，<strong>重新提问</strong>再问一次没有得到回答的问题。窗口为每个会话保留最近 20 条以便追问：按钮留在发送左边，点击即可重新打开。私密对话的旁支提问在重新加载后消失。手机上在会话的设置里选择<strong>旁支提问</strong>。Token 用量把它们列为<strong>旁支提问</strong>。</td></tr>
+<tr><th scope="row">比较模型</th><td><code translate="no">+</code> 菜单中的<strong>比较模型</strong>、<code translate="no">/compare</code> 或 Ctrl+Shift+M（macOS 上是 ⌘⇧M）把下一条消息发给两到四个模型。见<a href="../models/compare-models.zh.html">比较模型</a>。</td></tr>
+<tr><th scope="row">深度研究</th><td><code translate="no">+</code> 菜单中的<strong>深度研究</strong>或 <code translate="no">/research</code>：先给出可修改的计划，再写带编号来源的报告。见<a href="../capabilities/research.zh.html">深度研究</a>。</td></tr>
+<tr><th scope="row">知识库</th><td><code translate="no">+</code> 菜单中的<strong>知识库</strong>选择此会话搜索的<a href="../capabilities/knowledge.zh.html">知识库</a></td></tr>
 <tr><th scope="row">语音对话</th><td><code translate="no">/voice</code>、Ctrl+Shift+;（macOS 上是 ⌘⇧;）或空输入框里的声波按钮开始语音对话，回复进行中也可以。见<a href="voice-input.zh.html#voice-conversation">语音对话</a>。</td></tr>
 <tr><th scope="row">无法执行的命令</th><td>提示原因，文字留在输入框：<code translate="no">/skill</code> 没写名称、<code translate="no">/task</code> 没写内容、在新对话里用需要会话的命令。只输入 <code translate="no">/</code> 按回车不执行任何命令。</td></tr>
 <tr><th scope="row">插话长度</th><td>最多 4,096 字符，含每个附件的名称行；更长的留在队列</td></tr>
@@ -335,7 +339,9 @@
 <tbody>
 <tr><th scope="row">git 部分</th><td>文件夹位于 Git 检出中时：分支，以及这个文件夹的行数。拥挤时缩短名称、隐藏分支，再显示半彩圆点。<strong>Git 已拒绝</strong>：仓库属于另一个用户，Git 不打开它，网络共享上常见。菜单显示 Git 给出的原因和允许它的命令；OpenProgram 不会运行该命令。</td></tr>
 <tr><th scope="row">菜单</th><td>打开这个文件夹的 Review，说明文件夹之外改了几个文件，切换或创建分支，移到 worktree；已开始的聊天则作为附加文件夹加入</td></tr>
-<tr><th scope="row"><strong>创建 PR</strong></th><td>打开新建拉取请求的表单；需要非默认分支和 <code translate="no">origin</code> 远端</td></tr>
+<tr><th scope="row"><strong>命令</strong></th><td>位于文件夹旁：运行项目的<a href="../capabilities/project-commands.zh.html">启动、测试和构建命令</a>，显示结束情况，并准备新的 worktree。<code translate="no">/run</code> 可打开它</td></tr>
+<tr><th scope="row">输入框上方的提示</th><td>文件夹带有<a href="../capabilities/folder-trust.zh.html">会向智能体下达指令或运行程序的文件</a>。<code translate="no">/trust</code> 可再次打开查看页</td></tr>
+<tr><th scope="row"><strong>创建 PR</strong></th><td>在 GitLab 上是<strong>创建合并请求</strong>，下面各行同理。打开新建拉取请求的表单；需要非默认分支和 <code translate="no">origin</code> 远端</td></tr>
 <tr><th scope="row"><strong>让 agent 提交并创建 PR</strong></th><td>有未提交改动时；把指令加在输入框已有文字的下面，不发送</td></tr>
 <tr><th scope="row"><strong>查看 PR</strong></th><td>在窗口中打开当前分支的那一个；下面显示 CI 失败、运行中、通过的数量（打开时读取），以及自动修复的状态</td></tr>
 <tr><th scope="row"><strong>让 agent 修复未通过的检查</strong></th><td>以同样的方式把指令加进输入框</td></tr>
@@ -344,8 +350,9 @@
 </table>
 </details>
 <h3 id="pull-requests">拉取请求</h3>
-<p>显示文件夹所在 GitHub 仓库的拉取请求（PR）的窗口。从文件夹的 Git 菜单打开，或在<a href="#command-palette">命令面板</a>中选择<strong>此仓库的拉取请求</strong>。在手机上，它是聊天<strong>详情</strong>里的一页。在终端界面里，<code translate="no">/pr</code> 以列表打开它们。在聊天渠道里，使用 <code translate="no">/pull-requests</code>。</p>
-<p>它通过 GitHub CLI 工作：从 <a href="https://cli.github.com">cli.github.com</a> 安装 <code translate="no">gh</code>，并运行一次 <code translate="no">gh auth login</code>。没有安装、没有登录、没有网络或没有权限时，窗口会说明是哪一种情况以及该怎么做。文件夹在 SSH 主机上或 WSL 里时，使用那里的 <code translate="no">gh</code> 和登录。</p>
+<p>显示文件夹所在 GitHub 仓库的拉取请求（PR），或其 <a href="#merge-requests">GitLab 项目的合并请求</a>的窗口。</p>
+<p>从文件夹的 Git 菜单打开，或在<a href="#command-palette">命令面板</a>中选择<strong>此仓库的拉取请求</strong>。在手机上，它是聊天<strong>详情</strong>里的一页。在终端界面里，<code translate="no">/pr</code> 以列表打开它们。在聊天渠道里，使用 <code translate="no">/pull-requests</code>。</p>
+<p>对于 GitHub，它通过 GitHub CLI 工作：从 <a href="https://cli.github.com">cli.github.com</a> 安装 <code translate="no">gh</code>，并运行一次 <code translate="no">gh auth login</code>。没有安装、没有登录、没有网络或没有权限时，窗口会说明是哪一种情况以及该怎么做。文件夹在 SSH 主机上或 WSL 里时，使用那里的 <code translate="no">gh</code> 和登录。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">列表</th><th scope="col">可以做什么</th></tr></thead>
 <tbody>
@@ -373,6 +380,26 @@
 </tbody>
 </table>
 <p class="note">关闭窗口或重启后，已输入的内容仍会保留，直到发送，最多一个月。要在命令行合并或评论，请使用 <code translate="no">gh pr merge</code> 和 <code translate="no">gh pr comment</code>。</p>
+<h3 id="merge-requests">GitLab 上的合并请求</h3>
+<p>如果文件夹的 <code translate="no">origin</code> 在 gitlab.com 或你自己的 GitLab 服务器上，它的合并请求会显示在同样的菜单和窗口中，写作 <code translate="no">!12</code>。上表同样适用，区别如下：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">在 GitLab 上</th></tr></thead>
+<tbody>
+<tr><th scope="row">登录</th><td>依次使用：在窗口中或在<strong>设置 → 通用 → Git 托管服务</strong>中输入的访问令牌；已登录该服务器的 GitLab CLI（<code translate="no">glab</code>）；都没有时只能读取公开项目。</td></tr>
+<tr><th scope="row">令牌</th><td>需要 <code translate="no">api</code> 范围。它加密保存在这台电脑上，只发送给对应的服务器；Git 自己没有登录信息时，也用于通过 https 推送。监视该服务器上项目的定时任务没有自己的令牌时，也使用它。</td></tr>
+<tr><th scope="row">你自己的服务器</th><td>gitlab.com、名称以 <code translate="no">gitlab</code> 开头的主机，以及 <code translate="no">glab</code> 已知的服务器无需设置。其他服务器，窗口会询问网页地址，远端使用另一个主机名时也是如此。</td></tr>
+<tr><th scope="row">它的证书</th><td>会对照系统的证书和 Git 指定使用的证书进行检查。如果是公司自行签发的，请粘贴该证书或选择证书文件。在 macOS 上，仅存在于钥匙串中的证书也需要这样提供。</td></tr>
+<tr><th scope="row">检查</th><td>最新流水线中的作业。允许失败的作业算作通过。列表显示整条流水线的状态。</td></tr>
+<tr><th scope="row">主题</th><td>包括针对某一行的和针对整个合并请求的；项目可能要求合并前全部解决</td></tr>
+<tr><th scope="row">你的审阅</th><td>评论逐条发送。服务器拒绝其中一条时，之后的评论会留在窗口中。<strong>撤销批准</strong>可以收回批准。<strong>要求修改</strong>需要服务器支持。</td></tr>
+<tr><th scope="row">变基</th><td>代替<strong>更新分支</strong>：在服务器上把分支的提交移到基础分支之上。你的文件夹仍是旧的提交，之后请用变基方式拉取。</td></tr>
+<tr><th scope="row">合并</th><td>按项目自己的方式（合并提交或快进），并按项目允许的方式选择是否压缩。等待的原因来自 GitLab：还需要的批准、流水线运行中或失败、未解决的主题、需要变基、另一个合并请求。支持<strong>流水线通过后合并</strong>和合并列车（merge train）。</td></tr>
+<tr><th scope="row">Fork</th><td>合并请求会提交到 fork 的来源项目，除非该 fork 在 GitLab 上的设置另有规定</td></tr>
+<tr><th scope="row">自动修复</th><td>使用同一个开关。因 Runner 原因失败的作业不会启动修复。启动的一轮以失败日志的结尾开始，因此既不需要 <code translate="no">glab</code>，也不需要另外登录。</td></tr>
+<tr><th scope="row">在手机和终端上</th><td>同样是<strong>详情</strong>中的一页，以及同样的 <code translate="no">/pr</code> 和 <code translate="no">/pull-requests</code>。用 <code translate="no">/pr</code> 批准，用 <code translate="no">/pull-requests 12 comment 内容</code> 评论。<code translate="no">openprogram gitlab</code> 可以列出服务器、登录，以及打印作业的日志。带行评论的审阅在 App 中撰写。</td></tr>
+</tbody>
+</table>
+<p class="note">Bitbucket 和 Azure DevOps：不支持它们的拉取请求。菜单会说明这一点，并打开该分支在那里的页面。分支、worktree 和提交照常可用。</p>
 
 <h2 id="private-chat">私密对话</h2>
 <p>用于不想留下记录的对话。关闭后删除这个对话和它的文件，不能重新打开。</p>
@@ -600,7 +627,7 @@
 <tr><th scope="row">Mermaid 与 SVG</th><td>支持缩放、平移、旋转、画布背景切换与导出 PNG。Mermaid 图表支持 <strong>Preview | Split | Edit</strong>；SVG 提供交互矢量画布编辑器、隔离沙箱与 <strong>Source</strong> 源码编辑。</td></tr>
 <tr><th scope="row">HTML</th><td>支持沙箱 <strong>Page preview</strong>（自适应 / 768px / 390px 视口）与实时 <strong>Split</strong> 分屏编辑；在桌面 App 中也可通过 <code translate="no">file://</code> 在浏览器标签页直接打开。</td></tr>
 <tr><th scope="row">PDF</th><td>连续阅读，含缩略图、大纲、适配、搜索、下载。项目文件可加高亮和笔记，保存为标准注释。本地解码，最大 64 MiB。复制默认去掉版面换行。</td></tr>
-<tr><th scope="row">Office 文件</th><td>Word、Excel、PowerPoint 和 OpenDocument：装了 ONLYOFFICE 应用时可编辑，否则只读显示内容，不带版式。<a href="../capabilities/tools.zh.html#document-versions">格式和转换</a></td></tr>
+<tr><th scope="row">Office 文件</th><td>Word、Excel、PowerPoint 和 OpenDocument：装了 ONLYOFFICE 应用时可编辑，否则只读显示内容，不带版式。<a href="../capabilities/tools.zh.html#document-versions">格式和转换</a>。在这些文件和 PDF 中可以<a href="../capabilities/documents.zh.html">请求修改某一处，或翻译整份文件</a></td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

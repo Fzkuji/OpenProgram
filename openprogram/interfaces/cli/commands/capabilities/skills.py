@@ -208,6 +208,10 @@ def _cmd_skills_remove(name: str) -> int:
         print(f"Error: cannot remove skill from source {s.source!r}", file=sys.stderr)
         return 1
     skill_dir = os.path.dirname(s.path)
+    if s.source == "user" and s.path_segments[0] == "routines":
+        from openprogram.extensions.skills.routines import end_schedule
+
+        end_schedule(s.leaf)
     delete_files(s)
     withdraw(s)
     print(f"Removed: {name}  ({skill_dir})")

@@ -1,0 +1,64 @@
+<title>Share by link: design</title>
+<meta name="description" content="How a copy of a conversation or a page is made, served on listeners of its own, reached from the local network or the tailnet, and ended.">
+<meta name="covers" content="openprogram/operations/sharing openprogram/interfaces/server/share_app.py openprogram/interfaces/server/share_listener.py openprogram/interfaces/server/routes/files/shares.py openprogram/interfaces/server/routes/files/export.py openprogram/host/resources/page_pdf.py openprogram/state/store/session/reading/export_page.py apps/tailnet/main.go apps/web/lib/share">
+<h1>Share by link: design</h1>
+<p>Using it is described in <a href="../../../interfaces/share-by-link.html">Share by link and export</a>.</p>
+
+<h2>Parts</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Record</th><td><code translate="no">shares/shares.json</code> in the state folder, readable by the user alone: token, ways, end, password hash, views, what was chosen. <code translate="no">records.py</code> is its one writer</td></tr>
+<tr><th scope="row">Copy</th><td><code translate="no">shares/&lt;id&gt;/&lt;copy&gt;/</code>, made by <code translate="no">snapshots.py</code> when the link is made and again on <strong>Update the copy</strong>. A visit reads only this folder, never the conversation or the project</td></tr>
+<tr><th scope="row">Visitor's side</th><td><code translate="no">ShareApp</code>, an ASGI application apart from the Worker's. It answers <code translate="no">GET</code> and <code translate="no">HEAD</code> below <code translate="no">/share/&lt;token&gt;/</code> and the password form, and has no other route</td></tr>
+<tr><th scope="row">Owner's side</th><td><code translate="no">/api/shares</code>, for the owner only: an API key, a paired client of one conversation and another computer's OpenProgram are refused</td></tr>
+<tr><th scope="row">Page rendering</th><td><code translate="no">export_page.py</code> renders the HTML of an export, a PDF and a link; Markdown and HTML collect the same turns</td></tr>
+</tbody>
+</table>
+
+<h2>Reach</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Way</th><th scope="col">How a request arrives</th></tr></thead>
+<tbody>
+<tr><th scope="row">Local network</th><td>A listener bound to the LAN address, on the remembered port or the first free one from the Worker's port + 90</td></tr>
+<tr><th scope="row">Tailscale app</th><td>A listener bound to the Tailscale address, on the same port</td></tr>
+<tr><th scope="row">Built-in Tailscale</th><td>The Worker's own listener. The sidecar serves the tailnet and Funnel at one address, so it marks a request of a tailnet device with a header whose value the Worker makes for each start of the sidecar, and removes that header from every request it receives. Without the right value the request goes on as any other and reaches no link. A sidecar that does not report <code translate="no">marks_tailnet</code> offers no address</td></tr>
+</tbody>
+</table>
+<p>The listeners run only while a link exists that needs them. A task then compares the network every 15 seconds and ends links whose time is over; with no link there is neither listener nor task.</p>
+
+<h2>What a visitor may do</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Conversation</th><td>Served with a content security policy that allows no script</td></tr>
+<tr><th scope="row">Page</th><td>Runs in a sandbox with an origin of its own, so it reads neither another link nor the Worker. <code translate="no">localStorage</code> does not exist there; a script placed first gives the page one in memory</td></tr>
+<tr><th scope="row">Password</th><td>Kept as a scrypt hash. The right one leads to an address with a grant in its path, bound to the visitor's address and good for twelve hours. A cookie would reach every port of this computer and is not sent from a sandboxed page</td></tr>
+<tr><th scope="row">Guessing</th><td>Tries are limited for each visitor and each link. An unknown token, an ended link and a way that is not allowed get the same answer</td></tr>
+<tr><th scope="row">Secrets</th><td><code translate="no">remove_secrets_from_prose</code>, the values of the redaction settings and the stored provider keys are removed while the copy is made, so the copy on the disk holds none of them. A text is recognized by its content, whatever its extension, also in UTF-16</td></tr>
+<tr><th scope="row">Files of a conversation</th><td>A message can name any file the App shows its owner. Of the state folder only what this conversation keeps, or its channel brought, is copied; of any other folder nothing hidden or named like a secret, also by the name an attachment had (<code translate="no">conversation_files.py</code>)</td></tr>
+</tbody>
+</table>
+
+<h2>End</h2>
+<p>Ending a link removes its record first and its folder after, so a failure to delete a file never leaves a link open. Deleting a conversation ends its links; for one deleted while no Worker ran, the next start looks once.</p>
+<p>Copies that no link has, because a visitor held a file open or the Worker ended while one was made, are deleted the next time the links change or the Worker starts.</p>
+<p>The folder is left out of backups: an address is bound to one computer, and a restored copy would open again what was ended.</p>
+
+<h2>PDF</h2>
+<p>An installed Chrome, Edge or Chromium prints the HTML export with a new empty profile and no window; otherwise the browser OpenProgram downloaded for its own use does. When one writes no PDF, the next is tried. With none, or when all fail, the route answers <code translate="no">no_browser</code> or <code translate="no">pdf_failed</code> and the page prints the same HTML from a sandboxed frame.</p>
+<p>Ubuntu's Chromium is a snap and does not see <code translate="no">/tmp</code>, so its files are in its own folder. The pictures of the messages are in the HTML as <code translate="no">data:</code> addresses.</p>
+
+<h2>Choices</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">A copy, not a live view</th><td>What the owner looked at is what is shared; later messages may hold what nobody meant to show</td></tr>
+<tr><th scope="row">A listener of its own</th><td>The Worker's listener stays on this computer, and no mistake in a route of the Worker opens it to a visitor</td></tr>
+<tr><th scope="row">Files only</th><td>Serving a program's own server would let visitors run code of this computer</td></tr>
+<tr><th scope="row">No relay on the internet</th><td>It would need an account and somebody else's server with the content</td></tr>
+</tbody>
+</table>
+
+<h2>Implementation status</h2>
+<p>Implemented as described. The iOS app asks with the system's alerts (<code translate="no">ShareAlert.swift</code>) and shares conversations, not pages. The mark of the tailnet is in the sidecar built with the next runtime layer; until then <strong>My tailnet</strong> needs the Tailscale app.</p>

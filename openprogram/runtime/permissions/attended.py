@@ -27,8 +27,9 @@ import threading
 
 # The user-facing question tool. Denying it = the agent cannot prompt the user.
 # (clarify.py registers under this same name; runtime.ask is reached only
-# through this tool, so this one name covers the ask path.)
-ASK_TOOLS = ("ask_user_question",)
+# through this tool, so this one name covers the ask path.) The protected form
+# waits for the person like a question does.
+ASK_TOOLS = ("ask_user_question", "request_secure_input")
 
 _default = False           # process-wide default when no session is in scope
 _by_session: dict[str, bool] = {}

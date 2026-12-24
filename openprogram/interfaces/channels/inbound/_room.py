@@ -50,13 +50,15 @@ GROUP_USER_KEYS = {"full": "group_full_access", "chat": "group_chat_only"}
 
 #: 文本命令. 群里不 @机器人 也生效 (命令本身就是对机器人说的).
 COMMANDS = ("/new", "/reset", "/activation", "/memory", "/answer", "/decline",
-            "/stop", "/continue", "/pull-requests", "/help")
+            "/stop", "/continue", "/pull-requests", "/routine", "/research", "/deep-research", "/help")
 
 HELP_TEXT = "\n".join((
     "可用命令：",
     "/stop 停止正在进行的任务",
     "/continue 继续被用量限制打断的对话，/continue cancel 取消自动继续",
     "/pull-requests 查看仓库的拉取请求，或开关一个拉取请求的自动修复",
+    "/routine 查看保存的 routine，/routine run 名称 运行一个，/routine save 把这次的工作保存下来",
+    "/research 问题 深度研究（也可写 /deep-research）：先给出计划，/research start 开始，/research report 显示报告，/research help 列出全部用法",
     "/new 或 /reset 开始新对话",
     "/activation 查看或切换群里的回应方式（仅群聊）",
     "/memory 查看或收窄这个群的记忆（仅群聊）",

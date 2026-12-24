@@ -101,6 +101,8 @@ export function EnvironmentChip() {
               "status-badge cursor-pointer",
             )}
             data-environment-chip=""
+            // This computer, as always, says nothing new; another one, or a missing one, does.
+            data-technical={envId === LOCAL_ID && !missingEnv ? "" : undefined}
           >
             <MachineIcon machine={env} fill style={{ color: iconColor }} />
             <span className="badge-short">{label}</span>

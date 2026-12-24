@@ -7,6 +7,7 @@ import type { Activity } from './types.js';
 import { terminalStatus, type TurnLifecycle } from './turnLifecycle.js';
 import { refused, runningActivity } from './sentMessage.js';
 import { offSelectedBranch } from './wsHandlers/handleChatResponse.js';
+import { tr } from '../../i18n.js';
 
 interface RunningTaskEnvelopeCtx {
   conversationId?: string;
@@ -95,7 +96,7 @@ export function handleAdmission(
   const { turn, client } = c;
   if (!turn.matchesRequest(data)) return true;
   if (data.code === 'send_not_saved') {
-    const reason = refused(data.content || 'The first attempt was not saved.');
+    const reason = refused(data.content || tr('The first attempt was not saved.', '首次尝试未保存。'));
     if (turn.notSaved(data, reason) && turn.waitingForView && data.session_id) reload(data.session_id, reason);
   } else if (data.code === 'request_pending') {
     turn.retryPending(data.retry_after_ms);

@@ -139,6 +139,16 @@ export interface Attachment {
   source_path?: string;
 }
 
+export interface CompareColumn {
+  model: string;
+  effort?: string;
+}
+
+export interface CompareRequest {
+  columns: CompareColumn[];
+  tools?: "none" | "read_only";
+}
+
 export interface ChatCommand {
   action: "chat";
   text: string;
@@ -163,10 +173,12 @@ export interface ChatCommand {
   sandbox_enabled?: boolean;
   service_tier?: string;
   additional_working_dirs?: unknown[];
+  knowledge?: string[];
   turn_model?: string;
   turn_effort?: string;
   turn_permission_mode?: string;
   turn_no_web?: boolean;
+  compare?: CompareRequest;
   interaction?: "non-interactive";
   response_format?: unknown;
   max_iterations?: number;
@@ -333,6 +345,27 @@ export interface CommandUpdate {
   type?: "execution.command.updated";
 }
 
+export interface SecureFormField {
+  name: string;
+  label: string;
+  kind: string;
+  max_length?: number;
+}
+
+export interface SecureForm {
+  target: "page" | "command";
+  site?: string;
+  address?: string;
+  title?: string;
+  insecure?: boolean;
+  local?: boolean;
+  embedded_in?: string;
+  command?: string;
+  asks?: string;
+  reason?: string;
+  fields: SecureFormField[];
+}
+
 export interface QuestionAsked {
   id: string;
   session_id: string | null;
@@ -357,6 +390,7 @@ export interface QuestionAsked {
   reason?: string;
   write_root?: string;
   asked_by?: string;
+  secure_form?: SecureForm;
   visual_id?: string;
   takeover_url?: string;
   takeover_reason?: string;

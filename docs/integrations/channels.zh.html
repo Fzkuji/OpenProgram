@@ -92,6 +92,7 @@ openprogram channels access revoke telegram 123456789  # 移除一个发信人</
 </ul>
 <h3 id="what-approved-senders-may-do">批准的发送者能做什么</h3>
 <p>私聊轮次和 Web UI 工具相同，使用该聊天会话的模式和规则，所以默认 Bypass permissions 下可以不询问就在这台机器运行命令。审批作为聊天问题到达，用 <code translate="no">/answer</code> 回答。</p>
+<p>密码和一次性验证码不会在聊天里输入：消息会请你在 OpenProgram 中打开该对话，使用<a href="../capabilities/protected-input.zh.html">受保护的表单</a>。</p>
 <pre translate="no" tabindex="0"><code>openprogram channels accounts set wechat sender_access paired    # 或 owner，默认值（所有渠道）</code></pre>
 <p class="note"><code translate="no">paired</code> 让账号上所有人在私聊和群里都只有回复和记忆。要独立记忆，对方运行自己的实例：</p>
 <pre translate="no" tabindex="0"><code>openprogram --profile alice</code></pre>
@@ -188,7 +189,9 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <tr><th scope="row"><code translate="no">/new</code>、<code translate="no">/reset</code></th><td>新对话</td></tr>
 <tr><th scope="row"><code translate="no">/stop</code></th><td>立即停止这个对话正在进行的工作。群里每人各有对话时（Discord、Slack、Telegram <code translate="no">per-user</code>）只停你自己的。已在排队的消息仍会运行</td></tr>
 <tr><th scope="row"><code translate="no">/continue</code></th><td>继续被用量限制打断的对话：到重置时继续，已经重置就立即继续。<code translate="no">/continue cancel</code> 取消<a href="../models/providers.zh.html">自动继续</a>。聊天里的出错消息会写明继续的时间</td></tr>
-<tr><th scope="row"><code translate="no">/pull-requests</code></th><td>列出这个对话所在仓库的拉取请求。加编号显示其中一个的检查和审阅评论。编号后可加 <code translate="no">repair on|off</code>（自动修复）、<code translate="no">ready</code>、<code translate="no">draft</code>、<code translate="no">close</code> 或 <code translate="no">reopen</code></td></tr>
+<tr><th scope="row"><code translate="no">/pull-requests</code></th><td>列出这个对话所在仓库的拉取请求，在 GitLab 上是合并请求。加编号显示其中一个的检查和审阅评论。编号后可加 <code translate="no">repair on|off</code>（自动修复）、<code translate="no">ready</code>、<code translate="no">draft</code>、<code translate="no">close</code>、<code translate="no">reopen</code> 或 <code translate="no">comment TEXT</code>（撰写评论）</td></tr>
+<tr><th scope="row"><code translate="no">/research</code></th><td><a href="../capabilities/research.zh.html">深度研究</a>：<code translate="no">/research 问题</code> 先回复计划，<code translate="no">/research start</code> 开始研究，<code translate="no">/research report pdf</code> 把报告作为文件发来</td></tr>
+<tr><th scope="row"><code translate="no">/routine</code></th><td>已保存的 <a href="../capabilities/routines.zh.html">routine</a>。<code translate="no">/routine save</code> 保存这个对话的工作，<code translate="no">/routine run NAME input=value</code> 重复运行</td></tr>
 <tr><th scope="row"><code translate="no">/help</code></th><td>列出这些命令</td></tr>
 <tr><th scope="row"><code translate="no">/activation [mention|always|ambient]</code></th><td>查看或切换群模式</td></tr>
 <tr><th scope="row"><code translate="no">/memory [on|read|off]</code></th><td>查看或收窄群的记忆访问</td></tr>

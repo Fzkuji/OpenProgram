@@ -55,7 +55,7 @@ class SettingSpec:
     validate: Optional[Callable[[Any], Optional[str]]] = None  # -> error|None
     choice_labels: Optional[dict[str, tuple[str, str]]] = None  # value -> (en, zh) label
     help: str = ""
-    # The label and help in Chinese, for the web page in Chinese; the English shows where they are empty.
+    # The label and help in Chinese, for the terminal interface and the web pages that show the row itself.
     label_zh: str = ""
     help_zh: str = ""
     secret: bool = False
@@ -91,6 +91,16 @@ def _validate_fallback_models(value: Any) -> Optional[str]:
         for spec in value
     ):
         return 'must be a JSON list of "provider/model" strings'
+    return None
+
+
+def _validate_compared_models(value: Any) -> Optional[str]:
+    if not isinstance(value, list) or len(value) > 4 or not all(
+        isinstance(entry, dict) and isinstance(entry.get("model"), str)
+        and all(entry["model"].partition("/")[::2]) and (entry.get("effort") is None or isinstance(entry["effort"], str))
+        for entry in value
+    ):
+        return 'must be a JSON list of at most four {"model": "provider/model", "effort": "high"} objects'
     return None
 
 
@@ -316,6 +326,9 @@ SETTINGS: list[SettingSpec] = [
         help="Prevent idle system sleep during active agent execution. Disabled by default. "
              "Read at the next execution; the display may still sleep. Linux needs systemd-inhibit, "
              "and a suspend you ask for waits for the execution there.",
+        label_zh="阻止系统空闲睡眠",
+        help_zh="在 Agent 执行期间阻止系统空闲休眠。默认关闭；下一次执行时读取设置，显示器仍可休眠。Linux 需"
+                "要 systemd-inhibit，在那里你主动发起的挂起也会等执行结束。",
     ),
     SettingSpec(
         key="execution.instant_steer", path=("execution", "instant_steer"),
@@ -325,6 +338,9 @@ SETTINGS: list[SettingSpec] = [
              "generated (text, reasoning or a tool call still being written) and continues with your "
              "message. Tools that already started still finish first. Off: the message waits until the "
              "current response ends.",
+        label_zh="引导消息中断当前回复",
+        help_zh="默认开启。Agent 回复过程中发送的补充指令会立即结束正在生成的回复（文本、思考，或仍在写参数的工具调"
+                "用），并按你的指令继续。已开始运行的工具仍会先执行完。关闭后，指令会等当前回复结束再生效。",
     ),
     SettingSpec(
         key="execution.code_change_policy", path=("execution", "code_change_policy"),
@@ -333,6 +349,9 @@ SETTINGS: list[SettingSpec] = [
         help="Durable functions keep their original code by default. use_latest resumes with current code "
              "and saved step results. Incompatible progress requires explicit recovery. "
              "An individual Continue command can override this choice.",
+        label_zh="重启后使用的函数代码",
+        help_zh="持久化函数默认保留原代码。use_latest 使用当前代码和已保存的步骤结果继续执行。进度不兼容时需要"
+                "显式恢复。单次 Continue 命令可覆盖此选择。",
     ),
     SettingSpec(
         key="execution.auto_resume_window_seconds", path=("execution", "auto_resume_window_seconds"),
@@ -342,6 +361,9 @@ SETTINGS: list[SettingSpec] = [
         help="Automatically continue restart-owned checkpoints after interruption. "
              "Default: -1 (no time limit). Zero disables automatic restart; positive values set a deadline in seconds. Existing deadlines never extend; "
              "user pauses, cancellation and unconfirmed external operations require explicit recovery.",
+        label_zh="自动重启时限（秒）",
+        help_zh="中断后自动继续由重启流程管理的检查点。默认 -1 表示不限时间，0 禁用自动重启，正数指定截止时间（秒）"
+                "。已有截止时间不会延长；用户暂停、取消及未确认的外部操作必须显式恢复。",
     ),
     SettingSpec(
         key="execution.native_delete", path=("execution", "native_delete"),
@@ -351,6 +373,11 @@ SETTINGS: list[SettingSpec] = [
              "and Python and Node delete calls) move to a trash that `openprogram trash restore` "
              "brings back, on this computer, in Docker containers and on SSH hosts. On: commands "
              "started from then on delete for good. The sandbox and permission rules are unchanged.",
+        label_zh="删除时不经过回收站",
+        help_zh="默认关闭：agent 删除的文件（rm、rmdir、unlink、find -delete、git cl"
+                "ean，以及 Python 和 Node 的删除调用）移入回收站，可用 `openprogram tra"
+                "sh restore` 恢复，本机、Docker 容器和 SSH 主机上都是如此。打开后，此后启动的命令"
+                "直接删除。沙箱和权限规则不变。",
     ),
     SettingSpec(
         key="execution.file_snapshots", path=("execution", "file_snapshots"),
@@ -369,19 +396,21 @@ SETTINGS: list[SettingSpec] = [
     ),
     SettingSpec(
         key="execution.trash_retention_days", path=("execution", "trash_retention_days"),
-        group="Execution", label="Keep deleted files (days)", widget="number",
+        group="Storage", label="Keep deleted files (days)", label_zh="保留已删除的文件（天）", widget="number",
         apply=APPLY_LIVE, default=30, minimum=0,
         validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (keep) or a positive whole number",
         help="A run's deleted files are removed from the trash this many days after its last "
              "deletion. Default 30; 0 keeps them until the size limit applies.",
+        help_zh="一次运行最后一次删除这么多天后，它删掉的文件从回收站清除。默认 30；0 表示保留到大小上限生效为止。",
     ),
     SettingSpec(
         key="execution.trash_max_mb", path=("execution", "trash_max_mb"),
-        group="Execution", label="Trash size limit (MB)", widget="number",
+        group="Storage", label="Trash size limit (MB)", label_zh="回收站大小上限（MB）", widget="number",
         apply=APPLY_LIVE, default=5120, minimum=0,
         validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (no limit) or a positive whole number",
         help="When the trash on this computer holds more than this, the oldest runs' deleted "
              "files go first. Default 5120 (5 GB); 0 means no limit.",
+        help_zh="本机回收站超过这个大小时，先清除最早的运行删掉的文件。默认 5120（5 GB）；0 表示不限。",
     ),
     SettingSpec(
         key="ui.web_port", path=("ui", "web_port"), group="Ports",
@@ -454,6 +483,17 @@ SETTINGS: list[SettingSpec] = [
                 "只有已配对电脑时，或在这台电脑上查找电脑、开始配对后的几分钟内，它才会在网络上声明自己。",
     ),
     SettingSpec(
+        key="own_computers.give_keys", path=("own_computers", "give_keys"), group="Security",
+        label="Let my paired computers copy the keys here", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="A computer you paired with this one can keep its setup the same as here. With this on, and only when "
+             "Keys is chosen there and the connection is encrypted, that includes the API keys of model services and "
+             "the secrets of MCP servers. Sign-ins are never copied. Off: the keys stay on this computer.",
+        label_zh="允许我配对的电脑复制这里的密钥",
+        help_zh="与这台电脑配对的电脑可以保持与这里相同的配置。打开后，如果那台电脑选择了“密钥”且连接已加密，"
+                "模型服务的 API 密钥和 MCP 服务器的机密也包括在内。登录状态从不复制。关闭时，密钥只留在这台电脑上。",
+    ),
+    SettingSpec(
         key="projects.auto_generate_logo",
         path=("projects", "auto_generate_logo"),
         group="Projects",
@@ -507,6 +547,8 @@ SETTINGS: list[SettingSpec] = [
         validate=_validate_mcp_exposed_tools,
         help="Runtime tools available to authenticated MCP clients. Empty by "
              "default; changes apply on the next server start.",
+        label_zh="对外提供的 Runtime 工具",
+        help_zh="向已认证 MCP 客户端开放的运行时工具。默认空列表；修改在服务器下次启动时生效。",
     ),
     SettingSpec(
         key="mcp_server.live_control",
@@ -532,6 +574,9 @@ SETTINGS: list[SettingSpec] = [
         help="Owner-only exact Origin or CIDR exceptions for declared "
              "configured-service consumers, plus an optional policy proxy "
              "that explicitly asserts target-policy enforcement.",
+        label_zh="出站 URL 安全检查",
+        help_zh="仅所有者可设置的精确 Origin 或 CIDR 例外，供已声明的配置服务使用；也可指定明确承担目标策略"
+                "执行职责的策略代理。",
     ),
     SettingSpec(
         key="security.outbound_url.model_tools",
@@ -543,6 +588,9 @@ SETTINGS: list[SettingSpec] = [
              "machine and the private network. `strict` blocks private "
              "addresses and unusual ports. Everyone else's turns are always "
              "strict.",
+        label_zh="模型工具发起的请求",
+        help_zh="owner 自己的轮次里 web_fetch 和图片下载能访问的范围。`open`（默认）可访问任意地址"
+                "，包括本机和内网。`strict` 拦截内网地址和非常规端口。其他人的轮次始终是 strict。",
     ),
     SettingSpec(
         key="voice.engine", path=("voice", "engine"),
@@ -553,6 +601,10 @@ SETTINGS: list[SettingSpec] = [
              "whisper.cpp when its model is downloaded, then OpenAI, then Groq. "
              "`local` keeps audio on this computer; whisper.cpp and its model download on "
              "first use (an Intel Mac needs `brew install whisper-cpp`).",
+        label_zh="语音转文字引擎",
+        help_zh="把输入框麦克风的录音转成文字。`auto` 在本机 whisper.cpp 模型已下载时用它，否则依次用"
+                " OpenAI、Groq。`local` 让音频留在这台电脑上；whisper.cpp 和模型在第一次使"
+                "用时下载（Intel Mac 需要 `brew install whisper-cpp`）。",
     ),
     SettingSpec(
         key="voice.language", path=("voice", "language"),
@@ -560,6 +612,8 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default="auto",
         choices=lambda: ["auto", "zh", "en", "ja", "ko", "fr", "de", "es"],
         help="`auto` lets the engine detect the language of each phrase.",
+        label_zh="说话语言",
+        help_zh="`auto` 让识别服务自动识别每句话的语言。",
     ),
     SettingSpec(
         key="voice.model", path=("voice", "model"),
@@ -567,6 +621,10 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default="",
         help="Empty uses the engine's default: gpt-4o-mini-transcribe (OpenAI), "
              "whisper-large-v3-turbo (Groq), large-v3-turbo-q5_0 (local). Applies only when an engine is chosen.",
+        label_zh="语音识别模型",
+        help_zh="留空使用识别服务的默认模型：gpt-4o-mini-transcribe（OpenAI）、whisper"
+                "-large-v3-turbo（Groq）、large-v3-turbo-q5_0（本机）。只在选定了识"
+                "别服务时生效。",
     ),
     SettingSpec(
         key="tts.provider", path=("tts", "provider"),
@@ -595,6 +653,42 @@ SETTINGS: list[SettingSpec] = [
         choices=lambda: ["off", "daily", "weekly"],
         help="Makes a backup without keys or sign-ins while OpenProgram runs, and keeps the newest five automatic ones.",
         help_zh="OpenProgram 运行时自动创建一份不含密钥和登录信息的备份，只保留最新的五份自动备份。",
+    ),
+    SettingSpec(
+        key="knowledge.automatic_update", path=("knowledge", "automatic_update"),
+        group="Knowledge", label="Update collections when they are searched", label_zh="搜索时更新知识库", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        help="A conversation that searches a knowledge collection has its files looked at again when the last look is "
+             "older than ten minutes, and its web pages fetched again once a day. Off: only the update on the Knowledge "
+             "page and openprogram knowledge update read them again.",
+        help_zh="会话搜索知识库时，若距上次检查已超过十分钟，会重新检查其中的文件，网页每天重新抓取一次。关闭后，只有知识库页面上的更新和 "
+                "openprogram knowledge update 会重新读取。",
+    ),
+    SettingSpec(
+        key="storage.warn_free_gb", path=("storage", "warn_free_gb"),
+        group="Storage", label="Warn when less than this is free (GB)", label_zh="可用空间低于此值时提醒（GB）",
+        widget="number", apply=APPLY_LIVE, default=2, minimum=0,
+        validate=_validate_nonnegative_number,
+        help="OpenProgram says when the disk that holds its data has less free space than this. 0 turns the "
+             "warning off. With less than 50 MB free no message is sent, because the reply might not fit any more.",
+        help_zh="存放 OpenProgram 数据的磁盘可用空间低于此值时会提醒。0 表示不提醒。可用空间不足 50 MB 时不会发送消息，"
+                "因为回复可能已经存不下。",
+    ),
+    SettingSpec(
+        key="documents.glossary", path=("documents", "glossary"),
+        group="Documents", label="Glossary for translations", label_zh="翻译术语表", widget="text",
+        apply=APPLY_LIVE, default="",
+        help="Terms with a fixed translation, used whenever a document is translated: one `term = translation` on each line, "
+             "or several with semicolons between them. A term is used for the texts that have it.",
+        help_zh="翻译文档时固定使用的译法：每行一条 `术语 = 译文`，也可以用分号隔开。只用于包含该术语的文字。",
+    ),
+    SettingSpec(
+        key="documents.language", path=("documents", "language"),
+        group="Documents", label="Translate documents into", label_zh="文档翻译的目标语言", widget="text",
+        apply=APPLY_LIVE, default="",
+        help="The language that is offered when a document is translated, such as `German` or `zh-CN`. Empty: the language "
+             "of the interface. The one chosen last is kept here.",
+        help_zh="翻译文档时默认选中的语言，例如 `德语` 或 `zh-CN`。留空时为界面语言。上次选择的语言会保存在这里。",
     ),
     SettingSpec(
         key="live_control.voice_model", path=("live_control", "voice_model"),
@@ -627,12 +721,18 @@ SETTINGS: list[SettingSpec] = [
         help="Applications computer_use refuses to read or operate, as a JSON list of names or bundle ids. "
              "On Windows a name is the program's (chrome) or the one in the Start menu (Google Chrome), and an "
              "id is the application id list_apps shows. Empty by default. For example com.bitwarden.desktop.",
+        label_zh="拒绝操作的应用",
+        help_zh="computer_use 拒绝读取或操作的应用，JSON 列表，填应用名或 bundle id。在 Wi"
+                "ndows 上，应用名是程序名（chrome）或开始菜单中的名称（Google Chrome），id 是"
+                " list_apps 显示的应用 id。默认为空。例如 com.bitwarden.desktop。",
     ),
     SettingSpec(
         key="computer_use.refuse_password_fields", path=("computer_use", "refuse_password_fields"),
         group="Computer use", label="Refuse password fields", widget="toggle",
         apply=APPLY_LIVE, default=False,
         help="When on, computer_use will not type into password fields. Off by default.",
+        label_zh="拒绝密码输入框",
+        help_zh="开启后 computer_use 不会向密码框输入内容。默认关闭。",
     ),
     SettingSpec(
         key="computer_use.whole_screen", path=("computer_use", "whole_screen"),
@@ -641,6 +741,10 @@ SETTINGS: list[SettingSpec] = [
         help="When on, computer_use also offers type=\"screen\": a whole display of this computer, "
              "operated with your real pointer and keyboard. It works on macOS, Windows 10 version 2004 and "
              "later, and Linux under X11. Off by default: the agent operates one application at a time.",
+        label_zh="整个屏幕",
+        help_zh="开启后 computer_use 还提供 type=\"screen\"：这台电脑的一整块显示器，用你真实的"
+                "指针和键盘操作。支持 macOS、Windows 10 2004 及更高版本，以及 X11 下的 Lin"
+                "ux。默认关闭：智能体一次只操作一个应用。",
     ),
     SettingSpec(
         key="computer_use.locked_use", path=("computer_use", "locked_use"),
@@ -651,6 +755,10 @@ SETTINGS: list[SettingSpec] = [
              "key or pointer touch locks it again, and it locks when the turn ends. Scheduled runs never unlock "
              "it. Turning it on installs an unlock plug-in and asks for an administrator's password; off removes "
              "it. Off by default.",
+        label_zh="锁屏时继续操作",
+        help_zh="开启后（macOS），你在场的 computer_use 回合（比如从手机发起的）会解锁已锁定的 Mac"
+                " 来操作应用：每块屏幕都显示 OpenProgram 正在使用，按任意键或碰一下指针就重新锁上，回合结束"
+                "也会锁上。定时运行从不解锁。开启时会安装解锁插件并要求管理员密码；关闭则移除。默认关闭。",
     ),
     SettingSpec(
         key="computer_use.paired_devices", path=("computer_use", "paired_devices"),
@@ -659,6 +767,9 @@ SETTINGS: list[SettingSpec] = [
         help="When on, a computer paired with this one can send computer_use calls here: they run on this "
              "computer, under its own settings, permissions and rules (its whole screen stays off unless turned "
              "on here). Off by default.",
+        label_zh="允许已配对的设备操作此电脑",
+        help_zh="开启后，与这台电脑配对的电脑可以把 computer_use 调用发到这里：它们在这台电脑上执行，遵循这"
+                "里的设置、权限和规则（整屏仍保持关闭，除非在这里打开）。默认关闭。",
     ),
     SettingSpec(
         key="computer_use.allow_any_app", path=("computer_use", "allow_any_app"),
@@ -667,6 +778,9 @@ SETTINGS: list[SettingSpec] = [
         help="When on, computer_use operates local desktop applications without asking per application. "
              "Password fields, system authentication windows, OpenProgram's own windows, browsers, "
              "and apps in refused_apps remain protected or still ask. Off by default.",
+        label_zh="允许操作任何应用",
+        help_zh="开启后，computer_use 操作本机桌面应用不再逐个询问。密码框、系统认证窗口、OpenProgr"
+                "am 自己的窗口、浏览器和 refused_apps 中的应用仍受保护或继续询问。默认关闭。",
     ),
     SettingSpec(
         key="computer_use.ask_on_sensitive_pages", path=("computer_use", "ask_on_sensitive_pages"),
@@ -689,6 +803,12 @@ SETTINGS: list[SettingSpec] = [
              "Opera, Arc or Chromium). With it, computer_use with that browser as app (app=\"chrome\", "
              "app=\"brave\", ...) connects to it without asking which tab to share; empty asks each time. Each "
              "browser's extension shows its own token. Safari and Firefox need no token.",
+        label_zh="Playwright Extension 令牌",
+        help_zh="你的 Chromium 系浏览器（Chrome、Edge、Brave、Vivaldi、Opera、Arc"
+                " 或 Chromium）里 Playwright Extension 显示的令牌。设置后 compute"
+                "r_use 以该浏览器为 app（app=\"chrome\"、app=\"brave\" 等）连接时不再询问共"
+                "享哪个标签页；留空则每次询问。每个浏览器的扩展显示各自的令牌。Safari 和 Firefox 不需要令"
+                "牌。",
     ),
     SettingSpec(
         key="computer_use.delivery_mode", path=("computer_use", "delivery_mode"),
@@ -699,27 +819,44 @@ SETTINGS: list[SettingSpec] = [
              "target application. `foreground_when_needed` briefly brings a window forward for a single "
              "keyboard step only when macOS drops background keys (a window on another Space or an open "
              "system file dialog), then restores the previous front application and window order.",
+        label_zh="输入投递方式",
+        help_zh="macOS 上 computer_use 发送键盘输入的方式。`background`（默认）永不激活目"
+                "标应用；`foreground_when_needed` 仅在 macOS 丢弃后台按键时（窗口在另一个"
+                "桌面空间或打开了系统文件框）短暂切到前台执行单步键盘操作，随后还原原先的前台应用与窗口顺序。",
     ),
     SettingSpec(
         key="live_control.mode", path=("live_control", "mode"),
         group="Computer use", label="Live Control default mode", widget="enum",
+        label_zh="实时控制的默认模式",
         apply=APPLY_LIVE, default="background",
         choices=lambda: ["background", "dry-run"],
+        choice_labels={
+            "background": ("Operate programs, leave the pointer to me", "操作程序，不占用鼠标指针"),
+            "dry-run": ("Only show where to click", "只标出要点击的位置"),
+        },
         help="Default mode when opening Live Control: `background` operates the target window without moving "
-             "your pointer or taking focus; `dry-run` (Guide) only highlights targets on screen without clicking. "
-             "Drive mode is never remembered and always requires consent per session.",
+             "your pointer or taking focus (on Windows, a program that takes only real input comes forward for a "
+             "moment while you use neither the mouse nor the keyboard); `dry-run` (Guide) only highlights targets on "
+             "screen without clicking. Drive mode is never remembered and always requires consent per session.",
+        help_zh="实时控制开始时的默认模式：`background` 操作目标窗口，不移动你的鼠标指针，也不抢占焦点（在 Windows 上，"
+                "只接受真实输入的程序会在你没有使用鼠标和键盘时短暂切换到前台）；`dry-run`（引导）只在屏幕上标出位置，不点击。"
+                "使用真实鼠标和键盘的 drive 模式不会被记住，每次会话都需要你同意。",
     ),
     SettingSpec(
         key="search.default_provider", path=("search", "default_provider"),
         group="Search", label="Default web-search provider", widget="enum",
         apply=APPLY_LIVE, default="auto", choices=_search_choices,
         help="`auto` picks the highest-priority configured provider.",
+        label_zh="默认网页搜索服务",
+        help_zh="`auto` 选择已配置服务中优先级最高的一项。",
     ),
     SettingSpec(
         key="memory.backend", path=("memory", "backend"), group="Memory",
         label="Memory backend", widget="enum", apply=APPLY_NEXT_START,
         default="local", choices=lambda: ["local", "none"],
         help="`local` = on-disk memory tool; `none` = disabled.",
+        label_zh="记忆后端",
+        help_zh="`local` 使用磁盘上的记忆工具；`none` 禁用记忆。",
     ),
     SettingSpec(
         key="memory.writer.model", path=("memory", "writer", "model"),
@@ -729,12 +866,17 @@ SETTINGS: list[SettingSpec] = [
              "and organizes on the last used model, then the default "
              "Agent's. Set provider/model to use one model for all "
              "background memory writing and organizing.",
+        label_zh="写入记忆的模型",
+        help_zh="留空时每段对话用它自己聊天的模型写入，整理用上次使用的模型，再退到默认 Agent 的模型。填 prov"
+                "ider/model 则所有后台记忆写入和整理都用这个模型。",
     ),
     SettingSpec(
         key="memory.writer.enabled", path=("memory", "writer", "enabled"),
         group="Memory", label="Automatic writing", widget="toggle",
         apply=APPLY_LIVE, default=True,
         help="Turn completed conversations into Topic records in the background.",
+        label_zh="自动写入",
+        help_zh="在后台将已完成对话整理为主题记录。",
     ),
     SettingSpec(
         key="memory.writer.verify", path=("memory", "writer", "verify"),
@@ -744,6 +886,9 @@ SETTINGS: list[SettingSpec] = [
              "recorded, search Memory for the answer, and repair the Topics "
              "when the answer cannot be found. Costs several extra model "
              "calls per write.",
+        label_zh="写入后检查",
+        help_zh="后台写入后，针对这次记下的一条事实提一个问题，在 Memory 中检索答案；找不到时修复 Topic。每"
+                "次写入会多花几次模型调用。",
     ),
     SettingSpec(
         key="memory.writer.trigger_tokens",
@@ -752,6 +897,8 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=16_000,
         validate=_validate_memory_writer_trigger,
         help="Conversation tokens accumulated before a background write.",
+        label_zh="写入频率",
+        help_zh="触发后台写入前累计的对话 token 数。",
     ),
     SettingSpec(
         key="memory.writer.trigger", path=("memory", "writer", "trigger"),
@@ -800,6 +947,9 @@ SETTINGS: list[SettingSpec] = [
              "may spend organizing per day. Once one reaches it, its "
              "organizing waits for the next day and resumes where it "
              "stopped; writing is not limited. 0 turns the cap off.",
+        label_zh="每日整理上限",
+        help_zh="每份记忆（个人、每个项目、每个 Agent）每天整理最多可用的 token 数。某份记忆用完后，它的整理"
+                "等到第二天从停下的地方继续；写入不受限制。设为 0 不设上限。",
     ),
     SettingSpec(
         key="memory.retrieval.method",
@@ -808,6 +958,8 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default="bm25",
         choices=lambda: ["agent", "bm25", "embedding", "hybrid"],
         help="Retrieval used for automatic recall and Memory search.",
+        label_zh="检索方法",
+        help_zh="自动回忆和记忆搜索使用的检索方式。",
     ),
     SettingSpec(
         key="memory.retrieval.hybrid.weighting",
@@ -818,6 +970,8 @@ SETTINGS: list[SettingSpec] = [
         help="How hybrid recall weighs keywords against meaning. `auto` "
              "favours keywords for queries with a date, a quoted phrase or "
              "a name, and balances them otherwise.",
+        label_zh="混合检索权重",
+        help_zh="混合检索中关键词与语义的权重。`auto` 在查询含日期、引号短语或人名时偏向关键词，其余情况两者均衡。",
     ),
     SettingSpec(
         key="memory.retrieval.hybrid.file_boost",
@@ -826,6 +980,8 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=True,
         help="In hybrid recall, raise the best paragraph of a Topic that "
              "several matches come from.",
+        label_zh="优先匹配度高的主题",
+        help_zh="混合检索时，若多条匹配来自同一个 Topic，提升该 Topic 中最匹配的段落。",
     ),
     SettingSpec(
         key="memory.retrieval.top_k",
@@ -833,6 +989,8 @@ SETTINGS: list[SettingSpec] = [
         group="Memory", label="Recall depth", widget="number",
         apply=APPLY_LIVE, default=5, validate=_validate_memory_top_k,
         help="Maximum matching records added automatically to a turn.",
+        label_zh="检索条数",
+        help_zh="每轮自动添加的匹配记录上限。",
     ),
     SettingSpec(
         key="memory.layers.project", path=("memory", "layers", "project"),
@@ -840,6 +998,9 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=True,
         help="A conversation in a project also reads that project's own "
              "Memory, kept in ~/.openprogram/projects/<project>/memory.",
+        label_zh="项目记忆",
+        help_zh="项目中的对话还会读取该项目自己的 Memory，存放在 ~/.openprogram/projects/"
+                "<project>/memory。",
     ),
     SettingSpec(
         key="memory.layers.project_writes",
@@ -848,12 +1009,16 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=True,
         help="With Project memory on, write what a project's conversations "
              "record into that project's Memory instead of the personal one.",
+        label_zh="写入项目记忆",
+        help_zh="开启项目记忆时，把项目对话记下的内容写入该项目的 Memory，而不是个人 Memory。",
     ),
     SettingSpec(
         key="memory.core.inject", path=("memory", "core", "inject"),
         group="Memory", label="Core Memory in every chat", widget="toggle",
         apply=APPLY_LIVE, default=True,
         help="Inject the compact Core view into each system prompt.",
+        label_zh="每个会话都带核心记忆",
+        help_zh="将精简的核心记忆视图加入每次系统提示词。",
     ),
     SettingSpec(
         key="memory.recent.limit", path=("memory", "recent", "limit"),
@@ -861,6 +1026,8 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=50,
         validate=_validate_memory_recent_limit,
         help="Latest records retained in the Recent derived view.",
+        label_zh="近期记忆条数",
+        help_zh="Recent 派生视图保留的最新记录数量。",
     ),
     SettingSpec(
         key="record_replay.mode", path=("record_replay", "mode"),
@@ -868,12 +1035,16 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_NEXT_START, default="off",
         choices=lambda: ["off", "record", "replay"],
         help="Record or strictly replay all LLM provider calls on the next process start.",
+        label_zh="服务商请求的录制与回放",
+        help_zh="下次进程启动时录制或严格回放全部模型服务调用。",
     ),
     SettingSpec(
         key="record_replay.file", path=("record_replay", "file"),
         group="Recordings", label="Provider recording selector", widget="text",
         apply=APPLY_NEXT_START, default="",
         help="Managed recording ID or an explicit replay file path; record mode accepts IDs only.",
+        label_zh="录制文件",
+        help_zh="受管理录制 ID 或显式回放文件路径；录制模式仅接受 ID。",
     ),
     SettingSpec(
         key="model_fallback.mode", path=("model_fallback", "mode"),
@@ -909,6 +1080,72 @@ SETTINGS: list[SettingSpec] = [
         label_zh="自动不使用的模型",
         help_zh="“自动”为每条消息从已启用的模型里选一个。这里列出的 \"provider/model\" id 不参与选择；"
                 "以后启用的模型默认可以使用。`openprogram models auto` 列出每个模型和它的等级。",
+    ),
+    SettingSpec(
+        key="compare.tools", path=("compare", "tools"),
+        group="Models", label="Tools when comparing models", widget="enum",
+        apply=APPLY_LIVE, default="none", choices=lambda: ["none", "read_only"],
+        choice_labels={"none": ("Off", "关闭"), "read_only": ("Read only", "只读")},
+        help="What the models may use when one message goes to several of them (/compare). Off: they only "
+             "answer. Read only: they may also read files and the web. Tools that change something are never "
+             "offered there, because every model would make the same change.",
+        label_zh="比较模型时的工具",
+        help_zh="一条消息发给多个模型（/compare）时，这些模型可以使用什么。关闭：只回答。只读：还可以读取文件和网页。"
+                "会改动内容的工具在比较时始终不提供，因为每个模型都会做同样的改动。",
+    ),
+    SettingSpec(
+        key="compare.models", path=("compare", "models"),
+        group="Models", label="Models compared last", widget="json",
+        apply=APPLY_LIVE, default=[],
+        validate=_validate_compared_models,
+        help="The models offered first the next time you compare, each with its thinking effort, for example "
+             '[{"model": "anthropic/claude-sonnet-5-5", "effort": "high"}]. Set by each comparison; empty: the '
+             "conversation's model and one of another provider.",
+        label_zh="上次比较的模型",
+        help_zh="下次比较时先列出的模型和各自的思考强度，例如 "
+                '[{"model": "anthropic/claude-sonnet-5-5", "effort": "high"}]。每次比较后自动更新；'
+                "为空时先列出对话当前的模型和另一家提供商的一个模型。",
+    ),
+    SettingSpec(
+        key="research.review_plan", path=("research", "review_plan"),
+        group="Research", label="Show the plan before researching", widget="toggle", apply=APPLY_LIVE, default=True,
+        help="/research shows its plan, which you can change, and waits until you start it. Off: it begins at "
+             "once; /research --now does that for one research.",
+        label_zh="研究前先显示计划",
+        help_zh="/research 先显示计划，你可以修改，由你开始后才进行研究。关闭后立即开始；只想让某一次立即开始时用 /research --now。",
+    ),
+    SettingSpec(
+        key="research.ask_first", path=("research", "ask_first"),
+        group="Research", label="Ask back before planning", widget="toggle", apply=APPLY_LIVE, default=True,
+        help="When the answer would change what is researched, the agent asks up to three questions before it writes the plan.",
+        label_zh="制定计划前可以提问",
+        help_zh="如果回答会影响研究内容，Agent 在写计划之前最多问三个问题。",
+    ),
+    SettingSpec(
+        key="research.max_minutes", path=("research", "max_minutes"),
+        group="Research", label="Time limit (minutes)", widget="number", apply=APPLY_LIVE, default=30, minimum=0,
+        validate=_validate_nonnegative_number,
+        help="How long a research may search and read. Then the report is written from what was read. 0 means no limit. "
+             "Each research can have its own limits.",
+        label_zh="时间上限（分钟）",
+        help_zh="一次研究可以搜索和阅读多久。到时间后根据已阅读的内容写报告。0 表示不限。每次研究可以单独设置上限。",
+    ),
+    SettingSpec(
+        key="research.max_cost_usd", path=("research", "max_cost_usd"),
+        group="Research", label="Cost limit (USD)", widget="number", apply=APPLY_LIVE, default=5, minimum=0,
+        validate=_validate_nonnegative_number,
+        help="What the models of a research may cost at list prices before the report is written. The report itself comes on "
+             "top. A model without a known price does not count. 0 means no limit.",
+        label_zh="费用上限（美元）",
+        help_zh="一次研究的模型费用（按标价计算）达到此值后开始写报告，写报告本身的费用另计。没有价格信息的模型不计入。0 表示不限。",
+    ),
+    SettingSpec(
+        key="research.max_sources", path=("research", "max_sources"),
+        group="Research", label="Sources at most", widget="number", apply=APPLY_LIVE, default=60, minimum=0,
+        validate=_validate_nonnegative_number,
+        help="How many pages and files a research reads at most before the report is written. 0 means no limit.",
+        label_zh="来源数量上限",
+        help_zh="一次研究最多阅读多少个网页和文件，然后开始写报告。0 表示不限。",
     ),
     SettingSpec(
         key="limits.auto_continue", path=("limits", "auto_continue"),
@@ -996,6 +1233,9 @@ SETTINGS: list[SettingSpec] = [
         group="Harness Models", label="Codex model", widget="text",
         apply=APPLY_LIVE, default="", validate=lambda v: _validate_model_ref(v),
         help="Empty for Codex's own sign-in, or an OpenProgram model as provider/model.",
+        label_zh="Codex 模型",
+        help_zh="留空使用 Codex 自己的登录，或填写 OpenProgram 的模型（provider/model）"
+                "。",
     ),
     SettingSpec(
         key="harnesses.codex.follow_cli_enabled", path=("harnesses", "codex", "follow_cli_enabled"),
@@ -1010,6 +1250,8 @@ SETTINGS: list[SettingSpec] = [
         group="Harness Models", label="Codex in the terminal", widget="toggle",
         apply=APPLY_LIVE, default=False,
         help="Whether ~/.codex/config.toml points Codex at OpenProgram's model.",
+        label_zh="终端中的 Codex",
+        help_zh="是否让 ~/.codex/config.toml 把 Codex 指向 OpenProgram 的模型。",
     ),
     SettingSpec(
         key="harnesses.codex.tiers", path=("harnesses", "codex", "tiers"),
@@ -1024,12 +1266,19 @@ SETTINGS: list[SettingSpec] = [
         help="The model Codex's subagents start on and the one it writes its memories with, each "
              "left out for Codex's own; scope profile wires only `codex -p openprogram`; async turns on "
              "Codex's background compaction, at its own 65% of the window or at the share given.",
+        label_zh="Codex 的子 Agent 与记忆模型、适用范围和后台压缩",
+        help_zh="Codex 子智能体启动时用的模型和它写记忆用的模型，不填则用 Codex 自己的；作用范围为 prof"
+                "ile 时只接入 `codex -p openprogram`；async 打开 Codex 的后台压缩"
+                "，在它自己的窗口 65% 处，或在给定的比例处。",
     ),
     SettingSpec(
         key="harnesses.claude_code.model", path=("harnesses", "claude_code", "model"),
         group="Harness Models", label="Claude Code model", widget="text",
         apply=APPLY_LIVE, default="", validate=lambda v: _validate_model_ref(v),
         help="Empty for Claude Code's own sign-in, or an OpenProgram model as provider/model.",
+        label_zh="Claude Code 模型",
+        help_zh="留空使用 Claude Code 自己的登录，或填写 OpenProgram 的模型（provider/"
+                "model）。",
     ),
     SettingSpec(
         key="harnesses.claude_desktop.follow_cli_enabled", path=("harnesses", "claude_desktop", "follow_cli_enabled"),
@@ -1055,12 +1304,17 @@ SETTINGS: list[SettingSpec] = [
             k in {"opus", "sonnet", "haiku", "subagent"} and not _validate_model_ref(m) for k, m in v.items())
             else "must map opus, sonnet, haiku and subagent to provider/model refs"),
         help="The model each Claude Code tier and its subagents run on; one left out uses the Claude Code model.",
+        label_zh="Claude Code 的 Opus、Sonnet、Haiku 与子 Agent 模型",
+        help_zh="Claude Code 每一档和它的子智能体使用的模型；未填的使用 Claude Code 模型。",
     ),
     SettingSpec(
         key="harnesses.claude_code.terminal", path=("harnesses", "claude_code", "terminal"),
         group="Harness Models", label="Claude Code in the terminal", widget="toggle",
         apply=APPLY_LIVE, default=False,
         help="Whether ~/.claude/settings.json points Claude Code at OpenProgram's model.",
+        label_zh="终端中的 Claude Code",
+        help_zh="是否让 ~/.claude/settings.json 把 Claude Code 指向 OpenPro"
+                "gram 的模型。",
     ),
     # The longest context window an outside agent is told of any model
     # (models/gateway/agents/context_cap.py; magpie settings.ContextCap).
@@ -1073,6 +1327,9 @@ SETTINGS: list[SettingSpec] = [
         help="Every model's window an outside agent is told is held to this many tokens at most, a model "
              "whose window isn't known included (the agent's own default for one, such as ZCode's 200000). "
              "It only lowers: a shorter window is told as it is. 0 is no cap.",
+        label_zh="告知外部 Agent 的最大上下文窗口（token）",
+        help_zh="告诉外部 Agent 的每个模型窗口最多是这么多 token，窗口未知的模型也一样（这时用 Agent "
+                "自己的默认值，比如 ZCode 的 200000）。只会调低：更短的窗口照实告诉。0 表示不限。",
     ),
     SettingSpec(
         key="harnesses.sync_archive", path=("harnesses", "sync_archive"),
@@ -1142,6 +1399,10 @@ SETTINGS: list[SettingSpec] = [
              "replies should be written. `default` appends nothing. Drop a "
              "`<name>.md` file in `~/.openprogram/output-styles/` or "
              "`./output-styles/` to add your own.",
+        label_zh="输出风格",
+        help_zh="在系统提示词末尾添加回复方式说明。`default` 不添加任何内容。将 `<name>.md` 放入 "
+                "`~/.openprogram/output-styles/` 或 `./output-styles/`"
+                " 可添加自定义样式。",
     ),
     SettingSpec(
         key="agent.max_spawn_depth", path=("agent", "max_spawn_depth"),
@@ -1153,6 +1414,10 @@ SETTINGS: list[SettingSpec] = [
              "helper spawn its own helper; 0 = no limit. Only creating an "
              "agent counts, so an agent that reads a helper's result can "
              "still create the next wave.",
+        label_zh="子 Agent 最大层数",
+        help_zh="一条协作链可创建的新 Agent 代数。1（默认）：主 Agent 创建助手，助手自行完成工作，因此助手"
+                "没有 agent 工具。2 允许助手再创建自己的助手；0 表示不限。只有创建 Agent 才计数，因此读"
+                "取助手结果的 Agent 仍可创建下一批。",
     ),
     SettingSpec(
         key="agent.max_messages", path=("agent", "max_messages"),
@@ -1162,6 +1427,9 @@ SETTINGS: list[SettingSpec] = [
              "pass. Still honoured when set; agent.max_hops and "
              "agent.max_sends_per_hour now bound agent-to-agent messages. "
              "0 (default) = no limit.",
+        label_zh="每条消息链的最大消息数",
+        help_zh="旧的协作链消息总数上限。设置后仍然生效；现在由 agent.max_hops 和 agent.max_s"
+                "ends_per_hour 限制 Agent 之间的消息。0（默认）表示不限。",
     ),
     SettingSpec(
         key="agent.max_hops", path=("agent", "max_hops"),
@@ -1170,6 +1438,9 @@ SETTINGS: list[SettingSpec] = [
         help="How many times one chain of work may pass a message on to "
              "another agent with send_message (A to B to C counts 2). A "
              "reply coming back does not count. 4 (default); 0 = no limit.",
+        label_zh="消息的最大转发次数",
+        help_zh="一条工作链可用 send_message 把消息转给另一个 Agent 的次数（A 到 B 到 C 计 "
+                "2 次）。返回的回复不计数。4（默认）；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_sends_per_hour", path=("agent", "max_sends_per_hour"),
@@ -1177,6 +1448,9 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=20, validate=_validate_limit,
         help="How many messages one conversation may send to other agents "
              "with send_message in an hour. 20 (default); 0 = no limit.",
+        label_zh="每个 Agent 每小时的最大消息数",
+        help_zh="一个对话一小时内可用 send_message 发给其他 Agent 的消息数。20（默认）；0 表示不"
+                "限。",
     ),
     SettingSpec(
         key="agent.max_running_agents", path=("agent", "max_running_agents"),
@@ -1187,6 +1461,10 @@ SETTINGS: list[SettingSpec] = [
              "worker pool (OPENPROGRAM_JOB_WORKERS, 8 by default) still "
              "bounds all conversations together. 6 (default); 0 = only the "
              "pool bounds it.",
+        label_zh="每个会话同时运行的最大 Agent 数",
+        help_zh="一个对话同时运行的助手 Agent 数量；更多的在队列中等待，前面的结束后再开始。所有对话合计仍受 wo"
+                "rker 池（OPENPROGRAM_JOB_WORKERS，默认 8）限制。6（默认）；0 表示只受池"
+                "限制。",
     ),
     SettingSpec(
         key="agent.max_tree_usd", path=("agent", "max_tree_usd"),
@@ -1197,6 +1475,9 @@ SETTINGS: list[SettingSpec] = [
              "turn, the running ones are stopped and the conversation is "
              "told. Usage whose price is unknown does not count. 2 (default); "
              "0 = no limit.",
+        label_zh="每次委派的最高花费（美元）",
+        help_zh="从一轮启动的助手合计可花费的金额（美元）。达到后，这一轮不再启动新助手，正在运行的会被停止，并告知对话。"
+                "价格未知的用量不计入。2（默认）；0 表示不限。",
     ),
     SettingSpec(
         key="agent.stall_minutes", path=("agent", "stall_minutes"),
@@ -1205,6 +1486,9 @@ SETTINGS: list[SettingSpec] = [
         help="A helper agent with no model or tool activity for this long is "
              "marked stalled and the conversation that started it is told; it "
              "keeps running. 10 (default); 0 = never.",
+        label_zh="多久没有活动视为停滞（分钟）",
+        help_zh="助手 Agent 在这段时间内没有模型或工具活动时被标记为停滞，并告知启动它的对话；它会继续运行。10（"
+                "默认）；0 表示从不。",
     ),
     SettingSpec(
         key="agent.max_agent_hours", path=("agent", "max_agent_hours"),
@@ -1212,6 +1496,8 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=2, validate=_validate_limit,
         help="A helper agent still running after this many hours is stopped "
              "and reported as timed out. 2 (default); 0 = no limit.",
+        label_zh="子 Agent 最长运行时间（小时）",
+        help_zh="运行超过这么多小时的助手 Agent 会被停止并报告为超时。2（默认）；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_spawn_fanout", path=("agent", "max_spawn_fanout"),
@@ -1223,6 +1509,9 @@ SETTINGS: list[SettingSpec] = [
              "the task pool still bounds how many run at once. A spawn past "
              "the limit is refused and points the agent at the ones it "
              "already has.",
+        label_zh="每个 Agent 的最大子 Agent 数",
+        help_zh="每个会话的单轮可创建的 Agent 数量。协作链预算限制深度和消息总数，此项限制单轮创建数量。0（默认）"
+                "表示不限，同时运行的数量仍由任务池限制。超过上限时拒绝创建，并提示使用已有 Agent。",
     ),
     *[
         SettingSpec(
@@ -1237,15 +1526,17 @@ SETTINGS: list[SettingSpec] = [
                 if name == "max_cost_usd" else _validate_positive_optional
             ),
             help="Empty means inherit or unlimited; non-empty values must be positive.",
+            label_zh=label_zh,
+            help_zh="留空表示沿用上级设置或不限；填写时必须是正数。",
         )
-        for name, label in (
-            ("max_live_per_session", "Max live jobs per session"),
-            ("max_queued_per_session", "Max queued jobs per session"),
-            ("max_jobs_per_session", "Max admitted jobs per session"),
-            ("max_total_tokens", "Max total tokens"),
-            ("max_cost_usd", "Max cost (USD)"),
-            ("max_runtime_seconds", "Max runtime seconds"),
-            ("idle_timeout_seconds", "Idle timeout seconds"),
+        for name, label, label_zh in (
+            ("max_live_per_session", "Max live jobs per session", "每个会话同时运行的最大任务数"),
+            ("max_queued_per_session", "Max queued jobs per session", "每个会话排队的最大任务数"),
+            ("max_jobs_per_session", "Max admitted jobs per session", "每个会话接受的最大任务数"),
+            ("max_total_tokens", "Max total tokens", "token 总数上限"),
+            ("max_cost_usd", "Max cost (USD)", "费用上限（美元）"),
+            ("max_runtime_seconds", "Max runtime seconds", "最长运行时间（秒）"),
+            ("idle_timeout_seconds", "Idle timeout seconds", "空闲超时（秒）"),
         )
     ],
     SettingSpec(
@@ -1298,6 +1589,18 @@ SETTINGS: list[SettingSpec] = [
         help_zh="rules：按固定规则判定，不调用模型。读取、工作目录内的编辑和普通命令直接运行；已知危险的命令"
                 "（sudo、递归删除、强制推送、硬重置）、工作目录外的编辑、破坏性的外部服务工具和代你发送会问你。"
                 "model：规则定不下来的调用先交给对话所用的模型审查，每次多一次模型调用。",
+    ),
+    SettingSpec(
+        key="tools.review_new_folders", path=("tools", "review_new_folders"),
+        group="Security", label="Review the files of new folders", widget="toggle", apply=APPLY_LIVE,
+        label_zh="查看新文件夹中的文件", default=True,
+        help="A folder opened for the first time can bring files that instruct the agent or run something: "
+             "AGENTS.md, slash commands, agents, and the settings, hooks and MCP servers of an outside agent. "
+             "They stay off until you have seen the list and agreed, and a changed file asks again. "
+             "Off: they take effect at once in every folder.",
+        help_zh="首次打开的文件夹可能带有给智能体下指令或会运行程序的文件：AGENTS.md、斜杠命令、智能体，"
+                "以及外部智能体的设置、hook 和 MCP 服务器。您查看清单并同意之前，它们不生效；文件有改动时会再次询问。"
+                "关闭后，它们在任何文件夹中都立即生效。",
     ),
     SettingSpec(
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",
@@ -1445,6 +1748,11 @@ SETTINGS: list[SettingSpec] = [
              "wins over this setting. A path that is not a file is passed "
              "over: the shell is looked for as usual and `openprogram "
              "doctor` says the path is not used. Ignored on macOS and Linux.",
+        label_zh="Windows 上执行命令的 Bash",
+        help_zh="Windows 上命令、hooks 和环境块使用的 bash.exe，用于 Git 或 MSYS2 安装"
+                "在无法自动找到的位置时。环境变量 OPENPROGRAM_GIT_BASH_PATH 优先于这个设置。不"
+                "是文件的路径会被跳过：照常查找 shell，`openprogram doctor` 会说明这个路径未被"
+                "使用。在 macOS 和 Linux 上忽略。",
     ),
     SettingSpec(
         key="telemetry.otel.enabled", path=("telemetry", "otel", "enabled"),
@@ -1455,6 +1763,11 @@ SETTINGS: list[SettingSpec] = [
              "OTEL_EXPORTER_OTLP_ENDPOINT. The environment variable OPENPROGRAM_ENABLE_TELEMETRY=1 "
              "turns it on as well; OTEL_SDK_DISABLED=true keeps it off. Prompts and tool "
              "content stay out unless the two switches below are on.",
+        label_zh="导出 OpenTelemetry",
+        help_zh="默认关闭。打开后，每一轮、每次模型调用和工具调用作为 OpenTelemetry trace，连同 to"
+                "ken、费用和工具指标，经 OTLP 发到下面的端点或 OTEL_EXPORTER_OTLP_ENDPO"
+                "INT。环境变量 OPENPROGRAM_ENABLE_TELEMETRY=1 也能打开；OTEL_SD"
+                "K_DISABLED=true 始终关闭。除非打开下面两个开关，提示词和工具内容都不导出。",
     ),
     SettingSpec(
         key="telemetry.otel.endpoint", path=("telemetry", "otel", "endpoint"),
@@ -1464,6 +1777,11 @@ SETTINGS: list[SettingSpec] = [
         help="The collector's base address, such as http://localhost:4318 for HTTP or "
              "http://localhost:4317 for gRPC; /v1/traces and /v1/metrics are added for HTTP. "
              "Empty uses OTEL_EXPORTER_OTLP_ENDPOINT, then the OpenTelemetry default on this computer.",
+        label_zh="OTLP 端点",
+        help_zh="collector 的基础地址，例如 HTTP 用 http://localhost:4318，gRPC"
+                " 用 http://localhost:4317；HTTP 会补上 /v1/traces 和 /v1/m"
+                "etrics。留空时用 OTEL_EXPORTER_OTLP_ENDPOINT，再没有就用本机上的 Op"
+                "enTelemetry 默认地址。",
     ),
     SettingSpec(
         key="telemetry.otel.protocol", path=("telemetry", "otel", "protocol"),
@@ -1472,6 +1790,9 @@ SETTINGS: list[SettingSpec] = [
         choices=lambda: ["auto", "http/protobuf", "grpc"],
         help="auto uses OTEL_EXPORTER_OTLP_PROTOCOL, then http/protobuf. gRPC needs the "
              "telemetry-grpc extra, which the App does not include.",
+        label_zh="OTLP 协议",
+        help_zh="auto 用 OTEL_EXPORTER_OTLP_PROTOCOL，没有就用 http/protobu"
+                "f。gRPC 需要 telemetry-grpc extra，App 不包含它。",
     ),
     SettingSpec(
         key="telemetry.otel.headers", path=("telemetry", "otel", "headers"),
@@ -1480,6 +1801,9 @@ SETTINGS: list[SettingSpec] = [
         validate=_validate_otlp_headers,
         help="Headers sent with every export, such as an Authorization header. Empty "
              "uses OTEL_EXPORTER_OTLP_HEADERS. The values go only to the collector.",
+        label_zh="OTLP 请求头",
+        help_zh="每次导出都带的请求头，例如 Authorization。留空时用 OTEL_EXPORTER_OTLP_"
+                "HEADERS。这些值只发给 collector。",
     ),
     SettingSpec(
         key="telemetry.otel.log_user_prompts", path=("telemetry", "otel", "log_user_prompts"),
@@ -1487,6 +1811,8 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_NEXT_START, default=False,
         help="Off by default: a turn carries only the prompt's length. On: the prompt text, with "
              "secrets removed, is added to the turn's span.",
+        label_zh="包含提示词内容",
+        help_zh="默认关闭：一轮只带提示词长度。打开后，去掉密钥的提示词原文加到该轮的 span 上。",
     ),
     SettingSpec(
         key="telemetry.otel.log_tool_details", path=("telemetry", "otel", "log_tool_details"),
@@ -1494,6 +1820,9 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_NEXT_START, default=False,
         help="Off by default: a tool call carries its name, outcome, duration and result length. "
              "On: its arguments and result text, with secrets removed, are added to its span.",
+        label_zh="包含工具参数和结果",
+        help_zh="默认关闭：工具调用只带名称、结果、耗时和结果长度。打开后，去掉密钥的参数和结果文本加到它的 span 上"
+                "。",
     ),
     SettingSpec(
         key="editor.vim_mode", path=("editor", "vim_mode"), group="Editor",
@@ -1503,6 +1832,33 @@ SETTINGS: list[SettingSpec] = [
              "composer edits like Vim, starting in INSERT mode; Esc switches "
              "to NORMAL mode and a NORMAL/INSERT label shows on the input. "
              "/vim turns it on or off.",
+        label_zh="输入框使用 Vim 按键",
+        help_zh="默认关闭。打开后，TUI 和网页输入框按 Vim 编辑，从 INSERT 模式开始；Esc 切到 NOR"
+                "MAL 模式，输入框上显示 NORMAL/INSERT 标签。/vim 打开或关闭。",
+    ),
+    SettingSpec(
+        key="interface.view", path=("interface", "view"), group="Interface",
+        label="View", widget="enum", apply=APPLY_LIVE,
+        default="full", choices=lambda: ["full", "simple"],
+        choice_labels={"full": ("Full", "完整"), "simple": ("Simple", "简洁")},
+        help="Simple: steps are told in ordinary words, and branches, diffs, tool details, "
+             "worktrees, terminals and technical controls are left out. Full: everything is shown. "
+             "Holds in the web page, the desktop App, on the phone and in the terminal; the Agent works "
+             "the same way in both. /simple-view switches.",
+        label_zh="视图",
+        help_zh="简洁：用平常的话说明每一步，不显示分支、差异、工具细节、工作树、终端和技术性控件。完整：全部显示。"
+                "对网页、桌面 App、手机和终端界面都有效；Agent 的工作方式在两种视图里相同。/simple-view 可以切换。",
+    ),
+    SettingSpec(
+        key="interface.hide_personal", path=("interface", "hide_personal"), group="Interface",
+        label="Hide personal information on screen", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="For sharing your screen: covers your name and picture, e-mail addresses, account "
+             "labels and computer names in every open window. Nothing is changed or deleted, and text you copy "
+             "stays complete. Web pages in browser tabs and pictures are not covered. /hide-personal switches.",
+        label_zh="在屏幕上隐藏个人信息",
+        help_zh="用于共享屏幕：在所有打开的窗口里遮住你的姓名和头像、邮箱地址、账号标签和电脑名称。"
+                "不会更改或删除任何内容，复制的文字仍然完整。浏览器标签页里的网页和图片不会被遮住。/hide-personal 可以切换。",
     ),
     SettingSpec(
         key="update.channel", path=("update", "channel"), group="Updates",
@@ -1511,6 +1867,9 @@ SETTINGS: list[SettingSpec] = [
         help="Which line of releases `openprogram upgrade` follows. "
              "Managed installs use the latest stable GitHub Release; "
              "source checkouts use origin/main.",
+        label_zh="更新通道",
+        help_zh="`openprogram upgrade` 使用的发布渠道。受管理安装使用最新稳定 GitHub Rel"
+                "ease，源码检出使用 origin/main。",
     ),
 ]
 
@@ -1580,7 +1939,6 @@ def get_settings(
             "help": s.help,
             "minimum": s.minimum if s.minimum is not None else (0 if s.widget == "number" else None),
         }
-        # Only the settings a web page shows carry Chinese; the rest go without the two keys.
         if s.label_zh:
             row["label_zh"] = s.label_zh
         if s.help_zh:
