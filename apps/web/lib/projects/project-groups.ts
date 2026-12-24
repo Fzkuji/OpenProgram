@@ -11,13 +11,6 @@ export interface ProjectGroupSource {
   machine_id?: string | null;
   /** What the server calls that machine, where Settings does not list it. */
   machine_name?: string | null;
-  /** How many of its chats are not archived, those not read yet included. */
-  unarchived_session_count?: number;
-}
-
-/** How many chats a project has, when the page has read ``loaded`` of them. */
-export function projectChatCount(project: ProjectGroupSource | undefined, loaded: number): number {
-  return Math.max(loaded, project?.unarchived_session_count ?? 0);
 }
 
 export type ProjectSort = "recency" | "oldest" | "name" | "manual";

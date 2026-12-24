@@ -179,7 +179,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   // Until the server's list has come, an empty list is loading, not empty.
   const listed = useSessionStore((s) => s.sessionsListed);
   const totalConversations = useSessionStore((s) => conversationTotals(s.conversations).count);
-  const archivedCount = useSessionStore((s) => s.archivedCount);
+  const counts = useSessionStore((s) => s.counts);
   const groupNames = useSessionStore((s) => conversationTotals(s.conversations).groups);
   const { currentId, anchorId, pick } = useHighlightedChat();
 
@@ -225,7 +225,6 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
 
   const socketOpen = useSessionStore((s) => s.wsStatus === "open");
   const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
-  const totalActive = useSessionStore((s) => s.totalActive);
   const hasMoreSessions = useSessionStore((s) => s.hasMoreSessions);
   const loadingMoreSessions = useSessionStore((s) => s.loadingMoreSessions);
   const requestedArchiveRef = useRef(false);
@@ -451,7 +450,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     const sections = [...bySection].flatMap(([section, members]): ProjectSection[] => {
       if (section === "__pinned__") return [{ section, members: pinnedMembers, key: `project-section:${section}` }];
       const byMachine = section === "" ? machineSections(members, machineOrder.split("\n"),
-        projects.filter((project) => !project.hidden && (project.unarchived_session_count ?? 0) > 0)) : null;
+        projects.filter((project) => !project.hidden && !!counts?.projects[project.id])) : null;
       if (byMachine?.length) {
         return byMachine.map(({ machine, name, members: run }) => ({
           section, members: run.map((project) => ({ project, groupKey: project.id })), machine, machineName: name, key: `project-machine:${machine}`,
@@ -472,7 +471,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     return shown.length === 1 ? shown : shown.map((each) => ({ ...each, plain: false }));
     // projectOrder is made of view, pinnedIds and latest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectMode, projects, view, pinnedIds, list, latest, machineOrder]);
+  }, [projectMode, projects, view, pinnedIds, list, latest, machineOrder, counts]);
 
   function reorderProject(sourceKey: string, targetKey: string, side: "before" | "after") {
     const source = projectIdFromGroupKey(sourceKey);
@@ -630,9 +629,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const readAhead = useRef(false);
   useEffect(() => {
     if (!socketOpen) { readAhead.current = false; return; }
-    if (readAhead.current || !projectMode || !listed || !hasMoreSessions || loadingMoreSessions || totalActive > READ_ALL) return;
+    if (readAhead.current || !projectMode || !listed || !hasMoreSessions || loadingMoreSessions || (counts?.active ?? 0) > READ_ALL) return;
     return onStartupReady(() => { readAhead.current = requestMoreSessions({ limit: READ_ALL }) !== false; });
-  }, [projectMode, listed, socketOpen, hasMoreSessions, loadingMoreSessions, totalActive]);
+  }, [projectMode, listed, socketOpen, hasMoreSessions, loadingMoreSessions, counts?.active]);
   useEffect(keepProjectColumns);
 
   const groupedProjects = inOrder(projectSections).flatMap(({ members }) => members);
@@ -679,17 +678,16 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     dragProps, twoLines, projectMode, now, rowActions]);
 
   const pinnedChats = projectMode ? list.groups.get(PINNED_CHATS)?.rows ?? NO_ROWS : NO_ROWS;
-  /** The chats the server counts in a project, without the ones shown in its partial pinned card (or fallback loose list). */
+  /** The chats the server counts in a project, without the ones shown in its partial pinned card (or fallback loose list);
+   *  before it has counted, the ones that are here. */
   const countedIn = (project: SidebarProject) => {
+    if (!counts) return list.groups.get(project.id)?.rows.length ?? 0;
     const partial = list.groups.get(pinnedProjectKey(project.id))?.rows.length ?? 0;
     const looseCount = pinnedChats.filter((row) => projectOf(row) === project.id).length;
-    return Math.max(0, (project.unarchived_session_count ?? 0) - partial - looseCount);
+    return Math.max(0, (counts.projects[project.id] ?? 0) - partial - looseCount);
   };
-  const chatsOf = ({ project, groupKey }: SectionMember) => {
-    const rows = list.groups.get(groupKey)?.rows.length ?? 0;
-    if (isPinnedProjectKey(groupKey)) return rows;
-    return filtering ? rows : Math.max(rows, countedIn(project));
-  };
+  const chatsOf = ({ project, groupKey }: SectionMember) => filtering || isPinnedProjectKey(groupKey)
+    ? list.groups.get(groupKey)?.rows.length ?? 0 : countedIn(project);
   /** Projects none of whose chats are loaded yet: not drawn, but counted with their computer. */
   const unlisted = projects.filter((project) => !list.groups.has(project.id) && !view.projectSections[project.id] && !pinnedIds.includes(project.id) && countedIn(project) > 0);
 
@@ -793,7 +791,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       {projectSections.map((each) => sectionBody(each, false))}
     </>
   ) : isEmpty && (!listed || (view.status === "archived" && (loadingMoreSessions || (!archivedLoaded && socketOpen)))) ? <ListSkeleton />
-    : isEmpty ? nothing(filtering || totalConversations > 0 || totalActive > 0 || archivedCount > 0
+    : isEmpty ? nothing(filtering || totalConversations > 0 || (counts && counts.active + counts.archived > 0)
       ? text("No matches", "没有匹配的会话")
       : t("sidebar.no_conversations"))
     : sections.map((section) => {
@@ -841,7 +839,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       <MovesOn form={[listed, view.groupBy, squares, columns, carrying, isEmpty, ...shape].join()} />
       {squares ? <MovesOn form={currentId ?? ""} only="[data-flip='current']" /> : null}
       <ListToolbar
-        total={totalActive} found={list.size} narrowed={narrowed}
+        total={counts?.active} found={list.size} narrowed={narrowed}
         unreadMenu={<ActivityMenu unread={list.size} onMarkAllRead={markAllRead} />}
         filter={<RecentsFilter
           projects={projects}

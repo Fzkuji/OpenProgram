@@ -276,10 +276,17 @@ def _store(machine_id: str, kind: str, items: list[dict]) -> None:
     if kind == "sessions":
         rows = {str(row["id"]): row for row in items if row.get("id") and not row.get("machine_id")}
         _take(machine_id, {sid: rows.get(sid) for sid in held.keys() | rows.keys() if held.get(sid) != rows.get(sid)})
-    elif _projects.get(machine_id) != items:
+    elif (before := _projects.get(machine_id)) != items:
         with _telling(held):
             _projects[machine_id] = items
-        _projects_changed()
+        if _without_conversations(before) != _without_conversations(items):
+            _projects_changed()
+
+
+def _without_conversations(projects: list[dict] | None) -> list[dict]:
+    """The projects without what their conversations change: the rows and the counts tell that."""
+    return [{name: value for name, value in project.items()
+             if name not in ("session_ids", "session_count", "unarchived_session_count")} for project in projects or ()]
 
 
 def _take(machine_id: str, rows: dict[str, dict | None]) -> None:

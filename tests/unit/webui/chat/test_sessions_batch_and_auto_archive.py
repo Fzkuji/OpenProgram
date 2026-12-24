@@ -56,7 +56,6 @@ def _patch_server(monkeypatch, db: _FakeDB):
     monkeypatch.setattr(_s, "_log", lambda *_a, **_kw: None)
     monkeypatch.setattr(batch, "_close_browser_tabs", lambda _sid: None)
     monkeypatch.setattr(batch, "_remove_conversation_instances", lambda *_ids: None)
-    monkeypatch.setattr(batch, "_projects_changed", lambda *_a, **_kw: None)
 
     sync_calls: list[tuple[str, bool]] = []
     goal_calls: list[tuple[str, bool]] = []
@@ -221,7 +220,6 @@ def test_archive_project_chats_respects_older_than_days(monkeypatch):
     fake_proj = types.SimpleNamespace(id="proj-1", is_default=False)
     monkeypatch.setattr("openprogram.state.store.project.project_store.conversation_ids", lambda pid: ["p-old", "p-new"])
     monkeypatch.setattr("openprogram.state.store.project.project_store.get_project", lambda pid: fake_proj if pid == "proj-1" else None)
-    monkeypatch.setattr(project_actions, "_projects_changed", lambda *_a, **_kw: None)
 
     ws = _FakeWS()
     asyncio.run(project_actions.handle_project_operation(ws, {

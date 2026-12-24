@@ -38,7 +38,7 @@ WORKER_FRAMES = frozenset({
     "sessions_list", "projects_list", "projects_changed", "machines", "provider_changed",
     "agent_settings_changed", "always_on_update", "external_transcript_changed",
     # The machine link applies ownership filters to these catalogue changes.
-    "session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted",
+    "session_counts", "session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted",
 })
 
 

@@ -115,7 +115,9 @@ class World:
         return index % self.scale.projects
 
     def sessions_list(self) -> dict:
-        return {"type": "sessions_list", "data": [self.session(i) for i in range(self.scale.conversations)]}
+        rows = [self.session(i) for i in range(self.scale.conversations)]
+        return {"type": "sessions_list", "data": rows, "counts": {"active": len(rows), "archived": 0, "projects": {
+            project_id(p): sum(self.project_of(i) == p for i in range(len(rows))) for p in range(self.scale.projects)}}}
 
     def projects_list(self, session: str = "") -> dict:
         projects = []

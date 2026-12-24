@@ -87,15 +87,6 @@ def _norm_harness(value: str) -> str:
     return agent.id if agent else folded.removesuffix("-harness")
 
 
-def _projects_changed() -> None:
-    """The lists of projects say which conversations each one has."""
-    try:
-        from openprogram.runtime import interface_link
-        interface_link.broadcast({"type": "projects_changed", "data": {}})
-    except Exception:  # noqa: BLE001 - UI refresh only
-        _log.debug("projects_changed broadcast failed", exc_info=True)
-
-
 def _harness_values(current: dict, harness: str, entry: dict | None, explicit_model: str = "") -> dict:
     """Compute branch settings for switching a session's engine to ``harness``."""
     from openprogram.runtime.harnesses import provider_of
@@ -568,7 +559,6 @@ def _action_create(
         branch_patch["permission_mode"] = effective_perm
     if branch_patch:
         db.update_branch_config(new_sid, active_bid, branch_patch)
-    _projects_changed()
     return (
         f"[manage_session] created session_id={new_sid} "
         f"[agent={chosen_agent} | harness={chosen_harness}] "

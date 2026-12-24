@@ -215,9 +215,8 @@ def import_agent_sessions(harness: str, body: dict) -> tuple[int, dict]:
         results = import_sessions(harness, ids)
     except HistoryError as exc:
         return _HISTORY_STATUS.get(exc.code, 502), {"error": str(exc), "code": exc.code}
-    changed = [row["session_id"] for row in results if row["status"] in ("created", "appended") or row.get("moved")]
-    if changed:
-        # An import can register the folders its conversations ran in.
+    if any(row.get("moved") for row in results):
+        # An open conversation reads which project it is in from the list of projects.
         emit_ws_frame({"type": "projects_changed", "data": {}})
     return 200, {"results": results}
 

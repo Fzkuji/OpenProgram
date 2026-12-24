@@ -87,8 +87,6 @@ interface Project extends EditableProject {
   path_replaced?: boolean;
   location_state?: string;
   location_revision?: number;
-  session_count: number;
-  unarchived_session_count?: number;
   custom_name?: boolean;
   status: string;
 }
@@ -141,8 +139,7 @@ export function ProjectsPage({
   });
   const [tab, setTab] = useState<ProjectTab>(requestedTab ?? initialTab);
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
-  const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
-  const hasMoreSessions = useSessionStore((s) => s.hasMoreSessions);
+  const chatCounts = useSessionStore((s) => s.counts?.projects);
   const [editing, setEditing] = useState(false);
   // Only the outcome of the person's own change; reads fail quietly.
   const [error, setError] = useState<string | null>(null);
@@ -376,29 +373,16 @@ export function ProjectsPage({
   const includeSelected = useCallback(
     (conv: ConvSummary) => projectOf(conv) === selectedId, [projectOf, selectedId],
   );
-  const { chatCounts, latestByProject } = useMemo(() => {
-    const counts = new Map<string, number>();
+  const latestByProject = useMemo(() => {
     const latest = new Map<string, number>();
     for (const conv of conversations) {
       const projectId = projectOf(conv);
       if (!projectId) continue;
       const ts = activityTs(conv);
       if (ts > (latest.get(projectId) ?? 0)) latest.set(projectId, ts);
-      if (!conv.archived) counts.set(projectId, (counts.get(projectId) ?? 0) + 1);
     }
-    return { chatCounts: counts, latestByProject: latest };
+    return latest;
   }, [conversations, projectOf]);
-
-  // Use the server's `unarchived_session_count` until the full client session
-  // table is hydrated so the Chats tab & rail counts never jump (`53 → 77`).
-  const projectChatCount = useCallback((project: Project): number => {
-    const live = chatCounts.get(project.id) ?? 0;
-    if (archivedLoaded && !hasMoreSessions) return live;
-    if (typeof project.unarchived_session_count === "number") {
-      return Math.max(project.unarchived_session_count, live);
-    }
-    return Math.max(project.session_count ?? 0, live);
-  }, [chatCounts, archivedLoaded, hasMoreSessions]);
 
   // Match the primary sidebar's mental model: Pinned → Active (by recency /
   // shared projectOrder) → Collapsible Hidden projects drawer.
@@ -527,7 +511,7 @@ export function ProjectsPage({
 
   function renderProjectRow(p: Project) {
     const unavailable = locationProblem(p) !== null;
-    const count = projectChatCount(p);
+    const count = chatCounts?.[p.id] ?? 0;
     const disambiguator = duplicateDisambiguators.get(p.id);
     const badge = p.hidden || disambiguator ? (
       <>
@@ -813,7 +797,7 @@ export function ProjectsPage({
                       className={SECTION_OPTION}
                     >
                       {tk === "chats"
-                        ? <>{text("Chats", "会话")} <span className={shared.tabCountQuiet}>{projectChatCount(selected)}</span></>
+                        ? <>{text("Chats", "会话")} <span className={shared.tabCountQuiet}>{chatCounts?.[selected.id]}</span></>
                         : tk === "board"
                         ? text("Board", "看板")
                         : tk === "workbenches"
@@ -910,7 +894,7 @@ export function ProjectsPage({
                         </span>
                       </SettingsRow>
                       <SettingsRow label={text("Chats", "会话数")}>
-                        <span className="text-fs-base text-text-muted">{projectChatCount(selected)}</span>
+                        <span className="text-fs-base text-text-muted">{chatCounts?.[selected.id]}</span>
                       </SettingsRow>
                       <SettingsRow label="ID">
                         <InfoCode value={selected.id} copyLabel={text("Copy ID", "复制 ID")} />

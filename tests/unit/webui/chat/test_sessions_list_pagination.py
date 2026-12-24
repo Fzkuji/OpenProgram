@@ -24,6 +24,11 @@ class _FakeDB:
         rows.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
         return rows[:limit]
 
+    @property
+    def catalog(self):
+        return types.SimpleNamespace(shown_by_project=lambda: [
+            (row.get("project_id"), bool(row.get("archived")), 1) for row in self._rows.values()])
+
     def listed_session(self, session_id: str) -> dict | None:
         row = self._rows.get(session_id)
         return dict(row) if row else None
@@ -68,8 +73,7 @@ def test_build_sessions_page_priority_and_cursor_pagination(monkeypatch):
 
     page1 = listing.build_sessions_page(local_only=True, include_archived=False, limit=5)
     ids1 = [r["id"] for r in page1["rows"]]
-    assert page1["archived_count"] == 3
-    assert page1["total_active"] == 10
+    assert (page1["counts"]["active"], page1["counts"]["archived"]) == (10, 3)
     assert page1["has_more"] is True
     # Priority rows (s-0 pinned, s-1 unread, s-2 running) MUST appear on page 1
     assert {"s-0", "s-1", "s-2"}.issubset(set(ids1))
@@ -168,6 +172,8 @@ def test_a_changed_conversation_costs_the_same_however_many_there_are(tmp_path, 
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
     from openprogram.interfaces.server import server as _s
     monkeypatch.setattr(_s, "_broadcast", lambda _payload: None)
+    # A file just written is read again at each look, however many conversations there are.
+    monkeypatch.setattr("openprogram.state.store.project.registry._SETTLE_NS", 0)
 
     def calls(conversations: int) -> int:
         root = tmp_path / str(conversations)
@@ -212,7 +218,8 @@ def test_ordinary_first_page_formats_only_returned_rows(monkeypatch):
         {"id": f"s-{i}", "title": f"Chat {i}", "updated_at": 10000 - i}
         for i in range(1500)
     ]
-    monkeypatch.setattr(listing, "_all_db_rows", lambda: rows)
+    db = _FakeDB(rows)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(listing, "_project_names", lambda: lambda _id: "")
     monkeypatch.setattr(listing, "_running_session_ids", set)
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
@@ -229,7 +236,7 @@ def test_ordinary_first_page_formats_only_returned_rows(monkeypatch):
     page = listing.build_sessions_page(local_only=True, include_archived=False, limit=150)
     assert len(page["rows"]) == 150
     assert page["has_more"] is True
-    assert page["total_active"] == 1500
+    assert page["counts"]["active"] == 1500
     assert format_calls == 150
     assert page["rows"][0]["id"] == "s-0"
     assert page["rows"][-1]["id"] == "s-149"
@@ -279,7 +286,7 @@ def test_pagination_reaches_oldest_session_past_ten_thousand(monkeypatch):
     for _ in range(5):
         page = listing.build_sessions_page(local_only=True, include_archived=False,
                                            limit=3001, before_ts=cursor, exclude_ids=seen)
-        assert page["total_active"] == 10002 and page["archived_count"] == 1
+        assert (page["counts"]["active"], page["counts"]["archived"]) == (10002, 1)
         ids = [row["id"] for row in page["rows"]]
         if not seen:
             assert "0" in ids

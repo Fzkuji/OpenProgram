@@ -56,7 +56,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { MENU_TAG } from "@/components/ui/menu/menu-styles";
-import { activityTs, displayTitle } from "@/components/sidebar/sessions/helpers";
+import { activityState, type ActivityState } from "@/components/sidebar/sessions/activity";
+import { activityTs, displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
@@ -98,11 +99,9 @@ import {
   matchesPaletteTokens,
   paletteOpensFrom,
   paletteSessions,
-  sessionStatusTone,
   shortenHomePath,
   splitHighlightTokens,
   stepPaletteTab,
-  type PaletteSessionTone,
   type PaletteTab,
 } from "@/lib/command-palette";
 import { registerShortcut } from "@/lib/keybindings/registry";
@@ -130,8 +129,6 @@ interface PaletteProject {
   hidden?: boolean;
   icon?: string | null;
   logo_url?: string | null;
-  session_count?: number;
-  unarchived_session_count?: number;
 }
 
 type Icon = ComponentType<LucideProps>;
@@ -142,7 +139,7 @@ function cleanPreviewText(raw: string | null | undefined): string {
   return raw ? stripPreviewMarkdown(decodeHtmlEntities(raw)) : "";
 }
 
-const INDICATOR_DOT_CLASS: Record<PaletteSessionTone, string> = {
+const INDICATOR_DOT_CLASS: Record<ActivityState, string> = {
   working: "indicator-dot sm --ok pulse-opacity",
   needs_input: "indicator-dot sm --warn",
   failed: "indicator-dot sm --err",
@@ -220,6 +217,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const commandRef = useRef<HTMLDivElement>(null);
 
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
+  const chatCounts = useSessionStore((s) => s.counts?.projects);
   const runningTasks = useSessionStore((s) => s.runningTasks);
   const appActive = useAppActivity((s) => s.bySession);
   const functions = useFunctions((s) => s.functions);
@@ -547,7 +545,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const sessionSelected = selectedValue.startsWith("session:");
   const projectSelected = selectedValue.startsWith("project:");
 
-  const statusLabel = (tone: PaletteSessionTone | null): string | null => {
+  const statusLabel = (tone: ActivityState | null): string | null => {
     if (tone === "working") return text("Running", "运行中");
     if (tone === "needs_input") return text("Needs input", "待输入");
     if (tone === "failed") return text("Failed", "失败");
@@ -642,7 +640,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               {sessions.map((conv) => {
                 const title = displayTitle(conv) || text("Untitled", "未命名");
                 const running = Boolean(runningTasks[conv.id] || appActive[conv.id]);
-                const tone = sessionStatusTone(conv, running);
+                const tone = activityState(conv as LegacyConv, running);
                 const statusWord = statusLabel(tone);
                 const projectLabel = visibleProjectLabel(conv.project);
                 const harnessLabel = agentName(conv.harness);
@@ -767,7 +765,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
           {filteredProjects.length > 0 && (
             <CommandGroup heading={text("Projects", "项目")}>
               {filteredProjects.map((project) => {
-                const count = project.unarchived_session_count ?? project.session_count;
+                const count = chatCounts?.[project.id];
                 const shortPath = shortenHomePath(project.path);
                 return (
                   <CommandItem

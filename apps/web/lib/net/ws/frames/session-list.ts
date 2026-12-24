@@ -16,6 +16,7 @@ import {
 import { applyConversationChannelState, newSession } from "@/lib/runtime-bridge/session/conversations";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
+import type { ConversationCounts } from "@/lib/session-store/types";
 import { conversationSummary } from "@/lib/session-store/conversation-summary";
 import { recentConversations } from "@/lib/session-store/conversation-views";
 import { chatAckIsActive, isDraftSession, useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -82,56 +83,21 @@ export interface SessionsListMeta {
   append?: boolean;
   has_more?: boolean;
   next_cursor?: number | null;
-  archived_count?: number;
-  total_active?: number;
+  counts?: ConversationCounts;
   include_archived?: boolean;
   project_id?: string | null;
   from_cache?: boolean;
 }
 
-function mergedRow(held: ConvSummary | undefined, c: SessionRow): ConvSummary {
-  if (!held) return conversationSummary({ ...c, unread: !!c.unread && !unreadOnScreen(c.id) });
-  const existing: Record<string, unknown> = { ...held };
-  if (c.created_at && (!existing.created_at || existing.created_at === 0)) {
-    existing.created_at = c.created_at;
-  }
-  if ("channel" in c) existing.channel = c.channel || null;
-  if ("account_id" in c) existing.account_id = c.account_id || null;
-  // The agent it runs in changes with its Harness chip: always current.
-  existing.harness = c.harness || null;
-  existing.model = c.model || null;
-  if (c.peer !== undefined) existing.peer = c.peer || null;
-  if (c.peer_display !== undefined) existing.peer_display = c.peer_display || null;
-  if (c.source !== undefined) existing.source = c.source || null;
-  if (c.origin !== undefined) existing.origin = c.origin || null;
-  if (c.preview !== undefined) existing.preview = c.preview || null;
-  // Conversation-management flags are authoritative from the
-  // server on every list — always overwrite (unlike title/preview
-  // which we only backfill) so a pin/archive/group change made in
-  // another tab propagates here on the next list.
-  if (c.pinned !== undefined) existing.pinned = !!c.pinned;
-  if (c.archived !== undefined) existing.archived = !!c.archived;
-  if (c.group !== undefined) existing.group = c.group || "";
-  if (c.status !== undefined) {
-    existing.status = c.status || undefined;
-  } else if (useSessionStore.getState().runningTasks[c.id]) {
-    // Preserve live status across cold-cache / partial hydration when a turn runs.
-    existing.status = existing.status || undefined;
-  }
-  if (c.unread !== undefined) existing.unread = !!c.unread && !unreadOnScreen(c.id);
-  if (c.sort_at !== undefined) existing.sort_at = c.sort_at || 0;
-  if (c.sort_since !== undefined) existing.sort_since = c.sort_since || 0;
-  existing.not_converted = c.not_converted || undefined;
-  if (c.project !== undefined) existing.project = c.project || "";
-  if (c.project_id !== undefined) existing.project_id = c.project_id;
-  if (c.machine_id !== undefined) existing.machine_id = c.machine_id || null;
-  if (c.agent_id) existing.agent_id = c.agent_id;
-  if (c.created_at != null && existing.created_at == null) {
-    existing.created_at = c.created_at;
-  }
-  if (c.updated_at != null) existing.updated_at = c.updated_at;
-  if (c.title && !existing.title) existing.title = c.title;
-  return conversationSummary(existing);
+/** The one place that takes a row of the server: it is whole, and stands in the
+ *  place of the one held. Two things only this page knows: how the files stand to
+ *  the branch, and that the conversation is on screen. */
+function takeRow(row: SessionRow): ConvSummary {
+  return conversationSummary({
+    ...row,
+    workspace_alignment: useSessionStore.getState().conversations[row.id]?.workspace_alignment,
+    unread: !!row.unread && !unreadOnScreen(row.id),
+  });
 }
 
 /** The first send of a New chat lost its answer, and now the server lists the
@@ -163,8 +129,7 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
   if (meta?.append) {
     const listMeta = {
       loadingMoreSessions: false,
-      ...(typeof meta.archived_count === "number" ? { archivedCount: meta.archived_count } : {}),
-      ...(typeof meta.total_active === "number" ? { totalActive: meta.total_active } : {}),
+      counts: meta.counts,
       ...(meta.project_id
         ? {
             projectPage: {
@@ -179,7 +144,7 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
           }),
     };
     useSessionStore.getState().mergeConversations(
-      rows.filter((c) => c?.id).map((c) => mergedRow(held[c.id], c)),
+      rows.filter((c) => c?.id).map(takeRow),
       listMeta,
     );
     keepListForNextStart();
@@ -200,19 +165,12 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
     return hasMore && cursor != null && (conv.updated_at || conv.created_at || 0) <= cursor;
   });
   const convs = new Map(kept.map((conv) => [conv.id, conv]));
-  for (const c of rows) if (c?.id) convs.set(c.id, mergedRow(convs.get(c.id), c));
+  for (const c of rows) if (c?.id) convs.set(c.id, takeRow(c));
 
   if (!meta?.from_cache) {
     const archivedLoaded = meta?.include_archived !== undefined ? !!meta.include_archived : true;
-    const archivedCount = typeof meta?.archived_count === "number"
-      ? meta.archived_count
-      : rows.filter((c) => !!c.archived).length;
-    const totalActive = typeof meta?.total_active === "number"
-      ? meta.total_active
-      : [...convs.values()].filter((c) => !c.archived).length;
     useSessionStore.getState().setConversations([...convs.values()], {
-      archivedCount,
-      totalActive,
+      counts: meta?.counts,
       archivedLoaded,
       hasMoreSessions: hasMore,
       nextSessionsCursor: cursor,
@@ -289,62 +247,13 @@ export function handleArchiveSyncState(
   }
 }
 
-/** Patch (or insert when full summary is provided) a single conversation
- *  from a ``session_updated`` frame so activity bumps and edits reflect
- *  immediately without a full re-list. */
-export function handleSessionUpdated(data: (Partial<SessionRow> & { id?: string }) | null): void {
-  if (!data || !data.id) return;
-  const held = useSessionStore.getState().conversations[data.id];
-  if (!held) {
-    // Allow full summary upserts (new session created, remote session bumped,
-    // or deep-link hydration) to insert into the list without a full broadcast.
-    if (typeof data.title !== "string" && data.created_at == null && data.updated_at == null) {
-      return;
-    }
-    useSessionStore.getState().upsertConversation(conversationSummary({
-      ...data,
-      title: data.title || data.id,
-      created_at: data.created_at ?? data.updated_at ?? 0,
-      updated_at: data.updated_at ?? data.created_at ?? 0,
-      unread: !!data.unread && !unreadOnScreen(data.id),
-    }));
-    keepListForNextStart();
-    if ("status" in data) reconcileSessionStatusWithRunningTask(data.id, data.status);
-    readListedDraft(data.id);
-    return;
-  }
-
-  const existing: Record<string, unknown> = { ...held };
-  if (typeof data.title === "string") existing.title = data.title;
-  if (data.pinned !== undefined) existing.pinned = !!data.pinned;
-  if (data.archived !== undefined) existing.archived = !!data.archived;
-  if (data.group !== undefined) existing.group = data.group || "";
-  if (data.status !== undefined) existing.status = data.status || undefined;
-  if (data.unread !== undefined) existing.unread = !!data.unread && !unreadOnScreen(data.id);
-  if (data.sort_at !== undefined) existing.sort_at = data.sort_at || 0;
-  if (data.sort_since !== undefined) existing.sort_since = data.sort_since || 0;
-  if (typeof data.agent_id === "string") existing.agent_id = data.agent_id;
-  if (data.created_at != null && (!existing.created_at || existing.created_at === 0)) {
-    existing.created_at = data.created_at;
-  }
-  if (data.updated_at != null) existing.updated_at = data.updated_at;
-  if (data.project !== undefined) existing.project = data.project || "";
-  if (data.project_id !== undefined) existing.project_id = data.project_id;
-  if (data.machine_id !== undefined) existing.machine_id = data.machine_id || null;
-  if (data.harness !== undefined) existing.harness = data.harness || null;
-  if (data.model !== undefined) existing.model = data.model || null;
-  if (data.channel !== undefined) existing.channel = data.channel || null;
-  if (data.account_id !== undefined) existing.account_id = data.account_id || null;
-  if (data.peer !== undefined) existing.peer = data.peer || null;
-  if (data.peer_display !== undefined) existing.peer_display = data.peer_display || null;
-  if (data.source !== undefined) existing.source = data.source || null;
-  if (data.origin !== undefined) existing.origin = data.origin || null;
-  if (data.preview !== undefined) existing.preview = data.preview || null;
-
-  useSessionStore.getState().upsertConversation(conversationSummary(existing));
+/** A conversation's row as it is now, the moment it changed. */
+export function handleSessionUpdated(row: SessionRow | null): void {
+  if (!row?.id) return;
+  useSessionStore.getState().upsertConversation(takeRow(row));
   keepListForNextStart();
-  if ("status" in data) reconcileSessionStatusWithRunningTask(data.id, data.status);
-  readListedDraft(data.id);
+  reconcileSessionStatusWithRunningTask(row.id, row.status);
+  readListedDraft(row.id);
 }
 
 let projectsChangedQueued = false;
@@ -356,8 +265,7 @@ export const sessionListFrames: FrameHandlers = {
       append?: boolean;
       has_more?: boolean;
       next_cursor?: number | null;
-      archived_count?: number;
-      total_active?: number;
+      counts?: ConversationCounts;
       include_archived?: boolean;
       project_id?: string | null;
     };
@@ -365,8 +273,7 @@ export const sessionListFrames: FrameHandlers = {
       append: envelope.append,
       has_more: envelope.has_more,
       next_cursor: envelope.next_cursor,
-      archived_count: envelope.archived_count,
-      total_active: envelope.total_active,
+      counts: envelope.counts,
       include_archived: envelope.include_archived,
       project_id: envelope.project_id,
     });
@@ -377,6 +284,9 @@ export const sessionListFrames: FrameHandlers = {
   },
   session_updated: ({ data: d }) => {
     handleSessionUpdated((d ?? null) as never);
+  },
+  session_counts: ({ data: d }) => {
+    useSessionStore.getState().setSessionsListMeta({ counts: d as unknown as ConversationCounts });
   },
   archive_sync_state: ({ data: d }) => {
     handleArchiveSyncState((d ?? null) as never);

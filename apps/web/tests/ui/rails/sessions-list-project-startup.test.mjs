@@ -123,8 +123,6 @@ test('project mode waits for list_projects instead of flashing all sessions flat
           name: 'Alpha',
           path: '/a',
           is_default: false,
-          session_count: 2,
-          unarchived_session_count: 2,
         },
       ],
     });

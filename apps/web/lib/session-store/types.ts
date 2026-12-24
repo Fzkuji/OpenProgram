@@ -198,6 +198,14 @@ export interface ConvSummary {
   };
 }
 
+/** The server's counts of the whole list (`list_counts`). */
+export interface ConversationCounts {
+  active: number;
+  archived: number;
+  /** The active ones of each project, by its id; every project is there. */
+  projects: Record<string, number>;
+}
+
 export interface RunningTask {
   session_id: string;
   branch_id?: string;

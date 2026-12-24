@@ -47,7 +47,7 @@ installLoader({
     "/lib/net/ws/ws-request.ts":
       "export const wsRequest = async (action) => (action === 'list_projects' ? (globalThis.__projectsReply?.() ?? null) : null); export const wsListen = () => () => {}; export const wsFire = () => true;",
     "/lib/session-store/index.ts":
-      "export const useSessionStore = (selector) => selector(globalThis.__testSessionStore ?? { conversations: {}, archivedCount: 0, archivedLoaded: true }); useSessionStore.subscribe = () => () => {}; useSessionStore.getState = () => (globalThis.__testSessionStore ?? { conversations: {}, archivedCount: 0, archivedLoaded: true });",
+      "export const useSessionStore = (selector) => selector(globalThis.__testSessionStore ?? { conversations: {}, counts: null, archivedLoaded: true }); useSessionStore.subscribe = () => () => {}; useSessionStore.getState = () => (globalThis.__testSessionStore ?? { conversations: {}, counts: null, archivedLoaded: true });",
     "/lib/keybindings/use-keybindings.ts": "export const useShortcutLabel = () => ''; export const useShortcutCaps = () => '';",
   },
 });
@@ -86,12 +86,12 @@ afterEach(() => {
 });
 
 const PROJECTS = [
-  { id: "home", name: "Home", path: "/Users/me", is_default: true, session_count: 0, status: "active" },
-  { id: "l1", name: "OpenProgram", path: "/Users/me/Work/OpenProgram", is_default: false, machine_id: "local", session_count: 0, status: "active" },
-  { id: "l2", name: "OpenProgram", path: "/Users/me/Lab/OpenProgram", is_default: false, machine_id: "local", session_count: 0, status: "active" },
-  { id: "r1", name: "OpenProgram", path: "/Users/studio/Code/OpenProgram", is_default: false, machine_id: "mac-studio", session_count: 0, status: "active" },
+  { id: "home", name: "Home", path: "/Users/me", is_default: true, status: "active" },
+  { id: "l1", name: "OpenProgram", path: "/Users/me/Work/OpenProgram", is_default: false, machine_id: "local", status: "active" },
+  { id: "l2", name: "OpenProgram", path: "/Users/me/Lab/OpenProgram", is_default: false, machine_id: "local", status: "active" },
+  { id: "r1", name: "OpenProgram", path: "/Users/studio/Code/OpenProgram", is_default: false, machine_id: "mac-studio", status: "active" },
   // A peer of the mesh: Settings does not list it, its projects carry its name.
-  { id: "@node-9/p1", name: "OpenProgram", path: "/srv/OpenProgram", is_default: false, machine_id: "node-9", machine_name: "Linux Rig", session_count: 0, status: "active" },
+  { id: "@node-9/p1", name: "OpenProgram", path: "/srv/OpenProgram", is_default: false, machine_id: "node-9", machine_name: "Linux Rig", status: "active" },
 ];
 const LOCAL_ONLY = PROJECTS.slice(0, 3);
 const parents = machineNamePrefixes(PROJECTS);

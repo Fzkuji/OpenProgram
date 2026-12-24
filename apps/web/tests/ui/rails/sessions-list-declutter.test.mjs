@@ -15,7 +15,7 @@ const dir = scratchDir(web, 'sessions-declutter');
 const stubs = {
   'next/navigation': 'export const usePathname=()=>"/s/c0"; export const useRouter=()=>({push(){},replace(){}});',
   '@/lib/nav/use-app-router': 'export const useAppRouter=()=>({push(){},replace(){}});',
-  '@/lib/net/ws/ws-request': 'export async function wsRequest(){ return {projects: [{id:"p1",name:"Alpha",path:"/a",is_default:false,session_count:12,unarchived_session_count:12}]}; } export const wsFire=()=>{}; export const wsListen=()=>()=>{};',
+  '@/lib/net/ws/ws-request': 'export async function wsRequest(){ return {projects: [{id:"p1",name:"Alpha",path:"/a",is_default:false}]}; } export const wsFire=()=>{}; export const wsListen=()=>()=>{};',
 };
 
 async function setup() {
@@ -88,7 +88,7 @@ test('project mode truncates to 8 rows while exempting active/pinned/unread, and
     pinned: false,
     project_id: 'p1',
   }));
-  useSessionStore.getState().setConversations(convs, { totalActive: 300, archivedCount: 5 });
+  useSessionStore.getState().setConversations(convs, { counts: { active: 300, archived: 5, projects: { p1: 12 } } });
   useSessionStore.setState({ currentSessionId: 'c11' });
   setRecentsView({ groupBy: 'project', status: 'active', source: 'all' });
 

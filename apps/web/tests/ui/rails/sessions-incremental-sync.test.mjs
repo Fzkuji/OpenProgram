@@ -18,7 +18,7 @@ async function loadBundle() {
     stdin: {
       contents: [
         "export { useSessionStore } from '@/lib/session-store';",
-        "export { handleSessionsList, handleSessionUpdated } from '@/lib/net/ws/frames/session-list';",
+        "export { handleSessionsList, handleSessionUpdated, sessionListFrames } from '@/lib/net/ws/frames/session-list';",
         "export { recentConversations } from '@/lib/session-store/conversation-views';",
         "export { cacheSessionList, cachedSessionList, MAX_CACHED_SESSIONS } from '@/lib/mobile/session-list-cache';",
       ].join('\n'),
@@ -69,24 +69,21 @@ test('Telegram-style pagination, incremental upsert, and cache cap', async () =>
       { id: 's1', title: 'First', updated_at: 200, archived: false },
       { id: 's2', title: 'Second', updated_at: 100, archived: false },
     ],
-    { append: false, has_more: true, next_cursor: 100, archived_count: 12, include_archived: false },
+    { append: false, has_more: true, next_cursor: 100, include_archived: false },
   );
   let state = useSessionStore.getState();
-  assert.equal(state.archivedCount, 12);
   assert.equal(state.archivedLoaded, false);
   assert.equal(state.hasMoreSessions, true);
   assert.equal(state.nextSessionsCursor, 100);
-  const v1 = state.membershipVersion;
 
-  // 2. Page 2 (append=true) merges without dropping page 1 and bumps membershipVersion
+  // 2. Page 2 (append=true) merges without dropping page 1
   handleSessionsList(
     [{ id: 's3', title: 'Older', updated_at: 50, archived: false }],
-    { append: true, has_more: false, next_cursor: null, archived_count: 12 },
+    { append: true, has_more: false, next_cursor: null },
   );
   state = useSessionStore.getState();
   assert.deepEqual(Object.keys(state.conversations).sort(), ['s1', 's2', 's3']);
   assert.equal(state.hasMoreSessions, false);
-  assert.ok(state.membershipVersion > v1);
 
   // 3. Re-receiving Page 1 (with has_more=true, next_cursor=100) preserves Page 2 (ts <= 100)
   handleSessionsList(
@@ -94,35 +91,30 @@ test('Telegram-style pagination, incremental upsert, and cache cap', async () =>
       { id: 's1', title: 'First', updated_at: 200, archived: false },
       { id: 's2', title: 'Second', updated_at: 100, archived: false },
     ],
-    { append: false, has_more: true, next_cursor: 100, archived_count: 12, include_archived: false },
+    { append: false, has_more: true, next_cursor: 100, include_archived: false },
   );
   assert.deepEqual(Object.keys(useSessionStore.getState().conversations).sort(), ['s1', 's2', 's3']);
 
-  // 4. Single-row session_updated inserts unknown session AND bumps existing updated_at without changing membershipVersion
-  const vBeforeUpdate = useSessionStore.getState().membershipVersion;
+  // 4. Single-row session_updated inserts an unknown session and replaces the row of a held one
   handleSessionUpdated({ id: 's2', updated_at: 300, title: 'Second Renamed' });
   state = useSessionStore.getState();
   assert.equal(state.conversations.s2.updated_at, 300);
   assert.equal(state.conversations.s2.title, 'Second Renamed');
-  assert.equal(state.membershipVersion, vBeforeUpdate, 'updating fields does not bump membershipVersion');
 
   handleSessionUpdated({ id: 's4', title: 'Brand New', created_at: 400, updated_at: 400, project: 'Home' });
   state = useSessionStore.getState();
   assert.equal(state.conversations.s4.title, 'Brand New');
-  assert.ok(state.membershipVersion > vBeforeUpdate, 'inserting new session bumps membershipVersion');
 
-  // 5. Archiving and deleting adjust archivedCount and drop deleted entries
-  for (const id of ['s1', 's2']) handleSessionUpdated({ id, archived: true, unread: true });
+  // 5. An archived conversation is held, a deleted one is not
+  for (const id of ['s1', 's2']) handleSessionUpdated({ id, title: id, archived: true, unread: true });
   state = useSessionStore.getState();
   assert.equal(state.conversations.s1.archived, true);
   assert.equal(state.conversations.s2.archived, true);
   assert.equal(state.conversations.s1.unread, true);
   assert.equal(state.conversations.s2.unread, true);
-  assert.equal(state.archivedCount, 14);
 
   useSessionStore.getState().removeConversation('s1');
   assert.equal(useSessionStore.getState().conversations.s1, undefined);
-  assert.equal(useSessionStore.getState().archivedCount, 13);
 
   // 6. Desktop/Web cache takes the newest active conversations (recentConversations), strips volatile/heavy
   // fields, and caps at MAX_CACHED_SESSIONS
@@ -148,23 +140,33 @@ test('Telegram-style pagination, incremental upsert, and cache cap', async () =>
   assert.equal('graph' in cached[0], false);
 });
 
-test('the totals follow single changes while older pages are not loaded', async () => {
-  const { useSessionStore, handleSessionsList, handleSessionUpdated } = await loadBundle();
+test('the counts are the ones the server sent, whatever rows are held', async () => {
+  const { useSessionStore, handleSessionsList, handleSessionUpdated, sessionListFrames } = await loadBundle();
   useSessionStore.getState().clearConversations();
-  const totals = () => [useSessionStore.getState().totalActive, useSessionStore.getState().archivedCount];
-  handleSessionsList(
-    [{ id: 't1', title: 'One', created_at: 150, updated_at: 200 }, { id: 't2', title: 'Two', created_at: 120, updated_at: 180 }],
-    { append: false, has_more: true, next_cursor: 100, archived_count: 5, total_active: 250, include_archived: false },
-  );
-  assert.deepEqual(totals(), [250, 5]);
+  const counts = () => useSessionStore.getState().counts;
+  assert.equal(counts(), null, 'nothing is counted before the server has said it');
+  const page = { append: false, has_more: true, next_cursor: 100, include_archived: false };
+  handleSessionsList([{ id: 't1', title: 'One', created_at: 150, updated_at: 200 }],
+    { ...page, counts: { active: 250, archived: 5, projects: { p1: 3 } } });
+  const first = counts();
+  // A new one, one of an older page, an archived one that was not held, a deletion: none is counted here.
   handleSessionUpdated({ id: 'new', title: 'New', created_at: 300, updated_at: 300 });
-  assert.deepEqual(totals(), [251, 5], 'a new conversation counts');
-  handleSessionUpdated({ id: 'new', title: 'Renamed', updated_at: 310 });
-  handleSessionUpdated({ id: 'old', title: 'Old', created_at: 40, updated_at: 320 });
-  assert.deepEqual(totals(), [251, 5], 'one of an older page is in the total already');
-  handleSessionUpdated({ id: 't1', archived: true });
-  for (const id of ['t1', 't2']) handleSessionUpdated({ id, archived: true });
-  assert.deepEqual(totals(), [249, 7]);
-  for (const id of ['t1', 'new', 'unknown']) useSessionStore.getState().removeConversation(id);
-  assert.deepEqual(totals(), [248, 6]);
+  handleSessionUpdated({ id: 'old', title: 'Old', created_at: 40, updated_at: 320, archived: true });
+  handleSessionUpdated({ id: 't1', title: 'One', created_at: 150, updated_at: 200, archived: true });
+  useSessionStore.getState().removeConversation('new');
+  assert.equal(counts(), first);
+  handleSessionsList([], { ...page, append: true, counts: { active: 250, archived: 5, projects: { p1: 3 } } });
+  assert.equal(counts(), first, 'the same counts again are no change');
+  sessionListFrames.session_counts({ data: { active: 249, archived: 6, projects: { p1: 2 } } });
+  assert.deepEqual(counts(), { active: 249, archived: 6, projects: { p1: 2 } });
+});
+
+test('a row takes the place of the one held, but for what only the page knows', async () => {
+  const { useSessionStore, handleSessionUpdated } = await loadBundle();
+  const held = () => useSessionStore.getState().conversations.c;
+  handleSessionUpdated({ id: 'c', title: 'First', preview: 'hello', channel: 'telegram', project_id: 'p1', updated_at: 1 });
+  useSessionStore.getState().upsertConversation({ ...held(), workspace_alignment: { status: 'mismatch' } });
+  handleSessionUpdated({ id: 'c', title: 'Second', updated_at: 2 });
+  assert.deepEqual([held().title, held().preview, held().channel, held().project_id], ['Second', null, undefined, undefined]);
+  assert.deepEqual(held().workspace_alignment, { status: 'mismatch' });
 });

@@ -31,18 +31,25 @@ def world(tmp_path, monkeypatch):
     store = SessionStore(tmp_path / "projects")
     monkeypatch.setattr(session_database, "default_db", lambda: store)
     frames: list[dict] = []
-    monkeypatch.setattr(server, "_broadcast", lambda frame, **_: frames.append(json.loads(frame)))
+    others: list[dict] = []     # the counts, and that there are other projects
+
+    def broadcast(text: str, **_) -> None:
+        frame = json.loads(text)
+        (others if frame["type"] in ("session_counts", "projects_changed") else frames).append(frame)
+
+    monkeypatch.setattr(server, "_broadcast", broadcast)
     sender = listing.ListSender()
     sender.tell()
 
     def told() -> list[tuple]:
         frames.clear()
+        others.clear()
         sender.tell()
         return [("gone", frame["session_id"]) if frame["type"] == "session_deleted" else
                 (frame["data"]["id"], frame["data"]["status"], (frame["data"]["last"] or {}).get("text"))
                 for frame in frames if frame["type"] in ("session_updated", "session_deleted")]
 
-    store.told, store.frames = told, frames
+    store.told, store.frames, store.others = told, frames, others
     yield store
     sender.close()
     store.close()
@@ -209,6 +216,61 @@ def test_what_is_out_of_reach_leaves_the_list_and_is_not_told_as_deleted(world, 
     assert world.told() == [] and [row["id"] for row in world.frames[0]["data"]] == ["b"]
     links._forget("studio")
     assert world.told() == [] and [frame["data"] for frame in world.frames] == [[]]
+
+
+def test_the_counts_are_those_of_the_whole_list_after_every_kind_of_change(world, studio, tmp_path):
+    from openprogram.interfaces.server.websocket_actions.project import _projects_snapshot
+    from openprogram.state.store.project import project_store
+
+    def counted(*, projects_differ: bool = False) -> dict:
+        """What the sender says about the counts, which the lists of conversations and of projects say too."""
+        world.told()
+        assert [frame["type"] for frame in world.others] == ["projects_changed"] * projects_differ + ["session_counts"]
+        counts = world.others[-1]["data"]
+        page = listing.build_sessions_page()
+        assert page["counts"] == counts
+        active = [row for row in page["rows"] if not row.get("archived")]
+        assert (counts["active"], counts["archived"]) == (len(active), len(page["rows"]) - len(active))
+        of = [row["project_id"] if row["project_id"] in counts["projects"] else "default" for row in active]
+        assert counts["projects"] == {id: of.count(id) for id in counts["projects"]}
+        projects = _projects_snapshot(None)["projects"]
+        assert {p["id"]: p["unarchived_session_count"] for p in projects} == counts["projects"]
+        return counts["projects"]
+
+    assert counted(projects_differ=True) == {"default": 0, "@studio/home": 2}
+    work = tmp_path / "work"
+    work.mkdir()
+    for id in ("one", "two"):
+        world.create_session(id, "main", title=id, project_path=str(work))
+    project = project_store.project_for_session("one").id
+    assert counted(projects_differ=True)[project] == 2
+    world.update_session("one", archived=True)
+    assert counted()[project] == 1
+    world.assign_project("two", "default")
+    assert (counts := counted())[project] == 0 and counts["default"] == 1
+    # The one here counts for the conversation of the same id there; its deletion brings that one back.
+    world.create_session("a", "main", title="Here")
+    assert (counts := counted())["@studio/home"] == 1 and counts["default"] == 2
+    world.delete_session("a")
+    assert counted()["@studio/home"] == 2
+    assert studio("session_updated", {"id": "b", "archived": True}) and counted()["@studio/home"] == 1
+    # What no list shows is not counted, and no step of a turn says the counts again.
+    world.create_session("untitled", "main")
+    world.create_session("secret", "main", title="Private", private=True)
+    world.update_session("two", status="running")
+    world.told()
+    assert world.others == []
+
+
+def test_a_catalog_that_cannot_be_read_is_an_error_and_no_empty_projects(world, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.project import _projects_snapshot
+
+    def closed(self):
+        raise StoreError("busy")
+
+    monkeypatch.setattr(Catalog, "shown_by_project", closed)
+    snapshot = _projects_snapshot(None)
+    assert (snapshot["status"], snapshot["projects"]) == ("error", None)
 
 
 def test_the_thread_tells_after_a_signal(world):

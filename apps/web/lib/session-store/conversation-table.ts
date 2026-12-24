@@ -79,14 +79,13 @@ function sameRow(a: ConvSummary, b: ConvSummary): boolean {
 }
 
 /** Puts `rows` in the table and takes `removed` out of it. Returns whether
- *  anything changed, and whether a conversation came or went. */
+ *  anything changed. */
 export function writeConversations(
   table: ConversationTable, rows: readonly ConvSummary[], removed: readonly string[] = [],
-): { changed: boolean; membership: boolean } {
+): boolean {
   const held = table as Record<string, ConvSummary>;
   const log = logOf(table);
   const start = log.version;
-  let membership = false;
   const note = (change: ConversationChange) => {
     log.changes.push(change);
     log.version += 1;
@@ -94,42 +93,15 @@ export function writeConversations(
   for (const after of rows) {
     const before = held[after.id];
     if (before && sameRow(before, after)) continue;
-    if (!before) membership = true;
     held[after.id] = after;
     note({ id: after.id, before, after });
   }
   for (const id of removed) {
     const before = held[id];
     if (!before) continue;
-    membership = true;
     delete held[id];
     note({ id, before });
   }
   if (log.changes.length > LOG_LIMIT * 2) log.changes = log.changes.slice(-LOG_LIMIT);
-  return { changed: log.version !== start, membership };
-}
-
-/** The server's totals after a change of single rows, computed before it is written.
- *
- *  The sidebar holds only the newest pages, so the totals cannot be counted from
- *  the rows held. A row that is not held is new only when it was created after the
- *  last page read ends; an older one is in the totals already. */
-export function totalsAfter(
-  state: { conversations: ConversationTable; totalActive: number; archivedCount: number;
-    hasMoreSessions: boolean; nextSessionsCursor: number | null },
-  rows: readonly ConvSummary[], removed: readonly string[] = [],
-): { totalActive?: number; archivedCount?: number } {
-  let active = 0, archived = 0;
-  const count = (row: ConvSummary, by: number) => { if (row.archived) archived += by; else active += by; };
-  for (const row of rows) {
-    const held = state.conversations[row.id];
-    if (held) count(held, -1);
-    else if (state.hasMoreSessions && (row.created_at || 0) <= (state.nextSessionsCursor ?? 0)) continue;
-    count(row, 1);
-  }
-  for (const id of new Set(removed)) if (state.conversations[id]) count(state.conversations[id], -1);
-  return {
-    ...(active ? { totalActive: Math.max(0, state.totalActive + active) } : {}),
-    ...(archived ? { archivedCount: Math.max(0, state.archivedCount + archived) } : {}),
-  };
+  return log.version !== start;
 }

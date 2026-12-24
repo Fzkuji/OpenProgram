@@ -56,6 +56,8 @@ SOURCES = "source"
 _PATIENCE, _ASK_AGAIN = 1.0, 10.0
 #: Begins the facts of the file that name a conversation :meth:`Catalog.to_check`.
 _CHECK = "check/"
+#: A row the lists of the clients show: one with neither title nor message is in none.
+_SHOWN_ROW = "listed=1 AND (trim(title, ' \t\r\n')<>'' OR trim(preview, ' \t\r\n')<>'')"
 #: A row that is gone is still named to who asks for changes, this long.
 _GONE_FOR = 30 * 86_400_000
 
@@ -304,6 +306,15 @@ CREATE INDEX document_named ON document(name, open)
         """How many of them there are."""
         where, values = _listed(project=project, archived=archived)
         return self.ask(lambda db: db.execute(f"SELECT count(*) FROM conversation WHERE {where}", values).fetchone()[0])
+
+    def shown(self) -> set[str]:
+        """The ids the lists of the clients show, the archived ones too."""
+        return self.ask(lambda db: {id for id, in db.execute(f"SELECT id FROM conversation WHERE {_SHOWN_ROW}")})
+
+    def shown_by_project(self) -> list[tuple[str | None, bool, int]]:
+        """How many of :meth:`shown` name each project: ``(project, archived, how many)``."""
+        return self.ask(lambda db: [(project, bool(archived), n) for project, archived, n in db.execute(
+            f"SELECT project, archived, count(*) FROM conversation WHERE {_SHOWN_ROW} GROUP BY project, archived")])
 
     def owners(self) -> dict[str, str | None]:
         """The project each conversation names, a draft too, newest activity first."""

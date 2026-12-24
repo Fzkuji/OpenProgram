@@ -305,7 +305,6 @@ async def test_search_messages_includes_remote_titles_and_mixed_batch_partitions
     monkeypatch.setattr("openprogram.interfaces.server.server._sessions_lock", __import__("threading").Lock())
     monkeypatch.setattr("openprogram.interfaces.server.server._sessions", {})
     monkeypatch.setattr("openprogram.interfaces.server.server._broadcast", lambda *_a, **_k: None)
-    monkeypatch.setattr(batch, "_projects_changed", lambda *_a, **_k: None)
     monkeypatch.setattr(batch, "_close_browser_tabs", lambda *_a, **_k: None)
     monkeypatch.setattr("openprogram.runtime.conversation.always_on.runtime.archive_changed", lambda *_a, **_k: None)
     monkeypatch.setattr("openprogram.runtime.harnesses.archive_sync.schedule_sync", lambda *_a, **_k: None)

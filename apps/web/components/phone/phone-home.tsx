@@ -46,7 +46,7 @@ import { armNativePress, nativeMenus } from "@/lib/mobile/native-menu";
 import { navigate } from "@/lib/nav/navigate";
 import { projectTitles } from "@/lib/projects/duplicate-names";
 import { listSessionProjects } from "@/lib/projects/list-projects";
-import { projectChatCount, projectGroups, type ProjectGroupSource } from "@/lib/projects/project-groups";
+import { projectGroups, type ProjectGroupSource } from "@/lib/projects/project-groups";
 import { useSessionStore } from "@/lib/session-store";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { openNewChat, prepareNewChat } from "@/lib/tabs/navigation/open-session";
@@ -98,21 +98,19 @@ function sameProjectList(a: ProjectGroupSource[] | null, b: ProjectGroupSource[]
       || x.logo_url !== y.logo_url
       || x.logo_version !== y.logo_version
       || x.machine_id !== y.machine_id
-      || x.unarchived_session_count !== y.unarchived_session_count
     ) return false;
   }
   return true;
 }
 
-/** The project registry, read again when chats come or go, a binding
- *  changes (`project-changed`) or the connection opens. */
+/** The project registry, read again when it or a binding changes
+ *  (`project-changed`) or the connection opens. */
 function useProjectsState(): { projects: ProjectGroupSource[]; loaded: boolean } {
   const [projects, setProjects] = useState<ProjectGroupSource[]>(() => {
     knownProjects ??= cachedProjects<ProjectGroupSource>();
     return knownProjects ?? [];
   });
   const [loaded, setLoaded] = useState<boolean>(() => knownProjects !== null);
-  const membershipVersion = useSessionStore((s) => s.membershipVersion);
   const open = useSessionStore((s) => s.wsStatus === "open");
   const read = useCallback(() => {
     void listSessionProjects<{ projects: ProjectGroupSource[]; session_id?: string | null }>("")
@@ -129,7 +127,7 @@ function useProjectsState(): { projects: ProjectGroupSource[]; loaded: boolean }
         setLoaded(true);
       });
   }, []);
-  useEffect(() => { if (open) read(); }, [open, membershipVersion, read]);
+  useEffect(() => { if (open) read(); }, [open, read]);
   useEffect(() => {
     window.addEventListener("project-changed", read);
     return () => window.removeEventListener("project-changed", read);
@@ -654,7 +652,8 @@ function mergeSearchRows(local: Row[], remote: Row[]): Row[] {
 
 function PhoneProjects() {
   const { t, text, locale } = useTranslation();
-  const { groups: all, projects } = useGroupsState();
+  const { groups: all } = useGroupsState();
+  const chatCounts = useSessionStore((s) => s.counts?.projects);
   const socket = useSessionStore((s) => s.wsStatus);
   const [query, setQuery] = useState("");
   const computer = mobileBridge()?.computer;
@@ -681,8 +680,7 @@ function PhoneProjects() {
   const projectRow = (group: (typeof groups)[number]) => {
     const title = group.displayName || text("Other", "其他");
     const baseName = group.name || title;
-    const count = projectChatCount(
-      group.registered ? projects.find((project) => project.id === group.id) : undefined, group.rows.length);
+    const count = chatCounts?.[group.id] ?? group.rows.length;
     return (
       <ListItem
         key={group.id}
@@ -800,7 +798,8 @@ function PhoneProject({ projectId }: { projectId: string }) {
   const project = projects.find((source) => group?.registered && source.id === group.id);
   const searchAside = useSearchAside(rows.length > 0);
   useReadAhead(group && liveFirst(group.rows));
-  const serverUnloaded = q ? 0 : projectChatCount(project, rows.length) - rows.length;
+  const chatCount = useSessionStore((s) => s.counts?.projects[projectId]) ?? rows.length;
+  const serverUnloaded = q ? 0 : Math.max(0, chatCount - rows.length);
   const hasMore = (!q && rows.length > shown.length) || serverUnloaded > 0;
 
   return (

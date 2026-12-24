@@ -26,15 +26,55 @@ def _project_names() -> Callable[[str | None], str]:
     return name
 
 
+def _linked_rows(local_ids: set[str]) -> list[dict]:
+    """The rows of the connected computers; a conversation of ``local_ids`` is one of this computer."""
+    from openprogram.interfaces.server.remote_machines.links import remote_session_rows
+    from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_session_rows
+
+    rows = remote_session_rows(local_ids)
+    return [*rows, *mesh_remote_session_rows(local_ids.union(row["id"] for row in rows))]
+
+
+def list_counts(projects: Iterable | None = None, *, local_only: bool = False) -> dict:
+    """How many conversations the list has: ``active``, ``archived``, and in ``projects`` the active ones of each
+    project. The one place that counts them; clients show what it says.
+
+    A conversation that names no project, or one that is not there, counts for the home project. ``projects`` is what
+    ``project_store.list_projects`` just gave, so that the file of each project is looked at once.
+    """
+    from openprogram.interfaces.server.websocket_actions.project import linked_projects
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.project import project_store as _ps
+
+    catalog = default_db().catalog
+    active = {_ps.DEFAULT_PROJECT_ID: 0, **{p.id: 0 for p in (_ps.list_projects() if projects is None else projects)}}
+    found = catalog.shown_by_project()
+    if not local_only:
+        active.update((project["id"], 0) for project in linked_projects(set()))
+        if linked := _linked_rows(set()):
+            here = catalog.shown()
+            found += [(row["project_id"], bool(row.get("archived")), 1) for row in linked if row["id"] not in here]
+    archived = 0
+    for project_id, is_archived, count in found:
+        if is_archived:
+            archived += count
+        else:
+            active[project_id if project_id in active else _ps.DEFAULT_PROJECT_ID] += count
+    return {"active": sum(active.values()), "archived": archived, "projects": active}
+
+
+def _with_counts(counts: dict) -> dict:
+    """``counts`` as a list carries them; a page of 1.16.1 that is still open reads the two totals."""
+    return {"counts": counts, "archived_count": counts["archived"], "total_active": counts["active"]}
+
+
 def _project_member_ids(project_id: str) -> set[str] | None:
     """The ids of a project's conversations, also of one on a linked computer; None when there is no such project."""
-    from openprogram.interfaces.server.remote_machines.links import remote_session_rows, split_project_key
-    from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_session_rows
+    from openprogram.interfaces.server.remote_machines.links import split_project_key
     from openprogram.state.store.project import project_store as _ps
 
     if split_project_key(project_id) is not None:
-        return {row["id"] for row in (*remote_session_rows(set()), *mesh_remote_session_rows(set()))
-                if row["project_id"] == project_id}
+        return {row["id"] for row in _linked_rows(set()) if row["project_id"] == project_id}
     return None if _ps.get_project(project_id) is None else set(_ps.conversation_ids(project_id))
 
 
@@ -164,6 +204,8 @@ class ListSender:
         self._asked: set[str] = set()
         #: The conversations this process runs, as they were last told.
         self._running: dict[str, dict] = {}
+        #: The counts told last, and with them which projects there are.
+        self._counts: dict = {}
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="session-list-sender", daemon=True).start()
@@ -189,12 +231,13 @@ class ListSender:
         from openprogram.interfaces.server import server as _s
         from openprogram.interfaces.server.remote_machines.links import out_of_reach, remote_session_rows
         from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
+        from openprogram.interfaces.server.websocket_actions.project import _projects_changed
         from openprogram.runtime.context.session_database import default_db
 
         self._note(self._signals.wait(0))
         asked, database = set(self._asked), default_db()
         if self._stamp is None:
-            self._stamp = database.catalog.latest()
+            self._stamp, self._counts = database.catalog.latest(), list_counts()
         changed = database.catalog.changes(self._stamp)
         rows, not_here, gone, running = [], [], [], {}
         project_name = _project_names()
@@ -223,6 +266,9 @@ class ListSender:
                 shorter = True      # not deleted: the list goes out without it, and a client keeps its draft
             elif session_id in deleted or (session_id in asked and not database.is_there(session_id)):
                 gone.append(session_id)
+        counts = list_counts() if rows or gone or shorter else self._counts
+        if counts["projects"].keys() != self._counts["projects"].keys():
+            _projects_changed()     # a conversation can bring its project with it
         many = len(rows) > _PAGE_ROWS
         if many or shorter:
             broadcast_sessions_list()
@@ -232,9 +278,11 @@ class ListSender:
             _s._broadcast(json.dumps({"type": "session_updated", "data": row, **machine}, default=str))
         for session_id in gone:
             _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
+        if counts != self._counts:
+            _s._broadcast(json.dumps({"type": "session_counts", "data": counts}))
         self._running = {id: row for id, row in self._running.items() if id not in looked_at} | running
         self._asked -= asked
-        self._stamp = changed.stamp
+        self._stamp, self._counts = changed.stamp, counts
 
 
 def broadcast_external_changes(session_ids: Iterable[str]) -> None:
@@ -278,9 +326,9 @@ def build_sessions_page(
 ) -> dict:
     """Build a full or Telegram-style cursor-paged session list payload.
 
-    Returns ``rows``, ``has_more``, ``next_cursor``, ``archived_count``,
-    and ``total_active``. Selects eligible rows before formatting details so
-    ordinary paged reads format only the rows actually returned.
+    Returns ``rows``, ``has_more``, ``next_cursor`` and ``counts``, those of the
+    whole list (``list_counts``). Selects eligible rows before formatting details
+    so ordinary paged reads format only the rows actually returned.
     """
     import heapq
     from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
@@ -288,8 +336,7 @@ def build_sessions_page(
     rows = _all_db_rows()
     members = _project_member_ids(project_id) if project_id else None
 
-    archived_count = 0
-    total_visible = 0
+    counts = list_counts(local_only=local_only)
     # Each candidate is ``(updated_at, -seq, row, is_local)`` so ``nlargest``
     # matches Python's stable descending sort on ``updated_at``.
     candidates: list[tuple[float, int, dict, bool]] = []
@@ -301,36 +348,21 @@ def build_sessions_page(
         sid = row["id"]
         if seen_ids is not None:
             seen_ids.add(sid)
-        total_visible += 1
-        is_archived = bool(row.get("archived"))
-        if is_archived:
-            archived_count += 1
-            if not include_archived:
-                continue
+        if row.get("archived") and not include_archived:
+            continue
         if members is not None and sid not in members:
             continue
         candidates.append((_row_ts(row), -seq, row, True))
         seq += 1
 
     if not local_only:
-        from openprogram.interfaces.server.remote_machines.links import remote_session_rows
-        from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_session_rows
-
-        legacy_rows = remote_session_rows(seen_ids)
-        seen_ids.update(str(r["id"]) for r in legacy_rows if r.get("id"))
-        for row in (*legacy_rows, *mesh_remote_session_rows(seen_ids)):
-            total_visible += 1
-            is_archived = bool(row.get("archived"))
-            if is_archived:
-                archived_count += 1
-                if not include_archived:
-                    continue
+        for row in _linked_rows(seen_ids):
+            if row.get("archived") and not include_archived:
+                continue
             if members is not None and row["id"] not in members:
                 continue
             candidates.append((row.get("updated_at") or 0, -seq, row, False))
             seq += 1
-
-    total_active = total_visible - archived_count
 
     def _materialize(selected: list[tuple[float, int, dict, bool]]) -> list[dict]:
         if not selected:
@@ -352,8 +384,7 @@ def build_sessions_page(
             "rows": _materialize(candidates),
             "has_more": False,
             "next_cursor": None,
-            "archived_count": archived_count,
-            "total_active": total_active,
+            "counts": counts,
         }
 
     clamped_limit = max(1, min(int(limit), 10_000))
@@ -410,8 +441,7 @@ def build_sessions_page(
             "rows": _materialize(selected),
             "has_more": has_more,
             "next_cursor": next_cursor,
-            "archived_count": archived_count,
-            "total_active": total_active,
+            "counts": counts,
         }
 
     older = [
@@ -431,8 +461,7 @@ def build_sessions_page(
         "rows": _materialize(selected),
         "has_more": has_more,
         "next_cursor": next_cursor,
-        "archived_count": archived_count,
-        "total_active": total_active,
+        "counts": counts,
     }
 
 
@@ -508,8 +537,7 @@ def broadcast_sessions_list() -> None:
         "data": page["rows"],
         "has_more": page["has_more"],
         "next_cursor": page["next_cursor"],
-        "archived_count": page["archived_count"],
-        "total_active": page["total_active"],
+        **_with_counts(page["counts"]),
         "include_archived": False,
         "broadcast": True,
     }, default=str))
@@ -578,8 +606,7 @@ async def handle_list_sessions(ws, cmd: dict):
         "append": bool(before_ts is not None or project_id is not None),
         "has_more": page["has_more"],
         "next_cursor": page["next_cursor"],
-        "archived_count": page["archived_count"],
-        "total_active": page["total_active"],
+        **_with_counts(page["counts"]),
         "include_archived": include_archived,
         "local_only": local_only,
         "project_id": project_id,

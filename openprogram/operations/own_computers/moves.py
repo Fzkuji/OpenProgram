@@ -18,7 +18,7 @@ from typing import Any, Optional
 
 from openprogram.host.machines import here
 
-from . import arrivals, conversation, departures, kept, project_files
+from . import answers, arrivals, conversation, departures, kept, project_files
 from .computer import Away, Computer, is_encrypted
 from .departures import CannotGo
 from .words import in_chinese
@@ -314,7 +314,7 @@ def _carry(move: dict[str, Any], stop: threading.Event) -> dict[str, Any]:
     last = -1 if move.get("files_changed") else int(move["arrived"].get("last") or -1)
     if going:
         left = departures.left(move_id, session_id, to=to, computer=other.name, machine_id=move["machine_id"], last_there=last)
-        departures.answers.conversations_changed([to], machine_id=move["machine_id"])
+        answers.went_to(to, move["machine_id"])
     else:
         # It is here, so there is nothing to stop any more.
         left = _again(threading.Event(), lambda: other.ask("POST", f"/departures/{move_id}/left", {

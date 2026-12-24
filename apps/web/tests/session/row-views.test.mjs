@@ -104,7 +104,6 @@ test("removing conversations leaves nothing of theirs, listed or not", async () 
   useSessionStore.setState(seeded);
   for (const id of all) useAppActivity.getState().set(id, { state: "tool" });
   useOtherBranchRuns.setState({ runs: Object.fromEntries(all.map((id) => [id, {}])), applied: Object.fromEntries(all.map((id) => [id, { frames: {} }])) });
-  const membership = store().membershipVersion;
   const remove = () => ["gone", "unlisted"].forEach((id) => store().removeConversation(id));
 
   remove();
@@ -113,7 +112,6 @@ test("removing conversations leaves nothing of theirs, listed or not", async () 
   assert.deepEqual(Object.keys(store().executionUpdateOrders), ["e-kept"]);
   assert.deepEqual(store().pendingDecisions.map((d) => d.sessionId), ["kept"]);
   assert.deepEqual([store().currentSessionId, store().activeChatKey], [null, null]);
-  assert.equal(store().membershipVersion, membership + 1);
   assert.deepEqual(Object.keys(useAppActivity.getState().bySession), ["kept"]);
   assert.deepEqual(Object.keys(useOtherBranchRuns.getState().runs), ["kept"]);
   assert.deepEqual(Object.keys(useOtherBranchRuns.getState().applied), ["kept"]);

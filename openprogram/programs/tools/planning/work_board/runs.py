@@ -367,17 +367,6 @@ def _new_conversation(project: Any, title: str, agent: str) -> tuple[str, str, s
     return session_id, agent_id, name
 
 
-def _show_conversation(session_id: str) -> None:
-    """The windows list the conversation at once."""
-    from openprogram.runtime import interface_link
-
-    try:
-        # The lists of projects say which conversations each one has.
-        interface_link.broadcast({"type": "projects_changed", "data": {}})
-    except Exception:  # noqa: BLE001 - the list shows it at its next read
-        _log.debug("conversation %s not announced", session_id, exc_info=True)
-
-
 def _begin_turn(project_id: str, board: ProjectWorkBoard, session_id: str, agent_id: str, text: str) -> str:
     """Start a turn of the board in a conversation; its execution id."""
     from openprogram.runtime.conversation.run_control.run_slot import RunSlotBusy
@@ -542,7 +531,6 @@ def _open(project: Any, board: ProjectWorkBoard, item: WorkItem, *, feedback: st
     board.edit_item(item_id, metadata={**old, "run": run})
     board.set_run(item_id, session_id=session_id, execution_id=execution_id)
     _begun(project.id, board, item_id)
-    _show_conversation(session_id)
     settle(project.id, board, board.get_item(item_id))
     tasks.changed(project.id)
     return tasks.item_of(board, item_id)
@@ -902,7 +890,6 @@ def _plan(project: Any, board: ProjectWorkBoard, goal: str, agent: str) -> str:
         board.save_settings({"coordinator": now or None})
         default_db().delete_session(session_id)
         raise
-    _show_conversation(session_id)
     tasks.changed(project_id)
     return session_id
 
