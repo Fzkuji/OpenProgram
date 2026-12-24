@@ -45,6 +45,8 @@ for _var in _host_guard.GIT_LOCATION_VARIABLES:
 # there is; the one that limits writing would run in its place on Windows.
 # tests/component/security/test_windows_write_limit.py turns it on.
 os.environ["OPENPROGRAM_WINDOWS_SANDBOX"] = "off"
+# No test starts Microsoft Office: Windows starts it outside the test, and it goes on with the user's licence and settings.
+os.environ["OPENPROGRAM_OFFICE_PROGRAMS"] = "off"
 
 from tests.support import patched_imports as _patched_imports  # noqa: E402
 

@@ -410,6 +410,22 @@ def test_an_office_program_that_hangs_ends_with_its_conversion(scripts, powerpoi
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Microsoft Office is automated on Windows")
+def test_an_office_program_that_goes_on_after_quit_is_ended(scripts, powerpoint, tmp_path, monkeypatch):
+    monkeypatch.setattr(scripts["convert"], "QUIT_S", 0.5)
+    process = powerpoint(
+        "$file = [pscustomobject]@{}; $file | Add-Member ScriptMethod SaveAs { Set-Content $args[0] 'new' }; "
+        "$file | Add-Member ScriptMethod Close { }; $file")
+    assert (tmp_path / "new.pptx").read_text().strip() == "new" and "quit" in (tmp_path / "log").read_text()
+    assert process.wait(timeout=5) is not None
+    assert list((tmp_path / "openprogram-office").iterdir()) == []
+
+
+def test_office_programs_can_be_switched_off(scripts, monkeypatch):
+    monkeypatch.setenv("OPENPROGRAM_OFFICE_PROGRAMS", "off")
+    assert scripts["convert"].microsoft_office() == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Microsoft Office is automated on Windows")
 def test_a_powerpoint_the_user_has_open_stays_open_with_its_settings(powerpoint, tmp_path):
     process = powerpoint(
         "$file = [pscustomobject]@{}; $file | Add-Member ScriptMethod SaveAs { throw 'no disk' }; "

@@ -25,6 +25,8 @@ import tempfile
 import zlib
 
 TIMEOUT_S = 180
+#: How long an Office program has to end after ``Quit``.
+QUIT_S = 10
 _WORD = {".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot", ".wps", ".rtf", ".odt", ".ott"}
 _EXCEL = {".xlsx", ".xlsm", ".xltx", ".xltm", ".xlsb", ".xls", ".xlt", ".et", ".ods", ".ots"}
 _POWERPOINT = {".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm", ".ppt", ".pot", ".pps", ".dps", ".odp", ".otp"}
@@ -91,8 +93,14 @@ if ($started.Count -eq 1) {
 try { $turn.ReleaseMutex() } catch { }
 $alerts = $app.DisplayAlerts; $macros = $app.AutomationSecurity
 """
+# A program can go on without a window after Quit. The record then stays, and end_leftovers ends it.
 _OFFICE_ENDED = """
-Remove-Item -LiteralPath $env:OFFICE_RECORD -ErrorAction SilentlyContinue
+$file = $table = $null
+try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app) } catch { }
+$app = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+$gone = $started.Count -ne 1
+if (-not $gone) { $gone = $started[0].WaitForExit([int]$env:OFFICE_QUITS) }
+if ($gone) { Remove-Item -LiteralPath $env:OFFICE_RECORD -ErrorAction SilentlyContinue }
 """
 # One that shows a window by now is in use: Word opens a document of the user in a program that runs already.
 _END_OFFICE = """
@@ -193,8 +201,11 @@ def browser() -> str:
 
 
 def microsoft_office() -> list[str]:
-    """The Microsoft Office programs of a Windows computer that can be automated."""
-    if sys.platform != "win32":
+    """The Microsoft Office programs of a Windows computer that can be automated.
+
+    None with ``OPENPROGRAM_OFFICE_PROGRAMS=off``, for a computer on which they must not be started.
+    """
+    if sys.platform != "win32" or os.environ.get("OPENPROGRAM_OFFICE_PROGRAMS", "").lower() == "off":
         return []
     import winreg
 
@@ -318,6 +329,7 @@ def _with_office(source: Path, target: Path, kind: str) -> None:
                     _powershell(_START_OFFICE + _OFFICE[kind] + _OFFICE_ENDED, {
                         "OFFICE_SOURCE": str(source), "OFFICE_TARGET": str(made), "OFFICE_KIND": kind,
                         "OFFICE_PROCESS": _PROCESSES[kind], "OFFICE_RECORD": record,
+                        "OFFICE_QUITS": str(int(QUIT_S * 1000)),
                         "OFFICE_MODERN": "" if target.suffix.lower() == ".pdf" else "1"})
                 if made.is_file():
                     shutil.copyfile(made, target)

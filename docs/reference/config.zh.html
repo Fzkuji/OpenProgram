@@ -85,6 +85,7 @@ openprogram config set ui.web_port 8101</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WEB_PORT</code></th><td>唯一 worker 端口（默认 18100）；低于命令行参数，高于已存偏好</td><td><code translate="no">openprogram/operations/worker/lifecycle.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_WEB</code></th><td><code translate="no">1</code>：worker 跳过前端构建检查，不提供 web UI</td><td><code translate="no">openprogram/operations/worker/runner.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_OFFICE_PROGRAMS</code></th><td><code translate="no">off</code>：转换旧版 Word、Excel、PowerPoint 文件或生成 PDF 时不启动 Microsoft Office；装有 LibreOffice 时改用它</td><td><code translate="no">openprogram/extensions/skills/builtin/office-files/scripts/convert.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_UTILITY_HOST</code></th><td><code translate="no">off</code>：<a href="design/runtime/operations/worker-processes.html#utility-host">辅助主机</a>的任务在 Worker 里运行，不另起进程</td><td><code translate="no">openprogram/operations/utility_host/service.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_BASE</code></th><td>文档挂载路径（默认 <code translate="no">/docs/</code>；须以 <code translate="no">/</code> 开头和结尾）。发布工作流把它设成网站地址里的路径</td><td><code translate="no">scripts/docs_site/build.py</code></td></tr>
 </tbody>
