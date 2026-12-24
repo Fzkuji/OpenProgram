@@ -30,7 +30,7 @@ def clean_remote_state(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: cfg)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(machines, "_remove_instances_later", lambda _machine_id: None)
-    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    monkeypatch.setattr(links, "_projects_changed", lambda: None)
     yield
     for machine_id in list(links._sessions) + list(links._projects):
         links._sessions.pop(machine_id, None)

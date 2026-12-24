@@ -9,6 +9,7 @@ import uuid
 import pytest
 
 from openprogram.interfaces.server import server
+from openprogram.interfaces.server.remote_machines import links
 from openprogram.interfaces.server.server_runtime import waiting
 from openprogram.interfaces.server.websocket_actions.session import batch, lifecycle, listing
 from openprogram.runtime.context import session_database
@@ -149,6 +150,65 @@ def test_more_changes_than_a_page_has_go_out_as_the_first_page(world, monkeypatc
     for n in range(3):
         world.create_session(f"chat-{n}", "main", title=f"Trip {n}")
     assert world.told() == [] and [frame["type"] for frame in world.frames] == ["sessions_list"]
+
+
+@pytest.fixture
+def studio(monkeypatch):
+    """A linked computer with two conversations; what one of its frames says is applied with the returned function."""
+    for name in ("_sessions", "_projects", "_owner", "_seen_owner", "_route"):
+        monkeypatch.setattr(links, name, {})
+    monkeypatch.setattr(links, "_ambiguous_ids", set())
+    links._store("studio", "projects", [{"id": "home", "is_default": True}])
+    links._store("studio", "sessions", [_there("a"), _there("b")])
+    return lambda type, data=None, **fields: links._take_frame("studio", {"type": type, "data": data, **fields})
+
+
+def _there(id: str, **fields) -> dict:
+    return {"id": id, "title": id, "project": "Home", "project_id": None, "status": "idle", "last": None, **fields}
+
+
+def test_a_linked_computer_is_told_in_whole_rows_whatever_its_frames_say(world, studio):
+    assert sorted(world.told()) == [("a", "idle", None), ("b", "idle", None)]
+    assert min(world.frames, key=lambda frame: frame["data"]["id"]) == {
+        "type": "session_updated", "machine_id": "studio",
+        "data": _there("a", project_id="@studio/home", machine_id="studio")}
+    assert studio("session_updated", {"id": "a", "status": "running"})
+    assert world.told() == [("a", "running", None)] and world.frames[0]["data"]["title"] == "a"
+    assert studio("sessions_batch_updated", {"ids": ["a", "b"], "patch": {"archived": True}})
+    assert sorted(id for id, *_ in world.told()) == ["a", "b"]
+    assert all(frame["data"]["archived"] and frame["data"]["title"] for frame in world.frames)
+    assert studio("session_updated", _there("c")) and world.told() == [("c", "idle", None)]
+    # What it says again changes nothing, and a part of a row that is not held here is asked for.
+    assert studio("session_updated", _there("c")) and world.told() == []
+    assert not studio("session_updated", {"id": "new", "status": "running"}) and world.told() == []
+    # Its next whole list is told as the difference to the copy.
+    links._store("studio", "sessions", [_there("b", archived=True), _there("c", title="Renamed"), _there("d")])
+    assert sorted(world.told()) == [("c", "idle", None), ("d", "idle", None), ("gone", "a")]
+    assert studio("session_deleted", session_id="b") and world.told() == [("gone", "b")]
+    assert studio("sessions_batch_deleted", {"session_ids": ["c", "d"]})
+    assert sorted(world.told()) == [("gone", "c"), ("gone", "d")]
+    # One that has no row because it is private is told once: another computer may tell the deletion back.
+    links.claim("private", "studio")
+    assert studio("session_deleted", session_id="private") and world.told() == [("gone", "private")]
+    assert studio("session_deleted", session_id="private") and world.told() == []
+
+
+def test_a_conversation_here_comes_before_one_of_the_same_id_there(world, studio):
+    world.create_session("a", "main", title="Here")
+    world.told()
+    assert studio("session_updated", {"id": "a", "status": "running"})
+    assert world.told() == [("a", "idle", None)] and "machine_id" not in world.frames[0]
+    world.delete_session("a")
+    assert world.told() == [("a", "running", None)] and world.frames[0]["machine_id"] == "studio"
+
+
+def test_what_is_out_of_reach_leaves_the_list_and_is_not_told_as_deleted(world, studio):
+    """A deletion would take the drafts and the open tabs of these conversations with it."""
+    world.told()
+    links._store("lab", "sessions", [_there("a")])      # two computers have one of this id
+    assert world.told() == [] and [row["id"] for row in world.frames[0]["data"]] == ["b"]
+    links._forget("studio")
+    assert world.told() == [] and [frame["data"] for frame in world.frames] == [[]]
 
 
 def test_the_thread_tells_after_a_signal(world):

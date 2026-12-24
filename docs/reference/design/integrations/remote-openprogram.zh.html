@@ -68,6 +68,8 @@
 <tr><th scope="row">哪些操作转给 A</th><td>凡是指向归属 A 的对话的 WebSocket 操作，都原样转给 A：打开、翻页、发送、插话、停止、确认、分支。规则按对话判断，以后新增的操作自动跟随，不用逐个加转发项</td></tr>
 <tr><th scope="row">执行命令</th><td>执行命令（回答、停止、暂停）只写执行编号，转给帧或待答问题里出现过这个执行的那台电脑；本机自己的执行除外</td></tr>
 <tr><th scope="row">列表</th><td><code translate="no">list_projects</code> 和 <code translate="no">list_sessions</code> 返回 B 的条目加上每台已连接机器的条目，每条带 <code translate="no">machine_id</code>；A 的项目 id 变为 <code translate="no">@&lt;机器&gt;/&lt;id&gt;</code>，对话行里的 <code translate="no">project_id</code> 也一样；没有写明项目，或写明的项目不在 A 的列表里时，用 A 的主目录项目。B 向 A 请求时带 <code translate="no">local_only</code>，所以两台互相配对的电脑不会把对方的列表再列回去。侧边栏像对 SSH 机器的项目那样分组，并显示机器的连接点</td></tr>
+<tr><th scope="row">保持 B 的列表最新</th><td>B 保存 A 发来的每一行，并按 A 的帧修改它：整行、一行的一部分，或一次多行（1.16.1 及更早的 Worker）。帧里只有一行的一部分而 B 没有这一行时，A 说列表变了时，以及每 60 秒，B 重新请求列表</td></tr>
+<tr><th scope="row">告知 B 的客户端</th><td><a href="../ui/sidebar/session-list-scale.zh.html#change">发送 B 自己列表的线程</a>为行有变化的每个对话发送整行，为 A 删除的每个对话发送删除。A 从 B 的列表移除，或两台计算机有相同 id 的对话时，改发不含这些行的第一页；客户端为它们输入的内容保留</td></tr>
 <tr><th scope="row">新建对话</th><td>建在项目所在的机器上。选 A 的项目就在 A 上新建</td></tr>
 <tr><th scope="row">移动对话</th><td>只在对话所在机器的项目之间移动。B 的对话不能移到 A 的项目：页面不提供这样的目标，B 也不转发这个请求，而是自己回答</td></tr>
 <tr><th scope="row">文件、@ 搜索、终端</th><td>通过 A 自己的接口在 A 上读取，就像通过 SSH 主机的 shell 读它的文件。第二步</td></tr>

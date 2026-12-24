@@ -42,7 +42,7 @@ def clean_links():
 
 @pytest.fixture
 def quiet(monkeypatch):
-    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    monkeypatch.setattr(links, "_projects_changed", lambda: None)
 
 
 def test_a_pairing_link_carries_every_address_and_round_trips():
@@ -115,9 +115,7 @@ def test_lists_merge_marked_with_the_machine_and_a_local_id_wins(quiet):
     assert links.owner_of("s-remote") is None and links.remote_session_rows(set()) == []
 
 
-def test_a_row_of_another_machine_names_its_project_by_the_key_it_has_here(quiet, monkeypatch):
-    sent = []
-    monkeypatch.setattr("openprogram.interfaces.server.server._broadcast", lambda text: sent.append(json.loads(text)))
+def test_a_row_of_another_machine_names_its_project_by_the_key_it_has_here(quiet):
     links._store("studio", "projects", [
         {"id": "home", "is_default": True, "session_ids": ["s-old-home"]},
         {"id": "p1", "session_ids": ["s-old"]}, {"id": "p2", "session_ids": []},
@@ -133,11 +131,9 @@ def test_a_row_of_another_machine_names_its_project_by_the_key_it_has_here(quiet
 
     assert projects() == {"s-new": "@studio/p2", "s-gone": "@studio/home", "s-old": "@studio/p1",
                           "s-old-home": "@studio/home"}
-    links._apply_remote_session_updated("studio", {"id": "s-made", "title": "x", "project_id": "p1"})
-    links._apply_remote_session_updated("studio", {"id": "s-new", "unread": True})
-    assert [(frame["data"]["id"], frame["data"]["project_id"]) for frame in sent] == [
-        ("s-made", "@studio/p1"), ("s-new", "@studio/p2")]
-    assert projects()["s-made"] == "@studio/p1"
+    for data in ({"id": "s-made", "title": "x", "project": "Paper", "project_id": "p1"}, {"id": "s-new", "unread": True}):
+        assert links._take_frame("studio", {"type": "session_updated", "data": data})
+    assert (projects()["s-made"], projects()["s-new"]) == ("@studio/p1", "@studio/p2")
 
 
 def test_actions_go_to_the_machine_the_conversation_lives_on(quiet):

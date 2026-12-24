@@ -1,4 +1,4 @@
-// Telegram-style session store pagination, single-row upsert, batch updates, and local cache cap.
+// Telegram-style session store pagination, single-row upsert, and local cache cap.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dirname, join } from 'node:path';
@@ -18,7 +18,7 @@ async function loadBundle() {
     stdin: {
       contents: [
         "export { useSessionStore } from '@/lib/session-store';",
-        "export { handleSessionsList, handleSessionUpdated, handleSessionsBatchUpdated, handleSessionsBatchDeleted } from '@/lib/net/ws/frames/session-list';",
+        "export { handleSessionsList, handleSessionUpdated } from '@/lib/net/ws/frames/session-list';",
         "export { recentConversations } from '@/lib/session-store/conversation-views';",
         "export { cacheSessionList, cachedSessionList, MAX_CACHED_SESSIONS } from '@/lib/mobile/session-list-cache';",
       ].join('\n'),
@@ -34,7 +34,7 @@ async function loadBundle() {
   return import(pathToFileURL(outfile).href);
 }
 
-test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', async () => {
+test('Telegram-style pagination, incremental upsert, and cache cap', async () => {
   const { window } = parseHTML('<html><body></body></html>');
   const memory = new Map();
   const storage = {
@@ -57,8 +57,6 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
     useSessionStore,
     handleSessionsList,
     handleSessionUpdated,
-    handleSessionsBatchUpdated,
-    handleSessionsBatchDeleted,
     cacheSessionList,
     recentConversations,
     cachedSessionList,
@@ -113,8 +111,8 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
   assert.equal(state.conversations.s4.title, 'Brand New');
   assert.ok(state.membershipVersion > vBeforeUpdate, 'inserting new session bumps membershipVersion');
 
-  // 5. Batch update & batch delete adjust archivedCount and drop deleted entries
-  handleSessionsBatchUpdated({ ids: ['s1', 's2'], patch: { archived: true, unread: true } });
+  // 5. Archiving and deleting adjust archivedCount and drop deleted entries
+  for (const id of ['s1', 's2']) handleSessionUpdated({ id, archived: true, unread: true });
   state = useSessionStore.getState();
   assert.equal(state.conversations.s1.archived, true);
   assert.equal(state.conversations.s2.archived, true);
@@ -122,7 +120,7 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
   assert.equal(state.conversations.s2.unread, true);
   assert.equal(state.archivedCount, 14);
 
-  handleSessionsBatchDeleted({ session_ids: ['s1'] });
+  useSessionStore.getState().removeConversation('s1');
   assert.equal(useSessionStore.getState().conversations.s1, undefined);
   assert.equal(useSessionStore.getState().archivedCount, 13);
 
@@ -151,7 +149,7 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
 });
 
 test('the totals follow single changes while older pages are not loaded', async () => {
-  const { useSessionStore, handleSessionsList, handleSessionUpdated, handleSessionsBatchUpdated, handleSessionsBatchDeleted } = await loadBundle();
+  const { useSessionStore, handleSessionsList, handleSessionUpdated } = await loadBundle();
   useSessionStore.getState().clearConversations();
   const totals = () => [useSessionStore.getState().totalActive, useSessionStore.getState().archivedCount];
   handleSessionsList(
@@ -165,8 +163,8 @@ test('the totals follow single changes while older pages are not loaded', async 
   handleSessionUpdated({ id: 'old', title: 'Old', created_at: 40, updated_at: 320 });
   assert.deepEqual(totals(), [251, 5], 'one of an older page is in the total already');
   handleSessionUpdated({ id: 't1', archived: true });
-  handleSessionsBatchUpdated({ ids: ['t1', 't2'], patch: { archived: true } });
+  for (const id of ['t1', 't2']) handleSessionUpdated({ id, archived: true });
   assert.deepEqual(totals(), [249, 7]);
-  handleSessionsBatchDeleted({ session_ids: ['t1', 'new', 'unknown'] });
+  for (const id of ['t1', 'new', 'unknown']) useSessionStore.getState().removeConversation(id);
   assert.deepEqual(totals(), [248, 6]);
 });

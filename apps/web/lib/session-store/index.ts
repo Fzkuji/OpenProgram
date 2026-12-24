@@ -247,9 +247,7 @@ interface ConvState {
   setConversations: (list: ConvSummary[], meta?: SessionsListMetaPatch) => void;
   mergeConversations: (list: ConvSummary[], meta?: SessionsListMetaPatch) => void;
   upsertConversation: (c: ConvSummary) => void;
-  batchPatchConversations: (ids: string[], patch: Partial<ConvSummary>) => void;
   removeConversation: (id: string) => void;
-  batchRemoveConversations: (ids: string[]) => void;
   clearConversations: () => void;
   setSessionsListMeta: (
     meta: Partial<
@@ -964,13 +962,6 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
       return changed ? { ...totals, membershipVersion: s.membershipVersion + Number(membership) } : s;
     }),
 
-  batchPatchConversations: (ids, patch) =>
-    set((s) => {
-      const rows = ids.flatMap((id) => s.conversations[id] ? [{ ...s.conversations[id], ...patch, id }] : []);
-      const totals = totalsAfter(s, rows);
-      return writeConversations(s.conversations, rows).changed ? totals : s;
-    }),
-
   setSessionsListMeta: (meta) => set(meta),
 
   setProjectPageState: (projectId, state) =>
@@ -978,22 +969,17 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
       loadedProjects: { ...s.loadedProjects, [projectId]: state },
     })),
 
-  removeConversation: (id) => useSessionStore.getState().batchRemoveConversations([id]),
-
-  batchRemoveConversations: (ids) => {
-    if (!ids.length) return;
-    for (const id of ids) {
-      forgetTakeLatestSession(id);
-      dropSessionStore(id);
-    }
-    // What the conversations were doing goes with them: left behind, the
+  removeConversation: (id) => {
+    forgetTakeLatestSession(id);
+    dropSessionStore(id);
+    // What the conversation was doing goes with it: left behind, the
     // sidebar's "something is running" kept counting a deleted chat.
-    useAppActivity.getState().merge(ids.map((id) => ({ id })));
-    useOtherBranchRuns.getState().forget(ids);
+    useAppActivity.getState().merge([{ id }]);
+    useOtherBranchRuns.getState().forget([id]);
     set((s) => {
-      const totals = totalsAfter(s, [], ids);
-      const { membership } = writeConversations(s.conversations, [], ids);
-      const gone = removedConversations(s, new Set(ids));
+      const totals = totalsAfter(s, [], [id]);
+      const { membership } = writeConversations(s.conversations, [], [id]);
+      const gone = removedConversations(s, new Set([id]));
       if (!membership && !Object.keys(gone).length) return s;
       const { composerDrafts, composerSettingsBySession, pendingProjectsByChat } = gone;
       if (composerDrafts || composerSettingsBySession || pendingProjectsByChat) {

@@ -2,7 +2,6 @@ import { noteOpened } from "@/lib/runtime-bridge/session/opened-conversation";
 import { useAppActivity } from "@/lib/chat/run/app-activity";
 import { hasPendingFirstAck, hasPendingUserText } from "@/lib/chat/send/pending-user-text";
 import { hasUnansweredSend } from "@/lib/chat/send/returned-sends";
-import { forgetQueuedSends } from "@/lib/chat/send/send-queue";
 import { confirmSessionDeletion } from "@/lib/chat/session-deletion";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
@@ -13,8 +12,6 @@ import {
   clearChannelRollback,
   confirmChannelRollback,
   consumeChannelRollback,
-  draftChannelChoiceHost,
-  dropDraftChannelChoice,
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import { applyConversationChannelState, newSession } from "@/lib/runtime-bridge/session/conversations";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
@@ -350,37 +347,6 @@ export function handleSessionUpdated(data: (Partial<SessionRow> & { id?: string 
   readListedDraft(data.id);
 }
 
-export function handleSessionsBatchUpdated(
-  data: { ids?: string[]; patch?: Partial<SessionRow> } | null,
-): void {
-  if (!data || !Array.isArray(data.ids) || !data.ids.length || !data.patch) return;
-  const ids = data.ids.map(String).filter(Boolean);
-  const patch = data.patch;
-  const store = useSessionStore.getState();
-  const storePatch: Record<string, unknown> = {};
-  if ("archived" in patch) storePatch.archived = !!patch.archived;
-  if ("pinned" in patch) storePatch.pinned = !!patch.pinned;
-  if ("unread" in patch) storePatch.unread = !!patch.unread;
-  if ("group" in patch) storePatch.group = patch.group || "";
-  store.batchPatchConversations(ids, storePatch);
-  keepListForNextStart();
-}
-
-export function handleSessionsBatchDeleted(
-  data: { session_ids?: string[] } | null,
-): void {
-  if (!data || !Array.isArray(data.session_ids) || !data.session_ids.length) return;
-  const ids = data.session_ids.map(String).filter(Boolean);
-  const store = useSessionStore.getState();
-  // First: clearing their run state would send what is queued.
-  forgetQueuedSends(ids);
-  store.batchRemoveConversations(ids);
-  void import("@/lib/tabs/navigation/open-session").then(({ forgetSessionAndRefocus }) => {
-    for (const id of ids) forgetSessionAndRefocus(id, { alreadyRemoved: true });
-  });
-  keepListForNextStart();
-}
-
 let projectsChangedQueued = false;
 
 export const sessionListFrames: FrameHandlers = {
@@ -414,21 +380,6 @@ export const sessionListFrames: FrameHandlers = {
   },
   archive_sync_state: ({ data: d }) => {
     handleArchiveSyncState((d ?? null) as never);
-  },
-  sessions_batch_updated: ({ data: d }) => {
-    handleSessionsBatchUpdated((d ?? null) as never);
-  },
-  sessions_batch_deleted: ({ data: d }) => {
-    const ids = Array.isArray((d as { session_ids?: unknown[] } | undefined)?.session_ids)
-      ? ((d as { session_ids: unknown[] }).session_ids)
-      : [];
-    for (const rawId of ids) {
-      if (typeof rawId === "string" && rawId) {
-        clearChannelRollback(rawId);
-        dropDraftChannelChoice(draftChannelChoiceHost, rawId, false);
-      }
-    }
-    handleSessionsBatchDeleted((d ?? null) as never);
   },
   session_deleted: (msg, connection) => {
     // The broadcast can beat the direct reply, including on the

@@ -147,11 +147,12 @@ _RESYNC_SECONDS = 300.0
 
 
 class ListSender:
-    """Tells every client what changed in this computer's list; nobody else sends one of its rows or deletions.
+    """Tells every client what changed in the list; nobody else sends one of its rows or deletions.
 
     The store signals ``session_rows`` after each write, and the change log of the catalog then names what any
     process changed. A signal with an id is for what the log cannot name: whether this process runs the
-    conversation, whether it waits for the person, and a change that was refused. That one is told in any case.
+    conversation, whether it waits for the person, a change that was refused, and the row of one on a linked
+    computer (``remote_machines.links``). That one is told in any case.
     One thread sends, so the frames keep their order.
     """
 
@@ -186,6 +187,7 @@ class ListSender:
     def tell(self) -> None:
         """Send what changed since the last look."""
         from openprogram.interfaces.server import server as _s
+        from openprogram.interfaces.server.remote_machines.links import out_of_reach, remote_session_rows
         from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
         from openprogram.runtime.context.session_database import default_db
 
@@ -194,14 +196,13 @@ class ListSender:
         if self._stamp is None:
             self._stamp = database.catalog.latest()
         changed = database.catalog.changes(self._stamp)
-        rows, gone, running = [], dict.fromkeys(changed.gone), {}
+        rows, not_here, gone, running = [], [], [], {}
         project_name = _project_names()
-        looked_at = dict.fromkeys([*(found.id for found in changed.rows), *asked])
+        looked_at = dict.fromkeys([*(found.id for found in changed.rows), *changed.gone, *asked])
         for session_id in looked_at:
             held = database.listed_session(session_id)
             if held is None:
-                if session_id in asked and not database.is_there(session_id):
-                    gone[session_id] = None
+                not_here.append(session_id)
                 continue
             row = _format_session_row(held, project_name, app_activity)
             if row is None or row.get("private") or held.get("arriving"):
@@ -212,14 +213,26 @@ class ListSender:
                 if running[session_id] == self._running.get(session_id) and session_id not in asked:
                     continue
             rows.append(row)
-        if len(rows) > _PAGE_ROWS:
+        linked = {row["id"]: row for row in remote_session_rows(set(), not_here)}
+        rows += linked.values()
+        deleted, shorter = set(changed.gone), False
+        for session_id in not_here:
+            if session_id in linked:
+                continue
+            if session_id not in deleted and out_of_reach(session_id):
+                shorter = True      # not deleted: the list goes out without it, and a client keeps its draft
+            elif session_id in deleted or (session_id in asked and not database.is_there(session_id)):
+                gone.append(session_id)
+        many = len(rows) > _PAGE_ROWS
+        if many or shorter:
             broadcast_sessions_list()
-        else:
-            for row in rows:
-                _s._broadcast(json.dumps({"type": "session_updated", "data": row}, default=str))
+        for row in () if many else rows:
+            # By the machine another computer's Worker knows that the row is not one of this computer.
+            machine = {"machine_id": row["machine_id"]} if row["id"] in linked else {}
+            _s._broadcast(json.dumps({"type": "session_updated", "data": row, **machine}, default=str))
         for session_id in gone:
             _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
-        self._running = {id: row for id, row in self._running.items() if id not in looked_at and id not in gone} | running
+        self._running = {id: row for id, row in self._running.items() if id not in looked_at} | running
         self._asked -= asked
         self._stamp = changed.stamp
 

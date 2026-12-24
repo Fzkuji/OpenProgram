@@ -1,4 +1,4 @@
-"""Unit tests for Telegram-style session list pagination, single rows, and incremental remote sync."""
+"""Unit tests for Telegram-style session list pagination and single rows."""
 from __future__ import annotations
 
 import asyncio
@@ -8,7 +8,6 @@ import types
 import pytest
 
 from openprogram.host._platform import changes
-from openprogram.interfaces.server.remote_machines import links
 from openprogram.interfaces.server.websocket_actions.session import listing
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 from tests.support.conversations import save_projects
@@ -136,7 +135,7 @@ def test_handle_list_sessions_backward_compat_and_paged_envelope(monkeypatch):
     assert sent[-1]["archived_count"] == 3
 
 
-def test_one_row_and_remote_incremental_frames(monkeypatch):
+def test_one_row_and_the_page_that_is_broadcast(monkeypatch):
     fake_db = _FakeDB(_make_rows())
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
     monkeypatch.setattr(listing, "_project_names", lambda: lambda project_id: {"p-a": "Alpha"}.get(project_id, "Home"))
@@ -157,29 +156,6 @@ def test_one_row_and_remote_incremental_frames(monkeypatch):
     assert broadcasts[0]["archived_count"] == 3
     assert broadcasts[0]["total_active"] == 10
     assert all(not r.get("archived") for r in broadcasts[0]["data"])
-
-    # Remote incremental session_updated patches _sessions in place without calling _lists_changed
-    broadcasts.clear()
-    reloads = []
-    monkeypatch.setattr(links, "_lists_changed", lambda: reloads.append(True))
-    try:
-        links._store("studio", "sessions", [{"id": "r-1", "title": "Old", "updated_at": 10}])
-        reloads.clear()
-        assert "session_updated" not in links.CHANGE_FRAMES
-
-        links._apply_remote_session_updated("studio", {"id": "r-1", "title": "New", "updated_at": 99})
-        links._apply_remote_batch_updated("studio", {"ids": ["r-1"], "patch": {"archived": True}})
-        links._apply_remote_session_deleted("studio", "r-1")
-
-        assert reloads == []
-        assert [b["type"] for b in broadcasts] == ["session_updated", "sessions_batch_updated", "session_deleted"]
-        assert broadcasts[0]["data"]["machine_id"] == "studio"
-        assert links.owner_of("r-1") is None
-        assert links.remote_session_rows(set()) == []
-    finally:
-        links._sessions.pop("studio", None)
-        links._projects.pop("studio", None)
-        links._owner.clear()
 
 
 def test_a_changed_conversation_costs_the_same_however_many_there_are(tmp_path, monkeypatch):

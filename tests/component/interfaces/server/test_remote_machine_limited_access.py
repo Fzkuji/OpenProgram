@@ -37,7 +37,7 @@ def worker(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.paths.get_config_path", lambda: cfg)
     monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: cfg)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
-    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    monkeypatch.setattr(links, "_projects_changed", lambda: None)
     rbac.reset_api_key_store()
 
     from openprogram.interfaces.server.server import create_app
